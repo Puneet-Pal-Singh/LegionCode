@@ -94,24 +94,6 @@ export interface LocalReviewedGitWriterLease {
   release(proof: (operation: LocalReviewedGitOperationIdentity) => Promise<boolean>): Promise<boolean>;
 }
 
-export type LocalManagedWorktreeOperationIdentity = Readonly<{
-  workspaceId: WorkspaceId;
-  operationId: string;
-  repositoryIdentity: string;
-  grantedAt: string;
-  grantGeneration: number;
-  baseCommitSha: string;
-}>;
-
-/** Dedicated once to the original source and common store. No Turn authority. */
-export interface LocalManagedWorktreeWriterLease {
-  readonly operation: LocalManagedWorktreeOperationIdentity;
-  withCommonGitWriterFence<T>(
-    use: (fence: CommonGitWriterFence, authority: LocalPhysicalWriterAuthority) => Promise<CommonGitWriterResult<T>>,
-  ): Promise<CommonGitClosure<T>>;
-  release(proof: (operation: LocalManagedWorktreeOperationIdentity) => Promise<boolean>): Promise<boolean>;
-}
-
 export type CommonGitWriterFence = Readonly<{
   directoryFd: number;
   directoryIdentity: CommonGitDirectoryIdentity;
@@ -140,8 +122,7 @@ type Resource = {
 };
 type WriterOwner =
   | Readonly<{ kind: "turn"; attempt: LocalTurnAttemptIdentity }>
-  | Readonly<{ kind: "reviewed_git"; operation: LocalReviewedGitOperationIdentity }>
-  | Readonly<{ kind: "managed_worktree"; operation: LocalManagedWorktreeOperationIdentity }>;
+  | Readonly<{ kind: "reviewed_git"; operation: LocalReviewedGitOperationIdentity }>;
 
 type Entry = {
   readonly key: string;
@@ -173,9 +154,6 @@ export class LocalWorkspaceWriterLeaseError extends Error {
   ) => Promise<boolean>;
   readonly awaitReviewedGitAcquisitionQuiescence?: (
     operation: LocalReviewedGitOperationIdentity,
-  ) => Promise<boolean>;
-  readonly awaitManagedWorktreeAcquisitionQuiescence?: (
-    operation: LocalManagedWorktreeOperationIdentity,
   ) => Promise<boolean>;
 
   constructor(
@@ -277,48 +255,20 @@ export class LocalWorkspaceWriterLeaseOwner {
     });
   }
 
-  async acquireManagedWorktreeOperation(input: {
-    readonly binding: LocalWorkspaceExecutionBinding;
-    readonly operation: LocalManagedWorktreeOperationIdentity;
-  }): Promise<LocalManagedWorktreeWriterLease> {
-    const { binding } = input;
-    const operation = Object.freeze({ ...input.operation });
-    const owner = { kind: "managed_worktree", operation } as const;
-    if (!/^[0-9a-f]{32}$/u.test(operation.operationId) || /^0+$/u.test(operation.operationId) ||
-        !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(operation.baseCommitSha) || /^0+$/u.test(operation.baseCommitSha) ||
-        !operation.repositoryIdentity || operation.repositoryIdentity !== binding.workspace.repositoryIdentity ||
-        operation.grantedAt !== binding.workspace.grantedAt || operation.grantGeneration !== binding.generation)
-      throw knownUnusedAcquisition(owner, "workspace_writer_unavailable");
-    const entry = await this.acquireEntry(binding, owner);
-    const { withCommonGitWriterFence } = this.loanAuthority(entry, (authority) => authority);
-    return Object.freeze({
-      operation,
-      withCommonGitWriterFence,
-      release: (proof: (identity: LocalManagedWorktreeOperationIdentity) => Promise<boolean>) =>
-        this.release(entry, () => proof(operation)),
-    });
-  }
-
   private async acquireEntry(binding: LocalWorkspaceExecutionBinding, owner: WriterOwner): Promise<Entry> {
-    let identity: BigIntStats;
-    try {
-      binding.assertCurrent();
-      binding.signal.throwIfAborted();
-      const workspaceId = owner.kind === "turn" ? owner.attempt.workspaceId : owner.operation.workspaceId;
-      if (workspaceId !== binding.workspace.workspaceId) {
-        throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
-      }
-      identity = await binding.rootDirectory.stat({ bigint: true });
-      binding.assertCurrent();
-      if (!identity.isDirectory() || this.namespaceLost) {
-        throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
-      }
-    } catch (error) {
-      if (owner.kind === "managed_worktree") throw knownUnusedAcquisition(owner, "workspace_writer_unavailable");
-      throw error;
+    binding.assertCurrent();
+    binding.signal.throwIfAborted();
+    const workspaceId = owner.kind === "turn" ? owner.attempt.workspaceId : owner.operation.workspaceId;
+    if (workspaceId !== binding.workspace.workspaceId) {
+      throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
+    }
+    const identity = await binding.rootDirectory.stat({ bigint: true });
+    binding.assertCurrent();
+    if (!identity.isDirectory() || this.namespaceLost) {
+      throw new LocalWorkspaceWriterLeaseError("workspace_writer_unavailable");
     }
     const key = `${identity.dev.toString(16)}-${identity.ino.toString(16)}`;
-    if (this.entries.has(key)) throw knownUnusedAcquisition(owner, "workspace_writer_busy");
+    if (this.entries.has(key)) throw knownBusyAcquisition(owner);
     const entry: Entry = {
       key,
       binding,
@@ -384,12 +334,7 @@ export class LocalWorkspaceWriterLeaseOwner {
         } catch {
           this.markUnknown(entry);
         }
-        if (busy && closed) throw knownUnusedAcquisition(owner, "workspace_writer_busy");
-        // A rejected managed acquisition can close its original grant once the
-        // local descriptor is gone and no native writer acquisition began.
-        if (closed && owner.kind === "managed_worktree") {
-          throw knownUnusedAcquisition(owner, "workspace_writer_unavailable");
-        }
+        if (busy && closed) throw knownBusyAcquisition(owner);
       }
       throw error instanceof LocalWorkspaceWriterLeaseError
         ? error
@@ -1005,21 +950,8 @@ export class LocalWorkspaceWriterLeaseOwner {
   }
 }
 
-function knownUnusedAcquisition(
-  owner: WriterOwner,
-  code: LocalWorkspaceWriterLeaseError["code"],
-): LocalWorkspaceWriterLeaseError {
-  const error = new LocalWorkspaceWriterLeaseError(code);
-  if (owner.kind === "managed_worktree") {
-    const original = owner.operation;
-    Object.defineProperty(error, "awaitManagedWorktreeAcquisitionQuiescence", {
-      value: async (candidate: LocalManagedWorktreeOperationIdentity): Promise<boolean> =>
-        candidate.workspaceId === original.workspaceId && candidate.operationId === original.operationId &&
-        candidate.repositoryIdentity === original.repositoryIdentity && candidate.grantedAt === original.grantedAt &&
-        candidate.grantGeneration === original.grantGeneration && candidate.baseCommitSha === original.baseCommitSha,
-    });
-    return error;
-  }
+function knownBusyAcquisition(owner: WriterOwner): LocalWorkspaceWriterLeaseError {
+  const error = new LocalWorkspaceWriterLeaseError("workspace_writer_busy");
   if (owner.kind === "reviewed_git") {
     const original = owner.operation;
     Object.defineProperty(error, "awaitReviewedGitAcquisitionQuiescence", {

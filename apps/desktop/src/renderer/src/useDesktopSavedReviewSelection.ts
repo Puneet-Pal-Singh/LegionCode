@@ -6,7 +6,7 @@ import type {
   TurnDiffPayload,
   WorkspaceId,
 } from "@repo/platform-protocol";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 type ReviewClient = Pick<AppServerClient, "getTurnDiff">;
 
@@ -52,25 +52,30 @@ function matchesScope(
   );
 }
 
-/** User selection only; terminal identity must come from the actual SDK replay. */
+/** Both explicit and latest selections use terminal identity from the actual SDK replay. */
 export function useDesktopSavedReviewSelection(
   scope: DesktopSavedReviewScope | null,
   available = true,
+  latest?: DesktopSavedReviewTurn | null,
 ) {
   const [selected, setSelected] = useState<SelectedReview | null>(null);
-  const current =
-    selected && matchesScope(selected.scope, scope) ? selected : null;
+  const manualSelection = selected && matchesScope(selected.scope, scope) ? selected : null;
+  const following = useMemo(() => {
+    if (!scope || !latest || latest.workspaceId !== scope.workspaceId || latest.threadId !== scope.threadId) return null;
+    return { scope, turn: latest };
+  }, [scope, latest?.workspaceId, latest?.threadId, latest?.turnId, latest?.terminalState]);
+  const current = latest === undefined ? manualSelection : following;
   const active = useRef({ scope, selected: current });
 
   useLayoutEffect(() => {
     const next = { scope, selected: current };
     active.current = next;
-    if (selected && !current) setSelected(null);
+    if (selected && !manualSelection) setSelected(null);
     return () => {
       if (active.current === next)
         active.current = { scope: null, selected: null };
     };
-  }, [scope, selected, current]);
+  }, [scope, selected, manualSelection, current]);
 
   const select = useCallback(
     (turn: DesktopSavedReviewTurn): void => {
@@ -117,6 +122,7 @@ export function useDesktopSavedReviewSelection(
   return {
     selection: current?.turn ?? null,
     select,
+    manualSelection: manualSelection?.turn ?? null,
     read: result,
     retry: () => setRevision((value) => value + 1),
   };

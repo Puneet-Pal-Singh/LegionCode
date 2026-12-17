@@ -16,7 +16,7 @@ export async function createLocalReadOnlyGitService(
   },
 ): Promise<Pick<DefaultGitService,
   "probeRepository" | "getStatus" | "readRepositoryHead" |
-  "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff" | "listWorktrees"
+  "getDiff" | "getFileLineCounts" | "getUntrackedFileDiff" | "resolveBranchReviewBase" | "getBranchReviewFiles" | "listBranchReviewRefs" | "listWorktrees"
 >> {
   const turnSignal = options.turnSignal;
   const macExecution = await createVerifiedMacGitExecution({
@@ -75,6 +75,9 @@ export async function createLocalReadOnlyGitService(
     getStatus: (input) => git.getStatus(input),
     readRepositoryHead: (input) => git.readRepositoryHead(input),
     getDiff: (input) => git.getDiff(input),
+    resolveBranchReviewBase: (workspace, head, comparisonRef) => git.resolveBranchReviewBase(workspace, head, comparisonRef),
+    listBranchReviewRefs: (workspace) => git.listBranchReviewRefs(workspace),
+    getBranchReviewFiles: (workspace, baseCommit) => git.getBranchReviewFiles(workspace, baseCommit),
     getFileLineCounts: (input) => git.getFileLineCounts(input),
     getUntrackedFileDiff: (input) => git.getUntrackedFileDiff(input),
     listWorktrees: (input) => git.listWorktrees(input),

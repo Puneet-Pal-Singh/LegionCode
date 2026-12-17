@@ -1,4 +1,5 @@
 import { RepositoryIdentityConflictError } from "./types.js";
+import { z } from "zod";
 import type { SqlClient, SqlRow } from "../sql.js";
 import type {
   RepositoryRecord,
@@ -158,10 +159,11 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
     return row ? mapBootstrapRow(row) : null;
   }
 
-  async listWorkspaces(userId: string): Promise<WorkspaceListItem[]> {
+  async listWorkspaces(userId: string, workspaceId?: string): Promise<WorkspaceListItem[]> {
+    if (workspaceId !== undefined && !workspaceIdSchema.safeParse(workspaceId).success) return [];
     const result = await this.client.query<WorkspaceSelectionRow>(
-      LIST_WORKSPACES_SQL,
-      [userId],
+      workspaceId === undefined ? LIST_WORKSPACES_SQL : READ_WORKSPACE_SQL,
+      workspaceId === undefined ? [userId] : [userId, workspaceId],
     );
     return result.rows.map(mapWorkspaceListRow);
   }
@@ -438,7 +440,8 @@ const FIND_WORKSPACE_SELECTION_SQL = `
   LIMIT 1
 `;
 
-const LIST_WORKSPACES_SQL = `
+const workspaceIdSchema = z.string().uuid();
+const WORKSPACE_ROWS_SQL = `
   SELECT
     ${REPOSITORY_COLUMNS},
     ${WORKSPACE_COLUMNS},
@@ -448,8 +451,9 @@ const LIST_WORKSPACES_SQL = `
   LEFT JOIN workspace_selections
     ON workspace_selections.user_id = workspaces.user_id
   WHERE workspaces.user_id = $1
-  ORDER BY workspaces.updated_at DESC
 `;
+const LIST_WORKSPACES_SQL = `${WORKSPACE_ROWS_SQL} ORDER BY workspaces.updated_at DESC`;
+const READ_WORKSPACE_SQL = `${WORKSPACE_ROWS_SQL} AND workspaces.id = $2`;
 
 const FIND_CONFIGURATION_SQL = `
   SELECT ${REPOSITORY_COLUMNS}, ${WORKSPACE_COLUMNS}

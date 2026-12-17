@@ -30,15 +30,19 @@ import { formatModelDisplayName } from "./modelDisplayName.js";
 interface ProviderGroup {
   providerId: string;
   displayName: string;
-  models: ProviderModelOption[];
+  models: ModelVisibilityRow[];
+  discoveredCount: number;
+  availableIds: string[];
   isModelListLoaded: boolean;
 }
+
+type ModelVisibilityRow = ProviderModelOption & { savedOnly?: true };
 
 /**
  * Provider group with filtered models
  */
 interface FilteredProviderGroup extends ProviderGroup {
-  filteredModels: ProviderModelOption[];
+  filteredModels: ModelVisibilityRow[];
 }
 
 const CONNECT_PROVIDER_BUTTON_CLASS =
@@ -60,8 +64,8 @@ function getProviderCompanySortKey(
 
 function sortProviderModels(
   providerId: string,
-  models: ProviderModelOption[],
-): ProviderModelOption[] {
+  models: ModelVisibilityRow[],
+): ModelVisibilityRow[] {
   return [...models].sort((left, right) => {
     const companyCompare = getProviderCompanySortKey(
       providerId,
@@ -87,6 +91,7 @@ function buildProviderGroups(
   catalog: ProviderRegistryEntry[],
   credentials: ProviderCredential[],
   providerModels: Record<string, ProviderModelOption[]>,
+  visibleModelIds: Record<string, Set<string>>,
   loadingProviderModelIds: Record<string, boolean>,
 ): ProviderGroup[] {
   const connectedProviderIds = new Set(
@@ -97,17 +102,24 @@ function buildProviderGroups(
     .filter(
       (entry) =>
         connectedProviderIds.has(entry.providerId) ||
+        Boolean(visibleModelIds[entry.providerId]?.size) ||
         Object.prototype.hasOwnProperty.call(providerModels, entry.providerId),
     )
     .map((entry) => {
-      const models = sortProviderModels(
-        entry.providerId,
-        providerModels[entry.providerId] || [],
-      );
+      const discovered = providerModels[entry.providerId] ?? [];
+      const discoveredIds = new Set(discovered.map(({ id }) => id));
+      const visible = visibleModelIds[entry.providerId];
+      const savedOnly: ModelVisibilityRow[] = [...(visible ?? [])]
+        .filter((id) => !discoveredIds.has(id))
+        .map((id) => ({ id, name: id, savedOnly: true }));
+      const models = sortProviderModels(entry.providerId, [...discovered, ...savedOnly]);
+      if (visible) models.sort((left, right) => Number(visible.has(right.id)) - Number(visible.has(left.id)));
       return {
         providerId: entry.providerId,
         displayName: entry.displayName,
         models,
+        discoveredCount: discovered.length,
+        availableIds: discovered.filter(isProviderModelAvailable).map(({ id }) => id),
         isModelListLoaded:
           Object.prototype.hasOwnProperty.call(
             providerModels,
@@ -237,9 +249,10 @@ export function ManageModelsDialog({
       catalog,
       credentials,
       providerModels,
+      visibleModelIds,
       loadingProviderModelIds,
     );
-  }, [catalog, credentials, loadingProviderModelIds, providerModels]);
+  }, [catalog, credentials, loadingProviderModelIds, providerModels, visibleModelIds]);
 
   // Filter groups and models based on search
   const filteredGroups = useMemo(() => {
@@ -350,10 +363,9 @@ export function ManageModelsDialog({
               {filteredGroups.map((group) => {
                 const visibleSet = visibleModelIds[group.providerId];
                 const filteredModels = group.filteredModels;
-                const isProviderVisible = visibleSet
-                  ? visibleSet.size > 0
-                  : group.models.length > 0;
-                const canToggleProviderVisibility = group.models.length > 0;
+                const enabledCount = visibleSet?.size ?? group.availableIds.length;
+                const isProviderVisible = enabledCount > 0;
+                const canToggleProviderVisibility = isProviderVisible || group.availableIds.length > 0;
                 const isExpanded = expandedProviders[group.providerId] ?? expandByDefault;
                 const modelListId = `${modelListPrefix}-${group.providerId}`;
 
@@ -381,8 +393,7 @@ export function ManageModelsDialog({
                               {group.displayName}
                             </span>
                             <span id={`${modelListId}-counts`} className="mt-0.5 block text-xs text-neutral-500">
-                              {visibleSet?.size ?? group.models.length} enabled ·{" "}
-                              {group.models.length} discovered
+                              {enabledCount} enabled · {group.discoveredCount} discovered
                             </span>
                           </span>
                         </button>
@@ -401,7 +412,7 @@ export function ManageModelsDialog({
                             group.providerId,
                             isProviderVisible
                               ? []
-                              : group.models.map((model) => model.id),
+                              : group.availableIds,
                           )
                         }
                         className={`relative inline-flex h-5 w-8 shrink-0 items-center justify-self-end rounded-full border transition ${
@@ -429,11 +440,11 @@ export function ManageModelsDialog({
                             : "Models loading..."}
                         </div>
                       )}
-                      {isExpanded && filteredModels.map((model: ProviderModelOption) => {
+                      {isExpanded && filteredModels.map((model) => {
+                        const isAvailable = !model.savedOnly && isProviderModelAvailable(model);
                         const isVisible = visibleSet
                           ? visibleSet.has(model.id)
-                          : true;
-                        const isAvailable = isProviderModelAvailable(model);
+                          : isAvailable;
                         return (
                           <div
                             key={model.id}
@@ -449,7 +460,9 @@ export function ManageModelsDialog({
                               </p>
                               {!isAvailable && (
                                 <p className="mt-1 text-sm text-amber-300">
-                                  {getProviderModelUnavailableReason(model)}
+                                  {model.savedOnly
+                                    ? group.isModelListLoaded ? "Missing from the current catalog" : "Model details unavailable"
+                                    : getProviderModelUnavailableReason(model)}
                                 </p>
                               )}
                             </div>
@@ -459,7 +472,7 @@ export function ManageModelsDialog({
                               aria-checked={isVisible}
                               aria-label={`${formatModelDisplayName(model)} visibility`}
                               disabled={
-                                !isAvailable ||
+                                (!isAvailable && !isVisible) ||
                                 Boolean(visibilityUnavailableReason)
                               }
                               onClick={() => {

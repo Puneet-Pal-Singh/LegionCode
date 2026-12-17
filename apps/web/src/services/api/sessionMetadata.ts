@@ -89,7 +89,11 @@ function mapped(session: ServerSessionRecord): AgentSession {
 export type ServerSessionRecord = HostedSession;
 
 export function mapServerSession(session: ServerSessionRecord): AgentSession | null {
-  const activeRunId = isCanonicalRunId(session.activeRunId)
+  // An idle, unbound draft can have a preallocated run but no turn to restore.
+  const unboundDraft = session.status === "idle" && session.repository === null &&
+    session.workspaceId === null && session.threadId === null &&
+    !session.latestRunId && !session.lastTerminalTurnId;
+  const activeRunId = !unboundDraft && isCanonicalRunId(session.activeRunId)
     ? session.activeRunId
     : null;
 

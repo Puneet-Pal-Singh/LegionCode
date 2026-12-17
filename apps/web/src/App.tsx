@@ -1,20 +1,24 @@
-import { useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
+import { McpProvider } from "./components/mcp/McpProvider";
+import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
   ClientShell,
+  CloudAgentProvider,
   ClientShellLoading,
   ChatErrorNotice,
   WorkspaceFrame,
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
   type AppServerEnvironmentSnapshot,
 } from "@legioncode/client-ui";
-import { motion, AnimatePresence } from "framer-motion";
+import { SessionSubmissionContext } from "./hooks/chat/SessionSubmissionContext";
 import { useSessionManager } from "./hooks/useSessionManager";
 import { useSessionPullRequests } from "./hooks/useSessionPullRequests";
 import type { SavedChatSourcesProjection } from "./lib/saved-chat-sources";
 import { AgentSidebar } from "./components/layout/AgentSidebar";
 import { Workspace } from "./components/layout/Workspace";
-import { SessionConversationSurface } from "./components/layout/SessionConversationSurface";
-import { TabType } from "./components/layout/workspace/useWorkspaceState";
+import {
+  SessionConversationSurface,
+  type SessionSummaryContext,
+} from "./components/layout/SessionConversationSurface";
 import { AgentSetup } from "./components/agent/AgentSetup";
 import {
   copySetupDraft,
@@ -27,7 +31,6 @@ import {
   GitHubContextProvider,
   useGitHub,
 } from "./components/github/GitHubContextProvider";
-import { RepositoryPickerModal } from "./components/github/RepositoryPickerModal";
 import type { Repository } from "./services/GitHubService";
 import * as WorkspaceSelection from "./services/api/workspaceSelection";
 import { Resizer } from "./components/ui/Resizer";
@@ -42,13 +45,13 @@ import {
 import { doesSessionContextMatchRepository } from "./lib/repository-context-match";
 import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
-import { GitHubSignInPage } from "./components/onboarding/GitHubSignInPage";
-import { SettingsDialog } from "./components/settings/SettingsDialog";
+import { Welcome, CloudPending, AccountProvider, PendingMenu } from "@legioncode/client-ui";
+import { beginSignIn, chooseGitHubAccount, removeConnection, initiateGitHubReauthorization } from "./services/GitHubService";
 import {
   subscribeToOpenSettingsDialog,
   type SettingsSection,
 } from "./lib/settings-dialog-events";
-import { WorkspaceScopeIdSchema, type AppServerClient, type HookSettingsAuditReadModel } from "@legioncode/sdk";
+import { WorkspaceScopeIdSchema, type AppServerClient, type HookSettingsAuditReadModel, type HostedSessionWorkspaceContext } from "@legioncode/sdk";
 import { createHostedAppServerClient } from "./services/api/appServerClient";
 import { useSessionWorkspaceContext } from "./hooks/useSessionWorkspaceContext";
 import { useOwnedWorkspaceSelection } from "./hooks/useOwnedWorkspaceSelection";
@@ -67,6 +70,13 @@ import {
 import { isSessionPersistenceReady } from "./lib/session-persistence";
 
 const DEFAULT_LEFT_SIDEBAR_WIDTH = 320;
+
+const RepositoryPickerModal = lazy(async () => ({
+  default: (await import("./components/github/RepositoryPickerModal")).RepositoryPickerModal,
+}));
+const SettingsDialog = lazy(async () => ({
+  default: (await import("./components/settings/SettingsDialog")).SettingsDialog,
+}));
 
 const HOSTED_ENVIRONMENT: AppServerEnvironmentSnapshot = {
   kind: "hosted",
@@ -114,9 +124,7 @@ function App() {
 
   return (
     <AuthProvider>
-      <GitHubContextProvider>
-        <AppContent />
-      </GitHubContextProvider>
+      <AccountGate />
     </AuthProvider>
   );
 }
@@ -125,6 +133,49 @@ function App() {
  * App Content - Contains the main application logic
  * Separated to allow useAuth hook access within AuthProvider
  */
+function AccountGate() {
+  const { user, isLoading, sessionCheckError, refreshSession, logout, deleteAccount } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState(() => new URLSearchParams(window.location.search).get("accountError"));
+  function dismissError() {
+    setFailure(null);
+    const url = new URL(location.href);
+    url.searchParams.delete("accountError");
+    window.history.replaceState(history.state, "", url);
+  }
+  useEffect(() => {
+    const reset = () => setBusy(false);
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
+  const message = failure === "cancelled" ? "Sign-in was cancelled." :
+    failure === "github-mismatch" ? "Choose the GitHub account linked to your LegionCode sign-in." :
+    failure === "repository-denied" ? "GitHub repository access was cancelled." :
+    failure === "repository-failed" ? "Couldn’t connect your GitHub repositories. Try again from Settings → Git." :
+    failure === "conflict" ? "That login belongs to another account. Use your original sign-in or contact support." :
+    failure ? "Sign-in could not be completed. Please try again." : null;
+  if (isLoading) return <ClientShellLoading label="Checking account" />;
+  if (!user || sessionCheckError) return <Welcome busy={busy} error={sessionCheckError
+    ? "Connect to the internet to verify your account." : message}
+    retry={() => { dismissError(); void refreshSession(); }}
+    login={provider => { setBusy(true); beginSignIn(provider); }} />;
+  return <AccountProvider key={user.id} actions={{
+    user, refresh: refreshSession, logout, deleteAccount,
+    link: provider => beginSignIn(provider, "link"),
+    remove: async method => { await removeConnection(user.id, method); await refreshSession(); },
+    connectGit: initiateGitHubReauthorization,
+    cloudClient: () => createHostedAppServerClient(),
+  }}>
+    {message && <div className="lc-account-alert" role="alert">
+      {message}
+      {failure === "github-mismatch" && <button onClick={chooseGitHubAccount}>Switch GitHub account</button>}
+      <button onClick={dismissError}>Dismiss</button>
+    </div>}
+    {user.cloudAccess ? <GitHubContextProvider><AppContent /></GitHubContextProvider>
+      : <CloudPending waitlistUrl={user.waitlistUrl} refresh={() => void refreshSession()}><PendingMenu /></CloudPending>}
+  </AccountProvider>;
+}
+
 function AppContent() {
   const {
     isAuthenticated,
@@ -132,8 +183,6 @@ function AppContent() {
     hasVerifiedSession,
     sessionCheckError,
     login,
-    logout,
-    refreshSession,
     user,
   } = useAuth();
   const verifiedUserId = isAuthenticated && hasVerifiedSession && !isLoading && !sessionCheckError
@@ -204,41 +253,49 @@ function AppContent() {
     renameRepository,
   } = useSessionManager({
     hydrateFromServer: isAuthenticated && !isLoading,
+    accountId: verifiedUserId,
   });
   const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
+  const currentSessions = useRef(sessions);
+  useLayoutEffect(() => { currentSessions.current = sessions; }, [sessions]);
+  const canFinishSubmission = useCallback((context: HostedSessionWorkspaceContext, runId: string) => {
+    if (!hostedContext || currentHostedContext.current !== hostedContext) return false;
+    const saved = currentSessions.current.find((item) => item.id === context.sessionId);
+    if (!saved || saved.archivedAt || !isSessionPersistenceReady(saved.persistenceStatus)) return false;
+    const knownRun = saved.activeRunId ?? saved.latestRunId;
+    return (!knownRun || knownRun === runId) && (saved.workspaceId ?? null) === context.workspaceId &&
+      (!context.threadId || saved.threadId === context.threadId);
+  }, [hostedContext]);
   const hiddenRepositoryIds = new Set(
     repositoryFolderPreferences.hiddenRepositoryIds,
   );
   const visibleRepositories = repositories.filter(
     (repository) => !hiddenRepositoryIds.has(repository),
   );
-  const activeSourcesKey = activeSessionId
+  const activeSummaryKey = activeSessionId
     ? `${user?.id ?? "anonymous-account"}\0${activeSessionId}`
     : null;
-  const [savedSourcesSnapshot, setSavedSourcesSnapshot] = useState<{
+  const [summarySnapshot, setSummarySnapshot] = useState<{
     key: string;
-    projection: SavedChatSourcesProjection;
+    context: SessionSummaryContext;
   } | null>(null);
-  const handleSavedSourcesChange = useCallback(
-    (projection: SavedChatSourcesProjection) => {
-      if (!activeSourcesKey) return;
-      const key = activeSourcesKey;
-      setSavedSourcesSnapshot((current) =>
-        current?.key === key && current.projection === projection
+  const handleSummaryContextChange = useCallback(
+    (context: SessionSummaryContext) => {
+      if (!activeSummaryKey) return;
+      const key = activeSummaryKey;
+      setSummarySnapshot((current) =>
+        current?.key === key && current.context.savedSources === context.savedSources &&
+        current.context.hasConversationActivity === context.hasConversationActivity
           ? current
-          : { key, projection },
+          : { key, context },
       );
     },
-    [activeSourcesKey],
+    [activeSummaryKey],
   );
+  const activeSummaryContext = summarySnapshot?.key === activeSummaryKey
+    ? summarySnapshot.context : null;
   const activeSavedSources: SavedChatSourcesProjection =
-    savedSourcesSnapshot?.key === activeSourcesKey
-      ? savedSourcesSnapshot.projection
-      : {
-          images: [],
-          status: activeSessionId ? "loading" : "ready",
-          error: null,
-        };
+    activeSummaryContext?.savedSources ?? { images: [], status: "loading", error: null };
   const [visibleSessionIds, setVisibleSessionIds] = useState<
     ReadonlySet<string>
   >(() => new Set());
@@ -277,7 +334,17 @@ function AppContent() {
     activeSessionIdRef.current = activeSessionId;
     repoFullNameRef.current = repo?.full_name ?? null;
   }, [activeSessionId, repo?.full_name]);
-  const [showRepoPicker, setShowRepoPicker] = useState(false);
+  const hasRepositoryAccess = user?.githubScopes?.some(scope => scope === "repo" || scope === "public_repo");
+  const [showRepoPicker, setShowRepoPicker] = useState(() =>
+    Boolean(hasRepositoryAccess) && new URLSearchParams(location.search).get("repositoryAccess") === "connected",
+  );
+  useEffect(() => {
+    const url = new URL(location.href);
+    if (url.searchParams.has("repositoryAccess")) {
+      url.searchParams.delete("repositoryAccess");
+      history.replaceState(history.state, "", url);
+    }
+  }, []);
   const [setupDrafts, setSetupDrafts] = useState<
     Record<string, AgentSetupDraft>
   >({});
@@ -287,23 +354,17 @@ function AppContent() {
   const [gitReviewSessionId, setGitReviewSessionId] = useState<string | null>(
     null,
   );
-  const [reviewSidebarFocusRequest, setReviewSidebarFocusRequest] = useState(0);
+  const [panelTarget, setPanelTarget] = useState<HTMLDivElement | null>(null);
   const [summaryActionRequest, setSummaryActionRequest] = useState<{
+    sessionId: string;
     id: number;
     action: "changes" | "commit" | "sources";
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<TabType>(() => {
-    try {
-      const stored = localStorage.getItem("legioncode_active_tab");
-      if (stored === "review" || stored === "changes" || stored === "files") {
-        return stored as TabType;
-      }
-    } catch (error) {
-      console.warn("[App] Failed to read active tab state:", error);
-    }
-    return "files";
-  });
-  const [isSettingsDialogOpen, setIsSettingsDialogOpen] = useState(false);
+  if (summaryActionRequest && summaryActionRequest.sessionId !== activeSessionId) {
+    setSummaryActionRequest(null);
+  }
+  // Retain in-flight harness setup after the first visit.
+  const [isSettingsDialogOpen, setIsSettingsDialogOpen] = useState<boolean>();
   const [settingsInitialSection, setSettingsInitialSection] =
     useState<SettingsSection>("general");
   const [hookSettingsContext, setHookSettingsContext] = useState<{
@@ -378,6 +439,14 @@ function AppContent() {
     : workspaceSelectionIsResolved
       ? (ownedWorkspaceSelection?.workspaceId ?? null)
       : undefined;
+  // Agent setup and handoffs must agree on the selected workspace, even while a session is changing.
+  const settingsScope = harnessScope?.workspaceId === providerScopeWorkspaceId ? harnessScope : null;
+  // Keep a valid editor mounted while its acknowledged save refreshes the project list.
+  const settingsProject = hostedContext && handshake?.environmentId && workspaceSelectionIsResolved &&
+    !workspaceSelectionError && harnessWorkspace.success && harnessWorkspace.data === providerScopeWorkspaceId
+    ? { client: hostedContext.client, workspaceId: harnessWorkspace.data,
+        scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection }
+    : undefined;
   const setupSession = useSetupPreferenceScope(
     isAuthenticated ? authenticatedUserId : undefined,
     providerScopeWorkspaceId,
@@ -387,7 +456,7 @@ function AppContent() {
     productMode: setupProductMode,
     setProductMode: setSetupProductMode,
   } = useSessionProductMode(setupSession?.id);
-  const { credentials, reset: resetProviderStore } = useProviderStore(
+  const { credentials } = useProviderStore(
     isAuthenticated ? providerScopeRunId : undefined,
     isAuthenticated
       ? (providerScopeSession?.id ?? setupSession?.id)
@@ -395,10 +464,6 @@ function AppContent() {
     isAuthenticated ? providerScopeWorkspaceId : undefined,
   );
 
-  useEffect(() => {
-    if (isLoading || !hasVerifiedSession || isAuthenticated) return;
-    resetProviderStore();
-  }, [hasVerifiedSession, isAuthenticated, isLoading, resetProviderStore]);
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const { isCompact, isMobile } = useWorkspaceViewport();
@@ -503,10 +568,6 @@ function AppContent() {
     return () => cancelAnimationFrame(frame);
   }, [isCompact]);
 
-  useEffect(() => {
-    localStorage.setItem("legioncode_active_tab", activeTab);
-  }, [activeTab]);
-
   const hasProviderConnection = isAuthenticated && credentials.length > 0;
   const hasRealSession = sessions.length > 0;
   const hasRepoContext =
@@ -586,6 +647,10 @@ function AppContent() {
       return;
     }
 
+    if (!hasRepositoryAccess) {
+      openSettingsDialog("git");
+      return;
+    }
     setShowRepoPicker(true);
   };
 
@@ -729,7 +794,8 @@ function AppContent() {
     ],
   );
 
-  const environmentSummary = activeSession
+  const environmentSummary = activeSession &&
+    (activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity)
     ? {
         repo:
           !isWorkspaceContextRepairing && hasMatchingActiveWorkspaceContext
@@ -751,6 +817,7 @@ function AppContent() {
             activeSavedSources.status !== "ready")
             ? () =>
                 setSummaryActionRequest({
+                  sessionId: activeSession.id,
                   id: Date.now(),
                   action: "sources",
                 })
@@ -765,16 +832,11 @@ function AppContent() {
       }
     : undefined;
 
-  const focusReviewSidebar = () => {
-    setReviewSidebarFocusRequest((previous) => previous + 1);
-  };
-
   const handleOpenReviewSidebar = () => {
     setIsGitReviewOpen(false);
     setGitReviewSessionId(null);
     setIsRightSidebarOpen(true);
-    focusReviewSidebar();
-    setSummaryActionRequest({ id: Date.now(), action: "changes" });
+    if (activeSession) setSummaryActionRequest({ sessionId: activeSession.id, id: Date.now(), action: "changes" });
   };
 
   const handleToggleRightSidebar = () => {
@@ -857,35 +919,27 @@ function AppContent() {
     return <ClientShellLoading label="Checking session" />;
   }
 
-  if (!hasVerifiedSession) {
-    if (!sessionCheckError) {
-      return <ClientShellLoading label="Checking session" />;
-    }
-
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-background px-5 py-10 text-text-primary">
-        <section className="w-full max-w-[440px] rounded-2xl border border-border-subtle bg-surface p-6">
-          <ChatErrorNotice
-            message="Unable to verify your session."
-            remediation="Retry the session check. Sign-in is available after the server confirms that no session exists."
-            technicalDetails={sessionCheckError}
-            actionLabel="Retry"
-            onOpen={() => void refreshSession()}
-          />
-        </section>
-      </main>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return <GitHubSignInPage onLogin={login} />;
-  }
-
+  const panel = {
+    target: panelTarget,
+    visible: isRightSidebarOpen && Boolean(activeSession || (showShellSetupSurface && setupSession)),
+    onResize: setRightSidebarWidth,
+    onClose: () => setIsRightSidebarOpen(false),
+  };
   return (
+    <McpProvider account={verifiedUserId}>
+    <CloudAgentProvider
+      sessionId={activeSessionId}
+      client={settingsScope ? hostedContext?.client ?? null : null}
+      workspaceId={settingsScope?.workspaceId}
+    >
     <ClientShell
       environment={environment.status === "ready" ? undefined : environment}
     >
       <WorkspaceFrame
+        rightPanel={<div ref={setPanelTarget} className="flex min-h-0" />}
+        rightPanelVisible={panel.visible}
+        rightPanelWidth={rightSidebarWidth}
+        rightPanelLabel="Right sidebar"
         sidebar={
           <div className="flex h-full">
             <AgentSidebar
@@ -919,12 +973,10 @@ function AppContent() {
                 if (isCompact) setIsSidebarOpen(false);
                 handleOpenRepositoryPicker();
               }}
-              onOpenSettings={() => {
+              onOpenSettings={(section = "general") => {
                 if (isCompact) setIsSidebarOpen(false);
-                openSettingsDialog("general");
+                openSettingsDialog(section);
               }}
-              accountUser={user}
-              onLogout={logout}
               width={isCompact ? Math.min(sidebarWidth, 360) : sidebarWidth}
             />
             {!isCompact ? (
@@ -972,7 +1024,7 @@ function AppContent() {
               </div>
             ) : null}
             <TopNavBar
-              isRightSidebarOpen={Boolean(activeSession) && isRightSidebarOpen}
+              isRightSidebarOpen={panel.visible}
               onToggleRightSidebar={handleToggleRightSidebar}
               threadTitle={threadTitle}
               taskTitle={taskTitle}
@@ -993,7 +1045,7 @@ function AppContent() {
       >
         {/* Main Workspace Layer */}
         <div className="flex min-h-0 flex-1 overflow-hidden relative bg-black">
-          <AnimatePresence initial={false} mode="wait">
+          <SessionSubmissionContext.Provider value={canFinishSubmission}>
             {activeSessionId && activeSession ? (
               <SessionConversationSurface
                 key={activeSessionId}
@@ -1026,7 +1078,7 @@ function AppContent() {
                 onServerProjectionAvailable={() =>
                   void refreshSessionProjection(activeSessionId)
                 }
-                onSavedSourcesChange={handleSavedSourcesChange}
+                onSummaryContextChange={handleSummaryContextChange}
                 onRunIdChange={(runId) => {
                   recordSessionRun(activeSessionId, runId);
                 }}
@@ -1040,12 +1092,8 @@ function AppContent() {
                   registerFileCreatedRefresh,
                 }) =>
                   showWorkspace ? (
-                    <motion.div
+                    <div
                       key={`conversation-${activeSessionId}`}
-                      initial={false}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 1 }}
-                      transition={{ duration: 0 }}
                       className="absolute inset-0 flex"
                     >
                       <Workspace
@@ -1098,11 +1146,8 @@ function AppContent() {
                         onHookSettingsContextChange={
                           handleHookSettingsContextChange
                         }
-                        isRightSidebarOpen={isRightSidebarOpen}
+                        panel={panel}
                         setIsRightSidebarOpen={setIsRightSidebarOpen}
-                        rightSidebarWidth={rightSidebarWidth}
-                        setRightSidebarWidth={setRightSidebarWidth}
-                        reviewSidebarFocusRequest={reviewSidebarFocusRequest}
                         isGitReviewOpen={
                           isGitReviewOpen &&
                           gitReviewSessionId === activeSessionId
@@ -1111,19 +1156,14 @@ function AppContent() {
                           setIsGitReviewOpen(open);
                           setGitReviewSessionId(open ? activeSessionId : null);
                         }}
-                        onTabChange={setActiveTab}
                         summaryActionRequest={summaryActionRequest}
                         savedSources={savedSources}
                         onOpenRepositoryPicker={handleOpenRepositoryPicker}
                       />
-                    </motion.div>
+                    </div>
                   ) : (
-                    <motion.div
+                    <div
                       key={`setup-${activeSessionId}`}
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      transition={{ duration: 0.2 }}
                       className="absolute inset-0 flex"
                     >
                       <RunContextProvider
@@ -1140,13 +1180,7 @@ function AppContent() {
                           onModeChange={(mode) =>
                             setSessionMode(activeSessionId, mode)
                           }
-                          isRightSidebarOpen={isRightSidebarOpen}
-                          rightSidebarWidth={rightSidebarWidth}
-                          setRightSidebarWidth={setRightSidebarWidth}
-                          onCloseRightSidebar={() =>
-                            setIsRightSidebarOpen(false)
-                          }
-                          reviewSidebarFocusRequest={reviewSidebarFocusRequest}
+                          panel={panel}
                           onRepoClick={handleOpenRepositoryPicker}
                           projects={visibleRepositories}
                           onProjectSelect={handleChooseExistingProject}
@@ -1179,17 +1213,13 @@ function AppContent() {
                           }}
                         />
                       </RunContextProvider>
-                    </motion.div>
+                    </div>
                   )
                 }
               </SessionConversationSurface>
             ) : showShellSetupSurface && setupSession ? (
-              <motion.div
+              <div
                 key={`setup-shell-${setupSession.id}`}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.2 }}
                 className="absolute inset-0 flex"
               >
                 <RunContextProvider
@@ -1201,11 +1231,7 @@ function AppContent() {
                     sessionId={setupSession.id}
                     productMode={setupProductMode}
                     onProductModeChange={setSetupProductMode}
-                    isRightSidebarOpen={isRightSidebarOpen}
-                    rightSidebarWidth={rightSidebarWidth}
-                    setRightSidebarWidth={setRightSidebarWidth}
-                    onCloseRightSidebar={() => setIsRightSidebarOpen(false)}
-                    reviewSidebarFocusRequest={reviewSidebarFocusRequest}
+                    panel={panel}
                     onRepoClick={handleOpenRepositoryPicker}
                     projects={visibleRepositories}
                     onProjectSelect={handleChooseExistingProject}
@@ -1236,59 +1262,65 @@ function AppContent() {
                     }}
                   />
                 </RunContextProvider>
-              </motion.div>
+              </div>
             ) : isPreparingSetupShell ? (
-              <motion.div
+              <div
                 key="preparing-setup-shell"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
+                role="status"
                 className="flex-1 flex flex-col items-center justify-center gap-3 text-zinc-500 text-sm"
               >
-                <div className="animate-spin h-8 w-8 rounded-full border-2 border-zinc-700 border-t-zinc-100" />
                 Preparing setup workspace...
-              </motion.div>
+              </div>
             ) : (
-              <motion.div
+              <div
                 key="empty"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
                 className="flex-1 flex items-center justify-center text-zinc-600 italic text-sm"
               >
                 Select or create a task to get started
-              </motion.div>
+              </div>
             )}
-          </AnimatePresence>
+          </SessionSubmissionContext.Provider>
 
           {showRepoPicker && isAuthenticated ? (
-            <RepositoryPickerModal
-              onRepoSelect={handleRepoSelect}
-              onClose={() => setShowRepoPicker(false)}
-            />
+            <Suspense fallback={null}>
+              <RepositoryPickerModal
+                onRepoSelect={handleRepoSelect}
+                onClose={() => setShowRepoPicker(false)}
+              />
+            </Suspense>
           ) : null}
 
-          <SettingsDialog
-            isOpen={isSettingsDialogOpen}
-            harnessClient={harnessScope ? hostedContext?.client ?? null : null}
-            harnessScope={harnessScope}
-            harnessAccountId={verifiedUserId ?? null}
-            runId={
-              isAuthenticated
-                ? providerScopeRunId
-                : undefined
-            }
-            workspaceId={providerScopeWorkspaceId ?? null}
-            hookAudits={
-              hookSettingsContext?.sessionId === activeSessionId
-                ? hookSettingsContext.audits
-                : []
-            }
-            initialSection={settingsInitialSection}
-            onUnarchiveSession={unarchiveSession}
-            onClose={() => setIsSettingsDialogOpen(false)}
-          />
+          {isSettingsDialogOpen !== undefined && <Suspense fallback={null}>
+            <SettingsDialog
+              isOpen={isSettingsDialogOpen}
+              environment={{ kind: "cloud", status: environment, project: settingsProject,
+                chooseProject: verifiedUserId ? () => handleOpenRepositoryPicker() : undefined }}
+              harnessClient={settingsScope ? hostedContext?.client ?? null : null}
+              harnessScope={settingsScope}
+              harnessAccountId={verifiedUserId ?? null}
+              runId={
+                isAuthenticated
+                  ? providerScopeRunId
+                  : undefined
+              }
+              workspaceId={providerScopeWorkspaceId ?? null}
+              hookAudits={
+                hookSettingsContext &&
+                hookSettingsContext.sessionId === activeSessionId &&
+                hookSettingsContext.workspaceId === providerScopeWorkspaceId
+                  ? hookSettingsContext.audits
+                  : []
+              }
+              initialSection={settingsInitialSection}
+              onUnarchiveSession={unarchiveSession}
+              onClose={() => setIsSettingsDialogOpen(false)}
+            />
+          </Suspense>}
         </div>
       </WorkspaceFrame>
     </ClientShell>
+    </CloudAgentProvider>
+    </McpProvider>
   );
 }
 

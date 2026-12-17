@@ -4,6 +4,8 @@ import {
   type AppServerRequest,
 } from "@legioncode/app-server/protocol";
 
+import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID } from "../shared/desktop-api";
+
 export type TrustedFrameFacts = {
   senderFrameRoutingId: number | undefined;
   mainFrameRoutingId: number | undefined;
@@ -25,52 +27,38 @@ export function assertTrustedDesktopFrame(facts: TrustedFrameFacts): void {
   }
 }
 
-export class WorkspaceSelectionTokens<Selection = string> {
+export class WorkspaceSelectionTokens {
   private readonly selections = new Map<
     string,
-    { value: Selection; senderId: number; expiresAt: number; timer?: ReturnType<typeof setTimeout> }
+    { path: string; senderId: number; expiresAt: number }
   >();
-
-  constructor(private readonly discard?: (value: Selection) => void) {}
 
   issue(
     token: string,
-    value: Selection,
+    path: string,
     senderId: number,
     expiresAt: number,
   ): void {
     this.clearForSender(senderId);
-    const timer = this.discard && setTimeout(() => {
-      if (this.selections.get(token)?.timer === timer) this.remove(token, true);
-    }, Math.max(0, expiresAt - Date.now())).unref();
-    this.selections.set(token, { value, senderId, expiresAt, timer });
+    this.selections.set(token, { path, senderId, expiresAt });
   }
 
-  consume(token: string, senderId: number, now = Date.now()): Selection | null {
+  consume(token: string, senderId: number, now = Date.now()): string | null {
     const selection = this.selections.get(token);
     if (!selection || selection.senderId !== senderId) return null;
-    const expired = selection.expiresAt <= now;
-    this.remove(token, expired);
-    if (expired) return null;
-    return selection.value;
+    this.selections.delete(token);
+    if (selection.expiresAt <= now) return null;
+    return selection.path;
   }
 
   clearForSender(senderId: number): void {
     for (const [token, selection] of this.selections) {
-      if (selection.senderId === senderId) this.remove(token, true);
+      if (selection.senderId === senderId) this.selections.delete(token);
     }
   }
 
   clear(): void {
-    for (const token of this.selections.keys()) this.remove(token, true);
-  }
-
-  private remove(token: string, discard: boolean): void {
-    const selection = this.selections.get(token);
-    if (!selection) return;
-    this.selections.delete(token);
-    clearTimeout(selection.timer);
-    if (discard) this.discard?.(selection.value);
+    this.selections.clear();
   }
 }
 
@@ -81,6 +69,10 @@ export function resolveDesktopAppServerRequest(
 ): AppServerRequest {
   const request = AppServerRequestSchema.parse(value);
   assertLocalAppServerRequestBudget(request);
+  if (request.method === "harness/setup" &&
+      request.params.connectionId === LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID) {
+    throw new Error("The standalone Codex profile requires verified connection setup");
+  }
   if (request.method !== "workspace/grant") return request;
   if (!("selectionToken" in request.params)) {
     throw new Error("Desktop workspace grants require a picker selection");

@@ -6,6 +6,19 @@ import {
 } from "@legioncode/sdk";
 import { getBrainHttpBase } from "../../lib/platform-endpoints";
 
+// Bind the document to one verified account. A different owner gets a fresh
+// document so that queued work can never acquire the next session's identity.
+let owner: string | undefined;
+export function bindHostedAccount(id: string) {
+  if (owner && owner !== id) throw new Error("Account changed");
+  owner = id;
+}
+
+export function getHostedAccountId() {
+  if (!owner) throw new Error("Sign in before connecting GitHub repositories.");
+  return owner;
+}
+
 export function isGitMutationError(error: unknown): error is GitMutationError {
   return error instanceof GitMutationError;
 }
@@ -23,6 +36,10 @@ export function createHostedAppServerClient(
     clientVersion: import.meta.env.VITE_GIT_SHA || "0.1.0",
     transport: createAppServerHttpTransport({
       baseUrl: getBrainHttpBase(), credentials: "include", ...options,
+      requestHeaders: async envelope => {
+        const headers = await options.requestHeaders?.(envelope);
+        return owner ? { ...headers, "X-LegionCode-Account": owner } : headers ?? {};
+      },
     }),
   });
 }

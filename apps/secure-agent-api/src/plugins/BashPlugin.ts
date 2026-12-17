@@ -1,4 +1,4 @@
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import { z } from "zod";
 import { BashTool } from "../schemas/bash";
 import {

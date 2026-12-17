@@ -21,9 +21,11 @@ import {
 } from "./ProviderSettingsPort.js";
 import {
   BYOKPreference as ProviderPreference,
+  type BYOKCredentialConnectRequest,
+  ProviderConnectionConfig,
   ProviderRegistryEntry,
 } from "@repo/shared-types";
-import { ConnectProviderChooser, type ConnectProviderChooserProps } from "./ConnectProviderChooser.js";
+import { ConnectProviderChooser } from "./ConnectProviderChooser.js";
 import { ManageModelsDialog } from "./ManageModelsDialog.js";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 
@@ -48,53 +50,22 @@ export interface SharedProviderDialogProps extends ProviderDialogProps {
 
 export function SavedProviderAccess({
   access,
-  legacyImport,
 }: {
   access: ProviderSettingsPort["savedProviderAccess"];
-  legacyImport?: ProviderSettingsPort["legacyCredentialImport"];
 }) {
-  const count = access?.providerIds.length ?? 0;
+  if (!access) return null;
+  const count = access.providerIds.length;
   return (
-    <>
-      {access && (
-        <div className="ui-surface-section mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
-          <p>{count === 1 ? "1 saved provider" : `${count} saved providers`}</p>
-          <button
-            type="button"
-            className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-50"
-            disabled={access.pending}
-            onClick={() => void access.unlock()}
-          >
-            {access.pending ? "Unlocking…" : "Unlock saved providers"}
-          </button>
-        </div>
-      )}
-      <LegacyProviderImport action={legacyImport} />
-    </>
-  );
-}
-
-function LegacyProviderImport({
-  action,
-}: {
-  action: ProviderSettingsPort["legacyCredentialImport"];
-}) {
-  if (!action || (!action.available && !action.notice)) return null;
-  return (
-    <div className="ui-surface-section mb-4 flex flex-wrap items-center gap-3 px-4 py-3 text-sm">
-      {action.available && (
-        <button
-          type="button"
-          className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-50"
-          disabled={action.pending}
-          onClick={() => void action.importExisting()}
-        >
-          {action.pending ? "Importing keys…" : "Import existing keys"}
-        </button>
-      )}
-      {action.notice && (
-        <p role={action.notice.failed ? "alert" : "status"}>{action.notice.message}</p>
-      )}
+    <div className="ui-surface-section mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm">
+      <p>{count === 1 ? "1 saved provider" : `${count} saved providers`}</p>
+      <button
+        type="button"
+        className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-50"
+        disabled={access.pending}
+        onClick={() => void access.unlock()}
+      >
+        {access.pending ? "Unlocking…" : "Unlock saved providers"}
+      </button>
     </div>
   );
 }
@@ -217,9 +188,13 @@ export function SharedProviderDialog({
   /**
    * Core credential connection logic (extracted for reuse)
    */
-  const doConnect: ConnectProviderChooserProps["onConnect"] = async (
-    providerId, secret, label, config, cloudStorageConsent,
-  ) => {
+  const doConnect = async (
+    providerId: string,
+    secret: string,
+    labelValue: string,
+    config?: ProviderConnectionConfig,
+    cloudStorageConsent?: BYOKCredentialConnectRequest["cloudStorageConsent"],
+  ): Promise<void> => {
     setConnectError(null);
     setConnectSuccess(null);
 
@@ -233,9 +208,9 @@ export function SharedProviderDialog({
       await connectCredential({
         providerId,
         secret,
-        label: label || undefined,
+        label: labelValue || undefined,
         config,
-        ...(cloudStorageConsent === undefined ? {} : { cloudStorageConsent }),
+        cloudStorageConsent,
       });
 
       const providerName =
@@ -367,10 +342,7 @@ export function SharedProviderDialog({
         </div>
 
         <div className="overflow-auto px-7 pb-7">
-          <SavedProviderAccess
-            access={provider.savedProviderAccess}
-            legacyImport={provider.legacyCredentialImport}
-          />
+          <SavedProviderAccess access={provider.savedProviderAccess} />
           {status === "error" && error && (
             <div className="mb-4 bg-red-950/40 border border-red-800 px-4 py-3 text-red-200 text-sm space-y-1 rounded-lg">
               <p>{statusRecovery.message}</p>
@@ -381,14 +353,16 @@ export function SharedProviderDialog({
           )}
           <ConnectProviderChooser
             key={provider.credentialScopeKey}
-            credentialStorage={provider.credentialStorage}
             catalog={catalog}
             error={connectError}
             success={connectSuccess}
             isConnecting={isConnecting}
             presentation="plain"
             showTitle={false}
-            onConnect={doConnect}
+            credentialStorage={provider.credentialStorage}
+            onConnect={async (providerId, secret, label, config, consent) => {
+              await doConnect(providerId, secret, label || "", config, consent);
+            }}
             onErrorClear={() => setConnectError(null)}
           />
         </div>
@@ -537,12 +511,9 @@ export function SharedProviderDialog({
 
         {/* Content */}
         <div className="flex-1 overflow-auto">
-          {(provider.savedProviderAccess || provider.legacyCredentialImport) && (
+          {provider.savedProviderAccess && (
             <div className="px-6 pt-4">
-              <SavedProviderAccess
-                access={provider.savedProviderAccess}
-                legacyImport={provider.legacyCredentialImport}
-              />
+              <SavedProviderAccess access={provider.savedProviderAccess} />
             </div>
           )}
           {status === "error" && error && (
@@ -571,12 +542,14 @@ export function SharedProviderDialog({
             <div className="p-6">
               <ConnectProviderChooser
                 key={provider.credentialScopeKey}
-                credentialStorage={provider.credentialStorage}
                 catalog={catalog}
                 error={connectError}
                 success={connectSuccess}
                 isConnecting={isConnecting}
-                onConnect={doConnect}
+                credentialStorage={provider.credentialStorage}
+                onConnect={async (providerId, secret, label, config, consent) => {
+                  await doConnect(providerId, secret, label || "", config, consent);
+                }}
                 onErrorClear={() => setConnectError(null)}
               />
             </div>

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import type { IPlugin, LogCallback, PluginResult } from "../interfaces/types";
 import { GitHubTools } from "../schemas/github";
 

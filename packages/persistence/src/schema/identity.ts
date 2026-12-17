@@ -28,9 +28,7 @@ export const users = pgTable(
     }),
   },
   (table) => [
-    uniqueIndex("users_primary_email_idx")
-      .on(table.primaryEmail)
-      .where(sql`${table.primaryEmail} IS NOT NULL`),
+    index("users_email_idx").on(table.primaryEmail),
   ],
 );
 
@@ -58,6 +56,7 @@ export const accounts = pgTable(
       table.provider,
       table.providerAccountId,
     ),
+    uniqueIndex("accounts_user_provider_idx").on(table.userId, table.provider),
     index("accounts_user_id_idx").on(table.userId),
   ],
 );

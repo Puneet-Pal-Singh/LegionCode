@@ -90,13 +90,8 @@ export class ProviderConfigService {
           ? preferences.defaultCredentialId
           : undefined;
       },
-      async (input) => {
-        // This write path is entered only after connect verifies this consent version.
-        await options.credentialStore.reconnectCredential(
-          input,
-          options.preferenceStore,
-          CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
-        );
+      async (input, consent) => {
+        await options.credentialStore.reconnectCredential(input, options.preferenceStore, consent);
       },
     );
     this.credentialService = new ProviderCredentialService(
@@ -123,7 +118,8 @@ export class ProviderConfigService {
       return getAxisDiscoveredModels().find(model => model.id === modelId) ?? null;
     const cached = await this.options.modelCacheStore.getModelCache(selected);
     if (!cached || cached.providerId !== selected || Date.parse(cached.expiresAt) <= Date.now() || !Number.isFinite(Date.parse(cached.expiresAt))) return null;
-    return cached.models.find(model => model.id === modelId) ?? null;
+    const model = cached.models.find(model => model.id === modelId);
+    return model ? this.projectReasoningOptions(model) : null;
   }
 
   async getConnections(): Promise<ProviderConnectionsResponse> {
@@ -143,14 +139,26 @@ export class ProviderConfigService {
     await this.ensureStorageReady();
     let response: BYOKConnectResponse;
     try {
-      response = await this.credentialService.connect(request);
+      response = await this.credentialService.connect(request, request.cloudStorageConsent);
     } catch (error) {
-      await this.recordConnectFailure(request.providerId, toErrorCode(error));
+      await this.reportConnectFailure(request.providerId, toErrorCode(error));
       throw error;
     }
-    if (response.status !== "connected")
-      await this.recordConnectFailure(request.providerId);
+    if (response.status === "failed") await this.reportConnectFailure(request.providerId);
     return response;
+  }
+
+  private async reportConnectFailure(providerId: ProviderId, errorCode?: string): Promise<void> {
+    try {
+      await this.options.auditLog.appendAuditEvent({
+        eventType: "connect",
+        status: "failure",
+        providerId,
+        errorCode,
+      });
+    } catch {
+      console.warn("[provider/credential] Could not record failed Connect audit", { providerId });
+    }
   }
 
   async validate(request: BYOKValidateRequest): Promise<BYOKValidateResponse> {
@@ -268,7 +276,24 @@ export class ProviderConfigService {
     query: BYOKDiscoveredProviderModelsQuery,
   ): Promise<BYOKDiscoveredProviderModelsResponse> {
     await this.ensureStorageReady();
-    return this.getCatalogService().getDiscoveredModels(providerId, query);
+    const response = await this.getCatalogService().getDiscoveredModels(providerId, query);
+    return { ...response, models: response.models.map((model) => this.projectReasoningOptions(model)) };
+  }
+
+  private projectReasoningOptions(model: BYOKDiscoveredProviderModel): BYOKDiscoveredProviderModel {
+    const { capabilities } = model;
+    if (!capabilities?.reasoningEfforts) return model;
+
+    const transport = model.runtimeRoute?.transport;
+    const adapterFamily = transport === undefined
+      ? this.registryService.getProvider(model.providerId)?.adapterFamily
+      : undefined;
+    const supportsEffort = transport === undefined
+      ? adapterFamily !== "anthropic-native" && adapterFamily !== "google-native"
+      : transport === "openai-responses" || transport === "openai-chat-completions";
+    if (supportsEffort) return model;
+
+    return { ...model, capabilities: { ...capabilities, reasoningEfforts: undefined } };
   }
 
   async refreshDiscoveredModels(
@@ -369,19 +394,6 @@ export class ProviderConfigService {
       );
     }
     return this.catalogService;
-  }
-
-  private async recordConnectFailure(providerId: ProviderId, errorCode?: string): Promise<void> {
-    try {
-      await this.options.auditLog.appendAuditEvent({
-        eventType: "connect",
-        status: "failure",
-        providerId,
-        errorCode,
-      });
-    } catch {
-      console.warn("[provider/credential] Could not audit failed Cloud credential connection");
-    }
   }
 
   private getModelDiscoveryService() {

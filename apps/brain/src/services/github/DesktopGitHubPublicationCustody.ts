@@ -5,7 +5,6 @@ import { decryptToken } from "@legioncode/github-bridge";
 import { z } from "zod";
 import type { Env } from "../../types/ai";
 import { extractSessionToken, getAuthenticatedUserSession, hashSessionToken } from "../AuthService";
-import { hasPrivateAlphaAccess } from "../auth/PrivateAlphaAccessPolicy";
 import {
   DesktopGitHubPublicationTargetSchema,
   GitHubPublicationAccessDenied,
@@ -80,7 +79,7 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
       const cookie = extractSessionToken(request);
       const auth = await getAuthenticatedUserSession(request, this.env, { warnOnMissingCookie: false });
       if (!auth || !cookie) return desktopGitHubPublicationResponse(401, { error: "authentication_required" });
-      if (auth.userId !== input.userId || !hasPrivateAlphaAccess(auth.session.login, this.env))
+      if (auth.userId !== input.userId || !auth.cloudAccess || !auth.session.encryptedToken)
         return desktopGitHubPublicationResponse(403, { error: "access_denied" });
 
       const identity = {
@@ -123,6 +122,7 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
 
     try {
       const encryptedToken = auth.session.encryptedToken;
+      if (!encryptedToken) throw new GitHubPublicationAccessDenied();
       const oauthToken = await decryptToken(encryptedToken, this.env.GITHUB_TOKEN_ENCRYPTION_KEY);
       const requireCurrentSession = async () => {
         signal.throwIfAborted();
@@ -130,11 +130,11 @@ export class DesktopGitHubPublicationCustody extends DurableObject<Env> {
         const saved = current?.session.encryptedToken;
         if (!current || current.userId !== identity.userId || !saved ||
             saved.ciphertext !== encryptedToken.ciphertext || saved.iv !== encryptedToken.iv || saved.tag !== encryptedToken.tag ||
-            !hasPrivateAlphaAccess(current.session.login, this.env))
+            !current.cloudAccess)
           throw new GitHubPublicationAccessDenied();
       };
       const credential = await issueGitHubInstallationCredential({
-        configuration, target, oauthToken, sessionScopes: auth.session.githubScopes, env: this.env, signal,
+        configuration, target, oauthToken, sessionScopes: auth.session.githubScopes, signal,
         requireCurrentSession,
         beforeMint: async () => {
           if (!await this.change((old) => old?.phase === "reserved" && old.dueAt > Date.now() ? {

@@ -47,6 +47,8 @@ export function useThreadInputQueue(
   isMutationAllowed?: () => boolean,
 ) {
   const scopeKey = scope?.key ?? null;
+  const threadId = scope?.threadId;
+  const workspaceId = scope?.workspaceId;
   const binding = useMemo<QueueBinding>(() => ({ scopeKey, client }), [scopeKey, client]);
   const [snapshotState, setSnapshotState] = useState<{
     binding: QueueBinding;
@@ -57,7 +59,9 @@ export function useThreadInputQueue(
     value: string;
   } | null>(null);
   const bindingRef = useRef<QueueBinding | null>(binding);
-  const requestVersionRef = useRef(0);
+  const allowedRef = useRef(isMutationAllowed);
+  useLayoutEffect(() => { allowedRef.current = isMutationAllowed; }, [isMutationAllowed]);
+  const pendingRead = useRef<AbortController | null>(null);
   const snapshotRef = useRef<{
     binding: QueueBinding;
     value: ThreadInputQueueSnapshot;
@@ -79,33 +83,49 @@ export function useThreadInputQueue(
 
   useLayoutEffect(() => {
     bindingRef.current = binding;
-    requestVersionRef.current += 1;
     snapshotRef.current = null;
     return () => {
       if (bindingRef.current !== binding) return;
       bindingRef.current = null;
-      requestVersionRef.current += 1;
+      pendingRead.current?.abort();
+      pendingRead.current = null;
     };
   }, [binding]);
 
   const refresh = useCallback(async () => {
-    if (!scope || bindingRef.current !== binding) return null;
+    if (!threadId || !workspaceId || bindingRef.current !== binding) return null;
     const capturedBinding = binding;
-    const requestVersion = ++requestVersionRef.current;
+    // Only the list read is replaceable. Mutations keep their own lifetime.
+    pendingRead.current?.abort();
+    const controller = new AbortController();
+    pendingRead.current = controller;
     try {
       const next = await client.listThreadInputs({
         operation: "thread.input.list",
-        threadId: ThreadIdSchema.parse(scope.threadId),
-        workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+        threadId: ThreadIdSchema.parse(threadId),
+        workspaceId: WorkspaceScopeIdSchema.parse(workspaceId),
         ...(snapshotRef.current?.binding === capturedBinding
           ? { knownRevision: snapshotRef.current.value.revision }
           : {}),
-      });
+      }, { signal: controller.signal });
       if (
         bindingRef.current !== capturedBinding ||
-        requestVersionRef.current !== requestVersion
+        controller.signal.aborted
       ) {
         return null;
+      }
+      if (next.threadId !== threadId || next.workspaceId !== workspaceId) {
+        throw new Error("This queue belongs to another conversation.");
+      }
+      const current = snapshotRef.current?.value;
+      if (current && next.revision < current.revision) return current;
+      // Preserve image previews and live edit state across unchanged reads.
+      if (current && current.revision === next.revision &&
+          current.activeRunId === next.activeRunId && current.paused === next.paused &&
+          current.pauseReason === next.pauseReason &&
+          current.latestStarted?.receipt.runId === next.latestStarted?.receipt.runId) {
+        setErrorState(null);
+        return current;
       }
       const nextState = { binding: capturedBinding, value: next };
       setSnapshotState(nextState);
@@ -113,7 +133,7 @@ export function useThreadInputQueue(
       setErrorState(null);
       return next;
     } catch (requestError) {
-      if (bindingRef.current === capturedBinding && requestVersionRef.current === requestVersion) {
+      if (bindingRef.current === capturedBinding && !controller.signal.aborted) {
         setErrorState({
           binding: capturedBinding,
           value:
@@ -123,37 +143,52 @@ export function useThreadInputQueue(
         });
       }
       return null;
+    } finally {
+      if (pendingRead.current === controller) pendingRead.current = null;
     }
-  }, [binding, client, scope]);
+  }, [binding, client, threadId, workspaceId]);
 
   useEffect(() => {
-    if (!scope) return;
+    if (scopeKey === null) return;
     const timer = window.setTimeout(() => void refresh(), 0);
     return () => window.clearTimeout(timer);
-  }, [refresh, scope, invalidationKey]);
+  }, [refresh, scopeKey, invalidationKey]);
 
+  const waitingForStart = !activeTarget && hasPendingItems && !snapshot?.paused;
+  const shouldPoll = scopeKey !== null && Boolean(activeTarget || hasPendingItems);
   useEffect(() => {
-    if (!scope || (!activeTarget && !hasPendingItems)) return;
-    const timer = window.setInterval(() => void refresh(), 5_000);
-    const refreshOnFocus = () => {
-      if (document.visibilityState === "visible") void refresh();
+    if (!shouldPoll) return;
+    // Avoid overlapping reads on slow connections while a turn releases its workspace.
+    let stopped = false;
+    let timer: number | undefined;
+    const schedule = (delay: number) => {
+      window.clearTimeout(timer);
+      if (!stopped && !document.hidden) timer = window.setTimeout(poll, delay);
     };
+    const poll = async () => {
+      if (stopped || document.hidden) return;
+      if (!pendingRead.current) await refresh();
+      schedule(waitingForStart ? 1000 : 5000);
+    };
+    const refreshOnFocus = () => schedule(0);
+    schedule(waitingForStart ? 500 : 5000);
     window.addEventListener("focus", refreshOnFocus);
     window.addEventListener("online", refreshOnFocus);
     document.addEventListener("visibilitychange", refreshOnFocus);
     return () => {
-      window.clearInterval(timer);
+      stopped = true;
+      window.clearTimeout(timer);
       window.removeEventListener("focus", refreshOnFocus);
       window.removeEventListener("online", refreshOnFocus);
       document.removeEventListener("visibilitychange", refreshOnFocus);
     };
-  }, [activeTarget, hasPendingItems, refresh, scope]);
+  }, [shouldPoll, waitingForStart, refresh]);
 
   const runMutation = useCallback(
     async (
       action: () => Promise<ThreadInputReceipt>,
     ): Promise<ThreadInputReceipt | null> => {
-      if (!scope || bindingRef.current !== binding || isMutationAllowed?.() === false) return null;
+      if (!scope || bindingRef.current !== binding || allowedRef.current?.() === false) return null;
       const capturedBinding = binding;
       try {
         const receipt = await action();
@@ -178,11 +213,12 @@ export function useThreadInputQueue(
         return null;
       }
     },
-    [binding, refresh, scope, isMutationAllowed],
+    [binding, refresh, scope],
   );
 
   const update = useCallback(
-    (itemId: string, expectedVersion: number, text: string) => {
+    (itemId: string, expectedVersion: number, text: string,
+      configuration?: ThreadInputQueueSnapshot["items"][number]["configuration"]) => {
       if (!scope) return Promise.resolve(null);
       return runMutation(() =>
         client.updateThreadInput({
@@ -192,6 +228,7 @@ export function useThreadInputQueue(
           itemId,
           expectedVersion,
           content: { text },
+          ...(configuration ? { configuration } : {}),
         }),
       );
     },

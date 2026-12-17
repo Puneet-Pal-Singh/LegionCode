@@ -9,7 +9,6 @@ import {
   readGitHubPublicationJson,
 } from "./GitHubInstallationCredentials";
 import { getAuthenticatedUserSession, type UserSessionRecord } from "../AuthService";
-import { hasPrivateAlphaAccess } from "../auth/PrivateAlphaAccessPolicy";
 
 const requestUser = z.string().min(1).max(256).regex(/^[^\u0000-\u001f\u007f]+$/u);
 const positiveId = z.number().int().safe().positive();
@@ -60,9 +59,10 @@ export async function readDesktopGitHubPublication(
   input: ReadInput, request: Request, session: UserSessionRecord, env: Env,
 ): Promise<object> {
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]);
+  if (!session.encryptedToken) throw new GitHubPublicationAccessDenied();
   const oauthToken = await decryptToken(session.encryptedToken, env.GITHUB_TOKEN_ENCRYPTION_KEY);
   const repository = await readAuthorizedGitHubPublicationRepository({
-    destination: input, oauthToken, sessionScopes: session.githubScopes, env, signal,
+    destination: input, oauthToken, sessionScopes: session.githubScopes, signal,
   });
   const { target } = repository;
   const repoPath = "/repos/" + target.owner + "/" + target.name;
@@ -136,7 +136,7 @@ export async function readDesktopGitHubPublication(
   const original = session.encryptedToken;
   if (!current || current.userId !== session.userId || !saved ||
       saved.ciphertext !== original.ciphertext || saved.iv !== original.iv || saved.tag !== original.tag ||
-      !hasPrivateAlphaAccess(current.session.login, env))
+      !current.cloudAccess)
     throw new GitHubPublicationAccessDenied();
   signal.throwIfAborted();
   return result;

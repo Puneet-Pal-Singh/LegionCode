@@ -4,6 +4,7 @@
   "schemaSha256": "021462a9bacd117f4cd40c256a4888619d059cec6a65b795198d521ba660e554",
   "platforms": {
     "linux-x64": {
+      "binarySize": 320575976,
       "binarySha256": "cdcb45aaa01d0f14e298985e09465aebccd47f64ecd298aea44814af7b62bbda",
       "npmPackage": "@openai/codex@0.167.0-linux-x64",
       "npmIntegrity": "sha512-FNc7danfUng9Sp6w+Fh7kofNHHZpA6VMyNKWsWrS3OwHly69gywTWeiuwrUPXpJSho8Df4xqRsHfHRPzj7zYQg==",
@@ -13,6 +14,7 @@
       "installedFeatureAccepted": false
     },
     "darwin-arm64": {
+      "binarySize": 270815376,
       "binarySha256": "030316ecfbb41f4e7946e584b0063ef333b7a36cd312ba349f2f6869e39b62cc",
       "npmPackage": "@openai/codex@0.167.0-darwin-arm64",
       "npmTarball": "https://registry.npmjs.org/@openai/codex/-/codex-0.167.0-darwin-arm64.tgz",

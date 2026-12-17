@@ -180,6 +180,18 @@ export function projectTaskContext(input: {
   };
 }
 
+/** Freeze the boundary so new results stay intact until the next compaction. */
+export function olderToolResultBoundary(
+  task: TaskContextProjection,
+  recentBatches: number,
+): number {
+  for (let i = task.messages.length - 1; i >= task.activeTaskStartIndex; i--) {
+    if (task.messages[i]?.role !== "tool") continue;
+    if (--recentBatches === 0) return i;
+  }
+  return task.activeTaskStartIndex;
+}
+
 /** Restore only complete, typed tool transcript parts persisted by Brain. */
 export function restoreTaskToolMessage(input: {
   readonly role: string;

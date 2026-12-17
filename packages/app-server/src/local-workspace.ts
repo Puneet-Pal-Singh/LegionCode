@@ -70,6 +70,7 @@ export interface LocalWorkspaceExecutionBinding {
   readonly generation: number;
   readonly signal: AbortSignal;
   assertCurrent(): void;
+  assertReadCurrent(): Promise<void>;
   /** Retained authority only for authorized final settlement of the same admitted scope. */
   assertSettlementCurrent(): void;
 }
@@ -397,6 +398,11 @@ export class LocalWorkspaceService {
         signal,
         close: () => pin.close(),
         assertSettlementCurrent: () => pin.assertSettlementCurrent(),
+        assertReadCurrent: async () => {
+          await pin.assertPathCurrent();
+          await this.assertStoredGrantCurrent(stored, generation, signal);
+          pin.assertCurrent();
+        },
         assertCurrent: () => {
           pin.assertCurrent();
           this.assertGeneration(generation);

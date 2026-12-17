@@ -1,7 +1,12 @@
+import { DesktopMcpSettings } from "./DesktopMcpSettings";
+import { DesktopSkillsSettings } from "./DesktopSkillsSettings";
+import type { AppServerEnvironmentSnapshot, LocalTurnConfigurationOptions, LocalWorkspaceGrant } from "@repo/platform-protocol";
+import { DesktopEntireSettings } from "./DesktopEntireSettings";
+import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
+import { restoreBrowserPreferences } from "./browserPreferences";
 import {
   SharedSettingsDialog,
   ComposerSettingsSection,
-  HooksSettingsView,
   updateComposerPreferences,
   useComposerPreferences,
   HarnessConnectionSettings,
@@ -9,48 +14,91 @@ import {
   type SettingsSection,
 } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Thread } from "@repo/platform-protocol";
-import type { DesktopBuildInfo } from "../../shared/desktop-api";
+import { LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID, type DesktopBuildInfo } from "../../shared/desktop-api";
+import { LocalAgentActions } from "./DesktopLocalAgents";
+import type { OpenLocalAgent } from "./DesktopRightPanel";
+import { CatalogKind } from "../../shared/local-provider-profile";
+import { DesktopProviderProfile } from "./DesktopProviderProfile";
+import { refreshProfile, useLocalProfiles } from "./localProviderProfiles";
 import { DesktopArchivedSettings } from "./DesktopArchivedSettings";
-import { DesktopHostedAccount } from "./DesktopHostedAccount";
-import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
-import { DesktopProviderSetup } from "./DesktopProviderSetup";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
+
 interface Props {
+  localAgents?: { project: string; open: OpenLocalAgent };
   open: boolean;
   onClose: () => void;
   client: AppServerClient | null;
   ready: boolean;
+  environment?: AppServerEnvironmentSnapshot;
+  commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
+  skillsWorkspace: LocalWorkspaceGrant | null;
   harnessScope:
     | (NonNullable<HarnessConnectionSettingsProps["scope"]> & {
         client: AppServerClient;
         grantedAt: string;
+        projectName?: string;
       })
     | null;
   build: DesktopBuildInfo;
-  hostedAccount?: DesktopHostedAccountControls;
   initialSection?: SettingsSection;
-  providerDialogVariant?: "connect-only" | "manage-models-only" | null;
+  onChooseWorkspace?: () => void;
+  onOpenCloud?: () => void;
+  onBrowseWorktrees?: () => void;
   onUnarchiveThread?: (threadId: Thread["id"]) => Promise<void>;
-  onProviderCredentialsChanged: () => void;
 }
 
 export function DesktopSettingsDialog({
   open,
+  localAgents,
   onClose,
   client,
   ready,
+  skillsWorkspace, environment, commandExecution,
   harnessScope,
   initialSection = "general",
-  providerDialogVariant,
   onUnarchiveThread,
-  onProviderCredentialsChanged,
-  hostedAccount,
+  onChooseWorkspace,
+  onOpenCloud,
+  onBrowseWorktrees,
+  build,
 }: Props) {
-  const provider = useDesktopProviderSettings(ready ? client : null, open, onProviderCredentialsChanged);
+  const profiles = useLocalProfiles();
+  const loadInstalledHarnesses = useCallback(() => window.desktop.listInstalledHarnesses(),
+    [profiles.codex?.profile?.prefs.binary, profiles.opencode?.profile?.prefs.binary, profiles.claude?.profile?.prefs.binary, profiles.antigravity?.profile?.prefs.binary]);
+  const currentHarnessScope =
+    ready && harnessScope?.client === client ? harnessScope : null;
+  const provider = useDesktopProviderSettings(ready ? client : null, open);
+  const [closeRequested, setCloseRequested] = useState(false);
+  const requestClose = useCallback(() => {
+    if (provider.visibilityBusy) setCloseRequested(true);
+    else onClose();
+  }, [provider.visibilityBusy, onClose]);
+  // Closing invalidates the local preference scope and refreshes the composer.
+  useEffect(() => {
+    if (!closeRequested || (open && provider.visibilityBusy)) return;
+    setCloseRequested(false);
+    if (open && !provider.visibilitySaveError) onClose();
+  }, [closeRequested, open, provider.visibilityBusy, provider.visibilitySaveError, onClose]);
+  const localProfiles: HarnessConnectionSettingsProps["localProfiles"] = {};
+  for (const kind of CatalogKind.options) {
+    if (kind === "codex" && build.platform !== "darwin") continue;
+    localProfiles[kind] = options => <DesktopProviderProfile kind={kind} provider={provider}
+      setup={integration => <SignInAction verify={profiles[kind]?.catalog?.access === "verify"} kind={kind} chooseWorkspace={onChooseWorkspace} launch={localAgents ? () => {
+        if (!localAgents.open(kind, undefined, undefined, undefined, integration ?? true)) return false;
+        requestClose();
+        return true;
+      } : undefined} />}
+      arch={build.arch} {...options} chooseWorkspace={onChooseWorkspace}
+      saveProject={kind === "codex" && currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
+        workspaceId: currentHarnessScope.workspaceId,
+        environmentId: currentHarnessScope.environmentId,
+        grantedAt: currentHarnessScope.grantedAt,
+      }) : undefined} />;
+  }
   const preferences = useComposerPreferences();
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
@@ -67,13 +115,12 @@ export function DesktopSettingsDialog({
     },
     [harnessContainer],
   );
-  const currentHarnessScope =
-    ready && harnessScope?.client === client ? harnessScope : null;
   const harnessKey = JSON.stringify([
     currentHarnessScope?.workspaceId,
     currentHarnessScope?.environmentId,
     currentHarnessScope?.grantedAt,
   ]);
+  const mcpWorkspace = ready ? skillsWorkspace : null;
   return (
     <>
       {createPortal(
@@ -89,46 +136,71 @@ export function DesktopSettingsDialog({
               : null
           }
           placement="local"
-          active={harnessAttached && open && ready && !providerDialogVariant}
+          localActions={(kind, installed) => <LocalAgentActions kind={kind} installed={installed}
+            project={localAgents?.project} onOpen={localAgents ? () => {
+              if (!localAgents.open(kind)) return false;
+              requestClose();
+              return true;
+            } : undefined} />}
+          loadInstalledHarnesses={loadInstalledHarnesses}
+          openInstallGuide={kind => window.desktop.openAgentInstallGuide(kind)}
+          localCodexConnectionId={build.platform === "darwin" ? LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID : undefined}
+          localProfiles={localProfiles}
+          onRefreshProfiles={kind => {
+            if (kind === "opencode" || kind === "claude" || kind === "antigravity" || (kind === "codex" && build.platform === "darwin"))
+              void refreshProfile(kind, true);
+          }}
+          active={harnessAttached && open}
         />,
         harnessContainer,
       )}
-      {providerDialogVariant ? (
-        <DesktopProviderSetup
-          isOpen={open}
-          onClose={onClose}
-          variant={providerDialogVariant}
-          provider={provider}
-        />
-      ) : (
-        <SharedSettingsDialog
-          isOpen={open}
-          onClose={onClose}
-          initialSection={initialSection}
-          provider={provider}
-          generalScopeDescription="Model visibility is saved for the granted workspace. Provider routes are explicit and provider keys stay in your Desktop profile."
-          composerSettings={
-            <>
-              <DesktopHostedAccount controls={hostedAccount} />
-              <div ref={mountHarnessSettings} />
-              <ComposerSettingsSection
-                preferences={preferences}
-                onChange={updateComposerPreferences}
-              />
-            </>
-          }
-          archivedContent={
-            <DesktopArchivedSettings
-              client={client}
-              ready={ready && open}
-              onUnarchiveThread={onUnarchiveThread}
-            />
-          }
-          hooksContent={
-            <HooksSettingsView unavailableReason="Hook definition management is not available in this local environment. No hook has been enabled or executed by these settings." />
-          }
-        />
-      )}
+      <SharedSettingsDialog
+        isOpen={open}
+        onClose={requestClose}
+        initialSection={initialSection}
+        provider={provider}
+        agentConnections={<div ref={mountHarnessSettings} />}
+        generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
+        environment={{ kind: "local", name: skillsWorkspace?.displayName, status: environment,
+          commandExecution, chooseProject: onChooseWorkspace, openCloud: onOpenCloud }}
+        onBrowseWorktrees={onBrowseWorktrees}
+        gitAvailable
+        terminalAvailable
+        browserContent={<DesktopBrowserSettings />}
+        onRestoreBrowser={restoreBrowserPreferences}
+        composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
+        mcpContent={<DesktopMcpSettings
+          key={JSON.stringify([mcpWorkspace?.workspaceId, mcpWorkspace?.grantedAt])}
+          project={mcpWorkspace ? {
+            id: mcpWorkspace.workspaceId, name: mcpWorkspace.displayName || "Current project",
+          } : undefined}
+        />}
+        skillsContent={<DesktopSkillsSettings client={ready ? client : null} workspace={skillsWorkspace} />}
+        archivedContent={
+          <DesktopArchivedSettings
+            client={client}
+            ready={ready && open}
+            onUnarchiveThread={onUnarchiveThread}
+          />
+        }
+        hooksContent={
+          <DesktopEntireSettings key={harnessKey} scope={currentHarnessScope}
+            projectName={currentHarnessScope?.projectName} />
+        }
+      />
     </>
   );
+}
+
+function SignInAction({kind, launch, chooseWorkspace, verify}: {verify: boolean; kind: CatalogKind; launch?: () => boolean; chooseWorkspace?: () => void}) {
+  const [failed, setFailed] = useState(false);
+  const label = {codex: "Run codex login", claude: "Sign in with Claude Code", antigravity: verify ? "Verify Google account" : "Sign in with Google", opencode: "Connect via CLI"}[kind];
+  if (!launch) return <div className="lc-agent-buttons">
+    <p className="lp-description">Open a local project to sign in through the CLI.</p>
+    {chooseWorkspace && <button className="lc-key-action" type="button" onClick={chooseWorkspace}>Open folder</button>}
+  </div>;
+  return <>
+    <button className="lc-key-action lc-agent-primary" type="button" onClick={() => setFailed(!launch())}>{label}</button>
+    {failed && <p role="alert">Could not open the CLI. Check project access and available terminals.</p>}
+  </>;
 }

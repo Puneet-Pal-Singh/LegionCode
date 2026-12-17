@@ -10,12 +10,6 @@ const MAX_FIELDS = 32;
 const keyPattern = /^[A-Za-z0-9]{1,63}$/u;
 const digestPattern = /^[a-f0-9]{64}$/u;
 export type MacHostFields = Readonly<Record<string, string | Buffer>>;
-export const MAC_HOST_WORKTREE_PARENT_KEYS = [
-  "operationId", "actorUid", "workspaceId", "grantedAt", "grantGeneration", "repositoryIdentity",
-  "sourceDevice", "sourceInode", "sourceBirthtimeNs", "baseCommitSha",
-  "parentDevice", "parentInode", "parentBirthtimeNs",
-] as const;
-export type MacHostWorktreeParentFields = Readonly<Record<typeof MAC_HOST_WORKTREE_PARENT_KEYS[number], string>>;
 
 export class MacHostBrokerError extends Error {
   readonly code = "native_host_execution_unavailable";
@@ -30,10 +24,7 @@ export function encodeMacHostFrame(values: MacHostFields): Buffer {
   if (!entries.length || entries.length > MAX_FIELDS) throw new MacHostBrokerError("invalid_request", false);
   let length = 2;
   const fields = entries.map(([key, value]) => {
-    if (!keyPattern.test(key) || key === "rootFd" || key === "fenceFd" || key === "namespaceFd" || key === "parentFd" ||
-        key === "sourceFd" || key === "workspaceFenceFd" || key === "workspaceNamespaceFd" ||
-        key === "commonDirectoryFd" || key === "commonFenceFd")
-      throw new MacHostBrokerError("invalid_request", false);
+    if (!keyPattern.test(key) || key === "rootFd" || key === "fenceFd" || key === "namespaceFd") throw new MacHostBrokerError("invalid_request", false);
     const name = Buffer.from(key), bytes = typeof value === "string" ? Buffer.from(value) : value;
     if (bytes.length > MAC_HOST_MAX_FRAME) throw new MacHostBrokerError("request_too_large", false);
     length += 5 + name.length + bytes.length;
@@ -94,7 +85,7 @@ export function macHostCommandDigest(command: string, cwd: string): string {
 }
 
 /** Frozen canonical inspector receipt; never constructed from tool/renderer fields. */
-export function macHostMetadataFields(layout: NativeGitMetadataLayout) {
+export function macHostMetadataFields(layout: NativeGitMetadataLayout): Readonly<Record<string, string>> {
   const storage = layout.storage;
   if (!storage || storage.alternates !== "absent_or_empty" || storage.grafts !== "absent_or_empty" ||
       !/^gitstorage-v1(?::[0-9a-f]{1,16}){20}$/u.test(storage.identity)) throw new MacHostBrokerError("metadata_storage_unavailable", false);

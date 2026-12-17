@@ -1,9 +1,10 @@
-import { z } from "zod";
 import { LocalFilesystemWorkspaceIdentitySchema } from "./local-workspace-grant.js";
 import { LocalWorkspaceGrantRecords } from "./local-workspace-grants.js";
 import { readLocalOwnedThread } from "./local-thread-ownership.js";
 import { createHash } from "node:crypto";
-import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength } from "@repo/platform-protocol";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, APP_SERVER_PROTOCOL_VERSION, appServerJsonByteLength, HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
 import type Database from "better-sqlite3";
 import { EVENT_SCHEMA_VERSION, EventCursorSchema, type EventCursor, PlatformEventSchema, ThreadIdSchema, TurnIdSchema, UserIdSchema, WorkspaceIdSchema, type PlatformEvent } from "@repo/platform-protocol";
 import { TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol/conversation";
@@ -11,7 +12,7 @@ import { LifecycleEventSchema, type LifecycleEvent } from "@repo/platform-protoc
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
 import type { AppendEventInput } from "./types.js";
-import { readLocalThreadParents, readLocalThreadRuntimeSummary, type LocalThreadRuntimeScope } from "./local-thread-runtime-summary.js";
+import { readLocalThreadActivity, readLocalThreadParents, readLocalThreadRuntimeSummary, type LocalThreadRuntimeScope } from "./local-thread-runtime-summary.js";
 import { RuntimeCredentialReferenceSchema, type RuntimeCredentialReference } from "@repo/platform-protocol/private/runtime-credential-reference";
 import { LocalTurnArtifactScopeSchema } from "./local-turn-artifact-scope.js";
 
@@ -26,6 +27,11 @@ export type LocalTurnCredentialScope = {
   readonly userId: string; readonly workspaceId: string; readonly threadId: string;
   readonly runId: string; readonly turnId: string; readonly runAttemptId: string;
 };
+
+const NativeSelectionReceiptSchema = z.object({
+  selection: HarnessAdmissionSelectionSchema.refine((intent) => intent.selection === null),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
 
 const FolderAnchorSchema = z.object({
   version: z.literal(1),
@@ -46,6 +52,10 @@ const folderKey = (turnId: string, kind: "anchor" | "receipt") => `${folderPrefi
 function folderDigest(value: unknown): string {
   return createHash("sha256").update(createStableEventFingerprint(value)).digest("hex");
 }
+
+const READ_LAST_TURN_EVENT = `SELECT event_json FROM events
+  WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id
+  ORDER BY sequence DESC LIMIT 1`;
 
 /** Identity and references only: all product records remain in canonical events. */
 export class LocalTurnAdmissions {
@@ -116,10 +126,15 @@ export class LocalTurnAdmissions {
       throw new LocalPersistenceError("unavailable", "Atomic local admission requires the existing SQLite writer transaction");
     const candidate = TurnAdmissionSchema.parse(input);
     const fingerprint = requestFingerprint(candidate);
+    const nativeSelection = candidate.run.harnessSelection?.selection === null && !isDelegated(candidate)
+      ? candidate.run.harnessSelection : undefined;
     const existing = this.findRow(candidate.run.threadId, candidate.clientRequestId);
     if (existing) {
       if (existing.fingerprint !== fingerprint) throw new EventStoreError("idempotency_conflict", "Admission request key has different content or configuration");
-      return { admission: this.reconstruct(existing), newlyAdmitted: false };
+      const admission = this.reconstruct(existing);
+      if (nativeSelection && !isDeepStrictEqual(admission.run.harnessSelection, nativeSelection))
+        throw new EventStoreError("idempotency_conflict", "Admission request key has a different saved agent selection");
+      return { admission, newlyAdmitted: false };
     }
     const folder = candidate.run.executionCapability === "folder_read_only";
     if (folder !== (folderAnchor !== undefined) || (folder && (
@@ -150,8 +165,9 @@ export class LocalTurnAdmissions {
     if (credential && (isDelegated(candidate) || credential.providerId !== candidate.run.providerId))
       throw new EventStoreError("idempotency_conflict", "Credential reference does not match the Native admission");
     const prior = this.database.prepare("SELECT * FROM turn_admissions WHERE thread_id = ?").all(candidate.run.threadId) as AdmissionRow[];
+    const readLast = this.database.prepare(READ_LAST_TURN_EVENT);
     for (const row of prior) {
-      const last = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1").get(row.turn_id) as { event_json: string } | undefined;
+      const last = readLast.get(row.turn_id) as { event_json: string } | undefined;
       const event = last ? LifecycleEventSchema.parse(JSON.parse(last.event_json)) : null;
       if (event) this.assertLifecycleIdentity(event);
       if (!event || !["turn.completed", "turn.failed", "turn.interrupted"].includes(event.type)) {
@@ -179,7 +195,11 @@ export class LocalTurnAdmissions {
       producer: { kind: "runtime_kernel" as const, id: "local-admission" }, schemaVersion: EVENT_SCHEMA_VERSION as 1,
     };
     // These are envelopes for runtime-supplied canonical records, never lifecycle decisions.
-    const run = this.append({ ...base, type: "run.created", payload: { run: candidate.run }, idempotencyKey: `admission:${candidate.run.id}:run` });
+    // Older Desktop readers interpret any Run selection as delegated. Keep the
+    // existing Native event and admission index readable by those versions.
+    const persistedRun = { ...candidate.run };
+    if (nativeSelection) delete persistedRun.harnessSelection;
+    const run = this.append({ ...base, type: "run.created", payload: { run: persistedRun }, idempotencyKey: `admission:${candidate.run.id}:run` });
     const turn = this.append({ ...base, type: "turn.started", payload: { turn: candidate.turn }, idempotencyKey: `admission:${candidate.run.id}:turn` });
     const prompt = this.append({ ...base, type: "item.completed", payload: { item: candidate.userMessage }, idempotencyKey: `admission:${candidate.run.id}:prompt` });
     this.database.prepare(`INSERT INTO turn_admissions(thread_id,request_id,workspace_id,run_id,turn_id,run_attempt_id,item_id,fingerprint,run_event_id,turn_event_id,prompt_event_id,credential_acquisition_json)
@@ -188,6 +208,12 @@ export class LocalTurnAdmissions {
         credential === null ? null : JSON.stringify(credential));
     const saved = this.findRow(candidate.run.threadId, candidate.clientRequestId);
     if (!saved) throw corrupt("Admission receipt was not stored");
+    if (nativeSelection) {
+      this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)").run(nativeSelectionReceiptKey(saved), JSON.stringify({
+        selection: nativeSelection,
+        fingerprint: nativeSelectionFingerprint(saved, nativeSelection),
+      }));
+    }
     const admission = this.reconstruct(saved);
     this.onAdmitted?.(admission);
     return { admission, newlyAdmitted: true };
@@ -210,7 +236,7 @@ export class LocalTurnAdmissions {
   recordFolderClosure(input: TurnAdmission, anchor: LocalFolderAnchor, terminal: LifecycleEvent): void {
     this.database.transaction(() => {
       const saved = this.getByTurn(input.turn.id);
-      const row = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1")
+      const row = this.database.prepare(READ_LAST_TURN_EVENT)
         .get(input.turn.id) as { event_json: string } | undefined;
       if (!saved || saved.run.executionCapability !== "folder_read_only" ||
           folderDigest(saved) !== folderDigest(input) || folderDigest(this.readFolderAnchor(input.turn.id)) !== folderDigest(anchor) ||
@@ -279,6 +305,13 @@ export class LocalTurnAdmissions {
       for (const row of rows) yield reconstruct(row);
     }
     return readLocalThreadRuntimeSummary(this.database, scope, admissions());
+  }
+
+  readThreadActivity(scope: LocalThreadRuntimeScope) {
+    const row = this.database.prepare(`SELECT a.* FROM turn_admissions a
+      JOIN events e ON e.event_id = a.run_event_id WHERE a.thread_id = ?
+      ORDER BY e.insertion_order DESC LIMIT 1`).get(scope.threadId) as AdmissionRow | undefined;
+    return row ? readLocalThreadActivity(this.database, scope, this.reconstruct(row)) : undefined;
   }
 
   /** Private startup enumeration: records stay in their canonical event streams.
@@ -427,10 +460,15 @@ export class LocalTurnAdmissions {
         || event.runId !== row.run_id || event.scopeType !== "run" || event.scopeId !== row.run_id || event.producer.kind !== "runtime_kernel")) throw corrupt("Admission references have inconsistent identities");
       const admission = TurnAdmissionSchema.parse({ clientRequestId: row.request_id, run: run.payload.run, turn: turn.payload.turn,
         runAttemptId: row.run_attempt_id, userMessage: prompt.payload.item });
-      const lifecycleRows = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ?").iterate(row.turn_id) as Iterable<{ event_json: string }>;
+      const lifecycleRows = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id").iterate(row.turn_id) as Iterable<{ event_json: string }>;
       for (const saved of lifecycleRows) this.assertLifecycleIdentity(LifecycleEventSchema.parse(JSON.parse(saved.event_json)));
       if (admission.run.id !== row.run_id || admission.turn.id !== row.turn_id || admission.userMessage.id !== row.item_id || requestFingerprint(admission) !== row.fingerprint) throw corrupt("Admission fingerprint is inconsistent");
       this.parseCredentialAcquisition(row, admission);
+      const selectionReceipt = this.database.prepare("SELECT value FROM metadata WHERE key = ?")
+        .get(nativeSelectionReceiptKey(row)) as { value: string } | undefined;
+      const confirmed = selectionReceipt
+        ? restoreNativeSelection(admission, row, selectionReceipt.value)
+        : admission;
       const anchor = this.readFolderAnchor(admission.turn.id);
       if ((admission.run.executionCapability === "folder_read_only") !== (anchor !== null))
         throw corrupt("Folder admission anchor is inconsistent");
@@ -438,15 +476,15 @@ export class LocalTurnAdmissions {
         .get(folderKey(admission.turn.id, "receipt")) as { value: string } | undefined;
       if (receiptRow) {
         const receipt = FolderReceiptSchema.parse(JSON.parse(receiptRow.value));
-        const terminalRow = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1")
+        const terminalRow = this.database.prepare(READ_LAST_TURN_EVENT)
           .get(admission.turn.id) as { event_json: string } | undefined;
         const terminal = terminalRow && LifecycleEventSchema.parse(JSON.parse(terminalRow.event_json));
         if (!anchor || !terminal || !["turn.completed", "turn.failed", "turn.interrupted"].includes(terminal.type) ||
-            receipt.admissionSha256 !== folderDigest(admission) || receipt.terminalSha256 !== folderDigest(terminal) ||
+            receipt.admissionSha256 !== folderDigest(confirmed) || receipt.terminalSha256 !== folderDigest(terminal) ||
             folderDigest(receipt.anchor) !== folderDigest(anchor))
           throw corrupt("Folder resource settlement is inconsistent");
       }
-      return admission;
+      return confirmed;
     } catch { throw corrupt("Admission index does not match canonical history"); }
   }
 
@@ -462,6 +500,17 @@ export class LocalTurnAdmissions {
   }
 }
 
+function nativeSelectionReceiptKey(row: AdmissionRow): string {
+  return `local_native_admission_selection_v1:${row.run_event_id}`;
+}
+
+function nativeSelectionFingerprint(row: AdmissionRow, selection: HarnessAdmissionSelection): string {
+  return createHash("sha256").update(createStableEventFingerprint({
+    runEventId: row.run_event_id, attemptId: row.run_attempt_id, requestId: row.request_id,
+    admissionFingerprint: row.fingerprint, selection,
+  })).digest("hex");
+}
+
 function requestFingerprint({ run, turn, userMessage }: TurnAdmission): string {
   return createHash("sha256").update(createStableEventFingerprint({
     workspaceId: run.workspaceId, threadId: run.threadId, userId: run.userId,
@@ -473,6 +522,15 @@ function requestFingerprint({ run, turn, userMessage }: TurnAdmission): string {
 }
 function corrupt(message: string): LocalPersistenceError { return new LocalPersistenceError("corrupt", message); }
 function isDelegated(admission: TurnAdmission): boolean {
-  return ("harnessSelection" in admission.run && admission.run.harnessSelection !== undefined) ||
+  return admission.run.harnessSelection?.selection != null ||
     (admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection !== undefined);
+}
+
+function restoreNativeSelection(admission: TurnAdmission, row: AdmissionRow, receipt: string): TurnAdmission {
+  const { selection, fingerprint } = NativeSelectionReceiptSchema.parse(JSON.parse(receipt));
+  if (admission.run.harnessSelection !== undefined || isDelegated(admission) ||
+      fingerprint !== nativeSelectionFingerprint(row, selection)) {
+    throw corrupt("Saved Native agent selection does not match the admission");
+  }
+  return { ...admission, run: { ...admission.run, harnessSelection: selection } };
 }

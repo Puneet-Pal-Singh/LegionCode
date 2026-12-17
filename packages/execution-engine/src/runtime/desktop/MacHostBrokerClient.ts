@@ -1,3 +1,4 @@
+import type { LocalHostCommandAuthority } from "./LocalHostCommandWorker.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fstatSync, lstatSync, realpathSync } from "node:fs";
@@ -7,10 +8,10 @@ import type { NativeGitMetadataLayout } from "./NativeFilesystemBridge.js";
 import type { LocalTurnAttemptIdentity } from "./LocalReadOnlyTurnExecutor.js";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
 import {
-  MAC_HOST_BROKER_ABI, MAC_HOST_MAX_FRAME, MAC_HOST_WORKTREE_PARENT_KEYS, MacHostBrokerError,
+  MAC_HOST_BROKER_ABI, MAC_HOST_MAX_FRAME, MacHostBrokerError,
   decodeMacHostFrame, encodeMacHostFrame, macHostCommandDigest,
   macHostDigest, macHostNumber, macHostScopeDigest, macHostText, macHostMetadataFields, macHostMetadataDigest,
-  type MacHostFields, type MacHostWorktreeParentFields,
+  type MacHostFields,
 } from "./MacHostBrokerProtocol.js";
 
 type Reply = ReadonlyMap<string, Buffer>;
@@ -119,15 +120,6 @@ export interface MacHostCommandResource {
   onPhysicalWriterReleased(receipt: MacHostPhysicalWriterReleaseReceipt): Promise<void>;
 }
 
-type WorktreeSourceWriters = Readonly<{
-  workspaceFence: FileHandle;
-  namespaceDirectory: FileHandle;
-  commonDirectoryFd: number;
-  commonFenceFd: number;
-  metadataLayout: NativeGitMetadataLayout;
-}>;
-type WorktreeBridgePins = Readonly<{ directory: FileHandle; writers?: WorktreeSourceWriters }>;
-
 /** Original bridge lifetime. Requests are serialized and every original reply is
  * consumed. No reconnect/retry can create another command or prepared scope. */
 class Bridge {
@@ -138,15 +130,9 @@ class Bridge {
   private tail: Promise<unknown> = Promise.resolve();
   private failure: MacHostBrokerError | null = null;
   private ended = false;
-  constructor(options: MacHostBrokerOptions, root?: FileHandle, fence?: FileHandle, namespace?: FileHandle,
-    worktree?: WorktreeBridgePins) {
+  constructor(options: MacHostBrokerOptions, root?: FileHandle, fence?: FileHandle, namespace?: FileHandle) {
     const stdio: Array<"pipe" | "ignore" | number> = ["pipe", "pipe", "pipe", "ignore", "ignore"];
-    if (worktree && !root && !fence && !namespace) {
-      stdio.push(worktree.directory.fd);
-      if (worktree.writers) stdio.push(worktree.writers.workspaceFence.fd, worktree.writers.namespaceDirectory.fd,
-        worktree.writers.commonDirectoryFd, worktree.writers.commonFenceFd);
-    } else if (worktree) throw new MacHostBrokerError("invalid_original_authority", false);
-    else if (root && fence && namespace) stdio.push(root.fd, fence.fd, namespace.fd);
+    if (root && fence && namespace) stdio.push(root.fd, fence.fd, namespace.fd);
     else if (!root && !fence && namespace) stdio.push("ignore", "ignore", namespace.fd);
     else if (root || fence) throw new MacHostBrokerError("invalid_original_authority", false);
     this.process = spawn(options.bridgePath, ["--bridge", options.serviceCodeRequirement], {
@@ -209,23 +195,6 @@ class Bridge {
   }
 }
 
-const WORKTREE_PARENT_OBSERVATION_MS = 5_000;
-const WORKTREE_PARENT_CLOSE_MS = 1_000;
-// A timeout can release the caller's wait, never ownership of a still-live
-// original bridge. Retain its exact borrowed handle alongside that bridge.
-const unsettledWorktreeBridges = new Set<Readonly<{
-  bridge: Bridge;
-  pins: WorktreeBridgePins;
-}>>();
-
-function assertWorktreeDirectory(directory: FileHandle, fields: MacHostWorktreeParentFields, side: "source" | "parent"): void {
-  const observed = fstatSync(directory.fd, { bigint: true });
-  if (!observed.isDirectory() || observed.uid.toString() !== fields.actorUid ||
-      observed.dev.toString() !== fields[`${side}Device`] || observed.ino.toString() !== fields[`${side}Inode`] ||
-      observed.birthtimeNs.toString() !== fields[`${side}BirthtimeNs`])
-    throw new MacHostBrokerError("invalid_original_authority", false);
-}
-
 function validateOptions(options: MacHostBrokerOptions): MacHostBrokerOptions {
   if (process.platform !== "darwin" || !isAbsolute(options.bridgePath) ||
       realpathSync(options.bridgePath) !== options.bridgePath || !options.serviceCodeRequirement ||
@@ -254,7 +223,7 @@ export type MacHostSetupDescription = Readonly<{
 export type MacHostSetupObservation = Readonly<
   { state: "not_started" } |
   { state: "running" | "awaiting_bridge" | "passed" | "cancelled" | "unknown";
-    generation: string; qualificationId: string; stage: string; receiptSHA256: string | null }
+    generation: string; qualificationId: string; stage: string; receiptSHA256: string | null; codexProbeQualified?: true }
 >;
 /** Deny-only setup admission observation, never a permit or qualified runtime. */
 export type MacHostReauthorizationSealObservation = Readonly<{
@@ -336,20 +305,38 @@ export class MacHostBrokerSetupClient {
     }
     throw new MacHostBrokerError("original_setup_bridge_disconnect_unconfirmed", true);
   }
-  status(input: { generation: string; qualificationId: string }): Promise<MacHostSetupObservation> {
-    return this.observe("setupQualificationStatus", input);
+  async status(input: { generation: string; qualificationId: string }): Promise<MacHostSetupObservation> {
+    this.digest(input.generation); this.digest(input.qualificationId);
+    const inspect = await this.exchange("setupQualificationStatus", input, (reply) => {
+      const observation = this.checkedObservation(reply, input);
+      const frame = reply.get("codexInitialize");
+      if (frame === undefined) return { observation };
+      try {
+        const text = new TextDecoder("utf-8", { fatal: true }).decode(frame);
+        if (!isProtectedCodexInitializeResponse(JSON.parse(text), macHostText(reply, "codexHome")))
+          return { observation, rejected: true };
+        return { observation, outputSHA256: createHash("sha256").update(frame).digest("hex") };
+      } catch {
+        return { observation, rejected: true };
+      }
+    });
+    if (inspect.rejected) return this.cancel(input);
+    if (!inspect.outputSHA256) return inspect.observation;
+    return this.exchange("setupQualificationCodexEOF", { ...input, outputSHA256: inspect.outputSHA256 },
+      (reply) => this.checkedObservation(reply, input));
   }
   cancel(input: { generation: string; qualificationId: string }): Promise<MacHostSetupObservation> {
     return this.observe("setupQualificationCancel", input);
   }
   private observe(operation: string, input: { generation: string; qualificationId: string }): Promise<MacHostSetupObservation> {
     this.digest(input.generation); this.digest(input.qualificationId);
-    return this.exchange(operation, input, (reply) => {
-      const observation = this.observation(reply);
-      if (observation.state !== "not_started" && (observation.generation !== input.generation || observation.qualificationId !== input.qualificationId))
-        throw new MacHostBrokerError("setup_identity_changed", true);
-      return observation;
-    });
+    return this.exchange(operation, input, (reply) => this.checkedObservation(reply, input));
+  }
+  private checkedObservation(reply: Reply, input: { generation: string; qualificationId: string }): MacHostSetupObservation {
+    const observation = this.observation(reply);
+    if (observation.state !== "not_started" && (observation.generation !== input.generation || observation.qualificationId !== input.qualificationId))
+      throw new MacHostBrokerError("setup_identity_changed", true);
+    return observation;
   }
   private digest(value: string): void {
     if (typeof value !== "string" || value.length !== 64 || !/^[a-f0-9]{64}$/u.test(value))
@@ -364,15 +351,24 @@ export class MacHostBrokerSetupClient {
     if (state === "unknown" && code === "setupQualificationNotStarted" && !additional.length) {
       this.validate(reply, ["version", "state", "code"]); return Object.freeze({ state: "not_started" });
     }
-    this.validate(reply, ["version", "state", "code", "generation", "qualificationId", "stage", "receiptSHA256", ...additional]);
+    const stage = macHostText(reply, "stage", 40);
+    const frame = reply.get("codexInitialize");
+    const codexQualified = reply.has("codexProbeQualified");
+    if ((frame !== undefined && (state !== "setupRunning" || stage !== "codexInitialize" || !frame.length || frame.length > 4096)) ||
+        (codexQualified && (state !== "setupPassed" || macHostText(reply, "codexProbeQualified", 5) !== "true")))
+      throw new MacHostBrokerError("invalid_codex_setup_reply", true);
+    this.validate(reply, ["version", "state", "code", "generation", "qualificationId", "stage", "receiptSHA256",
+      ...(frame === undefined ? [] : ["codexInitialize", "codexHome"]),
+      ...(codexQualified ? ["codexProbeQualified"] : []), ...additional]);
     const states = { setupRunning: "running", setupAwaitingBridge: "awaiting_bridge", setupPassed: "passed", setupCancelled: "cancelled", unknown: "unknown" } as const;
     if (!(state in states) || (state === "unknown" ? code !== "qualificationRecoveryRequired" : code !== "okay")) throw new MacHostBrokerError(code, true);
-    const receipt = macHostDigest(reply, "receiptSHA256"), stage = macHostText(reply, "stage", 40);
-    const stages = ["history", "acquiringWriter", "inspectingMetadata", "networkControl", "packageTest", "packageBuild", "checkingStop", "closing", "awaitingBridge", "passed", "cancelled", "recoveryRequired"];
+    const receipt = macHostDigest(reply, "receiptSHA256");
+    const stages = ["history", "acquiringWriter", "inspectingMetadata", "networkControl", "packageTest", "packageBuild", "codexInitialize", "checkingStop", "closing", "awaitingBridge", "passed", "cancelled", "recoveryRequired"];
     if (!stages.includes(stage) || (state === "setupPassed" ? /^0+$/u.test(receipt) || stage !== "passed" : !/^0+$/u.test(receipt)))
       throw new MacHostBrokerError("invalid_setup_receipt", true);
     return Object.freeze({ state: states[state as keyof typeof states], generation: macHostDigest(reply, "generation"),
-      qualificationId: macHostDigest(reply, "qualificationId"), stage, receiptSHA256: state === "setupPassed" ? receipt : null });
+      qualificationId: macHostDigest(reply, "qualificationId"), stage, receiptSHA256: state === "setupPassed" ? receipt : null,
+      ...(codexQualified ? { codexProbeQualified: true as const } : {}) });
   }
   private async exchange<T>(operation: string, fields: Readonly<Record<string, string>>, decode: (reply: Reply) => T,
     namespace?: FileHandle): Promise<T> {
@@ -385,7 +381,8 @@ export class MacHostBrokerSetupClient {
 /** Obtained only from the actual authenticated installed service. This check is
  * observational: no account, UID, file ACL, workspace or command is created. */
 export class MacHostBrokerClient {
-  private constructor(private readonly options: MacHostBrokerOptions, readonly generation: string) {}
+  private constructor(private readonly options: MacHostBrokerOptions, readonly generation: string,
+    readonly codexProbeAvailable: boolean) {}
   /** Installed setup only; never relaxes the normal ready-required connect. */
   static setup(input: MacHostBrokerOptions): MacHostBrokerSetupClient { return MacHostBrokerSetupClient.create(input); }
   static async connect(input: MacHostBrokerOptions): Promise<MacHostBrokerClient> {
@@ -397,7 +394,7 @@ export class MacHostBrokerClient {
         throw new MacHostBrokerError("host_setup_required", false);
       }
       const generation = macHostDigest(reply, "generation");
-      return new MacHostBrokerClient(options, generation);
+      return new MacHostBrokerClient(options, generation, reply.get("codexProbe")?.equals(Buffer.from("true")) === true);
     } finally { await bridge.end(); }
   }
   /** Fresh cleanup transport. No original promise or execution handle is reused. */
@@ -466,116 +463,43 @@ export class MacHostBrokerClient {
       await bridge.end();
     }
   }
-  /** One private observation per process. Only the broker joins original FDs.
-   * Trusted Main supplies the nonce. This reserves no writer, UID or ACL. */
-  async observeWorktreePair(input: {
-    readonly directory: FileHandle;
-    readonly joinNonce: string;
-    readonly fields: MacHostWorktreeParentFields;
-  } & ({ readonly side: "source"; readonly writers: WorktreeSourceWriters } | { readonly side: "parent" })): Promise<void> {
-    const { side, directory, joinNonce, fields } = input;
-    if (!/^[0-9a-f]{64}$/u.test(joinNonce) || /^0+$/u.test(joinNonce))
-      throw new MacHostBrokerError("invalid_original_authority", false);
-    assertWorktreeDirectory(directory, fields, side);
-    const { request, expected } = this.worktreeRequest(fields);
-    const joinSHA256 = createHash("sha256").update("LegionCode/observe-worktree-pair/v1\0")
-      .update(joinNonce).update("\0").update(expected).update("\0").digest("hex");
-    const exchange = { ...request, operation: "observeWorktreeWriters", side, joinNonce };
-    if (input.side === "parent") return this.observeWorktreeRequest(exchange, expected, { directory }, joinSHA256);
-    const writers = input.writers;
-    const metadata = macHostMetadataFields(writers.metadataLayout);
-    const metadataSHA256 = macHostMetadataDigest(metadata);
-    const descriptors = [writers.workspaceFence.fd, writers.namespaceDirectory.fd, writers.commonDirectoryFd, writers.commonFenceFd];
-    if (new Set([directory.fd, ...descriptors]).size !== descriptors.length + 1)
-      throw new MacHostBrokerError("invalid_original_authority", false);
-    const identity = createHash("sha256").update("LegionCode/worktree-writer-observation/v1\0")
-      .update(joinSHA256).update("\0").update(metadataSHA256).update("\0");
-    for (const [index, fd] of descriptors.entries()) {
-      const stat = fstatSync(fd, { bigint: true });
-      if ((index === 1 || index === 2 ? !stat.isDirectory() : !stat.isFile()) || stat.uid.toString() !== fields.actorUid)
-        throw new MacHostBrokerError("invalid_original_authority", false);
-      identity.update(`${stat.dev}:${stat.ino}\0`);
-    }
-    return this.observeWorktreeRequest({ ...exchange, metadataSHA256, commonDirectory: metadata.commonDirectory },
-      expected, { directory, writers }, joinSHA256, identity.digest("hex"));
-  }
-
-  private worktreeRequest(fields: MacHostWorktreeParentFields): { request: Record<string, string>; expected: string } {
-    const request: Record<string, string> = {
-      ...base("observeWorktreeParent", this.generation),
-      policy: this.options.expectedPolicySHA256, policyGeneration: this.options.expectedPolicyGeneration,
-    };
-    for (const key of MAC_HOST_WORKTREE_PARENT_KEYS) request[key] = fields[key];
-    const digest = createHash("sha256").update("LegionCode/observe-worktree-parent/v1\0");
-    for (const value of Object.values(request)) digest.update(value).update("\0");
-    return { request, expected: digest.digest("hex") };
-  }
-
-  private async observeWorktreeRequest(request: Record<string, string>, expected: string,
-    pins: WorktreeBridgePins, joinSHA256: string, writerSHA256?: string): Promise<void> {
-    const bridge = new Bridge(this.options, undefined, undefined, undefined, pins);
-    const timeout = new MacHostBrokerError("worktree_parent_observation_timeout", true);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let nativeSettled = false;
-    const original = (async () => {
-      try {
-        const reply = await bridge.request(request);
-        try {
-          if (response(reply) !== "parentIdentityObserved" || reply.size !== 7 ||
-              macHostDigest(reply, "generation") !== this.generation ||
-              macHostDigest(reply, "observationSHA256") !== expected ||
-              macHostDigest(reply, "joinSHA256") !== joinSHA256)
-            throw new MacHostBrokerError("invalid_worktree_parent_observation", true);
-          const writerIdentity = macHostDigest(reply, "writerObservationSHA256");
-          if (writerSHA256 && writerIdentity !== writerSHA256)
-            throw new MacHostBrokerError("invalid_worktree_writer_observation", true);
-          nativeSettled = true;
-        } catch (error) {
-          // An explicit signed refusal is settled. A malformed reply or lost
-          // daemon acknowledgment still leaves the duplicate loans unknown.
-          if (error instanceof MacHostBrokerError && !error.outcomeUnknown) {
-            if (reply.size !== 3 || macHostText(reply, "state", 40) !== "unavailable")
-              throw new MacHostBrokerError("invalid_worktree_parent_observation", true);
-            nativeSettled = true;
-          }
-          throw error;
-        }
-      } finally {
-        await bridge.end();
-      }
-    })();
+  /** Called only with authority borrowed from the original workspace writer. */
+  async probeProtectedCodex(authority: LocalHostCommandAuthority, commandId: string): Promise<void> {
+    if (!this.codexProbeAvailable) throw new MacHostBrokerError("codex_probe_unavailable", false);
+    const { signal } = authority;
+    signal.throwIfAborted();
+    await authority.assertCurrent();
+    const metadataLayout = await authority.readMetadataLayout({ signal, purpose: "mutation" });
+    signal.throwIfAborted();
+    await authority.assertCurrent();
+    const resource = this.createAttempt({ attempt: authority.attempt, rootDirectory: authority.rootDirectory,
+      writerLease: authority.writerLease, namespaceDirectory: authority.namespaceDirectory, metadataLayout });
     try {
-      await Promise.race([original, new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(timeout), WORKTREE_PARENT_OBSERVATION_MS);
-      })]);
+      authority.trackHostResource(resource);
     } catch (error) {
-      if (error !== timeout) throw error;
-      const loan = Object.freeze({ bridge, pins });
-      unsettledWorktreeBridges.add(loan);
-      const closed = bridge.closed.then(() => {
-        unsettledWorktreeBridges.delete(loan);
-        return true;
-      });
-      // This dedicated bridge only observes directories. Closing it cannot
-      // stop a Turn, a worktree mutation, or the protected service itself.
-      try { bridge.process.kill("SIGKILL"); } catch { /* Wait for original close. */ }
-      let closeTimer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const bridgeClosed = await Promise.race([closed, new Promise<false>((resolve) => {
-          closeTimer = setTimeout(() => resolve(false), WORKTREE_PARENT_CLOSE_MS);
-        })]);
-        throw new MacHostBrokerError(timeout.reason, !bridgeClosed || !nativeSettled);
-      } finally {
-        clearTimeout(closeTimer);
-      }
+      await resource.seal();
+      throw error;
+    }
+    const stop = () => { void resource.seal().catch(() => authority.markUnknown()); };
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      signal.throwIfAborted();
+      await resource.initializeProtectedCodex(commandId, metadataLayout);
+      signal.throwIfAborted();
+      await authority.assertCurrent();
     } finally {
-      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      await resource.seal().catch((error: unknown) => {
+        authority.markUnknown();
+        throw error;
+      });
+      if (!resource.quiescent) authority.markUnknown();
     }
   }
 
   /** Caller registers this resource with the original lease BEFORE execute(). */
   createAttempt(input: { attempt: LocalTurnAttemptIdentity; rootDirectory: FileHandle; writerLease: FileHandle; namespaceDirectory: FileHandle; metadataLayout: NativeGitMetadataLayout }): MacHostCommandAttempt {
-    return new MacHostCommandAttempt(this.options, this.generation, input);
+    return new MacHostCommandAttempt(this.options, this.generation, input, this.codexProbeAvailable);
   }
 }
 
@@ -604,7 +528,8 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
   private cleanupReceipt: string | null = null;
   private slotGeneration: bigint | null = null;
   constructor(private readonly options: MacHostBrokerOptions, private readonly generation: string,
-    private readonly input: { attempt: LocalTurnAttemptIdentity; rootDirectory: FileHandle; writerLease: FileHandle; namespaceDirectory: FileHandle; metadataLayout: NativeGitMetadataLayout }) {
+    private readonly input: { attempt: LocalTurnAttemptIdentity; rootDirectory: FileHandle; writerLease: FileHandle; namespaceDirectory: FileHandle; metadataLayout: NativeGitMetadataLayout },
+    private readonly codexProbeAvailable = false) {
     const root = fstatSync(input.rootDirectory.fd, { bigint: true }), fence = fstatSync(input.writerLease.fd, { bigint: true });
     const namespace = fstatSync(input.namespaceDirectory.fd, { bigint: true });
     if (!root.isDirectory() || !fence.isFile() || !namespace.isDirectory()) throw new MacHostBrokerError("invalid_original_authority", false);
@@ -622,6 +547,26 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
 
   execute(commandId: string, command: string, cwd: string, metadataLayout: NativeGitMetadataLayout,
     onOutput?: (delta: string) => Promise<void>): Promise<LocalProcessOutput> {
+    return this.runOriginalCommand(commandId, command, cwd, metadataLayout, onOutput, false);
+  }
+
+  /** Credentialless transport qualification. The broker supplies the only
+   * permitted frame and launch arguments, and the original resource owns Stop. */
+  async initializeProtectedCodex(commandId: string, metadataLayout: NativeGitMetadataLayout): Promise<void> {
+    if (!this.codexProbeAvailable) throw new MacHostBrokerError("codex_probe_unavailable", false);
+    try {
+      const probe = await this.runOriginalCommand(
+        commandId, "LegionCode:CodexInitialize", ".", metadataLayout, undefined, true,
+      );
+      if (!probe.outputClosed || probe.exitCode !== 0 || probe.signal || probe.timedOut || probe.truncated)
+        throw new MacHostBrokerError("codex_probe_unconfirmed", true);
+    } finally {
+      await this.seal();
+    }
+  }
+
+  private runOriginalCommand(commandId: string, command: string, cwd: string, metadataLayout: NativeGitMetadataLayout,
+    onOutput: ((delta: string) => Promise<void>) | undefined, codexProbe: boolean): Promise<LocalProcessOutput> {
     if (this.sealed || this.unknown || this.command) return Promise.reject(new MacHostBrokerError("command_owner_unavailable", this.unknown));
     if (!commandId || commandId.length > 256 || !command || Buffer.byteLength(command) > 500 ||
         Buffer.byteLength(cwd) > 500 || command.includes("\0") || cwd.includes("\0")) return Promise.reject(new MacHostBrokerError("invalid_command", false));
@@ -654,7 +599,9 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
       await this.prepare();
       if (this.sealed) throw new MacHostBrokerError("attempt_sealed", false);
       const digest = macHostCommandDigest(command, cwd);
-      const prepared = await this.scoped("prepareCommand", { commandId, command, cwd, ...metadataFields });
+      const prepared = codexProbe
+        ? await this.scoped("prepareCodexProbe", { commandId, ...metadataFields })
+        : await this.scoped("prepareCommand", { commandId, command, cwd, ...metadataFields });
       if (macHostText(prepared, "state", 40) === "busy") {
         // Only this authenticated, exact-request rejection proves that prepare
         // made no command or access-journal effects. A lost/malformed reply
@@ -671,7 +618,10 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
       if (this.readScope(prepared) !== "prepared" || macHostText(prepared, "commandId", 256) !== commandId ||
           macHostDigest(prepared, "commandDigest") !== digest) throw new MacHostBrokerError("command_identity_changed", true);
       /* No automatic retry, including response loss at this exact start barrier. */
-      this.readScope(await this.scoped("releaseCommand", { commandId, commandDigest: digest }));
+      const terminalIdentity = { commandId, commandDigest: digest };
+      if (this.sealed) throw new MacHostBrokerError("attempt_sealed", false);
+      this.readScope(await this.scoped(codexProbe ? "releaseCodexProbe" : "releaseCommand", terminalIdentity));
+      let codexInputClosed = false;
       for (;;) {
         const reply = await this.scoped("scopeStatus"), state = this.readScope(reply);
         if (state === "unknown") throw new MacHostBrokerError("resource_recovery_required", true);
@@ -693,13 +643,24 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
           prefixes[channel] = Buffer.from(next);
           await forward(text);
         }
+        if (codexProbe && !codexInputClosed && !this.sealed && state === "running") {
+          const newline = prefixes.stdout.indexOf(10);
+          if (newline !== -1) {
+            const response: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(prefixes.stdout.subarray(0, newline)));
+            if (!isProtectedCodexInitializeResponse(response, macHostText(reply, "codexHome")))
+              throw new MacHostBrokerError("codex_initialize_rejected", true);
+            this.readScope(await this.scoped("closeCodexProbeInput", terminalIdentity));
+            codexInputClosed = true;
+          }
+        }
         if (macHostText(reply, "commandClosed", 5) === "true" || state === "closed") {
           const code = Number(macHostNumber(reply, "exitCode")), signal = Number(macHostNumber(reply, "signal"));
           return { exitCode: code <= 255 ? code : null, signal: signal ? String(signal) : null,
             stdout: new TextDecoder().decode(reply.get("stdout") ?? Buffer.alloc(0), { stream: true }),
             stderr: new TextDecoder().decode(reply.get("stderr") ?? Buffer.alloc(0), { stream: true }),
             truncated: macHostText(reply, "truncated", 5) === "true", timedOut: macHostText(reply, "timedOut", 5) === "true",
-            outputClosed: false };
+            outputClosed: codexProbe && codexInputClosed && !this.sealed && state === "commandComplete" &&
+              macHostText(reply, "codexNaturalEOF", 5) === "true" };
         }
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
@@ -818,4 +779,14 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
         Object.entries(this.identity).some(([key, value]) => macHostNumber(reply, key) !== value)) throw new MacHostBrokerError("resource_identity_changed", true);
   }
   private markUnknown(error: unknown): void { this.unknown = true; this.rejectClosed(error); }
+}
+
+function isProtectedCodexInitializeResponse(value: unknown, expectedHome: string): boolean {
+  if (!value || typeof value !== "object" || !("id" in value) || value.id !== 1 ||
+      !("result" in value) || !value.result || typeof value.result !== "object" || "error" in value) return false;
+  const result = value.result;
+  return "platformOs" in result && result.platformOs === "macos" &&
+    "platformFamily" in result && result.platformFamily === "unix" &&
+    "codexHome" in result && result.codexHome === expectedHome &&
+    "userAgent" in result && typeof result.userAgent === "string" && result.userAgent.length > 0;
 }

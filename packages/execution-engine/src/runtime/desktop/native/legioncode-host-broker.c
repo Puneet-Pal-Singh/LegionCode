@@ -3,11 +3,9 @@
  * setid this binary. Missing setup, writer ABI or qualification fails closed. */
 #include "legioncode-host-descriptor.h"
 #include "legioncode-host-recovery.h"
-#include "legioncode-host-worktree-access.h"
 #include "legioncode-host-retirement.h"
 #include "legioncode-host-setup-auth.h"
 #include "legioncode-host-qualification.h"
-#include "legioncode-host-worktree-join.h"
 #include <stdatomic.h>
 
 static lc_host_approval approval;
@@ -17,7 +15,6 @@ static lc_host_reauthorization reauthorization;
 static bool reauthorization_originals_closed(void);
 static int state_directory = -1;
 static lc_host_qualification qualification;
-static lc_host_worktree_pending worktree_waiters[LC_HOST_WORKTREE_PENDING];
 
 static const char *phase_name(lc_host_scope *scope) {
   if (scope->record.phase == LC_HOST_UNKNOWN) return "unknown";
@@ -49,6 +46,11 @@ static xpc_object_t scope_reply(lc_host_scope *scope) {
   lc_host_put(reply, "truncated", scope->truncated || scope->stdout_size > 32768 || scope->stderr_size > 32768 ? "true" : "false");
   lc_host_put_number(reply, "exitCode", scope->reaped && WIFEXITED(scope->wait_status) ? (uint64_t)WEXITSTATUS(scope->wait_status) : 256);
   lc_host_put_number(reply, "signal", scope->reaped && WIFSIGNALED(scope->wait_status) ? (uint64_t)WTERMSIG(scope->wait_status) : 0);
+  if (scope->bootstrap.codex_probe) {
+    lc_host_put(reply, "codexHome", scope->record.work_path);
+    lc_host_put(reply, "codexNaturalEOF", scope->record.phase == LC_HOST_IDLE && scope->reaped &&
+      scope->stdout_closed && scope->stderr_closed && !scope->codex_probe_forced ? "true" : "false");
+  }
   xpc_dictionary_set_data(reply, "stdout", scope->stdout_bytes, scope->stdout_size > 32768 ? 32768 : scope->stdout_size);
   xpc_dictionary_set_data(reply, "stderr", scope->stderr_bytes, scope->stderr_size > 32768 ? 32768 : scope->stderr_size);
   return reply;
@@ -66,20 +68,20 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
     xpc_object_t reply = lc_host_reply(ready ? "ready" : "unavailable", approval.reauthorization_sealed ? "reauthorizationSealed" : !approval.qualified ? "qualificationRequired" :
       !lc_host_writer_supported() ? "writerABIUnavailable" : "okay");
     lc_host_put(reply, "generation", approval.generation); lc_host_put(reply, "policy", approval.policy);
-    lc_host_put(reply, "policyGeneration", approval.policy_generation); return reply;
+    lc_host_put(reply, "policyGeneration", approval.policy_generation);
+    lc_host_put(reply, "codexProbe", ready && approval.codex_qualified ? "true" : "false"); return reply;
   }
   if (!strcmp(operation, "setupReauthorizationSeal"))
     return lc_host_reauthorization_request(state_directory, &approval, request, &reauthorization, &qualification, scopes);
   if (!strcmp(operation, "setupQualificationDescribe") || !strcmp(operation, "setupQualificationStart") ||
       !strcmp(operation, "setupQualificationStatus") || !strcmp(operation, "setupQualificationCancel") ||
-      !strcmp(operation, "setupQualificationBridgeClosed"))
+      !strcmp(operation, "setupQualificationBridgeClosed") || !strcmp(operation, "setupQualificationCodexEOF"))
     return lc_host_setup_request(state_directory, &approval, request, operation, &qualification, scopes, owners, peer);
-  if (approval.reauthorization_sealed && (!strcmp(operation, "prepareScope") || !strcmp(operation, "prepareCommand") ||
-      !strcmp(operation, "releaseCommand") || !strcmp(operation, "observeWorktreeWriters")))
+  if (approval.reauthorization_sealed && (!strcmp(operation, "prepareScope") || !strcmp(operation, "prepareCommand") || !strcmp(operation, "releaseCommand") ||
+      !strcmp(operation, "prepareCodexProbe") || !strcmp(operation, "releaseCodexProbe")))
     return lc_host_reply("unavailable", "reauthorizationSealed");
   if (!approval.qualified || !lc_host_writer_supported() ||
       !lc_host_get(request, "generation", generation, sizeof(generation)) || strcmp(generation, approval.generation)) return lc_host_reply("unavailable", "serviceGenerationChanged");
-  if (!strcmp(operation, "observeWorktreeWriters")) return NULL;
   if (!strcmp(operation, "recoveryDescribe") || !strcmp(operation, "recoverySeal")) {
     if (!history) return NULL;
     return lc_host_recovery(state_directory, &approval, request, scopes, !strcmp(operation, "recoverySeal"), history);
@@ -127,9 +129,13 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
     }
     return lc_host_reply("retired", "okay");
   }
-  if (!strcmp(operation, "prepareCommand")) {
+  if (!strcmp(operation, "prepareCommand") || !strcmp(operation, "prepareCodexProbe")) {
+    bool codex_probe = !strcmp(operation, "prepareCodexProbe");
+    if (codex_probe && owners[scope - scopes] != peer) return lc_host_reply("unavailable", "resourceOwnerConflict");
     lc_host_requested_command requested;
-    lc_host_command_preparation prepared = lc_host_prepare_command(state_directory, &approval, scope, request, scopes, &requested);
+    lc_host_command_preparation prepared = codex_probe
+      ? lc_host_prepare_command_internal(state_directory, &approval, scope, request, LC_HOST_RESOURCE_NATIVE, scopes, &requested, true)
+      : lc_host_prepare_command(state_directory, &approval, scope, request, scopes, &requested);
     if (prepared == LC_HOST_COMMAND_REJECTED) return lc_host_reply("unknown", "commandPreparationRejected");
     xpc_object_t reply = scope_reply(scope);
     if (prepared == LC_HOST_COMMAND_BUSY) {
@@ -138,16 +144,31 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
     }
     return reply;
   }
-  if (!strcmp(operation, "releaseCommand")) {
+  if (!strcmp(operation, "releaseCommand") || !strcmp(operation, "releaseCodexProbe") ||
+      !strcmp(operation, "closeCodexProbeInput")) {
+    bool codex_probe = strcmp(operation, "releaseCommand") != 0;
+    if (codex_probe != (scope->bootstrap.codex_probe != 0) ||
+        (codex_probe && owners[scope - scopes] != peer)) return lc_host_reply("unavailable", "resourceOwnerConflict");
     static const char *const fields[] = { "version", "operation", "generation", "capability", "commandId", "commandDigest" };
     char id[257], digest[65];
     if (!lc_host_fields(request, fields, 6) || !lc_host_get(request, "commandId", id, sizeof(id)) ||
         !lc_host_get(request, "commandDigest", digest, sizeof(digest)) || strcmp(id, scope->command_id) || strcmp(digest, scope->command_digest)) return lc_host_reply("unavailable", "commandIdentityConflict");
+    if (!strcmp(operation, "closeCodexProbeInput")) {
+      if (scope->record.phase != LC_HOST_RUNNING || scope->codex_input_fd < 0)
+        return lc_host_reply("unavailable", "codexInputUnavailable");
+      if (!lc_host_launch_close(&scope->codex_input_fd)) {
+        lc_host_scope_unknown(state_directory, scope);
+        return lc_host_reply("unknown", "codexInputClosureUnconfirmed");
+      }
+      return scope_reply(scope);
+    }
     /* A matching repeated release observes the original; it never forks twice. */
     if (scope->record.phase == LC_HOST_PREPARED && !lc_host_release_command(state_directory, &approval, scope)) return lc_host_reply("unknown", "commandStartUnconfirmed");
     return scope_reply(scope);
   }
   if (!strcmp(operation, "scopeStatus") || !strcmp(operation, "seal")) {
+    if (scope->bootstrap.codex_probe && owners[scope - scopes] != peer)
+      return lc_host_reply("unavailable", "resourceOwnerConflict");
     static const char *const fields[] = { "version", "operation", "generation", "capability" };
     if (!lc_host_fields(request, fields, 4)) return lc_host_reply("unavailable", "invalidRequest");
     if (!strcmp(operation, "seal")) (void)lc_host_scope_seal(state_directory, scope);
@@ -171,61 +192,11 @@ static bool reauthorization_originals_closed(void) {
   if (qualification.owner_releasable || qualification.original_start) return false;
   for (size_t i = 0; i < LC_HOST_MAX_SCOPES; i++)
     if (scopes[i].used || owners[i] || history_queries[i].used) return false;
-  for (size_t i = 0; i < LC_HOST_WORKTREE_PENDING; i++) if (worktree_waiters[i].peer) return false;
   return true;
 }
 static void send_reply(xpc_connection_t peer, xpc_object_t envelope, xpc_object_t reply) {
   xpc_dictionary_apply(reply, ^bool(const char *key, xpc_object_t value) { xpc_dictionary_set_value(envelope, key, value); return true; });
   xpc_connection_send_message(peer, envelope); xpc_release(envelope); xpc_release(reply);
-}
-static void worktree_reply_pending(lc_host_worktree_pending *slot, xpc_object_t reply) {
-  xpc_connection_t original = slot->peer; xpc_object_t envelope = slot->envelope;
-  slot->peer = NULL; slot->envelope = NULL;
-  lc_host_worktree_drop(slot);
-  send_reply(original, envelope, reply);
-  xpc_release(original);
-}
-static void worktree_join_expire(uint64_t now) {
-  for (size_t i = 0; i < LC_HOST_WORKTREE_PENDING; i++) {
-    lc_host_worktree_pending *slot = &worktree_waiters[i];
-    if (slot->peer && now >= slot->deadline)
-      worktree_reply_pending(slot, lc_host_reply("unavailable", "worktreePairExpired"));
-  }
-}
-static void worktree_join_begin(xpc_connection_t peer, xpc_object_t request, xpc_object_t envelope) {
-  char nonce[65]; bool source; uint64_t now;
-  if (!lc_host_worktree_pair_request(request, &source, nonce) || !lc_host_monotonic(&now)) {
-    send_reply(peer, envelope, lc_host_reply("unavailable", "invalidRequest"));
-    return;
-  }
-  worktree_join_expire(now);
-  lc_host_worktree_pending *available = NULL;
-  for (size_t i = 0; i < LC_HOST_WORKTREE_PENDING; i++) {
-    lc_host_worktree_pending *slot = &worktree_waiters[i];
-    if (!slot->peer) { if (!available) available = slot; continue; }
-    if (slot->peer == peer || (!strcmp(slot->nonce, nonce) && slot->source == source)) {
-      send_reply(peer, envelope, lc_host_reply("unavailable", "worktreePairIdentityConflict"));
-      return;
-    }
-    if (strcmp(slot->nonce, nonce)) continue;
-    if (!lc_host_authorize(&approval, slot->peer, slot->request) || approval.reauthorization_sealed) {
-      worktree_reply_pending(slot, lc_host_reply("unavailable", "unauthorized"));
-      send_reply(peer, envelope, lc_host_reply("unavailable", "unauthorized"));
-      return;
-    }
-    xpc_object_t result = lc_host_worktree_pair(&approval, source ? request : slot->request,
-      source ? slot->request : request, nonce);
-    xpc_retain(result);
-    worktree_reply_pending(slot, result);
-    send_reply(peer, envelope, result);
-    return;
-  }
-  if (!available) { send_reply(peer, envelope, lc_host_reply("unavailable", "worktreePairLimit")); return; }
-  available->peer = peer; xpc_retain(peer);
-  available->request = request; xpc_retain(request);
-  available->envelope = envelope; available->source = source;
-  available->deadline = now + LC_HOST_WORKTREE_WAIT_MS;
-  memcpy(available->nonce, nonce, sizeof(available->nonce));
 }
 static void history_drop(lc_host_history_query *query) {
   (void)lc_host_scan_close(&query->history);
@@ -290,8 +261,6 @@ static int serve(void) {
         }
         for (size_t i = 0; i < LC_HOST_MAX_SCOPES; i++)
           if (history_queries[i].used && history_queries[i].peer == peer) history_drop(&history_queries[i]);
-        for (size_t i = 0; i < LC_HOST_WORKTREE_PENDING; i++)
-          if (worktree_waiters[i].peer == peer) lc_host_worktree_drop(&worktree_waiters[i]);
         for (size_t i = 0; i < LC_HOST_MAX_SCOPES; i++) if (owners[i] == peer && scopes[i].used) {
           scopes[i].owner_disconnected = true;
           if (!scopes[i].released && scopes[i].record.purpose == LC_HOST_RESOURCE_NATIVE)
@@ -302,13 +271,7 @@ static int serve(void) {
       if (xpc_get_type(request) != XPC_TYPE_DICTIONARY) { xpc_connection_cancel(peer); return; }
       xpc_object_t reply = serve_request(peer, request, NULL), envelope = xpc_dictionary_create_reply(request);
       if (!envelope) { if (reply) xpc_release(reply); return; }
-      if (!reply) {
-        char operation[40];
-        if (lc_host_get(request, "operation", operation, sizeof(operation)) && !strcmp(operation, "observeWorktreeWriters"))
-          worktree_join_begin(peer, request, envelope);
-        else history_begin(peer, request, envelope);
-        return;
-      }
+      if (!reply) { history_begin(peer, request, envelope); return; }
       send_reply(peer, envelope, reply);
     });
     xpc_connection_resume(peer);
@@ -319,7 +282,6 @@ static int serve(void) {
   dispatch_source_set_event_handler(timer, ^{
     for (size_t i = 0; i < LC_HOST_MAX_SCOPES; i++) lc_host_scope_tick(state_directory, &scopes[i]);
     history_tick();
-    uint64_t now; if (lc_host_monotonic(&now)) worktree_join_expire(now);
     lc_host_qualification_tick(state_directory, &approval, &qualification, scopes);
     lc_host_reauthorization_tick(state_directory, &reauthorization, reauthorization_originals_closed());
     if (qualification.owner_releasable) {
@@ -360,23 +322,6 @@ static int bridge(const char *service_requirement) {
       if (!root || !fence || !namespace) { if(root)xpc_release(root); if(fence)xpc_release(fence); if(namespace)xpc_release(namespace); xpc_release(request); return 64; }
       xpc_dictionary_set_value(request, "rootFd", root); xpc_dictionary_set_value(request, "fenceFd", fence);
       xpc_dictionary_set_value(request, "namespaceFd", namespace); xpc_release(root); xpc_release(fence); xpc_release(namespace);
-    }
-    if (!strcmp(operation, "observeWorktreeWriters")) {
-      char side[8];
-      if (!lc_host_get(request, "side", side, sizeof(side)) || (strcmp(side, "source") && strcmp(side, "parent"))) {
-        xpc_release(request); return 64;
-      }
-      static const char *const source[] = { "sourceFd", LC_HOST_WORKTREE_WRITER_RIGHTS };
-      static const char *const parent[] = { "parentFd" };
-      bool is_source = !strcmp(side, "source");
-      size_t count = is_source ? sizeof(source) / sizeof(source[0]) : 1;
-      const char *const *rights = is_source ? source : parent;
-      for (size_t i = 0; i < count; i++) {
-        xpc_object_t original = xpc_fd_create(5 + (int)i);
-        if (!original) { xpc_release(request); return 64; }
-        xpc_dictionary_set_value(request, rights[i], original);
-        xpc_release(original);
-      }
     }
     xpc_object_t reply = xpc_connection_send_message_with_reply_sync(connection, request); xpc_release(request);
     if (!reply || xpc_get_type(reply) != XPC_TYPE_DICTIONARY || !lc_host_send_frame(1, reply)) { if(reply)xpc_release(reply); return 74; }

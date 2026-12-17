@@ -1,4 +1,6 @@
+import { discoveryDefinition } from "../tools/ToolDiscovery.js";
 import { z } from "zod";
+import { webSearchDefinition } from "../tools/WebSearchTool.js";
 import {
   getCodingToolDefinitions,
   MAX_TOOL_READ_LINES,
@@ -253,10 +255,13 @@ function createModelToolProfileIfConfigured(
 function buildToolCapabilities(
   input: RunCapabilityManifestInput,
 ): ToolCapability[] {
-  const definitions = getCodingToolDefinitions();
   const allowedIds = input.availableToolIds
     ? new Set(input.availableToolIds)
     : null;
+  const definitions = getCodingToolDefinitions([
+    ...(allowedIds?.has(webSearchDefinition.id) ? webSearchDefinition.requiredBackendCapabilities : []),
+    ...(allowedIds?.has(discoveryDefinition.id) ? discoveryDefinition.requiredBackendCapabilities : []),
+  ]);
   return definitions
     .filter((definition) => !allowedIds || allowedIds.has(definition.id))
     .map(buildToolCapability);
@@ -358,7 +363,7 @@ function buildApprovalPolicy(
   return {
     mode: hasApprovalTools ? "ask" : "auto",
     details: hasApprovalTools
-      ? "Mutating tools require user approval before execution."
+      ? "Approval-gated tools require user approval before execution."
       : "Available tools can run without explicit approval.",
   };
 }

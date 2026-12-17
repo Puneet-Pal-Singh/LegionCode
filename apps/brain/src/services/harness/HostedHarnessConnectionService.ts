@@ -1,7 +1,8 @@
 import type { HarnessOperations } from "@legioncode/app-server/server";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
-  HarnessConnectionsListResponseSchema, HarnessInstanceStatusSchema, HarnessModelsResponseSchema,
+  HarnessConnectionsListResponseSchema, HarnessInstanceStatusSchema, HarnessModelsResponseSchema, HarnessGenerateResponseSchema,
+  HarnessOpenCodeGoQuotaResponseSchema,
   HarnessSelectionResponseSchema, HarnessSetupResponseSchema, HarnessStatusResponseSchema,
   type HarnessInstanceStatus,
 } from "@repo/platform-protocol";
@@ -14,8 +15,8 @@ type ContextualOperations = {
   [Method in keyof HostedOperations]: (context: HostedHarnessOperationContext, input: Parameters<HostedOperations[Method]>[0]) => ReturnType<HostedOperations[Method]>;
 };
 
-/** Configured metadata only. Account, model catalog and host observations have
- * not been supplied, so this consumer cannot attest readiness or launch work. */
+/** Configuration and explicit allowance reads. Execution readiness requires
+ * independent host and model evidence. */
 export function createHostedHarnessConnectionService(controlPlane: HostedHarnessControlPlane): ContextualOperations {
   const scope = (context: HostedHarnessOperationContext) => ({
     userId: context.userId, workspaceId: context.workspaceId, environmentId: context.environmentId,
@@ -25,37 +26,62 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
       workspaceId: stored.workspaceId, environmentId: stored.environmentId, instanceId: stored.instanceId,
       harness: stored.harness, connectionId: stored.connectionId, accountLabel: null, usage: null,
       state: reauthenticationRequired ? "reauthentication_required" : "unavailable",
-      reason: reauthenticationRequired ? "Selected connection is unavailable" : "Hosted account and execution boundary have not been verified",
+      reason: reauthenticationRequired ? "Selected connection is unavailable" : "Repository turns are unavailable. Check models to use a cloud draft.",
       capabilities: { approvals: false, questions: false, steer: false, resume: false, fork: false,
         images: false, terminal: false, contextTelemetry: false, accountQuota: false, experimental: false },
       runtimeVersion: null, protocolVersion: null, observedAt,
     });
-  const status = async (ports: HostedHarnessMetadataTransaction, stored: StoredHarnessInstance): Promise<HarnessInstanceStatus> => {
-    const connection = await ports.connection(stored.connectionId);
-    return configuredStatus(stored, connection === null || connection.ownerGeneration !== stored.authOwnerGeneration, new Date().toISOString());
-  };
   return {
     listConnections: (context, params) => controlPlane.within(context, async (ports) => {
       const resultScope = {
         workspaceId: context.workspaceId,
         environmentId: context.environmentId,
         harness: params.harness ?? null,
+        ...(params.providerId === undefined ? {} : { providerId: params.providerId }),
         observedAt: new Date().toISOString(),
       };
-      if (params.harness !== "codex" || !ports.listCodexConnections) {
+      let providerId: string;
+      let list: HostedHarnessMetadataTransaction["listOpenAiApiKeyConnections"];
+      switch (params.harness) {
+        case "antigravity":
+          providerId = "google";
+          list = ports.listGeminiDeveloperApiKeyConnections;
+          break;
+        case "claude":
+          providerId = "anthropic";
+          list = ports.listAnthropicApiKeyConnections;
+          break;
+        case "opencode":
+          providerId = params.providerId ?? "openai";
+          list = params.providerId === "opencode-go"
+            ? ports.listOpenCodeGoApiKeyConnections : ports.listOpenAiApiKeyConnections;
+          break;
+        default:
+          providerId = "openai";
+          list = params.harness === "codex" ? ports.listOpenAiApiKeyConnections : undefined;
+      }
+      if (!list) {
         return HarnessConnectionsListResponseSchema.parse({
           ...resultScope, connections: [], availability: "unavailable",
           reason: "This harness does not have an eligible saved connection route in Cloud",
         });
       }
-      const saved = await ports.listCodexConnections();
+      const saved = await list.call(ports);
       return HarnessConnectionsListResponseSchema.parse({
         ...resultScope, availability: "available", reason: null,
         connections: saved.map(({ connectionId, label }) => ({
-          connectionId, label, providerId: "openai", credentialKind: "api_key", status: "saved",
+          connectionId, label, providerId, credentialKind: "api_key", status: "saved",
         })),
       });
     }),
+    checkOpenCodeGoQuota: async (context, params) => {
+      if (!controlPlane.readOpenCodeGoQuota) {
+        throw new AppServerOperationError(503, "server_unavailable", "OpenCode Go allowance is unavailable");
+      }
+      return HarnessOpenCodeGoQuotaResponseSchema.parse(
+        await controlPlane.readOpenCodeGoQuota(context, params),
+      );
+    },
     setup: (context, params) => controlPlane.within(context, async (ports) => {
       // The canonical command receipt wins before any current credential observation.
       const stored = await ports.setup(params);
@@ -64,18 +90,41 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
     status: (context) => controlPlane.within(context, async (ports) => {
       const instances = await ports.repository.listInstances(scope(context));
       const statuses: HarnessInstanceStatus[] = [];
-      // Drain each bounded metadata read before the leased transaction can end.
-      for (const instance of instances) statuses.push(await status(ports, instance));
+      const inventories = new Map<string, Map<string, string>>();
+      // Resolve each provider once so users can distinguish accounts before spending quota.
+      for (const instance of instances) {
+        const connection = await ports.connection(instance.connectionId, instance.harness);
+        const status = configuredStatus(instance, connection?.ownerGeneration !== instance.authOwnerGeneration, new Date().toISOString());
+        if (connection && status.state !== "reauthentication_required") {
+          const provider = connection.providerId;
+          if (!inventories.has(provider)) {
+            const list = provider === "opencode-go" ? ports.listOpenCodeGoApiKeyConnections
+              : provider === "google" ? ports.listGeminiDeveloperApiKeyConnections
+              : provider === "anthropic" ? ports.listAnthropicApiKeyConnections : ports.listOpenAiApiKeyConnections;
+            const saved = await list?.call(ports) ?? [];
+            inventories.set(provider, new Map(saved.map(({ connectionId, label }) => [connectionId, label])));
+          }
+          const label = inventories.get(provider)?.get(instance.connectionId);
+          if (label) status.accountLabel = label + " · " + provider;
+        }
+        statuses.push(status);
+      }
       return HarnessStatusResponseSchema.parse({ instances: statuses });
     }),
-    models: (context, params) => controlPlane.within(context, async (ports) => {
-      const stored = await ports.repository.readInstance(scope(context), params.instanceId);
-      if (!stored || stored.connectionId !== params.connectionId)
-        throw new AppServerOperationError(404, "not_found", "Configured harness instance was not found");
-      await status(ports, stored);
-      return HarnessModelsResponseSchema.parse({ ...params, models: [], availability: "unavailable",
-        reason: "A supported hosted harness model catalog is not connected", observedAt: new Date().toISOString() });
-    }),
+    models: async (context, params) => {
+      const result = await controlPlane.draft?.(context, params);
+      if (!result || !("models" in result))
+        throw new AppServerOperationError(503, "server_unavailable", "Cloud agent model discovery is unavailable");
+      return HarnessModelsResponseSchema.parse({ ...params, models: result.models, availability: "available",
+        reason: null, observedAt: new Date().toISOString() });
+    },
+    generate: async (context, params) => {
+      const result = await controlPlane.draft?.(context, params);
+      if (!result || !("output" in result))
+        throw new AppServerOperationError(503, "server_unavailable", "Cloud agent drafts are unavailable", undefined, false);
+      const { workspaceId, environmentId, instanceId, connectionId, modelId } = params;
+      return HarnessGenerateResponseSchema.parse({ workspaceId, environmentId, instanceId, connectionId, modelId, output: result.output });
+    },
     readSelection: (context, params) => controlPlane.within(context, async (ports) =>
       HarnessSelectionResponseSchema.parse(await ports.repository.readSelection(scope(context), params))),
     select: (context, params) => controlPlane.within(context, async (ports) => {
@@ -85,7 +134,7 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
         const stored = await ports.repository.readInstance(scope(context), params.selection.instanceId);
         if (!stored || stored.harness !== params.selection.harness || stored.connectionId !== params.selection.connectionId)
           throw new AppServerOperationError(409, "invalid_request", "Selected harness instance does not match");
-        const connection = await ports.connection(stored.connectionId);
+        const connection = await ports.connection(stored.connectionId, stored.harness === "codex" ? undefined : stored.harness);
         if (!connection || connection.ownerGeneration !== stored.authOwnerGeneration)
           throw new AppServerOperationError(503, "server_unavailable", "Selected harness connection is unavailable");
       }

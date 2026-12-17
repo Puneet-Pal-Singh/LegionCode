@@ -20,7 +20,7 @@ import {
   type GenerationResult,
   type StreamChunk,
 } from "./base/ProviderAdapter.js";
-import { createProviderInferenceAdapter } from "./ProviderInferenceFactory.js";
+import { createProviderInferenceAdapter, preloadProviderTransport } from "./ProviderInferenceFactory.js";
 
 /** Trusted process-only credential resolver. Never expose through public SDK or HTTP. */
 export interface ProtectedProviderCredential {
@@ -74,6 +74,7 @@ export function createProtectedProviderAdapter(
   const runtimeModelId = normalizeRuntimeModelId(selection.providerId, selection.discoveredRoute?.modelId ?? selection.modelId);
   const routeResolver = new ProviderModelRouteResolver(builtinProviderRegistry, () => configurationFailure());
   const resolveCredential = options.resolveCredential;
+  if (selection.discoveredRoute) preloadProviderTransport(selection.discoveredRoute.transport);
 
   const resolveAdapter = async (
     params: GenerationParams,

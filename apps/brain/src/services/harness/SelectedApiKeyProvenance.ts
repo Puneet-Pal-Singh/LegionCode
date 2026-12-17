@@ -34,9 +34,9 @@ export const SelectedApiKeyRequestSchema = z
     if (
       input.scope.environmentId !== input.capture.environmentId ||
       !input.capture.selection ||
-      !["codex", "opencode", "claude"].includes(
-        input.capture.selection.harness,
-      ) ||
+      (input.capture.selection.harness === "antigravity" && input.providerId !== "google") ||
+      (input.capture.selection.harness === "opencode" &&
+        input.providerId !== "opencode-go" && input.providerId !== "openai") ||
       (input.capture.selection.harness === "codex" &&
         input.providerId !== "openai") ||
       (input.capture.selection.harness === "claude" &&
@@ -93,6 +93,9 @@ export function assertSelectedApiKeyRecord(
     credential.providerId !== request.providerId ||
     credential.connectionId !== request.capture.selection.connectionId ||
     record.userId !== request.scope.userId ||
+    ((request.providerId === "google" || request.providerId === "opencode-go") &&
+      record.workspaceId !== request.scope.workspaceId) ||
+    credential.ownerGeneration !== selected.instanceAuthOwnerGeneration ||
     record.credentialId !== credential.connectionId ||
     record.providerId !== credential.providerId ||
     record.authOwnerGeneration !== credential.ownerGeneration ||
@@ -132,8 +135,8 @@ export async function projectSelectedApiKeyProvenance(
   if (
     configuration &&
     (configuration.providerId !== selected.request.providerId ||
-      selected.request.capture.selection?.harness === "codex" ||
-      selected.request.capture.selection?.harness === "claude")
+      selected.request.capture.selection?.harness !== "opencode" ||
+      selected.request.providerId !== "opencode-go")
   )
     throw unavailable();
   const codex = selected.request.capture.selection?.harness === "codex";

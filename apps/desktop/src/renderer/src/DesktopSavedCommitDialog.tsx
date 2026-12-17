@@ -1,5 +1,8 @@
 import {
   ChangeItem,
+  readDevicePreferences,
+  pullRequestDefaults,
+  useDevicePreferences,
   PickerModal,
   useModalFocus,
   GitCommitDialogView,
@@ -15,6 +18,7 @@ import {
   type TurnDiffPayload,
 } from "@repo/platform-protocol";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { DesktopLocalPublicationPreflightRejection } from "../../shared/local-publication";
 import type {
   DesktopSavedReviewScope,
   DesktopSavedReviewTurn,
@@ -33,11 +37,13 @@ export interface DesktopSavedCommitDialogProps {
   availability: { available: true } | { available: false; reason: string };
   onCommitted?: (receipt: CommitTurnArtifactResponse) => void;
   publication?: DesktopSavedPublication;
+  publicationScope?: string | null;
 }
 
 export type DesktopSavedPublicationResult =
-  | { status: "published"; number: number; url: string }
+  | { status: "published"; number: number; url: string; commitSha: string }
   | { status: "cancelled" }
+  | DesktopLocalPublicationPreflightRejection
   | { status: "unavailable" }
   | { status: "collision" }
   | { status: "pushed"; operationId: string }
@@ -51,6 +57,7 @@ type PublicationInput = {
 };
 
 export interface DesktopSavedPublication {
+  readRecorded(receipt: CommitTurnArtifactResponse): Promise<DesktopSavedPublicationResult | null>;
   publish(receipt: CommitTurnArtifactResponse, input: PublicationInput): Promise<DesktopSavedPublicationResult>;
   reconcile(operationId: string): Promise<DesktopSavedPublicationResult>;
 }
@@ -66,7 +73,7 @@ type ConfirmedAttemptEvidence = {
   receipt: CommitTurnArtifactResponse;
   commitSummary: string;
   formKey: number;
-  publication?: PublicationEvidence;
+  publication?: { scope: string; value: PublicationEvidence };
 };
 
 type AttemptEvidence =
@@ -115,6 +122,8 @@ export function DesktopSavedCommitDialog(props: DesktopSavedCommitDialogProps) {
   );
   const formSequence = useRef(0);
   const [, refreshEvidence] = useState(0);
+  const currentPublicationScope = useRef(props.publicationScope);
+  useLayoutEffect(() => { currentPublicationScope.current = props.publicationScope; }, [props.publicationScope]);
   const { scope, selection, diff } = props;
   if (
     !scope ||
@@ -180,10 +189,13 @@ export function DesktopSavedCommitDialog(props: DesktopSavedCommitDialogProps) {
         return true;
       }}
       recordPublication={(receipt, previous, next) => {
+        const publicationScope = props.publicationScope;
+        if (!publicationScope || currentPublicationScope.current !== publicationScope) return false;
         const record = records.get(identity);
-        if (record?.status !== "confirmed" || record.receipt !== receipt ||
-            record.publication !== previous) return false;
-        records.set(identity, { ...record, publication: next });
+        if (record?.status !== "confirmed" || record.receipt !== receipt) return false;
+        const existing = record.publication?.scope === publicationScope ? record.publication.value : undefined;
+        if (existing !== previous) return false;
+        records.set(identity, { ...record, publication: { scope: publicationScope, value: next } });
         refreshEvidence((value) => value + 1);
         return true;
       }}
@@ -206,6 +218,7 @@ function SelectedSavedCommit({
   availability,
   onCommitted,
   publication,
+  publicationScope,
   identity,
   evidence,
   markUnconfirmed,
@@ -232,10 +245,18 @@ function SelectedSavedCommit({
   ) => boolean;
   recordRejection: (record: AttemptEvidence) => void;
 }) {
-  const [includeAll, setIncludeAll] = useState(true);
-  const [paths, setPaths] = useState(
-    () => new Set(diff.files.map((file) => file.path)),
-  );
+  // The dialog can stay mounted while a turn is selected. Respect changed
+  // defaults until the user starts a selection for this particular turn.
+  const { commitAllChanges } = useDevicePreferences();
+  const [includeOverride, setIncludeOverride] = useState<boolean>();
+  const includeAll = includeOverride ?? commitAllChanges;
+  const [selectedPaths, setPaths] = useState<Set<string>>();
+  const paths = useMemo(() => selectedPaths ??
+    new Set(commitAllChanges ? diff.files.map(file => file.path) : []), [selectedPaths, commitAllChanges, diff.files]);
+  function setIncludeAll(value: boolean | ((previous: boolean) => boolean)) {
+    setIncludeOverride(previous => typeof value === "function" ? value(previous ?? commitAllChanges) : value);
+    setPaths(previous => previous ?? paths);
+  }
   const [message, setMessage] = useState("");
   const [authorName, setAuthorName] = useState("");
   const [authorEmail, setAuthorEmail] = useState("");
@@ -417,13 +438,15 @@ function SelectedSavedCommit({
   };
   if (!isOpen) return null;
 
-  if (publication && evidence?.status === "confirmed" && canPublish) {
+  if (publication && publicationScope && evidence?.status === "confirmed" && canPublish) {
+    const previous = evidence.publication?.scope === publicationScope ? evidence.publication.value : undefined;
     return (
       <PickerModal layer="dialog" backdrop={false}>
         <SavedCommitFocusFrame onClose={onClose} label="Publish saved commit">
           <SavedPublicationDialog
-            key={evidence.formKey}
+            key={`${evidence.formKey}:${publicationScope}`}
             evidence={evidence}
+            previous={previous}
             publication={publication}
             availability={availability}
             onClose={onClose}
@@ -476,13 +499,15 @@ function SelectedSavedCommit({
                       disabled={locked}
                       showFullPath
                       onSelect={() => {
-                        if (!locked)
+                        if (!locked) {
+                          setIncludeOverride(false);
                           setPaths((previous) => {
-                            const next = new Set(previous);
+                            const next = new Set(previous ?? paths);
                             if (next.has(file.path)) next.delete(file.path);
                             else next.add(file.path);
                             return next;
                           });
+                        }
                       }}
                     />
                   ))}
@@ -528,7 +553,7 @@ function SelectedSavedCommit({
               request.success &&
               canStartCommit &&
               !locked &&
-              diff.files.length > 0)
+              diff.files.length > 0 && (includeAll || paths.size > 0))
           }
           submittingFlow={busy}
         />
@@ -548,20 +573,45 @@ function SelectedSavedCommit({
   );
 }
 
-function SavedPublicationDialog({ evidence, publication, availability, onClose, isCurrent, updateEvidence }: {
+function SavedPublicationDialog({ evidence, previous, publication, availability, onClose, isCurrent, updateEvidence }: {
   evidence: ConfirmedAttemptEvidence;
+  previous: PublicationEvidence | undefined;
   publication: DesktopSavedPublication;
   availability: DesktopSavedCommitDialogProps["availability"];
   onClose: () => void;
   isCurrent: () => boolean;
   updateEvidence: (previous: PublicationEvidence | undefined, next: PublicationEvidence) => boolean;
 }) {
-  const { receipt, publication: previous } = evidence;
+  const { receipt } = evidence;
   const [repository, setRepository] = useState("");
-  const [baseBranch, setBaseBranch] = useState("main");
-  const [title, setTitle] = useState(() => evidence.commitSummary.slice(0, 240));
-  const [body, setBody] = useState("");
-  const canEdit = !previous || previous.status === "cancelled";
+  const [defaults] = useState(() => {
+    const settings = readDevicePreferences();
+    return { base: settings.pullRequestBase, ...pullRequestDefaults(settings, evidence.commitSummary, "desktop") };
+  });
+  const [baseBranch, setBaseBranch] = useState<string>(defaults.base);
+  const [title, setTitle] = useState(defaults.title);
+  const [body, setBody] = useState(defaults.body);
+  const [lookupFinished, setLookupFinished] = useState(false);
+  const publicationActions = useRef({ isCurrent, updateEvidence });
+  useLayoutEffect(() => { publicationActions.current = { isCurrent, updateEvidence }; }, [isCurrent, updateEvidence]);
+  useEffect(() => {
+    if (previous) return;
+    let current = true;
+    void publication.readRecorded(receipt).then((result) => {
+      if (!current || !publicationActions.current.isCurrent() || !result ||
+          result.status === "unavailable" || result.status === "cancelled" ||
+          result.status === "preflight-rejected") return;
+      const evidence = result.status === "published" && result.commitSha !== receipt.commitSha
+        ? { status: "unconfirmed" } as const : result;
+      publicationActions.current.updateEvidence(undefined, evidence);
+    }).catch(() => undefined).finally(() => {
+      if (current) setLookupFinished(true);
+    });
+    return () => { current = false; };
+  }, [previous, publication, receipt]);
+  const checkingReceipt = !previous && !lookupFinished;
+  const canEdit = !checkingReceipt &&
+    (!previous || previous.status === "cancelled" || previous.status === "preflight-rejected");
   const reconcileTarget = previous?.status === "pushed" || previous?.status === "indeterminate"
     ? previous : null;
   const input = {
@@ -569,7 +619,7 @@ function SavedPublicationDialog({ evidence, publication, availability, onClose, 
   };
   const canPublish = canEdit && /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/u.test(input.repository) &&
     Boolean(input.baseBranch && input.title);
-  const busy = previous?.status === "publishing" || previous?.status === "reconciling";
+  const busy = checkingReceipt || previous?.status === "publishing" || previous?.status === "reconciling";
 
   const publish = async () => {
     if (!canPublish || !isCurrent()) return;
@@ -577,7 +627,8 @@ function SavedPublicationDialog({ evidence, publication, availability, onClose, 
     if (!updateEvidence(previous, pending)) return;
     try {
       const result = await publication.publish(receipt, input);
-      updateEvidence(pending, result);
+      updateEvidence(pending, result.status === "published" && result.commitSha !== receipt.commitSha
+        ? { status: "unconfirmed" } : result);
     } catch {
       updateEvidence(pending, { status: "unconfirmed" });
     }
@@ -595,7 +646,8 @@ function SavedPublicationDialog({ evidence, publication, availability, onClose, 
       const stillReconcilable = (result.status === "pushed" || result.status === "indeterminate") &&
         result.operationId === target.operationId;
       // A failed read cannot make the original write safe to repeat.
-      const next = result.status === "published" || result.status === "collision" ||
+      const matchesReviewedCommit = result.status === "published" && result.commitSha === receipt.commitSha;
+      const next = matchesReviewedCommit || result.status === "collision" ||
         (stillReconcilable && (target.status === "indeterminate" || result.status === "pushed"))
         ? result : target;
       updateEvidence(pending, next);
@@ -671,8 +723,17 @@ function SavedPublicationStatus({ evidence }: { evidence: PublicationEvidence })
       <div role="status" className="ui-surface-section space-y-2 px-4 py-3 text-sm text-zinc-200">
         <p>Draft pull request #{evidence.number} created.</p>
         <input readOnly aria-label="Pull request URL" value={evidence.url} className="ui-input w-full px-3 py-2" />
+        <code className="block break-all">{evidence.commitSha}</code>
       </div>
     );
+  }
+  if (evidence.status === "preflight-rejected") {
+    const messages = {
+      "repository-unavailable": "Verify the GitHub repository and your push access, then try again.",
+      "base-unavailable": "Verify the base branch in that repository, then try again.",
+      "base-mismatch": "Choose a base branch whose latest commit is the parent of your saved commit.",
+    };
+    return <p role="status" className="text-sm text-zinc-300">{messages[evidence.reason]}</p>;
   }
   const messages = {
     publishing: "Publishing the reviewed commit to GitHub…",

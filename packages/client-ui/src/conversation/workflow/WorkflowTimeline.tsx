@@ -1,6 +1,7 @@
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { WorkflowRequestRow } from "./WorkflowRequestRow.js";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { WebSearchSources } from "./WebSearchSources.js";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Check,
@@ -46,7 +47,7 @@ interface WorkflowTimelineProps {
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
-export function WorkflowTimeline({
+export const WorkflowTimeline = memo(function WorkflowTimeline({
   segments,
   turnDiff,
   showThinkingState,
@@ -55,10 +56,13 @@ export function WorkflowTimeline({
   const activeTrace = showThinkingState
     ? buildActiveWorkflowTrace(segments)
     : null;
+  const consumed = activeTrace?.consumedSegmentKeys.length
+    ? new Set(activeTrace.consumedSegmentKeys)
+    : null;
   return (
     <div className="space-y-3" data-testid="workflow-tool-viewport">
       {segments.map((segment) =>
-        activeTrace?.consumedSegmentKeys.includes(segment.key) ? null : (
+        consumed?.has(segment.key) ? null : (
           <WorkflowSegment
             key={segment.key}
             segment={segment}
@@ -79,7 +83,7 @@ export function WorkflowTimeline({
       ) : null}
     </div>
   );
-}
+});
 
 function ActiveWorkflowTrace({
   title,
@@ -94,6 +98,9 @@ function ActiveWorkflowTrace({
   turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
+  const activeToolIcon = children.some(
+    (item) => item.status === "active" && item.toolFamily === "web",
+  ) ? Globe : Wrench;
   return (
     <ActivityDisclosure
       title={title}
@@ -105,14 +112,14 @@ function ActiveWorkflowTrace({
             ? Hand
             : state === "waiting_for_user_input"
               ? ListChecks
-              : Wrench
+              : activeToolIcon
       }
       hasChildren={children.length > 0}
       defaultExpanded={false}
       titleTestId="active-workflow-title"
       state={state}
     >
-      {children.map((item) => (
+      {() => children.map((item) => (
         <WorkflowItemRow
           key={item.itemId}
           item={item}
@@ -166,7 +173,7 @@ function WorkflowSegment({
   if (commentary) {
     return (
       <div className="py-1 text-[15px] leading-7 text-zinc-100">
-        <MarkdownMessageContent content={itemDisplayText(commentary) ?? ""} />
+        <MarkdownMessageContent content={itemDisplayText(commentary) ?? ""} isReply />
       </div>
     );
   }
@@ -204,28 +211,30 @@ function WorkflowSegment({
             hasChildren
             defaultExpanded={false}
           >
-            <div
-              ref={viewportRef}
-              onScroll={(event) => {
-                const viewport = event.currentTarget;
-                followRef.current =
-                  viewport.scrollHeight -
-                    viewport.scrollTop -
-                    viewport.clientHeight <
-                  24;
-              }}
-              className="max-h-60 space-y-0 overflow-y-auto pr-2"
-            >
-              {segment.children.map((item) => (
-                <WorkflowItemRow
-                  key={item.itemId}
-                  item={item}
-                  turnDiff={turnDiff}
-                  nested
-                  onArtifactOpen={onArtifactOpen}
-                />
-              ))}
-            </div>
+            {() => (
+              <div
+                ref={viewportRef}
+                onScroll={(event) => {
+                  const viewport = event.currentTarget;
+                  followRef.current =
+                    viewport.scrollHeight -
+                      viewport.scrollTop -
+                      viewport.clientHeight <
+                    24;
+                }}
+                className="max-h-60 space-y-0 overflow-y-auto pr-2"
+              >
+                {segment.children.map((item) => (
+                  <WorkflowItemRow
+                    key={item.itemId}
+                    item={item}
+                    turnDiff={turnDiff}
+                    nested
+                    onArtifactOpen={onArtifactOpen}
+                  />
+                ))}
+              </div>
+            )}
           </ActivityDisclosure>
         ) : (
           <WorkflowItemRow
@@ -256,7 +265,7 @@ function ActivityDisclosure({
   titleTestId?: string;
   state?: ActiveWorkflowTraceProjection["state"];
   icon?: LucideIcon | null;
-  children: ReactNode;
+  children: () => ReactNode;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
 
@@ -300,13 +309,13 @@ function ActivityDisclosure({
         ) : null}
       </button>
       {hasChildren && expanded ? (
-        <div className="min-w-0">{children}</div>
+        <div className="min-w-0">{children()}</div>
       ) : null}
     </div>
   );
 }
 
-function WorkflowItemRow({
+const WorkflowItemRow = memo(function WorkflowItemRow({
   item,
   turnDiff,
   reasoning = false,
@@ -338,6 +347,11 @@ function WorkflowItemRow({
   const label = reasoning
     ? (item.safeSummary ?? "Thinking")
     : resolveItemLabel(item);
+  const isWebSearch = item.toolFamily === "web" && item.toolName === "web_search";
+  const sourceCount = item.webSearchResults?.length;
+  const sourcesLabel = sourceCount === undefined
+    ? null
+    : `${sourceCount} ${sourceCount === 1 ? "source" : "sources"}`;
   const detailLines = [
     item.detail,
     item.inputSummary,
@@ -369,7 +383,11 @@ function WorkflowItemRow({
           <button
             type="button"
             aria-expanded={expanded}
-            aria-label={`View details for ${label}`}
+            aria-label={
+              isWebSearch
+                ? [label, item.inputSummary, item.status, sourcesLabel].filter(Boolean).join(", ")
+                : `View details for ${label}`
+            }
             onClick={() => {
               if (
                 item.toolFamily === "read" &&
@@ -401,7 +419,10 @@ function WorkflowItemRow({
               {label}
             </span>
             {preview ? (
-              <span className="ml-2 break-words text-zinc-400 transition-colors group-hover:text-white">
+              <span className={cn(
+                "ml-2 break-words text-zinc-400 transition-colors group-hover:text-white",
+                isWebSearch && "whitespace-pre-wrap",
+              )}>
                 {preview}
               </span>
             ) : null}
@@ -412,9 +433,16 @@ function WorkflowItemRow({
                 <span className="text-red-400">-{item.deletions ?? 0}</span>
               </span>
             ) : null}
-            {item.status === "failed" ? (
-              <span className="ml-2 text-zinc-500">failed</span>
+            {item.status === "failed" ||
+            item.status === "declined" ||
+            item.status === "interrupted" ? (
+              <span className="ml-2 text-zinc-500">{item.status}</span>
             ) : null}
+            {sourcesLabel && (
+              <span className="ml-2 whitespace-nowrap text-xs tabular-nums text-zinc-500">
+                {sourcesLabel}
+              </span>
+            )}
             <ChevronDown
               className={cn(
                 "ml-1 inline h-3 w-3 transition-transform",
@@ -427,7 +455,7 @@ function WorkflowItemRow({
           <div className="min-w-0 text-zinc-100">
             {isCommentary ? (
               <div className="py-1 text-[15px] leading-7">
-                <MarkdownMessageContent content={text ?? ""} />
+                <MarkdownMessageContent content={text ?? ""} isReply />
               </div>
             ) : (
               <span>{label}</span>
@@ -438,6 +466,9 @@ function WorkflowItemRow({
       {expanded && item.toolFamily === "edit" && item.diffPreview ? (
         <InlineEditPreview item={item} turnDiff={turnDiff} />
       ) : null}
+      {expanded && item.webSearchResults && (
+        <WebSearchSources results={item.webSearchResults} />
+      )}
       {expanded &&
       item.toolFamily === "shell" &&
       (item.command || item.outputContent) ? (
@@ -445,6 +476,7 @@ function WorkflowItemRow({
       ) : null}
       {expanded &&
       detailLines.length > 0 &&
+      !item.webSearchResults &&
       !item.diffPreview &&
       item.toolFamily !== "shell" ? (
         <div className="ml-6 mt-1 max-h-40 overflow-auto rounded-md border border-zinc-800 bg-zinc-950/70 px-3 py-2 font-mono text-xs leading-5 text-zinc-400">
@@ -463,7 +495,7 @@ function WorkflowItemRow({
       ) : null}
     </div>
   );
-}
+});
 
 function InlineEditPreview({
   item,

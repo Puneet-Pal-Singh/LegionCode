@@ -4,7 +4,6 @@ import {
   assertProviderModelDiscoveryAvailable,
   ProviderClientOperationError,
   loadManageProviderModelInventory,
-  shouldLoadCompletePickerInventory,
   includeManagedPickerModels,
   type AppServerClient,
 } from "@legioncode/sdk";
@@ -24,24 +23,21 @@ import type { DesktopCredentialResult, DesktopCredentialStatus } from "../../sha
 
 type CredentialScope = {
   credentialGeneration: Map<string, number>;
-  importing: boolean;
-  importRevision: number;
 };
+type ModelVisibility = Record<string, string[]>;
 type Scope = {
   client: AppServerClient | null;
   credentials: CredentialScope;
   grant: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt"> | null;
   inventoryGeneration: Map<string, number>;
   modelReads: Map<string, Promise<ProviderSettingsModel[]>>;
-  preferences: BYOKPreference | null;
+  visibility: ModelVisibility | null;
   visibilityQueue: Promise<void>;
   visibilityPending: number;
 };
 type Selection = Awaited<ReturnType<AppServerClient["getProviderSelection"]>>;
 const unsupportedValidation =
   "Protected credentials can be replaced or disconnected here; saved keys are never read into this UI.";
-const legacyKeyRecovery =
-  "If macOS denied access, quit and reopen Desktop before retrying.";
 const localProviderCatalog = getLaunchSupportedProviders().filter((provider) =>
   provider.authModes.includes("api_key"),
 );
@@ -52,29 +48,30 @@ function requireRuntime(scope: Scope): AppServerClient {
 }
 
 async function currentPreferenceScope(scope: Scope, assertCurrent: (scope: Scope) => void) {
-  if (!scope.grant) throw new Error("A granted workspace is required for model visibility.");
   const grant = await requireRuntime(scope).getWorkspaceGrant();
   assertCurrent(scope);
-  if (!grant || grant.readiness !== "ready" || grant.workspaceId !== scope.grant.workspaceId || grant.grantedAt !== scope.grant.grantedAt)
-    throw new Error("Workspace access changed. Restore it before saving model visibility.");
-  return { workspaceId: grant.workspaceId, grantedAt: grant.grantedAt };
+  const expected = scope.grant;
+  if (grant?.readiness !== "ready" && !expected) return undefined;
+  if (grant?.readiness === "ready" && expected && grant.workspaceId === expected.workspaceId && grant.grantedAt === expected.grantedAt)
+    return expected;
+  throw new Error("Workspace access changed. Reopen settings before changing model visibility.");
 }
 
 /** Metadata projection and commands only; saved credential values stay in main. */
 export function useDesktopProviderSettings(
   client: AppServerClient | null,
   enabled: boolean,
-  onCredentialsChanged: () => void,
-): ProviderSettingsPort {
+): ProviderSettingsPort & { visibilityBusy: boolean; saveAgentKey(providerId: string, secret: string): Promise<void> } {
   const active = useRef<Scope | null>(null);
-  // Main owns the Desktop profile store even when the Local runtime restarts.
+  // Main owns the vault even when the Local runtime starts or restarts.
   const credentialScope = useMemo<CredentialScope | null>(() =>
-    enabled ? { credentialGeneration: new Map(), importing: false, importRevision: 0 } : null, [enabled]);
+    enabled ? { credentialGeneration: new Map() } : null, [enabled]);
   const [credentials, setCredentials] = useState<ProviderSettingsCredential[]>(
     [],
   );
   const [selection, setSelection] = useState<Selection>(null);
   const [preferences, setPreferences] = useState<BYOKPreference | null>(null);
+  const [visibility, setVisibility] = useState<ModelVisibility | null>(null);
   const [models, setModels] = useState<Record<string, ProviderSettingsModel[]>>(
     {},
   );
@@ -83,9 +80,6 @@ export function useDesktopProviderSettings(
   const [loading, setLoading] = useState<Record<string, boolean>>({});
   const [status, setStatus] = useState<ProviderSettingsPort["status"]>("idle");
   const [error, setError] = useState<string | null>(null);
-  const [legacyImportAvailable, setLegacyImportAvailable] = useState(false);
-  const [importing, setImporting] = useState(false);
-  const [importNotice, setImportNotice] = useState<{ message: string; failed: boolean } | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [visibilitySaveError, setVisibilitySaveError] = useState<string | undefined>();
   const [visibilityBusy, setVisibilityBusy] = useState(false);
@@ -109,9 +103,6 @@ export function useDesktopProviderSettings(
 
   useLayoutEffect(() => {
     setCredentials([]);
-    setLegacyImportAvailable(false);
-    setImporting(false);
-    setImportNotice(null);
     setError(null);
     if (!credentialScope) {
       setStatus("idle");
@@ -120,20 +111,14 @@ export function useDesktopProviderSettings(
     let observing = true;
     setStatus("loading");
     const generations = new Map(credentialScope.credentialGeneration);
-    const importRevision = credentialScope.importRevision;
-    const isCurrent = () => observing && credentialScope.importRevision === importRevision;
-    void window.desktop.credential({ operation: "legacy-import-status" }).then((result) => {
-      if (isCurrent() && !Array.isArray(result) && "legacyImport" in result)
-        setLegacyImportAvailable(result.legacyImport === "available");
-    }).catch(() => undefined);
     void window.desktop.credential({ operation: "list" }).then((result) => {
-      if (!isCurrent()) return;
+      if (!observing) return;
       const statuses = applyCredentialStatuses(result, credentialScope, generations);
       if (statuses.some((item) => item.status === "unavailable"))
         setError("Some saved provider connections could not be read.");
       setStatus("ready");
     }).catch(() => {
-      if (!isCurrent()) return;
+      if (!observing) return;
       if (credentialScope.credentialGeneration.size === generations.size)
         setError("Saved provider connections could not be loaded.");
       setStatus("ready");
@@ -144,6 +129,7 @@ export function useDesktopProviderSettings(
   useLayoutEffect(() => {
     setSelection(null);
     setPreferences(null);
+    setVisibility(null);
     setModels({});
     setManageModels({});
     setLoading({});
@@ -153,7 +139,7 @@ export function useDesktopProviderSettings(
     setVisibilityError(undefined);
     setVisibilitySaveError(undefined);
     if (!credentialScope) return;
-    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map(), preferences: null, visibilityQueue: Promise.resolve(), visibilityPending: 0 };
+    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map(), visibility: null, visibilityQueue: Promise.resolve(), visibilityPending: 0 };
     active.current = scope;
     const capturedGenerations = new Map(credentialScope.credentialGeneration);
     const loadRuntimeSettings = async (client: AppServerClient) => {
@@ -166,32 +152,33 @@ export function useDesktopProviderSettings(
         if (!providerId || credentialScope.credentialGeneration.get(providerId) === capturedGenerations.get(providerId))
           setSelection((current) => current ?? selected.value);
       }
-      scope.grant =
-        grant.status === "fulfilled" && grant.value?.readiness === "ready"
-          ? { workspaceId: grant.value.workspaceId, grantedAt: grant.value.grantedAt }
-          : null;
-      if (scope.grant) {
-        try {
-          const grant = await currentPreferenceScope(scope, (expected) => {
-            if (active.current !== expected) throw new Error("Provider settings scope changed.");
-          });
-          const value = await client.readProviderPreferences(undefined, grant);
-          if (active.current !== scope) return;
-          scope.preferences = value;
-          setPreferences(value);
-        } catch {
-          if (active.current !== scope) return;
-          setVisibilityError(
-            "Workspace model visibility could not be loaded. Close settings and restore workspace access before retrying.",
-          );
+      if (grant.status === "rejected") {
+        setVisibilityError("Model visibility could not be loaded. Reopen settings to try again.");
+        return;
+      }
+      const workspace = grant.value;
+      scope.grant = workspace?.readiness === "ready"
+        ? { workspaceId: workspace.workspaceId, grantedAt: workspace.grantedAt }
+        : null;
+      try {
+        const current = await currentPreferenceScope(scope, (expected) => {
+          if (active.current !== expected) throw new Error("Provider settings scope changed.");
+        });
+        const value = await client.getLocalModelVisibility(current);
+        if (active.current !== scope) return;
+        scope.visibility = value;
+        setVisibility(value);
+        if (current) {
+          const projectPreferences = await client.readProviderPreferences(undefined, current).catch(() => null);
+          if (active.current === scope) setPreferences(projectPreferences);
         }
-      } else
-        setVisibilityError(
-          "Choose a project folder and restore access to save that project's model visibility.",
-        );
+      } catch {
+        if (active.current === scope)
+          setVisibilityError("Model visibility could not be loaded. Reopen settings to try again.");
+      }
     };
     if (client) void loadRuntimeSettings(client);
-    else setVisibilityError("Start the Local runtime and open a project to save model visibility.");
+    else setVisibilityError("Start the Local runtime to change model visibility.");
     return () => {
       if (active.current === scope) active.current = null;
     };
@@ -214,69 +201,6 @@ export function useDesktopProviderSettings(
     return current;
   }, []);
 
-  const importExistingKeys = useCallback(async () => {
-    const owner = active.current?.credentials;
-    if (!legacyImportAvailable || !owner || owner !== credentialScope || owner.importing) return;
-    owner.importing = true;
-    const isCurrent = () => active.current?.credentials === owner;
-    setImporting(true);
-    setImportNotice(null);
-    try {
-      const result = await window.desktop.credential({ operation: "import-legacy" });
-      if (Array.isArray(result) || !("legacyImport" in result) ||
-          result.legacyImport === "failed" || result.legacyImport === "available")
-        throw new Error("Legacy credentials could not be imported");
-      if (result.legacyImport === "not_available") {
-        if (isCurrent()) {
-          setLegacyImportAvailable(false);
-          setImportNotice({ message: "There are no existing keys to import.", failed: false });
-        }
-        return;
-      }
-      if (!("count" in result)) throw new Error("Legacy credential import was not confirmed");
-      const { count, remaining } = result;
-      if (count > 0) onCredentialsChanged();
-      if (!isCurrent()) return;
-      setLegacyImportAvailable(remaining > 0);
-      const imported = count === 1 ? "Imported 1 provider key." : `Imported ${count} provider keys.`;
-      const incomplete =
-        `${remaining} provider ${remaining === 1 ? "key" : "keys"} could not be imported.`;
-      setImportNotice({
-        message: remaining > 0
-          ? `${count > 0 ? imported + " " : ""}${incomplete} ${legacyKeyRecovery}`
-          : count > 0 ? imported : "No keys needed importing.",
-        failed: remaining > 0,
-      });
-      if (count === 0) return;
-
-      owner.importRevision += 1;
-      setModels({});
-      setManageModels({});
-      setLoading({});
-      setManageLoading({});
-      setModelError(null);
-      const generations = new Map(owner.credentialGeneration);
-      try {
-        const statuses = await window.desktop.credential({ operation: "list" });
-        if (!isCurrent()) return;
-        applyCredentialStatuses(statuses, owner, generations);
-        setError(null);
-      } catch {
-        if (isCurrent()) setError("Keys were imported. Reopen provider settings to refresh the list.");
-      } finally {
-        if (isCurrent()) setStatus("ready");
-      }
-    } catch {
-      if (isCurrent()) setImportNotice({
-        message: `Could not import keys. Check access to the previous key store. ${legacyKeyRecovery}`,
-        failed: true,
-      });
-    } finally {
-      owner.importing = false;
-      if (isCurrent()) setImporting(false);
-    }
-  }, [applyCredentialStatuses, credentialScope, legacyImportAvailable, onCredentialsChanged]);
-
   const loadInventory = useCallback(
     (providerId: string, surface: "picker" | "manage", limit = 150): Promise<ProviderSettingsModel[]> => {
       const scope = requireScope();
@@ -284,15 +208,13 @@ export function useDesktopProviderSettings(
       providerId = ProviderIdSchema.parse(providerId);
       const { credentialGeneration } = scope.credentials;
       const generation = credentialGeneration.get(providerId) ?? 0;
-      const importRevision = scope.credentials.importRevision;
       const inventoryGeneration = scope.inventoryGeneration.get(providerId) ?? 0;
-      const key = `${providerId}:${generation}:${importRevision}:${inventoryGeneration}:${surface}:${limit}`;
+      const key = `${providerId}:${generation}:${inventoryGeneration}:${surface}:${limit}`;
       const pending = scope.modelReads.get(key);
       if (pending) return pending;
       const setBusy = surface === "manage" ? setManageLoading : setLoading;
       setBusy((current) => ({ ...current, [providerId]: true }));
       const isReadCurrent = () => active.current === scope &&
-        scope.credentials.importRevision === importRevision &&
         (credentialGeneration.get(providerId) ?? 0) === generation &&
         (scope.inventoryGeneration.get(providerId) ?? 0) === inventoryGeneration;
       const assertReadCurrent = () => {
@@ -309,12 +231,13 @@ export function useDesktopProviderSettings(
       const request = (async () => {
         const response = surface === "manage"
           ? await loadManageProviderModelInventory({ providerId, limit, loadPage })
-          : shouldLoadCompletePickerInventory({ providerId, view: "all", surface, append: false })
-            ? await loadCompletePickerInventory({ providerId, loadPage })
-            : await loadPage({ view: "popular", surface: "picker", limit: 50 });
+          : await loadCompletePickerInventory({ providerId, limit: 200, loadPage });
         assertReadCurrent();
         if (surface === "manage") setManageModels((current) => ({ ...current, [providerId]: response.models }));
-        else setModels((current) => ({ ...current, [providerId]: response.models }));
+        else setModels((current) => ({
+          ...current,
+          [providerId]: response.models,
+        }));
         setModelError(null);
         return response.models;
       })().catch((error: unknown) => {
@@ -340,6 +263,7 @@ export function useDesktopProviderSettings(
       secret: string;
       label?: string;
       config?: ProviderConnectionConfig;
+      saveOnly?: boolean;
     }) => {
       const scope = requireScope();
       const providerId = ProviderIdSchema.parse(request.providerId);
@@ -399,6 +323,7 @@ export function useDesktopProviderSettings(
           { providerId, status: receipt.status },
         ]);
         invalidateInventory(current);
+        if (request.saveOnly) return;
         if (current !== scope) {
           setError("Credential saved in protected storage. Choose its model when the Local runtime is ready.");
           return;
@@ -439,7 +364,7 @@ export function useDesktopProviderSettings(
         throw new Error(
           saved
             ? "Credential saved in protected storage, but model selection could not be completed. Retry model selection."
-            : "Provider credential could not be saved. Check access to your Desktop profile and retry.",
+            : "Provider credential could not be saved. Check protected OS storage and retry.",
         );
       }
     },
@@ -505,28 +430,29 @@ export function useDesktopProviderSettings(
   );
 
   const queueVisibility = useCallback(
-    (providerId: string, change: (current: BYOKPreference) => string[]) => {
+    (providerId: string, change: (current: ModelVisibility) => string[]) => {
       const scope = requireScope();
-      if (!scope.grant || !scope.preferences) return;
+      if (!scope.visibility) return;
       // Admit synchronously, before React can render the busy state. Every admitted
-      // edit reads the project owner again, never a stale React render.
+      // edit uses its original profile or workspace scope and a fresh visibility read.
       if (scope.visibilityPending === 0) setVisibilitySaveError(undefined);
       scope.visibilityPending += 1;
       setVisibilityBusy(true);
       scope.visibilityQueue = scope.visibilityQueue.then(async () => {
         assertCurrent(scope);
         const grant = await currentPreferenceScope(scope, assertCurrent);
+        const runtime = requireRuntime(scope);
+        const current = await runtime.getLocalModelVisibility(grant);
         assertCurrent(scope);
-        const current = await requireRuntime(scope).readProviderPreferences(undefined, grant);
-        assertCurrent(scope);
-        const visibleModelIds = { ...current.visibleModelIds, [providerId]: change(current) };
-        const value = await requireRuntime(scope).updateProviderPreferences(undefined, { visibleModelIds }, grant);
-        assertCurrent(scope);
-        scope.preferences = value;
-        setPreferences(value);
+        await currentPreferenceScope(scope, assertCurrent);
+        const value = await runtime.setLocalProviderVisibleModels(providerId, change(current), grant);
+        if (active.current === scope) {
+          scope.visibility = value;
+          setVisibility(value);
+        }
       }).catch(() => {
         if (active.current === scope)
-          setVisibilitySaveError("Could not confirm model visibility. Try again or reopen the project if access changed.");
+          setVisibilitySaveError("Could not confirm model visibility. Try again or reopen settings if project access changed.");
       }).finally(() => {
         scope.visibilityPending -= 1;
         if (active.current === scope) setVisibilityBusy(scope.visibilityPending > 0);
@@ -543,46 +469,50 @@ export function useDesktopProviderSettings(
   );
   const toggleModelVisibility = useCallback(
     (providerId: string, modelId: string) => {
-      const discovered = (manageModels[providerId] ?? models[providerId] ?? []).map((model) => model.id);
-      const displayed = preferences?.visibleModelIds[providerId];
+      const discovered = (manageModels[providerId] ?? models[providerId] ?? [])
+        .filter((model) => (model.availability ?? "available") === "available")
+        .map((model) => model.id);
+      const displayed = visibility?.[providerId];
       const desiredVisible = !(displayed?.includes(modelId) ?? true);
-      queueVisibility(providerId, (currentPreferences) => {
-        const current = new Set(currentPreferences.visibleModelIds[providerId] ?? discovered);
+      queueVisibility(providerId, (currentVisibility) => {
+        const current = new Set(currentVisibility[providerId] ?? discovered);
         // Retry the displayed intent even if the previous save committed without a response.
         if (desiredVisible) current.add(modelId);
         else current.delete(modelId);
         return [...current];
       });
     },
-    [preferences, manageModels, models, queueVisibility],
+    [visibility, manageModels, models, queueVisibility],
   );
 
   const visibleModelIds = useMemo(
     () =>
       Object.fromEntries(
-        Object.entries(preferences?.visibleModelIds ?? {}).map(
+        Object.entries(visibility ?? {}).map(
           ([providerId, ids]) => [providerId, new Set(ids)],
         ),
       ),
-    [preferences],
+    [visibility],
   );
 
   const pickerModels = useMemo(() => Object.fromEntries(
     [...new Set([...Object.keys(models), ...Object.keys(manageModels)])].map((providerId) => [
       providerId,
-      includeManagedPickerModels(models[providerId] ?? [], manageModels[providerId] ?? [], visibleModelIds[providerId],
-        selection?.providerId === providerId ? selection.modelId : undefined),
+      includeManagedPickerModels(
+        models[providerId] ?? [],
+        (manageModels[providerId] ?? []).filter((model) => (model.availability ?? "available") === "available"),
+        visibleModelIds[providerId],
+        selection?.providerId === providerId ? selection.modelId : undefined,
+      ),
     ]),
   ), [models, manageModels, visibleModelIds, selection]);
 
   return {
     status: error || modelError ? "error" : status,
+    credentialStorage: "device",
     error: modelError ?? error,
     catalog: localProviderCatalog,
     credentials,
-    legacyCredentialImport: legacyImportAvailable || importNotice
-      ? { available: legacyImportAvailable, pending: importing, notice: importNotice, importExisting: importExistingKeys }
-      : undefined,
     providerModels: pickerModels,
     manageProviderModels: manageModels,
     visibleModelIds,
@@ -594,6 +524,7 @@ export function useDesktopProviderSettings(
     selectedCredentialId: null,
     selectedModelId: selection?.modelId ?? null,
     connectCredential,
+    saveAgentKey: (providerId: string, secret: string) => connectCredential({ providerId, secret, saveOnly: true }),
     disconnectCredential,
     applySessionSelection,
     loadProviderModels: loadModels,
@@ -603,10 +534,11 @@ export function useDesktopProviderSettings(
     },
     toggleModelVisibility,
     setProviderVisibleModels: saveVisibility,
+    visibilityBusy,
     visibilitySaveError,
     visibilityUnavailableReason: visibilityBusy
       ? "Saving model visibility…"
-      : visibilityError ?? (client && !preferences ? "Loading model visibility…" : undefined),
+      : visibilityError ?? (client && !visibility ? "Loading model visibility…" : undefined),
     credentialValidationUnavailableReason: unsupportedValidation,
   };
 }

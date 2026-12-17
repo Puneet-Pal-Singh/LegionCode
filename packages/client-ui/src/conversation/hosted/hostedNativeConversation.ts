@@ -26,6 +26,8 @@ export interface HostedNativeConversationBinding {
 }
 
 export interface HostedNativeConversationOptions {
+  /** Only a parent still holding this exact send may finish it after navigation. */
+  readonly canFinishSubmission?: (sessionId: string, draftId: string) => boolean;
   readonly client: AppServerClient;
   readonly binding: HostedNativeConversationBinding;
   readonly session: HostedSession;
@@ -70,6 +72,7 @@ export function captureHostedNativeDraft(draft: HostedNativeDraft): HostedNative
 
 export interface HostedConversationIdentity {
   readonly client: AppServerClient;
+  readonly terminalTurnIdAtOpen: HostedSession["lastTerminalTurnId"];
   readonly key: string;
   readonly submissionKey: string;
   readonly accountId: string;
@@ -92,6 +95,7 @@ export function hostedConversationIdentity(options: HostedNativeConversationOpti
         : null;
   return Object.freeze({
     client: options.client,
+    terminalTurnIdAtOpen: session.lastTerminalTurnId,
     key: JSON.stringify([binding.target, binding.accountId, binding.generation,
       session.id, session.workspaceId, session.threadId, options.runId, options.enabled]),
     submissionKey: JSON.stringify([binding.target, binding.accountId, binding.generation,

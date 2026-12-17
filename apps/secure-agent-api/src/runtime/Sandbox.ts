@@ -1,0 +1,151 @@
+import { Files } from "@cloudflare/sandbox";
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "../index";
+import type { Sandbox as SandboxPort } from "../ports/Sandbox";
+import type { ToolboxCommandExecutionOptions } from "../toolbox/contracts/ToolboxSession";
+
+const WORKSPACE_IDLE_MS = 10 * 60_000;
+const DRAFT_IDLE_MS = 5 * 60_000;
+
+interface Reservation {
+  generation: string;
+  idleMs: number;
+}
+
+export class Sandbox extends DurableObject<Env> implements SandboxPort {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Workerd resets the idle timer when the object is reloaded.
+    const reservation = this.reservation;
+    if (this.container.running && reservation) {
+      void ctx.blockConcurrencyWhile(() =>
+        this.container.setInactivityTimeout(reservation.idleMs),
+      );
+    }
+  }
+
+  private get container(): Container {
+    if (!this.ctx.container)
+      throw new Error("Sandbox container is not configured");
+    return this.ctx.container;
+  }
+
+  // An alarm scheduled by SDK 0.x may still be delivered after the cutover.
+  async alarm(): Promise<void> {}
+
+  private get reservation(): Reservation | undefined {
+    return this.ctx.storage.kv.get<Reservation>("sandbox:reservation");
+  }
+
+  private get readyContainer(): Container {
+    const container = this.container;
+    if (!container.running || !this.reservation)
+      throw new Error("Container is not running.");
+    return container;
+  }
+
+  private async release(): Promise<void> {
+    const reservation = this.reservation;
+    if (!reservation) return;
+    await this.capacity.release(this.ctx.id.toString(), reservation.generation);
+    this.ctx.storage.kv.delete("sandbox:reservation");
+  }
+
+  private get capacity() {
+    return this.env.SANDBOX_CAPACITY.getByName("instances");
+  }
+
+  isRunning(): boolean {
+    return this.container.running;
+  }
+
+  // Rejecting blockConcurrencyWhile resets the object and invalidates cached
+  // stubs. Surface admission and cleanup failures after unlocking instead.
+  private async withLifecycleLock(
+    operation: () => Promise<void>,
+  ): Promise<void> {
+    const failure = await this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        await operation();
+      } catch (error) {
+        return { error };
+      }
+    });
+    if (failure) throw failure.error;
+  }
+
+  private async ensureRunning(): Promise<void> {
+    if (this.container.running) return;
+    await this.withLifecycleLock(async () => {
+      const container = this.container;
+      if (container.running) return;
+      const image = container.images.sandbox;
+      if (!image) throw new Error("Sandbox image is not configured");
+      const id = this.ctx.id.toString();
+      const generation = await this.capacity.reserve(id);
+      try {
+        const idleMs = this.ctx.id.name?.startsWith("draft-")
+          ? DRAFT_IDLE_MS
+          : WORKSPACE_IDLE_MS;
+        this.ctx.storage.kv.put("sandbox:reservation", { generation, idleMs });
+        container.start({ image, instance: "lite", enableInternet: true });
+        await container.setInactivityTimeout(idleMs);
+      } catch (error) {
+        if (container.running) await container.destroy();
+        await this.release();
+        throw error;
+      }
+    });
+  }
+
+  async exec(argv: string[], options?: ToolboxCommandExecutionOptions) {
+    await this.ensureRunning();
+    return this.execIfRunning(argv, options);
+  }
+
+  // Borrowed checkouts must never provision, retry or dispatch into a replacement.
+  async execIfRunning(
+    argv: string[],
+    options: ToolboxCommandExecutionOptions = {},
+  ) {
+    const container = this.readyContainer;
+    const env: Record<string, string> = { HOME: "/root", LANG: "C.UTF-8" };
+    for (const [name, value] of Object.entries(options.env ?? {})) {
+      if (value !== undefined) env[name] = value;
+    }
+    const signal =
+      options.timeoutMs && options.timeoutMs > 0
+        ? AbortSignal.timeout(options.timeoutMs)
+        : undefined;
+    const process = await container.exec(argv, {
+      cwd: options.cwd ?? "/root",
+      env,
+      signal,
+    });
+    const { exitCode, stdout, stderr } = await process.output();
+    if (signal?.aborted) throw new Error("Toolbox execution timed out");
+    const decoder = new TextDecoder();
+    return {
+      exitCode,
+      stdout: decoder.decode(stdout),
+      stderr: decoder.decode(stderr),
+    };
+  }
+
+  async readFile(path: string): Promise<string> {
+    const response = await new Files(this.readyContainer).readFile(path);
+    return response.text();
+  }
+
+  async writeFile(path: string, content: string): Promise<void> {
+    // Files only operate on a prepared workspace. A lost draft must fail closed.
+    await new Files(this.readyContainer).writeFile(path, content);
+  }
+
+  async destroy(): Promise<void> {
+    await this.withLifecycleLock(async () => {
+      if (this.container.running) await this.container.destroy();
+      await this.release();
+    });
+  }
+}

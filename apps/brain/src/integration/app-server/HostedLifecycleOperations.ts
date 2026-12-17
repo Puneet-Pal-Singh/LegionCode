@@ -67,6 +67,7 @@ async function replay(
     const query = new URLSearchParams({ turnId: params.turnId });
     if (params.afterSequence != null) query.set("afterSequence", String(params.afterSequence));
     if (params.limit !== undefined) query.set("limit", String(params.limit));
+    if (params.waitForChange) query.set("waitForChange", "1");
     const response = await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {
       method: "GET",
       path: `/lifecycle-events?${query.toString()}`,
@@ -74,6 +75,8 @@ async function replay(
     });
     const replay = await readRuntimeResponse(response, ReplayLifecycleEventsResponseSchema);
     if (params.backend !== undefined && params.backend !== "execution-engine-v1") return replay;
+    // A terminal page is already settled and never receives a recovery projection.
+    if (replay.events.some(event => event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted")) return replay;
     // The cookie principal and actual PG run/admission tuple own this projection.
     // No private claim identity or physical-closure assertion crosses this DTO.
     const admission = await withTurnAdmissionRepository(env, repository => repository.getByTurnId(params.turnId));
@@ -82,8 +85,7 @@ async function replay(
     const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
     if (!run || run.sessionId !== admission.sessionId || !run.workspaceId ||
         workspaceIdFromExternalId(run.workspaceId) !== workspaceIdFromExternalId(admission.workspaceId) ||
-        replay.events.some(event => event.threadId !== admission.threadId || event.turnId !== admission.turnId || event.runAttemptId !== admission.runAttemptId) ||
-        replay.events.some(event => event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted")) return replay;
+        replay.events.some(event => event.threadId !== admission.threadId || event.turnId !== admission.turnId || event.runAttemptId !== admission.runAttemptId)) return replay;
     return { ...replay, recovery: NativeExecutionRecoveryProjectionSchema.parse({
       state: "recovery_required", reason: "execution_owner_lost",
       userId: userIdFromExternalId(admission.userId), workspaceId: workspaceIdFromExternalId(admission.workspaceId),
