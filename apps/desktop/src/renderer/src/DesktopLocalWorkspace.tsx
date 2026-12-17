@@ -1,3 +1,4 @@
+import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopBrowserDraft } from "./DesktopBrowserDraft";
 import {
   ClientShell,
@@ -91,8 +92,9 @@ function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: st
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
 
-export function DesktopLocalWorkspace({ build, active = true, onPlacementChange, nativeOpenRequestId = 0 }: {
+export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onPlacementChange, nativeOpenRequestId = 0 }: {
   build: DesktopBuildInfo | null;
+  hostedAccount: DesktopHostedAccountControls;
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
   nativeOpenRequestId?: number;
@@ -116,7 +118,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
   const [settingsTarget, setSettingsTarget] = useState<SettingsSection | null>();
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
-  const account = hostedAccount?.snapshot;
+  const account = hostedAccount.snapshot;
   const publicationAccountId = account?.state === "signed_in" ? account.account?.id : undefined;
   const publicationTarget = account?.target;
   const publicationGeneration = account?.generation;
@@ -126,7 +128,7 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
   const publicationScopeKey = publicationScope === null ? null : JSON.stringify(publicationScope);
   const publication = useMemo(() => publicationScope ? createLocalPublication(publicationScope) : undefined, [publicationScope]);
   const [availablePublicationScope, setAvailablePublicationScope] = useState<string | null>(null);
-  const accountBusy = hostedAccount?.busy === true;
+  const accountBusy = hostedAccount.busy;
   useEffect(() => {
     if (!active || !commitOpen || accountBusy || publicationScope === null) {
       setAvailablePublicationScope(null);
