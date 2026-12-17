@@ -52,12 +52,9 @@ export function observeReplyText(node: HTMLDivElement | null) {
     dispose();
     if (document.hidden || entry.time < ready || typeof performance.measure !== "function") return;
     if (performance.getEntriesByName(name, "measure").length >= 64) performance.clearMeasures(name);
-    const measurement = performance.measure(name, {
+    performance.measure(name, {
       start, end: entry.time, detail: { client, scopeReadyMs: ready - start },
     });
-    if (location.hostname === "localhost" || location.hostname === "127.0.0.1") {
-      console.debug(name, client, Math.round(measurement.duration), "ms");
-    }
   });
   const timeout = setTimeout(dispose, remaining);
   function dispose() {

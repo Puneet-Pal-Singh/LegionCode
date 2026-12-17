@@ -1,5 +1,6 @@
-import { builtinProviderRegistry } from "@repo/provider-core";
-import { generateWithVisibleDeltas } from "./streamingGeneration.js";
+import { PricingRegistry, registerRuntimeModelPricing } from "../cost/PricingRegistry.js";
+import { PricingResolver } from "../cost/PricingResolver.js";
+import { estimateRequest, reconcileUsage } from "../llm/RequestAccounting.js";
 import { RunIdSchema, TurnIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { ILLMGateway } from "../llm/types.js";
@@ -36,7 +37,16 @@ export function createProtectedProviderGateway(
     ...options,
     providerId: providerId.data,
   });
-  const streaming = builtinProviderRegistry.getProvider(providerId.data)?.capabilities.streaming;
+  // Use the admitted catalog snapshot only. The lifecycle cost currency is USD.
+  const registry = new PricingRegistry({});
+  if (options.model.pricing?.currency === "USD") {
+    registerRuntimeModelPricing(registry, {
+      providerId: adapter.provider,
+      modelId: options.modelId,
+      pricing: options.model.pricing,
+    });
+  }
+  const pricing = new PricingResolver(registry, { unknownPricingMode: "warn" });
   const normalizer = new LegacyProviderTranscriptPartNormalizer();
   return {
     async generateText(request) {
@@ -60,7 +70,12 @@ export function createProtectedProviderGateway(
           },
         );
       }
-      const result = await generateWithVisibleDeltas(adapter, {
+      const estimate = estimateRequest({
+        ...request,
+        providerId: adapter.provider,
+        providerTransport: options.model.runtimeRoute?.transport ?? request.providerTransport,
+      });
+      const result = await adapter.generate({
         messages: request.messages,
         system: request.system,
         tools: request.tools,
@@ -68,11 +83,14 @@ export function createProtectedProviderGateway(
         temperature: request.temperature,
         reasoningEffort: request.reasoningEffort,
         signal: request.signal,
-      }, streaming ? request.onVisibleDelta : undefined);
+      });
+      const usage = reconcileUsage(result.usage, estimate);
+      const price = pricing.resolve({ ...usage, model: options.modelId });
+      if (price.pricingSource !== "unknown") usage.cost = price.calculatedCostUsd;
       return normalizeProviderTextResponse({
         result: {
           text: result.content,
-          usage: result.usage,
+          usage,
           finishReason: result.finishReason,
           toolCalls: result.toolCalls,
           transcriptParts: result.transcriptParts,

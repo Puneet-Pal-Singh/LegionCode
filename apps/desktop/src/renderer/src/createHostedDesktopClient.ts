@@ -5,6 +5,7 @@ import {
 } from "@legioncode/sdk";
 import {
   HostedRequestScopeSchema,
+  isCancelableHostedRequest,
   parseHostedEnvelope,
   type HostedRequestScope,
   type HostedResponseMetadata,
@@ -39,7 +40,7 @@ export function createHostedDesktopTransport(scope: HostedRequestScope): AppServ
     const cancel = () => {
       void window.desktop.cancelHostedDraft({ requestId, scope: captured }).catch(() => {});
     };
-    if (parsed.method === "harness/generate") signal?.addEventListener("abort", cancel, { once: true });
+    if (isCancelableHostedRequest(parsed.method)) signal?.addEventListener("abort", cancel, { once: true });
     const result = await window.desktop.hostedRequest({
       requestId, scope: captured, serializedEnvelope: body,
     }, (observed) => {

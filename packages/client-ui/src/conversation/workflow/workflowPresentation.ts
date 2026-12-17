@@ -10,8 +10,20 @@ export function useWorkflowClock(settled: boolean): number {
 
   useEffect(() => {
     if (settled) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
+    let timer: number | undefined;
+    const tick = () => setNow(Date.now());
+    const syncVisibility = () => {
+      window.clearInterval(timer);
+      if (document.hidden) return;
+      tick();
+      timer = window.setInterval(tick, 1_000);
+    };
+    if (!document.hidden) timer = window.setInterval(tick, 1_000);
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncVisibility);
+    };
   }, [settled]);
 
   return now;

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ArtifactIdSchema, TurnIdSchema } from "./ids.js";
 import { GitObjectIdSchema } from "./task-workspaces.js";
+import { ProtocolTimestampSchema } from "./common.js";
 
 const SavedPathSchema = z
   .string()
@@ -96,3 +97,21 @@ export const CommitTurnArtifactResponseSchema = z
 export type CommitTurnArtifactResponse = z.infer<
   typeof CommitTurnArtifactResponseSchema
 >;
+
+/** Reads only the original outcome of one saved review in the current local grant. */
+export const ReadTurnArtifactCommitRequestSchema = z.object({
+  turnId: TurnIdSchema,
+  grantedAt: ProtocolTimestampSchema,
+}).strict();
+export type ReadTurnArtifactCommitRequest = z.infer<typeof ReadTurnArtifactCommitRequestSchema>;
+
+export const ReadTurnArtifactCommitResponseSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("unrecorded") }).strict(),
+  z.object({ status: z.literal("unconfirmed") }).strict(),
+  z.object({
+    status: z.literal("recorded"),
+    receipt: CommitTurnArtifactResponseSchema.required({ cleanupStatus: true }),
+    canPublish: z.boolean(),
+  }).strict(),
+]).refine((result) => result.status !== "recorded" || !result.canPublish || result.receipt.cleanupStatus === "closed");
+export type ReadTurnArtifactCommitResponse = z.infer<typeof ReadTurnArtifactCommitResponseSchema>;

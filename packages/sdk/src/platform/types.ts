@@ -152,9 +152,9 @@ export const SubmitApprovalRequestSchema = z
 export type SubmitApprovalRequest = z.infer<typeof SubmitApprovalRequestSchema>;
 
 export interface PlatformClientOperationOptions {
-  signal?: AbortSignal;
-  /** Opt in only for the active conversation's live tail. */
+  /** Opt into bounded waits on live tails when the server supports them. */
   waitForLifecycleChange?: boolean;
+  signal?: AbortSignal;
   /** SDK-local replay/follow identity pin; never serialized into a request. */
   expectedLifecycleAttempt?: Readonly<Pick<LifecycleEvent, "threadId" | "runAttemptId">>;
   beforeSendHostedChatEnvelope?: (serializedEnvelope: string) => string;

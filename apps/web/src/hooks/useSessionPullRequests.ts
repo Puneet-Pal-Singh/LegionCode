@@ -26,23 +26,22 @@ export function useSessionPullRequests(
   const currentAccount = useRef<AccountScope | null>(null);
   const [priority, setPriority] = useState<SessionPriority | null>(null);
   const refreshRequest = useRef<SessionPriority | null>(null);
-  const [, setCacheRevision] = useState(0);
+  const [cacheRevision, setCacheRevision] = useState(0);
   const cacheRef = useRef(new Map<string, CachedResult>());
-  const visibleKey = Array.from(visibleSessionIds).sort().join("\0");
+  const visibleKey = useMemo(() => Array.from(visibleSessionIds).sort().join("\0"), [visibleSessionIds]);
   const sessionsById = useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions]);
 
   const saveResult = useCallback((sessionId: string, cached: CachedResult) => {
-    const sessionPrefix = `${accountId}\0${sessionId}\0`;
-    for (const key of cacheRef.current.keys()) {
-      if (key.startsWith(sessionPrefix)) cacheRef.current.delete(key);
-    }
-    cacheRef.current.set(cached.key, cached);
+    // Keep one generation per session, newest last for bounded eviction.
+    // Readers still check both account and update time in the stored key.
+    cacheRef.current.delete(sessionId);
+    cacheRef.current.set(sessionId, cached);
     while (cacheRef.current.size > MAX_CACHE_ENTRIES) {
       const oldestKey = cacheRef.current.keys().next().value;
       if (oldestKey === undefined) break;
       cacheRef.current.delete(oldestKey);
     }
-  }, [accountId]);
+  }, []);
 
   useLayoutEffect(() => {
     currentAccount.current = accountScope;
@@ -71,9 +70,9 @@ export function useSessionPullRequests(
       const session = sessionsById.get(id);
       if (!session) return [];
       const key = resultKey(accountId, session);
-      const cached = cacheRef.current.get(key);
+      const cached = cacheRef.current.get(id);
       const requestedRefresh = refresh?.sessionId === id ? refresh : null;
-      if (!requestedRefresh && cached && now - cached.fetchedAt < CACHE_TTL_MS) return [];
+      if (!requestedRefresh && cached?.key === key && now - cached.fetchedAt < CACHE_TTL_MS) return [];
       return [{ id, key, requestedRefresh }];
     });
     let nextIndex = 0;
@@ -116,14 +115,16 @@ export function useSessionPullRequests(
     setPriority((current) => current?.scope === accountScope && current.sessionId === sessionId ? current : next);
   }, [accountScope]);
 
-  const pullRequestsBySessionId = new Map<string, PullRequestResult>();
-  for (const sessionId of visibleSessionIds) {
-    const session = sessionsById.get(sessionId);
-    if (!session || !accountId) continue;
-    const key = resultKey(accountId, session);
-    const cached = cacheRef.current.get(key);
-    if (cached?.key === key) pullRequestsBySessionId.set(sessionId, cached.result);
-  }
+  const pullRequestsBySessionId = useMemo(() => {
+    const results = new Map<string, PullRequestResult>();
+    if (!accountId) return results;
+    for (const sessionId of visibleSessionIds) {
+      const session = sessionsById.get(sessionId);
+      const cached = cacheRef.current.get(sessionId);
+      if (session && cached?.key === resultKey(accountId, session)) results.set(sessionId, cached.result);
+    }
+    return results;
+  }, [accountId, cacheRevision, sessionsById, visibleSessionIds]);
 
   return { pullRequestsBySessionId, prioritizeSession };
 }

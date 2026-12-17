@@ -15,7 +15,9 @@
   --panel: color-mix(in srgb, var(--pane) 63%, var(--lc-color-surface-elevated));
   --stroke: color-mix(in srgb, var(--lc-color-border-subtle) 82%, transparent);
   --muted: var(--lc-color-text-secondary);
-  --active: color-mix(in srgb, var(--lc-color-accent) 80%, white);
+  --lc-color-accent: white;
+  --active: var(--lc-color-accent);
+  accent-color: var(--active);
   --hover: rgb(255 255 255 / 5%);
   display: grid;
   grid-template-columns: clamp(212px, 20vw, 254px) minmax(0, 1fr);
@@ -29,6 +31,7 @@
   color-scheme: dark;
 }
 
+.lc-settings ::selection { background: white; color: #111; }
 .lc-settings :is(button, select) { cursor: pointer; }
 .lc-settings :disabled { cursor: not-allowed; }
 .lc-settings :is(button, select, input, a):focus-visible {
@@ -46,12 +49,19 @@
   border-right: 1px solid var(--stroke);
   background: var(--rail);
 }
+.lc-settings-back {
+  flex: none;
+  align-self: stretch;
+  margin: 10px 12px 0;
+  color: var(--muted);
+  font-weight: 500;
+}
 .lc-settings-search {
   display: flex;
   flex: none;
   align-items: center;
   gap: 9px;
-  margin: 14px 13px 4px;
+  margin: 7px 13px 4px;
   padding: 0 9px;
   height: 35px;
   border: 1px solid var(--lc-color-border-subtle);
@@ -59,7 +69,7 @@
   background: var(--pane);
   color: var(--muted);
 }
-.lc-settings-search:focus-within { border-color: color-mix(in srgb, var(--active) 55%, var(--stroke)); }
+.lc-settings-search:focus-within { border-color: var(--active); }
 .lc-settings .lc-settings-search input {
   flex: 1;
   min-width: 0;
@@ -92,23 +102,25 @@
   font-size: 0.89rem;
   font-weight: 500;
 }
-.lc-settings-sidebar nav button {
+.lc-settings-back, .lc-settings-sidebar nav button {
   display: flex;
-  width: 100%;
   min-height: 2.65rem;
   align-items: center;
   gap: 10px;
   padding: 7px 10px;
-  margin-block: 2px;
   border-radius: 7px;
   text-align: left;
   font-size: 1.03rem;
-  color: #b9b9c0;
   transition: background 120ms, color 120ms;
+}
+.lc-settings-sidebar nav button {
+  width: 100%;
+  margin-block: 2px;
+  color: #b9b9c0;
 }
 .lc-settings-sidebar nav svg { flex: none; color: var(--muted); }
 .lc-settings-sidebar nav small { display: block; color: var(--muted); }
-.lc-settings-sidebar nav button:hover, .lc-settings-header button:hover, .lc-segmented button:hover {
+.lc-settings-back:hover, .lc-settings-sidebar nav button:hover, .lc-settings-header button:hover, .lc-segmented button:hover {
   background: var(--hover);
   color: #fff;
 }
@@ -246,7 +258,7 @@
 }
 .lc-segmented button[aria-pressed="true"] {
   background: rgb(255 255 255 / 11%);
-  color: #fafafa;
+  color: var(--active);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 5%), 0 1px 3px #0003;
 }
 .lc-swatch {

@@ -1,11 +1,14 @@
-export type Skill = { argumentHint?: string; name: string; displayName?: string; description: string; source: string; scope: string };
+export type Skill = { reference?: string; argumentHint?: string; name: string; displayName?: string; description: string; source: string; scope: string };
 export type ToolRef = { server: string; tool: string; revision: string };
 type Tool = ToolRef & { description: string; origin?: string };
 export type ComposerCommand = { name: string; description: string; run: () => void };
 
+// A source may have usable results even when one of its catalogs is offline.
+export type CatalogItems<T> = T[] | { items: T[]; warning: string };
+
 export interface ComposerSources {
   loadSkills?: () => Promise<Skill[]>;
-  loadMcpTools?: () => Promise<Tool[]>;
+  loadMcpTools?: () => Promise<CatalogItems<Tool>>;
   onAttachMcpTool?: (ref: ToolRef) => void;
   composerCommands?: ReadonlyArray<ComposerCommand>;
 }
@@ -47,12 +50,13 @@ export function replaceCompletion(input: string, token: Token, insertion: string
 function skillBadge({ scope, source }: Skill) {
   if (/^system$/i.test(source)) return "System Skill";
   if (/^app$/i.test(source)) return "App Skill";
-  return scope === "project" ? "Project Skill" : "Personal Skill";
+  return scope === "project" ? "Repo Skill" : "Personal Skill";
 }
 
 export type Completion = {
   id: string;
   label: string;
+  insertion?: string;
   displayName?: string;
   description: string;
   badge: string;
@@ -104,7 +108,8 @@ export function completionRows(
       continue;
     }
     add({
-      id: "skill:" + skill.name, label: (slash || /^\d+[km]?$/.test(skill.name) ? "/skill:" : "$") + skill.name,
+      id: "skill:" + (skill.reference ?? skill.name), insertion: skill.reference,
+      label: (slash || /^\d+[km]?$/.test(skill.name) ? "/skill:" : "$") + skill.name,
       description: skill.description, badge: skillBadge(skill), displayName: skill.displayName ?? skill.name,
     }, skill.name, [skill.displayName, skill.source].join(" "));
   }

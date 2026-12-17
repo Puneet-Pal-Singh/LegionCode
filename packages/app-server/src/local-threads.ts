@@ -147,6 +147,16 @@ export class LocalThreadService {
     return await this.readAuthorizedThread(id, workspace);
   }
 
+  /** The creation event fixes read ownership. Recheck the physical grant
+   * on each read without rebuilding metadata and runtime history. */
+  async authorizeRead(threadId: ThreadId, previous?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt" | "repositoryIdentity">) {
+    const workspace = await this.requireThreadWorkspace(threadId);
+    if (previous && (previous.workspaceId !== workspace.workspaceId || previous.grantedAt !== workspace.grantedAt ||
+        previous.repositoryIdentity !== workspace.repositoryIdentity)) throw new LocalThreadNotFoundError();
+    return { id: threadId, userId: LOCAL_USER_ID, workspaceId: workspace.workspaceId,
+      grantedAt: workspace.grantedAt, repositoryIdentity: workspace.repositoryIdentity };
+  }
+
   rename(threadId: string, input: unknown): Promise<Thread> {
     const id = ThreadIdSchema.parse(threadId);
     return this.serializeMetadataMutation(id, (workspace) => this.renameCurrent(id, input, workspace));
@@ -272,7 +282,7 @@ export class LocalThreadService {
     const thread = await this.readAuthorizedThread(threadId, workspace);
     if ((thread.status === "archived") === archived) return thread;
     const timestamp = new Date().toISOString();
-    const metadataEvents = await this.eventStore.listAll();
+    const metadataEvents = await this.eventStore.listAll(threadId);
     const nextMetadataSequence = metadataEvents.reduce((last, event) =>
       event.scopeType === "thread" && event.scopeId === thread.id
         ? Math.max(last, event.sequence) : last, 0) + 1;
@@ -346,7 +356,7 @@ export class LocalThreadService {
   }
 
   private async projectThread(threadId: ThreadId, workspaceId: WorkspaceId): Promise<Thread> {
-    const allEvents = await this.eventStore.listAll();
+    const allEvents = await this.eventStore.listAll(threadId);
     const events = allEvents
       .filter((event) => event.threadId === threadId)
       .map((event, index) => ({ event, projectionSequence: index + 1 }));
@@ -409,9 +419,13 @@ export class LocalThreadService {
   }
 
   private async requireThreadWorkspace(threadId: ThreadId): Promise<LocalWorkspaceGrant> {
-    const created = (await this.eventStore.listAll()).find((event) => event.threadId === threadId &&
-      event.scopeType === "thread" && event.scopeId === threadId && event.sequence === 1 && event.type === "thread.created");
-    if (!created || created.type !== "thread.created" || created.payload.thread.userId !== LOCAL_USER_ID)
+    const { events: [created] } = await this.eventStore.replay({
+      scope: { scopeType: "thread", scopeId: threadId }, afterCursor: null, limit: 1,
+    });
+    if (!created || created.type !== "thread.created" || created.sequence !== 1 ||
+        created.scopeType !== "thread" || created.scopeId !== threadId || created.threadId !== threadId ||
+        created.payload.thread.id !== threadId || created.payload.thread.workspaceId !== created.workspaceId ||
+        created.payload.thread.userId !== LOCAL_USER_ID)
       throw new LocalThreadNotFoundError();
     const workspace = await this.getWorkspace(created.workspaceId);
     if (!workspace || workspace.readiness !== "ready" || workspace.workspaceId !== created.workspaceId)

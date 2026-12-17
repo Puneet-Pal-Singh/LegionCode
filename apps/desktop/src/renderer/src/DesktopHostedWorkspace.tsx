@@ -12,7 +12,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BYOKResolution } from "@repo/shared-types";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
-import { DesktopHostedAccount } from "./DesktopHostedAccount";
 import { DesktopHostedComposer, type DesktopHostedComposerDraft } from "./DesktopHostedComposer";
 import { DesktopHostedConversation, type DesktopHostedReviewTurn } from "./DesktopHostedConversation";
 import { DesktopHostedRightPanel } from "./DesktopHostedRightPanel";
@@ -91,6 +90,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const handoff = useDesktopHostedComposerHandoff({
     accountKey,
     accountId,
+    sessions: sessions.sessions,
     createSession: sessions.createSession,
     retrySessionCreation: sessions.retryPendingCreation,
     onAccepted: (capture) => {
@@ -134,17 +134,17 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
     : pullRequestRead?.key === pullRequestKey ? pullRequestRead.result : undefined;
   useEffect(() => {
     if (!pullRequestKey || !workspaceClient || !selectedSessionId) return;
-    let current = true;
+    const controller = new AbortController();
     const unavailable = { status: "unavailable", sessionId: selectedSessionId } as const;
-    void workspaceClient.getSessionPullRequests(selectedSessionId).then((result) => {
-      if (current) setPullRequestRead({
+    void workspaceClient.getSessionPullRequests(selectedSessionId, controller.signal).then((result) => {
+      if (!controller.signal.aborted) setPullRequestRead({
         key: pullRequestKey,
         result: result.sessionId === selectedSessionId ? result : unavailable,
       });
     }).catch(() => {
-      if (current) setPullRequestRead({ key: pullRequestKey, result: unavailable });
+      if (!controller.signal.aborted) setPullRequestRead({ key: pullRequestKey, result: unavailable });
     });
-    return () => { current = false; };
+    return () => controller.abort();
   }, [pullRequestKey, selectedSessionId, workspaceClient]);
   const provider = useDesktopHostedProviderSettings({ client: workspaceClient,
     binding: binding && workspaceId ? { ...binding, workspaceId,
@@ -220,6 +220,10 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   });
   const openPicker = () => {
     if (!binding || sessions.pendingCreation || sessions.mutating) return;
+    if (!snapshot?.account?.githubScopes?.some(scope => scope === "repo" || scope === "public_repo")) {
+      setSettings("git");
+      return;
+    }
     setPickerOpen(true);
   };
   const renderWorkspaceBar = () => <ComposerWorkspaceBar scopeKey={viewKey}
@@ -279,7 +283,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
           threadMutationUnavailableReason={() => !binding ? "Connect your hosted account first."
             : sessions.mutating ? "Wait for the current task change to finish." : undefined}
           pullRequestUnavailableReason="Open the task to see its pull requests."
-          onOpenSettings={() => { closeCompactSidebar(); setSettings("general"); }}
+          onOpenSettings={(section = "general") => { closeCompactSidebar(); setSettings(section); }}
           onClose={() => setSidebarOpen(false)} />}
         topBar={<WorkspaceTopBar title={session?.title ?? "New task"} actions={<>
           {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
@@ -314,6 +318,8 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                 actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
             </div>
             {binding && workspaceClient && session && runId ? <DesktopHostedConversation
+              key={JSON.stringify([accountKey, session.id, workspaceId, runId])}
+              canFinishSubmission={handoff.canFinishSubmission}
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
               active={active} projectName={projectName} onControllerReady={observe}
@@ -349,7 +355,6 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
                   }} />
               </>} /> : <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
               <ConversationHero projectName={projectName} showProjectChip={false} onProjectClick={openPicker}>
-                {!binding ? <DesktopHostedAccount controls={account} /> : null}
                 <DesktopHostedComposer draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
                   configurationLocked={sessions.pendingCreation} busy={sessions.mutating} canStop={false}

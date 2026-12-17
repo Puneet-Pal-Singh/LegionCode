@@ -8,7 +8,11 @@ import type { LocalReadOnlyWorkspaceBinding } from "./LocalReadOnlyWorkspaceBind
 import { codingToolRegistry } from "../tools/CodingToolRegistry.js";
 import type { RuntimeExecutionService } from "../types.js";
 
-export const LOCAL_READ_ONLY_TOOL_IDS = ["read_file", "list_files"] as const;
+import { PLAN_INSPECTION_TOOLS } from "@repo/runtime-kernel/ports";
+import { searchLocalWorkspace } from "./LocalWorkspaceSearch.js";
+import { formatLocalDirectory } from "./LocalDirectoryOutput.js";
+
+export const LOCAL_READ_ONLY_TOOL_IDS = PLAN_INSPECTION_TOOLS;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 /** Host-only filesystem backend. It has no shell, mutation, provider or lifecycle port. */
@@ -86,8 +90,44 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
       string,
       unknown
     >;
+    const list = async (path: string) => {
+      const result = await this.open(path, root, true, assertActive);
+      if (typeof result === "string") throw new Error("Expected directory");
+      return result;
+    };
+    const read = async (path: string) => {
+      const result = await this.open(path, root, false, assertActive);
+      if (typeof result !== "string") throw new Error("Expected file");
+      return result;
+    };
+    if (definition.id === "grep" || definition.id === "glob") {
+      const result = await searchLocalWorkspace(definition.id, payload, list, read);
+      await binding.assertCurrent();
+      assertActive();
+      return result;
+    }
     const path =
       typeof parsed.path === "string" && parsed.path ? parsed.path : ".";
+    if (definition.id === "list_files")
+      return formatLocalDirectory(await list(path));
+    return formatLocalReadFile({
+      path,
+      content: await read(path),
+      offset: typeof parsed.offset === "number" ? parsed.offset : undefined,
+      limit: typeof parsed.limit === "number" ? parsed.limit : undefined,
+    });
+  }
+
+  private async open(
+    path: string,
+    root: string,
+    directory: boolean,
+    assertActive: () => void,
+  ) {
+    const binding = this.options.binding;
+    assertActive();
+    await binding.assertCurrent();
+    assertActive();
     if (/[\r\n\0]/.test(path))
       throw new Error("Control characters are not allowed in workspace paths");
     const absolute = resolve(root, path);
@@ -130,7 +170,7 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
     const entry = await openLocalWorkspaceEntry(
       root,
       local,
-      definition.id === "list_files" ? "directory" : "file",
+      directory ? "directory" : "file",
     );
     const handle = entry.handle;
     try {
@@ -138,7 +178,7 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
       if (stat.dev !== initial.dev || stat.ino !== initial.ino) {
         throw new Error("Workspace file changed during open");
       }
-      if (definition.id === "list_files") {
+      if (directory) {
         return await readLocalDirectory({
           path: local || ".",
           handle,
@@ -151,7 +191,7 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
         throw new Error("Read requires a regular text file of at most 4 MiB");
       }
       // Fixed buffer also bounds a file growing after stat; never read an unbounded file.
-      const buffer = Buffer.alloc(MAX_FILE_BYTES + 1);
+      const buffer = Buffer.alloc(stat.size + 1);
       let length = 0;
       while (length < buffer.length) {
         assertActive();
@@ -164,16 +204,10 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
         if (!read.bytesRead) break;
         length += read.bytesRead;
       }
-      if (length > MAX_FILE_BYTES)
-        throw new Error("File exceeded the read limit");
+      if (length > stat.size) throw new Error("File exceeded the read limit");
       const text = buffer.subarray(0, length).toString("utf8");
       await validateAfterOperation();
-      return formatLocalReadFile({
-        path,
-        content: text,
-        offset: typeof parsed.offset === "number" ? parsed.offset : undefined,
-        limit: typeof parsed.limit === "number" ? parsed.limit : undefined,
-      });
+      return text;
     } finally {
       await entry.close();
     }

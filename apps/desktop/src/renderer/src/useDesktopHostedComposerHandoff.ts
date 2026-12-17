@@ -20,6 +20,7 @@ export interface HostedComposerCapture {
 }
 interface Options {
   readonly accountKey: string | null;
+  readonly sessions?: readonly HostedSession[];
   readonly accountId?: string | null;
   /** Existing metadata owner must retry/recover its same retained creation request. */
   readonly createSession: (input: { title?: string; mode?: string }) => Promise<HostedSession>;
@@ -226,6 +227,15 @@ export function useDesktopHostedComposerHandoff(options: Options) {
 
   return {
     revision,
+    canFinishSubmission: (sessionId: string, draftId: string): boolean => {
+      if (!isCurrent()) return false;
+      const capture = owner.sessions.get(sessionId);
+      if (!capture?.original || capture.draft.id !== draftId || capture.phase !== "submitting") return false;
+      const saved = latest.current.sessions?.find((item) => item.id === sessionId);
+      return Boolean(saved && sameTask(capture, saved) &&
+        (saved.activeRunId ?? saved.latestRunId) === capture.runId &&
+        (!capture.session?.threadId || capture.session.threadId === saved.threadId));
+    },
     submitWelcome: (draft: HostedNativeDraft, selection: BYOKResolution, workspaceId: string): Promise<boolean> => {
       requireCurrent();
       const existing = owner.welcome;

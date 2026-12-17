@@ -69,7 +69,7 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
   }
 
   if (selected && !browseOnly && available.some(entry => entry.providerId === selected)) {
-    return <ConnectProviderChooser key={selected} catalog={available} initialSelectedProviderId={selected}
+    return <ConnectProviderChooser key={JSON.stringify([provider.credentialScopeKey, selected])} catalog={available} initialSelectedProviderId={selected}
       presentation="plain" showTitle={false} credentialStorage={provider.credentialStorage}
       isConnecting={pending} error={error} onErrorClear={() => setError(undefined)}
       onBackToProviders={() => { reset(); onSelect(); }}

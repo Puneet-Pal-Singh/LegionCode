@@ -67,7 +67,7 @@ export function readLocalThreadActivity(
   if (admission.run.threadId !== scope.threadId || admission.run.userId !== scope.userId ||
       admission.run.workspaceId !== scope.workspaceId) throw corrupt();
   const row = database.prepare(`SELECT * FROM events
-    WHERE family = 'lifecycle' AND turn_id = ?
+    WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id
       AND json_extract(event_json, '$.type') IN ('turn.blocking_changed', 'turn.completed', 'turn.failed', 'turn.interrupted')
     ORDER BY sequence DESC LIMIT 1`).get(admission.turn.id) as StoredEvent | undefined;
   let activity: ThreadActivity = { turnId: admission.turn.id, blocking: "none" };
@@ -90,7 +90,7 @@ export function readLocalThreadActivity(
 }
 
 /** Read facts only. Admission and lifecycle writers remain the canonical owners.
- * One admission/event at a time; item identity lookup retains no transcript map. */
+ * Retain only item IDs and their assistant flag for the current admission. */
 export function readLocalThreadRuntimeSummary(
   database: Database.Database,
   scope: LocalThreadRuntimeScope,
@@ -100,11 +100,7 @@ export function readLocalThreadRuntimeSummary(
   let terminalOrder = 0;
   let lastTerminalTurnId: TurnId | null = null;
   const lifecycle = database.prepare(`SELECT * FROM events
-    WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence`);
-  const startForItem = database.prepare(`SELECT * FROM events
-    WHERE family = 'lifecycle' AND turn_id = ? AND sequence < ?
-      AND json_extract(event_json, '$.type') = 'item.started'
-      AND json_extract(event_json, '$.itemId') = ? ORDER BY sequence DESC LIMIT 1`);
+    WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id ORDER BY sequence`);
   for (const admission of admissions) {
     if (admission.run.threadId !== scope.threadId || admission.run.userId !== scope.userId ||
       admission.run.workspaceId !== scope.workspaceId) throw corrupt();
@@ -122,6 +118,7 @@ export function readLocalThreadRuntimeSummary(
     let userLeaf = admission.userMessage.id;
     let acceptedSequence = 0;
     let activity = admission.userMessage.createdAt;
+    const assistantByItem = new Map<ItemId, boolean>();
     for (const row of lifecycle.iterate(admission.turn.id) as Iterable<StoredEvent>) {
       const event = parseLifecycle(row.event_json);
       if (event.threadId !== scope.threadId || event.turnId !== admission.turn.id ||
@@ -146,17 +143,15 @@ export function readLocalThreadRuntimeSummary(
         userLeaf = saved.id;
         acceptedSequence = event.sequence;
       }
+      // The ordered scan above already checked the start row's identity,
+      // producer and sequence. A completion still requires a prior start.
+      if (event.type === "item.started") {
+        assistantByItem.set(event.itemId, event.payload.kind === "assistant_message");
+      }
       if (event.type === "item.completed") {
-        const startRow = startForItem.get(admission.turn.id, event.sequence, event.itemId) as StoredEvent | undefined;
-        if (!startRow) throw corrupt();
-        const start = parseLifecycle(startRow.event_json);
-        if (start.type !== "item.started" || start.itemId !== event.itemId ||
-          start.threadId !== scope.threadId || start.turnId !== admission.turn.id ||
-          start.runAttemptId !== admission.runAttemptId || start.producer.id !== admission.run.workerId ||
-          start.sequence !== startRow.sequence ||
-          startRow.thread_id !== scope.threadId || startRow.turn_id !== admission.turn.id ||
-          startRow.stream_type !== "turn" || startRow.stream_id !== admission.turn.id) throw corrupt();
-        if (start.payload.kind === "assistant_message") {
+        const assistant = assistantByItem.get(event.itemId);
+        if (assistant === undefined) throw corrupt();
+        if (assistant) {
           assistantLeaf = event.itemId;
           assistantSequence = event.sequence;
         }

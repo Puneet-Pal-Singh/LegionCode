@@ -222,7 +222,38 @@ export async function reconcileLocalReviewedCommitPublish(
   }
 }
 
+/** Recheck a previously verified receipt even after the base branch advances. */
+export async function readRecordedLocalPullRequest(
+  plan: LocalGitHubPublishPlan, number: number, host: LocalGitHubPublishHost, signal: AbortSignal,
+): Promise<LocalGitHubPublishResult> {
+  try {
+    await requireApprovedRepository(plan, host, signal);
+    const expectedUrl = pullRequestUrl(plan, number);
+    const pr = await host.readPullRequest(plan.target, number, signal);
+    signal.throwIfAborted();
+    if (pr.number !== number || pr.htmlUrl !== expectedUrl ||
+        pr.base.repositoryId !== plan.target.repositoryId || pr.head.repositoryId !== plan.target.repositoryId ||
+        pr.base.branch !== plan.base.branch || pr.head.branch !== plan.headBranch ||
+        pr.head.sha !== plan.commit.sha)
+      return { status: "collision", stage: "pull_request" };
+    return {
+      status: "published", commitSha: plan.commit.sha, headBranch: plan.headBranch,
+      pullRequestNumber: number, pullRequestUrl: expectedUrl,
+    };
+  } catch {
+    return { status: "indeterminate", stage: "pull_request" };
+  }
+}
+
 async function requireApprovedTarget(
+  plan: LocalGitHubPublishPlan, host: LocalGitHubPublishHost, signal: AbortSignal,
+): Promise<void> {
+  await requireApprovedRepository(plan, host, signal);
+  if (await host.readBranch(plan.target, plan.base.branch, signal) !== plan.base.sha)
+    throw new PublicationRefused({ status: "unavailable", reason: "base_changed" });
+}
+
+async function requireApprovedRepository(
   plan: LocalGitHubPublishPlan, host: LocalGitHubPublishHost, signal: AbortSignal,
 ): Promise<void> {
   signal.throwIfAborted();
@@ -231,8 +262,6 @@ async function requireApprovedTarget(
       current.repositoryId !== plan.target.repositoryId ||
       current.owner !== plan.target.owner || current.name !== plan.target.name || current.writable !== true)
     throw new PublicationRefused({ status: "unavailable", reason: "repository_unavailable" });
-  if (await host.readBranch(plan.target, plan.base.branch, signal) !== plan.base.sha)
-    throw new PublicationRefused({ status: "unavailable", reason: "base_changed" });
 }
 
 function readHead(plan: LocalGitHubPublishPlan, host: LocalGitHubPublishHost, signal: AbortSignal) {
@@ -257,7 +286,7 @@ async function verifyPullRequest(
   plan: LocalGitHubPublishPlan, host: LocalGitHubPublishHost, number: number, signal: AbortSignal,
 ): Promise<LocalGitHubPublishResult> {
   if (!numericId.safeParse(number).success) return { status: "indeterminate", stage: "pull_request" };
-  const expectedUrl = ["https://github.com", plan.target.owner, plan.target.name, "pull", String(number)].join("/");
+  const expectedUrl = pullRequestUrl(plan, number);
   const pr = await host.readPullRequest(plan.target, number, signal);
   if (pr.number !== number || pr.htmlUrl !== expectedUrl || pr.state !== "open" || !pr.draft ||
       pr.title !== plan.pullRequest.title || pr.body !== plan.pullRequest.body ||
@@ -277,6 +306,10 @@ async function verifyPullRequest(
     pullRequestNumber: number,
     pullRequestUrl: expectedUrl,
   };
+}
+
+function pullRequestUrl(plan: LocalGitHubPublishPlan, number: number): string {
+  return ["https://github.com", plan.target.owner, plan.target.name, "pull", String(number)].join("/");
 }
 
 function isGitBranch(branch: string): boolean {

@@ -54,6 +54,7 @@ export { ChatMessage, type ChatMessageProps } from "./conversation/ChatMessage.j
 export { MessageArtifacts } from "./conversation/chat-message/MessageArtifacts.js";
 export type { ArtifactOpenHandler, ArtifactOpenOptions } from "./conversation/artifactOpen.js";
 export { DiffViewer, ChangesList, ChangeItem, DiffLine } from "./review/index.js";
+export { ReviewPatchCache } from "./review/ReviewPatchCache.js";
 export { ReviewScopeDropdown } from "./review/ReviewScopeDropdown.js";
 export { FileTypeIcon } from "./review/FileTypeIcon.js";
 export { OpenCodeGoAllowance } from "./harness/OpenCodeGoAllowance.js";
@@ -74,8 +75,7 @@ export type {
   HostedNativeConversationOptions,
   HostedNativeDraft,
 } from "./conversation/hosted/hostedNativeConversation.js";
-export { ComposerWorkspaceBar, type ComposerWorkspaceBarProps } from "./conversation/ComposerWorkspaceBar.js";
-export { ChatComposerPlusMenu } from "./conversation/ChatComposerPlusMenu.js";
+export { ComposerWorkspaceBar, composerWorkspaceChipClass, type ComposerWorkspaceBarProps } from "./conversation/ComposerWorkspaceBar.js";
 export { ChatImageDropOverlay } from "./conversation/ChatImageDropOverlay.js";
 export { PermissionModeControl } from "./conversation/PermissionModeControl.js";
 export { ContextUsageRing } from "./conversation/context/ContextUsageRing.js";
@@ -89,7 +89,7 @@ export {
   type CanonicalConversationBounds,
 } from "./conversation/chat-interface/chatEntries.js";
 export * from "./conversation/chat-interface/changedFiles.js";
-export { buildChatMessageMetadata, buildLifecycleMessageMetadata } from "./conversation/chat-interface/messageMetadata.js";
+export { buildChatMessageMetadata, buildTurnMessageMetadata, buildLifecycleMessageMetadata } from "./conversation/chat-interface/messageMetadata.js";
 export { buildLifecycleTerminalViewModel } from "./conversation/chat-interface/LifecycleTerminalViewModel.js";
 export type { LifecycleTerminalDisplayState, LifecycleTerminalViewModel } from "./conversation/chat-interface/LifecycleTerminalTypes.js";
 export { useChatPresentation } from "./conversation/chat-interface/useChatPresentation.js";
@@ -134,7 +134,6 @@ export { ResizableWorkspaceRail } from "./workspace/ResizableWorkspaceRail.js";
 export { WorkspaceAddMenu } from "./workspace/WorkspaceAddMenu.js";
 export { WorkspaceTabStrip, type WorkspaceContentTab } from "./workspace/WorkspaceTabStrip.js";
 export { WorkspaceSurfaceHeader } from "./workspace/WorkspaceSurfaceHeader.js";
-export { WorkspaceSidebarHeader } from "./workspace/WorkspaceSidebarHeader.js";
 
 export { useChangesPanelViewState, type DiffLayout } from "./review/useChangesPanelViewState.js";
 export { ReviewDiffToolbar } from "./review/ReviewDiffToolbar.js";
@@ -146,7 +145,6 @@ export { FileBreadcrumbs } from "./workspace/FileBreadcrumbs.js";
 export { FileOptionsMenu } from "./workspace/FileOptionsMenu.js";
 export { WorkspaceFileNavigationBar } from "./workspace/WorkspaceFileNavigationBar.js";
 export { WorkspaceContentView } from "./workspace/WorkspaceContentView.js";
-export { WorkspaceTreeDrawer } from "./workspace/WorkspaceTreeDrawer.js";
 
 export { PickerModal } from "./workspace/PickerModal.js";
 export { HeroComposer as ConversationHero } from "./conversation/chat-interface/ChatInterfaceView.js";
@@ -162,7 +160,8 @@ export { readComposerPreferences, updateComposerPreferences, useComposerPreferen
 export type { ProviderSettingsPort, ProviderSettingsCredential, ProviderSettingsModel } from "./provider/ProviderSettingsPort.js";
 export { ConnectionGroup, ConnectionTabs, ConnectionSearch, connectionAction } from "./settings/ConnectionSettings.js";
 export { pullRequestDefaults } from "./settings/pullRequestDefaults.js";
-export { CloudAccount } from "./settings/CloudAccount.js";
+export { AccountProvider } from "./account/AccountProvider.js";
+export { PendingMenu } from "./account/AccountPanels.js";
 export { SettingsSwitch } from "./settings/Switch.js";
 
 export { ManageModelsDialog, type ManageModelsDialogProps } from "./provider/ManageModelsDialog.js";
@@ -222,3 +221,7 @@ export { AgentProviderKey } from "./harness/AgentProviderKey.js";
 export { harnessLabels, useCloudHarnessConnectionLoader } from "./harness/HarnessConnectionSetup.js";
 
 export { ControlledReasoningEffortPicker } from "./provider/ControlledReasoningEffortPicker.js";
+
+export { Welcome, CloudPending, BrowserSignIn } from "./account/Welcome.js";
+export { WorkspaceToolsPanel, type WorkspaceToolsPanelProps, type WorkspaceToolTab } from "./workspace/WorkspaceToolsPanel.js";
+export { createLauncherTab, changesTab, openWorkspaceTool, closeWorkspaceTool } from "./workspace/toolTabs.js";

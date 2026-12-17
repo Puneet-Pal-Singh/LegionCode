@@ -1,3 +1,4 @@
+import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopBrowserDraft } from "./DesktopBrowserDraft";
 import {
   ClientShell,
@@ -14,7 +15,7 @@ import {
   useChatImageAttachmentDraft,
 } from "@legioncode/client-ui";
 import { AppServerClientError, createAppServerClient, type AppServerClient } from "@legioncode/sdk";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 import type { Thread } from "@repo/platform-protocol";
 
@@ -22,13 +23,11 @@ import type {
   DesktopBuildInfo,
   WorkspaceSelection,
 } from "../../shared/desktop-api";
-import { DesktopLocalPublicationReplySchema } from "../../shared/local-publication";
+import { DesktopLocalPublicationReplySchema, type DesktopLocalPublicationScope } from "../../shared/local-publication";
 import { DesktopSidebar } from "./DesktopSidebar";
 import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
 import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from "./desktop-workspace-access";
 import { desktopWorkspaceAvailability } from "./desktop-workspace-availability";
-import { DesktopSettingsDialog } from "./DesktopSettingsDialog";
-import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { DesktopRightPanel, type OpenLocalAgent } from "./DesktopRightPanel";
 import { DesktopWorkspaceFilesMount } from "./DesktopWorkspaceFilesMount";
 import { DesktopConversation } from "./DesktopConversation";
@@ -47,42 +46,65 @@ import { useDesktopPickerHarnesses } from "./useDesktopPickerHarnesses";
 
 type ThreadLoadState = "loading" | "ready" | "error";
 
-const localPublication: DesktopSavedPublication = {
-  async publish(receipt, input) {
-    const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
-      type: "publish-reviewed-commit",
-      turnId: receipt.turnId,
-      artifactId: receipt.artifactId,
-      commitSha: receipt.commitSha,
-      ...input,
-    }));
-    if (result.status === "available") throw new Error("The publish result was not recognized");
-    return result;
-  },
-  async reconcile(operationId) {
-    const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
-      type: "reconcile-local-publication", operationId,
-    }));
-    if (result.status === "available") throw new Error("The publication check result was not recognized");
-    return result;
-  },
-};
+const DesktopSettingsDialog = lazy(async () => ({
+  default: (await import("./DesktopSettingsDialog")).DesktopSettingsDialog,
+}));
+
+function createLocalPublication(scope: DesktopLocalPublicationScope): DesktopSavedPublication {
+  return {
+    async readRecorded(receipt) {
+      const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
+        type: "read-reviewed-publication",
+        scope,
+        turnId: receipt.turnId,
+        artifactId: receipt.artifactId,
+        commitSha: receipt.commitSha,
+      }));
+      if (result.status === "no-recorded-publication") return null;
+      if (result.status === "available") throw new Error("The saved publication was not recognized");
+      return result;
+    },
+    async publish(receipt, input) {
+      const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
+        type: "publish-reviewed-commit",
+        scope,
+        turnId: receipt.turnId,
+        artifactId: receipt.artifactId,
+        commitSha: receipt.commitSha,
+        ...input,
+      }));
+      if (result.status === "available" || result.status === "no-recorded-publication")
+        throw new Error("The publish result was not recognized");
+      return result;
+    },
+    async reconcile(operationId) {
+      const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
+        type: "reconcile-local-publication", scope, operationId,
+      }));
+      if (result.status === "available" || result.status === "no-recorded-publication")
+        throw new Error("The publication check result was not recognized");
+      return result;
+    },
+  };
+}
 
 function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: string }) {
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
 
-export function DesktopLocalWorkspace({ active = true, onPlacementChange, hostedAccount, nativeOpenRequestId = 0 }: {
+export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onPlacementChange, nativeOpenRequestId = 0 }: {
+  build: DesktopBuildInfo | null;
+  hostedAccount: DesktopHostedAccountControls;
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
-  hostedAccount?: DesktopHostedAccountControls;
   nativeOpenRequestId?: number;
 }): React.JSX.Element {
   const lastNativeOpenRequest = useRef(0);
   const selectionRequest = useRef(0);
+  const openingThread = useRef<AbortController | null>(null);
+  useEffect(() => () => openingThread.current?.abort(), []);
   const threadScope = useRef(0);
   const threadListRequest = useRef(0);
-  const [build, setBuild] = useState<DesktopBuildInfo | null>(null);
   const [environment, setEnvironment] =
     useState<AppServerEnvironmentSnapshot | null>(null);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
@@ -92,25 +114,36 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   const [threadLoadState, setThreadLoadState] =
     useState<ThreadLoadState>("loading");
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
-  const [settingsTarget, setSettingsTarget] = useState<SettingsSection | null>(null);
+  // Keep the harness portal mounted after the first visit, even while hidden.
+  const [settingsTarget, setSettingsTarget] = useState<SettingsSection | null>();
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
-  const [localPublicationAvailable, setLocalPublicationAvailable] = useState(false);
+  const account = hostedAccount.snapshot;
+  const publicationAccountId = account?.state === "signed_in" ? account.account?.id : undefined;
+  const publicationTarget = account?.target;
+  const publicationGeneration = account?.generation;
+  const publicationScope = useMemo(() => publicationTarget && publicationAccountId && publicationGeneration !== undefined
+    ? { target: publicationTarget, accountId: publicationAccountId, generation: publicationGeneration } : null,
+  [publicationTarget, publicationAccountId, publicationGeneration]);
+  const publicationScopeKey = publicationScope === null ? null : JSON.stringify(publicationScope);
+  const publication = useMemo(() => publicationScope ? createLocalPublication(publicationScope) : undefined, [publicationScope]);
+  const [availablePublicationScope, setAvailablePublicationScope] = useState<string | null>(null);
+  const accountBusy = hostedAccount.busy;
   useEffect(() => {
-    if (!active || !commitOpen) {
-      setLocalPublicationAvailable(false);
+    if (!active || !commitOpen || accountBusy || publicationScope === null) {
+      setAvailablePublicationScope(null);
       return;
     }
     let current = true;
-    void window.desktop.request({ type: "local-publication-status" })
+    void window.desktop.request({ type: "local-publication-status", scope: publicationScope })
       .then((response) => {
         const status = DesktopLocalPublicationReplySchema.safeParse(response);
-        if (current) setLocalPublicationAvailable(status.success && status.data.status === "available");
+        if (current) setAvailablePublicationScope(status.success && status.data.status === "available" ? publicationScopeKey : null);
       }).catch(() => {
-        if (current) setLocalPublicationAvailable(false);
+        if (current) setAvailablePublicationScope(null);
       });
     return () => { current = false; };
-  }, [active, commitOpen]);
+  }, [active, commitOpen, accountBusy, publicationScope, publicationScopeKey]);
   const [reviewSource, setReviewSource] = useState<{ key: string; value: DesktopReviewSource } | null>(null);
   const [rightPanelOpen, setRightPanelOpen] = useState(
     () => window.matchMedia("(min-width: 1280px)").matches,
@@ -189,7 +222,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       setThreadError(null);
       setThreadLoadState("loading");
     },
-    onWorkspaceReady: () => { void refreshThreads(); },
+    onWorkspaceReady: () => { void refreshThreads(undefined, false); },
     onWorkspaceUnavailable: () => {
       selectionRequest.current += 1;
       threadListRequest.current += 1;
@@ -240,7 +273,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
 
   const projects = useDesktopProjectNavigation({
     client: appServerClient,
-    enabled: sdkReady,
+    enabled: sdkReady && (workspaceBootstrapState.status === "ready" || workspaceBootstrapState.status === "error"),
     revision: workspace?.grantedAt ?? null,
   });
   const sidebarThreads = useMemo(() => {
@@ -307,7 +340,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     ? ["branch-changes", "git-changes", "latest-turn"] : ["latest-turn"];
   if (savedReview.manualSelection) availableReviewScopes.push("turn-diff");
 
-  useEffect(() => { setSettingsTarget(null); }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
+  useEffect(() => { setSettingsTarget((target) => target === undefined ? undefined : null); }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
   useEffect(() => { setCommitOpen(false); }, [
     appServerClient, sdkReady, workspace?.workspaceId,
     workspace?.grantedAt, workspace?.readiness,
@@ -325,7 +358,6 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
   }, []);
 
   useEffect(() => {
-    void window.desktop.getBuildInfo().then(setBuild);
     void window.desktop.getEnvironment().then(setEnvironment);
     return window.desktop.onEnvironmentStatus(setEnvironment);
   }, []);
@@ -345,7 +377,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     )
       return;
     const latest = threads.find((thread) => thread.status !== "archived");
-    if (latest && !drafts.hasUnboundDraft && !browserDrafts.draft.entries.length && !imageDraft.attachments.length && !newDraftRequested) {
+    if (latest && !drafts.hasUnboundDraft && !browserDrafts.draft.entries.length && !imageDraft.attachments.length && !imageDraft.isReading && !newDraftRequested) {
       setSelectedThread(latest);
       return;
     }
@@ -366,6 +398,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     drafts.hasUnboundDraft,
     browserDrafts.draft.entries.length,
     imageDraft.attachments.length,
+    imageDraft.isReading,
     newDraftRequested,
     pendingThreadSelections,
     projects.intent,
@@ -373,7 +406,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     workspaceBusy,
   ]);
 
-  async function refreshThreads(preferredSelectionId?: string): Promise<void> {
+  async function refreshThreads(preferredSelectionId?: string, refreshProjects = true): Promise<void> {
     const scope = threadScope.current;
     const request = ++threadListRequest.current;
     const selection = selectionRequest.current;
@@ -387,7 +420,7 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       )
         return;
       setThreads(nextThreads);
-      void projects.refresh();
+      if (refreshProjects) void projects.refresh();
       setThreadLoadState("ready");
       if (selection === selectionRequest.current) {
         setSelectedThread((current) => {
@@ -494,6 +527,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     if (workspaceCommand.current || workspacePickerActive.current) return;
     const knownThread = sidebarThreads.find((thread) => thread.id === threadId);
     if (!knownThread) return;
+    openingThread.current?.abort();
+    openingThread.current = null;
     if (granted?.readiness !== "ready" || knownThread.workspaceId !== granted.workspaceId) {
       await requestProjectAccess({ workspaceId: knownThread.workspaceId, action: { kind: "open", threadId: knownThread.id } });
       return;
@@ -501,12 +536,24 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
     const scope = threadScope.current;
     drafts.cancelHandoff();
     setNewDraftRequested(false);
-    setPendingThreadSelections((count) => count + 1);
     const request = ++selectionRequest.current;
     setThreadError(null);
+    if (!appServerClient || !sdkReady) return;
+    // Only the current grant's authorized list contains full thread records.
+    // Navigation metadata from another project still needs an explicit read.
+    // The conversation independently authorizes each fresh history window.
+    const listed = workspace?.readiness === "ready" && workspace.workspaceId === granted.workspaceId &&
+      workspace.grantedAt === granted.grantedAt && threadLoadState === "ready"
+      ? threads.find((item) => item.id === threadId && item.workspaceId === granted.workspaceId) : null;
+    if (listed && listed.status !== "archived") {
+      setSelectedThread(listed);
+      return;
+    }
+    const controller = new AbortController();
+    openingThread.current = controller;
+    setPendingThreadSelections((count) => count + 1);
     try {
-      if (!appServerClient || !sdkReady) return;
-      const opened = await appServerClient.getThread(knownThread.id);
+      const opened = await appServerClient.getThread(knownThread.id, controller.signal);
       if (scope !== threadScope.current || request !== selectionRequest.current) return;
       if (opened.id !== knownThread.id || opened.workspaceId !== granted.workspaceId) {
         setThreadError("The task does not belong to the granted project.");
@@ -514,10 +561,11 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
       }
       setSelectedThread(opened);
     } catch {
-      if (scope === threadScope.current && request === selectionRequest.current) {
+      if (!controller.signal.aborted && scope === threadScope.current && request === selectionRequest.current) {
         setThreadError("The local thread could not be opened.");
       }
     } finally {
+      if (openingThread.current === controller) openingThread.current = null;
       setPendingThreadSelections((count) => count - 1);
     }
   }
@@ -939,9 +987,9 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
               threadError={threadError ?? (projects.status === "error" ? "The local project list could not be loaded." : null) ?? (!workspacePickerOpen ? workspaceError ?? (workspaceBootstrapState.status === "error" ? workspaceBootstrapState.message : null) : null)}
               canManageWorkspace={(id) => sdkReady && !workspaceBusy && Boolean(projects.navigation?.projects.some((project) => project.workspaceId === id))}
               onRemoveWorkspace={removeProject}
-              onOpenSettings={() => {
+              onOpenSettings={(section = "general") => {
                 closeCompactSidebar();
-                setSettingsTarget("general");
+                setSettingsTarget(section);
               }}
               visible={active && sidebarOpen}
               onSelect={(threadId) => {
@@ -1226,7 +1274,8 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           selection={savedReview.selection}
           diff={savedReview.read.status === "ready" ? savedReview.read.diff : null}
           scope={reviewScope}
-          publication={localPublicationAvailable ? localPublication : undefined}
+          publicationScope={publicationScopeKey}
+          publication={!accountBusy && availablePublicationScope === publicationScopeKey ? publication : undefined}
           availability={
             sdkReady && environment.status === "ready" &&
             workspaceAvailability.commit
@@ -1235,38 +1284,39 @@ export function DesktopLocalWorkspace({ active = true, onPlacementChange, hosted
           }
         />
       ) : null}
-      <DesktopSettingsDialog
-        localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
-          project: workspace.displayName,
-          open: launchAgent,
-        } : undefined}
-        open={active && settingsTarget !== null}
-        hostedAccount={hostedAccount}
-        onBrowseWorktrees={canBrowseWorktrees && workspace && !projectChangeUnavailableReason && !projects.currentIntent.current
-          ? () => {
-            if (!workspaceCommand.current && !workspacePickerActive.current && !projects.currentIntent.current &&
-              threadScope.current === renderedThreadScope) setWorktreePickerScope(renderedThreadScope);
+      {settingsTarget !== undefined && <Suspense fallback={null}>
+        <DesktopSettingsDialog
+          localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
+            project: workspace.displayName,
+            open: launchAgent,
           } : undefined}
-        onOpenCloud={onPlacementChange ? () => {
-          setSettingsTarget(null);
-          setProviderRevision(value => value + 1);
-          onPlacementChange("cloud");
-        } : undefined}
-        initialSection={settingsTarget ?? "general"}
-        onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
-        onUnarchiveThread={unarchiveThread}
-        onClose={() => {
-          setSettingsTarget(null);
-          setProviderRevision((value) => value + 1);
-        }}
-        client={appServerClient}
-        ready={sdkReady}
-        environment={environment ?? undefined}
-        commandExecution={commandExecution}
-        skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
-        harnessScope={harnessScope}
-        build={build}
-      />
+          open={active && settingsTarget !== null}
+          onBrowseWorktrees={canBrowseWorktrees && workspace && !projectChangeUnavailableReason && !projects.currentIntent.current
+            ? () => {
+              if (!workspaceCommand.current && !workspacePickerActive.current && !projects.currentIntent.current &&
+                threadScope.current === renderedThreadScope) setWorktreePickerScope(renderedThreadScope);
+            } : undefined}
+          onOpenCloud={onPlacementChange ? () => {
+            setSettingsTarget(null);
+            setProviderRevision(value => value + 1);
+            onPlacementChange("cloud");
+          } : undefined}
+          initialSection={settingsTarget ?? "general"}
+          onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
+          onUnarchiveThread={unarchiveThread}
+          onClose={() => {
+            setSettingsTarget(null);
+            setProviderRevision((value) => value + 1);
+          }}
+          client={appServerClient}
+          ready={sdkReady}
+          environment={environment ?? undefined}
+          commandExecution={commandExecution}
+          skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
+          harnessScope={harnessScope}
+          build={build}
+        />
+      </Suspense>}
     </>
   );
 }

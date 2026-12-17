@@ -20,9 +20,9 @@ import { probeNativeWriterIntentABI } from "@legioncode/execution-engine/runtime
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { LocalAppServerStartMessage } from "../shared/desktop-api";
-import { getDesktopProtectedProfilePath } from "./desktop-private-profile";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
 import { createWorkspaceFileComposition } from "./workspace-file-composition";
+import { getDesktopProtectedProfilePath } from "./desktop-private-profile";
 import { connectDesktopNativeHostBroker } from "./native-host-broker-composition";
 
 /** Trusted host adapters only; runtime owns admission, tools and lifecycle settlement. */
@@ -97,16 +97,17 @@ export async function createDesktopNativeComposition(
       ...input,
       leases,
       reviewedCommitExport: createLocalReviewedCommitExport({
-        ...input, gitExecutable, processHelperPath,
+        ...input, gitExecutable, processHelperPath, protectedCredentialDirectory,
       }),
-      createGitService: (lease, binding) => createArtifactGitService(lease, {
+      requireCommonGitWriterFence: true,
+      createGitService: (lease, binding, common) => createArtifactGitService(lease, {
         gitExecutable,
         processHelperPath,
         protectedCredentialDirectory,
         filesystemHelperPath,
         metadataIdentity: binding.metadataIdentity,
         inspectMetadataLayout: binding.inspectMetadataLayout,
-      }),
+      }, common),
     }) : undefined,
     createTurnRuntime: (persistence, media, skills) => {
       const captured = leases ? (reservedLease?: LocalCapturedReservedLease) => createLocalCapturedExecutionCapability({

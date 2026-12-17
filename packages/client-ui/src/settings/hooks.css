@@ -45,11 +45,6 @@
 .lc-hook-row { position: relative; }
 .lc-hook-row + .lc-hook-row { margin-top: .5rem; }
 .lc-hook-row > [role=switch] { position: absolute; right: 1rem; top: 1.075rem; }
-.lc-hook-row > [role=switch][aria-checked=true] {
-  border-color: var(--lc-color-accent);
-  background: var(--lc-color-accent);
-}
-.lc-hook-row > [role=switch][aria-checked=true] > span { translate: calc(100% + 1px); }
 .lc-hook-row:has(> [role=switch]) summary { padding-right: 4.25rem; }
 .lc-hook-row summary {
   min-height: 3.4rem;

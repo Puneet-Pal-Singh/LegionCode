@@ -108,7 +108,7 @@ export function WebMcpSettings() {
   return <section className="lc-connections flex min-w-0 flex-col gap-5 text-zinc-100" aria-label="Browser MCP servers">
     <div className="lc-connection-heading flex flex-wrap items-center justify-between gap-4">
       <p className="lc-settings-note min-w-0 flex-1 text-zinc-400">
-        Connect directly from this browser using Streamable HTTP. Choose <strong>Add MCP tools</strong> in chat
+        Connect directly from this browser using Streamable HTTP. Type <strong>/mcp</strong> in chat
         to review and run a request.
       </p>
       {!showForm && <button className={secondary} type="button" onClick={() => setAdding(true)}>Add server</button>}

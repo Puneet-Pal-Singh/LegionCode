@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  BookMarked,
   Check,
+  GitBranch,
   ExternalLink,
   Github,
-  LoaderCircle,
   Lock,
   Search,
 } from "lucide-react";
@@ -32,6 +33,7 @@ export function AuthorizedRepositoryPicker({
   onClose,
 }: AuthorizedRepositoryPickerProps) {
   const [{ repositoryScope: type, repositorySort: sort, requireBranchChoice }] = useState(readDevicePreferences);
+  const searchRef = useRef<HTMLInputElement>(null);
   const repositoryRequestRef = useRef(0);
   const branchRequestRef = useRef(0);
 
@@ -180,43 +182,42 @@ export function AuthorizedRepositoryPicker({
 
   return (
     <WorkspaceDialogFrame
+      className="lc-repository-picker"
+      initialFocusRef={searchRef}
       labelledBy="repository-picker-title"
       onClose={onClose}
       closeDisabled={isOpening}
       closeLabel="Close repository picker"
     >
-      <section className="flex min-h-0 flex-col px-5 py-6 sm:px-7">
-        <div className="shrink-0 pr-10">
-          <h1
-            id="repository-picker-title"
-            className="text-2xl font-medium tracking-tight sm:text-[28px] sm:leading-[34px]"
-          >
-            Add a project
+      <section className="flex min-h-0 flex-col overflow-y-auto">
+        <header className="shrink-0 px-5 pt-4">
+          <h1 id="repository-picker-title" className="flex min-h-9 items-center gap-2.5 pr-10 text-xl font-semibold tracking-tight">
+            <Github size={18} aria-hidden="true" /> Add a project
           </h1>
-          <p className="mt-2 text-sm text-[#969daa]">
-            {type === "all" ? "Choose a GitHub repository." : type === "owner"
-              ? "Showing repositories you own." : "Showing repositories with member access."} It will be added after you confirm.
-          </p>
-        </div>
+          {type !== "all" && <p className="mt-1 text-sm text-zinc-400">
+            {type === "owner" ? "Showing repositories you own." : "Showing repositories with member access."}
+          </p>}
+          <div className="lc-repository-search">
+            <Search aria-hidden="true" size={16} />
+            <input
+              ref={searchRef}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              aria-label="Search repositories"
+              placeholder="Search repositories…"
+              className="min-w-0 flex-1 bg-transparent text-base text-white outline-none placeholder:text-zinc-400"
+            />
+            {visibleRepoState === "ready" && (
+              <span className="text-sm tabular-nums" aria-live="polite">
+                {filteredRepos.length}<span className="sr-only"> repositories</span>
+              </span>
+            )}
+          </div>
+        </header>
 
-        <div className="relative mt-7 shrink-0">
-          <Search
-            className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#69717e]"
-            size={16}
-          />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            aria-label="Search repositories"
-            placeholder="Search repositories…"
-            className="h-11 w-full rounded-lg border border-[#343943] bg-[#111318] pl-10 pr-4 text-sm text-white placeholder:text-[#69717e] focus:border-[#65b8ff] focus:outline-none focus:ring-1 focus:ring-[#65b8ff]"
-          />
-        </div>
-
-        <div className="mt-4 min-h-24 shrink overflow-y-auto rounded-lg border border-[#282c34]">
+        <div className="lc-repository-list">
           {visibleRepoState === "loading" ? (
             <StatusRow
-              icon={<LoaderCircle className="animate-spin" size={17} />}
               label="Loading authorized repositories…"
             />
           ) : visibleRepoState === "error" ? (
@@ -228,13 +229,13 @@ export function AuthorizedRepositoryPicker({
             />
           ) : filteredRepos.length === 0 ? (
             <div className="flex h-full min-h-56 flex-col items-center justify-center px-4 text-center">
-              <Github size={22} className="text-[#69717e]" />
+              <Github size={22} className="text-zinc-500" />
               <h2 className="mt-4 text-sm font-semibold">
                 {repos.length > 0
                   ? "No matching repositories"
                   : "No repositories are available"}
               </h2>
-              <p className="mt-1 text-xs text-[#969daa]">
+              <p className="mt-1 text-sm text-zinc-400">
                 {repos.length > 0
                   ? "Try another repository name."
                   : "Grant access on GitHub, then refresh this list."}
@@ -243,59 +244,42 @@ export function AuthorizedRepositoryPicker({
                 <button
                   type="button"
                   onClick={onManageGitHubAccess}
-                  className="mt-5 inline-flex min-h-10 items-center gap-2 rounded-md border border-[#343943] px-3 text-xs font-medium hover:bg-[#171a20]"
+                  className="mt-5 inline-flex min-h-10 items-center gap-2 rounded-md border border-white/10 px-3 text-sm font-medium hover:bg-white/10"
                 >
                   Manage GitHub access <ExternalLink size={13} />
                 </button>
               ) : null}
             </div>
           ) : (
-            <div className="max-h-[min(40dvh,320px)] overflow-y-auto">
-              {filteredRepos.map((repo) => {
-                const selected = visibleSelectedRepo?.id === repo.id;
-                return (
-                  <button
-                    key={repo.id}
-                    type="button"
-                    disabled={isOpening}
-                    onClick={() => void selectRepository(repo)}
-                    aria-pressed={selected}
-                    className={`grid min-h-[64px] w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-4 border-b border-[#20242b] px-3 text-left transition last:border-b-0 hover:bg-[#171a20] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#65b8ff] sm:px-4 ${selected ? "bg-[#171a20]" : "bg-[#111318]"}`}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-medium">
-                          {repo.full_name}
-                        </span>
-                        {repo.private ? (
-                          <Lock
-                            size={12}
-                            className="shrink-0 text-[#969daa]"
-                            aria-label="Private"
-                          />
-                        ) : null}
-                      </div>
-                      <div className="mt-1 flex flex-wrap gap-x-3 font-mono text-[10px] text-[#969daa]">
-                        <span>{repo.language ?? "Repository"}</span>
-                        <span>{repo.default_branch}</span>
-                        <span>{formatActivityDate(repo.updated_at)}</span>
-                      </div>
-                    </div>
-                    <span
-                      className={`grid h-5 w-5 place-items-center rounded-full border ${selected ? "border-[#65b8ff] bg-[#65b8ff] text-[#090a0c]" : "border-[#4a515d] text-transparent"}`}
-                    >
-                      <Check size={12} />
+            filteredRepos.map((repo) => {
+              const selected = visibleSelectedRepo?.id === repo.id;
+              return (
+                <button key={repo.id} type="button" className="lc-repository-row"
+                  disabled={isOpening} aria-pressed={selected} onClick={() => void selectRepository(repo)}>
+                  {repo.private ? <Lock size={16} aria-label="Private" /> : <BookMarked size={16} aria-hidden="true" />}
+                  <span className="min-w-0">
+                    <span className="block truncate text-base font-medium text-zinc-100" title={repo.full_name}>
+                      <span className="font-normal text-zinc-400">{repo.owner.login}/</span>{repo.name}
                     </span>
-                  </button>
-                );
-              })}
-            </div>
+                    <span className="mt-0.5 flex items-center gap-1.5 text-sm">
+                      {repo.language && <span className="mr-1.5 shrink-0">{repo.language}</span>}
+                      <GitBranch aria-hidden="true" size={12} className="shrink-0" />
+                      <span className="truncate">{repo.default_branch}</span>
+                    </span>
+                  </span>
+                  <time dateTime={repo.updated_at} className="hidden text-sm sm:block">
+                    {formatActivityDate(repo.updated_at)}
+                  </time>
+                  {selected && <Check className="text-white" size={16} aria-hidden="true" />}
+                </button>
+              );
+            })
           )}
         </div>
 
-        <div className="shrink-0 pt-5">
+        <footer className="shrink-0 border-t border-white/[0.06] px-5 py-3">
           {visibleSelectedRepo ? (
-            <div className="mb-4 flex flex-col gap-3 border-l border-[#65b8ff] pl-4 sm:flex-row sm:items-end sm:justify-between">
+            <div className="mb-3 flex flex-wrap items-end gap-3">
               <WorkspaceBranchField
                 id="repository-branch"
                 state={branchState}
@@ -312,28 +296,25 @@ export function AuthorizedRepositoryPicker({
                 disabled={
                   !selectedBranch || branchState !== "ready" || isOpening
                 }
-                className="flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-[#f2f4f7] px-5 text-sm font-semibold text-[#090a0c] hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+                className="flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-zinc-100 px-4 text-base font-medium text-zinc-950 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
               >
-                {isOpening ? (
-                  <LoaderCircle className="animate-spin" size={15} />
-                ) : null}{" "}
                 {isOpening ? "Adding project…" : "Add project"}
               </button>
             </div>
           ) : null}
           {openError ? (
-            <p role="alert" className="mb-3 text-xs text-[#f06a6a]">
+            <p role="alert" className="mb-3 text-sm text-red-300">
               {openError}
             </p>
           ) : null}
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex items-center justify-between text-sm">
             {visibleRepoState === "ready" && visibleRepos.length > 0 ? (
               <button
                 type="button"
                 onClick={onManageGitHubAccess}
-                className="inline-flex items-center gap-1.5 text-[#969daa] hover:text-white"
+                className="inline-flex items-center gap-2 text-zinc-400 hover:text-white"
               >
-                <Github size={13} /> Manage GitHub access
+                Manage GitHub access <ExternalLink size={13} />
               </button>
             ) : (
               <span />
@@ -343,13 +324,13 @@ export function AuthorizedRepositoryPicker({
                 type="button"
                 disabled={isOpening}
                 onClick={onClose}
-                className="rounded-md px-3 py-2 text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+                className="rounded-md border border-white/10 bg-white/5 px-3 py-1.5 font-medium text-zinc-100 hover:bg-white/10 disabled:opacity-40"
               >
                 Cancel
               </button>
             ) : null}
           </div>
-        </div>
+        </footer>
       </section>
     </WorkspaceDialogFrame>
   );
@@ -361,20 +342,20 @@ function StatusRow({
   action,
   onAction,
 }: {
-  icon: React.ReactNode;
+  icon?: React.ReactNode;
   label: string;
   action?: string;
   onAction?: () => void;
 }) {
   return (
-    <div className="flex h-full min-h-56 items-center justify-center gap-3 text-sm text-[#969daa]">
+    <div className="flex h-full min-h-56 items-center justify-center gap-3 text-sm text-zinc-400">
       {icon}
       <span>{label}</span>
       {action ? (
         <button
           type="button"
           onClick={onAction}
-          className="text-[#65b8ff] hover:text-white"
+          className="text-white underline"
         >
           {action}
         </button>

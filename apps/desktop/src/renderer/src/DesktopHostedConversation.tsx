@@ -13,7 +13,7 @@ import {
 import { collectLifecycleTurnDiffFiles, projectApprovalPresentation, type AppServerClient } from "@legioncode/sdk";
 import type { GetTurnDiffResponse, HostedSession } from "@repo/platform-protocol";
 import type { ApprovalDecisionKind, FileStatus } from "@repo/shared-types";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useDesktopHostedInputQueue, type DesktopHostedInputQueueControls, type DesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
 import { useDesktopHostedImagePreviews } from "./useDesktopHostedImagePreviews";
 
@@ -36,6 +36,7 @@ export interface DesktopHostedConversationProps {
   readonly runId: string;
   /** Account/session readiness only; changing placement visibility must not detach execution. */
   readonly enabled?: boolean;
+  readonly canFinishSubmission?: (sessionId: string, draftId: string) => boolean;
   readonly active: boolean;
   readonly projectName?: string;
   readonly renderComposer: (context: DesktopHostedComposerContext) => ReactNode;
@@ -50,10 +51,10 @@ export interface DesktopHostedConversationProps {
 
 /** Hosted transport/controller bindings only; shared components own the presentation. */
 export function DesktopHostedConversation({
-  client, binding, session, runId, enabled = true, active, projectName,
+  client, binding, session, runId, enabled = true, active, projectName, canFinishSubmission,
   renderComposer, onReviewTurn, onLatestSavedReview, onControllerReady, onAcceptedDraft, onSessionRefresh, inputQueueCustody,
 }: DesktopHostedConversationProps) {
-  const controller = useHostedNativeConversation({ client, binding, session, runId, enabled });
+  const controller = useHostedNativeConversation({ client, binding, session, runId, enabled, canFinishSubmission });
   const imagePreviews = useDesktopHostedImagePreviews(client, session.id, { messages: controller.canonicalMessages });
   const queue = useDesktopHostedInputQueue({ custody: inputQueueCustody, client, session, controller, active,
     bindingKey: JSON.stringify([binding.target, binding.accountId, binding.generation,
@@ -92,6 +93,28 @@ export function DesktopHostedConversation({
     },
   }), [scopeKey]);
   const { conversationTurns, projections, historyReady } = controller;
+  const committedArtifactLoader = useRef<((key: string, signal?: AbortSignal) => Promise<string>) | undefined>(undefined);
+  const loadArtifactContent = useMemo(() => {
+    if (!active || !enabled || !historyReady) return undefined;
+    async function load(key: string, signal?: AbortSignal): Promise<string> {
+      const assertCurrent = () => {
+        signal?.throwIfAborted();
+        if (committedArtifactLoader.current !== load) {
+          throw new DOMException("The cloud task changed before its saved file could load.", "AbortError");
+        }
+      };
+      assertCurrent();
+      // Main owns the original IPC read through settlement. An obsolete preview discards its result.
+      const result = await client.getCodeArtifactContent({ sessionId: session.id, key });
+      assertCurrent();
+      return result.content;
+    }
+    return load;
+  }, [active, client, enabled, historyReady, scopeKey, session.id]);
+  useLayoutEffect(() => {
+    committedArtifactLoader.current = loadArtifactContent;
+    return () => { committedArtifactLoader.current = undefined; };
+  }, [loadArtifactContent]);
   const latestSavedReview = useMemo(() => {
     if (!active || !historyReady) return null;
     for (let index = conversationTurns.length - 1; index >= 0; index--) {
@@ -160,7 +183,7 @@ export function DesktopHostedConversation({
   useChatAutoScroll({ activeRun: active && executionActive,
     latestMessageKey: lastEntry ? lastEntry.kind === "message" ? lastEntry.message.id : lastEntry.key : null,
     lifecycleSequence: projection?.lastSequence ?? 0,
-    placeholderVisible: !active || controller.loading,
+    placeholderVisible: !active || (controller.loading && !controller.historyReady && entries.length === 0),
     scopeKey, scrollRef });
   const showHeroComposer = controller.historyReady && !controller.loading && entries.length === 0;
   const unavailableArtifact = async (): Promise<never> => {
@@ -228,14 +251,14 @@ export function DesktopHostedConversation({
         remediation="Load the saved image again from this hosted conversation."
         actionLabel="Retry image previews" onOpen={imagePreviews.retry} /> : null}</>}
     resolveHydratedImageSource={imagePreviews.resolveSource}
-    loadArtifactContent={undefined}
+    loadArtifactContent={loadArtifactContent}
     chatEntries={entries}
     hydrationStatus={controller.loading ? "loading" : controller.historyError ? "failed" : entries.length ? "readable" : "empty"}
     hydrationError={controller.historyError}
     retryHydration={controller.reload}
     messageMetadataById={{}}
     modeLabel={session.mode === "plan" ? "Plan" : session.mode === "build" ? "Build" : "Mode unavailable"}
-    resolveModelLabel={(modelId) => modelId}
+    resolveModelLabel={String}
     snapshots={{}}
     artifacts={{}}
     loadChangedFileDiff={unavailableArtifact}

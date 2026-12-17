@@ -11,13 +11,7 @@ import {
 } from "react";
 import { getVisibleViewportBounds } from "../hooks/useViewportPopoverPosition.js";
 
-interface HeaderInsetRegistration {
-  update: (width: number) => void;
-  release: () => void;
-}
 interface SummaryLayout {
-  headerInset: number;
-  registerHeaderInset: () => HeaderInsetRegistration;
   inlineEligible: boolean;
   inlineVisible: boolean;
   popupOpen: boolean;
@@ -36,24 +30,6 @@ export const useWorkspaceSummaryLayout = () => useContext(SummaryLayoutContext);
 
 /** Transient presentation preference only; environment data remains in host adapters. */
 export function WorkspaceSummaryProvider({ children }: { children: ReactNode }) {
-  const [headerInset, setHeaderInset] = useState(0);
-  const headerOwner = useRef<symbol | null>(null);
-  const registerHeaderInset = useCallback((): HeaderInsetRegistration => {
-    const owner = Symbol("fixed-pane-header");
-    headerOwner.current = owner;
-    setHeaderInset(0);
-    return {
-      update(width) {
-        if (headerOwner.current !== owner || !Number.isFinite(width) || width < 0) return;
-        setHeaderInset((current) => current === width ? current : width);
-      },
-      release() {
-        if (headerOwner.current !== owner) return;
-        headerOwner.current = null;
-        setHeaderInset(0);
-      },
-    };
-  }, []);
   const [inlineEligible, setEligible] = useState(false);
   const eligibleRef = useRef(false);
   const [open, setOpen] = useState(false);
@@ -85,8 +61,6 @@ export function WorkspaceSummaryProvider({ children }: { children: ReactNode }) 
   const dismissPopup = useCallback(() => setOpen(false), []);
   const toggle = useCallback(() => setOpen((current) => !current), []);
   const value = useMemo(() => ({
-    headerInset,
-    registerHeaderInset,
     inlineEligible,
     inlineVisible: hasSummary && inlineEligible && open,
     popupOpen: !inlineEligible && open,
@@ -99,7 +73,7 @@ export function WorkspaceSummaryProvider({ children }: { children: ReactNode }) 
     registerTrigger,
     toggle,
     dismissPopup,
-  }), [headerInset, registerHeaderInset, inlineEligible, hasSummary, open, inlineTarget, overlayTarget,
+  }), [inlineEligible, hasSummary, open, inlineTarget, overlayTarget,
     setInlineTarget, setOverlayTarget, setInlineEligible, registerTrigger, toggle, dismissPopup]);
   return (
     <SummaryLayoutContext.Provider value={value}>

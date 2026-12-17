@@ -59,7 +59,7 @@ export function composeHostedSessionMetadata(
     create: (params) => unavailableOnFailure(async () => {
       if (params.workspaceId !== undefined) {
         const authorized = await withWorkspaceRepository(env, async (repository) =>
-          (await repository.listWorkspaces(userId)).some(({ workspace }) => workspace.id === params.workspaceId && workspace.status === "active"),
+          (await repository.listWorkspaces(userId, params.workspaceId)).some(({ workspace }) => workspace.id === params.workspaceId && workspace.status === "active"),
         );
         if (!authorized) throw new AppServerOperationError(404, "not_found", "Workspace not found");
       }
@@ -90,27 +90,30 @@ async function readWorkspaceContext(
   userId: string,
   params: HostedSessionWorkspaceContextRequest,
 ) {
-  const session = await withTranscriptRepository(env, async (repository) => {
-    const active = (await repository.listSessions(userId)).sessions.find(
+  type ContextSession = Pick<SessionRecord, "id" | "userId" | "threadId" | "workspaceId" | "repository" | "activeRunId" | "latestRunId">;
+  const session = await withTranscriptRepository<ContextSession | null>(env, async (repository) => {
+    // A specific run already identifies the desired context. Only implicit
+    // restores need to derive the latest admission from lifecycle history.
+    if (params.runId) return repository.findSessionScope(userId, { sessionId: params.sessionId, includeArchived: true });
+    const active = (await repository.listSessions(userId, params.sessionId)).sessions.find(
       (candidate) => candidate.id === params.sessionId,
     );
     if (active) return active;
-    return (await repository.listArchivedSessions(userId)).find(
+    return (await repository.listArchivedSessions(userId, params.sessionId)).find(
       (candidate) => candidate.id === params.sessionId,
     ) ?? null;
   });
-  if (!session || session.userId !== userId) {
+  if (!session || session.id !== params.sessionId || session.userId !== userId) {
     throw new AppServerOperationError(404, "not_found", "Session not found");
   }
 
-  const run = await withRunRepository(env, async (repository) => {
-    const runIds = params.runId
-      ? [params.runId]
-      : [...new Set([session.activeRunId, session.latestRunId].filter((id): id is string => Boolean(id)))];
+  const runIds = params.runId
+    ? [params.runId]
+    : [...new Set([session.activeRunId, session.latestRunId].filter((id): id is string => Boolean(id)))];
+  const run = !runIds.length ? null : await withRunRepository(env, async (repository) => {
     for (const runId of runIds) {
       const candidate = await repository.getRun(runId, userId);
       if (candidate) return candidate;
-      if (params.runId) break;
     }
     return null;
   });
@@ -123,8 +126,9 @@ async function readWorkspaceContext(
   }
 
   const workspaceId = run?.workspaceId ?? session.workspaceId;
-  const workspaces = await withWorkspaceRepository(env, (repository) =>
-    repository.listWorkspaces(userId),
+  // Only unbound legacy sessions need a repository-name search across workspaces.
+  const workspaces = !workspaceId && !session.repository ? [] : await withWorkspaceRepository(env, (repository) =>
+    repository.listWorkspaces(userId, workspaceId ?? undefined),
   );
   const boundWorkspace = workspaceId
     ? workspaces.find(({ workspace }) => workspace.id === workspaceId && workspace.userId === userId)
@@ -160,6 +164,7 @@ async function attachReadStates(
   userId: string,
   sessions: SessionRecord[],
 ): Promise<SessionRecord[]> {
+  if (sessions.length === 0) return sessions;
   const states = await withSessionReadReceiptRepository(env, (repository) =>
     repository.listReadStates(userId, sessions.map(({ id }) => id)),
   );

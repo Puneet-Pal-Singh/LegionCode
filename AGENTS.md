@@ -152,19 +152,17 @@ corepack pnpm --filter @legioncode/execution-engine type-check
 ```
 
 Run the required jobs in `.github/workflows/ci.yaml`. The root commands below
-cover the main steps. The boundary job also runs the focused package suites
-listed in the workflow. Build before running runtime conformance.
+cover the required checks. Lint rejects new tests. Workspace type checks and
+builds include the contract and golden conformance packages. The boundary
+command checks architecture and lifecycle authority directly. The nightly
+Web suite is report-only.
 
 ```sh
 corepack pnpm lint
 corepack pnpm check-types
 corepack pnpm check:boundaries
 corepack pnpm build
-corepack pnpm gate:runtime-conformance
-corepack pnpm gate:contract-conformance
-corepack pnpm gate:capability-preservation
 corepack pnpm gate:rebuild-governance
-corepack pnpm gate:golden-repo-to-pr
 ```
 
 Exercise the affected product surface. For a lifecycle change, submit a

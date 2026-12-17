@@ -3,6 +3,7 @@ export { JsonValueSchema, type JsonPrimitive, type JsonValue } from "./json.js";
 
 export {
   CHAT_MEDIA_IMAGE_TYPES,
+  resolveImageInputSupport,
   ChatMediaImageTypeSchema,
   ChatImageAttachmentRefSchema,
   type ChatMediaImageType,
@@ -599,6 +600,7 @@ export {
 export {
   GitHubUserSchema,
   GitHubSessionResponseSchema,
+  type AppAccount, type SignInProvider,
   type GitHubUser,
   type GitHubSessionResponse,
 } from "./hosted-auth.js";

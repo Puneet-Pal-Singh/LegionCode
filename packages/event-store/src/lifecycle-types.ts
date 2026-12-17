@@ -5,6 +5,9 @@ export interface ReplayLifecycleEventsInput {
   readonly turnId: TurnId;
   readonly afterSequence: number | null;
   readonly limit: number;
+  /** Transport consumers can resume from the last event even when a page
+   * that exhausts the current stream has no continuation cursor. */
+  readonly endAtTail?: boolean;
   /** Live readers only. Never hold an ordinary historical read. */
   readonly waitForChange?: boolean;
   readonly signal?: AbortSignal;

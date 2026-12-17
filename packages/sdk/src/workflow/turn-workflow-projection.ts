@@ -194,6 +194,54 @@ export function createTurnWorkflowProjection(
   };
 }
 
+// Text appended to the last item cannot change earlier answers, request
+// state or reasoning activity. Keep that prefix only as long as its items.
+interface WorkflowPrefix {
+  readonly assistantText: string;
+  readonly waitingForInput: boolean;
+  readonly thinking: boolean;
+}
+const prefixes = new WeakMap<readonly WorkflowItem[], WorkflowPrefix>();
+
+// An assistant answer ends a tool group but its text is rendered separately.
+export function assistantActivityKey(items: readonly WorkflowItem[]): object | undefined {
+  return items.at(-1)?.kind === "assistant_message" ? prefixes.get(items) : undefined;
+}
+
+function workflowPrefix(
+  projection: TurnWorkflowProjection,
+  next: TurnWorkflowProjection,
+  event: LifecycleEvent,
+): WorkflowPrefix {
+  const cached = prefixes.get(next.items);
+  if (cached) return cached;
+  const last = next.items.at(-1);
+  if (last && (event.type === "assistant_message.delta" || event.type === "reasoning.summary_delta") &&
+      readItemId(event) === last.itemId) {
+    const previous = prefixes.get(projection.items);
+    if (previous) {
+      prefixes.set(next.items, previous);
+      return previous;
+    }
+  }
+  let assistantText = "";
+  let waitingForInput = false;
+  let thinking = false;
+  for (const item of next.items) {
+    if (item.status === "active") {
+      if (item.kind === "reasoning" || item.kind === "plan") thinking = true;
+      if (item.kind === "user_input_request" && item.request?.state === "pending") waitingForInput = true;
+    }
+    if (item !== last && item.kind === "assistant_message") {
+      const text = item.text.trim();
+      if (text) assistantText += (assistantText ? "\n\n" : "") + text;
+    }
+  }
+  const prefix = { assistantText, waitingForInput, thinking };
+  prefixes.set(next.items, prefix);
+  return prefix;
+}
+
 export function applyLifecycleEvent(
   projection: TurnWorkflowProjection,
   event: LifecycleEvent,
@@ -202,12 +250,20 @@ export function applyLifecycleEvent(
     return projection;
   }
   const next = applyKnownEvent(projection, event);
-  const withPhase = deriveWaitingPhase(next);
+  const { assistantText: prefix, waitingForInput, thinking } = workflowPrefix(projection, next, event);
+  let assistantText = projection.assistantText;
+  if (next.items !== projection.items) {
+    const last = next.items.at(-1);
+    const text = last?.kind === "assistant_message" ? last.text.trim() : "";
+    assistantText = prefix && text ? prefix + "\n\n" + text : prefix || text;
+  }
   return {
-    ...withPhase,
-    lastSequence: Math.max(withPhase.lastSequence, event.sequence),
-    activeThinking: hasActiveThinking(withPhase),
-    assistantText: collectAssistantText(withPhase.items),
+    ...next,
+    lastSequence: Math.max(next.lastSequence, event.sequence),
+    phase: next.terminal ? next.phase : next.pendingApproval ? "waiting_for_approval"
+      : waitingForInput ? "waiting_for_user_input" : next.phase,
+    activeThinking: !next.terminal && thinking,
+    assistantText,
   };
 }
 
@@ -480,14 +536,6 @@ function settleItem(
     eventType === "item.completed" ? readTextPayload(payload) : "";
   const itemId = readItemId(event);
   if (!itemId) return projection;
-  // Apply the same replacement during live delivery and historical replay.
-  if (event.type === "item.completed" && event.producer.kind === "runtime_kernel" &&
-      event.payload.result.previewReplaced === true) {
-    return {
-      ...projection,
-      items: projection.items.filter(item => item.itemId !== itemId || item.kind !== "commentary"),
-    };
-  }
   return updateItem(projection, itemId, (item) => ({
     ...item,
     status,
@@ -622,43 +670,6 @@ function settleTurn(
     phase: state,
     settledAt: event.createdAt,
   };
-}
-
-function deriveWaitingPhase(
-  projection: TurnWorkflowProjection,
-): TurnWorkflowProjection {
-  if (projection.terminal) return projection;
-  if (projection.pendingApproval) {
-    return { ...projection, phase: "waiting_for_approval" };
-  }
-  if (
-    projection.items.some(
-      (item) =>
-        item.kind === "user_input_request" &&
-        item.status === "active" &&
-        item.request?.state === "pending",
-    )
-  ) {
-    return { ...projection, phase: "waiting_for_user_input" };
-  }
-  return projection;
-}
-
-function hasActiveThinking(projection: TurnWorkflowProjection): boolean {
-  if (projection.terminal) return false;
-  return projection.items.some(
-    (item) =>
-      item.status === "active" &&
-      (item.kind === "reasoning" || item.kind === "plan"),
-  );
-}
-
-function collectAssistantText(items: readonly WorkflowItem[]): string {
-  return items
-    .filter((item) => item.kind === "assistant_message")
-    .map((item) => item.text.trim())
-    .filter(Boolean)
-    .join("\n\n");
 }
 
 function readTurnDiff(

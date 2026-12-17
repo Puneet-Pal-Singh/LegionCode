@@ -28,7 +28,6 @@ import {
   type LocalWorkspaceWorktreesResult,
   LocalTurnStartParamsSchema,
   LocalTurnInterruptParamsSchema,
-  LocalThreadHistoryParamsSchema,
   type LocalTurnStartParams,
   type LocalTurnInterruptParams,
   type LocalThreadHistoryParams,
@@ -85,6 +84,10 @@ import {
   CommitTurnArtifactResponseSchema,
   type CommitTurnArtifactRequest,
   type CommitTurnArtifactResponse,
+  ReadTurnArtifactCommitRequestSchema,
+  ReadTurnArtifactCommitResponseSchema,
+  type ReadTurnArtifactCommitRequest,
+  type ReadTurnArtifactCommitResponse,
   type SubmitLifecycleApprovalRequest,
   type CompactTurnRequest,
   type CompactTurnResponse,
@@ -212,18 +215,18 @@ export type AppServerClient = {
   readHarnessSelection(params: HarnessSelectionReadRequest): Promise<HarnessSelectionResponse>;
   selectHarness(params: HarnessSelectRequest): Promise<HarnessSelectionResponse>;
   startTurn(params: LocalTurnStartParams): Promise<TurnAdmission>;
-  getTurn(turnId: string): Promise<TurnAdmission>;
+  getTurn(turnId: string, signal?: AbortSignal): Promise<TurnAdmission>;
   /** latest:true reads a chronological tail with server-measured hasEarlier.
    * limit is a row maximum; use actual nextCursor, never row count, to continue. */
-  getThreadHistoryPage(params: LocalThreadHistoryParams): Promise<LocalThreadHistoryResult>;
+  getThreadHistoryPage(params: LocalThreadHistoryParams, signal?: AbortSignal): Promise<LocalThreadHistoryResult>;
   interruptLocalTurn(params: LocalTurnInterruptParams): Promise<InterruptTurnResponse>;
   initialize(
     requestedCapabilities?: readonly string[],
   ): Promise<AppServerInitializeResponse>;
   listSessions(): Promise<HostedSession[]>;
   listArchivedSessions(): Promise<HostedSession[]>;
-  getSessionWorkspaceContext(sessionId: string, runId?: string): Promise<HostedSessionWorkspaceContext>;
-  getSessionPullRequests(sessionId: string): Promise<HostedSessionPullRequestsResponse>;
+  getSessionWorkspaceContext(sessionId: string, runId?: string, signal?: AbortSignal): Promise<HostedSessionWorkspaceContext>;
+  getSessionPullRequests(sessionId: string, signal?: AbortSignal): Promise<HostedSessionPullRequestsResponse>;
   acknowledgeSessionReadReceipt(sessionId: string, terminalTurnId: string): Promise<HostedSessionReadReceipt>;
   createSession(params: HostedSessionCreateRequest): Promise<HostedSession>;
   renameSession(sessionId: string, title: string): Promise<HostedSession>;
@@ -232,19 +235,19 @@ export type AppServerClient = {
   archiveSession(sessionId: string): Promise<HostedSession>;
   unarchiveSession(sessionId: string): Promise<HostedSession>;
   deleteArchivedSession(sessionId: string): Promise<void>;
-  getConversationHistoryPage(params: ConversationHistoryRequest): Promise<ConversationHistoryResponse>;
+  getConversationHistoryPage(params: ConversationHistoryRequest, signal?: AbortSignal): Promise<ConversationHistoryResponse>;
   reserveTurnScope(params: Extract<AppServerRequest, { method: "turn/reserve" }>['params']): Promise<TurnScopeBootstrap>;
   submitHostedChat(
     params: ChatRequestBody,
     beforeSend: (serializedEnvelope: string) => string,
     onResponse?: (acknowledgement: HostedChatSubmissionAcknowledgement) => void,
   ): Promise<HostedChatSubmissionAcknowledgement>;
-  getTurnScope(params: TurnScopeReadQuery): Promise<TurnScopeBootstrap | null>;
+  getTurnScope(params: TurnScopeReadQuery, signal?: AbortSignal): Promise<TurnScopeBootstrap | null>;
   interruptTurn(params: InterruptTurnRequest): Promise<InterruptTurnResponse>;
   resumeTurn(params: Extract<ThreadInputCommand, { operation: "turn.resume" }>): Promise<ResumeTurnReceipt>;
   steerTurn(params: Extract<ThreadInputCommand, { operation: "turn.steer" }>): Promise<ThreadInputReceipt>;
   enqueueThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.enqueue" }>): Promise<ThreadInputReceipt>;
-  listThreadInputs(params: Extract<ThreadInputCommand, { operation: "thread.input.list" }>): Promise<ThreadInputQueueSnapshot>;
+  listThreadInputs(params: Extract<ThreadInputCommand, { operation: "thread.input.list" }>, options?: { readonly signal?: AbortSignal }): Promise<ThreadInputQueueSnapshot>;
   updateThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.update" }>): Promise<ThreadInputReceipt>;
   removeThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.remove" }>): Promise<ThreadInputReceipt>;
   steerQueuedThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.steer" }>): Promise<ThreadInputReceipt>;
@@ -260,10 +263,11 @@ export type AppServerClient = {
   readCheckoutFile(params: z.input<typeof CheckoutReadParamsSchema>): Promise<CheckoutReadFileResult>;
   listGitComparisonRefs(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]):
     Promise<LocalWorkspaceGitComparisonRefsResult>;
-  getGitStatus(params: Extract<AppServerRequest, { method: "git/status" }>['params']): Promise<GitStatusResponse>;
-  getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params']): Promise<DiffContent>;
+  getGitStatus(params: Extract<AppServerRequest, { method: "git/status" }>['params'], signal?: AbortSignal): Promise<GitStatusResponse>;
+  getGitDiff(params: Extract<AppServerRequest, { method: "git/diff" }>['params'], signal?: AbortSignal): Promise<DiffContent>;
   stageGitFiles(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
   commitTurnArtifact(params: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
+  readTurnArtifactCommit(params: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
   commitGitChanges(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<{ success: true }>;
   createGitBranch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
   pushGitBranch(params: Extract<AppServerRequest, { method: "git/push" }>['params']): Promise<GitPushMutationResult>;
@@ -280,7 +284,7 @@ export type AppServerClient = {
   listWorkspaceFiles(params: LocalWorkspaceListFilesParams): Promise<LocalWorkspaceListFilesResult>;
   workspaceSkills(params: LocalSkillsParams): Promise<LocalSkillsResult>;
   listWorkspaceFileMentions(params: LocalWorkspaceFileMentionsParams): Promise<LocalWorkspaceFileMentionsResult>;
-  readChatImageChunk(params: ChatImageReadParams): Promise<ChatImageReadResult>;
+  readChatImageChunk(params: ChatImageReadParams, signal?: AbortSignal): Promise<ChatImageReadResult>;
   readWorkspaceFile(params: LocalWorkspaceReadFileParams): Promise<CheckoutReadFileResult>;
   getWorkspaceGrant(): Promise<LocalWorkspaceGrant | null>;
   listLocalWorkspaceProjects(): Promise<LocalWorkspaceProjectsResponse>;
@@ -292,7 +296,7 @@ export type AppServerClient = {
   revokeWorkspace(workspaceId?: LocalWorkspaceGrant["workspaceId"]): Promise<void>;
   listThreads(): Promise<Thread[]>;
   createThread(title?: string, expectedWorkspace?: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt">): Promise<Thread>;
-  getThread(threadId: Thread["id"]): Promise<Thread>;
+  getThread(threadId: Thread["id"], signal?: AbortSignal): Promise<Thread>;
   renameThread(threadId: Thread["id"], title: string): Promise<Thread>;
   setThreadActivityReview(params: {
     threadId: Thread["id"];
@@ -321,10 +325,17 @@ export type AppServerClient = {
   clearProviderSelection(): Promise<null>;
 };
 
+// Only the exact SDK reader returns a freshly parsed thread/history envelope.
+// Wrappers and injected readers still need validation at the iterator boundary.
+const historyReaders = new WeakSet<AppServerClient["getThreadHistoryPage"]>();
+export function isParsedHistoryReader(reader: AppServerClient["getThreadHistoryPage"]): boolean {
+  return historyReaders.has(reader);
+}
+
 export function createAppServerClient(
   options: AppServerClientOptions,
 ): AppServerClient {
-  return {
+  const client: AppServerClient = {
     listHarnessConnections: (params) => request(options, { method: "harness/connections/list", params: HarnessConnectionsListRequestSchema.parse(params) }, AppServerResultSchemas["harness/connections/list"]),
     checkOpenCodeGoQuota: async (params, signal) => {
       signal?.throwIfAborted();
@@ -361,9 +372,9 @@ export function createAppServerClient(
     listWorkspaceFileMentions: (params) => request(options, {
       method: "workspace/fileMentions", params: LocalWorkspaceFileMentionsParamsSchema.parse(params),
     }, AppServerResultSchemas["workspace/fileMentions"]),
-    readChatImageChunk: (params) => request(options, {
+    readChatImageChunk: (params, signal) => request(options, {
       method: "media/readImage", params: ChatImageReadParamsSchema.parse(params),
-    }, AppServerResultSchemas["media/readImage"]),
+    }, AppServerResultSchemas["media/readImage"], signal),
     listWorkspaceFiles: (params) => request(options, {
       method: "workspace/listFiles", params: LocalWorkspaceListFilesParamsSchema.parse(params),
     }, AppServerResultSchemas["workspace/listFiles"]),
@@ -373,15 +384,15 @@ export function createAppServerClient(
     startTurn: async (params) => (await request(options, {
       method: "turn/start", params: LocalTurnStartParamsSchema.parse(params),
     }, AppServerResultSchemas["turn/start"])).admission,
-    getTurn: async (turnId) => (await request(options, {
+    getTurn: async (turnId, signal) => (await request(options, {
       method: "turn/get", params: { turnId: TurnIdSchema.parse(turnId) },
-    }, AppServerResultSchemas["turn/get"])).admission,
-    getThreadHistoryPage: async (params) => {
-      const verified = LocalThreadHistoryParamsSchema.parse(params);
+    }, AppServerResultSchemas["turn/get"], signal)).admission,
+    getThreadHistoryPage: async (params, signal) => {
+      const latest = params.latest;
       const page = await request(options, {
-        method: "thread/history", params: verified,
-      }, AppServerResultSchemas["thread/history"]);
-      if (verified.latest && typeof page.hasEarlier !== "boolean") {
+        method: "thread/history", params,
+      }, AppServerResultSchemas["thread/history"], signal);
+      if (latest && typeof page.hasEarlier !== "boolean") {
         throw invalidResponse("thread/history", "Latest history did not include its earlier-history receipt");
       }
       return page;
@@ -401,12 +412,12 @@ export function createAppServerClient(
     },
     listSessions: async () => (await request(options, { method: "session/list", params: {} }, AppServerResultSchemas["session/list"])).sessions,
     listArchivedSessions: async () => (await request(options, { method: "session/archived", params: {} }, AppServerResultSchemas["session/archived"])).sessions,
-    getSessionWorkspaceContext: async (sessionId, runId) => request(options, {
+    getSessionWorkspaceContext: async (sessionId, runId, signal) => request(options, {
       method: "session/workspaceContext", params: { sessionId, ...(runId ? { runId } : {}) },
-    }, AppServerResultSchemas["session/workspaceContext"]),
-    getSessionPullRequests: async (sessionId) => request(options, {
+    }, AppServerResultSchemas["session/workspaceContext"], signal),
+    getSessionPullRequests: async (sessionId, signal) => request(options, {
       method: "session/pullRequests", params: { sessionId },
-    }, AppServerResultSchemas["session/pullRequests"]),
+    }, AppServerResultSchemas["session/pullRequests"], signal),
     acknowledgeSessionReadReceipt: async (sessionId, terminalTurnId) => request(options, {
       method: "session/readReceipt", params: { sessionId, terminalTurnId },
     }, AppServerResultSchemas["session/readReceipt"]),
@@ -417,9 +428,9 @@ export function createAppServerClient(
     archiveSession: async (sessionId) => (await request(options, { method: "session/archive", params: { sessionId } }, AppServerResultSchemas["session/archive"])).session,
     unarchiveSession: async (sessionId) => (await request(options, { method: "session/unarchive", params: { sessionId } }, AppServerResultSchemas["session/unarchive"])).session,
     deleteArchivedSession: async (sessionId) => { await request(options, { method: "session/delete", params: { sessionId } }, AppServerResultSchemas["session/delete"]); },
-    getConversationHistoryPage: async (params) => request(options, {
+    getConversationHistoryPage: async (params, signal) => request(options, {
       method: "session/history", params,
-    }, AppServerResultSchemas["session/history"]),
+    }, AppServerResultSchemas["session/history"], signal),
     reserveTurnScope: async (params) => turnScopeRequest(options, {
       method: "turn/reserve", params,
     }, AppServerResultSchemas["turn/reserve"]),
@@ -468,20 +479,20 @@ export function createAppServerClient(
         throw new AppServerClientError("transport", "App Server request failed", envelope.method, undefined, undefined, error);
       }
       const parsed = AppServerResponseSchema.safeParse(payload);
-      if (!parsed.success || parsed.data.method !== envelope.method) {
+      if (!parsed.success || parsed.data.method !== "turn/submit") {
         throw invalidResponse(envelope.method, "App Server returned an invalid response envelope");
       }
       if (parsed.data.ok === false) {
         throw new AppServerClientError("server_error", parsed.data.error.message, envelope.method, parsed.data.error.code, parsed.data.error);
       }
-      const result = AppServerResultSchemas["turn/submit"].parse(parsed.data.result);
+      const result = parsed.data.result;
       const headersAck = acknowledgementFromHeaders(metadata.headers);
       const acknowledgement = { ...result, ...headersAck, httpStatus: metadata.status };
       return acknowledgement;
     },
-    getTurnScope: async (params) => {
+    getTurnScope: async (params, signal) => {
       try {
-        return await turnScopeRequest(options, { method: "turn/scope", params }, AppServerResultSchemas["turn/scope"]);
+        return await turnScopeRequest(options, { method: "turn/scope", params }, AppServerResultSchemas["turn/scope"], signal);
       } catch (error) {
         if (error instanceof ConversationScopeHttpError && error.status === 404) return null;
         throw error;
@@ -500,9 +511,9 @@ export function createAppServerClient(
     enqueueThreadInput: (params) => request(options, {
       method: "thread/input/enqueue", params,
     }, AppServerResultSchemas["thread/input/enqueue"]),
-    listThreadInputs: (params) => request(options, {
+    listThreadInputs: (params, operation) => request(options, {
       method: "thread/input/list", params,
-    }, AppServerResultSchemas["thread/input/list"]),
+    }, AppServerResultSchemas["thread/input/list"], operation?.signal),
     updateThreadInput: (params) => request(options, {
       method: "thread/input/update", params,
     }, AppServerResultSchemas["thread/input/update"]),
@@ -522,7 +533,7 @@ export function createAppServerClient(
       try {
         const result = await request(options, {
           method: "turn/lifecycleEvents", params: verified,
-        }, AppServerResultSchemas["turn/lifecycleEvents"]);
+        }, AppServerResultSchemas["turn/lifecycleEvents"], signal);
         signal?.throwIfAborted();
         return result;
       } catch (error) {
@@ -541,7 +552,7 @@ export function createAppServerClient(
         try {
           const event = await readLifecycleEventBytes(metadata.data.reference, (chunk) => request(options, {
             method: "turn/lifecycleEventChunk", params: chunk,
-          }, AppServerResultSchemas["turn/lifecycleEventChunk"]), { signal, backend: verified.backend });
+          }, AppServerResultSchemas["turn/lifecycleEventChunk"], signal), { signal, backend: verified.backend });
           signal?.throwIfAborted();
           return { events: [event], nextSequence: event.sequence };
         } catch (readError) {
@@ -583,18 +594,21 @@ export function createAppServerClient(
     listGitComparisonRefs: (params) => request(options, {
       method: "git/comparisonRefs", params,
     }, AppServerResultSchemas["git/comparisonRefs"]),
-    getGitStatus: (params) => request(options, {
+    getGitStatus: (params, signal) => request(options, {
       method: "git/status", params,
-    }, AppServerResultSchemas["git/status"]),
-    getGitDiff: (params) => request(options, {
+    }, AppServerResultSchemas["git/status"], signal),
+    getGitDiff: (params, signal) => request(options, {
       method: "git/diff", params,
-    }, AppServerResultSchemas["git/diff"]),
+    }, AppServerResultSchemas["git/diff"], signal),
     stageGitFiles: (params) => requestGitMutation(options, {
       method: "git/stage", params,
     }, AppServerResultSchemas["git/stage"]),
     commitTurnArtifact: (params) => request(options, {
       method: "git/commitTurnArtifact", params: CommitTurnArtifactRequestSchema.parse(params),
     }, CommitTurnArtifactResponseSchema),
+    readTurnArtifactCommit: (params) => request(options, {
+      method: "git/readTurnArtifactCommit", params: ReadTurnArtifactCommitRequestSchema.parse(params),
+    }, ReadTurnArtifactCommitResponseSchema),
     commitGitChanges: (params) => requestGitMutation(options, {
       method: "git/commit", params,
     }, AppServerResultSchemas["git/commit"]),
@@ -682,11 +696,11 @@ export function createAppServerClient(
       }, AppServerResultSchemas["thread/create"]);
       return result.thread;
     },
-    getThread: async (threadId) => {
+    getThread: async (threadId, signal) => {
       const result = await request(options, {
         method: "thread/get",
         params: { threadId: ThreadIdSchema.parse(threadId) },
-      }, AppServerResultSchemas["thread/get"]);
+      }, AppServerResultSchemas["thread/get"], signal);
       return result.thread;
     },
     renameThread: async (threadId, title) => {
@@ -764,15 +778,18 @@ export function createAppServerClient(
       return result.selection;
     },
   };
+  historyReaders.add(client.getThreadHistoryPage);
+  return client;
 }
 
 async function turnScopeRequest<Schema extends z.ZodTypeAny>(
   options: AppServerClientOptions,
   requestInput: Omit<AppServerRequest, "protocolVersion">,
   resultSchema: Schema,
+  signal?: AbortSignal,
 ): Promise<z.output<Schema>> {
   try {
-    return await request(options, requestInput, resultSchema);
+    return await request(options, requestInput, resultSchema, signal);
   } catch (error) {
     if (error instanceof AppServerClientError && error.code === "server_error" && error.serverError) {
       const serverError = error.serverError;
@@ -853,6 +870,7 @@ async function request<Schema extends z.ZodTypeAny>(
   resultSchema: Schema,
   signal?: AbortSignal,
 ): Promise<z.output<Schema>> {
+  signal?.throwIfAborted();
   const envelope = AppServerRequestSchema.parse({
     protocolVersion: APP_SERVER_PROTOCOL_VERSION,
     ...requestInput,
@@ -867,6 +885,8 @@ async function request<Schema extends z.ZodTypeAny>(
     throw new AppServerClientError("transport", "App Server request failed", envelope.method, undefined, undefined, error);
   }
 
+  // IPC can finish after a user switches threads. Avoid decoding stale pages.
+  signal?.throwIfAborted();
   const parsed = AppServerResponseSchema.safeParse(payload);
   if (!parsed.success || parsed.data.method !== envelope.method) {
     throw invalidResponse(envelope.method, "App Server returned an invalid response envelope");
@@ -880,6 +900,11 @@ async function request<Schema extends z.ZodTypeAny>(
       parsed.data.error.code,
       parsed.data.error,
     );
+  }
+  // The discriminated success envelope has already parsed this exact schema.
+  // Only a caller supplying an additional refinement needs another pass.
+  if (Object.is(resultSchema, AppServerResultSchemas[parsed.data.method])) {
+    return parsed.data.result as z.output<Schema>;
   }
   return resultSchema.parse(parsed.data.result);
 }

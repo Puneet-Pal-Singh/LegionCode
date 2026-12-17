@@ -1,7 +1,7 @@
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { WorkflowRequestRow } from "./WorkflowRequestRow.js";
 import { WebSearchSources } from "./WebSearchSources.js";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Check,
@@ -47,7 +47,7 @@ interface WorkflowTimelineProps {
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
-export function WorkflowTimeline({
+export const WorkflowTimeline = memo(function WorkflowTimeline({
   segments,
   turnDiff,
   showThinkingState,
@@ -56,10 +56,13 @@ export function WorkflowTimeline({
   const activeTrace = showThinkingState
     ? buildActiveWorkflowTrace(segments)
     : null;
+  const consumed = activeTrace?.consumedSegmentKeys.length
+    ? new Set(activeTrace.consumedSegmentKeys)
+    : null;
   return (
     <div className="space-y-3" data-testid="workflow-tool-viewport">
       {segments.map((segment) =>
-        activeTrace?.consumedSegmentKeys.includes(segment.key) ? null : (
+        consumed?.has(segment.key) ? null : (
           <WorkflowSegment
             key={segment.key}
             segment={segment}
@@ -80,7 +83,7 @@ export function WorkflowTimeline({
       ) : null}
     </div>
   );
-}
+});
 
 function ActiveWorkflowTrace({
   title,
@@ -116,7 +119,7 @@ function ActiveWorkflowTrace({
       titleTestId="active-workflow-title"
       state={state}
     >
-      {children.map((item) => (
+      {() => children.map((item) => (
         <WorkflowItemRow
           key={item.itemId}
           item={item}
@@ -208,28 +211,30 @@ function WorkflowSegment({
             hasChildren
             defaultExpanded={false}
           >
-            <div
-              ref={viewportRef}
-              onScroll={(event) => {
-                const viewport = event.currentTarget;
-                followRef.current =
-                  viewport.scrollHeight -
-                    viewport.scrollTop -
-                    viewport.clientHeight <
-                  24;
-              }}
-              className="max-h-60 space-y-0 overflow-y-auto pr-2"
-            >
-              {segment.children.map((item) => (
-                <WorkflowItemRow
-                  key={item.itemId}
-                  item={item}
-                  turnDiff={turnDiff}
-                  nested
-                  onArtifactOpen={onArtifactOpen}
-                />
-              ))}
-            </div>
+            {() => (
+              <div
+                ref={viewportRef}
+                onScroll={(event) => {
+                  const viewport = event.currentTarget;
+                  followRef.current =
+                    viewport.scrollHeight -
+                      viewport.scrollTop -
+                      viewport.clientHeight <
+                    24;
+                }}
+                className="max-h-60 space-y-0 overflow-y-auto pr-2"
+              >
+                {segment.children.map((item) => (
+                  <WorkflowItemRow
+                    key={item.itemId}
+                    item={item}
+                    turnDiff={turnDiff}
+                    nested
+                    onArtifactOpen={onArtifactOpen}
+                  />
+                ))}
+              </div>
+            )}
           </ActivityDisclosure>
         ) : (
           <WorkflowItemRow
@@ -260,7 +265,7 @@ function ActivityDisclosure({
   titleTestId?: string;
   state?: ActiveWorkflowTraceProjection["state"];
   icon?: LucideIcon | null;
-  children: ReactNode;
+  children: () => ReactNode;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
 
@@ -304,13 +309,13 @@ function ActivityDisclosure({
         ) : null}
       </button>
       {hasChildren && expanded ? (
-        <div className="min-w-0">{children}</div>
+        <div className="min-w-0">{children()}</div>
       ) : null}
     </div>
   );
 }
 
-function WorkflowItemRow({
+const WorkflowItemRow = memo(function WorkflowItemRow({
   item,
   turnDiff,
   reasoning = false,
@@ -490,7 +495,7 @@ function WorkflowItemRow({
       ) : null}
     </div>
   );
-}
+});
 
 function InlineEditPreview({
   item,

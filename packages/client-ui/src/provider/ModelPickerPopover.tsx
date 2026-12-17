@@ -738,7 +738,7 @@ export function ModelPickerPopover({
                                   setSelectionError(null);
                                   void onRefreshSelectedProviderModels(group.providerId).catch(() => setSelectionError("Couldn’t refresh models."));
                                 }}>
-                                <RefreshCw size={13} className={group.busy ? "animate-spin" : ""} />
+                                <RefreshCw size={13} />
                               </button>}
                           </div>
                           {group.models.map((model) => {

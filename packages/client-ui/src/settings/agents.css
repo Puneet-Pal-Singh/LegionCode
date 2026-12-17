@@ -98,7 +98,7 @@
 .lc-agent-option:not(:disabled):hover { background: var(--hover); color: inherit; }
 .lc-agent-option[aria-pressed=true] {
   background: color-mix(in srgb, currentColor 10%, var(--pane));
-  color: var(--lc-color-text-primary);
+  color: var(--active);
   border-color: transparent;
 }
 .lc-agent-brand, .lc-agent-buttons { display: flex; align-items: center; gap: .8rem; }
@@ -207,7 +207,7 @@
 .lc-settings .lc-provider-dialog > header h2 { font-size: 1.4rem; font-weight: 550; }
 .lc-provider-dialog > header button, .lc-provider-more { color: var(--muted); padding: .45rem; }
 .lc-provider-query { border: 1px solid var(--stroke); padding-inline: .7rem; border-radius: .45rem; color: var(--muted); }
-.lc-provider-query:focus-within { border-color: var(--muted); }
+.lc-provider-query:focus-within { border-color: var(--active); }
 .lc-provider-dialog .lc-provider-query input, .lc-provider-dialog .lc-provider-query input:focus-visible {
   width: 100%;
   min-width: 0;

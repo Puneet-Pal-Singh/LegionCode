@@ -27,7 +27,7 @@ import { getProviderRecoveryAdvice } from "../../lib/provider-recovery";
 import { useAuth } from "../../contexts/AuthContext";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import { dispatchOpenSettingsDialog } from "../../lib/settings-dialog-events.js";
-import { buildChatMessageMetadata } from "@legioncode/client-ui";
+import { buildTurnMessageMetadata } from "@legioncode/client-ui";
 import { useGitReview } from "../git/useGitReview";
 import { resolveModelLabel } from "./chat-interface/modelLabels";
 import { useChangedFilesController } from "./chat-interface/useChangedFilesController";
@@ -134,6 +134,9 @@ interface ChatInterfaceProps {
   onPresentationReadyChange?: (ready: boolean) => void;
 }
 
+const EMPTY_REPO_TREE: NonNullable<ChatInterfaceProps["repoTree"]> = [];
+const EMPTY_DEBUG_EVENTS: ChatDebugEvent[] = [];
+
 export function ChatInterface({
   chatProps,
   sessionId,
@@ -147,7 +150,7 @@ export function ChatInterface({
   onReviewOpen,
   onContextOpen,
   onModelSelect,
-  repoTree = [],
+  repoTree = EMPTY_REPO_TREE,
   isLoadingRepoTree = false,
   repoTreeError,
   retryRepoTree,
@@ -178,7 +181,7 @@ export function ChatInterface({
     error,
     scopeRecoveryError,
     retryScopeRead,
-    debugEvents = [],
+    debugEvents = EMPTY_DEBUG_EVENTS,
     conversationScope,
     serverTurnId,
   } = chatProps;
@@ -311,7 +314,7 @@ export function ChatInterface({
   const showDebugPanel =
     import.meta.env.VITE_ENABLE_CHAT_DEBUG_PANEL === "true";
   const { providerModels } = useProviderStore(runId);
-  const { login, refreshSession } = useAuth();
+  const { refreshSession } = useAuth();
   const {
     reviewCommentError,
     changeInput: handleInputChangeWrapper,
@@ -361,14 +364,22 @@ export function ChatInterface({
     ],
   );
 
+  const conversationTurns = useMemo(
+    () => buildConversationTurns(messages),
+    [messages],
+  );
+  const modelLabel = useCallback(
+    (modelId: string) => resolveModelLabel(modelId, providerModels),
+    [providerModels],
+  );
   const messageMetadataById = useMemo(() => {
-    return buildChatMessageMetadata(
-      messages,
+    return buildTurnMessageMetadata(
+      conversationTurns,
       debugEvents,
-      (modelId) => resolveModelLabel(modelId, providerModels),
+      modelLabel,
       mode === "plan" ? "Plan" : "Build",
     );
-  }, [messages, debugEvents, mode, providerModels]);
+  }, [conversationTurns, debugEvents, mode, modelLabel]);
   const {
     pendingApproval,
     matchingInChatOption,
@@ -386,10 +397,6 @@ export function ChatInterface({
     lifecycleProjection,
     latestAssistantMessageId,
   );
-  const conversationTurns = useMemo(
-    () => buildConversationTurns(messages),
-    [messages],
-  );
   const hasImmediateUserSubmission = useMemo(
     () =>
       optimisticUserMessageId !== null &&
@@ -398,10 +405,11 @@ export function ChatInterface({
   );
   const {
     projections: historicalLifecycleProjections,
-    isLoading: areHistoricalLifecyclesLoading,
   } = useConversationLifecycleProjections(
     conversationTurns,
     lifecycleProjection?.turnId,
+    undefined,
+    sessionId,
   );
   const lifecycleProjectionsByTurnId = useMemo(
     () =>
@@ -438,7 +446,7 @@ export function ChatInterface({
   const recoveryAdvice = getProviderRecoveryAdvice(error, scopeRecoveryError);
   const openProviderRecoverySurface = useCallback(() => {
     if (recoveryAdvice.recoveryTarget === "auth") {
-      login(true);
+      void refreshSession();
       return;
     }
     if (
@@ -448,7 +456,7 @@ export function ChatInterface({
       return;
     }
     dispatchOpenSettingsDialog(recoveryAdvice.recoveryTarget);
-  }, [login, recoveryAdvice.recoveryTarget]);
+  }, [refreshSession, recoveryAdvice.recoveryTarget]);
   const chatErrorNotice: ChatErrorNoticeProps | null = mutationUnavailableReason
     ? { message: mutationUnavailableReason, remediation: "Read the saved task status. Its original execution has not been restarted.",
         actionLabel: "Refresh saved status", onOpen: retryScopeRead }
@@ -484,7 +492,6 @@ export function ChatInterface({
     conversationTurns,
     hasHydrated:
       hasHydrated &&
-      !areHistoricalLifecyclesLoading &&
       (!activeTurn.hasCanonicalTurn || activeTurn.isReplayReady),
     isLoading: activeRunLoading,
     hasPendingApproval: Boolean(pendingApproval),
@@ -651,7 +658,7 @@ export function ChatInterface({
       ? `${latestMessage.id}:${latestMessage.role}`
       : null,
     lifecycleSequence: latestLifecycleSequence,
-    placeholderVisible: showStableSessionPlaceholder,
+    placeholderVisible: showStableSessionPlaceholder && chatEntries.length === 0,
     scopeKey: `${sessionId}:${runId}`,
     scrollRef,
   });
@@ -687,9 +694,7 @@ export function ChatInterface({
       artifactIdentity={conversationScope}
       messageMetadataById={messageMetadataById}
       modeLabel={mode === "plan" ? "Plan" : "Build"}
-      resolveModelLabel={(modelId) =>
-        resolveModelLabel(modelId, providerModels)
-      }
+      resolveModelLabel={modelLabel}
       onArtifactOpen={onArtifactOpen}
       onReviewOpen={onReviewOpen}
       snapshots={changedFileSnapshotsByAssistantMessageId}

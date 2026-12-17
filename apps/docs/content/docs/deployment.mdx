@@ -39,12 +39,21 @@ the smoke pass before promoting it.
 | Environment | Brain                  | Secure API           | Web                  | API endpoints                                         |
 | ----------- | ---------------------- | -------------------- | -------------------- | ----------------------------------------------------- |
 | Local       | local Wrangler         | local Wrangler       | Vite                 | `localhost:8788` / `localhost:8787`                   |
-| Dev         | `legioncode-brain-dev` | `legioncode-api-dev` | `legioncode-web-dev.pages.dev` | `brain-dev.legioncode.dev` / `api-dev.legioncode.dev` |
+| Dev         | `legioncode-brain-dev` | `legioncode-api-dev` | `app-dev.legioncode.dev/agents` | `brain-dev.legioncode.dev` / `api-dev.legioncode.dev` |
 | Prod        | `legioncode-brain`     | `legioncode-api`     | `legioncode-web`     | `brain.legioncode.dev` / `api.legioncode.dev`         |
+
+The dev app Worker serves `/agents` from the `legioncode-web-dev.pages.dev`
+static origin. Both Workers allow the public dev app origin for browser
+requests. Verify a JavaScript asset through `/agents/assets/` and check
+that the signed-in workspace survives a reload on the app domain.
 
 Cloud dev uses `legioncode-artifacts-dev`, a dedicated KV namespace, isolated
 Durable Object namespaces, and the `legioncode-api-sandbox-dev` container.
-Never bind it to production Hyperdrive/Postgres. When no separate dev Postgres
+The `legioncode-dev-postgres` Hyperdrive connection points to the separate
+`legioncode-dev` Supabase project. Run the scheduled migration procedure below
+with `--env dev` on the Wrangler command and check that the preview shows the
+dev Hyperdrive ID before triggering it. Omitting `--env dev` selects production.
+Never bind dev to production Hyperdrive/Postgres. When no separate dev Postgres
 is provisioned, omit Hyperdrive: the Worker remains deployable for control-plane
 and runtime checks, while database-backed authentication and persistence fail
 closed. Production uses `legioncode-artifacts`, production KV/Hyperdrive, and
@@ -98,14 +107,33 @@ Production requires the configured Cloudflare bindings for the API service, secu
 
 Set secrets with Wrangler rather than committing them:
 
-- GitHub client secret, session secret, and GitHub token-encryption key;
-- BYOK credential-encryption key and version;
-- internal runtime-event secret;
-- any managed provider credentials enabled for the environment.
+- GitHub and Google OAuth client secrets, session secret, and GitHub token-encryption key.
+- BYOK credential-encryption key and version.
+- Internal runtime-event secret.
+- Any managed provider credentials enabled for the environment.
 
 The landing Pages project requires a D1 binding named `WAITLIST_DB` for Cloud access requests. Apply `apps/landing/migrations/0001_waitlist.sql` before enabling the waitlist form.
 
-For private alpha, set `PRIVATE_ALPHA_ACCESS_MODE=allowlist` in production and list approved GitHub logins in `PRIVATE_ALPHA_GITHUB_LOGINS`.
+Before enabling account sign-in, apply persistence migrations through `0051_account_deletion`, including `0049_cloud_invitations` and `0050_account_providers`. Configure the following bindings for each environment. Register each redirect URI with its provider using the public API origin.
+
+| Provider | Client ID | Secret | Redirect URI binding | Callback path |
+| --- | --- | --- | --- | --- |
+| GitHub | `GITHUB_CLIENT_ID` | `GITHUB_CLIENT_SECRET` | `GITHUB_REDIRECT_URI` | `/auth/github/callback` |
+| Google | `GOOGLE_CLIENT_ID` | `GOOGLE_CLIENT_SECRET` | `GOOGLE_REDIRECT_URI` | `/auth/google/callback` |
+
+Desktop opens `/login` on the Brain Worker's separate browser domain
+(`app-dev.legioncode.dev` in dev and `app.legioncode.dev` in production).
+Keep `DESKTOP_APP_ORIGIN` aligned with that custom domain. Keep the registered
+OAuth callbacks on the API domain so its host-only browser cookies work.
+Before releasing Desktop, verify that `HEAD /login?provider=github` and
+`HEAD /login?provider=google` return 204 for configured providers. A 503
+indicates missing configuration. Complete a browser sign-in for each provider,
+check the account and both destinations on `/desktop-auth/confirm`. Only
+**Continue on desktop** approves the device. Verify that Desktop takes focus
+and the browser reaches `/desktop-auth` without a second prompt. In a separate
+attempt, choose **Continue to Web Agents** and verify the signed-in workspace.
+
+For private alpha, set `PRIVATE_ALPHA_ACCESS_MODE=allowlist` in production and list approved GitHub logins in `PRIVATE_ALPHA_GITHUB_LOGINS`. This controls access to hosted work. A user can sign in and use Desktop locally while waiting for an invitation.
 
 ## Rename cutover
 

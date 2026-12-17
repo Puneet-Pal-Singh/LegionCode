@@ -1,13 +1,8 @@
-import type { R2Bucket } from "@cloudflare/workers-types";
+import type { R2Bucket, R2ObjectBody } from "@cloudflare/workers-types";
 import {
   ResumeWorkspaceSnapshotRefSchema,
   type ResumeWorkspaceSnapshotRef,
 } from "@repo/platform-protocol";
-
-interface ResumeSnapshotObject {
-  readonly customMetadata?: Record<string, string>;
-  arrayBuffer(): Promise<ArrayBuffer>;
-}
 
 const MAX_SNAPSHOT_BYTES = 5_000_000;
 export { ResumeWorkspaceSnapshotRefSchema, type ResumeWorkspaceSnapshotRef };
@@ -27,11 +22,11 @@ export class ResumeWorkspaceSnapshotStore {
     readonly terminalTreeSha: string;
     readonly patch: string;
   }): Promise<ResumeWorkspaceSnapshotRef> {
+    if (input.patch.length > MAX_SNAPSHOT_BYTES) {
+      throw new Error("Workspace snapshot exceeds the artifact size limit");
+    }
     const bytes = new TextEncoder().encode(input.patch);
-    if (
-      bytes.byteLength > MAX_SNAPSHOT_BYTES ||
-      input.patch.length > MAX_SNAPSHOT_BYTES
-    ) {
+    if (bytes.byteLength > MAX_SNAPSHOT_BYTES) {
       throw new Error("Workspace snapshot exceeds the artifact size limit");
     }
     const digest = await sha256Hex(bytes);
@@ -65,31 +60,36 @@ export class ResumeWorkspaceSnapshotStore {
       patchSha256: digest,
       byteLength: bytes.byteLength,
     });
-    const existing = await this.bucket.get(objectKey(ref));
+    const key = objectKey(ref);
+    const existing = await this.bucket.get(key);
     if (existing) {
       await this.assertObjectMatches(existing, ref);
       return ref;
     }
-    await this.bucket.put(objectKey(ref), bytes, {
-      onlyIf: { etagDoesNotMatch: "*" },
-      customMetadata: {
-        schemaVersion: String(ref.schemaVersion),
-        artifactId: ref.artifactId,
-        payloadObjectKey: ref.payloadObjectKey,
-        userId: ref.userId,
-        workspaceId: ref.workspaceId,
-        threadId: ref.threadId,
-        sourceRunId: ref.sourceRunId,
-        sourceTurnId: ref.sourceTurnId,
-        sourceRunAttemptId: ref.sourceRunAttemptId,
-        baseSnapshotId: ref.baseSnapshotId,
-        baseCommitSha: ref.baseCommitSha,
-        terminalTreeSha: ref.terminalTreeSha,
-        patchSha256: ref.patchSha256,
-        byteLength: String(ref.byteLength),
-      },
-    });
-    const persisted = await this.bucket.get(objectKey(ref));
+    try {
+      await this.bucket.put(key, bytes, {
+        onlyIf: { etagDoesNotMatch: "*" },
+        customMetadata: {
+          schemaVersion: String(ref.schemaVersion),
+          artifactId: ref.artifactId,
+          payloadObjectKey: ref.payloadObjectKey,
+          userId: ref.userId,
+          workspaceId: ref.workspaceId,
+          threadId: ref.threadId,
+          sourceRunId: ref.sourceRunId,
+          sourceTurnId: ref.sourceTurnId,
+          sourceRunAttemptId: ref.sourceRunAttemptId,
+          baseSnapshotId: ref.baseSnapshotId,
+          baseCommitSha: ref.baseCommitSha,
+          terminalTreeSha: ref.terminalTreeSha,
+          patchSha256: ref.patchSha256,
+          byteLength: String(ref.byteLength),
+        },
+      });
+    } catch {
+      // A failed reply can follow a committed write. Read the same slot once.
+    }
+    const persisted = await this.bucket.get(key);
     if (!persisted) throw new Error("Workspace snapshot artifact is missing after write");
     await this.assertObjectMatches(persisted, ref);
     return ref;
@@ -118,7 +118,7 @@ export class ResumeWorkspaceSnapshotStore {
   }
 
   private async assertObjectMatches(
-    object: ResumeSnapshotObject,
+    object: R2ObjectBody,
     ref: ResumeWorkspaceSnapshotRef,
   ): Promise<Uint8Array> {
     const metadata = object.customMetadata ?? {};
@@ -138,16 +138,39 @@ export class ResumeWorkspaceSnapshotStore {
       metadata.patchSha256 !== ref.patchSha256 ||
       metadata.byteLength !== String(ref.byteLength)
     ) {
+      await object.body.cancel().catch(() => undefined);
       throw new Error("Workspace snapshot artifact metadata did not match");
     }
-    const bytes = new Uint8Array(await object.arrayBuffer());
-    if (
-      bytes.byteLength !== ref.byteLength ||
-      (await sha256Hex(bytes)) !== ref.patchSha256
-    ) {
-      throw new Error(
-        "Workspace snapshot artifact failed integrity validation",
-      );
+    if (object.size !== ref.byteLength) {
+      await object.body.cancel().catch(() => undefined);
+      throw new Error("Workspace snapshot artifact failed integrity validation");
+    }
+    const bytes = new Uint8Array(ref.byteLength);
+    const reader = object.body.getReader();
+    let offset = 0;
+    let reachedEnd = false;
+    try {
+      while (!reachedEnd) {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          reachedEnd = true;
+          break;
+        }
+        if (
+          !(chunk.value instanceof Uint8Array) ||
+          chunk.value.byteLength > bytes.byteLength - offset
+        ) {
+          throw new Error("Workspace snapshot artifact failed integrity validation");
+        }
+        bytes.set(chunk.value, offset);
+        offset += chunk.value.byteLength;
+      }
+    } finally {
+      if (!reachedEnd) await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+    if (offset !== ref.byteLength || (await sha256Hex(bytes)) !== ref.patchSha256) {
+      throw new Error("Workspace snapshot artifact failed integrity validation");
     }
     return bytes;
   }

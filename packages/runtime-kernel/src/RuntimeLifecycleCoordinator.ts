@@ -128,7 +128,6 @@ export class RuntimeLifecycleCoordinator {
   private processLossRestored = false;
   private accepted = false;
   private completionReserved = false;
-  private preview?: { itemId: ItemId; text: string };
   private harnessFenced = false;
   private terminalOutcome: TurnTerminalOutcome["status"] | null = null;
   private readonly acceptedInputSequences = new Map<string, number>();
@@ -827,58 +826,10 @@ export class RuntimeLifecycleCoordinator {
     );
   }
 
-  /** Until the provider returns its tool calls this text is commentary.
-   * It never independently authorizes a tool or constitutes a final answer. */
-  async appendPreview(itemId: ItemId, delta: string, signal: AbortSignal): Promise<void> {
-    if (!delta) return;
-    await this.enqueue(async () => {
-      signal.throwIfAborted();
-      if (this.completionReserved || this.isTerminalDecided) {
-        throw new Error("Cannot append text to a settling turn");
-      }
-      if (!this.preview) {
-        await this.startItem(itemId, "commentary", { phase: "commentary", text: delta });
-        this.preview = { itemId, text: delta };
-        return;
-      }
-      if (this.preview.itemId !== itemId) throw new Error("Provider preview identity changed");
-      await this.emit({
-        type: "assistant_message.delta", itemId, payload: { phase: "commentary", delta },
-      });
-      this.preview.text += delta;
-    });
-  }
-
-  async discardPreview(): Promise<void> {
-    await this.enqueue(() => this.discardPreviewNow());
-  }
-
-  private async discardPreviewNow(): Promise<void> {
-    if (!this.preview) return;
-    await this.settleItem(this.preview.itemId, "completed", { result: { previewReplaced: true } });
-    this.preview = undefined;
-  }
-
   async appendAssistantCommentary(itemId: ItemId, text: string): Promise<void> {
     if (!text.trim()) return;
     await this.enqueue(async () => {
-      // Retain the same live item when the model continues with a tool.
-      const prefix = this.preview;
-      if (prefix && text.startsWith(prefix.text)) {
-        itemId = prefix.itemId;
-        text = text.slice(prefix.text.length);
-        this.preview = undefined;
-      } else {
-        await this.discardPreviewNow();
-        await this.startItem(itemId, "commentary", {});
-      }
-      for (const delta of text ? splitLifecycleOutput(text) : []) {
-        await this.emit({
-          type: "assistant_message.delta",
-          itemId,
-          payload: { phase: "commentary", delta },
-        });
-      }
+      await this.publishAssistantText(itemId, text, "commentary");
       await this.settleItem(itemId, "completed", { result: {} });
     });
   }
@@ -1304,8 +1255,25 @@ export class RuntimeLifecycleCoordinator {
     });
   }
 
-  async complete(output: string, itemId: ItemId, canComplete: () => boolean = () => true): Promise<void> {
-    await this.enqueue(async () => this.completeNow(output, itemId, canComplete));
+  async complete(
+    output: string,
+    itemId: ItemId,
+    canComplete: () => boolean = () => true,
+    beforeSettlement?: () => Promise<void>,
+  ): Promise<void> {
+    if (beforeSettlement) {
+      // Leave the answer active while the workspace settles. Snapshot events
+      // and Stop need this same queue, so never hold it across that work.
+      await this.enqueue(() => this.publishAnswer(output, itemId, canComplete));
+      await beforeSettlement();
+    }
+    await this.enqueue(async () => {
+      if (!beforeSettlement) await this.publishAnswer(output, itemId, canComplete);
+      this.assertCompletionAllowed(canComplete);
+      await this.settleItem(itemId, "completed", { result: { output } });
+      this.assertCompletionAllowed(canComplete);
+      await this.settleTurn({ status: "completed" }, output);
+    });
   }
 
   async acceptThreadInput(input: {
@@ -1385,37 +1353,25 @@ export class RuntimeLifecycleCoordinator {
     return appliedSequence;
   }
 
-  private async completeNow(output: string, itemId: ItemId, canComplete: () => boolean): Promise<void> {
+  private async publishAnswer(output: string, itemId: ItemId, canComplete: () => boolean): Promise<void> {
     this.assertCompletionAllowed(canComplete);
-    const deltas = splitLifecycleOutput(output);
-    if (this.preview) {
-      // Wake readers only after the replacement text is durable. A read
-      // between removal and the first final delta would blank the answer.
-      const previous = this.preview.itemId;
-      const completed = transitionItemStatus(this.itemStatuses[previous] ?? "not_started", "completed");
-      const active = transitionItemStatus(this.itemStatuses[itemId] ?? "not_started", "active");
-      await this.emitBatch([
-        { type: "item.completed", itemId: previous, payload: { result: { previewReplaced: true } } },
-        { type: "item.started", itemId, payload: { kind: "assistant_message" } },
-        { type: "assistant_message.delta", itemId, payload: { phase: "final_answer", delta: deltas.shift()! } },
-      ]);
-      this.itemStatuses[previous] = completed;
-      this.itemStatuses[itemId] = active;
-      this.preview = undefined;
-    } else {
-      await this.startItem(itemId, "assistant_message", {});
-    }
-    for (const delta of deltas) {
-      this.assertCompletionAllowed(canComplete);
-      await this.emit({
-        type: "assistant_message.delta",
-        itemId,
-        payload: { phase: "final_answer", delta },
-      });
-    }
-    await this.settleItem(itemId, "completed", { result: { output } });
-    this.assertCompletionAllowed(canComplete);
-    await this.settleTurn({ status: "completed" }, output);
+    await this.publishAssistantText(itemId, output, "final_answer");
+  }
+
+  private async publishAssistantText(
+    itemId: ItemId,
+    output: string,
+    phase: "commentary" | "final_answer",
+  ): Promise<void> {
+    const kind = phase === "commentary" ? "commentary" : "assistant_message";
+    const chunks = splitLifecycleOutput(output);
+    // The first committed page should already contain displayable text.
+    // Keep later chunks bounded independently for long answers.
+    const message = (delta: string): EventFields => ({
+      type: "assistant_message.delta", itemId, payload: { phase, delta },
+    });
+    await this.startItem(itemId, kind, {}, message(chunks[0]!));
+    for (let i = 1; i < chunks.length; i++) await this.emit(message(chunks[i]!));
   }
 
   private assertCompletionAllowed(canComplete: () => boolean): void {
@@ -1452,6 +1408,7 @@ export class RuntimeLifecycleCoordinator {
     itemId: ItemId,
     kind: ItemKind,
     payload: JsonRecord,
+    firstDelta?: EventFields,
   ): Promise<void> {
     const current = this.itemStatuses[itemId];
     if (current !== undefined) {
@@ -1464,7 +1421,7 @@ export class RuntimeLifecycleCoordinator {
       type: "item.started",
       itemId,
       payload: { ...payload, kind },
-    });
+    }, firstDelta);
     this.itemStatuses[itemId] = next;
   }
 
@@ -1723,23 +1680,23 @@ export class RuntimeLifecycleCoordinator {
     return itemId;
   }
 
-  private emit(fields: EventFields): Promise<void> {
-    return this.emitBatch([fields]);
-  }
-
-  private async emitBatch(fields: readonly [EventFields, ...EventFields[]]): Promise<void> {
+  private async emit(fields: EventFields, firstDelta?: EventFields): Promise<void> {
     if (this.terminalOutcome !== null && !this.isTerminal) {
       throw new LifecycleTransitionError(
-        "turn", this.status, fields[0].type, "terminal settlement is pending canonical reconciliation",
+        "turn", this.status, fields.type, "terminal settlement is pending canonical reconciliation",
       );
     }
-    const events = fields.map((field, index) => {
-      assertTurnAcceptsLifecycleEvent(this.status, field.type);
-      return this.createEvent(field, index + 1);
-    });
+    assertTurnAcceptsLifecycleEvent(this.status, fields.type);
+    const events = [this.createEvent(fields, 1)];
+    if (firstDelta) {
+      assertTurnAcceptsLifecycleEvent(this.status, firstDelta.type);
+      events.push(this.createEvent(firstDelta, 2));
+    }
     await this.options.sink.appendBatch(events);
-    this.sequence += events.length;
-    for (const event of events) await this.liveHooks?.committed(event);
+    this.sequence = events[events.length - 1]!.sequence;
+    if (this.liveHooks) {
+      for (const event of events) await this.liveHooks.committed(event);
+    }
   }
 
   private async enqueue(operation: () => Promise<void>): Promise<void> {

@@ -1,4 +1,5 @@
 import type { AppServerClient } from "@legioncode/sdk";
+import { samePollSnapshot } from "./samePollSnapshot";
 import type { LocalWorkspaceProjectsResponse, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -27,7 +28,7 @@ export function useDesktopProjectNavigation(input: {
     try {
       const result = await input.client.listLocalWorkspaceProjects();
       if (id !== request.current || context.current.client !== input.client || !context.current.enabled) return;
-      setNavigation(result);
+      setNavigation((current) => samePollSnapshot(current, result) ? current : result);
       setStatus("ready");
     } catch {
       if (id !== request.current || context.current.client !== input.client || !context.current.enabled) return;
@@ -47,15 +48,26 @@ export function useDesktopProjectNavigation(input: {
   useEffect(() => {
     if (!hasWorkingChats) return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      timer = setTimeout(async () => {
-        await refresh(true);
-        if (active) schedule();
-      }, 2000);
+    let refreshing = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      if (!active || refreshing || document.hidden) return;
+      refreshing = true;
+      await refresh(true);
+      refreshing = false;
+      if (active && !document.hidden) timer = setTimeout(poll, 2000);
     };
-    schedule();
-    return () => { active = false; clearTimeout(timer); };
+    const onVisibilityChange = () => {
+      clearTimeout(timer);
+      if (!document.hidden) void poll();
+    };
+    if (!document.hidden) timer = setTimeout(poll, 2000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [hasWorkingChats, refresh]);
 
   const capture = useCallback((next: DesktopProjectIntent) => {

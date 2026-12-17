@@ -1,4 +1,3 @@
-import { type VisibleDeltaSink } from "@legioncode/execution-engine/runtime/provider/streamingGeneration";
 import { generateObject, type CoreMessage, type CoreTool } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
@@ -75,7 +74,6 @@ export class AIService {
   }
 
   async generateText({
-    onVisibleDelta,
     messages,
     model,
     providerId,
@@ -101,7 +99,6 @@ export class AIService {
     system?: string;
     tools?: Record<string, CoreTool>;
     signal?: AbortSignal;
-    onVisibleDelta?: VisibleDeltaSink;
   }): Promise<GenerateTextResult> {
     const selection = await resolveSelectionWithPreferences({
       providerId,
@@ -111,7 +108,6 @@ export class AIService {
         this.resolveModelSelection(selectedProviderId, selectedModelId),
     });
     return generateTextWithSelection({
-      onVisibleDelta,
       selection,
       defaultAdapter: this.adapter,
       env: this.env,

@@ -1,4 +1,4 @@
-import { AlertCircle, Folders, Loader2 } from "lucide-react";
+import { AlertCircle, Folders } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { ArtifactView } from "../files/ArtifactView.js";
 import { useDevicePreferences } from "../settings/devicePreferences.js";
@@ -96,7 +96,7 @@ export function WorkspaceContentView({
         <div className="min-w-0 flex-1 overflow-y-auto bg-[#111113]">
           {isLoading ? (
             <div className="flex h-full items-center justify-center">
-              <Loader2 size={24} className="animate-spin text-zinc-600" />
+              <span role="status" className="text-sm text-zinc-400">Loading file…</span>
             </div>
           ) : error ? (
             <FileLoadError message={error} />

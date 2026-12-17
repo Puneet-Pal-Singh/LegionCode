@@ -23,6 +23,7 @@ export interface ComposerWorkspaceBarProps {
   placementOptions: readonly { value: Placement; unavailableReason?: string }[];
   onPlacementChange?: (placement: Placement) => void | Promise<void>;
   cloudEnvironment?: WorkspaceChip;
+  branchControl?: ReactNode;
   disabledReason?: string;
 }
 
@@ -30,7 +31,7 @@ const PLACEMENT_LABELS: Record<Placement, string> = {
   local: "This computer",
   cloud: "Cloud",
 };
-const CHIP_CLASS = "inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 text-base text-zinc-400 transition hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:cursor-not-allowed disabled:opacity-50";
+export const composerWorkspaceChipClass = "inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 text-base text-zinc-400 transition hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:cursor-not-allowed disabled:opacity-50";
 
 /** Shared presentation only. Hosts own selection, command delivery and error notices. */
 export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JSX.Element {
@@ -125,7 +126,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       <button
         ref={triggerRef}
         type="button"
-        className={CHIP_CLASS}
+        className={composerWorkspaceChipClass}
         disabled={Boolean(placementReason)}
         title={placementReason ?? `Work in ${labelFor(placement)}`}
         aria-label={`Work in ${labelFor(placement)}`}
@@ -149,6 +150,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       {placement === "cloud" && cloudEnvironment ? (
         <WorkspaceChipButton icon={Cloud} label={cloudEnvironment.label} actionLabel="Choose cloud environment" reason={cloudReason} onClick={() => openChip("cloudEnvironment")} />
       ) : null}
+      {props.branchControl}
       {isOpen && typeof document !== "undefined" ? createPortal(
         <div ref={panelRef} id={menuId} role="menu" aria-label="Work in" tabIndex={-1}
           className="ui-surface-popover fixed z-50 overflow-y-auto p-1.5" style={menuStyle} onKeyDown={handleMenuKeyDown}>
@@ -190,7 +192,7 @@ function WorkspaceChipButton({ icon: Icon, label, actionLabel, reason, onClick, 
 }): React.JSX.Element {
   const reasonId = useId();
   const trigger = (
-    <button type="button" className={CHIP_CLASS} disabled={Boolean(reason)} title={reason ?? label}
+    <button type="button" className={composerWorkspaceChipClass} disabled={Boolean(reason)} title={reason ?? label}
       aria-label={`${actionLabel}: ${label}`} aria-describedby={reason ? reasonId : undefined} onClick={onClick}>
       <Icon size={14} className="shrink-0 text-zinc-400" aria-hidden="true" />
       <span className="min-w-0 max-w-64 truncate">{label}</span>

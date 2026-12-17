@@ -19,6 +19,7 @@ export class ChatMediaController {
       warnOnMissingCookie: false,
     });
     if (!auth) return errorResponse(request, env, "Unauthorized", 401);
+    if (!auth.cloudAccess) return errorResponse(request, env, "Cloud invitation required", 403);
     if (!env.EDIT_ARTIFACTS) {
       return errorResponse(request, env, "Chat media is unavailable", 503);
     }

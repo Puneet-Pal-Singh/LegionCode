@@ -2,7 +2,6 @@ import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
   ConversationContinuationNotice,
-  ClientShellLoading,
   ChatInterfaceView,
   useCompletedTurnReview,
   type ChatImageAttachmentDraftBinding,
@@ -261,7 +260,7 @@ function SelectedConversation({
             ? "Load the latest saved conversation before changing projects."
             : undefined);
   const projectChangeReason = workspaceControlsReason ??
-    (draft.value.input.length > 0 || draft.value.mcpTools !== undefined || draft.value.configuration.contextAction || draft.value.goal || imageDraft.attachments.length > 0
+    (draft.value.input.length > 0 || draft.value.mcpTools !== undefined || draft.value.configuration.contextAction || draft.value.goal || imageDraft.attachments.length > 0 || imageDraft.isReading
       ? "Send or clear your draft before changing projects."
       : undefined);
   const projectChoice = useRef({ reason: projectChangeReason, onProjectClick });
@@ -281,12 +280,14 @@ function SelectedConversation({
     admission?.userMessage.id ?? null,
   );
   const messages = useMemo(() => convertConversationHistoryMessages(projectConversationHistoryMessages(
-    conversation.messages.map((message) => ({ ...message, data: { metadata: {
-      ...message.data?.metadata,
-      imageAttachments: (imagePreviews.referencesByMessage.get(message.id) ?? []).map((source) => ({
+    conversation.messages.map((message) => {
+      const metadata = message.data?.metadata;
+      if (metadata?.imageAttachments === undefined) return message;
+      const imageAttachments = (imagePreviews.referencesByMessage.get(message.id) ?? []).map((source) => ({
         ...source.reference, src: source.token,
-      })),
-    } } })),
+      }));
+      return { ...message, data: { metadata: { ...metadata, imageAttachments } } };
+    }),
   )), [conversation.messages, imagePreviews.referencesByMessage]);
   const bounds = useMemo(() => {
     const lastUsers = new Map(conversation.messagesWindow?.lastUserByTurn.map((last) => [last.turnId, last.itemId]));
@@ -295,9 +296,10 @@ function SelectedConversation({
       return lastUserMessageId ? [[item.turn.id, { rootUserMessageId: item.userMessage.id, lastUserMessageId }]] : [];
     }));
   }, [conversation.admissions, conversation.messagesWindow]);
-  const entries = useMemo(() => buildChatEntries(buildConversationTurns(messages), conversation.projections,
+  const conversationTurns = useMemo(() => buildConversationTurns(messages), [messages]);
+  const entries = useMemo(() => buildChatEntries(conversationTurns, conversation.projections,
     conversation.activeProjection?.turnId ?? null, bounds),
-  [messages, conversation.projections, conversation.activeProjection?.turnId, bounds]);
+  [conversationTurns, conversation.projections, conversation.activeProjection?.turnId, bounds]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastEntry = entries.at(-1);
   useChatAutoScroll({ activeRun: conversation.executionActive,
@@ -354,11 +356,14 @@ function SelectedConversation({
               actionLabel=""
             />
           ) : null}
-          {conversation.loading ? (
-            <div className="mb-3 [&>.lc-client-screen]:!h-auto [&>.lc-client-screen]:!w-full [&>.lc-client-screen]:!bg-transparent">
-              <ClientShellLoading label="Reading saved conversation…" />
+          {conversation.outgoing !== null ? (
+            <div className="mb-3 flex flex-col items-end gap-1" role="status">
+              <div className="max-h-[30vh] max-w-full overflow-auto whitespace-pre-wrap rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 text-sm [overflow-wrap:anywhere]">
+                {conversation.outgoing || "Image attachment"}
+              </div>
+              <span className="text-xs text-zinc-400">{conversation.deliveryPending ? "Sending…" : "Sent"}</span>
             </div>
-          ) : null}
+          ) : conversation.loading ? <span className="sr-only" role="status">Reading saved conversation</span> : null}
           {!showHeroComposer && conversation.deliveryError ? (
             <ChatErrorNotice
               message="Message delivery could not be confirmed."
@@ -441,7 +446,7 @@ function SelectedConversation({
               providerReady={providerReady}
               busy={execution.available && conversation.executionActive}
               submissionUnavailableReason={unavailableReason}
-              onSubmit={(prompt, configuration, provider, images, delivery) => {
+              onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
                 if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
                 sideMove?.setMoving(true);
@@ -449,7 +454,7 @@ function SelectedConversation({
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
                   selection: agent.selection.selection,
-                }, images, sideMove?.source).finally(() => sideMove?.setMoving(false));
+                }, images, sideMove?.source, draftImageIds).finally(() => sideMove?.setMoving(false));
               }}
               onStop={
                 !isApprovalVisible && conversation.canStop
@@ -535,7 +540,7 @@ function SelectedConversation({
             ? "Plan"
             : "Mode unavailable"
       }
-      resolveModelLabel={(modelId) => modelId}
+      resolveModelLabel={String}
       snapshots={{}}
       artifacts={{}}
       loadChangedFileDiff={unavailableArtifact}
