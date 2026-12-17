@@ -1,6 +1,6 @@
 import { Resizer } from "@legioncode/client-ui";
 import { FileDiff, FolderOpen, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { browserAddress, isSidebarBrowserAddress } from "../../shared/desktop-browser";
 import type { DesktopSidebarTab } from "./useDesktopSidebarTabs";
 
@@ -15,10 +15,11 @@ const tabIcons = { new: Plus, terminal: SquareTerminal, files: FolderOpen, chang
 export type DesktopSidebarTools = Partial<Record<(typeof tools)[number]["id"], () => void>>;
 
 export function DesktopSidebarFrame({
-  tabs, activeId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onSearchFiles, onOpenBrowser, actions, visible = true, children,
+  tabs, activeId, dockedTabId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onSearchFiles, onOpenBrowser, actions, visible = true, children,
 }: {
   tabs: readonly DesktopSidebarTab[];
   activeId: string;
+  dockedTabId?: string | null;
   onSelectTab: (id: string) => void;
   onCloseTab: (id: string) => void;
   onAddTab: () => void;
@@ -31,6 +32,7 @@ export function DesktopSidebarFrame({
   children: (tab: DesktopSidebarTab, active: boolean) => ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [dockHeight, setDockHeight] = useState(260);
   const [invalidAddressTab, setInvalidAddressTab] = useState<string | null>(null);
   const launcherSearch = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLElement>(null);
@@ -83,8 +85,7 @@ export function DesktopSidebarFrame({
         }} />
       ) : null}
       <header className="desktop-sidebar-tab-bar">
-        <div ref={tablist} role="tablist" aria-label="Right sidebar tabs" className="desktop-sidebar-tabs"
-          style={{ "--desktop-sidebar-tab-count": tabs.length } as CSSProperties}>
+        <div ref={tablist} role="tablist" aria-label="Right sidebar tabs" className="desktop-sidebar-tabs">
           {tabs.map((tab, index) => {
             const Icon = tabIcons[tab.kind];
             const active = tab.id === activeId;
@@ -102,7 +103,7 @@ export function DesktopSidebarFrame({
                   tabIndex={active ? 0 : -1} aria-label={`Close ${tab.title} tab`}
                   onClick={() => {
                     onCloseTab(tab.id);
-                    if (active) requestAnimationFrame(() => tablist.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus());
+                    requestAnimationFrame(() => tablist.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]')?.focus());
                   }}>
                   <X size={12} aria-hidden="true" />
                 </button>
@@ -134,9 +135,18 @@ export function DesktopSidebarFrame({
       </header>
       {tabs.map((tab) => {
         const active = tab.id === activeId;
+        const docked = !active && tab.id === dockedTabId;
         return (
           <div key={tab.id} className="desktop-sidebar-tab-panel" role="tabpanel"
-            id={baseId + "-panel-" + tab.id} aria-labelledby={baseId + "-tab-" + tab.id} hidden={!active}>
+            id={baseId + "-panel-" + tab.id} aria-labelledby={baseId + "-tab-" + tab.id}
+            hidden={!active && !docked} data-docked={docked || undefined}
+            style={docked ? { height: dockHeight } : undefined}>
+            {docked ? <Resizer side="right" orientation="vertical"
+              className="top-0"
+              onResize={(delta) => setDockHeight((height) => {
+                const measured = panel.current?.querySelector<HTMLElement>('[data-docked="true"]')?.offsetHeight ?? height;
+                return Math.max(120, measured + delta);
+              })} /> : null}
             {tab.kind === "new" ? active && (
               <div className="desktop-sidebar-launcher">
                 <form className="desktop-sidebar-search" onSubmit={(event) => {
