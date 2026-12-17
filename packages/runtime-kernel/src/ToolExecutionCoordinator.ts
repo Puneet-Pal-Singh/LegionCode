@@ -22,6 +22,14 @@ import type {
 } from "./types.js";
 import { mapWorkerResultEvents } from "./WorkerResultEventMapper.js";
 
+function failedToolResult(
+  toolCallId: ToolCallItemContent["toolCallId"],
+  failure: ProtocolError,
+): ToolResult {
+  const { code, message, details, retryable } = failure;
+  return { toolCallId, output: { error: { code, message, details, retryable } }, failure };
+}
+
 export class ToolExecutionCoordinator {
   constructor(
     private readonly worker: WorkerProtocolPort,
@@ -54,6 +62,12 @@ export class ToolExecutionCoordinator {
       canonicalToolCall.callBatchId,
       canonicalToolCall.display,
     );
+    if (authorization.status === "rejected") {
+      // No worker ran. Reject this call and let the provider choose a permitted next step.
+      const failure = toProtocolError(new RuntimeKernelError(authorization.code, authorization.reason));
+      await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
+      return failedToolResult(toolCall.toolCallId, failure);
+    }
     try {
       return await this.executeAuthorizedTool(
         run,
@@ -80,19 +94,7 @@ export class ToolExecutionCoordinator {
           toolCall.toolCallId,
           error.message,
         );
-        const failure = toProtocolError(error);
-        return {
-          toolCallId: toolCall.toolCallId,
-          output: {
-            error: {
-              code: failure.code,
-              message: failure.message,
-              details: failure.details,
-              retryable: false,
-            },
-          },
-          failure: { ...failure, retryable: false },
-        };
+        return failedToolResult(toolCall.toolCallId, toProtocolError(error));
       } else {
         await this.lifecycle.failToolCall(
           toolCall.toolCallId,
@@ -110,12 +112,9 @@ export class ToolExecutionCoordinator {
     workspace: WorkspaceManifest | RuntimeFolderReadScope,
     itemId: ItemId,
     toolCall: ToolCallItemContent,
-    authorization: ToolAuthorizationResult,
+    authorization: Exclude<ToolAuthorizationResult, { status: "rejected" }>,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
-    if (authorization.status === "rejected") {
-      throw new RuntimeKernelError(authorization.code, authorization.reason);
-    }
     const approval =
       authorization.status === "approval_required"
         ? await this.requestToolApproval(
@@ -146,18 +145,7 @@ export class ToolExecutionCoordinator {
         throw this.workerFailure(failure);
       }
       await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
-      return {
-        toolCallId: toolCall.toolCallId,
-        output: {
-          error: {
-            code: failure.code,
-            message: failure.message,
-            details: failure.details,
-            retryable: failure.retryable,
-          },
-        },
-        failure,
-      };
+      return failedToolResult(toolCall.toolCallId, failure);
     }
     if (signal?.aborted || this.lifecycle.isTerminal) {
       throw new LifecycleTransitionError(
