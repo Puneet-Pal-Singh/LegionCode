@@ -54,6 +54,8 @@ import {
   EditArtifactDiffResponseSchema,
   EditArtifactIdentitySchema,
   PromptArtifactReviewSourceSchema,
+  type EditArtifactDiffResponse,
+  type PromptArtifactReviewSource,
 } from "@repo/shared-types";
 import { z } from "zod";
 
@@ -108,13 +110,18 @@ const ArtifactDiffParamsSchema = EditArtifactIdentitySchema.extend({
   artifactId: z.string().uuid(),
   path: z.string().min(1),
 }).strict();
-const ArtifactReviewLookupResultSchema = z.object({
+type ArtifactReviewLookupResult = {
+  source: PromptArtifactReviewSource | null;
+  status: 200 | 204;
+};
+const ArtifactReviewLookupResultSchema: z.ZodType<ArtifactReviewLookupResult> = z.object({
   source: PromptArtifactReviewSourceSchema.nullable(),
   status: z.union([z.literal(200), z.literal(204)]),
 }).strict().refine(
   (result) => (result.status === 200) === (result.source !== null),
   "Artifact review lookup status must match its source",
 );
+const ArtifactDiffResponseSchema: z.ZodType<EditArtifactDiffResponse> = EditArtifactDiffResponseSchema;
 
 export const AppServerMethodSchema = z.enum([
   "initialize",
@@ -278,7 +285,7 @@ export const AppServerResultSchemas = {
   "turn/compact": CompactTurnResponseSchema,
   "artifact/reviewLatest": ArtifactReviewLookupResultSchema,
   "artifact/reviewByMessage": ArtifactReviewLookupResultSchema,
-  "artifact/diff": EditArtifactDiffResponseSchema,
+  "artifact/diff": ArtifactDiffResponseSchema,
 
   "session/history": ConversationHistoryResponseSchema,
   initialize: AppServerInitializeResponseSchema,
