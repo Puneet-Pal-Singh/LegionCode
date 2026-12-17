@@ -37,6 +37,7 @@ import { ChatMessage } from "../ChatMessage.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
 import { WorkflowTimeline } from "../workflow/WorkflowTimeline.js";
+import { WorkflowImageRow } from "../workflow/WorkflowImageRow.js";
 import { groupToolActivity, lifecyclePhaseLabel } from "@legioncode/sdk";
 import { CanonicalWorkflowSurface } from "../workflow/CanonicalWorkflowSurface.js";
 import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
@@ -281,6 +282,12 @@ function Transcript(props: ChatInterfaceViewProps) {
               onEdit={resolveUserMessageEdit(props, entry)}
               historyStatus={entry.historyStatus}
             />
+            {entry.processedAttachmentInput && (
+              <WorkflowImageRow
+                message={entry.message}
+                resolveHydratedImageSource={props.resolveHydratedImageSource}
+              />
+            )}
           </Fragment>
         );
       })}

@@ -14,6 +14,7 @@ export type ChatInterfaceEntry =
       kind: "message";
       message: Message;
       projection?: LifecycleProjection;
+      processedAttachmentInput?: boolean;
       precedingActivity?: LifecycleProjection["items"];
       editTargetTurnId?: string;
       editTargetTerminal?: boolean;
@@ -139,6 +140,15 @@ export function buildChatEntries(
       turnEntries.push({
         kind: "message",
         message: conversationTurn.userMessage,
+        // A usage snapshot accounts for the provider request, unlike a
+        // preflight budget. Never apply it to a later steer or a queued draft.
+        processedAttachmentInput: Boolean(
+          turnId && !boundary && rootPromptByTurnId.get(turnId) === conversationTurn.userMessage.id &&
+          projection?.turnId === turnId && projection.terminal?.state === "completed" &&
+          (projection.usage?.inputTokens ?? 0) > 0 &&
+          (projection.usage?.requestEstimate?.attachmentTokens ?? 0) > 0 &&
+          readCanonicalTurnId(conversationTurn.userMessage) === turnId
+        ),
         ...(precedingActivity ? { precedingActivity } : {}),
         ...(projection ? { projection } : {}),
         ...(projection?.revisionOfTurnId ? { historyStatus: "edited" } : {}),
