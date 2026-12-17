@@ -1,13 +1,14 @@
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, ComposerWorkspaceBar,
-  ConversationHero, EnvironmentSummaryMenu, PickerModal, ThreadSidebar,
+  ConversationHero, EnvironmentSummaryMenu, PickerModal,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
-import { projectSidebarTerminalTurn, projectThreadSidebar, RunIdSchema } from "@legioncode/sdk";
-import { ThreadIdSchema, type HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
+import { DesktopProjectSidebar } from "./DesktopProjectNavigation";
+import { RunIdSchema } from "@legioncode/sdk";
+import type { HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BYOKResolution } from "@repo/shared-types";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
@@ -22,6 +23,7 @@ import { DesktopHostedSettingsDialog } from "./DesktopHostedSettingsDialog";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopHostedComposerHandoff } from "./useDesktopHostedComposerHandoff";
 import { useDesktopHostedProviderSettings } from "./useDesktopHostedProviderSettings";
+import { useDesktopRepositoryPicker } from "./useDesktopRepositoryPicker";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
 const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: "ask_always" };
@@ -34,7 +36,6 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   cloud: DesktopCloudProjects;
   onPlacementChange: (placement: "local" | "cloud") => void;
 }) {
-  const snapshot = account.snapshot;
   const { accountId, accountKey, binding, metadataClient, sessions } = cloud;
   const inputQueueCustody = useDesktopHostedInputQueueCustody(accountKey);
   const savedReviewCustody = useDesktopHostedSavedReviewCustody(accountKey);
@@ -99,7 +100,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const session = actualSession ? handoff.bindingSessionFor(actualSession) : null;
   const savedRunId = session?.activeRunId ?? session?.latestRunId ?? null;
   const runId = savedRunId && RunIdSchema.safeParse(savedRunId).success ? savedRunId : null;
-  const workspaceId = session?.workspaceId ?? sessions.workspaceSelection?.workspaceId ?? null;
+  const workspaceId = session ? session.workspaceId : sessions.workspaceSelection?.workspaceId ?? null;
   const captured = handoff.captureFor(session?.id ?? null, workspaceId ?? undefined);
   const pendingWelcome = handoff.captureFor(null);
   const creationRecovery = pendingWelcome?.phase === "creation-unconfirmed" ? pendingWelcome : null;
@@ -142,14 +143,16 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     });
     return () => controller.abort();
   }, [pullRequestKey, selectedSessionId, workspaceClient]);
-  const provider = useDesktopHostedProviderSettings({ client: workspaceClient,
+  const projectName = session
+    ? sessions.workspaceContext?.repository?.name ?? session.repository?.split("/").at(-1) ?? (session.workspaceId ? "Cloud project" : "No project")
+    : sessions.workspaceSelection?.workspaceName;
+  const provider = useDesktopHostedProviderSettings({ client: workspaceClient, workspaceLabel: projectName,
     binding: binding && workspaceId ? { ...binding, workspaceId,
       ...(runId ? { runId } : {}), ...(session ? { sessionId: session.id } : {}) } : null,
     enabled: Boolean(binding && workspaceId), viewActive: active, initialSelection });
   const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia("(max-width: 1023px)").matches);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
-  const [pickerOpen, setPickerOpen] = useState(false);
   const [settings, setSettings] = useState<SettingsSection | null>(null);
   const [review, setReview] = useState<{ view: object; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
@@ -178,34 +181,15 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     setReview({ view: reviewView, value });
     setRightOpen(true);
   };
-  const projectName = session
-    ? sessions.workspaceContext?.repository?.name ?? session.repository?.split("/").at(-1) ?? "Cloud project"
-    : sessions.workspaceSelection?.workspaceName;
   const branch = session ? sessions.workspaceContext?.runBranch ?? captured?.draft.firstTurnRepository?.branch ?? sessions.workspaceContext?.selectedBranch ?? ""
     : sessions.workspaceSelection?.selectedBranch ?? "";
-  const sidebarModel = useMemo(() => projectThreadSidebar({
-    state: sessions.loading ? { status: "loading" } : { status: "ready" },
-    workspaces: sessions.workspaces.map((item) => ({ workspaceId: null,
-      workspaceSelectionId: item.workspace.id, label: item.workspace.name, placement: "hosted" as const })),
-    threads: sessions.sessions.map((item) => ({
-      selectionId: item.id, threadId: ThreadIdSchema.safeParse(item.threadId).success ? ThreadIdSchema.parse(item.threadId) : null,
-      workspaceId: null, workspaceSelectionId: item.workspaceId ?? "hosted-projectless",
-      title: item.title, updatedAt: item.updatedAt, pinnedAt: item.pinnedAt, archivedAt: item.archivedAt,
-      displayStatus: item.status, isUnread: Boolean(item.lastTerminalTurnId && item.lastTerminalTurnId !== item.lastAcknowledgedTerminalTurnId),
-      activityRun: item.status === "running" && item.waitingForInputTurnId
-        ? { id: item.waitingForInputTurnId, needsInput: true }
-        : projectSidebarTerminalTurn(item.lastTerminalTurn),
-      activityReview: item.activityReview,
-    })), selectedSelectionId: session?.id ?? null,
-  }), [sessions.loading, sessions.workspaces, sessions.sessions, session?.id]);
-
   useEffect(() => {
     const query = window.matchMedia("(max-width: 1023px)");
     const close = () => { if (query.matches) setSidebarOpen(false); };
     query.addEventListener("change", close);
     return () => query.removeEventListener("change", close);
   }, []);
-  useEffect(() => { setSettings(null); setPickerOpen(false); setActionError(null); }, [accountKey]);
+  useEffect(() => { setActionError(null); }, [accountKey]);
   const closeCompactSidebar = () => { if (window.matchMedia("(max-width: 1023px)").matches) setSidebarOpen(false); };
   const invalidateWelcomeHandoff = () => {
     welcomeNavigation.current += 1;
@@ -229,14 +213,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         owner: item.repository.owner, name: item.repository.name }, selectedBranch: item.workspace.lastSelectedBranch }));
     } else sessions.selectNewChat();
   });
-  const openPicker = () => {
-    if (!binding || sessions.pendingCreation || sessions.mutating) return;
-    if (!snapshot?.account?.githubScopes?.some(scope => scope === "repo" || scope === "public_repo")) {
-      setSettings("git");
-      return;
-    }
-    setPickerOpen(true);
-  };
+  const { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
+    active, account, canOpen: Boolean(binding && !sessions.pendingCreation && !sessions.mutating), settings, setSettings,
+  });
   const renderWorkspaceBar = () => <ComposerWorkspaceBar scopeKey={viewKey}
     project={{ label: projectName ?? "Choose project", onOpen: openPicker,
       unavailableReason: !binding ? "Connect your hosted account to choose a project."
@@ -280,20 +259,11 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     <ClientShell>
       <WorkspaceFrame className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
-        sidebar={<ThreadSidebar model={sidebarModel} visible={active && sidebarOpen} width={320}
-          collapsibleProjects retainWorkspaceGroups
+        sidebar={<DesktopProjectSidebar location="cloud" visible={active && sidebarOpen} width={320}
           mutationError={actionError === sessions.error ? undefined : actionError ?? undefined}
           onSelect={(id) => navigate(() => sessions.selectSession(id))}
           onCreate={binding ? createNewChat : undefined}
           onAddWorkspace={binding ? openPicker : undefined}
-          onRenameSession={async (id, title) => { await sessions.renameSession(id, title); }}
-          onPin={(id) => perform(() => sessions.pinSession(id))}
-          onUnpin={(id) => perform(() => sessions.unpinSession(id))}
-          onArchive={(id) => perform(() => sessions.archiveSession(id))}
-          onUnarchive={(id) => perform(() => sessions.unarchiveSession(id))}
-          onActivityReview={sessions.setActivityReview}
-          threadMutationUnavailableReason={() => !binding ? "Connect your hosted account first."
-            : sessions.mutating ? "Wait for the current task change to finish." : undefined}
           pullRequestUnavailableReason="Open the task to see its pull requests."
           onOpenSettings={(section = "general") => { closeCompactSidebar(); setSettings(section); }}
           onClose={() => setSidebarOpen(false)} />}
@@ -395,16 +365,16 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     </CloudAgentProvider>
     {active && pickerOpen && metadataClient && binding ? <PickerModal>
       <AuthorizedRepositoryPicker accountId={binding.accountId} readPort={metadataClient}
-        onManageGitHubAccess={() => { setPickerOpen(false); void account.perform("reauthorize"); }}
-        onClose={() => setPickerOpen(false)} onRepoSelect={async (repo, selectedBranch) => {
+        onManageGitHubAccess={manageGitHubAccess}
+        onClose={closePicker} onRepoSelect={async (repo, selectedBranch) => {
           invalidateWelcomeHandoff();
           await sessions.selectWorkspace({ repository: { owner: repo.owner.login, name: repo.name }, selectedBranch });
-          setPickerOpen(false);
+          closePicker();
           await sessions.reload();
         }} />
     </PickerModal> : null}
     <DesktopHostedSettingsDialog open={active && settings !== null} active={active}
-      onClose={() => setSettings(null)} provider={provider.provider} hostedAccount={account}
+      onClose={closeSettings} provider={provider.provider} hostedAccount={account}
       client={metadataClient} workspaceClient={workspaceClient} workspaceId={workspaceId}
       initialSection={settings ?? "general"}
       onAddProject={binding && !sessions.pendingCreation && !sessions.mutating ? openPicker : undefined}
