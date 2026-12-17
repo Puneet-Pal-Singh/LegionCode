@@ -715,8 +715,6 @@ function ThreadSidebarRow({
             {pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available" ? (
               pullRequestStates.map((state) => (
                 <PullRequestMark key={state} state={state} />
-                  {state === "merged" ? <GitMerge size={14} aria-hidden="true" /> : <GitPullRequest size={14} aria-hidden="true" />}
-                </span>
               ))
             ) : null}
         </div>
