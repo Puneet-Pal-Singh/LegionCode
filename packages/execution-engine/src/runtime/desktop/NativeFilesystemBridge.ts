@@ -109,6 +109,12 @@ export class NativeFilesystemError extends Error {
   }
 }
 
+export class NativeFileNotFoundError extends NativeFilesystemError {
+  constructor() {
+    super(5, "Workspace file does not exist");
+  }
+}
+
 /** Private LCFM/1 bridge. Trusted composition supplies the executable and root FD.
  * No shell, provider secrets, lifecycle writes or path-magic fallback. Every
  * operation awaits actual child/pipe closure, including native cleanup.
@@ -266,17 +272,14 @@ export class NativeFilesystemBridge {
     readonly path: string;
     readonly signal: AbortSignal;
   }): Promise<{ path: string; content: Uint8Array; bytes: number }> {
-    return this.withHelper("R", input, async (reader) => {
-      const original = await inspect(reader);
-      if (!original.exists)
-        throw new NativeFilesystemError(5, "Workspace file does not exist");
-      input.signal.throwIfAborted();
-      return {
-        path: input.path,
-        content: original.bytes,
-        bytes: original.bytes.length,
-      };
-    });
+    const original = await this.withHelper("R", input, inspect);
+    input.signal.throwIfAborted();
+    if (!original.exists) throw new NativeFileNotFoundError();
+    return {
+      path: input.path,
+      content: original.bytes,
+      bytes: original.bytes.length,
+    };
   }
 
   async readFile(input: {

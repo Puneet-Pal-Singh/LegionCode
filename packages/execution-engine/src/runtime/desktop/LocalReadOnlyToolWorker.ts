@@ -136,6 +136,10 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
     if (result.kind === "cancelled")
       return { kind: "cancelled", reason: "Local read cancelled" };
     if (result.kind === "failed") {
+      if (result.failure?.code === "file_not_found") {
+        this.toolTracker?.recordToolFailed(input.toolCall, result.failure.message, false);
+        return { kind: "failed", disposition: "recoverable", failure: result.failure };
+      }
       const message = result.result.error?.message ?? "Local read failed";
       this.toolTracker?.recordToolFailed(input.toolCall, message, true);
       return failure(message);

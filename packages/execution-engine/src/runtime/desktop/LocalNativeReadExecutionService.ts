@@ -13,7 +13,8 @@ import {
   formatLocalDirectory,
   LOCAL_DIRECTORY_ENTRY_LIMIT,
 } from "./LocalDirectoryOutput.js";
-import type { NativeFilesystemBridge } from "./NativeFilesystemBridge.js";
+import { NativeFileNotFoundError, type NativeFilesystemBridge } from "./NativeFilesystemBridge.js";
+import { toPublicProtocolError } from "@repo/platform-protocol";
 
 /** Read-only adapter for NativeFilesystemBridge bound to the host's held root FD.
  * The host supplies the real bound method; this adapter has no file-opening,
@@ -127,12 +128,20 @@ export function createNativeReadExecutionService(options: {
           await list(LIST_FILES_TOOL_INPUT_SCHEMA.parse(payload).path || "."),
         );
       const input = READ_FILE_TOOL_INPUT_SCHEMA.parse(payload);
-      return formatLocalReadFile({
-        path: input.path,
-        content: await read(input.path),
-        offset: input.offset,
-        limit: input.limit,
-      });
+      try {
+        return formatLocalReadFile({
+          path: input.path,
+          content: await read(input.path),
+          offset: input.offset,
+          limit: input.limit,
+        });
+      } catch (error) {
+        if (!(error instanceof NativeFileNotFoundError)) throw error;
+        await binding.assertCurrent();
+        signal.throwIfAborted();
+        const runtimeFailure = toPublicProtocolError({ code: "file_not_found" });
+        return { output: runtimeFailure.message, metadata: { success: false, runtimeFailure } };
+      }
     },
   };
 }
