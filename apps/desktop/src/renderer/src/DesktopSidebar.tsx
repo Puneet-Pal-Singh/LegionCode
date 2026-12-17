@@ -14,7 +14,6 @@ export interface DesktopSidebarProps extends Pick<ThreadSidebarProps,
   threads: readonly Thread[];
   selectedThreadId: Thread["id"] | null;
   loadState: "loading" | "ready" | "error";
-  threadError?: string | null;
   /** Optional presentation supplied by canonical SDK replay/read receipts. */
   threadPresentation?: ReadonlyMap<Thread["id"], Pick<ThreadSidebarThreadInput, "displayStatus" | "isUnread">>;
 }
@@ -26,7 +25,6 @@ export function DesktopSidebar({
   threads,
   selectedThreadId,
   loadState,
-  threadError,
   threadPresentation,
   ...actions
 }: DesktopSidebarProps): React.JSX.Element {
@@ -65,7 +63,6 @@ export function DesktopSidebar({
       model={model}
       collapsibleProjects
       retainWorkspaceGroups
-      mutationError={threadError}
       pullRequestUnavailableReason="Pull request status is unavailable."
     />
   );

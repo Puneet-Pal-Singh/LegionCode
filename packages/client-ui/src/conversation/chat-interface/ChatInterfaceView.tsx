@@ -49,10 +49,13 @@ export interface ChatInterfaceViewProps {
   showHeroComposer: boolean;
   showProjectChip?: boolean;
   projectName?: string;
+  renderProjectTrigger?: () => ReactNode;
+  welcomeAction?: ReactNode;
   onProjectClick?: () => void;
   projectUnavailableReason?: string;
   showSessionPlaceholder: boolean;
   placeholderError?: ChatErrorNoticeProps | null;
+  showHistoryErrorNotice?: boolean;
   continuation?: {
     status: "reconnecting" | "stopped";
     onRetry: () => void;
@@ -108,6 +111,7 @@ export interface ChatInterfaceViewProps {
   completedTurnReview: CompletedTurnReview;
   lifecycleProjection: LifecycleProjection | null;
   onUserMessageEdit?: (turnId: string, content: string) => Promise<boolean>;
+  onUserMessageDraft?: (content: string) => Promise<boolean>;
   onCompact?: () => void;
   pendingWorkflow: boolean;
 }
@@ -118,7 +122,7 @@ export const ChatInterfaceView = forwardRef<
 >(function ChatInterfaceView(props, scrollRef) {
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-black"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--lc-workspace-view-bg,#000)]"
       data-thread-surface={props.threadId ?? undefined}
     >
       {props.lifecycleProjection ? (
@@ -133,6 +137,8 @@ export const ChatInterfaceView = forwardRef<
         {props.showHeroComposer ? (
           <HeroComposer
             projectName={props.projectName}
+            renderProjectTrigger={props.renderProjectTrigger}
+            welcomeAction={props.welcomeAction}
             onProjectClick={props.onProjectClick}
             projectUnavailableReason={props.projectUnavailableReason}
             showProjectChip={props.showProjectChip}
@@ -172,9 +178,9 @@ export const ChatInterfaceView = forwardRef<
           </div>
         ) : (
           <div className="mx-auto max-w-4xl space-y-5 sm:space-y-6">
-            {props.hydrationStatus === "recovery-required" ||
+            {props.showHistoryErrorNotice !== false && (props.hydrationStatus === "recovery-required" ||
             props.hydrationStatus === "failed" ||
-            props.hydrationStatus === "partial" ? (
+            props.hydrationStatus === "partial") ? (
               <div
                 role="alert"
                 data-testid="chat-history-state"
@@ -229,6 +235,8 @@ function Transcript(props: ChatInterfaceViewProps) {
             />
           );
         }
+        const edit = resolveUserMessageEdit(props, entry);
+        const draft = entry.message.role === "user" && !edit ? props.onUserMessageDraft : undefined;
         return (
           <Fragment key={entry.message.id}>
             {dateMarkers.has(entry.message.id) ? (
@@ -246,7 +254,8 @@ function Transcript(props: ChatInterfaceViewProps) {
                 entry.message.id,
               )}
               hookAudits={entry.projection?.hookAudits}
-              onEdit={resolveUserMessageEdit(props, entry)}
+              onEdit={edit ?? draft}
+              editSubmitLabel={draft ? "Use as draft" : undefined}
               historyStatus={entry.historyStatus}
             />
           </Fragment>
@@ -528,12 +537,16 @@ export function HeroComposer({
   children,
   projectName,
   onProjectClick,
+  renderProjectTrigger,
+  welcomeAction,
   projectUnavailableReason,
   showProjectChip = true,
 }: {
   children: ReactNode;
   projectName?: string;
   onProjectClick?: () => void;
+  renderProjectTrigger?: () => ReactNode;
+  welcomeAction?: ReactNode;
   projectUnavailableReason?: string;
   showProjectChip?: boolean;
 }) {
@@ -542,7 +555,7 @@ export function HeroComposer({
       <div className="min-w-0 w-full">
         <h1 className="lc-composer-hero-heading mb-5 text-center text-3xl font-semibold tracking-tight text-zinc-100 sm:text-5xl">
           What should we build{projectName ? " in " : "?"}
-          {projectName ? (
+          {projectName && renderProjectTrigger ? <>{renderProjectTrigger()}?</> : projectName ? (
             <button
               type="button"
               onClick={onProjectClick}
@@ -556,7 +569,11 @@ export function HeroComposer({
             </button>
           ) : null}
         </h1>
-        {projectName && showProjectChip ? (
+        {welcomeAction ? <div className="lc-composer-hero-action">{welcomeAction}</div> : null}
+        {!projectName && renderProjectTrigger ? (
+          <div className="mb-4 flex justify-center">{renderProjectTrigger()}</div>
+        ) : null}
+        {projectName && showProjectChip && !renderProjectTrigger ? (
           <div className="mb-4 flex justify-center">
             <button
               type="button"
