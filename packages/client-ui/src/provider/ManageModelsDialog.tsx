@@ -113,7 +113,6 @@ function buildProviderGroups(
         .filter((id) => !discoveredIds.has(id))
         .map((id) => ({ id, name: id, savedOnly: true }));
       const models = sortProviderModels(entry.providerId, [...discovered, ...savedOnly]);
-      if (visible) models.sort((left, right) => Number(visible.has(right.id)) - Number(visible.has(left.id)));
       return {
         providerId: entry.providerId,
         displayName: entry.displayName,

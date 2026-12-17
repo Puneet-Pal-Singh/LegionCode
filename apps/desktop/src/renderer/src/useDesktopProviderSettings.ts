@@ -25,6 +25,7 @@ type CredentialScope = {
   credentialGeneration: Map<string, number>;
 };
 type ModelVisibility = Record<string, string[]>;
+type VisibilityEdit = { providerId: string; change: (current: ModelVisibility) => string[] };
 type Scope = {
   client: AppServerClient | null;
   credentials: CredentialScope;
@@ -33,7 +34,8 @@ type Scope = {
   modelReads: Map<string, Promise<ProviderSettingsModel[]>>;
   visibility: ModelVisibility | null;
   visibilityQueue: Promise<void>;
-  visibilityPending: number;
+  visibilityEdits: VisibilityEdit[];
+  visibilityChanged: boolean;
 };
 type Selection = Awaited<ReturnType<AppServerClient["getProviderSelection"]>>;
 const unsupportedValidation =
@@ -45,6 +47,13 @@ const localProviderCatalog = getLaunchSupportedProviders().filter((provider) =>
 function requireRuntime(scope: Scope): AppServerClient {
   if (!scope.client) throw new Error("Local model setup requires a running Desktop runtime.");
   return scope.client;
+}
+
+function projectedVisibility(scope: Scope): ModelVisibility {
+  return scope.visibilityEdits.reduce<ModelVisibility>(
+    (current, { providerId, change }) => ({ ...current, [providerId]: change(current) }),
+    scope.visibility ?? {},
+  );
 }
 
 async function currentPreferenceScope(scope: Scope, assertCurrent: (scope: Scope) => void) {
@@ -83,7 +92,6 @@ export function useDesktopProviderSettings(
   const [error, setError] = useState<string | null>(null);
   const [modelError, setModelError] = useState<string | null>(null);
   const [visibilitySaveError, setVisibilitySaveError] = useState<string | undefined>();
-  const [visibilityBusy, setVisibilityBusy] = useState(false);
   const [visibilityError, setVisibilityError] = useState<string | undefined>();
 
   const applyCredentialStatuses = useCallback((
@@ -136,11 +144,10 @@ export function useDesktopProviderSettings(
     setLoading({});
     setManageLoading({});
     setModelError(null);
-    setVisibilityBusy(false);
     setVisibilityError(undefined);
     setVisibilitySaveError(undefined);
     if (!credentialScope) return;
-    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map(), visibility: null, visibilityQueue: Promise.resolve(), visibilityPending: 0 };
+    const scope: Scope = { client, credentials: credentialScope, grant: null, inventoryGeneration: new Map(), modelReads: new Map(), visibility: null, visibilityQueue: Promise.resolve(), visibilityEdits: [], visibilityChanged: false };
     active.current = scope;
     const capturedGenerations = new Map(credentialScope.credentialGeneration);
     const loadRuntimeSettings = async (client: AppServerClient) => {
@@ -432,30 +439,29 @@ export function useDesktopProviderSettings(
     (providerId: string, change: (current: ModelVisibility) => string[]) => {
       const scope = requireScope();
       if (!scope.visibility) return;
-      // Admit synchronously, before React can render the busy state. Every admitted
-      // edit uses its original profile or workspace scope and a fresh visibility read.
-      if (scope.visibilityPending === 0) setVisibilitySaveError(undefined);
-      scope.visibilityPending += 1;
-      setVisibilityBusy(true);
+      if (scope.visibilityEdits.length === 0) setVisibilitySaveError(undefined);
+      scope.visibilityEdits.push({ providerId, change });
+      setVisibility(projectedVisibility(scope));
       scope.visibilityQueue = scope.visibilityQueue.then(async () => {
         assertCurrent(scope);
         const grant = await currentPreferenceScope(scope, assertCurrent);
         const runtime = requireRuntime(scope);
         const current = await runtime.getLocalModelVisibility(grant);
+        scope.visibility = current;
         assertCurrent(scope);
         await currentPreferenceScope(scope, assertCurrent);
-        const value = await runtime.setLocalProviderVisibleModels(providerId, change(current), grant);
-        onCredentialsChanged();
-        if (active.current === scope) {
-          scope.visibility = value;
-          setVisibility(value);
-        }
+        scope.visibility = await runtime.setLocalProviderVisibleModels(providerId, change(current), grant);
+        scope.visibilityChanged = true;
       }).catch(() => {
         if (active.current === scope)
           setVisibilitySaveError("Could not confirm model visibility. Try again or reopen settings if project access changed.");
       }).finally(() => {
-        scope.visibilityPending -= 1;
-        if (active.current === scope) setVisibilityBusy(scope.visibilityPending > 0);
+        scope.visibilityEdits.shift();
+        if (active.current === scope) setVisibility(projectedVisibility(scope));
+        if (scope.visibilityEdits.length === 0 && scope.visibilityChanged) {
+          scope.visibilityChanged = false;
+          onCredentialsChanged();
+        }
       });
     },
     [requireScope, assertCurrent, onCredentialsChanged],
@@ -472,7 +478,7 @@ export function useDesktopProviderSettings(
       const discovered = (manageModels[providerId] ?? models[providerId] ?? [])
         .filter((model) => (model.availability ?? "available") === "available")
         .map((model) => model.id);
-      const displayed = visibility?.[providerId];
+      const displayed = projectedVisibility(requireScope())[providerId];
       const desiredVisible = !(displayed?.includes(modelId) ?? true);
       queueVisibility(providerId, (currentVisibility) => {
         const current = new Set(currentVisibility[providerId] ?? discovered);
@@ -482,7 +488,7 @@ export function useDesktopProviderSettings(
         return [...current];
       });
     },
-    [visibility, manageModels, models, queueVisibility],
+    [requireScope, manageModels, models, queueVisibility],
   );
 
   const visibleModelIds = useMemo(
@@ -533,9 +539,7 @@ export function useDesktopProviderSettings(
     toggleModelVisibility,
     setProviderVisibleModels: saveVisibility,
     visibilitySaveError,
-    visibilityUnavailableReason: visibilityBusy
-      ? "Saving model visibility…"
-      : visibilityError ?? (client && !visibility ? "Loading model visibility…" : undefined),
+    visibilityUnavailableReason: visibilityError ?? (client && !visibility ? "Loading model visibility…" : undefined),
     credentialValidationUnavailableReason: unsupportedValidation,
   };
 }
