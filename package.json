@@ -24,6 +24,7 @@
     "review:help": "bash scripts/review-script/fetch-review-comments.sh --help"
   },
   "devDependencies": {
+    "aws4fetch": "1.0.20",
     "prettier": "^3.7.4",
     "turbo": "^2.7.5",
     "typescript": "5.9.2"
