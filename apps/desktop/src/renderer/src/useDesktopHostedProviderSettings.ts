@@ -11,7 +11,7 @@ import {
   type ProviderSelectionSnapshot,
 } from "@legioncode/sdk";
 import { HostedSessionParamsSchema, RunIdSchema } from "@repo/platform-protocol";
-import type { BYOKCredential, BYOKPreference, BYOKResolution, ProviderRegistryEntry } from "@repo/shared-types";
+import { CLOUD_PROVIDER_KEY_STORAGE_CONSENT, type BYOKCredential, type BYOKPreference, type BYOKResolution, type ProviderRegistryEntry } from "@repo/shared-types";
 import type { ProviderSettingsCredential, ProviderSettingsModel, ProviderSettingsPort } from "@legioncode/client-ui";
 import { HostedRequestScopeSchema, type HostedRequestScope } from "../../shared/hosted-request";
 
@@ -347,6 +347,10 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
   const provider: ProviderSettingsPort = {
     status: scope ? snapshot.status : "idle", error: snapshot.error,
     credentialStorage: "cloud",
+    credentialScopeKey: scope ? JSON.stringify([
+      scope.binding.target, scope.binding.accountId, scope.binding.generation,
+      scope.binding.workspaceId, scope.binding.runId, scope.binding.sessionId,
+    ]) : "cloud-unavailable",
     catalog: snapshot.catalog,
     credentials,
     providerModels,
@@ -358,6 +362,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     loadingManageModelsForProviderIds: snapshot.loadingManageModels,
     preferences: snapshot.preferences, ...snapshot.selected,
     connectCredential: (request) => write(async (expected) => {
+      if (request.cloudStorageConsent !== CLOUD_PROVIDER_KEY_STORAGE_CONSENT)
+        throw new Error("Accept encrypted storage before saving a provider key for cloud runs.");
       const credential = await expected.client.connectProviderCredential(expected.binding.runId, request);
       requireCurrent(expected);
       verifyOwner(expected, credential);

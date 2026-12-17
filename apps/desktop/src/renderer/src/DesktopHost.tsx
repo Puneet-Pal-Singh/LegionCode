@@ -98,7 +98,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     }, { clientVersion: build?.version ?? "0.1.0" }),
   }}>
     <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
-      <DesktopLocalWorkspace build={build} active={placement === "local"} onPlacementChange={choosePlacement}
+      <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={choosePlacement}
         nativeOpenRequestId={nativeOpenRequestId} />
     </div>
     {placement === "cloud" && !canUseCloud && <CloudPending offline={offline} waitlistUrl={profile.waitlistUrl}

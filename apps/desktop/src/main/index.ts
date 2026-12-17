@@ -58,8 +58,8 @@ import { createWindowOptions } from "./window-options";
 import { installDesktopApplicationMenu } from "./application-menu";
 import { LocalAppServerSupervisor } from "./local-app-server-supervisor";
 import { DesktopProviderCredentialStore } from "./desktop-provider-credential-store";
-import { prepareLocalCodexRuntime } from "./local-codex-runtime";
 import { listInstalledHarnesses } from "./installed-harnesses";
+import { prepareLocalCodexRuntime, resolvePreparedCodexExecutable } from "./local-codex-runtime";
 import { readLocalCodexSignIn } from "./local-codex-sign-in";
 import { saveLocalCodexConnection } from "./local-codex-connection";
 import { LocalPublicationController } from "./local-publication-controller";
@@ -729,6 +729,7 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
     nativeHostSetup = new DesktopNativeHostSetup({
       bundlePath: realpathSync(join(process.resourcesPath, "..", "..")),
       bridgePath, inspectorPath, namespacePath: nativeWriterFenceDirectory,
+      resolvePreparedCodex: () => resolvePreparedCodexExecutable(profileDirectory()),
       getWindow: () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
       canContinue: () => !isQuitting && !shutdownPromise && !localRuntimeRestart,
       stopLocalRuntime: async () => {

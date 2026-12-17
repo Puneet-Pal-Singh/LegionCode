@@ -3,6 +3,7 @@ import { handleDesktopApp } from "./controllers/DesktopApp";
 import { ChatController } from "./controllers/ChatController";
 import { AuthController } from "./controllers/AuthController";
 import { DesktopBrowserController } from "./controllers/DesktopBrowserController";
+import { DesktopGitHubPublicationController } from "./controllers/DesktopGitHubPublicationController";
 import { RunController } from "./controllers/RunController";
 import { RuntimeController } from "./controllers/RuntimeController";
 import { RuntimeEventController } from "./controllers/RuntimeEventController";
@@ -13,6 +14,7 @@ import { handleOptions, getCorsHeaders } from "./lib/cors";
 import { Env } from "./types/ai";
 import { RunEngineRuntime } from "./runtime/RunEngineRuntime";
 import { RunAdmissionLimiter } from "./runtime/RunAdmissionLimiter";
+import { DesktopGitHubPublicationCustody } from "./services/github/DesktopGitHubPublicationCustody";
 import { getBrainRuntimeHeaders } from "./core/observability/runtime";
 import { cleanDeletedAccounts } from "./services/edit-artifacts/AccountArtifactCleanup";
 import { EditArtifactRetentionService } from "./services/edit-artifacts/EditArtifactRetentionService";
@@ -23,7 +25,7 @@ import {
   withObservabilityHeaders,
 } from "./core/observability/BrainErrorReporter";
 
-export { RunEngineRuntime, RunAdmissionLimiter };
+export { DesktopGitHubPublicationCustody, RunEngineRuntime, RunAdmissionLimiter };
 
 /**
  * Route configuration type with HTTP method support
@@ -113,6 +115,11 @@ function createRouter(): Router {
   router.add(/^\/auth\/desktop\/cancel$/, DesktopBrowserController.cancel, "POST");
   router.add(/^\/auth\/desktop\/approve$/, DesktopBrowserController.approve, "POST");
   router.add(/^\/auth\/desktop\/redeem$/, DesktopBrowserController.redeem, "POST");
+  router.add(
+    /^\/desktop\/local-publication\/installation-token$/,
+    DesktopGitHubPublicationController.request,
+    "POST",
+  );
 
   router.add(
     /^\/api\/workspaces\/[^/]+\/hooks$/,

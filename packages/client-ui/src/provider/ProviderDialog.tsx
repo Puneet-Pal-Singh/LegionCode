@@ -352,6 +352,7 @@ export function SharedProviderDialog({
             </div>
           )}
           <ConnectProviderChooser
+            key={provider.credentialScopeKey}
             catalog={catalog}
             error={connectError}
             success={connectSuccess}
@@ -540,6 +541,7 @@ export function SharedProviderDialog({
           {activeTab === "available" && (
             <div className="p-6">
               <ConnectProviderChooser
+                key={provider.credentialScopeKey}
                 catalog={catalog}
                 error={connectError}
                 success={connectSuccess}

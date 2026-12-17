@@ -37,6 +37,8 @@ import type {
   GetTurnDiffResponse,
   CommitTurnArtifactRequest,
   CommitTurnArtifactResponse,
+  ReadTurnArtifactCommitRequest,
+  ReadTurnArtifactCommitResponse,
   LifecycleEvent,
   ReplayLifecycleEventsRequest,
   ReplayLifecycleEventsResponse,
@@ -192,6 +194,7 @@ export type AppServerComposition = {
   };
   localTurnArtifactCommitService?: {
     commitTurnArtifact(request: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
+    readTurnArtifactCommit?(request: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
   };
   hostedGitOperationsService?: {
     status(params: Extract<Extract<AppServerRequest, { method: "git/status" }>['params'], { runId: string }>): Promise<GitStatusResponse>;
@@ -379,7 +382,8 @@ async function dispatch(
   switch (request.method) {
     case "harness/connections/list": {
       if (!composition.harnessOperations?.listConnections ||
-          (request.params.providerId !== undefined && composition.environment !== "hosted")) {
+          (composition.environment !== "hosted" &&
+            (request.params.providerId !== undefined || request.params.harness === "antigravity"))) {
         throw new AppServerOperationError(503, "server_unavailable", "Harness connection inventory is unavailable", undefined, false);
       }
       return composition.harnessOperations.listConnections(request.params);
@@ -391,6 +395,8 @@ async function dispatch(
       return composition.harnessOperations.checkOpenCodeGoQuota(request.params);
     }
     case "harness/setup": {
+      if (request.params.harness === "antigravity" && composition.environment !== "hosted")
+        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account setup requires a hosted workspace");
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.setup(request.params);
     }
@@ -412,6 +418,8 @@ async function dispatch(
       return composition.harnessOperations.readSelection(request.params);
     }
     case "harness/selection/select": {
+      if (request.params.selection?.harness === "antigravity" && composition.environment !== "hosted")
+        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account selection requires a hosted workspace");
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.select(request.params);
     }
@@ -604,6 +612,12 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Local Turn artifact commits are unavailable", undefined, false);
       }
       return composition.localTurnArtifactCommitService.commitTurnArtifact(request.params);
+    }
+    case "git/readTurnArtifactCommit": {
+      const commits = composition.localTurnArtifactCommitService;
+      if (composition.environment !== "local" || !commits?.readTurnArtifactCommit)
+        throw new AppServerOperationError(503, "server_unavailable", "Local saved commit recovery is unavailable");
+      return commits.readTurnArtifactCommit(request.params);
     }
     case "git/commit": {
       if (!composition.hostedGitOperationsService) throw new Error("unsupported");

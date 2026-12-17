@@ -29,6 +29,14 @@ RUN git init \
     && git checkout --detach FETCH_HEAD
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o redis-binary ./cmd/redis-server/
 
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS native-command-builder
+ARG TARGETOS=linux
+ARG TARGETARCH=amd64
+WORKDIR /command-supervisor
+COPY container-native/command-supervisor/ ./
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GO111MODULE=off \
+    go build -trimpath -ldflags="-s -w" -o /legioncode-command-supervisor .
+
 # ==========================================
 # Stage 2: Only ship bundled runtime code. CLI binaries are verified on demand.
 # ==========================================
@@ -58,8 +66,13 @@ COPY --from=sandbox-sdk /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
 COPY --from=go-builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 # Keep the system linker ready for native builds. Download the pinned Rust
 # packages and their remaining dependencies without expanding them in the image.
-RUN sed -i -E "s#http://(archive|security).ubuntu.com/ubuntu/#https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/#g" /etc/apt/sources.list \
+COPY container-tools/prefetch-snapshot-package.mjs /tmp/prefetch-snapshot-package.mjs
+RUN --mount=from=node-runtime,source=/usr/local/bin/node,target=/usr/local/bin/node \
+    sed -i -E "s#http://(archive|security).ubuntu.com/ubuntu/#https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/#g" /etc/apt/sources.list \
     && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl libstdc++6 \
+    && node /tmp/prefetch-snapshot-package.mjs "${UBUNTU_SNAPSHOT}" \
+    && rm /tmp/prefetch-snapshot-package.mjs \
     && apt-get install -y --no-install-recommends \
     ca-certificates curl file git jq unzip wget zip gcc libc6-dev binutils \
     gh=2.4.0+dfsg1-2 \
@@ -112,5 +125,16 @@ RUN ln -s rustc /usr/local/bin/rustdoc \
 
 # The Node image links yarn from /usr/local/bin into /opt.
 COPY --from=node-runtime /opt/ /opt/
+COPY --from=native-command-builder /legioncode-command-supervisor /usr/local/libexec/legioncode-command-supervisor
+# A collision fails the build; the external harness UID remains independently owned.
+RUN ! getent passwd 65533 && ! getent group 65533 \
+    && ! getent passwd legion-native && ! getent group legion-native \
+    && groupadd --gid 65533 legion-native \
+    && useradd --no-log-init --uid 65533 --gid 65533 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin legion-native \
+    && chmod 0755 /usr/local/libexec/legioncode-command-supervisor \
+    && install -d -m 0700 -o root -g root /run/legioncode/native-commands
+# Local Wrangler routing only. No public preview/exposePort is used for control.
+EXPOSE 3101
+
 WORKDIR /root
 CMD ["sleep", "infinity"]

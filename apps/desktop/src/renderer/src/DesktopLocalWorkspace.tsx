@@ -1,3 +1,4 @@
+import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopBrowserDraft } from "./DesktopBrowserDraft";
 import {
   ClientShell,
@@ -22,7 +23,7 @@ import type {
   DesktopBuildInfo,
   WorkspaceSelection,
 } from "../../shared/desktop-api";
-import { DesktopLocalPublicationReplySchema } from "../../shared/local-publication";
+import { DesktopLocalPublicationReplySchema, type DesktopLocalPublicationScope } from "../../shared/local-publication";
 import { DesktopSidebar } from "./DesktopSidebar";
 import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
 import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from "./desktop-workspace-access";
@@ -49,33 +50,51 @@ const DesktopSettingsDialog = lazy(async () => ({
   default: (await import("./DesktopSettingsDialog")).DesktopSettingsDialog,
 }));
 
-const localPublication: DesktopSavedPublication = {
-  async publish(receipt, input) {
-    const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
-      type: "publish-reviewed-commit",
-      turnId: receipt.turnId,
-      artifactId: receipt.artifactId,
-      commitSha: receipt.commitSha,
-      ...input,
-    }));
-    if (result.status === "available") throw new Error("The publish result was not recognized");
-    return result;
-  },
-  async reconcile(operationId) {
-    const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
-      type: "reconcile-local-publication", operationId,
-    }));
-    if (result.status === "available") throw new Error("The publication check result was not recognized");
-    return result;
-  },
-};
+function createLocalPublication(scope: DesktopLocalPublicationScope): DesktopSavedPublication {
+  return {
+    async readRecorded(receipt) {
+      const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
+        type: "read-reviewed-publication",
+        scope,
+        turnId: receipt.turnId,
+        artifactId: receipt.artifactId,
+        commitSha: receipt.commitSha,
+      }));
+      if (result.status === "no-recorded-publication") return null;
+      if (result.status === "available") throw new Error("The saved publication was not recognized");
+      return result;
+    },
+    async publish(receipt, input) {
+      const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
+        type: "publish-reviewed-commit",
+        scope,
+        turnId: receipt.turnId,
+        artifactId: receipt.artifactId,
+        commitSha: receipt.commitSha,
+        ...input,
+      }));
+      if (result.status === "available" || result.status === "no-recorded-publication")
+        throw new Error("The publish result was not recognized");
+      return result;
+    },
+    async reconcile(operationId) {
+      const result = DesktopLocalPublicationReplySchema.parse(await window.desktop.request({
+        type: "reconcile-local-publication", scope, operationId,
+      }));
+      if (result.status === "available" || result.status === "no-recorded-publication")
+        throw new Error("The publication check result was not recognized");
+      return result;
+    },
+  };
+}
 
 function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: string }) {
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
 
-export function DesktopLocalWorkspace({ build, active = true, onPlacementChange, nativeOpenRequestId = 0 }: {
+export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onPlacementChange, nativeOpenRequestId = 0 }: {
   build: DesktopBuildInfo | null;
+  hostedAccount: DesktopHostedAccountControls;
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
   nativeOpenRequestId?: number;
@@ -99,22 +118,32 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
   const [settingsTarget, setSettingsTarget] = useState<SettingsSection | null>();
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
-  const [localPublicationAvailable, setLocalPublicationAvailable] = useState(false);
+  const account = hostedAccount.snapshot;
+  const publicationAccountId = account?.state === "signed_in" ? account.account?.id : undefined;
+  const publicationTarget = account?.target;
+  const publicationGeneration = account?.generation;
+  const publicationScope = useMemo(() => publicationTarget && publicationAccountId && publicationGeneration !== undefined
+    ? { target: publicationTarget, accountId: publicationAccountId, generation: publicationGeneration } : null,
+  [publicationTarget, publicationAccountId, publicationGeneration]);
+  const publicationScopeKey = publicationScope === null ? null : JSON.stringify(publicationScope);
+  const publication = useMemo(() => publicationScope ? createLocalPublication(publicationScope) : undefined, [publicationScope]);
+  const [availablePublicationScope, setAvailablePublicationScope] = useState<string | null>(null);
+  const accountBusy = hostedAccount.busy;
   useEffect(() => {
-    if (!active || !commitOpen) {
-      setLocalPublicationAvailable(false);
+    if (!active || !commitOpen || accountBusy || publicationScope === null) {
+      setAvailablePublicationScope(null);
       return;
     }
     let current = true;
-    void window.desktop.request({ type: "local-publication-status" })
+    void window.desktop.request({ type: "local-publication-status", scope: publicationScope })
       .then((response) => {
         const status = DesktopLocalPublicationReplySchema.safeParse(response);
-        if (current) setLocalPublicationAvailable(status.success && status.data.status === "available");
+        if (current) setAvailablePublicationScope(status.success && status.data.status === "available" ? publicationScopeKey : null);
       }).catch(() => {
-        if (current) setLocalPublicationAvailable(false);
+        if (current) setAvailablePublicationScope(null);
       });
     return () => { current = false; };
-  }, [active, commitOpen]);
+  }, [active, commitOpen, accountBusy, publicationScope, publicationScopeKey]);
   const [reviewSource, setReviewSource] = useState<{ key: string; value: DesktopReviewSource } | null>(null);
   const [rightPanelOpen, setRightPanelOpen] = useState(
     () => window.matchMedia("(min-width: 1280px)").matches,
@@ -1245,7 +1274,8 @@ export function DesktopLocalWorkspace({ build, active = true, onPlacementChange,
           selection={savedReview.selection}
           diff={savedReview.read.status === "ready" ? savedReview.read.diff : null}
           scope={reviewScope}
-          publication={localPublicationAvailable ? localPublication : undefined}
+          publicationScope={publicationScopeKey}
+          publication={!accountBusy && availablePublicationScope === publicationScopeKey ? publication : undefined}
           availability={
             sdkReady && environment.status === "ready" &&
             workspaceAvailability.commit
