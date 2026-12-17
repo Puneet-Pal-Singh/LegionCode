@@ -12,12 +12,14 @@ import {
 import { HostedSessionParamsSchema } from "@repo/platform-protocol";
 import { shouldRetainCurrentTitleProjection, useForegroundRefresh, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
 import type { HostedAccountSnapshot } from "../../shared/hosted-account";
+import { createHostedDesktopClient } from "./createHostedDesktopClient";
 
 interface Options {
   readonly client: AppServerClient | null;
   readonly account: HostedAccountSnapshot | null;
   readonly enabled: boolean;
   readonly active: boolean;
+  readonly readContext: boolean;
 }
 interface Connection {
   readonly client: AppServerClient;
@@ -71,7 +73,26 @@ const emptySnapshot: Snapshot = {
 };
 
 /** Hosted metadata only. Session UUIDs never stand in for canonical Thread IDs. */
-export function useDesktopHostedSessions({ client, account, enabled, active }: Options) {
+export function useDesktopCloudProjects(account: HostedAccountSnapshot | null, version: string | undefined, active: boolean, visited: boolean) {
+  const accountId = account?.state === "signed_in" && account.account?.cloudAccess ? account.account.id : null;
+  const target = account?.target;
+  const generation = account?.generation;
+  const binding = useMemo(() => accountId && target && generation !== undefined
+    ? { target, accountId, generation } : null, [target, accountId, generation]);
+  const accountKey = binding ? JSON.stringify([binding.target, binding.accountId, binding.generation]) : null;
+  const metadataClient = useMemo(() => binding && version
+    ? createHostedDesktopClient(binding, { clientVersion: version }) : null, [binding, version]);
+  // The sidebar is visible in either location. Leave cloud conversation reads
+  // and the provider controller lazy until the first actual Cloud visit.
+  const sessions = useDesktopHostedSessions({
+    account, client: metadataClient, enabled: Boolean(metadataClient), active, readContext: visited,
+  });
+  return { accountId, accountKey, binding, metadataClient, sessions };
+}
+
+export type DesktopCloudProjects = ReturnType<typeof useDesktopCloudProjects>;
+
+function useDesktopHostedSessions({ client, account, enabled, active, readContext }: Options) {
   const accountId = account?.state === "signed_in" ? account.account?.id ?? null : null;
   const target = account?.target ?? null;
   const key = accountId && account
@@ -369,9 +390,14 @@ export function useDesktopHostedSessions({ client, account, enabled, active }: O
     }
   }, [connection, current, publish, reload]);
   useForegroundRefresh({
-    enabled: enabled && connection !== null, active, refresh: refreshSessions,
+    enabled: enabled && connection !== null, refresh: refreshSessions,
     pollMs: hasWorkingChats ? 2_000 : undefined,
   });
+  const previouslyActive = useRef(active);
+  useEffect(() => {
+    if (active && !previouslyActive.current) void refreshSessions("resume");
+    previouslyActive.current = active;
+  }, [active, refreshSessions]);
 
   const readTitleProjection = useCallback(async (): Promise<TitleProjection> => {
     const owner = requireConnection();
@@ -401,7 +427,7 @@ export function useDesktopHostedSessions({ client, account, enabled, active }: O
     if (sessions.some((session, index) => session !== previous[index])) publish(owner, { sessions });
   }, [current, publish]);
   usePendingTitleProjectionRefresh({
-    enabled: active && enabled && connection !== null && visible.initialized && !visible.loading,
+    enabled: enabled && connection !== null && visible.initialized && !visible.loading,
     scopeKey: connection?.key ?? "", records: visible.sessions,
     readProjection: readTitleProjection, getRecords: titleProjectionRecords, onProjection: mergeTitleProjection,
   });
@@ -416,7 +442,7 @@ export function useDesktopHostedSessions({ client, account, enabled, active }: O
   const contextWorkspaceId = selectedSession?.workspaceId ?? null;
   const contextThreadId = selectedSession?.threadId ?? null;
   useEffect(() => {
-    if (!enabled || !connection || !contextSessionId) return;
+    if (!enabled || !readContext || !connection || !contextSessionId) return;
     const controller = new AbortController();
     setContext({ owner: connection, sessionId: contextSessionId, runId, value: null, loading: true, error: null });
     void connection.client.getSessionWorkspaceContext(contextSessionId, runId ?? undefined, controller.signal).then((value) => {
@@ -429,7 +455,7 @@ export function useDesktopHostedSessions({ client, account, enabled, active }: O
         value: null, loading: false, error: "The saved cloud task's repository could not be loaded." });
     });
     return () => controller.abort();
-  }, [connection, contextReload, contextSessionId, contextThreadId, contextWorkspaceId, current, enabled, runId]);
+  }, [connection, contextReload, contextSessionId, contextThreadId, contextWorkspaceId, current, enabled, readContext, runId]);
   const visibleContext = context?.owner === connection && context.sessionId === contextSessionId && context.runId === runId ? context : null;
   return {
     sessions: visible.sessions, workspaces: visible.workspaces, workspaceSelection: visible.workspaceSelection,

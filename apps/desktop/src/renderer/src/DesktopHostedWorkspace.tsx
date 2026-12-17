@@ -22,31 +22,22 @@ import { DesktopHostedSettingsDialog } from "./DesktopHostedSettingsDialog";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopHostedComposerHandoff } from "./useDesktopHostedComposerHandoff";
 import { useDesktopHostedProviderSettings } from "./useDesktopHostedProviderSettings";
-import { useDesktopHostedSessions } from "./useDesktopHostedSessions";
+import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
 const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: "ask_always" };
 
 /** Hosted metadata and SDK commands adapt the same shared workspace used by Web. */
-export function DesktopHostedWorkspace({ active, build, account, onPlacementChange }: {
+export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacementChange }: {
   active: boolean;
   build: DesktopBuildInfo;
   account: DesktopHostedAccountControls;
+  cloud: DesktopCloudProjects;
   onPlacementChange: (placement: "local" | "cloud") => void;
 }) {
   const snapshot = account.snapshot;
-  const accountId = snapshot?.state === "signed_in" ? snapshot.account?.id ?? null : null;
-  const target = snapshot?.target ?? null;
-  const generation = snapshot?.generation ?? null;
-  const binding = useMemo(() => accountId && target && generation !== null
-    ? { target, accountId, generation } : null, [target, accountId, generation]);
-  const accountKey = binding ? JSON.stringify([binding.target, binding.accountId, binding.generation]) : null;
+  const { accountId, accountKey, binding, metadataClient, sessions } = cloud;
   const inputQueueCustody = useDesktopHostedInputQueueCustody(accountKey);
   const savedReviewCustody = useDesktopHostedSavedReviewCustody(accountKey);
-  // Account-wide metadata must not depend on the selected workspace or reset its own hook.
-  const metadataClient = useMemo(() => binding
-    ? createHostedDesktopClient(binding, { clientVersion: build.version }) : null,
-  [binding, build.version]);
-  const sessions = useDesktopHostedSessions({ client: metadataClient, account: snapshot, enabled: Boolean(binding), active });
   const [drafts, setDrafts] = useState<Record<string, DesktopHostedComposerDraft>>({});
   const [selections, setSelections] = useState<Record<string, BYOKResolution>>({});
   const draftRevisions = useRef(new Map<string, number>());

@@ -3,6 +3,7 @@ import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { AccountProvider, PendingMenu, BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopLocalWorkspace } from "./DesktopLocalWorkspace";
+import { useDesktopCloudProjects } from "./useDesktopHostedSessions";
 import { useDesktopHostedAccount, type DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 
 const DesktopHostedWorkspace = lazy(async () => ({
@@ -44,6 +45,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     return startupPlacement === "last" ? lastPlacement : startupPlacement;
   });
   const [cloudVisited, setCloudVisited] = useState(placement === "cloud");
+  const cloud = useDesktopCloudProjects(account.snapshot, build?.version, placement === "cloud", cloudVisited);
   useEffect(() => {
     if (readDevicePreferences().lastPlacement !== placement) updateDevicePreferences({ lastPlacement: placement });
   }, [placement]);
@@ -107,7 +109,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     </CloudPending>}
     {cloudVisited && canUseCloud && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
       <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
-        <DesktopHostedWorkspace active={placement === "cloud"} build={build}
+        <DesktopHostedWorkspace active={placement === "cloud"} build={build} cloud={cloud}
           account={account} onPlacementChange={choosePlacement} />
       </Suspense>
     </div> : null}
