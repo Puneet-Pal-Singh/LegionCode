@@ -11,9 +11,11 @@ export function WorkflowImageRow({
 }: Pick<ChatMessageProps, "message" | "resolveHydratedImageSource">) {
   const [expanded, setExpanded] = useState(true);
   const panelId = useId();
-  // Only host-resolved originals qualify. Optimistic inline parts have no sourceId.
+  // Keep the row mounted while originals are offscreen. Its gallery must be
+  // observable to load previews even when the original message is far above.
+  // Optimistic inline parts have no sourceId.
   const images = readMessageImagePreviews(message, resolveHydratedImageSource)
-    .filter((image) => image.sourceId && image.src && isChatImageMimeType(image.mediaType));
+    .filter((image) => image.sourceId && isChatImageMimeType(image.mediaType));
   if (images.length === 0) return null;
 
   return (
