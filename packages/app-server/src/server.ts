@@ -1,6 +1,7 @@
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
+import type { HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
 import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceWorktreesParams, LocalWorkspaceWorktreesResult } from "./protocol.js";
@@ -198,6 +199,11 @@ export type AppServerComposition = {
     branch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
     push(params: Extract<AppServerRequest, { method: "git/push" }>['params']): Promise<GitPushMutationResult>;
     pullRequest(params: Extract<AppServerRequest, { method: "git/pullRequest" }>['params']): Promise<GitPullRequestMutationResult>;
+  };
+  hostedSavedCommitService?: {
+    target(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
+    commit(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    lookup(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
   };
   hostedCodeArtifactReadsService?: {
     codeContent(params: Extract<AppServerRequest, { method: "artifact/codeContent" }>["params"]): Promise<{ content: string }>;
@@ -583,6 +589,15 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Local Turn artifact commits are unavailable", undefined, false);
       }
       return composition.localTurnArtifactCommitService.commitTurnArtifact(request.params);
+    }
+    case "git/hostedSavedCommitTarget":
+    case "git/commitHostedSavedArtifact":
+    case "git/lookupHostedSavedCommit": {
+      const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
+      if (!service) throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit is unavailable.", undefined, false);
+      if (request.method === "git/hostedSavedCommitTarget") return service.target(request.params);
+      if (request.method === "git/commitHostedSavedArtifact") return service.commit(request.params);
+      return service.lookup(request.params);
     }
     case "git/readTurnArtifactCommit": {
       const commits = composition.localTurnArtifactCommitService;

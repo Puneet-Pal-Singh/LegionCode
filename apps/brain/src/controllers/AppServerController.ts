@@ -244,6 +244,7 @@ export const AppServerController = {
         hostedEditArtifactReadsService,
         hostedCheckoutReadsService,
         hostedGitOperationsService,
+        hostedSavedCommitService: environmentId ? hostedGitOperationsService?.savedCommit : undefined,
         hostedCodeArtifactReadsService,
         hostedRepositoryReadService,
         hostedChatMediaService,
