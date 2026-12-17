@@ -13,6 +13,9 @@ import { LocalProviderService, ProviderConfigurationSchema } from "./local-provi
 import { LocalTurnService, type LocalTurnRuntime } from "./local-turns.js";
 import { LocalProviderPreferences } from "./local-provider-preferences.js";
 import { LocalTurnArtifactReads } from "./local-turn-artifact-reads.js";
+import { LocalChatMediaStore } from "./local-chat-media-store.js";
+import { LocalChatMediaReads } from "./local-chat-media-reads.js";
+import type { LocalTurnMediaPort } from "./local-turn-media.js";
 import {
   AppServerRequestSchema,
   LOCAL_APP_SERVER_IMAGE_REQUEST_HEADER,
@@ -43,7 +46,12 @@ export type LocalAppServerCompositionOptions = {
   createMetadataInspector?: LocalWorkspaceServiceOptions["createMetadataInspector"];
   createProbeExecution?: (authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">) => Promise<VerifiedMacGitExecution>;
   createWorkspaceFilesService?(workspaces: LocalWorkspaceService): NonNullable<AppServerComposition["localWorkspaceFilesService"]>;
-  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents">): LocalTurnRuntime;
+  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts">, media?: LocalTurnMediaPort): LocalTurnRuntime;
+  createArtifactCommitService?(input: {
+    persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "workspaceGrants">;
+    workspaces: LocalWorkspaceService;
+    reads: LocalTurnArtifactReads;
+  }): NonNullable<AppServerComposition["localTurnArtifactCommitService"]>;
 };
 
 export function createLocalAppServer(config: LocalAppServerStartConfig, options?: LocalAppServerCompositionOptions) {
@@ -80,20 +88,29 @@ export function createLocalAppServer(config: LocalAppServerStartConfig, options?
       providers: providerService,
     });
     const workspaceFilesService = options?.createWorkspaceFilesService?.(workspaceService);
-    const runtime = options?.createTurnRuntime?.(persistence);
+    const media = new LocalChatMediaStore({
+      storageDirectory: config.storageDirectory,
+      lookupAdmission: (scope) => persistence.turnAdmissions.getByTurn(scope.turnId),
+    });
+    const runtime = options?.createTurnRuntime?.(persistence, media);
     const turnService = runtime ? new LocalTurnService({
       persistence,
       workspaces: workspaceService,
       threads: threadService,
       providers: providerService,
       runtime,
+      media,
     }) : undefined;
     const artifactReads = turnService ? new LocalTurnArtifactReads({
       turns: turnService,
       persistence,
     }) : undefined;
+    const imageReads = turnService ? new LocalChatMediaReads({ turns: turnService, store: media }) : undefined;
+    const artifactCommits = artifactReads ? options?.createArtifactCommitService?.({
+      persistence, workspaces: workspaceService, reads: artifactReads,
+    }) : undefined;
     const server = createServer((request, response) => {
-      void handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, turnService, providerPreferences, artifactReads);
+      void handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, turnService, providerPreferences, artifactReads, imageReads, artifactCommits);
     });
     server.once("close", () => persistence.close());
     server.once("error", () => persistence.close());
@@ -147,6 +164,8 @@ async function handleRequest(
   turnService?: LocalTurnService,
   providerPreferences?: LocalProviderPreferences,
   artifactReads?: LocalTurnArtifactReads,
+  imageReads?: LocalChatMediaReads,
+  artifactCommits?: AppServerComposition["localTurnArtifactCommitService"],
 ): Promise<void> {
   const baseInput = {
     method: request.method ?? "",
@@ -166,6 +185,8 @@ async function handleRequest(
     localTurnService: turnService,
     localProviderPreferenceService: providerPreferences,
     localTurnArtifactReadsService: artifactReads,
+    localChatMediaService: imageReads,
+    localTurnArtifactCommitService: artifactCommits,
     threadService,
     localLifecycleReplayService: {
       replayLifecycleEvents: (params: ReplayLifecycleEventsRequest) =>
