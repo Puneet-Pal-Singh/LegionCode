@@ -287,7 +287,7 @@ export const FORMAT_FILE_TOOL_INPUT_SCHEMA = createToolInputSchema({
 });
 
 export const BASH_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  command: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH),
+  command: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).regex(/\S/),
   cwd: z.string().min(1).max(MAX_TOOL_PATH_LENGTH).optional(),
   description: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).optional(),
 });

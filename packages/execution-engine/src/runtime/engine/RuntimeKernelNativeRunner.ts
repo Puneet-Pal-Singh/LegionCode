@@ -1,4 +1,3 @@
-import { readPreExecutionRejection } from "../tools/PreExecutionRejection.js";
 import { searchWithExa } from "../mcp/ExaWebSearch.js";
 import { selectHostedBuildTools, type HostedBuildTools } from "../tools/HostedBuildTools.js";
 import { discoveryDefinition } from "../tools/ToolDiscovery.js";
@@ -97,7 +96,6 @@ import {
   recordTurnModeDecision,
 } from "./RunMetadataPolicy.js";
 import { recordInitialTurnActivity } from "./RunInitialActivityPolicy.js";
-import { isTerminalToolFailure } from "./ToolFailureTerminalPolicy.js";
 import { capturePlanCompletion, type CapturedPlanCompletion } from "./CanonicalPlanCompletion.js";
 import { PermissionApprovalStore } from "./PermissionApprovalStore.js";
 import { NativePermissionPolicyResolver } from "./NativePermissionPolicyResolver.js";
@@ -125,7 +123,7 @@ import { resolveRunPermissionContext } from "./RunPermissionContextPolicy.js";
 import { requirePersistedPermissionContext } from "./RuntimePermissionContext.js";
 import { formatRuntimeDiagnosticLogLine } from "../lib/RuntimeDiagnosticLog.js";
 import { createCloudSandboxRunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
-import { RuntimeToolGateway } from "./RuntimeToolGateway.js";
+import { classifyToolFailure, RuntimeToolGateway } from "./RuntimeToolGateway.js";
 import { RuntimeWorkspaceScope } from "./RuntimeWorkspaceScope.js";
 import { KernelAgenticProvider, type NativeModelStepProgress } from "./KernelAgenticProvider.js";
 import { toProtocolId } from "./NativeProtocolIdentity.js";
@@ -407,9 +405,9 @@ export class RuntimeKernelNativeRunner {
           awaitQuiescence: async request => repositoryWorker?.awaitQuiescence(request) ?? true,
           executeTool: async request => repositoryWorker && isPlanInspectionTool(request.toolCall.toolName)
             ? repositoryWorker.executeTool(request)
-            : failed("policy_denied", "Plan requires a selected workspace and a read-only tool.", false, "terminal"),
+            : failed("policy_denied", "Plan requires a selected workspace and a read-only tool.", false, "recoverable"),
         }
-      : repositoryWorker ?? { executeTool: async (): Promise<WorkerToolResult> => failed("policy_denied", "Select a project before using repository tools.", false, "terminal"), awaitQuiescence: async () => true };
+      : repositoryWorker ?? { executeTool: async (): Promise<WorkerToolResult> => failed("policy_denied", "Select a project before using repository tools.", false, "recoverable"), awaitQuiescence: async () => true };
     const kernel = new RuntimeKernel({
       lifecycleEvents: input.lifecycleEvents,
       workspaceManifests: protocol.manifest ? createWorkspaceManifestRepository(protocol.manifest) : undefined,
@@ -991,7 +989,6 @@ function describeRuntimeErrorCause(error: unknown): string | null {
 }
 
 class KernelToolWorker implements WorkerProtocolPort {
-  private readonly preExecutionRejections = new Set<string>();
   private readonly uncertainCancelledTurns = new Set<Turn["id"]>();
   private readonly activeToolOperations = new Map<Turn["id"], Set<Promise<unknown>>>();
   constructor(
@@ -1043,7 +1040,7 @@ class KernelToolWorker implements WorkerProtocolPort {
         "validation_failed",
         `Unsupported tool: ${toolName}`,
         false,
-        "terminal",
+        "recoverable",
       );
     }
     this.options.tracker.recordToolStarted(input.toolCall);
@@ -1093,54 +1090,9 @@ class KernelToolWorker implements WorkerProtocolPort {
       }
       assertSignalNotAborted(input.signal);
       if (gatewayResult.kind === "failed") {
-        const preExecutionRejection = readPreExecutionRejection(
-          gatewayResult.failure?.details,
-        );
-        const rejectionKey = preExecutionRejection
-          ? `${input.turnId}:${toolName}:${preExecutionRejection.ruleId}`
-          : null;
-        const correctionAlreadyUsed =
-          rejectionKey !== null &&
-          this.preExecutionRejections.has(rejectionKey);
-        if (rejectionKey && !correctionAlreadyUsed) {
-          this.preExecutionRejections.add(rejectionKey);
-        }
-        const failure =
-          correctionAlreadyUsed &&
-          preExecutionRejection &&
-          gatewayResult.failure
-            ? {
-                ...gatewayResult.failure,
-                message: `The command was rejected before execution, so this request is incomplete. ${gatewayResult.failure.message} One corrected retry for this validation rule was already rejected; use an approved typed tool or request user guidance.`,
-                details: {
-                  ...preExecutionRejection,
-                  correctionLimitReached: true,
-                  nextStep:
-                    "Use an approved typed tool or request user guidance.",
-                },
-              }
-            : gatewayResult.failure;
-        const message =
-          failure?.message ??
-          gatewayResult.result.error?.message ??
-          "Tool execution failed";
-        const gatewayFailureCode =
-          gatewayResult.code === "executor_failed"
-            ? "command_failed"
-            : gatewayResult.code === "tool_unavailable"
-              ? "not_found"
-              : gatewayResult.code === "workspace_escape_denied"
-                ? "policy_denied"
-                : "validation_failed";
-        const failureCode = failure?.code ?? gatewayFailureCode;
-        const disposition = correctionAlreadyUsed
-          ? "terminal"
-          : toolFailureDisposition(
-              toolName,
-              message,
-              failure?.details,
-              failureCode,
-            );
+        const rejected = classifyToolFailure(gatewayResult);
+        const { disposition } = rejected;
+        const message = toPublicProtocolError(rejected.failure).message;
         this.options.tracker.recordToolFailed(
           input.toolCall,
           message,
@@ -1151,31 +1103,17 @@ class KernelToolWorker implements WorkerProtocolPort {
           message,
           0,
         );
-        if (failure) {
-          return {
-            kind: "failed",
-            failure,
-            disposition:
-              failure.code === "worker_unavailable" ? "terminal" : disposition,
-          };
-        }
-        return failed(
-          gatewayFailureCode,
-          message,
-          gatewayResult.retryable,
-          disposition,
-        );
+        return rejected;
       }
       result = gatewayResult.result;
     } catch (error) {
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
       const message =
         error instanceof Error ? error.message : "Tool execution failed";
-      const disposition = toolFailureDisposition(toolName, message);
       this.options.tracker.recordToolFailed(
         input.toolCall,
         message,
-        disposition === "terminal",
+        true,
       );
       await this.options.runEventRecorder.recordToolFailed(
         { id: input.toolCall.toolCallId, type: toolName },
@@ -1190,7 +1128,7 @@ class KernelToolWorker implements WorkerProtocolPort {
           errorMessage: message,
         }),
       );
-      return failed("command_failed", message, false, disposition);
+      return failed("command_failed", message);
     }
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (result.status === "DONE") {
@@ -1220,15 +1158,10 @@ class KernelToolWorker implements WorkerProtocolPort {
       };
     }
     const message = result.error?.message ?? "Tool execution failed";
-    const disposition = toolFailureDisposition(
-      toolName,
-      message,
-      result.output?.metadata,
-    );
     this.options.tracker.recordToolFailed(
       input.toolCall,
       message,
-      disposition === "terminal",
+      true,
     );
     await this.options.runEventRecorder.recordToolFailed(
       { id: input.toolCall.toolCallId, type: toolName },
@@ -1243,7 +1176,7 @@ class KernelToolWorker implements WorkerProtocolPort {
         errorMessage: message,
       }),
     );
-    return failed("command_failed", message, false, disposition);
+    return failed("command_failed", message);
   }
 
   private trackToolOperation(
@@ -1556,22 +1489,6 @@ function failed(
       correlationId: null,
     },
   };
-}
-
-function toolFailureDisposition(
-  toolName: string,
-  message: string,
-  metadata?: unknown,
-  failureCode?: string,
-): "recoverable" | "terminal" {
-  return isTerminalToolFailure({
-    toolName,
-    error: message,
-    failureCode,
-    metadata,
-  })
-    ? "terminal"
-    : "recoverable";
 }
 
 function normalizeModelId(value: string | undefined): string {

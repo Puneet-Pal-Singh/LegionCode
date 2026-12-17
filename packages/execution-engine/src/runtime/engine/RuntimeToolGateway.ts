@@ -1,5 +1,5 @@
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
-import type { WorkerToolApproval } from "@repo/runtime-kernel";
+import type { WorkerToolApproval, WorkerToolResult } from "@repo/runtime-kernel";
 import { createGrantMatcherKey } from "../contracts/RegistryToolAuthorization.js";
 import type { HostedBuildTools } from "../tools/HostedBuildTools.js";
 import { discoveryDefinition } from "../tools/ToolDiscovery.js";
@@ -39,6 +39,28 @@ export type RuntimeToolExecutionResult =
       readonly failure?: ProtocolError;
     }
   | { readonly kind: "cancelled"; readonly result: TaskResult };
+
+/** Recovery returns a failed call to the provider. It never replays the operation.
+ * Only the executor can confirm that a dispatched command actually finished. */
+export function classifyToolFailure(
+  result: Extract<RuntimeToolExecutionResult, { kind: "failed" }>,
+): Extract<WorkerToolResult, { kind: "failed" }> {
+  if (result.code !== "executor_failed") {
+    const code = result.code === "workspace_escape_denied" ? "path_denied"
+      : result.code === "tool_unavailable" || result.code === "tool_not_registered"
+        ? "tool_unavailable_in_backend" : "validation_failed";
+    return { kind: "failed", disposition: "recoverable", failure: toPublicProtocolError({ code }) };
+  }
+  const failure = result.failure ?? toPublicProtocolError(null);
+  const { code, details } = failure;
+  const settledExit = code === "command_failed" && details?.secureCode === "TOOL_COMMAND_EXITED" &&
+    details.secureStatus === "failure" && details.httpStatus === 422 && !failure.retryable;
+  const recoverable = settledExit || code === "file_not_found" || code === "validation_failed" ||
+    code === "path_denied" || code === "tool_unavailable_in_backend" ||
+    (code === "policy_denied" && details?.secureCode === "TOOL_POLICY_DENIED");
+  return { kind: "failed", disposition: recoverable ? "recoverable" : "terminal", failure };
+}
+
 
 export interface RuntimeToolGatewayInput {
   readonly taskId: string;
