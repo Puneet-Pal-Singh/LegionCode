@@ -2,14 +2,13 @@ import { deleteHostedAccount } from "@legioncode/sdk";
 import { forgetOfflineAccount, offlineAccount, rememberOfflineAccount } from "./account-profile";
 import { signInThroughBrowser } from "./hosted-browser-sign-in";
 import { type BrowserWindow, session, type Session } from "electron";
-import { GitHubSessionResponseSchema } from "@repo/shared-types";
+import { readHostedSession } from "./hosted-session";
 import type { HostedAccountCommand, HostedAccountSnapshot } from "../shared/hosted-account";
 import { HostedRequestScopeSchema, type HostedRequestScope } from "../shared/hosted-request";
 import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
 const { brainOrigin: BRAIN, partition, target } = DESKTOP_HOSTED_TARGET;
 type DeleteCommand = Extract<HostedAccountCommand, { operation: "delete-account" }>;
-const MAX_SESSION_BYTES = 64 * 1024;
 
 /** The Web cookie-session owner authenticates this isolated, persistent jar. */
 export class DesktopHostedAccount {
@@ -82,38 +81,7 @@ export class DesktopHostedAccount {
 
   private async readSession(generation: number): Promise<HostedAccountSnapshot> {
     return this.track((async () => {
-      const response = await this.session.fetch(`${BRAIN}/auth/session`, {
-        credentials: "include", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(15_000),
-      });
-      if (this.closing || generation !== this.generation) throw new Error("Account changed");
-      if (response.status === 401 || response.status === 403) {
-        forgetOfflineAccount();
-        return this.publish("signed_out");
-      }
-      if (!response.ok) {
-        await response.body?.cancel();
-        throw new Error("Hosted account is unavailable");
-      }
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("Hosted account response is unavailable");
-      const chunks: Uint8Array[] = [];
-      let bytes = 0;
-      try {
-        for (;;) {
-          const next = await reader.read();
-          if (next.done) break;
-          bytes += next.value.byteLength;
-          if (bytes > MAX_SESSION_BYTES) throw new Error("Hosted account response is too large");
-          chunks.push(next.value);
-        }
-      } finally {
-        await reader.cancel();
-        reader.releaseLock();
-      }
-      const body = new Uint8Array(bytes);
-      let offset = 0;
-      for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
-      const parsed = GitHubSessionResponseSchema.parse(JSON.parse(new TextDecoder().decode(body)));
+      const parsed = await readHostedSession(this.session, AbortSignal.timeout(15_000));
       if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
       if (parsed.authenticated) {
         try { rememberOfflineAccount(parsed.user); }
@@ -177,7 +145,7 @@ export class DesktopHostedAccount {
       } else {
         this.browser = new AbortController();
         const completed = await signInThroughBrowser({
-          window: parent, brainOrigin: BRAIN, hostedSession: this.session, intent, provider, owner,
+          window: parent, hostedSession: this.session, intent, provider, owner,
           signal: this.browser.signal, onReady: reopen => { this.reopen = reopen; },
         });
         this.browser = undefined;

@@ -37,6 +37,7 @@ const approvedTicket = z.object({
   nonce: z.string().regex(OPAQUE_VALUE),
   challenge: z.string(),
   sourceSessionHash: z.string(),
+  approvedUserId: z.string().uuid(),
   expiresAt: z.number(),
 });
 
@@ -118,6 +119,7 @@ export async function finishDesktopBrowserHandoff(
     nonce: pending.nonce,
     challenge: pending.challenge,
     sourceSessionHash: await hashSessionToken(browserSessionToken),
+    approvedUserId: userId,
     expiresAt: Math.min(pending.expiresAt, Date.now() + CODE_TTL_MS),
   };
   callback.searchParams.set("code", await seal(env, approval));
@@ -145,6 +147,7 @@ export async function redeemDesktopBrowserHandoff(
   return await redeemBrowserApprovedSession(
     env,
     approval.data.sourceSessionHash,
+    approval.data.approvedUserId,
     sessionToken,
     new Date(approval.data.expiresAt).toISOString(),
   );
