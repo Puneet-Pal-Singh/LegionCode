@@ -21,6 +21,10 @@ export function buildDiffContentFromPatch(
   };
 }
 
+export function readFilePatchFromDiff(patch: string, path: string): string | null {
+  return findFilePatch(patch, path)?.lines.join("\n") ?? null;
+}
+
 interface FilePatch {
   readonly oldPath: string;
   readonly newPath: string;
