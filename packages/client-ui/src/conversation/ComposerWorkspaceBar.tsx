@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Cloud, Folder, Monitor, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, Cloud, Folder, LaptopMinimal, Monitor, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
@@ -19,6 +19,7 @@ export interface ComposerWorkspaceBarProps {
   /** Hosts may retain an existing picker around the actual project trigger. */
   renderProjectTrigger?: (trigger: ReactElement<ButtonHTMLAttributes<HTMLButtonElement>>) => ReactNode;
   placement: Placement;
+  localMachine?: { name: string; platformLabel: string; ready?: boolean };
   placementOptions: readonly { value: Placement; unavailableReason?: string }[];
   onPlacementChange?: (placement: Placement) => void | Promise<void>;
   cloudEnvironment?: WorkspaceChip;
@@ -33,7 +34,7 @@ const CHIP_CLASS = "ui-control-surface inline-flex h-8 min-w-0 max-w-full items-
 
 /** Shared presentation only. Hosts own selection, command delivery and error notices. */
 export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JSX.Element {
-  const { scopeKey, project, placement, placementOptions, cloudEnvironment, disabledReason } = props;
+  const { scopeKey, project, placement, placementOptions, cloudEnvironment, disabledReason, localMachine } = props;
   const latest = useRef(props);
   latest.current = props;
   const [openScope, setOpenScope] = useState<string | null>(null);
@@ -46,7 +47,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const closeMenu = useCallback(() => setOpenScope(null), []);
   const insideRefs = useMemo(() => [panelRef], []);
   const menuStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
-    align: "auto", placement: "auto", preferredWidth: 248,
+    align: "auto", placement: "auto", preferredWidth: 248, gap: localMachine ? 4 : 8,
   });
   useOutsideDismiss(rootRef, isOpen, closeMenu, {
     additionalRefs: insideRefs,
@@ -111,10 +112,15 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
     (!cloudEnvironment?.onOpen ? "Cloud environment selection is unavailable in this session." : undefined);
   const placementReason = disabledReason ??
     (placementOptions.length === 0 ? "Execution locations are unavailable in this session." : undefined);
-  const PlacementIcon = placement === "local" ? Monitor : Cloud;
+  const LocalPlacementIcon = localMachine ? LaptopMinimal : Monitor;
+  const PlacementIcon = placement === "local" ? LocalPlacementIcon : Cloud;
+  const placementLabel = (value: Placement) =>
+    value === "local" && localMachine ? localMachine.name : PLACEMENT_LABELS[value];
+  const menuLabel = localMachine ? "Machine" : "Work in";
+  const triggerLabel = localMachine ? `Machine: ${placementLabel(placement)}` : `Work in ${placementLabel(placement)}`;
 
   return (
-    <div ref={rootRef} role="group" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5" aria-label="Workspace and execution location">
+    <div ref={rootRef} role="group" className="lc-composer-workspace-controls flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5" aria-label="Workspace and execution location">
       <WorkspaceChipButton icon={Folder} label={project.label} actionLabel="Choose project" reason={projectReason}
         renderTrigger={props.renderProjectTrigger}
         onClick={props.renderProjectTrigger ? closeMenu : () => openChip("project")} />
@@ -124,8 +130,8 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
         type="button"
         className={CHIP_CLASS}
         disabled={Boolean(placementReason)}
-        title={placementReason ?? `Work in ${PLACEMENT_LABELS[placement]}`}
-        aria-label={`Work in ${PLACEMENT_LABELS[placement]}`}
+        title={placementReason ?? triggerLabel}
+        aria-label={triggerLabel}
         aria-haspopup="menu"
         aria-expanded={isOpen}
         aria-controls={isOpen ? menuId : undefined}
@@ -139,22 +145,26 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
           }
         }}
       >
-        <span className="text-zinc-500">Work in</span>
+        {!localMachine ? <span className="text-zinc-500">Work in</span> : null}
         <PlacementIcon size={14} className="shrink-0" aria-hidden="true" />
-        <span className="min-w-0 truncate">{PLACEMENT_LABELS[placement]}</span>
+        <span className="min-w-0 truncate">{placementLabel(placement)}</span>
+        {placement === "local" && localMachine?.ready ? (
+          <span className="size-1.5 shrink-0 rounded-full bg-emerald-500" role="img" aria-label="Local runtime available" />
+        ) : null}
         <ChevronDown size={13} className="shrink-0 text-zinc-500" aria-hidden="true" />
       </button>
       {placement === "cloud" && cloudEnvironment ? (
         <WorkspaceChipButton icon={Cloud} label={cloudEnvironment.label} actionLabel="Choose cloud environment" reason={cloudReason} onClick={() => openChip("cloudEnvironment")} />
       ) : null}
       {isOpen && typeof document !== "undefined" ? createPortal(
-        <div ref={panelRef} id={menuId} role="menu" aria-label="Work in" tabIndex={-1}
-          className="ui-surface-popover fixed z-50 overflow-y-auto p-1.5" style={menuStyle} onKeyDown={handleMenuKeyDown}>
+        <div ref={panelRef} id={menuId} role="menu" aria-label={menuLabel} tabIndex={-1}
+          className={`ui-surface-popover fixed z-50 overflow-y-auto p-1.5${localMachine ? " lc-composer-machine-menu" : ""}`} style={menuStyle} onKeyDown={handleMenuKeyDown}>
+          {localMachine ? <div role="presentation" className="lc-composer-machine-heading px-3 pb-1 pt-2 text-xs text-zinc-400">Machine</div> : null}
           {placementOptions.map((option) => {
             const selected = option.value === placement;
             const reason = option.unavailableReason ??
               (!selected && !props.onPlacementChange ? "This location is unavailable in this session." : undefined);
-            const Icon = option.value === "local" ? Monitor : Cloud;
+            const Icon = option.value === "local" ? LocalPlacementIcon : Cloud;
             return (
               <button key={option.value} type="button" role="menuitemradio" aria-checked={selected}
                 disabled={Boolean(reason)} title={reason}
@@ -162,9 +172,12 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
                 className="ui-popover-item min-h-10 gap-2 disabled:cursor-not-allowed disabled:opacity-50">
                 <Icon size={15} className="shrink-0 text-zinc-400" aria-hidden="true" />
                 <span className="min-w-0 flex-1 text-left">
-                  <span className="block truncate">{PLACEMENT_LABELS[option.value]}</span>
+                  <span className="lc-composer-machine-name block truncate" title={placementLabel(option.value)}>{placementLabel(option.value)}</span>
                   {reason ? <span className="mt-0.5 block text-xs leading-4 text-zinc-500">{reason}</span> : null}
                 </span>
+                {option.value === "local" && localMachine ? (
+                  <span className="shrink-0 text-xs text-zinc-400">{localMachine.platformLabel}</span>
+                ) : null}
                 {selected ? <Check size={15} className="shrink-0 text-zinc-300" aria-hidden="true" /> : null}
               </button>
             );
