@@ -729,7 +729,7 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
     nativeHostSetup = new DesktopNativeHostSetup({
       bundlePath: realpathSync(join(process.resourcesPath, "..", "..")),
       bridgePath, inspectorPath, namespacePath: nativeWriterFenceDirectory,
-      resolvePreparedCodex: () => resolvePreparedCodexExecutable(app.getPath("userData")),
+      resolvePreparedCodex: () => resolvePreparedCodexExecutable(profileDirectory()),
       getWindow: () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
       canContinue: () => !isQuitting && !shutdownPromise && !localRuntimeRestart,
       stopLocalRuntime: async () => {
