@@ -23,9 +23,9 @@ export interface AuthorizedRepositoryPickerProps {
   onClose?: () => void;
 }
 
-type LoadState = "loading" | "ready" | "error" | "denied";
+type LoadState = "loading" | "ready" | "error";
 
-function repositoryFailure(error: unknown): LoadState {
+function repositoryFailure(error: unknown): "error" | "denied" {
   if (error && typeof error === "object" &&
       (("statusCode" in error && (error.statusCode === 401 || error.statusCode === 403)) ||
        ("code" in error && (error.code === "unauthorized" || error.code === "forbidden")))) return "denied";
@@ -54,7 +54,7 @@ export function AuthorizedRepositoryPicker({
   const [selectedRepo, setSelectedRepo] = useState<Repository | null>(null);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [selectedBranch, setSelectedBranch] = useState("");
-  const [repoState, setRepoState] = useState<LoadState>("loading");
+  const [repoState, setRepoState] = useState<LoadState | "denied">("loading");
   const [branchState, setBranchState] = useState<LoadState>("ready");
   const [isOpening, setIsOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
