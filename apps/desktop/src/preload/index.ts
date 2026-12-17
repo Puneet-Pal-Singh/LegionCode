@@ -33,6 +33,7 @@ import {
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
+  WorkspacePickRequestSchema,
   AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent,
   INSTALLED_HARNESSES_CHANNEL,
   InstalledDesktopHarnessSchema,
@@ -182,8 +183,8 @@ const desktopApi: DesktopApi = {
     ipcRenderer.on(WORKSPACE_OPEN_REQUESTED_CHANNEL, handler);
     return () => ipcRenderer.removeListener(WORKSPACE_OPEN_REQUESTED_CHANNEL, handler);
   },
-  pickWorkspace: async () => {
-    const selection: unknown = await ipcRenderer.invoke(WORKSPACE_PICK_CHANNEL);
+  pickWorkspace: async (request = "open-folder") => {
+    const selection: unknown = await ipcRenderer.invoke(WORKSPACE_PICK_CHANNEL, WorkspacePickRequestSchema.parse(request));
     return selection === null ? null : WorkspaceSelectionSchema.parse(selection);
   },
   localProviderProfile: async (kind, command) => ProfileSnapshot.parse(await ipcRenderer.invoke(PROFILE_CHANNEL, CatalogKind.parse(kind), ProfileCommand.parse(command))),
