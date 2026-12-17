@@ -395,7 +395,7 @@ async function appendOne(
   client: SqlClient,
   event: LifecycleEvent,
 ): Promise<LifecycleEvent> {
-  await lockTurnStream(client, event.turnId);
+  await lockCanonicalLifecycleTurn(client, event.turnId);
   const existing = await client.query<LifecycleEventRow>(READ_IDEMPOTENT_SQL, [
     event.turnId,
     event.idempotencyKey,
@@ -432,7 +432,8 @@ async function appendOne(
   return readEvent(row);
 }
 
-async function lockTurnStream(
+/** Take the canonical stream lock before acquiring session or admission row locks. */
+export async function lockCanonicalLifecycleTurn(
   client: SqlClient,
   turnId: string,
 ): Promise<void> {
