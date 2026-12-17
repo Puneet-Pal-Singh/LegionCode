@@ -324,7 +324,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                 <button
                   type="button"
                   onClick={props.onShowMore}
-                  className="flex h-7 items-center gap-1.5 pl-8 pr-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:text-zinc-200"
+                  className={`flex h-7 items-center gap-1.5 ${(props.showWorkspaceLabel ?? !workspaceSelectionId) ? "pl-2" : "pl-8"} pr-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:text-zinc-200`}
                 >
                   <span>Show more</span>
                   <ChevronDown size={13} aria-hidden="true" />
@@ -821,7 +821,7 @@ function ThreadSidebarRow({
               role="dialog"
               aria-label={`${item.title} details`}
               tabIndex={-1}
-              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-96 max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[#242424] p-2.5 text-zinc-200 shadow-xl shadow-black/30 outline-none"
+              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-96 max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[rgb(var(--lc-composer-rgb))] p-2.5 text-zinc-200 shadow-xl shadow-black/30 outline-none"
               onMouseEnter={keepPreviewOpen}
               onMouseLeave={handlePreviewMouseLeave}
               onFocusCapture={keepPreviewOpen}
