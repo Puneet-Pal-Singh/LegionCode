@@ -222,6 +222,7 @@ async function findSessionByToken(
 export async function redeemBrowserApprovedSession(
   env: Env,
   sourceSessionHash: string,
+  approvedUserId: string,
   desktopSessionToken: string,
   approvalExpiresAt: string,
 ): Promise<string | null> {
@@ -229,6 +230,7 @@ export async function redeemBrowserApprovedSession(
   const created = await withAuthPostgresClient(env, async (client) =>
     new PostgresIdentitySessionRepository(client).createDesktopSession({
       sourceSessionHash,
+      approvedUserId,
       sessionHash: credentials.sessionHash,
       sessionExpiresAt: credentials.expiresAt,
       approvalExpiresAt,

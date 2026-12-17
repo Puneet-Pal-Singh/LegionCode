@@ -125,6 +125,7 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
 
   async createDesktopSession(input: {
     sourceSessionHash: string;
+    approvedUserId: string;
     sessionHash: string;
     sessionExpiresAt: string;
     approvalExpiresAt: string;
@@ -134,7 +135,7 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
         WITH locked_source AS MATERIALIZED (
           SELECT user_id, expires_at
           FROM auth_sessions
-          WHERE session_hash = $1 AND revoked_at IS NULL
+          WHERE session_hash = $1 AND user_id = $5 AND revoked_at IS NULL
           FOR SHARE
         ), approval AS MATERIALIZED (
           -- A source session or its approval can expire while waiting for the lock.
@@ -154,6 +155,7 @@ export class PostgresIdentitySessionRepository implements IdentitySessionReposit
         input.sessionHash,
         input.sessionExpiresAt,
         input.approvalExpiresAt,
+        input.approvedUserId,
       ],
     );
     return result.rowCount === 1;
