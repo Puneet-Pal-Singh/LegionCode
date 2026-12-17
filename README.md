@@ -28,7 +28,7 @@ Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your 
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
-Desktop shows local and Cloud chats together in Projects. It groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
+Desktop shows local and Cloud chats together in Projects. Each chat takes one line. In Activity, a second line shows the project and location unless you enable **Compact activity rows** in Settings. Desktop groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
 
 To reuse a device key, open the Cloud project on Desktop, choose **Use in Cloud** in the composer or **Providers**, and confirm the workspace. This saves an encrypted copy for Cloud agents and keeps the original on your device. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
 
