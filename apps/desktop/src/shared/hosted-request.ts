@@ -90,7 +90,7 @@ const HOSTED_METHODS: ReadonlySet<AppServerRequest["method"]> = new Set([
   "turn/reserve", "turn/submit", "turn/scope", "turn/interrupt", "turn/steer", "turn/resume",
   "thread/input/enqueue", "thread/input/list", "thread/input/update", "thread/input/remove",
   "thread/input/steer", "thread/input/start", "turn/lifecycleEvents", "turn/lifecycleEventChunk",
-  "turn/diff", "turn/approval", "turn/compact", "artifact/reviewLatest", "artifact/reviewByMessage",
+  "turn/diff", "turn/approval", "turn/userInput", "turn/compact", "artifact/reviewLatest", "artifact/reviewByMessage",
   "artifact/diff", "checkout/listFiles", "checkout/readFile", "git/status", "git/diff",
   "git/stage", "git/commit", "git/branch", "git/push", "git/pullRequest", "artifact/codeContent",
   "git/hostedSavedCommitTarget", "git/commitHostedSavedArtifact", "git/lookupHostedSavedCommit", "git/publishHostedSavedArtifact",
@@ -107,7 +107,7 @@ const HOSTED_METHODS: ReadonlySet<AppServerRequest["method"]> = new Set([
 
 /** These are the existing hosted ingress hints, derived only from a validated method. */
 export function hostedRequestHeaders(method: AppServerRequest["method"]): Record<string, string> {
-  return ["turn/submit", "turn/steer", "thread/input/enqueue", "thread/input/update", "provider/preferences/update"].includes(method)
+  return ["turn/submit", "turn/steer", "turn/userInput", "thread/input/enqueue", "thread/input/update", "provider/preferences/update"].includes(method)
     ? { "X-LegionCode-AppServer-Method": method }
     : {};
 }
@@ -123,6 +123,7 @@ export function parseHostedEnvelope(serializedEnvelope: string): AppServerReques
     throw new Error("Local provider scope cannot use the hosted connection");
   }
   const limit = request.method === "harness/generate" ? 200 * 1024 :
+    request.method === "turn/userInput" ? 68 * 1024 :
     Object.keys(hostedRequestHeaders(request.method)).length ? MAX_IMAGE_REQUEST_BYTES : MAX_REQUEST_BYTES;
   if (new TextEncoder().encode(serializedEnvelope).byteLength > limit) throw new Error("Hosted request is too large");
   return request;
