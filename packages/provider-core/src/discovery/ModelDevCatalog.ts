@@ -21,7 +21,8 @@ import {
 const MODEL_DEV_CATALOG_URL = "https://models.dev/api.json";
 const MODEL_DEV_CATALOG_TTL_MS = 60 * 60 * 1000;
 const MODEL_DEV_CATALOG_FAILURE_TTL_MS = 60 * 1000;
-const MODEL_DEV_REQUEST_TIMEOUT_MS = 10_000;
+// Leave time for the provider request within the client discovery budget.
+const MODEL_DEV_REQUEST_TIMEOUT_MS = 3_000;
 const MODEL_DEV_REQUEST_ATTEMPTS = 3;
 
 let sharedCatalogCache: {
