@@ -25,6 +25,8 @@ import {
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
+  WORKSPACE_OPEN_FILE_CHANNEL,
+  DesktopOpenWorkspaceFileSchema,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
@@ -54,6 +56,9 @@ const BuildInfoSchema = z
   .strict();
 
 const desktopApi: DesktopApi = {
+  openWorkspaceFile: async (command) => {
+    await ipcRenderer.invoke(WORKSPACE_OPEN_FILE_CHANNEL, DesktopOpenWorkspaceFileSchema.parse(command));
+  },
   browser: async (command) => { await ipcRenderer.invoke(BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse(command)); },
   captureBrowser: async (id) => BrowserScreenshotSchema.parse(await ipcRenderer.invoke(
     BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "capture", id }),

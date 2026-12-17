@@ -1,3 +1,4 @@
+import { ResolveWorkspaceFileSchema, replyWithWorkspaceFileTarget } from "./local-workspace-file-target";
 import { TerminalOpenSchema } from "../shared/desktop-terminal";
 import { DesktopTerminalHost } from "./desktop-terminal-host";
 import { RuntimeCredentialClient, type RuntimeCredentialRequest, type RuntimeCredentialCancel } from "./runtime-credentials";
@@ -55,6 +56,11 @@ parentPort.on("message", async ({ data, ports }) => {
     const bindWorkspace = processControl?.bindWorkspaceFiles;
     if (shutdownRequested || !bindWorkspace) port.close();
     else terminals.attach(terminal.data, port, bindWorkspace);
+    return;
+  }
+  const fileTarget = ResolveWorkspaceFileSchema.safeParse(data);
+  if (fileTarget.success && ports?.length === 1) {
+    void replyWithWorkspaceFileTarget(fileTarget.data, ports[0]!, shutdownRequested ? undefined : processControl?.bindWorkspaceFiles);
     return;
   }
   const exportRequest = ReviewedCommitExportRequestSchema.safeParse(data);
