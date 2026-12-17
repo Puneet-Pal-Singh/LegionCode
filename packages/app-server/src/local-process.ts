@@ -2,10 +2,15 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 import { LocalPersistence } from "@repo/event-store/local";
 import type { ReplayLifecycleEventsRequest } from "@repo/platform-protocol";
+import type { AppServerComposition } from "./server.js";
 import { AppServerOperationError, handleAppServerHttpRequest, validateAppServerHttpBoundary } from "./server.js";
-import { LocalWorkspaceService } from "./local-workspace.js";
+import { LocalWorkspaceService, type LocalWorkspaceServiceOptions } from "./local-workspace.js";
+import { DefaultGitService } from "@repo/git-service";
+import { createNodeGitExecutor } from "./local-node-git-executor.js";
+import type { VerifiedMacGitExecution, VerifiedMacGitOptions } from "./local-mac-git-execution.js";
 import { LocalThreadNotFoundError, LocalThreadService } from "./local-threads.js";
 import { LocalProviderService, ProviderConfigurationSchema } from "./local-providers.js";
+import { LocalTurnService, type LocalTurnRuntime } from "./local-turns.js";
 
 const MAX_REQUEST_BYTES = 32 * 1024;
 
@@ -13,6 +18,9 @@ export type LocalAppServerStartConfig = {
   credential: string;
   serverVersion: string;
   storageDirectory: string;
+  protectedHostRoots?: readonly string[];
+  nativeFilesystemHelperPath?: string;
+  nativeProcessHelperPath?: string;
 };
 
 export type LocalAppServerMessage =
@@ -23,21 +31,52 @@ export type LocalAppServerParentPort = {
   postMessage(message: LocalAppServerMessage): void;
 };
 
-export function createLocalAppServer(config: LocalAppServerStartConfig) {
+export type LocalAppServerCompositionOptions = {
+  createMetadataInspector?: LocalWorkspaceServiceOptions["createMetadataInspector"];
+  createProbeExecution?: (authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">) => Promise<VerifiedMacGitExecution>;
+  createWorkspaceFilesService?(workspaces: LocalWorkspaceService): NonNullable<AppServerComposition["localWorkspaceFilesService"]>;
+  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents">): LocalTurnRuntime;
+};
+
+export function createLocalAppServer(config: LocalAppServerStartConfig, options?: LocalAppServerCompositionOptions) {
+  if (options?.createWorkspaceFilesService && !config.protectedHostRoots?.length) {
+    throw new Error("Workspace file queries require trusted protected host roots");
+  }
   const persistence = new LocalPersistence({ storageDirectory: config.storageDirectory });
   try {
+    const createProbeExecution = options?.createProbeExecution;
     const workspaceService = new LocalWorkspaceService({
       workspaceGrants: persistence.workspaceGrants,
+      createMetadataInspector: options?.createMetadataInspector,
+      createProbeService: createProbeExecution ? async (authority) => {
+        const macExecution = await createProbeExecution(authority);
+        const git = new DefaultGitService(createNodeGitExecutor({ macExecution }));
+        return { probeRepository: (input) => git.probeRepository(input) };
+      } : undefined,
+      protectedHostRoots: [
+        config.storageDirectory, ...(config.protectedHostRoots ?? []),
+        ...(config.nativeFilesystemHelperPath ? [config.nativeFilesystemHelperPath] : []),
+        ...(config.nativeProcessHelperPath ? [config.nativeProcessHelperPath] : []),
+      ],
     });
     const threadService = new LocalThreadService({
       events: persistence.events,
-      getWorkspace: () => workspaceService.getCurrent(),
+      getWorkspace: () => workspaceService.getAuthorizedCurrent(),
     });
     const providerService = new LocalProviderService({
       selectionStore: persistence.providerSelection,
     });
+    const workspaceFilesService = options?.createWorkspaceFilesService?.(workspaceService);
+    const runtime = options?.createTurnRuntime?.(persistence);
+    const turnService = runtime ? new LocalTurnService({
+      persistence,
+      workspaces: workspaceService,
+      threads: threadService,
+      providers: providerService,
+      runtime,
+    }) : undefined;
     const server = createServer((request, response) => {
-      void handleRequest(request, response, config, workspaceService, threadService, providerService, persistence);
+      void handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, turnService);
     });
     server.once("close", () => persistence.close());
     server.once("error", () => persistence.close());
@@ -51,10 +90,11 @@ export function createLocalAppServer(config: LocalAppServerStartConfig) {
 export function runLocalAppServerProcess(
   parentPort: LocalAppServerParentPort,
   config: LocalAppServerStartConfig,
+  options?: LocalAppServerCompositionOptions,
 ): void {
   let server: ReturnType<typeof createLocalAppServer>;
   try {
-    server = createLocalAppServer(config);
+    server = createLocalAppServer(config, options);
   } catch {
     parentPort.postMessage({ type: "fatal" });
     process.exit(1);
@@ -86,6 +126,8 @@ async function handleRequest(
   threadService: LocalThreadService,
   providerService: LocalProviderService,
   persistence: LocalPersistence,
+  workspaceFilesService?: AppServerComposition["localWorkspaceFilesService"],
+  turnService?: LocalTurnService,
 ): Promise<void> {
   const baseInput = {
     method: request.method ?? "",
@@ -101,6 +143,8 @@ async function handleRequest(
     serverVersion: config.serverVersion,
     credential: config.credential,
     workspaceService,
+    localWorkspaceFilesService: workspaceFilesService,
+    localTurnService: turnService,
     threadService,
     localLifecycleReplayService: {
       replayLifecycleEvents: (params: ReplayLifecycleEventsRequest) =>

@@ -1,3 +1,5 @@
+import { RuntimeCredentialClient, type RuntimeCredentialRequest } from "./runtime-credentials";
+import { createDesktopNativeComposition } from "./native-runtime-composition";
 import {
   runLocalAppServerProcess,
   type LocalAppServerMessage,
@@ -11,7 +13,7 @@ const parentPort = (
         event: "message",
         listener: (event: { data: unknown }) => void,
       ): void;
-      postMessage(message: LocalAppServerMessage): void;
+      postMessage(message: LocalAppServerMessage | RuntimeCredentialRequest): void;
     };
   }
 ).parentPort;
@@ -21,7 +23,11 @@ if (!parentPort) {
   throw new Error("Local App Server requires an Electron utility process");
 }
 
+const runtimeCredentials = new RuntimeCredentialClient((message) => parentPort.postMessage(message));
+process.once("exit", () => runtimeCredentials.close());
+
 parentPort.on("message", ({ data }) => {
+  if (runtimeCredentials.handleMessage(data)) return;
   if (!isStartMessage(data)) {
     parentPort?.postMessage({ type: "fatal" });
     return;
@@ -30,7 +36,13 @@ parentPort.on("message", ({ data }) => {
     return;
   }
   started = true;
-  runLocalAppServerProcess(parentPort, data);
+  void createDesktopNativeComposition(data, runtimeCredentials).then((composition) => {
+    runLocalAppServerProcess(parentPort, data, composition);
+  }).catch(() => {
+    runtimeCredentials.close();
+    parentPort.postMessage({ type: "fatal" });
+    process.exit(1);
+  });
 });
 
 process.once("uncaughtException", () => {
@@ -50,6 +62,13 @@ function isStartMessage(message: unknown): message is LocalAppServerStartMessage
     typeof value.serverVersion === "string" &&
     value.serverVersion.length > 0 &&
     typeof value.storageDirectory === "string" &&
-    value.storageDirectory.startsWith("/")
+    value.storageDirectory.startsWith("/") &&
+    (value.protectedHostRoots === undefined || (
+      Array.isArray(value.protectedHostRoots) && value.protectedHostRoots.length <= 32 &&
+      value.protectedHostRoots.every((path: unknown) => typeof path === "string" && path.startsWith("/") && !path.includes("\0"))
+    )) &&
+    [value.nativeFilesystemHelperPath, value.nativeProcessHelperPath].every((path) =>
+      path === undefined || (typeof path === "string" && path.startsWith("/") && !path.includes("\0")),
+    )
   );
 }
