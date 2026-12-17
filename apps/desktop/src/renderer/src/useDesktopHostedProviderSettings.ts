@@ -16,6 +16,7 @@ import { CLOUD_PROVIDER_KEY_STORAGE_CONSENT, type BYOKCredential, type BYOKPrefe
 import type { ProviderSettingsCredential, ProviderSettingsModel, ProviderSettingsPort } from "@legioncode/client-ui";
 import { useForegroundRefresh } from "@legioncode/client-ui";
 import { HostedRequestScopeSchema, type HostedRequestScope } from "../../shared/hosted-request";
+import { confirmDeviceKeyCopy, deviceProvidersForCloud, readDeviceProviders, type DeviceKeyInventory } from "./deviceCloudKeys";
 
 export type DesktopHostedProviderBinding = HostedRequestScope & {
   workspaceId: string;
@@ -31,6 +32,9 @@ type Snapshot = {
   catalog: ProviderRegistryEntry[];
   credentials: BYOKCredential[];
   savedKeys: BYOKCredential[];
+  device?: DeviceKeyInventory;
+  copyingProviderId?: string;
+  copyError?: string;
   preferences: BYOKPreference | null;
   pages: Record<string, Page>;
   manageModels: Record<string, ProviderSettingsModel[]>;
@@ -87,11 +91,12 @@ function verifyOwner(scope: Scope, value: { userId: string; workspaceId: string 
 }
 
 /** A scope-tagged presentation projection over hosted provider SDK commands. */
-export function useDesktopHostedProviderSettings({ client, binding, enabled = true, viewActive, initialSelection }: {
+export function useDesktopHostedProviderSettings({ client, binding, enabled = true, viewActive, workspaceLabel, initialSelection }: {
   client: AppServerClient | null;
   binding: DesktopHostedProviderBinding | null;
   enabled?: boolean;
   viewActive: boolean;
+  workspaceLabel?: string;
   /** Exact prior selection supplied by the host's same-account welcome/session handoff. */
   initialSelection?: Pick<BYOKResolution, "providerId" | "credentialId" | "modelId"> | null;
 }) {
@@ -113,6 +118,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
   }, [client, binding?.target, binding?.accountId, binding?.generation, binding?.workspaceId, binding?.runId, binding?.sessionId,
     enabled, initialSelection?.providerId, initialSelection?.credentialId, initialSelection?.modelId]);
   const active = useRef<Scope | null>(scope);
+  const visible = useRef(viewActive);
+  useLayoutEffect(() => { visible.current = viewActive; }, [viewActive]);
   const [read, setRead] = useState<{ scope: Scope; value: Snapshot } | null>(null);
   useLayoutEffect(() => {
     active.current = scope;
@@ -245,7 +252,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       hasExplicitSessionSelection: expected.explicitSelection };
     const preferred = deriveSelectionSnapshot({ ...selectionInput, providerModels: {} });
     const primary = preferred.selectedProviderId;
-    publish(expected, { catalog, savedKeys, credentials: connected, preferences, pages: {}, manageModels: {}, visibilitySaveError: undefined, selected: preferred });
+    publish(expected, { catalog, savedKeys, credentials: connected, preferences, pages: {}, manageModels: {}, visibilitySaveError: undefined, selected: preferred, copyError: undefined });
     const ids = new Set<string>(connected.map(({ providerId }) => providerId));
     const primaryRead = primary && ids.delete(primary) ? loadModels(primary, "picker") : null;
     // loadModels owns in-flight deduplication, errors and revision checks.
@@ -305,6 +312,44 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     }
   }, [scope, write, reload, publish]);
   useForegroundRefresh({ enabled: Boolean(scope), active: viewActive, refresh });
+
+  // Looking up device metadata must never delay or invalidate Cloud model resolution.
+  const inventoryRead = useRef(0);
+  const refreshDevice = useCallback(async () => {
+    if (!scope || active.current !== scope || !visible.current) return;
+    const revision = ++inventoryRead.current;
+    const device = await readDeviceProviders();
+    if (active.current === scope && visible.current && revision === inventoryRead.current)
+      publish(scope, { device });
+  }, [scope, publish]);
+  useEffect(() => {
+    if (!scope) return;
+    if (viewActive) void refreshDevice();
+    else publish(scope, { device: undefined });
+  }, [scope, viewActive, refreshDevice, publish]);
+  useForegroundRefresh({ enabled: Boolean(scope) && viewActive, refresh: refreshDevice });
+
+  const requestCopy = (providerId: string) => {
+    if (!scope || active.current !== scope || !visible.current || scope.snapshot.copyingProviderId) return;
+    publish(scope, { copyingProviderId: providerId, copyError: undefined });
+    void write(async expected => {
+      if (!visible.current || expected.snapshot.status !== "ready" ||
+          !deviceProvidersForCloud(expected.snapshot).some(item => item.providerId === providerId))
+        throw new DOMException("The device key is no longer available.", "AbortError");
+      const credentialId = await confirmDeviceKeyCopy(expected.binding, providerId);
+      requireCurrent(expected);
+      if (credentialId === null) return;
+      await reload();
+      requireCurrent(expected);
+      if (!expected.snapshot.credentials.some(key => key.providerId === providerId && key.credentialId === credentialId))
+        throw new Error("The Cloud connection is missing after refresh.");
+    }).catch(() => {
+      if (active.current === scope)
+        publish(scope, { copyError: "Couldn’t confirm the Cloud key. Check the workspace’s saved keys before retrying." });
+    }).finally(() => {
+      if (active.current === scope) publish(scope, { copyingProviderId: undefined });
+    });
+  };
 
   const applySessionSelection: ProviderSettingsPort["applySessionSelection"] = useCallback((request) => write(async (expected) => {
     if (!request.credentialId) throw new Error("Select the exact hosted provider credential.");
@@ -376,6 +421,13 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
   const provider: ProviderSettingsPort = {
     status: scope ? snapshot.status : "idle", error: snapshot.error,
     credentialStorage: "cloud",
+    deviceKeys: scope && viewActive && snapshot.status === "ready" ? {
+      workspaceLabel: workspaceLabel?.trim() || scope.binding.workspaceId,
+      providers: deviceProvidersForCloud(snapshot),
+      pendingProviderId: snapshot.copyingProviderId,
+      error: snapshot.copyError ?? snapshot.device?.error,
+      requestCopy,
+    } : undefined,
     credentialScopeKey: scope ? JSON.stringify([
       scope.binding.target, scope.binding.accountId, scope.binding.generation,
       scope.binding.workspaceId, scope.binding.runId, scope.binding.sessionId,
