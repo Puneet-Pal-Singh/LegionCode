@@ -398,9 +398,9 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   display: inline-block;
   background-image: linear-gradient(
     90deg,
-    rgba(113, 113, 122, 0.9) 28%,
+    var(--lc-color-text-secondary) 28%,
     rgba(244, 244, 245, 0.98) 50%,
-    rgba(113, 113, 122, 0.9) 72%
+    var(--lc-color-text-secondary) 72%
   );
   background-size: 320% 100%;
   background-clip: text;

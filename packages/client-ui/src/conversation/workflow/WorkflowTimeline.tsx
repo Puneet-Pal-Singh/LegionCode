@@ -9,6 +9,7 @@ import {
   GitBranch,
   Globe,
   Images,
+  Monitor,
   Search,
   Square,
   SquareTerminal,
@@ -97,7 +98,13 @@ function ActiveWorkflowTrace({
   turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
-  const activeToolIcon = toolIcon(children.find(item => item.status === "active"));
+  const running = children.find(item => item.status === "active" &&
+    (item.kind === "tool_call" || item.kind === "command_execution" || item.kind === "file_change"));
+  if (state === "thinking" && !children.length) {
+    return <div role="status" className={WORKFLOW_PARENT_CADENCE}>
+      <span data-testid="active-workflow-title" className="turn-lifecycle-shimmer">{title}</span>
+    </div>;
+  }
   return (
     <ActivityDisclosure
       title={title}
@@ -109,7 +116,7 @@ function ActiveWorkflowTrace({
             ? Hand
             : state === "waiting_for_user_input"
               ? ListChecks
-              : activeToolIcon
+              : toolIcon(running)
       }
       hasChildren={children.length > 0}
       defaultExpanded={false}
@@ -204,7 +211,7 @@ function WorkflowSegment({
         segment.isActive || segment.reasoning || segment.children.length > 1 ? (
           <ActivityDisclosure
             title={buildSegmentTitle(segment)}
-            icon={toolIcon(segment.children[0])}
+            icon={toolIcon(segment.children.find(item => item.status === "active") ?? segment.children[0])}
             active={segment.isActive}
             hasChildren
             defaultExpanded={false}
@@ -622,8 +629,9 @@ function toolIcon(item?: WorkflowItem): LucideIcon {
     case "git":
       return GitBranch;
     case "web":
-    case "browser":
       return Globe;
+    case "browser":
+      return Monitor;
     case "image":
       return Images;
     default:

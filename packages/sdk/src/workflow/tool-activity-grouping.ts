@@ -82,7 +82,7 @@ export function groupToolActivity(
     } else if (isToolItem(item)) {
       // Navigation noise can disappear here without losing the event log,
       // failures or approval requests. Preserve edit boundaries between checks.
-      if (item.toolName === "list_files" && item.status === "completed") continue;
+      if (item.toolName === "list_files" && (item.status === "completed" || item.status === "active")) continue;
       first ??= item;
       if (item.toolName === "git_status" || item.toolName === "git_diff") {
         const command = item.command ?? (item.toolName === "git_status" ? "git status" : "git diff");
@@ -261,10 +261,11 @@ function getItemFamilyLabel(item: WorkflowItem): string {
 }
 
 export function buildSegmentTitle(segment: ToolActivitySegment): string {
+  // Keep a public progress heading stable as its child tools start and settle.
+  const heading = summaryLine(segment.reasoning?.safeSummary ?? "");
+  if (heading && heading !== "Thinking") return heading;
   if (segment.isActive) {
-    const activeTool = segment.children.find(
-      (item) => item.status === "active" && isToolItem(item),
-    );
+    const activeTool = segment.children.find(isActiveToolItem);
     const activeToolTitle = visibleActivityTitle(activeTool);
     if (activeToolTitle) {
       return activeToolTitle;
@@ -339,11 +340,19 @@ export function buildActiveWorkflowTrace(
     };
   }
 
+  // A generic waiting indicator must not swallow the last completed group.
+  const current = segments.at(-1);
+  const standalone = current?.children.length === 1 && current.children[0]?.kind === "reasoning"
+    ? current.children[0] : null;
+  const summary = standalone
+    ? summaryLine(standalone.safeSummary ?? "")
+    : current?.reasoning && visibleReasoningTitle(current.reasoning, false);
+  const hasHeading = summary && summary !== "Thinking";
   return {
     state: "thinking",
-    title: latestReasoningTitle(segments) || "Thinking",
-    children,
-    consumedSegmentKeys,
+    title: summary || "Thinking",
+    children: hasHeading ? children : [],
+    consumedSegmentKeys: standalone && summary && current ? [current.key] : hasHeading ? consumedSegmentKeys : [],
   };
 }
 
@@ -378,28 +387,6 @@ function collectCurrentTraceSegments(
     }
   }
   return current.reverse();
-}
-
-function latestReasoningTitle(
-  segments: readonly ToolActivitySegment[],
-): string | null {
-  for (let index = segments.length - 1; index >= 0; index--) {
-    const segment = segments[index]!;
-    const reasoning =
-      segment.reasoning ??
-      segment.children.find((item) => item.kind === "reasoning");
-    if (reasoning) return visibleReasoningTitle(reasoning, false);
-    if (
-      segment.children.some(
-        (item) =>
-          item.kind === "commentary" ||
-          HARD_BOUNDARY_KINDS.has(item.kind) ||
-          isRequestItem(item),
-      )
-    )
-      break;
-  }
-  return null;
 }
 
 /**
