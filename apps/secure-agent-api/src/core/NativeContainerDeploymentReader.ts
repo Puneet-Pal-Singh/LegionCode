@@ -1,7 +1,7 @@
 import { z } from "zod";
+import { encodeNativeDeploymentClaims, NATIVE_DEPLOYMENT_MAX_LIFETIME_MS } from "./NativeDeploymentWire.mjs";
 
 const MAX_RECEIPT_BYTES = 16 * 1024;
-const MAX_RECEIPT_LIFETIME_MS = 24 * 60 * 60 * 1_000;
 const workerVersion = z.string().regex(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?![\s\S])/u);
 const accountOrNamespace = z.string().regex(/^[a-f0-9]{32}(?![\s\S])/u);
 const application = z.string().regex(/^[A-Za-z0-9_-]{1,128}(?![\s\S])/u);
@@ -34,7 +34,7 @@ const claimsSchema = z.object({
       !claims.imageReference.endsWith("@" + claims.imageDigest)) {
     context.addIssue({ code: "custom", message: "The image must match the receipt account and digest" });
   }
-  if (claims.expiresAt <= claims.issuedAt || claims.expiresAt - claims.issuedAt > MAX_RECEIPT_LIFETIME_MS) {
+  if (claims.expiresAt <= claims.issuedAt || claims.expiresAt - claims.issuedAt > NATIVE_DEPLOYMENT_MAX_LIFETIME_MS) {
     context.addIssue({ code: "custom", message: "The deployment receipt lifetime is invalid" });
   }
 });
@@ -58,14 +58,7 @@ type NativeDeploymentReceiptEnvironment = {
 export function nativeContainerDeploymentReceiptSigningBytes(
   input: NativeContainerDeploymentEvidence,
 ): Uint8Array<ArrayBuffer> {
-  const claims = claimsSchema.parse(input);
-  const payload = JSON.stringify([
-    "legioncode:native-deployment-receipt:v1",
-    claims.version, claims.workerVersionId, claims.accountId, claims.applicationId, claims.namespaceId,
-    claims.imageReference, claims.imageDigest, claims.sourceCommit, claims.sourceReceiptSha256,
-    claims.helperSha256, claims.policySha256, claims.policySourceSha256, claims.issuedAt, claims.expiresAt,
-  ]);
-  return Uint8Array.from(new TextEncoder().encode(payload));
+  return encodeNativeDeploymentClaims(claimsSchema.parse(input));
 }
 
 /** Verify the release authority's claim for this Worker version. The physical

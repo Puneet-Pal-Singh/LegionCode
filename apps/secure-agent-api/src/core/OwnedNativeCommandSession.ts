@@ -1,5 +1,6 @@
 import type { NativeContainerPlacementReader, NativeContainerPlacementObservation } from "./NativeContainerPlacementReader";
 import type { NativeContainerDeploymentEvidence } from "./NativeContainerDeploymentReader";
+import { encodeNativeRuntimePolicy, NATIVE_PRODUCT_RUNTIME_POLICY } from "./NativeDeploymentWire.mjs";
 import { snapshotNativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeCheckoutBootstrapIntentSchema, NativeCheckoutBootstrapReceiptSchema, freezeBootstrap,
   NativeRuntimeObservationSchema, NativeArtifactGitPreRefClosureSchema, NativeArtifactGitReceiptSchema, parseNativeCheckoutReadyEvidence, parseNativeCheckoutGitIdentity,
@@ -802,14 +803,12 @@ function isCurrentDeployment(deployment: NativeContainerDeploymentEvidence, now:
     Number.isSafeInteger(deployment.expiresAt) && deployment.issuedAt <= now && now < deployment.expiresAt;
 }
 async function readObservedPolicySha(output: string): Promise<string> {
-  const policy = z.object({ policy: z.object({ profile: z.literal("linux-pid-namespace-cgroup-v2-512m-v1"), uid: z.literal(1), gid: z.literal(1),
-    observed: z.object({ CapInh: z.literal("0000000000000000"), CapPrm: z.literal("0000000000000000"), CapEff: z.literal("0000000000000000"),
-      CapBnd: z.literal("0000000000000000"), CapAmb: z.literal("0000000000000000"), NoNewPrivs: z.literal("1"), Seccomp: z.literal("2") }).strict() }).strict(),
+  const { profile, uid, gid, observed: expected } = NATIVE_PRODUCT_RUNTIME_POLICY;
+  const policy = z.object({ policy: z.object({ profile: z.literal(profile), uid: z.literal(uid), gid: z.literal(gid),
+    observed: z.object({ CapAmb: z.literal(expected.CapAmb), CapBnd: z.literal(expected.CapBnd), CapEff: z.literal(expected.CapEff),
+      CapInh: z.literal(expected.CapInh), CapPrm: z.literal(expected.CapPrm), NoNewPrivs: z.literal(expected.NoNewPrivs), Seccomp: z.literal(expected.Seccomp) }).strict() }).strict(),
     policySha256: z.string().regex(/^[a-f0-9]{64}$/) }).strict().parse(JSON.parse(output));
-  // Go's wire digest uses the struct order and sorted keys of the observed map.
-  const bytes = new TextEncoder().encode(JSON.stringify({ ...policy.policy,
-    observed: Object.fromEntries(Object.entries(policy.policy.observed).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) }));
-  const observed = await digest(bytes);
+  const observed = await digest(encodeNativeRuntimePolicy(policy.policy));
   if (observed !== policy.policySha256) throw unavailable();
   return observed;
 }
