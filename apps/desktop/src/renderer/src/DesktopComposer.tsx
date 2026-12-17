@@ -1,5 +1,4 @@
 import {
-  ChatErrorNotice,
   ChatInputBar,
   ControlledReasoningEffortPicker,
   useComposerPreferences,
@@ -10,15 +9,15 @@ import {
   type ThreadId,
   type WorkspaceId,
 } from "@repo/platform-protocol";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import {
-  LocalTurnConfigurationSchema,
-  type LocalTurnConfiguration,
-  type LocalTurnConfigurationOptions,
-  type LocalTurnStartParams,
-  type ContextBudgetSnapshot,
-  type UsageCostSnapshot,
+import { useId, useRef, useState, type ReactNode } from "react";
+import type {
+  LocalTurnConfiguration,
+  LocalTurnConfigurationOptions,
+  LocalTurnStartParams,
+  ContextBudgetSnapshot,
+  UsageCostSnapshot,
 } from "@legioncode/sdk";
+import { DEFAULT_RUN_MODE } from "@repo/shared-types";
 import {
   useDesktopFileMentions,
   type DesktopFileMentionsClient,
@@ -31,6 +30,7 @@ import {
 import {
   type DesktopComposerDraftBinding,
 } from "./useDesktopComposerDraft";
+import { DesktopErrorNotice } from "./DesktopWorkspaceNotices";
 
 export interface DesktopComposerProps {
   client: (DesktopModelPickerClient & DesktopFileMentionsClient) | null;
@@ -61,7 +61,6 @@ export interface DesktopComposerProps {
   onManageModels: () => void;
   providerRevision: number;
   configurationOptions: LocalTurnConfigurationOptions | null;
-  initialConfiguration: LocalTurnConfiguration | null;
   pendingConfiguration: LocalTurnConfiguration | null;
   pendingSelection: NonNullable<
     Awaited<ReturnType<DesktopModelPickerClient["getProviderSelection"]>>
@@ -90,7 +89,6 @@ function ThreadComposer({
   fileAvailability,
   threadId,
   providerReady = true,
-  unboundDraft,
   draft,
   imageDraft,
   workspaceBar,
@@ -105,7 +103,6 @@ function ThreadComposer({
   onManageModels,
   providerRevision,
   configurationOptions,
-  initialConfiguration,
   pendingConfiguration,
   pendingSelection,
   contextBudget = null,
@@ -114,16 +111,10 @@ function ThreadComposer({
   const preferences = useComposerPreferences();
   const scopeReady = Boolean(client && providerReady && workspaceId && grantedAt && threadId);
   const updateDraft = draft.update;
-  const initialMode = initialConfiguration?.mode ?? (configurationOptions
-    ? configurationOptions.modes.includes("build") ? "build" : "plan"
-    : undefined);
-  useEffect(() => {
-    if (draft !== unboundDraft || draft.value.configurationTouched || !initialMode) return;
-    updateDraft((current) => current.configurationTouched || current.configuration.mode === initialMode
-      ? current
-      : { ...current, configuration: { ...current.configuration, mode: initialMode } });
-  }, [initialMode, draft, unboundDraft, updateDraft]);
-  const configuration = pendingConfiguration ?? draft.value.configuration;
+  // Filesystem-only workspaces can expose read-only execution. Retries use their captured mode.
+  const mode = configurationOptions?.modes.find((available) => available === DEFAULT_RUN_MODE)
+    ?? configurationOptions?.modes[0] ?? DEFAULT_RUN_MODE;
+  const configuration = pendingConfiguration ?? { mode, productMode: draft.value.productMode };
   const availableProductModes = configurationOptions?.productModesByMode?.[configuration.mode]
     ?? configurationOptions?.productModes ?? [];
   const configurationLocked = busy || pendingConfiguration !== null;
@@ -208,9 +199,9 @@ function ThreadComposer({
     (reasoningNeedsConfirmation ? "Confirm the reasoning effort for this model before sending." : undefined);
 
   return (
-    <div>
-      {error ? (
-        <ChatErrorNotice
+    <>
+      {!isHidden && error ? (
+        <DesktopErrorNotice
           message={error}
           remediation="Your draft has been kept."
           actionLabel="Provider setup"
@@ -218,6 +209,7 @@ function ThreadComposer({
         />
       ) : null}
       <ChatInputBar
+        renderAttachmentError={(message) => <DesktopErrorNotice message={message} actionLabel="" />}
         workspaceBar={workspaceBar}
         imageDraft={imageDraft}
         isHidden={isHidden}
@@ -225,38 +217,15 @@ function ThreadComposer({
         {...mentions}
         onFileMentionQueryChange={setMentionQuery}
         layout={layout}
+        placeholder="Ask anything. @ files, / commands"
         sessionId={threadId ?? inputDomId}
         input={input}
         onChange={(value) => {
           updateDraft((current) => ({ ...current, input: value }));
           setError(null);
         }}
-        mode={configuration.mode}
-        compactPlanMode
+        attachmentControl="button"
         permissionEnvironment="local"
-        availableModes={configurationOptions?.modes ?? []}
-        onModeChange={
-          configurationLocked || !configurationOptions
-            ? undefined
-            : (mode) => {
-                if (!configurationOptions.modes.includes(mode)) return;
-                updateDraft((current) => {
-                  const allowed = configurationOptions.productModesByMode?.[mode]
-                    ?? configurationOptions.productModes;
-                  const supervised = LocalTurnConfigurationSchema.parse({ mode }).productMode;
-                  return {
-                    ...current,
-                    configurationTouched: true,
-                    configuration: {
-                      ...current.configuration, mode,
-                      productMode: allowed.includes(current.configuration.productMode)
-                        ? current.configuration.productMode
-                        : allowed.includes(supervised) ? supervised : current.configuration.productMode,
-                    },
-                  };
-                });
-              }
-        }
         permissionMode={configuration.productMode}
         availablePermissionModes={availableProductModes}
         onPermissionModeChange={
@@ -268,7 +237,7 @@ function ThreadComposer({
                 updateDraft((current) => ({
                   ...current,
                   configurationTouched: true,
-                  configuration: { ...current.configuration, productMode },
+                  productMode,
                 }));
               }
         }
@@ -398,6 +367,6 @@ function ThreadComposer({
             : undefined
         }
       />
-    </div>
+    </>
   );
 }

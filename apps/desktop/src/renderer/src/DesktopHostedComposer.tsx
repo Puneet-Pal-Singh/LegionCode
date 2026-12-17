@@ -1,6 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
-  ChatErrorNotice,
   ChatInputBar,
   ControlledReasoningEffortPicker,
   captureHostedNativeDraft,
@@ -9,9 +8,10 @@ import {
   type ChatSubmitAttachments,
   type HostedNativeDraft,
 } from "@legioncode/client-ui";
-import { PRODUCT_MODES, RunModeSchema, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
+import { DEFAULT_RUN_MODE, PRODUCT_MODES, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
 import { DesktopHostedModelPicker } from "./DesktopHostedModelPicker";
 import type { useDesktopHostedProviderSettings } from "./useDesktopHostedProviderSettings";
+import { DesktopErrorNotice } from "./DesktopWorkspaceNotices";
 
 export interface DesktopHostedComposerDraft {
   readonly input: string;
@@ -41,7 +41,6 @@ export interface DesktopHostedComposerProps {
   readonly onSubmit: (draft: HostedNativeDraft, selection: BYOKResolution) => Promise<boolean>;
   readonly onFollowUpSubmit?: (draft: HostedNativeDraft, selection: BYOKResolution, delivery: "queue" | "steer") => Promise<boolean>;
 }
-const availableModes = RunModeSchema.options;
 const availablePermissionModes = Object.values(PRODUCT_MODES);
 
 /** Shared composer presentation; the host owns draft persistence, admission and retry identity. */
@@ -73,8 +72,8 @@ export function DesktopHostedComposer({
   const selectedEffort = reasoning && draft.reasoningEffort && draft.reasoningBinding === reasoning.key &&
     reasoning.efforts.includes(draft.reasoningEffort) ? draft.reasoningEffort : undefined;
   const reasoningChanged = Boolean(draft.reasoningEffort && !selectedEffort);
-  const configurationUnavailable = !availableModes.includes(draft.mode) || !availablePermissionModes.includes(draft.productMode)
-    ? "Choose an available mode before sending." : undefined;
+  const configurationUnavailable = !availablePermissionModes.includes(draft.productMode)
+    ? "Choose an available permission level before sending." : undefined;
   const reasoningUnavailable = reasoningChanged
     ? reasoning ? "Confirm the reasoning setting before sending." : "Wait for the selected model reasoning options to be confirmed."
     : undefined;
@@ -86,7 +85,7 @@ export function DesktopHostedComposer({
     if (blocked || submitting.current || (!draft.input.trim() && !attachments?.imageAttachments.length) ||
       (delivery ? !busy || !onFollowUpSubmit : busy)) return false;
     // Freeze the human's draft before any provider request can yield to editing or navigation.
-    const captured = Object.freeze({ ...draft });
+    const captured = Object.freeze({ ...draft, mode: configurationLocked ? draft.mode : DEFAULT_RUN_MODE });
     const capturedImages = Object.freeze((attachments?.imageAttachments ?? []).map((image) => Object.freeze({ ...image })));
     const messageId = crypto.randomUUID();
     const capturedLifetime = lifetime.current;
@@ -124,25 +123,22 @@ export function DesktopHostedComposer({
   };
 
   return <>
-    {!hidden && error ? <ChatErrorNotice message={error.message}
+    {!hidden && error ? <DesktopErrorNotice message={error.message}
       remediation={error.provider ? "Reconnect or select a hosted provider and model, then try again."
         : "Check the task status before retrying. Your existing draft has been kept."}
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
     <ChatInputBar
+      renderAttachmentError={(message) => <DesktopErrorNotice message={message} actionLabel="" />}
       imageDraft={imageDraft}
       workspaceBar={workspaceBar}
       input={draft.input}
       onChange={(input) => { if (!hidden) { onDraftChange({ input }); setError(null); } }}
       sessionId={`${scopeKey}:${inputDomId}`}
       layout={layout}
+      placeholder="Ask anything. @ files, / commands"
       isHidden={hidden}
       viewActive={active}
-      mode={draft.mode}
-      compactPlanMode
-      availableModes={availableModes}
-      onModeChange={locked || hidden ? undefined : (mode) => {
-        if (availableModes.includes(mode)) onDraftChange({ mode });
-      }}
+      attachmentControl="button"
       permissionEnvironment="hosted"
       permissionMode={draft.productMode}
       availablePermissionModes={availablePermissionModes}

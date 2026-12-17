@@ -20,19 +20,22 @@ import type { Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer } from "./DesktopComposer";
+import { DesktopErrorNotice, DesktopNotice } from "./DesktopWorkspaceNotices";
+import type { DesktopProjectChip } from "./DesktopProjectPicker";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
 import {
   useDesktopImagePreviews,
 } from "./useDesktopImagePreviews";
 import { useDesktopConversation } from "./useDesktopConversation";
 import type { DesktopSavedReviewTurn } from "./useDesktopSavedReviewSelection";
-import { useDesktopThreadComposerDraft, type DesktopComposerDraftHandoff } from "./useDesktopComposerDraft";
+import { type DesktopComposerDraftValue, useDesktopThreadComposerDraft, type DesktopComposerDraftHandoff } from "./useDesktopComposerDraft";
 
 export type DesktopExecutionAvailability =
   | { available: true }
   | { available: false; reason: string };
 
 interface Props {
+  localMachine: React.ComponentProps<typeof DesktopComposerWorkspaceBar>["localMachine"];
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
   client: AppServerClient;
@@ -46,7 +49,11 @@ interface Props {
   fileAvailability: { available: true } | { available: false; reason: string };
   projectName?: string;
   onProjectClick?: () => void;
+  renderProjectTrigger?: (unavailableReason?: string) => React.ReactNode;
+  renderProjectPicker?: (reason: string | undefined, chip: DesktopProjectChip) => React.ReactNode;
+  onStartWithoutProject?: (draft: DesktopComposerDraftValue) => void;
   projectChangeUnavailableReason?: string;
+  onArtifactOpen?: (path: string) => void;
   onReviewTurn?: (turn: DesktopSavedReviewTurn) => void;
   onAdmissionConfirmed?: (admission: TurnAdmission) => void;
   draftHandoff?: DesktopComposerDraftHandoff | null;
@@ -63,6 +70,7 @@ export function DesktopConversation(props: Props) {
 }
 
 function SelectedConversation({
+  localMachine,
   active = true,
   onPlacementChange,
   client,
@@ -75,9 +83,13 @@ function SelectedConversation({
   workspaceGrantAt,
   fileAvailability,
   onReviewTurn,
+  onArtifactOpen,
   onAdmissionConfirmed,
   projectName,
   onProjectClick,
+  renderProjectTrigger,
+  renderProjectPicker,
+  onStartWithoutProject,
   projectChangeUnavailableReason,
   draftHandoff,
   providerReady = true,
@@ -127,8 +139,6 @@ function SelectedConversation({
   const draft = useDesktopThreadComposerDraft({
     workspaceId: thread.workspaceId,
     threadId: thread.id,
-    initialConfiguration,
-    configurationOptions,
     handoff: draftHandoff,
   });
   // The visible input leases capture eligibility; this exact conversation owns
@@ -178,9 +188,14 @@ function SelectedConversation({
       return lastUserMessageId ? [[item.turn.id, { rootUserMessageId: item.userMessage.id, lastUserMessageId }]] : [];
     }));
   }, [conversation.admissions, conversation.messagesWindow]);
-  const entries = useMemo(() => buildChatEntries(buildConversationTurns(messages), conversation.projections,
-    conversation.activeProjection?.turnId ?? null, bounds),
-  [messages, conversation.projections, conversation.activeProjection?.turnId, bounds]);
+  const entries = useMemo(() => {
+    // Local's admission records the preceding turn as its parent for normal prompts.
+    // Older lifecycle events also exposed that relationship as a revision.
+    const projections = Object.fromEntries(Object.entries(conversation.projections).map(([id, value]) =>
+      [id, value.revisionOfTurnId ? { ...value, revisionOfTurnId: null } : value]));
+    return buildChatEntries(buildConversationTurns(messages), projections,
+      conversation.activeProjection?.turnId ?? null, bounds);
+  }, [messages, conversation.projections, conversation.activeProjection?.turnId, bounds]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastEntry = entries.at(-1);
   useChatAutoScroll({ activeRun: conversation.executionActive,
@@ -191,14 +206,39 @@ function SelectedConversation({
     scrollRef, historyNavigation: conversation.historyNavigation });
   const showHeroComposer = !conversation.initialLoading &&
     !conversation.hasNewerPages && !conversation.firstPage && entries.length === 0;
-  const recovery = conversation.historyError || conversation.deliveryError ? {
-    label: conversation.deliveryError ? "Check message delivery" : "Retry loading chat",
-    retry: conversation.reload,
-  } : undefined;
   const unavailableArtifact = async (): Promise<never> => {
     throw new Error("This environment does not provide this saved artifact.");
   };
   return (
+    <>
+    {active && showProjectChangeNotice && projectChangeReason ? (
+      <DesktopErrorNotice message={projectChangeReason}
+        remediation="Your current conversation and draft have been kept." actionLabel="" />
+    ) : null}
+    {active && conversation.historyError ? (
+      <DesktopErrorNotice message="Saved chat could not be loaded."
+        actionLabel="Reload saved history" onOpen={conversation.reload} />
+    ) : null}
+    {active && conversation.deliveryError ? (
+      <DesktopErrorNotice message="Message delivery could not be confirmed."
+        remediation="Your draft has been kept. Read saved history to confirm delivery before changing it."
+        actionLabel="Reload saved history" onOpen={conversation.reload} />
+    ) : null}
+    {active && conversation.historicalReplayError ? (
+      <DesktopErrorNotice message={conversation.historicalReplayError}
+        remediation="An earlier turn's workflow is unavailable; the current turn continues independently."
+        actionLabel="Reload saved history" onOpen={conversation.reload} />
+    ) : null}
+    {active && imagePreviews.error ? (
+      <DesktopErrorNotice message={imagePreviews.error}
+        actionLabel="Retry images" onOpen={imagePreviews.retry} />
+    ) : null}
+    {active && !conversation.initialLoading && (conversation.continuation === "reconnecting" || conversation.continuation === "stopped") ? (
+      <DesktopNotice>
+        <ConversationContinuationNotice status={conversation.continuation}
+          error={conversation.continuationError} onRetry={conversation.retry} />
+      </DesktopNotice>
+    ) : null}
     <ChatInterfaceView
       ref={scrollRef}
       workspaceId={thread.workspaceId}
@@ -206,19 +246,17 @@ function SelectedConversation({
       runAttemptId={admission?.runAttemptId ?? null}
       projectName={projectName}
       showProjectChip={false}
+      onArtifactOpen={onArtifactOpen}
+      renderProjectTrigger={renderProjectTrigger ? () => renderProjectTrigger(projectChangeReason) : undefined}
+      welcomeAction={projectName && onStartWithoutProject ? (
+        <button type="button" disabled={Boolean(workspaceControlsReason) || imageDraft.attachments.length > 0}
+          title={workspaceControlsReason ?? (imageDraft.attachments.length ? "Remove attachments before leaving this project." : undefined)}
+          onClick={() => onStartWithoutProject(draft.value)}>or start without a project</button>
+      ) : null}
       onProjectClick={onProjectClick ? chooseProject : undefined}
       showHeroComposer={showHeroComposer}
       showSessionPlaceholder={conversation.initialLoading}
-      placeholderError={
-        conversation.historyError
-          ? {
-              message: "Saved chat could not be loaded.",
-              remediation: "Reload saved history to continue.",
-              actionLabel: "Reload saved history",
-              onOpen: conversation.reload,
-            }
-          : null
-      }
+      showHistoryErrorNotice={false}
       continuation={
         conversation.continuation === "reconnecting" ||
         conversation.continuation === "stopped"
@@ -229,32 +267,10 @@ function SelectedConversation({
       onStopPendingTurn={conversation.stop}
       renderComposer={(layout) => (
         <>
-          {showProjectChangeNotice && projectChangeReason ? (
-            <ChatErrorNotice
-              message={projectChangeReason}
-              remediation="Your current conversation and draft have been kept."
-              actionLabel=""
-            />
-          ) : null}
           {conversation.loading ? (
             <div className="mb-3 [&>.lc-client-screen]:!h-auto [&>.lc-client-screen]:!w-full [&>.lc-client-screen]:!bg-transparent">
               <ClientShellLoading label="Reading saved conversation…" />
             </div>
-          ) : null}
-          {!showHeroComposer && conversation.deliveryError ? (
-            <ChatErrorNotice
-              message="Message delivery could not be confirmed."
-              remediation="Your draft has been kept. Read saved history to confirm delivery before changing it."
-              actionLabel="Reload saved history"
-              onOpen={conversation.reload}
-            />
-          ) : null}
-          {conversation.continuation === "reconnecting" || conversation.continuation === "stopped" ? (
-            <ConversationContinuationNotice
-              status={conversation.continuation}
-              error={conversation.continuationError}
-              onRetry={conversation.retry}
-            />
           ) : null}
           {isApprovalVisible && admission && projection && pendingApproval ? (
             <DesktopApproval
@@ -272,13 +288,14 @@ function SelectedConversation({
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar
                   active={active}
+                  localMachine={localMachine}
                   onPlacementChange={onPlacementChange}
                   scopeKey={`${thread.workspaceId}:${workspaceGrantAt}:${thread.id}`}
                   projectName={projectName}
                   onChooseProject={onProjectClick ? chooseProject : undefined}
+                  renderProjectPicker={renderProjectPicker ? (chip) => renderProjectPicker(projectChangeReason, chip) : undefined}
                   projectUnavailableReason={projectChangeReason}
                   disabledReason={workspaceControlsReason}
-                  recovery={recovery}
                 />
               ) : undefined}
               layout={layout}
@@ -304,7 +321,6 @@ function SelectedConversation({
               onManageModels={onManageModels}
               providerRevision={providerRevision}
               configurationOptions={configurationOptions}
-              initialConfiguration={initialConfiguration}
               pendingConfiguration={conversation.pendingConfiguration}
               pendingSelection={conversation.pendingSelection}
               contextBudget={projection?.contextBudget ?? null}
@@ -315,22 +331,6 @@ function SelectedConversation({
       )}
       debugPanel={
         <>
-          {conversation.historicalReplayError ? (
-            <ChatErrorNotice
-              message={conversation.historicalReplayError}
-              remediation="An earlier turn's workflow is unavailable; the current turn continues independently."
-              actionLabel="Reload saved history"
-              onOpen={conversation.reload}
-            />
-          ) : null}
-          {imagePreviews.error ? (
-            <ChatErrorNotice
-              message={imagePreviews.error}
-              remediation="Retry the authenticated saved image read. Saved references remain unchanged."
-              actionLabel="Retry images"
-              onOpen={imagePreviews.retry}
-            />
-          ) : null}
           {conversation.firstPage ? (
             <ChatErrorNotice
               message="Earlier saved messages are available."
@@ -356,6 +356,17 @@ function SelectedConversation({
       resolveHydratedImageSource={imagePreviews.resolveSource}
       loadArtifactContent={undefined}
       chatEntries={entries}
+      onUserMessageDraft={active && !draft.value.input && imageDraft.attachments.length === 0
+        ? async (content) => {
+          let applied = false;
+          draft.update((current) => {
+            if (current.input) return current;
+            applied = true;
+            return { ...current, input: content };
+          });
+          return applied;
+        }
+        : undefined}
       hydrationStatus={
         conversation.loading
           ? "loading"
@@ -403,5 +414,6 @@ function SelectedConversation({
       lifecycleProjection={projection ?? null}
       pendingWorkflow={conversation.awaitingActiveReplay}
     />
+    </>
   );
 }

@@ -1,14 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import {
-  LocalTurnConfigurationSchema,
-  type LocalTurnConfiguration,
-  type LocalTurnConfigurationOptions,
-} from "@legioncode/sdk";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { LocalTurnConfiguration } from "@legioncode/sdk";
+import { PRODUCT_MODES } from "@repo/shared-types";
 import type { Thread, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 
 export interface DesktopComposerDraftValue {
   readonly input: string;
-  readonly configuration: LocalTurnConfiguration;
+  readonly productMode: LocalTurnConfiguration["productMode"];
   readonly configurationTouched: boolean;
   readonly reasoning?: { readonly modelKey: string; readonly effort: NonNullable<LocalTurnConfiguration["reasoningEffort"]> };
 }
@@ -31,10 +28,8 @@ export interface DesktopComposerDraftHandoff {
   consume(): void;
 }
 
-export function createDesktopComposerDraft(
-  configuration = LocalTurnConfigurationSchema.parse({}),
-): DesktopComposerDraftValue {
-  return { input: "", configuration: { ...configuration }, configurationTouched: false };
+function createDesktopComposerDraft(): DesktopComposerDraftValue {
+  return { input: "", productMode: PRODUCT_MODES.ASK_ALWAYS, configurationTouched: false };
 }
 
 /** Volatile UI draft only. Canonical Thread creation stays with the SDK caller. */
@@ -75,7 +70,7 @@ export function useDesktopComposerDraft() {
       id: ticket.id,
       workspaceId: thread.workspaceId,
       threadId: thread.id,
-      value: { ...value, configuration: { ...value.configuration } },
+      value,
     } : null);
     const next = { id: currentDraft.current.id + 1, value: createDesktopComposerDraft() };
     currentDraft.current = next;
@@ -116,16 +111,11 @@ export function useDesktopComposerDraft() {
 export function useDesktopThreadComposerDraft(input: {
   workspaceId: WorkspaceId;
   threadId: ThreadId;
-  initialConfiguration: LocalTurnConfiguration | null;
-  configurationOptions: LocalTurnConfigurationOptions | null;
   handoff?: DesktopComposerDraftHandoff | null;
 }): DesktopComposerDraftBinding {
   const matchingHandoff = input.handoff?.workspaceId === input.workspaceId &&
     input.handoff.threadId === input.threadId ? input.handoff : null;
-  const initialMode = input.initialConfiguration?.mode ?? (input.configurationOptions
-    ? input.configurationOptions.modes.includes("build") ? "build" : "plan" : undefined);
-  const [value, setValue] = useState<DesktopComposerDraftValue>(() => matchingHandoff?.value ??
-    createDesktopComposerDraft(LocalTurnConfigurationSchema.parse({ mode: initialMode ?? "plan" })));
+  const [value, setValue] = useState(() => matchingHandoff?.value ?? createDesktopComposerDraft());
   const current = useRef(value);
   const active = useRef(true);
   const edited = useRef(false);
@@ -155,12 +145,5 @@ export function useDesktopThreadComposerDraft(input: {
     }
     matchingHandoff.consume();
   }, [matchingHandoff]);
-  useEffect(() => {
-    if (!active.current || adoptedHandoff.current !== null || current.current.configurationTouched || !initialMode) return;
-    if (current.current.configuration.mode === initialMode) return;
-    const next = { ...current.current, configuration: { ...current.current.configuration, mode: initialMode } };
-    current.current = next;
-    setValue(next);
-  }, [initialMode]);
   return useMemo(() => ({ value, update }), [value, update]);
 }
