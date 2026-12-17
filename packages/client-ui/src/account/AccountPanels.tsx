@@ -39,7 +39,7 @@ function Privacy({ id }: { id: string }) {
   </>;
 }
 
-export function AccountPanel({ section }: { section: SettingsSection }) {
+export function AccountPanel({ section, onChooseRepository }: { section: SettingsSection; onChooseRepository?: () => void }) {
   const account = useAppAccount();
   const [pending, setPending] = useState(false);
   const [failure, setFailure] = useState("");
@@ -115,11 +115,13 @@ export function AccountPanel({ section }: { section: SettingsSection }) {
     </>}
     {section === "privacy" && <Privacy id={user.id} />}
     {section === "git" && <>
-      <Row title="GitHub repositories" detail={connected
-        ? "Choose an authorized repository when you add a Cloud project. Local Git uses your existing setup."
+      <Row title="GitHub repositories" detail={hasGitHub && onChooseRepository
+        ? "Choose a GitHub repository to add as a Cloud project."
+        : connected ? "Choose an authorized repository when you add a Cloud project. Local Git uses your existing setup."
         : hasGitHub ? "GitHub is linked for sign-in. To add a Cloud project, allow LegionCode to read and write public and private repositories."
         : "Link GitHub first. You can grant repository access separately."}>
-        {hasGitHub ? action(connected ? "Reauthorize" : "Authorize on GitHub", account.connectGit)
+        {hasGitHub && onChooseRepository ? action("Choose repository", onChooseRepository)
+          : hasGitHub ? action(connected ? "Reauthorize" : "Authorize on GitHub", account.connectGit)
           : action("Link GitHub", () => account.link("github"))}
       </Row>
       {connected && <Row title="Disconnect repositories" detail="Keep GitHub sign-in and agent connections.">

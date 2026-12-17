@@ -94,6 +94,7 @@ function OpenSettings({
     }
   };
   // Preserve links to the old environment page in hosted workspaces.
+  const chooseRepository = environment?.kind === "cloud" ? environment.chooseProject : environment?.chooseRepository;
   const requested = activeSection === "environment" && environment?.kind === "cloud" ? "cloud" : activeSection;
   const section = available(requested) ? requested : "general";
 
@@ -101,7 +102,8 @@ function OpenSettings({
     <SettingsFrame active={section} available={available} view={selected ?? section}
       onSelect={handleSectionSelect} onClose={onClose} onRestoreBrowser={onRestoreBrowser}>
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
-      {account && ["account", "privacy", "cloud", "git"].includes(section) && <AccountPanel section={section} />}
+      {account && ["account", "privacy", "cloud", "git"].includes(section) && <AccountPanel section={section}
+        onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
       {section === "cloud" && <>
         {environment?.kind === "cloud" ? <EnvironmentSettings environment={environment}
           onSelect={handleSectionSelect} onClose={onClose} /> : <div className="lc-catalog-row">

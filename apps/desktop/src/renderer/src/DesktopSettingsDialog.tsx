@@ -30,6 +30,7 @@ import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 interface Props {
   localAgents?: { project: string; open: OpenLocalAgent };
   open: boolean;
+  onChooseRepository: () => void;
   onClose: () => void;
   client: AppServerClient | null;
   ready: boolean;
@@ -54,6 +55,7 @@ interface Props {
 export function DesktopSettingsDialog({
   open,
   localAgents,
+  onChooseRepository,
   onClose,
   client,
   ready,
@@ -166,7 +168,7 @@ export function DesktopSettingsDialog({
         agentConnections={<div ref={mountHarnessSettings} />}
         generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
         environment={{ kind: "local", name: skillsWorkspace?.displayName, status: environment,
-          commandExecution, chooseProject: onChooseWorkspace, openCloud: onOpenCloud }}
+          commandExecution, chooseRepository: onChooseRepository, chooseProject: onChooseWorkspace, openCloud: onOpenCloud }}
         onBrowseWorktrees={onBrowseWorktrees}
         gitAvailable
         terminalAvailable

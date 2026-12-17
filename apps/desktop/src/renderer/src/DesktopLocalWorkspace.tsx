@@ -1307,6 +1307,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       )}
       {settingsTarget !== undefined && <Suspense fallback={null}>
         <DesktopSettingsDialog
+          onChooseRepository={() => navigation.open("cloud", { kind: "picker" })}
           localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
             project: workspace.displayName,
             open: launchAgent,

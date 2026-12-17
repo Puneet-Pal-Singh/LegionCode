@@ -14,6 +14,7 @@ export type SettingsEnvironment = {
   project?: Project;
 } | {
   kind: "local";
+  chooseRepository?: () => void;
   name?: string;
   commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
   openCloud?: () => void;
