@@ -5,6 +5,7 @@ import { isAbsolute } from "node:path";
 import {
   pinHarnessExecutable,
   type HarnessDriver,
+  type HarnessHost,
   type HarnessLiveSession,
 } from "@repo/harness-core/server";
 import {
@@ -32,36 +33,64 @@ import {
 } from "./CodexEventMapper.js";
 import { codexQuestion } from "./CodexQuestionMapper.js";
 import { codexPermission } from "./CodexPermissionMapper.js";
-import { CodexAuthentication } from "./CodexAuthentication.js";
+import {
+  CodexAuthentication,
+  type CodexSelectedApiKeyLease,
+} from "./CodexAuthentication.js";
+
+type CodexOpen = Parameters<HarnessDriver["open"]>[0];
+type CodexDriverOptions = {
+  experimentalQuestions?: boolean;
+  modelProvider?: string;
+  policy?: Readonly<{ id: string; revision: string }>;
+  accountBinding?: Readonly<{
+    instanceId: string;
+    connectionId: string;
+    authOwnerGeneration: number;
+    identityFingerprint: string;
+  }>;
+  apiKeyCustody?: Readonly<{
+    acquire(input: {
+      readonly command: CodexOpen["command"];
+      readonly processGeneration: string;
+      readonly signal: AbortSignal;
+    }): Promise<CodexSelectedApiKeyLease>;
+    /** Prove the exact native PID and private pipe/memory, isolated credentials
+     * and direct OpenAI route before this server can receive a provider key. */
+    assertProtectedServer(input: {
+      readonly command: CodexOpen["command"];
+      readonly host: HarnessHost;
+      readonly nativePid: number;
+      readonly signal: AbortSignal;
+    }): Promise<void>;
+  }>;
+};
+
+const nativeTerminalEvent = z.object({
+  threadId: z.string(),
+  turn: z.object({
+    id: z.string().min(1),
+    status: z.enum(["completed", "interrupted", "failed"]),
+    completedAt: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(8_640_000_000_000)
+      .nullish(),
+  }),
+});
+
+type PendingRequest<T> = T & { readonly background: boolean };
 
 /** Concrete native loop driver; the shared host owns launch policy, delivery journal and process cleanup. */
 export class CodexDriver implements HarnessDriver {
   readonly kind = "codex" as const;
-  private readonly options: Readonly<{
-    experimentalQuestions?: boolean;
-    modelProvider?: string;
-    policy?: Readonly<{ id: string; revision: string }>;
-    accountBinding?: Readonly<{
-      instanceId: string;
-      connectionId: string;
-      authOwnerGeneration: number;
-      identityFingerprint: string;
-    }>;
-  }>;
+  private readonly options: Readonly<CodexDriverOptions>;
   constructor(
     private readonly executable: string,
-    options: {
-      experimentalQuestions?: boolean;
-      modelProvider?: string;
-      policy?: Readonly<{ id: string; revision: string }>;
-      accountBinding?: Readonly<{
-        instanceId: string;
-        connectionId: string;
-        authOwnerGeneration: number;
-        identityFingerprint: string;
-      }>;
-    } = {},
+    options: CodexDriverOptions = {},
   ) {
+    const { apiKeyCustody } = options;
     this.options = Object.freeze({
       ...options,
       ...(options.accountBinding
@@ -70,12 +99,19 @@ export class CodexDriver implements HarnessDriver {
       ...(options.policy
         ? { policy: Object.freeze({ ...options.policy }) }
         : {}),
+      ...(apiKeyCustody
+        ? {
+            apiKeyCustody: Object.freeze({
+              acquire: apiKeyCustody.acquire.bind(apiKeyCustody),
+              assertProtectedServer:
+                apiKeyCustody.assertProtectedServer.bind(apiKeyCustody),
+            }),
+          }
+        : {}),
     });
   }
 
-  async open(
-    input: Parameters<HarnessDriver["open"]>[0],
-  ): Promise<HarnessLiveSession> {
+  async open(input: CodexOpen): Promise<HarnessLiveSession> {
     const { command, host, signal, observe } = input;
     const { selection } = command;
     const settleProtectedProcess = host.settleProtectedProcess?.bind(host);
@@ -116,12 +152,34 @@ export class CodexDriver implements HarnessDriver {
       selection.billingSource !== "subscription"
     )
       throw new Error("Codex selected payer route is unsupported");
+    const apiKeyCustody =
+      selection.billingSource === "api_key" ? this.options.apiKeyCustody : null;
+    let keyLease: CodexSelectedApiKeyLease | null = null;
+    if (selection.billingSource === "api_key") {
+      if (
+        typeof apiKeyCustody?.acquire !== "function" ||
+        typeof apiKeyCustody.assertProtectedServer !== "function"
+      )
+        throw new Error("Codex selected API-key authority unavailable");
+      try {
+        keyLease = await apiKeyCustody.acquire({
+          command,
+          processGeneration: host.processGeneration,
+          signal,
+        });
+      } catch {
+        throw new Error("Codex selected API-key authority unavailable");
+      }
+    }
     const authentication = new CodexAuthentication(
       selection.billingSource,
       this.options.accountBinding.identityFingerprint,
       host.environment,
       this.options.modelProvider ?? "openai",
+      selection,
+      keyLease,
     );
+    await authentication.authorize(signal);
     let binary: Awaited<ReturnType<typeof pinHarnessExecutable>>;
     try {
       binary = await pinHarnessExecutable(
@@ -146,15 +204,18 @@ export class CodexDriver implements HarnessDriver {
     let externalTurnId: string | null = null;
     let startIssued = false;
     let terminal: "completed" | "interrupted" | "failed" | null = null;
+    let foregroundRepliesFenced = false;
     let terminalPayloadFingerprint: string | null = null;
     let fenceAccountUpdates = selection.billingSource === "api_key";
     let initialSubscriptionRead = false;
     let subscriptionReadInvalidated = false;
     let finalOutput = "";
+    const completedAssistantItems = new Map<string, string>();
     let executing = false;
     let pendingBytes = 0;
     let pendingCount = 0;
     let queue = Promise.resolve();
+    let steering = Promise.resolve();
     let resolveTurn!: (id: string) => void;
     let rejectTurn!: (error: Error) => void;
     const turnReady = new Promise<string>((resolve, reject) => {
@@ -171,11 +232,11 @@ export class CodexDriver implements HarnessDriver {
     void done.catch(() => undefined);
     const pendingQuestions = new Map<
       string,
-      ReturnType<typeof codexQuestion>
+      PendingRequest<ReturnType<typeof codexQuestion>>
     >();
     const pendingReplies = new Map<
       string,
-      ReturnType<typeof codexPermission>
+      PendingRequest<ReturnType<typeof codexPermission>>
     >();
     const processLifetime = new AbortController();
     const fail = () => {
@@ -191,6 +252,34 @@ export class CodexDriver implements HarnessDriver {
       void host
         .terminateProcesses({ graceMs: 100, killWaitMs: 1000 })
         .catch(() => undefined);
+    };
+    const authorizeEffect = async (effectSignal: AbortSignal = signal) => {
+      const combined = AbortSignal.any([signal, effectSignal, stopRequest.signal]);
+      const assertOpen = () => {
+        if (
+          stopped ||
+          stopRequest.signal.aborted ||
+          host.mutationsFenced ||
+          combined.aborted
+        )
+          throw new Error("Codex dispatch fenced");
+      };
+      assertOpen();
+      try {
+        const check = await authentication.authorize(combined);
+        return () => {
+          assertOpen();
+          try {
+            check();
+          } catch {
+            fail();
+            throw new Error("Codex selected custody unavailable");
+          }
+        };
+      } catch {
+        if (!stopRequest.signal.aborted && !host.mutationsFenced) fail();
+        throw new Error("Codex selected custody unavailable");
+      }
     };
     // Register cancellation before initialize/open RPC, not after prompt delivery.
     signal.addEventListener("abort", fail, { once: true });
@@ -304,40 +393,35 @@ export class CodexDriver implements HarnessDriver {
         ].includes(method)
       )
         return;
+      const terminalFrame =
+        method === "turn/completed" ? nativeTerminalEvent.safeParse(raw) : null;
+      // Native foreground requests are no longer actionable once their terminal
+      // arrives. Keep their origins for later serverRequest/resolved notifications.
+      if (
+        terminalFrame?.success &&
+        terminalFrame.data.threadId === session?.externalSessionId &&
+        terminalFrame.data.turn.id === externalTurnId
+      )
+        foregroundRepliesFenced = true;
       enqueue(raw, async () => {
-        const identity =
-          method === "turn/completed"
-            ? (() => {
-                const value = z
-                  .object({
-                    threadId: z.string(),
-                    turn: z.object({ id: z.string() }),
-                  })
-                  .parse(raw);
-                return { threadId: value.threadId, turnId: value.turn.id };
-              })()
-            : nativeIdentity.parse(raw);
+        if (terminalFrame && !terminalFrame.success)
+          throw new Error("Invalid Codex terminal event");
+        const identity = terminalFrame
+          ? {
+              threadId: terminalFrame.data.threadId,
+              turnId: terminalFrame.data.turn.id,
+            }
+          : nativeIdentity.parse(raw);
         if (
           !session ||
           identity.threadId !== session.externalSessionId ||
           identity.turnId !== externalTurnId
         )
           throw new Error("Codex event identity mismatch");
-        if (method === "turn/completed") {
-          const turn = z
-            .object({
-              turn: z.object({
-                id: z.string().min(1),
-                status: z.enum(["completed", "interrupted", "failed"]),
-                completedAt: z
-                  .number()
-                  .int()
-                  .nonnegative()
-                  .max(8_640_000_000_000)
-                  .nullish(),
-              }),
-            })
-            .parse(raw).turn;
+        if (terminalFrame) {
+          // The start response and terminal can arrive in the same stdout chunk.
+          foregroundRepliesFenced = true;
+          const { turn } = terminalFrame.data;
           const status = turn.status;
           const payload = HarnessObservationPayloadSchema.parse({
             kind: "external_terminal",
@@ -393,8 +477,6 @@ export class CodexDriver implements HarnessDriver {
           // deduplication receipt and is never retried by this driver.
           terminalPayloadFingerprint = fingerprint;
           terminal = status;
-          pendingReplies.clear();
-          pendingQuestions.clear();
           resolveDone();
           return;
         }
@@ -404,17 +486,38 @@ export class CodexDriver implements HarnessDriver {
           selection.runAttemptId,
           selection.modelId,
         );
-        if (!terminal && payload?.kind === "assistant_text") {
+        if (payload?.kind === "assistant_text") {
           const item = z
             .object({
-              item: z.object({ phase: z.string().nullable().optional() }),
+              item: z.object({
+                id: z.string().min(1),
+                phase: z.string().nullable().optional(),
+              }),
             })
             .parse(raw).item;
-          if (item.phase !== "commentary") {
-            if (finalOutput.length + payload.text.length > 1_048_576)
-              throw new Error("Codex final output overflow");
-            finalOutput += payload.text;
+          // The queue has already verified the original thread and turn. Retain
+          // only fingerprints of their committed items so a replay cannot append twice.
+          const itemFingerprint = createHash("sha256")
+            .update(JSON.stringify([item.phase ?? null, payload.text]))
+            .digest("hex");
+          const previous = completedAssistantItems.get(item.id);
+          if (previous !== undefined) {
+            if (previous !== itemFingerprint)
+              throw new Error("Conflicting Codex assistant item completion");
+            return;
           }
+          if (completedAssistantItems.size >= 4096)
+            throw new Error("Codex assistant item limit exceeded");
+          const contributesToFinal = !terminal && item.phase !== "commentary";
+          if (
+            contributesToFinal &&
+            finalOutput.length + payload.text.length > 1_048_576
+          )
+            throw new Error("Codex final output overflow");
+          await emit(payload);
+          completedAssistantItems.set(item.id, itemFingerprint);
+          if (contributesToFinal) finalOutput += payload.text;
+          return;
         }
         if (payload) await emit(payload);
       });
@@ -441,7 +544,7 @@ export class CodexDriver implements HarnessDriver {
             pendingQuestions.size + pendingReplies.size >= 64
           )
             throw new Error("Codex request overflow");
-          pendingQuestions.set(key, mapped);
+          pendingQuestions.set(key, { ...mapped, background: terminal !== null });
           await emit(mapped.payload);
         });
         return;
@@ -471,7 +574,7 @@ export class CodexDriver implements HarnessDriver {
           pendingQuestions.size + pendingReplies.size >= 64
         )
           throw new Error("Codex request overflow");
-        pendingReplies.set(key, mapped);
+        pendingReplies.set(key, { ...mapped, background: terminal !== null });
         await emit(mapped.payload);
       });
     };
@@ -586,7 +689,22 @@ export class CodexDriver implements HarnessDriver {
         throw new Error("Codex instance home mismatch");
       assertHostDispatch();
       transport.notify("initialized");
-      await authentication.establish(transport);
+      if (apiKeyCustody) {
+        const nativePid = child.nativePid;
+        if (
+          nativePid === undefined ||
+          !Number.isSafeInteger(nativePid) ||
+          nativePid <= 0
+        )
+          throw new Error("Codex protected server identity unavailable");
+        await apiKeyCustody.assertProtectedServer({
+          command,
+          host,
+          nativePid,
+          signal,
+        });
+      }
+      await authentication.establish(transport, await authorizeEffect());
       initialSubscriptionRead = selection.billingSource === "subscription";
       try {
         await verifyPayer();
@@ -612,7 +730,7 @@ export class CodexDriver implements HarnessDriver {
         approvalPolicy: "untrusted" as const,
         approvalsReviewer: "user" as const,
       };
-      assertHostDispatch();
+      (await authorizeEffect())();
       const threadId = command.resumeSession
         ? await native.resume({
             ...common,
@@ -756,9 +874,7 @@ export class CodexDriver implements HarnessDriver {
           execution.signal.addEventListener("abort", fail, { once: true });
           try {
             await verifyPayer();
-            if (stopped || execution.signal.aborted)
-              throw new Error("Codex payer binding fenced");
-            assertHostDispatch();
+            (await authorizeEffect(execution.signal))();
             startIssued = true;
             externalTurnId = await native.start({
               threadId,
@@ -846,30 +962,42 @@ export class CodexDriver implements HarnessDriver {
               if (!stopped && !terminal) await native.interrupt();
               return { accepted: true };
             }
-            assertHostDispatch();
-            if (!externalTurnId || (terminal && control.kind === "steer"))
-              throw new Error("Codex turn unavailable");
             if (control.kind === "steer") {
-              await native.steer({
-                threadId,
-                expectedTurnId: control.expectedExternalTurnId,
-                clientUserMessageId: control.accepted.inputId,
-                input: [
-                  { type: "text", text: control.text, text_elements: [] },
-                ],
+              // Custody checks may resolve out of order. Preserve the order in
+              // which steers reach this session, without putting Stop in this lane.
+              const steered = steering.then(async () => {
+                (await authorizeEffect())();
+                if (!externalTurnId || terminal)
+                  throw new Error("Codex turn unavailable");
+                await native.steer({
+                  threadId,
+                  expectedTurnId: control.expectedExternalTurnId,
+                  clientUserMessageId: control.accepted.inputId,
+                  input: [
+                    { type: "text", text: control.text, text_elements: [] },
+                  ],
+                });
               });
-            } else if (control.kind === "user_input_reply") {
+              steering = steered.catch(() => undefined);
+              await steered;
+              return { accepted: true };
+            }
+            (await authorizeEffect())();
+            if (!externalTurnId) throw new Error("Codex turn unavailable");
+            if (control.kind === "user_input_reply") {
               const handle = pendingQuestions.get(
                 control.reply.replyTo.requestId,
               );
-              if (!handle) throw new Error("Codex question reply unavailable");
+              if (!handle || (foregroundRepliesFenced && !handle.background))
+                throw new Error("Codex question reply unavailable");
               handle.reply(control.reply);
               pendingQuestions.delete(control.reply.replyTo.requestId);
             } else {
               const handle = pendingReplies.get(
                 control.reply.replyTo.requestId,
               );
-              if (!handle) throw new Error("Codex reply unavailable");
+              if (!handle || (foregroundRepliesFenced && !handle.background))
+                throw new Error("Codex reply unavailable");
               handle.reply(control.reply);
               pendingReplies.delete(control.reply.replyTo.requestId);
             }
