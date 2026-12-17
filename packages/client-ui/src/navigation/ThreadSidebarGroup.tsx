@@ -324,7 +324,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                 <button
                   type="button"
                   onClick={props.onShowMore}
-                  className={`flex h-7 items-center gap-1.5 ${(props.showWorkspaceLabel ?? !workspaceSelectionId) ? "pl-2" : "pl-8"} pr-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:text-zinc-200`}
+                  className={`mt-0.5 flex min-h-10 items-center gap-1.5 ${(props.showWorkspaceLabel ?? !workspaceSelectionId) ? "pl-2" : "pl-8"} pr-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:text-zinc-200`}
                 >
                   <span>Show more</span>
                   <ChevronDown size={13} aria-hidden="true" />
