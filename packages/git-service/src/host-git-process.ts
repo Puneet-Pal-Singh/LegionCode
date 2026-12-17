@@ -63,6 +63,11 @@ if request.get("indexFile"):
     environment["GIT_INDEX_FILE"] = request["indexFile"]
 if request.get("readOnlyProbe"):
     environment["GIT_OPTIONAL_LOCKS"] = "0"
+if request.get("reviewedPack"):
+    environment["GIT_NO_LAZY_FETCH"] = "1"
+    environment["GIT_TERMINAL_PROMPT"] = "0"
+    environment["GIT_CONFIG_NOSYSTEM"] = "1"
+    environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
 child = subprocess.Popen(["git", *request["args"]], cwd=request["cwd"], env=environment, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 streams = selectors.DefaultSelector()
 for pipe, target in ((child.stdout, sys.stdout.buffer), (child.stderr, sys.stderr.buffer)):
@@ -70,7 +75,7 @@ for pipe, target in ((child.stdout, sys.stdout.buffer), (child.stderr, sys.stder
     streams.register(pipe, selectors.EVENT_READ, target)
 output_bytes = 0
 output_limit = False
-MAX_OUTPUT_BYTES = 16 * 1024 * 1024
+MAX_OUTPUT_BYTES = (8 if request.get("reviewedPack") else 16) * 1024 * 1024
 deadline = time.monotonic() + request["timeoutMs"] / 1000
 git_status = None
 timed_out = False

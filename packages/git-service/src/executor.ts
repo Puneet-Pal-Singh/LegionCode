@@ -39,6 +39,7 @@ export interface GitCommandExecutor {
 export {
   gitIndexTransactionArgs,
   gitCommandRunnerArgs,
+  gitReviewedPackRunnerArgs,
   gitCommandRunnerEnvironment,
   gitIndexTransactionHostSource,
   parseGitIndexTransactionResult,

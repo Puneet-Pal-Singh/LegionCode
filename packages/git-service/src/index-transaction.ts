@@ -20,6 +20,24 @@ if (input.trustedAuthEnvironment) {
 }
 const environment = prepareEnvironment(process.env, provided);
 delete environment.GIT_INDEX_FILE;
+if (input.reviewedPack) {
+  // Native checkout metadata is protected from the tool process. Refuse any
+  // linked storage or alternate object graph before reading it as the owner.
+  for (const name of [".git", ".git/objects", ".git/objects/info", ".git/objects/pack", ".git/info"]) {
+    try {
+      const stat = fs.lstatSync(path.join(input.cwd, name));
+      if (stat.isDirectory() && stat.uid === 0 && !(stat.mode & 0o022)) continue;
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+    return { exitCode: 1, stdout: "", stderr: "Protected Git pack storage is unavailable" };
+  }
+  for (const name of [".git/objects/info/alternates", ".git/objects/info/http-alternates", ".git/info/grafts"]) {
+    try {
+      const stat = fs.lstatSync(path.join(input.cwd, name));
+      if (!stat.isFile() || stat.uid !== 0 || stat.nlink !== 1 || (stat.mode & 0o022) || stat.size !== 0)
+        return { exitCode: 1, stdout: "", stderr: "Protected Git pack has external dependencies" };
+    } catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
+}
 const deadline = Date.now() + (input.timeoutMs || 30000);
 let quiescenceProven = true;
 // No Mac pre-HEAD hook policy has been proved. Reject before any lock or staging.
@@ -48,15 +66,20 @@ const run = async (args, index, inspection = false, stdin = input.stdin) => {
   }
   if (process.platform !== "linux") return { exitCode: 126, stdout: "", stderr: "Git containment unavailable: canonical OS execution port required" };
   return await new Promise((resolve, reject) => {
-    const wire = { cwd: input.cwd, args: gitArgs, indexFile: index, timeoutMs: remaining, readOnlyProbe: input.readOnlyProbe, trustedAuthEnvironment: environment.GIT_CONFIG_COUNT === "1" };
+    const wire = { cwd: input.cwd, args: gitArgs, indexFile: index, timeoutMs: remaining, readOnlyProbe: input.readOnlyProbe, trustedAuthEnvironment: environment.GIT_CONFIG_COUNT === "1", reviewedPack: input.reviewedPack };
     const child = spawn("python3", ["-I", "-c", linuxSupervisor, JSON.stringify(wire)], {
       cwd: input.cwd, env: environment,
       stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe", "pipe"],
     });
-    if (stdin !== undefined) child.stdin.end(stdin);
+    let inputFailed = false;
+    if (stdin !== undefined) {
+      child.stdin.once("error", () => { inputFailed = true; });
+      child.stdin.end(stdin);
+    }
     let stdout = "", stderr = "", proof = "";
+    const pack = [];
     child.stdio[3].on("data", data => { proof += data; });
-    child.stdout.on("data", data => { stdout += data; });
+    child.stdout.on("data", data => { if (input.reviewedPack) pack.push(data); else stdout += data; });
     child.stderr.on("data", data => { stderr += data; });
     child.once("error", reject);
     // Only the subreaper decides timeout and exits after waitpid reports ECHILD.
@@ -64,7 +87,9 @@ const run = async (args, index, inspection = false, stdin = input.stdin) => {
       if (proof !== "quiescent" && code !== 126) {
         quiescenceProven = false;
         resolve({ exitCode: code || 1, stdout, stderr: "Git descendant quiescence could not be established", indexPublication: "indeterminate" });
-      } else resolve({ exitCode: code ?? 1, stdout, stderr });
+      } else if (inputFailed && code === 0) {
+        resolve({ exitCode: 1, stdout: "", stderr: "Git input did not close cleanly" });
+      } else resolve({ exitCode: code ?? 1, stdout: input.reviewedPack && code === 0 ? Buffer.concat(pack).toString("base64") : stdout, stderr });
     });
   });
 };
@@ -259,11 +284,35 @@ export function gitCommandRunnerArgs(
     throw new Error("Git host runner stdin requires a contained host callback");
   const wire = {
     ...input,
+    reviewedPack: undefined,
     environment: environment.GIT_INDEX_FILE
       ? { GIT_INDEX_FILE: environment.GIT_INDEX_FILE }
       : undefined,
     trustedAuthEnvironment: environment.GIT_CONFIG_COUNT === "1",
   };
+  return gitRunnerArgs(wire);
+}
+
+/** Private original-checkout export, never a general stdin or binary tool. */
+export function gitReviewedPackRunnerArgs(input: {
+  cwd: string; commitSha: string; parentSha: string; timeoutMs: number;
+}): string[] {
+  const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/u;
+  if (!/^\/home\/sandbox\/checkouts\/(?!\.{1,2}$)[A-Za-z0-9_.-]+(?![\s\S])/u.test(input.cwd) ||
+      !oid.test(input.commitSha) || !oid.test(input.parentSha) ||
+      input.commitSha.length !== input.parentSha.length || input.commitSha === input.parentSha ||
+      !Number.isSafeInteger(input.timeoutMs) || input.timeoutMs <= 0 || input.timeoutMs > 30_000)
+    throw new Error("Invalid protected reviewed pack request");
+  return gitRunnerArgs({
+    cwd: input.cwd, timeoutMs: input.timeoutMs, readOnlyProbe: true, reviewedPack: true,
+    args: ["--no-replace-objects", "--git-dir=.git", "-c", "core.hooksPath=/dev/null",
+      "-c", "protocol.allow=never", "pack-objects", "--stdout", "--revs", "--threads=1", "--window=0",
+      "--no-sparse", "--no-use-bitmap-index", "--no-reuse-delta"],
+    stdin: `--shallow ${input.parentSha}\n${input.commitSha}\n^${input.parentSha}\n`,
+  });
+}
+
+function gitRunnerArgs(wire: unknown): string[] {
   const script = GIT_INDEX_TRANSACTION_SCRIPT.replace(
     /^\s*\/\/.*$/gm,
     "",
