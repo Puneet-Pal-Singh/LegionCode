@@ -35,16 +35,15 @@ export function deviceProvidersForCloud({ catalog, savedKeys, device }: {
     device.ids.includes(entry.providerId) && !savedKeys.some(key => key.providerId === entry.providerId));
 }
 
-/** Native confirmation, secret access and the authenticated upload all happen in main. */
+/** Secret access and the authenticated upload all happen in main. */
 type DeviceKeyTarget = DeviceKeyCloudInput["scope"] & Pick<DeviceKeyCloudInput, "workspaceId" | "runId">;
 
-export async function confirmDeviceKeyCopy(binding: DeviceKeyTarget, providerId: string) {
+export async function copyDeviceKeyToCloud(binding: DeviceKeyTarget, providerId: string) {
   const { target, accountId, generation, workspaceId, runId } = binding;
   const receipt = await window.desktop.useDeviceKeyInCloud({
     scope: { target, accountId, generation }, workspaceId, ...(runId ? { runId } : {}),
     providerId, cloudStorageConsent: CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   });
-  if (receipt === null) return null;
   if (receipt.providerId !== providerId || receipt.workspaceId !== workspaceId || !receipt.credentialId)
     throw new Error("The Cloud key did not match the selected workspace and provider.");
   return receipt.credentialId;

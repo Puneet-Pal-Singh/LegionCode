@@ -74,6 +74,18 @@ const BuildInfoSchema = z
   })
   .strict();
 
+// Only a real activation of this provider's Cloud button can authorize one copy.
+// The renderer serializes writes, so a short delay before the IPC call is possible.
+let keyActivation: { provider: string; workspace: string; expires: number } | undefined;
+window.addEventListener("click", event => {
+  if (!event.isTrusted) return;
+  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-cloud-key]") : null;
+  const provider = button?.dataset.cloudKey;
+  const workspace = button?.dataset.cloudWorkspace;
+  keyActivation = provider && workspace && !button?.disabled
+    ? { provider, workspace, expires: performance.now() + 5000 } : undefined;
+}, true);
+
 const desktopApi: DesktopApi = {
   localHooks: command => ipcRenderer.invoke(LOCAL_HOOKS_CHANNEL, command),
   hostedHooks: command => ipcRenderer.invoke(HOSTED_HOOKS_CHANNEL, command),
@@ -110,9 +122,15 @@ const desktopApi: DesktopApi = {
     ipcRenderer.on(TERMINAL_EVENT_CHANNEL, handler);
     return () => ipcRenderer.removeListener(TERMINAL_EVENT_CHANNEL, handler);
   },
-  useDeviceKeyInCloud: async (value) => DeviceKeyCloudReceipt.parse(
-    await ipcRenderer.invoke(DEVICE_KEY_CLOUD_CHANNEL, DeviceKeyCloudRequest.parse(value)),
-  ),
+  useDeviceKeyInCloud: async (value) => {
+    const activation = keyActivation;
+    keyActivation = undefined;
+    const request = DeviceKeyCloudRequest.parse(value);
+    if (!activation || activation.expires < performance.now() ||
+        activation.provider !== request.providerId || activation.workspace !== request.workspaceId)
+      throw new Error("Select Use in Cloud again.");
+    return DeviceKeyCloudReceipt.parse(await ipcRenderer.invoke(DEVICE_KEY_CLOUD_CHANNEL, request));
+  },
   hostedAccount: async (command) => HostedAccountSnapshotSchema.parse(
     await ipcRenderer.invoke(HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema.parse(command)),
   ),

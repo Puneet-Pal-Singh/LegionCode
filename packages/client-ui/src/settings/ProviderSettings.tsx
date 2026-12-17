@@ -144,7 +144,7 @@ export function ProviderSettings({ provider, isVisible, onChooseProject, onAgent
         <strong className="lc-connection-label">{displayName}</strong>
         <button type="button" className="lc-key-action" disabled={pending} aria-label={"Enter another " + displayName + " key"}
           onClick={() => { reset(); onSelect(providerId); }}>Enter another key</button>
-        <button type="button" className="lc-key-action" aria-haspopup="dialog" disabled={pending}
+        <button type="button" className="lc-key-action" disabled={pending} data-cloud-key={providerId} data-cloud-workspace={deviceKeys.workspaceId}
           aria-label={"Use " + displayName + " device key in Cloud"} onClick={() => { reset(); deviceKeys.requestCopy(providerId); }}>
           <Cloud size={14} /> {deviceKeys.pendingProviderId === providerId ? "Connecting…" : "Use in Cloud"}
         </button>

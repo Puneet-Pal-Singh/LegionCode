@@ -549,10 +549,10 @@ handleNativeInvoke(DEVICE_KEY_CLOUD_CHANNEL, async (event, value) => {
   const store = providerCredentialStore;
   const server = hostedAppServer;
   const parent = BrowserWindow.fromWebContents(event.sender);
-  if (!store || !server || !parent || deviceKeyCopyPending) throw new Error("Device key copy unavailable");
+  if (!store || !server || !parent?.isFocused() || deviceKeyCopyPending) throw new Error("Device key copy unavailable");
   deviceKeyCopyPending = true;
   try {
-    return await useDeviceKeyInCloud(value, parent, store, server, owner => {
+    return await useDeviceKeyInCloud(value, store, server, owner => {
       assertTrustedDesktopFrame(event);
       if (event.sender.id !== activeRenderer || isQuitting || shutdownPromise || store !== providerCredentialStore ||
           server !== hostedAppServer || activeProfile?.owner !== owner) throw new Error("Profile changed");

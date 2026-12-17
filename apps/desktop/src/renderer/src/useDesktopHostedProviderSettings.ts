@@ -16,7 +16,7 @@ import { CLOUD_PROVIDER_KEY_STORAGE_CONSENT, type BYOKCredential, type BYOKPrefe
 import type { ProviderSettingsCredential, ProviderSettingsModel, ProviderSettingsPort } from "@legioncode/client-ui";
 import { useForegroundRefresh } from "@legioncode/client-ui";
 import { HostedRequestScopeSchema, type HostedRequestScope } from "../../shared/hosted-request";
-import { confirmDeviceKeyCopy, deviceProvidersForCloud, readDeviceProviders, type DeviceKeyInventory } from "./deviceCloudKeys";
+import { copyDeviceKeyToCloud, deviceProvidersForCloud, readDeviceProviders, type DeviceKeyInventory } from "./deviceCloudKeys";
 
 export type DesktopHostedProviderBinding = HostedRequestScope & {
   workspaceId: string;
@@ -335,9 +335,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       if (!visible.current || expected.snapshot.status !== "ready" ||
           !deviceProvidersForCloud(expected.snapshot).some(item => item.providerId === providerId))
         throw new DOMException("The device key is no longer available.", "AbortError");
-      const credentialId = await confirmDeviceKeyCopy(expected.binding, providerId);
+      const credentialId = await copyDeviceKeyToCloud(expected.binding, providerId);
       requireCurrent(expected);
-      if (credentialId === null) return;
       await reload();
       requireCurrent(expected);
       if (!expected.snapshot.credentials.some(key => key.providerId === providerId && key.credentialId === credentialId))
@@ -421,6 +420,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     status: scope ? snapshot.status : "idle", error: snapshot.error,
     credentialStorage: "cloud",
     deviceKeys: scope && viewActive && snapshot.status === "ready" ? {
+      workspaceId: scope.binding.workspaceId,
       providers: deviceProvidersForCloud(snapshot),
       pendingProviderId: snapshot.copyingProviderId,
       error: snapshot.copyError ?? snapshot.device?.error,

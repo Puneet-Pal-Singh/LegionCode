@@ -12,6 +12,6 @@ export const DeviceKeyCloudRequest = z.object({
   cloudStorageConsent: z.literal(CLOUD_PROVIDER_KEY_STORAGE_CONSENT),
 }).strict();
 export const DeviceKeyCloudReceipt = DeviceKeyCloudRequest.pick({ workspaceId: true, providerId: true })
-  .extend({ credentialId: z.string().uuid() }).nullable();
+  .extend({ credentialId: z.string().uuid() });
 export type DeviceKeyCloudInput = z.input<typeof DeviceKeyCloudRequest>;
 export type DeviceKeyCloudResult = z.output<typeof DeviceKeyCloudReceipt>;
