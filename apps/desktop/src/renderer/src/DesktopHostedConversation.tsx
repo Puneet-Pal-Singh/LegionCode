@@ -407,6 +407,7 @@ export function DesktopHostedConversation({
       {continuation ? <ConversationContinuationNotice status={continuation.status}
         error={controller.continuationError} onRetry={controller.reload} /> : null}
       {approvalVisible && approval && approvalKey ? <ApprovalDock
+        key={approvalKey}
         question={approval.question}
         categoryLabel="Cloud action"
         title={presentation?.title}

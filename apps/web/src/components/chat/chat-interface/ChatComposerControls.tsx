@@ -19,7 +19,7 @@ import { ApprovalDock } from "@legioncode/client-ui";
 import { WebChatInputBar as ChatInputBar } from "../WebChatInputBar";
 import type { ContextBudgetSnapshot, UsageCostSnapshot } from "@legioncode/sdk";
 
-import { buildApprovalCategoryLabel, buildApprovalQuestion } from "./approvalLabels";
+import { buildApprovalCategoryLabel } from "./approvalLabels";
 
 export type ComposerLayout = "docked" | "hero";
 
@@ -109,7 +109,8 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
       {props.approval.pending ? (
         <div className="max-h-[min(50dvh,28rem)] overflow-y-auto overscroll-contain">
           <ApprovalDock
-            question={buildApprovalQuestion(props.approval.pending)}
+            key={props.approval.pending.actionFingerprint}
+            question={props.approval.pending.reason}
             categoryLabel={buildApprovalCategoryLabel(props.approval.pending)}
             title={props.approval.pending.title}
             command={props.approval.pending.command}
