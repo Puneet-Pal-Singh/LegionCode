@@ -130,6 +130,13 @@ export function useWebComposerProviderControls({
           openRequest={openRequest}
           catalog={catalog}
           credentials={credentials}
+          hasSavedProviders={savedKeys.length > 0}
+          onRefreshProviders={store.refreshProviders}
+          emptyProviderMessage={
+            status === "error" ? "Couldn’t load Cloud providers. Reopen the picker to retry."
+              : status === "idle" ? "Choose a Cloud project to load providers."
+              : "Connect a provider here, or choose Use in Cloud in Desktop’s provider settings."
+          }
           providerModels={providerModels}
           visibleModelIds={visibleModelIds}
           selectedProviderId={selectedProviderId}

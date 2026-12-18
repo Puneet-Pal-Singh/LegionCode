@@ -44,6 +44,7 @@ import { isCanonicalRunId } from "../lib/run-id.js";
  */
 type UseProviderStoreResult = ProviderStoreState & {
   bootstrap: () => Promise<void>;
+  refreshProviders: () => Promise<void>;
   credentialScopeKey?: string;
   connectCredential: (req: ConnectCredentialRequest) => Promise<void>;
   disconnectCredential: (credentialId: string) => Promise<void>;
@@ -116,13 +117,13 @@ export function useProviderStore(
   }, [credentialScope]);
 
   const refresh = useCallback(async () => {
-    if (!accountId || !workspaceIdOverride || store.getActiveWorkspaceId() !== workspaceIdOverride) return;
+    if (!accountId || !workspaceId || store.getActiveWorkspaceId() !== workspaceId) return;
     try {
       await store.bootstrap(accountId);
     } catch {
       // The store publishes the scoped error to Settings and the composer.
     }
-  }, [accountId, store, workspaceIdOverride]);
+  }, [accountId, store, workspaceId]);
   useForegroundRefresh({ enabled: Boolean(accountId && workspaceIdOverride), refresh });
 
   useEffect(() => {
@@ -233,6 +234,7 @@ export function useProviderStore(
     ...scopedState,
     credentialScopeKey: credentialScope ? JSON.stringify(credentialScope) : undefined,
     bootstrap,
+    refreshProviders: refresh,
     connectCredential,
     disconnectCredential,
     validateCredential,
