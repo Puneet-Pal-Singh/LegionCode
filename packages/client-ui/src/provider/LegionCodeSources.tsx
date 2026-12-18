@@ -17,12 +17,12 @@ interface SourceGroupProps {
 export function LegionCodeSources({
   sources, active, selected, disabled, buttonClass, onBrowse,
 }: SourceGroupProps) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(true);
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const providers = sources.filter(entry => entry.providerId !== AXIS_PROVIDER_ID);
   const current = providers.find(entry => entry.providerId === selected);
-  const open = expanded && active && providers.length > 0;
+  const open = expanded && providers.length > 0;
 
   function collapse() {
     setExpanded(false);
@@ -53,13 +53,13 @@ export function LegionCodeSources({
       }
     }}>
     <button type="button" ref={trigger} className={buttonClass}
-      aria-label="LegionCode providers" title={open ? "Collapse providers" : active && current ? "LegionCode · " + current.displayName : "LegionCode providers"}
+      aria-label="LegionCode providers" title={active && open ? "Collapse providers" : active && current ? "LegionCode · " + current.displayName : "LegionCode providers"}
       aria-expanded={providers.length ? open : undefined} aria-controls={open ? id : undefined}
       aria-pressed={active && !(open && current)} disabled={disabled}
       onClick={() => {
-        if (open) return collapse();
+        if (active && open) return collapse();
         if (!active || !providers.length) onBrowse(null);
-        setExpanded(providers.length > 0);
+        setExpanded(true);
       }}>
       <LegionCodeMark className={providers.length ? "size-5 -translate-y-0.5" : "size-5"} />
       {providers.length > 0 && <ChevronDown className="lc-source-chevron" size={10} aria-hidden />}

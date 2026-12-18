@@ -52,7 +52,7 @@ Open the environment summary and select a repository under **Changes** to compar
 
 To continue a Desktop chat in the other location, type `/handoff` and review the selected history. Open the matching project, insert the text into an empty draft and add your next request. This moves conversation context only. Check the branch and working tree separately.
 
-In the model picker, expand **LegionCode** below Favorites to see connected providers. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
+When you open the model picker, connected providers appear under **LegionCode** below Favorites. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
 
 On Web and Desktop, choose **+** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
 
