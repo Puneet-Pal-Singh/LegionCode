@@ -23,6 +23,7 @@ import {
   WorkspaceSelectionService,
   toConfigurationView,
 } from "../../services/workspaces/WorkspaceSelectionService";
+import { changeCloudEnvironment, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
 import { withWorkspaceRepository } from "../../services/workspaces/WorkspacePersistenceFactory";
 
 export function listHostedWorkspaces(env: Env, userId: string) {
@@ -129,7 +130,10 @@ async function readConfiguration(
       repository,
     ).getConfiguration(userId, params.workspaceId);
     if (!configuration) throw workspaceNotFound();
-    return toConfigurationView(configuration);
+    const view = toConfigurationView(configuration);
+    return params.includeEnvironments
+      ? { ...view, catalog: await readCloudEnvironments(env, userId) }
+      : view;
   });
 }
 
@@ -198,6 +202,18 @@ async function updateConfiguration(
         "GITHUB_UNAVAILABLE",
         true,
       );
+    }
+    if (params.patch.environmentChange) {
+      if (params.expectedVersion !== current.version) {
+        throw new AppServerOperationError(409, "conflict", "Project changed. Reload before saving again.");
+      }
+      try {
+        const catalog = await changeCloudEnvironment(env, userId, auth.client, params.patch.environmentChange);
+        return { ...toConfigurationView(current), catalog };
+      } catch (error) {
+        if (error instanceof GitHubAPIError) throw mapWorkspaceGitHubValidationError(error);
+        throw error;
+      }
     }
     const result = await service.updateConfiguration({
       ...params,

@@ -28,7 +28,7 @@ export async function cleanDeletedAccounts(env: Env, owner?: string) {
           }
           if (object) await bucket.delete(key);
         } else {
-          for (const namespace of ["chat-media", "edit-artifacts", "resume-workspace-snapshots"]) {
+          for (const namespace of ["cloud-environments", "chat-media", "edit-artifacts", "resume-workspace-snapshots"]) {
             await clearPrefix(bucket, namespace + "/" + encodeURIComponent(job.owner) + "/");
           }
         }
