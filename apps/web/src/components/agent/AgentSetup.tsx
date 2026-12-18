@@ -15,7 +15,6 @@ import { useGitHubTree } from "../layout/workspace/useGitHubTree";
 import { useFileLoader } from "../layout/workspace/useFileLoader";
 import type { FileExplorerHandle } from "../FileExplorer";
 import {
-  CloudEnvironments,
   type EnvironmentProject,
   ConversationHero,
   useChatImageAttachmentDraft,
@@ -199,13 +198,8 @@ export function AgentSetup({
                   scopeKey={projectScope}
                   projectName={repo?.name}
                   renderProjectTrigger={renderProjectTrigger}
-                  branchControl={hasRepositoryContext ? (
-                    <>
-                      <ChatBranchSelector onBranchSelect={onBranchSelect} />
-                      {environmentProject && <CloudEnvironments project={environmentProject}
-                        composer={{ input: task, onChange: setTask }} />}
-                    </>
-                  ) : null}
+                  environments={environmentProject ? { project: environmentProject, composer: { input: task, onChange: setTask } } : undefined}
+                  branchControl={hasRepositoryContext ? <ChatBranchSelector onBranchSelect={onBranchSelect} /> : null}
                 />
               }
             />

@@ -227,6 +227,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
       composer={{ input: draft.input, messages, onChange: input => changeDraft({ input }),
         disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) }} />;
   const renderWorkspaceBar = (locked = false) => <ComposerWorkspaceBar scopeKey={viewKey}
+    environments={active && workspaceClient && workspaceId ? { project: { client: workspaceClient, workspaceId, scopeKey: viewKey },
+      composer: { input: draft.input, onChange: input => changeDraft({ input }),
+        disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) } } : undefined}
     branchControl={<>{active && project && metadataClient && !sessions.pendingCreation && !sessions.mutating &&
       <DesktopBranchPicker key={welcomeComposerKey} branch={project.selectedBranch}
         load={async () => {
@@ -235,7 +238,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         }}
         onSelect={selectedBranch => navigate(() => void perform(() => sessions.selectWorkspace({
           repository: { owner: project.repository.owner, name: project.repository.name }, selectedBranch,
-        })))} />}{renderEnvironment(locked)}</>}
+        })))} />}</>}
     renderProjectTrigger={trigger => (
       <ProjectChooser key={viewKey} currentProject={workspaceId ?? undefined}
         projects={sessions.workspaces.filter(item => item.workspace.status === "active")
