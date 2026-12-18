@@ -73,6 +73,10 @@ export function setupRequest(draft: CloudEnvironmentDefinition) {
 // A reply can propose text for review. It cannot set repository access, save,
 // publish, authorize execution, or act as evidence that a command succeeded.
 export function setupSuggestion(messages: readonly SetupMessage[] | undefined, draft: CloudEnvironmentDefinition) {
+  const first = messages?.find(message => message.role === "user")?.content;
+  // A proposal belongs to the original setup request and its ordered repository list.
+  const header = setupRequest(draft).split("\n", 2).join("\n");
+  if (!first?.startsWith(header + "\n")) return;
   const last = messages?.at(-1);
   if (last?.role !== "assistant" || typeof last.content !== "string") return;
   const tail = last.content.slice(-24000).trimEnd();

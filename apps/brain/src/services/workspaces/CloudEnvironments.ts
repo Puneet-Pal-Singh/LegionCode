@@ -83,7 +83,7 @@ export async function changeCloudEnvironment(
         const snapshot = await buildEnvironment(env, userId, { ...draft, installScript: "", startInstructions: "" }, branch);
         const sameRevision = (await bucket.head(key))?.etag === etag;
         const written = sameRevision && await bucket.put(chatSnapshotKey(userId, change.sessionId), JSON.stringify(snapshot),
-          { onlyIf: { etagDoesNotMatch: "*" } });
+          { onlyIf: { etagDoesNotMatch: "*" }, customMetadata: { setupEnvironmentId: existing.id } });
         if (!written) {
           await bucket.delete(archivePrefix(userId) + snapshot.id + ".tar.zst");
           throw conflict("The draft changed or that chat already has a checkout. Reload to create a new setup chat.");
