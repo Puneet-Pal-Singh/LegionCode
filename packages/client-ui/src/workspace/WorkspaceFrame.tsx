@@ -1,3 +1,4 @@
+import { InspectionContext, useCloudInspection, type CheckoutInspector } from "./CloudInspection.js";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { WorkspaceSidebarToggle } from "./WorkspaceSidebarToggle.js";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
@@ -7,6 +8,7 @@ import { WorkspaceSummaryOverlay, WorkspaceSummaryProvider } from "./WorkspaceSu
 const COMPACT_WORKSPACE_QUERY = "(max-width: 1023px)";
 
 export interface WorkspaceFrameProps {
+  inspector?: CheckoutInspector;
   sidebar: ReactNode;
   topBar: ReactNode;
   children: ReactNode;
@@ -37,6 +39,7 @@ function useCompactWorkspaceLayout(): boolean {
 
 /** Responsive shared application frame. Platform entries supply the content slots. */
 export function WorkspaceFrame({
+  inspector,
   sidebar,
   topBar,
   children,
@@ -118,11 +121,13 @@ export function WorkspaceFrame({
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [isCompact, isSidebarOpen]);
 
+  const inspection = useCloudInspection(inspector);
   const isModalOpen = isCompact && isSidebarOpen;
   const panelStyle: (CSSProperties & { "--lc-workspace-panel-width"?: string }) | undefined =
     rightPanelWidth === undefined ? undefined : { "--lc-workspace-panel-width": `${rightPanelWidth}px` };
 
   return (
+    <InspectionContext.Provider value={inspection.value}>
     <WorkspaceSummaryProvider>
     <div className={`lc-workspace-frame${className ? ` ${className}` : ""}`} style={panelStyle}>
       <div
@@ -158,15 +163,17 @@ export function WorkspaceFrame({
           ) : null}
           {topBar}
         </div>
-        <div className={`lc-workspace-body${rightPanel && rightPanelVisible ? " lc-workspace-body-with-panel" : ""}`}>
+        <div className={`lc-workspace-body${rightPanel && rightPanelVisible && !inspection.view ? " lc-workspace-body-with-panel" : ""}`}>
           <main className="lc-workspace-content">{children}</main>
           {rightPanel ? (
-            <aside className="lc-workspace-right-panel" aria-label={rightPanelLabel} hidden={!rightPanelVisible}>{rightPanel}</aside>
+            <aside className="lc-workspace-right-panel" aria-label={rightPanelLabel} hidden={!rightPanelVisible || Boolean(inspection.view)}>{rightPanel}</aside>
           ) : null}
         </div>
         <WorkspaceSummaryOverlay />
       </div>
+      {inspection.view}
     </div>
     </WorkspaceSummaryProvider>
+    </InspectionContext.Provider>
   );
 }
