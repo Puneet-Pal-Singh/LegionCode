@@ -1410,7 +1410,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           }}
           client={appServerClient}
           ready={sdkReady}
-          environment={environment ?? undefined}
           commandExecution={commandExecution}
           skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
           harnessScope={harnessScope}

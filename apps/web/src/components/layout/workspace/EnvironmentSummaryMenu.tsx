@@ -21,7 +21,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   return (
     <SharedEnvironmentSummaryMenu
       {...props}
-      onOpenEnvironment={() => dispatchOpenSettingsDialog("environment")}
+      onOpenEnvironment={() => dispatchOpenSettingsDialog("cloud")}
       renderBranchPanel={repo && onBranchChange ? (panel) => (
         <SummaryBranchPanel
           key={JSON.stringify([accountId, repo.owner.login, repo.name])}

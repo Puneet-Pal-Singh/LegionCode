@@ -6,6 +6,7 @@ import { CloudEnvironmentDetails } from "./CloudEnvironmentDetails.js";
 import { EnvironmentSettings, type SettingsEnvironment } from "./EnvironmentSettings.js";
 import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountPanel } from "../account/AccountPanels.js";
+import { LocalExecutionDetails } from "../environment/LocalExecutionDetails.js";
 import { SettingsFrame } from "./SettingsFrame.js";
 import { ProviderSettings } from "./ProviderSettings.js";
 import { ModelSettings } from "./ModelSettings.js";
@@ -78,7 +79,6 @@ function OpenSettings({
 
   const available = (section: SettingsSection): boolean => {
     switch (section) {
-      case "environment": return environment?.kind === "local";
       case "computer":
       case "cloud": return Boolean(environment || account);
       case "privacy":
@@ -95,10 +95,8 @@ function OpenSettings({
       default: return true;
     }
   };
-  // Preserve links to the old environment page in hosted workspaces.
   const chooseRepository = environment?.kind === "cloud" ? environment.chooseProject : environment?.chooseRepository;
-  const requested = activeSection === "environment" && environment?.kind === "cloud" ? "cloud" : activeSection;
-  const section = available(requested) ? requested : "general";
+  const section = available(activeSection) ? activeSection : "general";
 
   return createPortal(
     <SettingsFrame active={section} available={available} view={selected ?? section}
@@ -131,8 +129,11 @@ function OpenSettings({
         </div>}
         <Preferences section="cloud" desktop={Boolean(browserContent)} />
       </>}
-      {section === "environment" && environment && <EnvironmentSettings environment={environment}
-        onSelect={handleSectionSelect} onClose={onClose} />}
+      {section === "terminal" && environment?.kind === "local" && environment.commandExecution &&
+        <details className="lc-preference-group">
+          <summary className="cursor-pointer text-sm font-medium text-zinc-200">Local command access</summary>
+          <LocalExecutionDetails commandExecution={environment.commandExecution} />
+        </details>}
       {section === "browser" && browserContent}
       {section === "shortcuts" && <Shortcuts skills={available("skills")} openChat={() => handleSectionSelect("chat")} />}
       {(section === "chat" || section === "handoffs" || section === "files" || section === "git" || section === "terminal" ||
