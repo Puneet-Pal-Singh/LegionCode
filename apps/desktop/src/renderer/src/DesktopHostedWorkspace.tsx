@@ -301,7 +301,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   return <>
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
-      <WorkspaceFrame className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
+      <WorkspaceFrame inspector={active && workspaceClient && session?.repository ? {
+          client: workspaceClient, account: accountKey, sessionId: session.id, repository: session.repository, runId: runId ?? undefined,
+        } : undefined} className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
         sidebar={<DesktopProjectSidebar location="cloud" localMachineName={build.machineName} visible={active && sidebarOpen} width={320}
           mutationError={actionError === sessions.error ? undefined : actionError ?? undefined}
@@ -323,7 +325,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
             archive: async () => { await sessions.archiveSession(actualSession.id); },
           } : undefined}
           actions={<>
-          {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
+          {active && session && (runId || session.repository) ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
             location={{ kind: "cloud", name: sessions.workspaces.find(entry => entry.workspace.id === workspaceId)?.workspace.name.trim()
               || session.repository || "Cloud" }}
             onOpenEnvironment={() => setSettings("environment")}
@@ -339,7 +341,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           onShow={() => setRightOpen(true)}
           onResize={(width) => setRightWidth(clampRightSidebarWidth(width))} /> : undefined}
         rightPanelVisible={rightOpen} rightPanelWidth={rightWidth} rightPanelLabel="Right sidebar">
-        <WorkspaceSummaryLayout>
+        <WorkspaceSummaryLayout allowInline={false}>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="mx-auto max-h-[40%] w-full max-w-4xl shrink-0 space-y-2 overflow-y-auto px-3 pt-3 empty:hidden sm:px-6">
               {cloudError ? <ChatErrorNotice message={cloudError}

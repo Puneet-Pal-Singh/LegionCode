@@ -38,7 +38,6 @@ import type {
 } from "../../lib/initial-prompt-submission";
 import { useCompletedTurnReview } from "@legioncode/client-ui";
 import { buildHookSettingsAuditReadModel, type HookSettingsAuditReadModel } from "@legioncode/sdk";
-import { useWorkspaceViewport } from "../../hooks/useWorkspaceViewport";
 import type { SavedChatSourcesProjection } from "../../lib/saved-chat-sources";
 
 interface WorkspaceProps {
@@ -115,7 +114,6 @@ export function Workspace({
   const isSessionPersisted = isSessionPersistenceReady(
     sessionPersistenceStatus,
   );
-  const { isCompact } = useWorkspaceViewport();
   const explorerRef = useRef<FileExplorerHandle>(null);
   const sandboxId = sessionId;
   const [dismissedCommitRequestId, setDismissedCommitRequestId] = useState<
@@ -535,7 +533,7 @@ export function Workspace({
       >
         <div className="ui-center-surface flex min-h-0 flex-1 overflow-hidden relative">
           {/* Measure only the chat area after the real review pane takes its space. */}
-          <WorkspaceSummaryLayout allowInline={!isCompact || !panel.visible}>
+          <WorkspaceSummaryLayout allowInline={false}>
           <main className="ui-center-surface relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
             {initialPromptSubmission &&
             initialPromptSubmission.status === "failed" ? (

@@ -779,7 +779,7 @@ function AppContent() {
   );
 
   const environmentSummary = activeSession &&
-    (activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity)
+    (activeSession.repository || activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity)
     ? {
         repo:
           !isWorkspaceContextRepairing && hasMatchingActiveWorkspaceContext
@@ -940,6 +940,10 @@ function AppContent() {
       environment={environment.status === "ready" ? undefined : environment}
     >
       <WorkspaceFrame
+        inspector={hostedContext && activeSession?.repository && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
+          client: hostedContext.client, account: hostedContext.userId, sessionId: activeSession.id,
+          repository: activeSession.repository, runId: activeSession.activeRunId || activeSession.latestRunId || undefined,
+        } : undefined}
         rightPanel={<div ref={setPanelTarget} className="flex min-h-0" />}
         rightPanelVisible={panel.visible}
         rightPanelWidth={rightSidebarWidth}
