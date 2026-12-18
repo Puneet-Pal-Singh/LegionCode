@@ -1,6 +1,5 @@
 import { motion } from "framer-motion";
 import { WorkspaceReviewControls, WorkspaceTopBar } from "@legioncode/client-ui";
-import { OpenDropdown } from "../navigation/OpenDropdown";
 import { GitHubLoginButton } from "../auth/GitHubLoginButton";
 import { privateChatLink } from "../../lib/privateChatLink";
 import type { AgentSession } from "../../types/session";
@@ -8,7 +7,6 @@ import { TopEnvironmentSummary } from "../navigation/TopEnvironmentSummary";
 import type { TopEnvironmentSummaryProps } from "../navigation/TopEnvironmentSummary";
 
 interface TopNavBarProps {
-  onOpenIde?: (ide: string) => void;
   isRightSidebarOpen?: boolean;
   onToggleRightSidebar?: () => void;
   threadTitle?: string;
@@ -21,7 +19,6 @@ interface TopNavBarProps {
   isAuthenticated?: boolean;
   onConnectGitHub?: () => void;
   environmentSummary?: TopEnvironmentSummaryProps;
-  isMobile?: boolean;
 }
 
 export function TopNavBar(props: TopNavBarProps) {
@@ -53,23 +50,19 @@ export function TopNavBar(props: TopNavBarProps) {
 
 function TopNavActions({
   activeSession,
-  onOpenIde,
   isRightSidebarOpen = false,
   onToggleRightSidebar,
   isAuthenticated = false,
   onConnectGitHub,
   environmentSummary,
-  isMobile = false,
 }: Pick<
   TopNavBarProps,
   | "activeSession"
-  | "onOpenIde"
   | "isRightSidebarOpen"
   | "onToggleRightSidebar"
   | "isAuthenticated"
   | "onConnectGitHub"
   | "environmentSummary"
-  | "isMobile"
 >) {
   return (
     <div
@@ -82,9 +75,6 @@ function TopNavActions({
           size="sm"
           variant="secondary"
         />
-      ) : null}
-      {!isMobile ? (
-        <OpenDropdown onSelect={onOpenIde} disabled={!onOpenIde} />
       ) : null}
       {environmentSummary ? (
         <TopEnvironmentSummary key={activeSession?.id} {...environmentSummary} />

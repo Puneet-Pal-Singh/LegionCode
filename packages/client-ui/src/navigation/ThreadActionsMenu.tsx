@@ -18,10 +18,11 @@ export interface ThreadActions {
 type Page = "main" | "copy" | "rename" | "archive" | "unpin" | "share";
 type MenuAction = { label: string; icon: LucideIcon; shortcut?: string; next?: Page; run?: () => void | Promise<void> };
 
-export function ThreadActionsMenu({ title, actions, sidebar = false, onToggle }: {
+export function ThreadActionsMenu({ title, actions, sidebar = false, share = false, onToggle }: {
   title: string;
   actions: ThreadActions;
   sidebar?: boolean;
+  share?: boolean;
   onToggle?: (open: boolean) => void;
 }) {
   const { id, platform, pinned, link, unavailable, rename, togglePin, archive } = actions;
@@ -92,18 +93,18 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, onToggle }:
   };
   const isMenu = page === "main" || page === "copy";
   return <>
-    <button type="button" ref={trigger} aria-label={sidebar ? "More actions for " + title : "Chat actions for " + title}
-      aria-expanded={open} aria-controls={open ? menuId : undefined} aria-haspopup="menu" title={title}
+    <button type="button" ref={trigger} aria-label={share ? "Share private link" : sidebar ? "More actions for " + title : "Chat actions for " + title}
+      aria-expanded={open} aria-controls={open ? menuId : undefined} aria-haspopup={share ? "dialog" : "menu"} title={share ? "Share private link" : title}
       onClick={() => {
         if (open) return close();
         setError("");
-        setPage("main");
+        setPage(share ? "share" : "main");
         onToggle?.(true);
       }}
-      className={sidebar ? "grid size-7 place-items-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-white" :
+      className={share ? "grid size-9 shrink-0 place-items-center rounded-full text-zinc-300 hover:bg-white/10 aria-expanded:bg-white/10" : sidebar ? "grid size-7 place-items-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-white" :
         "flex h-[33px] min-w-0 max-w-full items-center gap-2 px-[10px] text-zinc-100 hover:bg-white/10 aria-expanded:bg-white/10 " +
           (web ? "rounded-[8px] text-[1.12rem]" : "rounded-full text-[1rem]")}>
-      {sidebar ? <MoreHorizontal size={16} /> : <><span dir="auto" className="truncate">{title}</span><ChevronDown size={14} className="shrink-0" /></>}
+      {share ? <Share size={16} /> : sidebar ? <MoreHorizontal size={16} /> : <><span dir="auto" className="truncate">{title}</span><ChevronDown size={14} className="shrink-0" /></>}
     </button>
     {open && createPortal(
       <div id={menuId} ref={panel} role={isMenu ? "menu" : "dialog"} aria-label="Chat actions"
@@ -114,7 +115,7 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, onToggle }:
           if (event.key === "Escape" || (event.key === "ArrowLeft" && page === "copy")) {
             event.stopPropagation();
             event.preventDefault();
-            if (page !== "main") { setPage("main"); setError(""); }
+            if (!share && page !== "main") { setPage("main"); setError(""); }
             else { close(); trigger.current?.focus(); }
             return;
           }

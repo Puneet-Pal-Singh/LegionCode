@@ -233,7 +233,6 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   flex: 0 0 3rem;
   align-items: center;
   gap: 0.5rem;
-  border-bottom: 1px solid var(--lc-color-border);
   background: var(--lc-color-surface);
   padding: 0 0.625rem;
 }

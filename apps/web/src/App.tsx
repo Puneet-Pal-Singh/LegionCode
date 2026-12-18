@@ -450,7 +450,7 @@ function AppContent() {
 
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
-  const { isCompact, isMobile } = useWorkspaceViewport();
+  const { isCompact } = useWorkspaceViewport();
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(() => {
     return localStorage.getItem("legioncode_right_sidebar_open") === "true";
   });
@@ -1045,7 +1045,6 @@ function AppContent() {
               isAuthenticated={isAuthenticated}
               onConnectGitHub={login}
               environmentSummary={environmentSummary}
-              isMobile={isMobile}
             />
           </>
         }
