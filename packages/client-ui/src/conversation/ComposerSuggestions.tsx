@@ -1,3 +1,4 @@
+import { layoutRect, layoutScale, layoutViewport } from "../layoutGeometry.js";
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { getVisibleViewportBounds } from "../hooks/useViewportPopoverPosition.js";
@@ -19,8 +20,8 @@ export function ComposerSuggestions({ anchor, id, label, activeId, loading, chil
     const surface = anchor.current;
     if (!surface) return;
     const update = () => {
-      const rect = surface.getBoundingClientRect();
-      const viewport = getVisibleViewportBounds();
+      const rect = layoutRect(surface);
+      const viewport = getVisibleViewportBounds(layoutScale());
       const inset = Math.min(20, rect.width * 0.03);
       const left = Math.max(viewport.left + 8, rect.left + inset);
       const right = Math.min(viewport.right - 8, rect.right - inset);
@@ -31,7 +32,7 @@ export function ComposerSuggestions({ anchor, id, label, activeId, loading, chil
       setPosition({
         left, width: Math.max(0, right - left), maxHeight: Math.min(307, Math.max(0, room)),
         visibility: room < 32 || right <= left ? "hidden" : "visible",
-        ...(flip ? { top: rect.bottom - 1 } : { bottom: window.innerHeight - rect.top - 1 }),
+        ...(flip ? { top: rect.bottom - 1 } : { bottom: layoutViewport().height - rect.top - 1 }),
       });
     };
     update();

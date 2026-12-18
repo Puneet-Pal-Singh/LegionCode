@@ -1,3 +1,4 @@
+import { layoutRect, layoutViewport } from "../layoutGeometry.js";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   AlertCircle,
@@ -590,15 +591,15 @@ function ThreadSidebarRow({
       }
     }
     const updatePosition = (): void => {
-      const rect = rowRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const bounds = detailsRef.current?.getBoundingClientRect();
-      if (!bounds) return;
-      const beside = rect.right + 4 + bounds.width <= window.innerWidth - 8;
-      const left = beside ? rect.right + 4 : Math.max(8, window.innerWidth - bounds.width - 8);
-      const anchor = beside ? rect.top : rect.bottom + 4 + bounds.height <= window.innerHeight - 8
+      if (!rowRef.current || !detailsRef.current) return;
+      const rect = layoutRect(rowRef.current);
+      const bounds = layoutRect(detailsRef.current);
+      const viewport = layoutViewport();
+      const beside = rect.right + 4 + bounds.width <= viewport.width - 8;
+      const left = beside ? rect.right + 4 : Math.max(8, viewport.width - bounds.width - 8);
+      const anchor = beside ? rect.top : rect.bottom + 4 + bounds.height <= viewport.height - 8
         ? rect.bottom + 4 : rect.top - bounds.height - 4;
-      const top = Math.max(8, Math.min(anchor, window.innerHeight - bounds.height - 8));
+      const top = Math.max(8, Math.min(anchor, viewport.height - bounds.height - 8));
       setDetailsPosition(previous => previous?.left === left && previous.top === top ? previous : { left, top });
     };
     updatePosition();
