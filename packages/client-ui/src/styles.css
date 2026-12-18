@@ -17,9 +17,10 @@
     ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
-  /* Scale chat, composer and navigation with the interface preference. */
+  /* Scale chat, composer, navigation and dialogs with the interface preference. */
   --lc-text-body: 1.075rem;
   --lc-text-meta: 0.925rem;
+  --lc-text-heading: 1.2rem;
   --lc-color-background: #000000;
   --lc-composer-rgb: 14 14 15;
   --lc-color-surface: #0c0c0e;
@@ -55,6 +56,16 @@ body {
   overflow: hidden;
   font-family: var(--lc-font-sans);
   font-size: 1rem;
+}
+
+/* Portal and inline overlays share a type scale regardless of their host.
+   Keep Tailwind utility sizes local to the overlay, including nested forms. */
+:where(dialog, [role="dialog"], [role="alertdialog"], [role="menu"], .lc-composer-suggestions,
+       .ui-surface-popover, .ui-surface-modal) {
+  --text-base: var(--lc-text-body);
+  --text-sm: var(--lc-text-body);
+  --text-xs: var(--lc-text-meta);
+  font: 400 var(--lc-text-body)/1.45 var(--lc-font-sans);
 }
 
 .lc-client-shell {
@@ -413,7 +424,8 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
 
 @layer utilities {
   .ui-popover-item {
-    @apply flex min-h-10 w-full items-center rounded-md px-3 py-2 text-left text-sm text-zinc-200 transition-colors hover:bg-zinc-800/70;
+    @apply flex min-h-10 w-full items-center rounded-md px-3 py-2 text-left text-zinc-200 transition-colors hover:bg-zinc-800/70;
+    font-size: var(--lc-text-body);
   }
 
   .ui-control-surface {
@@ -566,7 +578,7 @@ button.lc-composer-model-trigger:focus-visible {
   padding: 4px 8px;
   border-radius: 8px;
   color: #efeff0;
-  font-size: 13px;
+  font-size: var(--lc-text-body);
   line-height: 1.45;
   text-align: left;
 }
@@ -578,7 +590,7 @@ button.lc-composer-model-trigger:focus-visible {
   flex: none;
   gap: 4px;
   padding: 1px 5px;
-  font-size: 12px;
+  font-size: var(--lc-text-meta);
   line-height: 1.45;
   border-radius: 5px;
   background: rgb(255 255 255 / 4%);

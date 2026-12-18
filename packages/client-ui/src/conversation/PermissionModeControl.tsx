@@ -337,11 +337,11 @@ export function PermissionModeControl({
                         aria-hidden="true"
                       />
                       <span className="flex-1">
-                        <span className={cn("block text-[13px] font-medium leading-5", full ? "text-orange-400" : "text-zinc-100")}>
+                        <span className={cn("block font-medium leading-5", full ? "text-orange-400" : "text-zinc-100")}>
                           {option.label}
                         </span>
                         <span
-                          className="block text-xs leading-4 text-zinc-400"
+                          className="block text-xs leading-snug text-zinc-400"
                         >
                           {available
                             ? description(option)

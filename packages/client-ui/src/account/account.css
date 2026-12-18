@@ -64,7 +64,7 @@
 
 .lc-pending-account { position: fixed; left: 14px; bottom: 14px; width: min(270px, 90vw); }
 .lc-account-menu, .lc-account-support, .lc-signout, .lc-account-trigger {
-  font: 0.9375rem/1.4 var(--lc-font-sans, system-ui);
+  font: 400 var(--lc-text-body)/1.45 var(--lc-font-sans);
   text-align: left;
   color: var(--lc-color-text-primary);
 }
@@ -100,7 +100,7 @@
 :is(.lc-account-trigger,.lc-account-profile) :is(span:nth-child(2),small) {
   display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-:is(.lc-account-trigger,.lc-account-profile) small { font-size: .85rem; color: var(--lc-color-text-secondary); }
+:is(.lc-account-trigger,.lc-account-profile) small { font-size: var(--lc-text-meta); color: var(--lc-color-text-secondary); }
 .lc-account-value {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -143,10 +143,10 @@
 .lc-signout {
   background: var(--lc-color-background);
   border: 1px solid #303033;
-  font-size: 1rem; width: min(440px, 94vw); margin: auto; padding: 22px; overflow-wrap: anywhere;
+  width: min(440px, 94vw); margin: auto; padding: 22px; overflow-wrap: anywhere;
 }
 .lc-signout::backdrop { background: #0008; }
-.lc-signout h2 { font-size: 17px; font-weight: 600; }
+.lc-signout h2 { font-size: var(--lc-text-heading); font-weight: 600; }
 .lc-signout p { color: #bbb; margin: 12px 0; }
 .lc-signout ul { max-height: 25vh; overflow: auto; }
 .lc-signout div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }

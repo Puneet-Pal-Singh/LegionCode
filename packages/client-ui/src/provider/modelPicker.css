@@ -22,7 +22,6 @@
 
 .lc-model-picker {
   --active: var(--lc-color-text-primary);
-  font: 400 1rem/1.45 var(--lc-font-sans);
 }
 
 .lc-model-picker .ui-muted-divider {
@@ -34,7 +33,6 @@
 }
 
 .lc-model-picker .ui-popover-item {
-  font-size: inherit;
   min-height: 2.4rem;
   line-height: 1.35;
 }
@@ -43,7 +41,6 @@
   color: white;
   background: rgb(255 255 255 / 9%);
 }
-.lc-model-picker footer .ui-popover-item { font-size: var(--lc-text-meta); }
 
 .lc-model-picker nav { scrollbar-width: none; }
 .lc-source-group { padding: .16rem; }
