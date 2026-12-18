@@ -40,26 +40,29 @@ function CloudProviderFooter({ actions, close }: { actions: CloudActions; close:
 // or session must never inherit an open form or its unsaved credential.
 export function useCloudProviders(provider: ProviderSettingsPort, active: boolean, actions: CloudActions) {
   const scope = active && provider.credentialStorage === "cloud" ? provider.credentialScopeKey : undefined;
-  const [dialog, setDialog] = useState<{ scope: string }>();
+  const [dialog, setDialog] = useState<{ scope: string; initialProviderId?: string }>();
   useEffect(() => {
     setDialog(current => current?.scope === scope ? current : undefined);
   }, [scope]);
 
-  function openCloudProviders() {
-    if (scope && provider.status === "ready" && provider.catalog.length) setDialog({ scope });
+  const openCloudProviders = () => openCloudProvider();
+  function openCloudProvider(initialProviderId?: string) {
+    if (scope && provider.status === "ready" && provider.catalog.length) setDialog({ scope, initialProviderId });
     else actions.providers();
   }
 
-  if (!dialog || dialog.scope !== scope) return { openCloudProviders, providerDialog: null };
+  if (!dialog || dialog.scope !== scope) return { openCloudProvider, openCloudProviders, providerDialog: null };
   const close = () => setDialog(current => current === dialog ? undefined : current);
   const edit = () => { close(); actions.providers(); };
   const entries = apiKeyProviders(provider.catalog).map(({ providerId, displayName }) => ({
     id: providerId,
     name: displayName,
+    apiKey: true,
     connected: provider.credentials.some(key => key.providerId === providerId && isUsableCredential(key)),
   }));
   const device = provider.deviceKeys;
   const providerDialog = <AgentProviderDialog
+    initialProviderId={dialog.initialProviderId}
     entries={entries}
     close={close}
     renderProvider={id => {
@@ -84,5 +87,5 @@ export function useCloudProviders(provider: ProviderSettingsPort, active: boolea
     }}
     footer={<CloudProviderFooter actions={actions} close={close} />}
   />;
-  return { openCloudProviders, providerDialog };
+  return { openCloudProvider, openCloudProviders, providerDialog };
 }

@@ -37,7 +37,7 @@ export function useWebComposerProviderControls({
   const store = useProviderStore(runId, sessionId);
   const manageAgents = () => dispatchOpenSettingsDialog("agents");
   const manageModels = () => dispatchOpenSettingsDialog("models");
-  const { openCloudProviders, providerDialog } = useCloudProviders(providerSettingsAdapter(store), isComposerAvailable, {
+  const { openCloudProvider, openCloudProviders, providerDialog } = useCloudProviders(providerSettingsAdapter(store), isComposerAvailable, {
     providers: () => dispatchOpenSettingsDialog("connect"), agents: manageAgents, models: manageModels,
   });
   const {
@@ -131,7 +131,6 @@ export function useWebComposerProviderControls({
       isComposerAvailable ? (
         <ModelPickerPopover
           key={store.credentialScopeKey}
-          connectWhenEmpty
           openRequest={openRequest}
           catalog={catalog}
           credentials={credentials}
@@ -177,6 +176,7 @@ export function useWebComposerProviderControls({
           onLoadMoreSelectedProviderModels={loadMoreProviderModels}
           onEnsureSelectedProviderModels={ensureProviderModelsFresh}
           onRefreshSelectedProviderModels={refreshProviderModels}
+          onConnectProviderById={openCloudProvider}
           onConnectProvider={openCloudProviders}
           onManageAgents={manageAgents}
           onManageModels={manageModels}

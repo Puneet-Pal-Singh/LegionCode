@@ -18,7 +18,7 @@ const popular = [
   "cloudflare-workers-ai",
 ];
 
-function providerGroups(entries: readonly Provider[], search: string) {
+export function providerGroups(entries: readonly Provider[], search: string) {
   const connected: Provider[] = [];
   const suggested: Provider[] = [];
   const others: Provider[] = [];

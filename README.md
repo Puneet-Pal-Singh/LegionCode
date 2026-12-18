@@ -42,7 +42,9 @@ Open the environment summary and select a repository under **Changes** to compar
 
 To continue a Desktop chat in the other location, type `/handoff` and review the selected history. Open the matching project, insert the text into an empty draft and add your next request. This moves conversation context only. Check the branch and working tree separately.
 
-On Web and Desktop Cloud, open the model picker or choose **Connect provider** during setup. Expand the provider, enter the key and choose **Save in Cloud**. Check the workspace before you confirm.
+Open the model picker and choose the **LegionCode** icon below Favorites to filter models by connected provider. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
+
+On Web and Desktop Cloud, search for your first provider in the picker or choose **Connect provider** to add another. Select the provider, enter the key and choose **Save in Cloud**. Check the workspace before you confirm.
 
 To reuse a device key, open the Cloud project on Desktop, choose **Use in Cloud** in the composer or **Providers**, and confirm the workspace. This saves an encrypted copy for Cloud agents and keeps the original on your device. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
 
