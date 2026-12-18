@@ -222,9 +222,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
   const openSources = () => setSourcesOpen("new-project");
   useEffect(() => setSourcesOpen(false), [active, accountKey]);
-  const renderEnvironment = (locked = false) => active && workspaceClient && workspaceId &&
+  const renderEnvironment = (locked = false, messages?: readonly { role: string; content: string }[]) => active && workspaceClient && workspaceId &&
     <CloudEnvironments project={{ client: workspaceClient, workspaceId, scopeKey: viewKey }}
-      composer={{ input: draft.input, onChange: input => changeDraft({ input }),
+      composer={{ input: draft.input, messages, onChange: input => changeDraft({ input }),
         disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) }} />;
   const renderWorkspaceBar = (locked = false) => <ComposerWorkspaceBar scopeKey={viewKey}
     branchControl={<>{active && project && metadataClient && !sessions.pendingCreation && !sessions.mutating &&
@@ -356,7 +356,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
                   remediation="Retry only the unchanged message, or reload its saved status."
                   actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
-                {layout !== "hero" && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop))}
+                {layout !== "hero" && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop), controller.canonicalMessages)}
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
                   workspaceBar={layout === "hero" ? renderWorkspaceBar(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop)) : undefined}

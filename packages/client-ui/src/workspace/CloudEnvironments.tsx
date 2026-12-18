@@ -4,6 +4,7 @@ import { CheckCircle2, ChevronDown, Cloud, CloudCog, Plus, X } from "lucide-reac
 import { AppServerClientError, type AppServerClient, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudEnvironmentCatalog, CloudEnvironmentChange, CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { composerWorkspaceChipClass } from "../conversation/ComposerWorkspaceBar.js";
+import { setupRequest, setupSuggestion, type SetupMessage } from "./cloudEnvironmentSetup.js";
 import { CloudEnvironmentEditor, field, primary, repoName, secondary } from "./CloudEnvironmentEditor.js";
 
 export type EnvironmentProject = {
@@ -13,7 +14,7 @@ export type EnvironmentProject = {
   scopeKey: string;
 };
 type Entry = CloudEnvironmentCatalog["environments"][number];
-type Composer = { input: string; onChange: (input: string) => void; disabled?: boolean };
+type Composer = { messages?: readonly SetupMessage[]; input: string; onChange: (input: string) => void; disabled?: boolean };
 type Props = { project: EnvironmentProject; composer?: Composer };
 type Editor = { id?: string; initial: CloudEnvironmentDefinition; draft: CloudEnvironmentDefinition };
 
@@ -21,7 +22,7 @@ function instructions(definition: CloudEnvironmentDefinition, current: string, s
   return [
     (setup ? "Set up" : "Use") + " the Cloud environment “" + definition.name + "” for " + current + ".",
     "Only the current project is checked out. This environment covers " + definition.repositories.map(repoName).join(", ") + ".",
-    setup ? "Inspect the project and its development instructions. Determine the required tools, verify the installation and startup in Cloud, and report blockers. Return a reusable install script and startup instructions for my review. Do not publish or change tracked files."
+    setup ? setupRequest(definition.name)
       : "Check the current environment first. Use the following setup as needed before working on my task. Report any setup failures.",
     definition.installScript.trim() && "Install script\n" + definition.installScript,
     definition.startInstructions.trim() && "Startup instructions\n" + definition.startInstructions,
@@ -43,7 +44,7 @@ function EnvironmentLauncher({ project, composer }: Props) {
         <ChevronDown size={13} aria-hidden /></> : "Manage environments"}
     </button>
     {open && createPortal(<CatalogDialog project={project} close={() => setOpen(false)}
-      selected={selected?.name} disabled={composer?.disabled}
+      messages={composer?.messages} selected={selected?.name} disabled={composer?.disabled}
       apply={composer ? (name, prefix) => {
         if (composer.disabled) return;
         composer.onChange(prefix + composer.input.slice(selected?.prefix.length ?? 0));
@@ -53,7 +54,8 @@ function EnvironmentLauncher({ project, composer }: Props) {
   </>;
 }
 
-function CatalogDialog({ project, close, apply, selected, disabled }: {
+function CatalogDialog({ project, close, apply, selected, disabled, messages }: {
+  messages?: readonly SetupMessage[];
   project: EnvironmentProject; close: () => void; selected?: string; disabled?: boolean;
   apply?: (name: string, prefix: string) => void;
 }) {
@@ -85,6 +87,7 @@ function CatalogDialog({ project, close, apply, selected, disabled }: {
   } : undefined;
   const entry = catalog?.environments.find(item => item.id === editor?.id);
   const dirty = editor && JSON.stringify(editor.initial) !== JSON.stringify(editor.draft);
+  const suggestion = entry && !dirty && entry.draft.repositories.some(repo => repo.id === current?.id) ? setupSuggestion(messages, entry.draft) : undefined;
   const discard = () => !saving && (!dirty || window.confirm("Discard unsaved environment changes?"));
   const dismiss = () => { if (discard()) close(); };
   const openEditor = (draft: CloudEnvironmentDefinition, id?: string) => {
@@ -133,6 +136,14 @@ function CatalogDialog({ project, close, apply, selected, disabled }: {
     {!catalog && !error && <p role="status" className="p-6">Loading environments…</p>}
     {catalog && current && (editor ? <>
       <fieldset className="min-w-0 px-6" disabled={saving}>
+        {suggestion && (suggestion.installScript !== editor.draft.installScript || suggestion.startInstructions !== editor.draft.startInstructions) &&
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sky-400/10 p-3">
+            <p>Review the setup proposed in the latest reply.</p>
+            <button type="button" className={secondary} onClick={() => {
+              setNotice("Review the proposed script and instructions before saving.");
+              setEditor({ ...editor, draft: { ...editor.draft, ...suggestion } });
+            }}>Load suggestion</button>
+          </div>}
         <CloudEnvironmentEditor draft={editor.draft} current={current} listRepositories={client.listRepositories}
           change={draft => { setEditor({ ...editor, draft }); setNotice(""); }} />
       </fieldset>

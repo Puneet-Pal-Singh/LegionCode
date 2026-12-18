@@ -531,7 +531,7 @@ export function ChatInterface({
   const environmentControl = conversationScope?.workspaceId && !questionVisible ? (
     <CloudEnvironments project={{ client: questionClient, workspaceId: conversationScope.workspaceId,
       scopeKey: JSON.stringify([sessionId, runId, conversationScope.threadId]) }}
-      composer={{ input, onChange: handleInputChangeWrapper, disabled: Boolean(workspaceControlsDisabledReason) }} />
+      composer={{ input, messages, onChange: handleInputChangeWrapper, disabled: Boolean(workspaceControlsDisabledReason) }} />
   ) : null;
   const renderComposerControls = (layout: ComposerLayout) => (
     <>
