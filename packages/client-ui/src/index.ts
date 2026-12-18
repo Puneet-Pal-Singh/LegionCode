@@ -1,3 +1,4 @@
+export { useSetupChatIds } from "./workspace/useSetupChatIds.js";
 export { CloudEnvironments, type EnvironmentProject } from "./workspace/CloudEnvironments.js";
 export { LegionCodeMark } from "./LegionCodeMark.js";
 export {
