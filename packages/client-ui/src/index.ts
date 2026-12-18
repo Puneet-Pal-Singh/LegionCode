@@ -134,6 +134,7 @@ export {
 
 export { useOutsideDismiss } from "./hooks/useOutsideDismiss.js";
 export { useModalFocus } from "./hooks/modal-focus.js";
+export { layoutViewport } from "./layoutGeometry.js";
 export { useViewportPopoverPosition } from "./hooks/useViewportPopoverPosition.js";
 export { FileChangesIcon } from "./workspace/FileChangesIcon.js";
 export { FilesToggleButton } from "./workspace/FilesToggleButton.js";

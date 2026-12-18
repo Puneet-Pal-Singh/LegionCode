@@ -1,3 +1,4 @@
+import { layoutRect } from "../layoutGeometry.js";
 import { VirtualizedFileDiff, type FileDiff } from "@pierre/diffs";
 import type { DiffCommentThread } from "./DesktopDiffComment.js";
 import type { DiffMatch } from "./DesktopDiffFind.js";
@@ -20,7 +21,7 @@ export function revealDiffMatch(container: HTMLElement, viewer: FileDiff<DiffCom
       const position = viewer.getLinePosition(match.line, match.side);
       const viewport = container.closest(".desktop-diff-scroll");
       if (position && viewport) {
-        viewport.scrollTop += container.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+        viewport.scrollTop += layoutRect(container).top - layoutRect(viewport).top
           + position.top - viewport.clientHeight / 2;
       }
     }

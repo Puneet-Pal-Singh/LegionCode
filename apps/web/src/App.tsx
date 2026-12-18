@@ -7,6 +7,7 @@ import {
   ClientShellLoading,
   ChatErrorNotice,
   WorkspaceFrame,
+  layoutViewport,
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
   type AppServerEnvironmentSnapshot, createSetupLaunch, type SetupChat,
 } from "@legioncode/client-ui";
@@ -90,7 +91,7 @@ const HOSTED_ENVIRONMENT: AppServerEnvironmentSnapshot = {
 };
 
 function getInitialRightSidebarWidth(): number {
-  return getInitialSharedRightSidebarWidth(window.innerWidth);
+  return getInitialSharedRightSidebarWidth(layoutViewport().width);
 }
 
 /**
