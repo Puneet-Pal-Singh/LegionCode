@@ -716,7 +716,7 @@ function ThreadSidebarRow({
           </span>
         )}
         {pinnedGroup && <span className="grid w-11 shrink-0 place-items-center"><MessageCircle size={17} aria-hidden /></span>}
-        <span className={`truncate text-[length:var(--lc-text-body)] font-normal leading-6 ${compact ? "min-w-0 flex-1" : "w-full"}`}>
+        <span className={`lc-thread-title truncate text-[length:var(--lc-text-body)] font-normal leading-6 ${compact ? "min-w-0 flex-1" : "w-full"}`}>
           {item.title}
         </span>
         <span id={metadataId} className={compact ? "sr-only" : "flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400"}>

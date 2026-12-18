@@ -362,7 +362,7 @@ export function ThreadSidebar({
   );
 
   return (
-    <aside className="lc-thread-sidebar overflow-hidden" style={{ width, background: platform === "desktop" ? "var(--lc-color-surface-elevated)" : "var(--lc-color-background)" }} aria-label="Workspace navigation">
+    <aside className="lc-thread-sidebar overflow-hidden" style={{ width }} aria-label="Workspace navigation">
       <ThreadAlerts model={model} onSelect={history.select} />
       {platform === "desktop" && (
         <div className="flex h-12 shrink-0 items-center justify-between px-4">
@@ -392,7 +392,7 @@ export function ThreadSidebar({
         </div>
       )}
       <div className={`flex shrink-0 items-center gap-2 pl-5 pr-4 ${platform === "web" ? "h-[var(--lc-workspace-header-height,4rem)]" : "h-16"}`}>
-        <div className={platform === "desktop" ? "min-w-0 flex-1 text-[1.6rem]" : "min-w-0 flex-1 text-[1.4rem]"}>{brand}</div>
+        <div className="min-w-0 flex-1 text-[1.4rem]">{brand}</div>
         {desktopHeader && statusMenu}
         {searchButton}
         {platform === "web" && sidebarToggle}

@@ -288,7 +288,7 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   flex-direction: column;
   overflow: hidden;
   border-right: 1px solid var(--lc-color-border);
-  background: var(--lc-color-surface);
+  background: var(--lc-color-background);
   color: var(--lc-color-text-secondary);
 }
 
