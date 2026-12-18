@@ -1089,6 +1089,13 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           topBar={
             <WorkspaceTopBar
               title={selectedThread?.activeLeafItemId || selectedThread?.activeRunId || selectedThread?.lastTerminalTurnId ? selectedThread.title : "New thread"}
+              threadActions={active && selectedThread && (selectedThread.activeLeafItemId || selectedThread.activeRunId || selectedThread.lastTerminalTurnId) ? {
+                id: selectedThread.id, platform: "desktop", pinned: Boolean(selectedThread.pinnedAt),
+                unavailable: threadMutationUnavailableReason(selectedThread.id),
+                rename: title => renameThread(selectedThread.id, title),
+                togglePin: selectedThread.archivedAt ? undefined : () => setThreadPinned(selectedThread.id, !selectedThread.pinnedAt),
+                archive: selectedThread.archivedAt ? undefined : () => archiveThread(selectedThread.id),
+              } : undefined}
               projectName={!projectless && !projects.intent ? workspace?.displayName ?? null : null}
               actions={<>
                 {environmentSummary(() => {

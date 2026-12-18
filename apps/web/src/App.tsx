@@ -831,7 +831,7 @@ function AppContent() {
     setIsRightSidebarOpen((previous) => !previous);
   };
 
-  const handleSelectSession = (sessionId: string) => {
+  const handleSelectSession = useCallback((sessionId: string) => {
     if (sessionId !== activeSessionId) {
       setIsGitReviewOpen(false);
       setGitReviewSessionId(null);
@@ -839,7 +839,23 @@ function AppContent() {
     setActiveSessionId(sessionId);
     void acknowledgeSession(sessionId);
     if (isCompact) setIsSidebarOpen(false);
-  };
+  }, [acknowledgeSession, activeSessionId, isCompact, setActiveSessionId]);
+
+  const [missingLinkedChat, setMissingLinkedChat] = useState(false);
+  useEffect(() => {
+    if (!verifiedUserId || sessionHydrationStatus !== "ready") return;
+    const openLink = () => {
+      if (!location.hash.startsWith("#chat=")) return;
+      const requested = new URLSearchParams(location.hash.slice(1)).get("chat");
+      const target = sessions.find(item => item.id === requested && !item.archivedAt && isSessionPersistenceReady(item.persistenceStatus));
+      history.replaceState(history.state, "", location.pathname + location.search);
+      setMissingLinkedChat(!target);
+      if (target) handleSelectSession(target.id);
+    };
+    openLink();
+    window.addEventListener("hashchange", openLink);
+    return () => window.removeEventListener("hashchange", openLink);
+  }, [verifiedUserId, sessions, sessionHydrationStatus, handleSelectSession]);
 
   /**
    * Handle repository selection from RepoPicker
@@ -1012,6 +1028,10 @@ function AppContent() {
                 </button>
               </div>
             ) : null}
+            {missingLinkedChat && <div className="lc-account-alert" role="alert">
+              This chat is unavailable in this account.
+              <button onClick={() => setMissingLinkedChat(false)}>Dismiss</button>
+            </div>}
             <TopNavBar
               isRightSidebarOpen={panel.visible}
               onToggleRightSidebar={handleToggleRightSidebar}

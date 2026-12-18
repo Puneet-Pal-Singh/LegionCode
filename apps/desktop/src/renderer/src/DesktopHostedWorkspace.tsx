@@ -311,7 +311,18 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           pullRequestUnavailableReason="Open the task to see its pull requests."
           onOpenSettings={(section = "general") => { closeCompactSidebar(); setSettings(section); }}
           onClose={() => setSidebarOpen(false)} />}
-        topBar={<WorkspaceTopBar projectName={workspaceId ? projectName ?? null : null} title={session?.title ?? "New thread"} actions={<>
+        topBar={<WorkspaceTopBar projectName={workspaceId ? projectName ?? null : null} title={session?.title ?? "New thread"}
+          threadActions={active && actualSession ? {
+            id: actualSession.id, platform: "desktop", pinned: Boolean(actualSession.pinnedAt),
+            unavailable: sessions.mutating ? "Wait for the current cloud change to finish." : undefined,
+            rename: async title => { await sessions.renameSession(actualSession.id, title); },
+            togglePin: async () => {
+              if (actualSession.pinnedAt) await sessions.unpinSession(actualSession.id);
+              else await sessions.pinSession(actualSession.id);
+            },
+            archive: async () => { await sessions.archiveSession(actualSession.id); },
+          } : undefined}
+          actions={<>
           {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
             location={{ kind: "cloud", name: sessions.workspaces.find(entry => entry.workspace.id === workspaceId)?.workspace.name.trim()
               || session.repository || "Cloud" }}

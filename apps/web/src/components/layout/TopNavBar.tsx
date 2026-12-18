@@ -2,7 +2,7 @@ import { motion } from "framer-motion";
 import { WorkspaceReviewControls, WorkspaceTopBar } from "@legioncode/client-ui";
 import { OpenDropdown } from "../navigation/OpenDropdown";
 import { GitHubLoginButton } from "../auth/GitHubLoginButton";
-import { ChatHeaderMenu } from "../chat/ChatHeaderMenu";
+import { privateChatLink } from "../../lib/privateChatLink";
 import type { AgentSession } from "../../types/session";
 import { TopEnvironmentSummary } from "../navigation/TopEnvironmentSummary";
 import type { TopEnvironmentSummaryProps } from "../navigation/TopEnvironmentSummary";
@@ -25,6 +25,7 @@ interface TopNavBarProps {
 }
 
 export function TopNavBar(props: TopNavBarProps) {
+  const session = props.activeSession;
   return (
     <motion.div
       initial={{ opacity: 0, y: -10 }}
@@ -35,41 +36,18 @@ export function TopNavBar(props: TopNavBarProps) {
       <WorkspaceTopBar
         title={props.activeSession ? props.taskTitle ?? props.threadTitle : "New thread"}
         projectName={props.activeSession ? props.activeSession.repository?.split("/").at(-1) ?? props.environmentSummary?.repo?.name ?? null : props.environmentSummary?.repo?.name ?? null}
-        leading={<TopNavSessionActions {...props} />}
+        threadActions={session ? {
+          id: session.id,
+          platform: "web",
+          link: privateChatLink(session),
+          pinned: Boolean(session.pinnedAt),
+          rename: props.onRenameSession ? title => props.onRenameSession!(session.id, title) : undefined,
+          togglePin: session.archivedAt ? undefined : session.pinnedAt ? props.onUnpinSession : props.onPinSession,
+          archive: session.archivedAt ? undefined : props.onArchiveSession,
+        } : undefined}
         actions={<TopNavActions {...props} />}
       />
     </motion.div>
-  );
-}
-
-function TopNavSessionActions({
-  activeSession,
-  onRenameSession,
-  onPinSession,
-  onUnpinSession,
-  onArchiveSession,
-  isMobile,
-}: Pick<
-  TopNavBarProps,
-  | "activeSession"
-  | "onRenameSession"
-  | "onPinSession"
-  | "onUnpinSession"
-  | "onArchiveSession"
-  | "isMobile"
->) {
-  return (
-    <div className="flex min-w-0 items-center">
-      {!isMobile ? (
-        <ChatHeaderMenu
-          session={activeSession ?? null}
-          onRename={onRenameSession ?? (async () => undefined)}
-          onPin={onPinSession ?? (async () => undefined)}
-          onUnpin={onUnpinSession ?? (async () => undefined)}
-          onArchive={onArchiveSession ?? (async () => undefined)}
-        />
-      ) : null}
-    </div>
   );
 }
 
