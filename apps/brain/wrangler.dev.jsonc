@@ -85,6 +85,7 @@
   ],
   "vars": {
     "ENVIRONMENT": "development",
+    "APP_SERVER_ENVIRONMENT_ID": "env_14b96fc2-20e4-4266-bf76-39e7b4b67447",
     "DESKTOP_APP_ORIGIN": "https://app-dev.legioncode.dev",
     "AGENTS_ORIGIN": "https://legioncode-web-dev.pages.dev",
     "FRONTEND_URL": "https://app-dev.legioncode.dev/agents",
