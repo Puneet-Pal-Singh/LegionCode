@@ -1,7 +1,7 @@
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
-  ConversationHero, EnvironmentSummaryMenu, PickerModal,
+  type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
@@ -222,12 +222,20 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
   const openSources = () => setSourcesOpen("new-project");
   useEffect(() => setSourcesOpen(false), [active, accountKey]);
+  const openSetup = async ({ sessionId, title, prompt, repository }: SetupChat) => {
+    if (!workspaceId) throw new Error("Choose a Cloud project first.");
+    const created = await sessions.createSession({ setupSessionId: sessionId, title,
+      workspace: { workspaceId, repositoryFullName: repository } });
+    const key = draftKeyFor(created.id, workspaceId);
+    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt } }));
+    closeSettings();
+  };
   const renderEnvironment = (locked = false, messages?: readonly { role: string; content: string }[]) => active && workspaceClient && workspaceId &&
     <CloudEnvironments project={{ client: workspaceClient, workspaceId, scopeKey: viewKey }}
       composer={{ input: draft.input, messages, onChange: input => changeDraft({ input }),
         disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) }} />;
   const renderWorkspaceBar = (locked = false) => <ComposerWorkspaceBar scopeKey={viewKey}
-    environments={active && workspaceClient && workspaceId ? { project: { client: workspaceClient, workspaceId, scopeKey: viewKey },
+    environments={active && workspaceClient && workspaceId ? { project: { client: workspaceClient, workspaceId, scopeKey: viewKey, openSetup },
       composer: { input: draft.input, onChange: input => changeDraft({ input }),
         disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) } } : undefined}
     branchControl={<>{active && project && metadataClient && !sessions.pendingCreation && !sessions.mutating &&
@@ -421,7 +429,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           await sessions.reload();
         }} />
     </PickerModal> : null}
-    <DesktopHostedSettingsDialog open={active && settings !== null} active={active}
+    <DesktopHostedSettingsDialog openSetup={openSetup} open={active && settings !== null} active={active}
       onClose={closeSettings} provider={provider.provider} hostedAccount={account}
       client={metadataClient} workspaceClient={workspaceClient} workspaceId={workspaceId}
       initialSection={settings ?? "general"}

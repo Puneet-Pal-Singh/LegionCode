@@ -504,6 +504,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       repository: string | null = null,
       mode: RunMode = DEFAULT_RUN_MODE,
       workspaceId?: string,
+      setupSessionId?: string,
     ) => {
       const sessionName = typeof name === "string" ? name : `New Task`;
 
@@ -514,6 +515,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
         "idle",
         mode,
       );
+      if (setupSessionId) newSession.id = setupSessionId;
       if (workspaceId) newSession.workspaceId = workspaceId;
 
       // Admission requires the owned conversation to exist before it is visible

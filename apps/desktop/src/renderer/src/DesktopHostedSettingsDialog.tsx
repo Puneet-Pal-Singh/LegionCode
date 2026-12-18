@@ -14,7 +14,7 @@ import {
   updateComposerPreferences,
   useComposerPreferences,
   type ProviderSettingsPort,
-  type SettingsSection,
+  type SettingsSection, type SetupChat,
 } from "@legioncode/client-ui";
 import type { AppServerClient, HostedSession } from "@legioncode/sdk";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
@@ -31,6 +31,7 @@ type AgentHandshake = { target: AgentTarget; attempt: number } & (
 );
 
 export interface DesktopHostedSettingsDialogProps {
+  readonly openSetup?: (chat: SetupChat) => Promise<void>;
   readonly open: boolean;
   readonly active: boolean;
   readonly onClose: () => void;
@@ -46,7 +47,7 @@ export interface DesktopHostedSettingsDialogProps {
 }
 
 /** Hosted commands and a metadata-only offer to copy a device key. */
-export function DesktopHostedSettingsDialog({ open, active, onClose, provider, hostedAccount,
+export function DesktopHostedSettingsDialog({ openSetup, open, active, onClose, provider, hostedAccount,
   client, workspaceClient = null, workspaceId = null, initialSection = "general", onAddProject, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
   const preferences = useComposerPreferences();
   const isOpen = open && active;
@@ -124,7 +125,7 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
     generalScopeDescription="Provider connections and model visibility apply to this Cloud workspace on Web and Desktop."
     environment={{ kind: "cloud", chooseProject: onAddProject,
       project: target ? { client: target.client, workspaceId: target.workspaceId,
-        scopeKey: target.accountKey, onSaved: onSessionsChanged } : undefined }}
+        scopeKey: target.accountKey, openSetup, onSaved: onSessionsChanged } : undefined }}
     browserContent={<DesktopBrowserSettings />}
     onRestoreBrowser={restoreBrowserPreferences}
     composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}

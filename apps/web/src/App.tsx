@@ -7,7 +7,7 @@ import {
   ChatErrorNotice,
   WorkspaceFrame,
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
-  type AppServerEnvironmentSnapshot,
+  type AppServerEnvironmentSnapshot, type SetupChat,
 } from "@legioncode/client-ui";
 import { SessionSubmissionContext } from "./hooks/chat/SessionSubmissionContext";
 import { useSessionManager } from "./hooks/useSessionManager";
@@ -423,7 +423,13 @@ function AppContent() {
   const settingsProject = hostedContext && handshake?.environmentId && workspaceSelectionIsResolved &&
     !workspaceSelectionError && harnessWorkspace.success && harnessWorkspace.data === providerScopeWorkspaceId
     ? { client: hostedContext.client, workspaceId: harnessWorkspace.data,
-        scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection }
+        scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection,
+        openSetup: async ({ sessionId, title, prompt, repository }: SetupChat) => {
+          inheritComposerSelection(sessionId);
+          setSetupDrafts(current => ({ ...current, [sessionId]: { task: prompt, imageAttachments: [] } }));
+          await createSession(title, repository, undefined, providerScopeWorkspaceId ?? undefined, sessionId);
+          setIsSettingsDialogOpen(false);
+        } }
     : undefined;
   const setupSession = useSetupPreferenceScope(
     isAuthenticated ? authenticatedUserId : undefined,

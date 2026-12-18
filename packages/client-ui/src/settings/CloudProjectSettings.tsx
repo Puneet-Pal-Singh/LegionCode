@@ -1,13 +1,13 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
-import { CloudEnvironments } from "../workspace/CloudEnvironments.js";
+import { CloudEnvironments, type EnvironmentProject } from "../workspace/CloudEnvironments.js";
 import { RepositoryCommands } from "../workspace/RepositoryCommands.js";
 import { FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import { HostedWorkspaceConfigurationForm, type HostedWorkspaceConfigurationEditorProps } from "../workspace/HostedWorkspaceConfigurationEditor.js";
 import { useHostedWorkspaceConfiguration } from "../workspace/useHostedWorkspaceConfiguration.js";
 import { PreferenceGroupView } from "./PreferenceControls.js";
 
-export type Project = Omit<HostedWorkspaceConfigurationEditorProps, "onClose"> & {
+export type Project = Omit<HostedWorkspaceConfigurationEditorProps, "onClose"> & EnvironmentProject & {
   client: HostedWorkspaceConfigurationEditorProps["client"] & Partial<Pick<AppServerClient, "initialize" | "getRepositoryContents" | "listRepositories">>;
 };
 

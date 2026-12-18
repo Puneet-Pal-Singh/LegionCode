@@ -2,12 +2,19 @@ import type { CloudEnvironmentDefinition } from "@repo/platform-protocol";
 
 export type SetupMessage = { role: string; content: string };
 
-export function setupRequest(name: string) {
+export type SetupChat = { sessionId: string; title: string; repository: string; prompt: string };
+export const setupHeading = (name: string) => "Cloud environment setup · " + name;
+
+export function setupRequest(draft: CloudEnvironmentDefinition) {
+  const roots = draft.repositories.map(({ owner, name }, i) => i ? "cloud-repos/" + owner + "/" + name : owner + "/" + name + " (workspace root)");
   return [
-    "Inspect the project and its development instructions. Determine the required tools. Install dependencies in Cloud using the approved command tools, verify startup, and report the commands, results and any blockers.",
-    "Keep the setup repeatable. Do not publish, change tracked files, include secrets, or commit anything. Follow the repository instructions and preserve existing work.",
-    "End your reply with one fenced json block containing only the following fields. Replace the two empty values with the reusable install script and startup instructions for review.",
-    JSON.stringify({ cloudEnvironment: name, installScript: "", startInstructions: "" }),
+    setupHeading(draft.name),
+    "Inspect these checked-out repositories: " + roots.join(", ") + ". Confirm each revision, branch, status, diffs and repository instructions. Preserve existing work.",
+    "Compare project version pins and lockfiles with installed tools. Use approved command tools to prepare dependencies and verify the build, then repeat with a clean cache where safe. Report commands, failures, retries and gaps.",
+    "Keep the setup private. No repository edits, tests or fixtures added or changed, Git mutations, delegation, publication, permission changes or secrets. Keep planning and architecture documents out of Git. Respect the project’s commit rules for any later work.",
+    "Propose a repeatable Bash installer using relative paths. It runs at the root without Git metadata or credentials. Only workspace files persist. Include startup and verification guidance.",
+    "End with one fenced json block using these fields for review.",
+    JSON.stringify({ cloudEnvironment: draft.name, installScript: "", startInstructions: "" }),
   ].join("\n");
 }
 
