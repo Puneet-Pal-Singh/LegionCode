@@ -603,7 +603,7 @@ function SummaryButton({
       </span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {detail ? (
-        <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">{detail}</span>
+        <span className="shrink-0 text-[length:var(--lc-text-meta)] tabular-nums text-zinc-400">{detail}</span>
       ) : null}
       {chevron ? (
         <ChevronDown

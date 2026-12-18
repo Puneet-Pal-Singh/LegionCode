@@ -91,7 +91,7 @@ export function InspectionMenu({ close, settings, children, branch, environment 
         </button>;
       })}
     </section>}
-    {failed && <p role="alert" className="px-2.5 py-1 text-[12px] text-zinc-400">Could not load environment repositories.</p>}
+    {failed && <p role="alert" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">Could not load environment repositories.</p>}
     {children}
     <section>
       <SectionHeading>Environment</SectionHeading>
@@ -99,14 +99,14 @@ export function InspectionMenu({ close, settings, children, branch, environment 
         <Cloud className={summaryIconClass} /><span className="truncate">{data?.name || (data?.repositories.length ? environment : "Default environment")}</span>
       </button>
       {repos.length > 0 && <button type="button" className={row} onClick={() => { controller.show(null, "Desktop"); close(); }}>
-        <Monitor className={summaryIconClass} />Desktop{controller.preview && <span className="truncate text-[12px] text-zinc-400">Setup preview</span>}
+        <Monitor className={summaryIconClass} />Desktop{controller.preview && <span className="truncate text-[length:var(--lc-text-meta)] text-zinc-400">Setup preview</span>}
       </button>}
     </section>
   </div>;
 }
 
 function Totals({stats}: {stats: Stats}) {
-  return <span className="flex shrink-0 gap-1 text-[12px] tabular-nums"><span className="text-green-400">+{stats.additions}</span><span className="text-red-400">−{stats.deletions}</span></span>;
+  return <span className="flex shrink-0 gap-1 text-[length:var(--lc-text-meta)] tabular-nums"><span className="text-green-400">+{stats.additions}</span><span className="text-red-400">−{stats.deletions}</span></span>;
 }
 
 function InspectorPanel({panel, inspect, preview, close, remember}: {
