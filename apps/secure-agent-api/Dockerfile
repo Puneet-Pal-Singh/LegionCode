@@ -134,6 +134,13 @@ RUN ! getent passwd 65533 && ! getent group 65533 \
     && useradd --no-log-init --uid 65533 --gid 65533 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin legion-native \
     && chmod 0755 /usr/local/libexec/legioncode-command-supervisor \
     && install -d -m 0700 -o root -g root /run/legioncode/native-commands
+# Private, on-demand graphical session. X11 uses a Unix socket only.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    xvfb xauth xdotool xterm openbox fonts-dejavu-core xfonts-base python3-pil \
+    pcmanfm netsurf-gtk dbus-x11 \
+    && apt-get clean && rm -rf /var/cache/apt/* /var/lib/apt/lists/* \
+    && useradd --create-home --shell /bin/bash --uid 65531 viewer
+COPY container-tools/inspect-changes.py container-tools/cloud-desktop.py /opt/legioncode/
 # Local Wrangler routing only. No public preview/exposePort is used for control.
 EXPOSE 3101
 
