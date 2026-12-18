@@ -9,7 +9,7 @@
   gap: 1.25rem;
 }
 .lc-connection-heading, .lc-agent-link, .lc-model-filters, .lc-catalog-row,
-.lc-source-tag, .lc-catalog-search, .lc-key-action {
+.lc-catalog-search, .lc-key-action {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -17,16 +17,6 @@
 .lc-connection-heading { justify-content: space-between; gap: 20px; }
 .lc-connection-heading h3, .lc-catalog-empty h3 { font-size: 1.22rem; font-weight: 600; letter-spacing: -.02em; }
 .lc-connection-heading p, .lc-catalog-empty p { color: var(--muted); margin-top: 4px; }
-.lc-source-tag {
-  gap: 6px;
-  flex-shrink: 0;
-  color: #c2c2ca;
-  border-radius: 20px;
-  padding: 4px 10px;
-  background: var(--rail);
-  border: 1px solid var(--stroke);
-  font-size: .9rem;
-}
 .lc-agent-link {
   background: var(--panel);
   padding: 13px 16px;
@@ -170,7 +160,6 @@
 }
 @container (max-width: 560px) {
   .lc-model-filters, .lc-connection-heading { align-items: stretch; flex-direction: column; gap: 10px; }
-  .lc-source-tag { align-self: flex-start; }
   .lc-connection-heading .lc-key-action { align-self: flex-start; }
   .lc-model-filters select { width: 100%; }
   .lc-connections .lc-segmented { flex-wrap: wrap; max-width: 100%; }
