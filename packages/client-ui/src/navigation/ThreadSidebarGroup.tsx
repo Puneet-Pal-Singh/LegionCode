@@ -247,22 +247,22 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
               </button>
               <AnimatePresence>
                 {isMenuOpen ? (
-                  <motion.div initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6, scale: 0.98 }} role="menu" className="ui-surface-popover absolute right-0 top-7 z-30 w-36 py-1">
+                  <motion.div initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6, scale: 0.98 }} role="menu" className="ui-surface-popover absolute right-0 top-7 z-30 w-48 py-1">
                     {props.onRenameWorkspace ? (
-                      <button type="button" role="menuitem" onClick={() => { cancelRenameBlurRef.current = false; renameFinalizedRef.current = false; setDraftLabel(props.label); setIsRenaming(true); setIsConfirmingWorkspaceRemoval(false); setIsMenuOpen(false); }} className="flex w-full items-center gap-2 px-2.5 py-1.5 text-xs text-zinc-200 transition-colors hover:bg-zinc-800">
+                      <button type="button" role="menuitem" onClick={() => { cancelRenameBlurRef.current = false; renameFinalizedRef.current = false; setDraftLabel(props.label); setIsRenaming(true); setIsConfirmingWorkspaceRemoval(false); setIsMenuOpen(false); }} className="flex w-full items-center gap-2 px-2.5 py-1.5 text-zinc-200 transition-colors hover:bg-zinc-800">
                         <Edit2 size={12} className="text-zinc-500" aria-hidden="true" />Rename
                       </button>
                     ) : null}
                     {props.onRemoveWorkspace ? isConfirmingWorkspaceRemoval ? (
                       <div className="px-2.5 py-1.5" role="group" aria-label={`Confirm removal of ${props.label}`}>
-                        <div className="mb-1.5 text-[10px] font-medium text-zinc-500">Confirm remove?</div>
+                        <div className="mb-1.5 text-xs font-medium text-zinc-500">Confirm remove?</div>
                         <div className="flex items-center gap-1">
-                          <button type="button" onClick={() => setIsConfirmingWorkspaceRemoval(false)} className="flex-1 rounded border border-zinc-700 px-1.5 py-1 text-[10px] font-medium text-zinc-300 transition-colors hover:bg-zinc-800">Cancel</button>
-                          <button type="button" onClick={() => { void props.onRemoveWorkspace?.(workspaceSelectionId); setIsConfirmingWorkspaceRemoval(false); setIsMenuOpen(false); }} className="flex-1 rounded border border-red-700/70 bg-red-950/40 px-1.5 py-1 text-[10px] font-semibold text-red-300 transition-colors hover:bg-red-900/40">Confirm</button>
+                          <button type="button" onClick={() => setIsConfirmingWorkspaceRemoval(false)} className="flex-1 rounded border border-zinc-700 px-1.5 py-1 font-medium text-zinc-300 transition-colors hover:bg-zinc-800">Cancel</button>
+                          <button type="button" onClick={() => { void props.onRemoveWorkspace?.(workspaceSelectionId); setIsConfirmingWorkspaceRemoval(false); setIsMenuOpen(false); }} className="flex-1 rounded border border-red-700/70 bg-red-950/40 px-1.5 py-1 font-semibold text-red-300 transition-colors hover:bg-red-900/40">Confirm</button>
                         </div>
                       </div>
                     ) : (
-                      <button type="button" role="menuitem" onClick={() => setIsConfirmingWorkspaceRemoval(true)} className="flex w-full items-center gap-2 px-2.5 py-1.5 text-xs text-red-300 transition-colors hover:bg-red-950/40">
+                      <button type="button" role="menuitem" onClick={() => setIsConfirmingWorkspaceRemoval(true)} className="flex w-full items-center gap-2 px-2.5 py-1.5 text-red-300 transition-colors hover:bg-red-950/40">
                         <Trash2 size={12} className="text-red-300" aria-hidden="true" />Remove
                       </button>
                     ) : null}
@@ -921,7 +921,7 @@ function ThreadSidebarRow({
                       </p>
                     ) : null}
                     {isRenamePending ? (
-                      <p role="status" className="mt-1 text-[11px] text-zinc-500">
+                      <p role="status" className="mt-1 text-[length:var(--lc-text-meta)] text-zinc-500">
                         Saving…
                       </p>
                     ) : null}
@@ -951,7 +951,7 @@ function ThreadSidebarRow({
                   {unread && <span className="size-2 rounded-full bg-sky-500" aria-label="Unread" />}
                 </div>
               </div>
-              <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[13px] text-zinc-300">
+              <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[length:var(--lc-text-body)] text-zinc-300">
                 {item.placement === "hosted"
                   ? <Cloud size={16} className="shrink-0 text-zinc-400" aria-label="Cloud" />
                   : <Folder size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />}
@@ -961,7 +961,7 @@ function ThreadSidebarRow({
                 <div className="-mx-1 mt-2 space-y-1">
                   {pullRequestResult.pullRequests.map((pullRequest) => (
                     <a key={`${pullRequest.url}`} href={pullRequest.url} target="_blank" rel="noreferrer" title={`#${pullRequest.number} · ${pullRequest.title}`}
-                      className="flex min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-[13px] text-zinc-300 hover:bg-white/10 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-zinc-500">
+                      className="flex min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-[length:var(--lc-text-body)] text-zinc-300 hover:bg-white/10 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-zinc-500">
                       <PullRequestMark state={pullRequest.state} />
                       <span className="truncate">{pullRequest.title}</span>
                       <span className="sr-only">#{pullRequest.number}{pullRequest.draft ? " Draft" : ""}</span>

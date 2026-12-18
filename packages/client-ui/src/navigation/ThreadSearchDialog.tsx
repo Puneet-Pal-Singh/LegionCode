@@ -138,7 +138,7 @@ export function ThreadSearchDialog({
           aria-activedescendant={active >= 0 ? optionId(active) : undefined} autoComplete="off" spellCheck={false}
           aria-label={placeholder} placeholder={placeholder} value={value} onKeyDown={navigate}
           onChange={event => { setValue(event.target.value); setCursor(0); }}
-          className="w-full shrink-0 border-b border-white/15 bg-transparent px-[16px] text-[1.32rem] text-zinc-100 outline-none placeholder:text-zinc-400"
+          className="w-full shrink-0 border-b border-white/15 bg-transparent px-[16px] text-base text-zinc-100 outline-none placeholder:text-zinc-400"
           style={{ height: desktop ? 58 : 50 }} />
         <div id={id} ref={list} role="listbox" aria-label="Search results" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-[5px]">
           {groups.map(group => (
@@ -170,7 +170,7 @@ export function ThreadSearchDialog({
           {filters.map(name => (
             <button key={name} type="button" aria-pressed={name === filter}
               onClick={() => { setFilter(name); setCursor(0); input.current?.focus(); }}
-              className="h-[32px] shrink-0 rounded-[10px] px-[11px] text-[1.1rem] font-medium text-zinc-400 hover:bg-white/5 aria-pressed:bg-white/10 aria-pressed:text-zinc-100">
+              className="h-[32px] shrink-0 rounded-[10px] px-[11px] text-base font-medium text-zinc-400 hover:bg-white/5 aria-pressed:bg-white/10 aria-pressed:text-zinc-100">
               {name}
             </button>
           ))}
