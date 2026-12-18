@@ -391,7 +391,7 @@ export function ThreadSidebar({
           </div>
         </div>
       )}
-      <div className="flex h-16 shrink-0 items-center gap-2 px-4">
+      <div className="flex h-16 shrink-0 items-center gap-2 pl-5 pr-4">
         <div className={platform === "desktop" ? "min-w-0 flex-1 text-[1.6rem]" : "min-w-0 flex-1 text-[1.4rem]"}>{brand}</div>
         {desktopHeader && statusMenu}
         {searchButton}
