@@ -58,7 +58,7 @@ export function WebChatInputBar({
     });
   }, [repoTree, repoTreeError]);
   const preferences = useComposerPreferences();
-  const { readyForSetup, hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
+  const { openCloudProviders, loadingCloudProviders, readyForSetup, hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
     runId,
     sessionId: props.sessionId,
     hasMessages,
@@ -76,6 +76,7 @@ export function WebChatInputBar({
     <ChatInputBar
       {...props}
       {...providerControls}
+      setupRequest={setupLaunch?.matches(input)}
       repoTree={repoTree}
       repoTreeError={repoTreeError}
       loadSkills={props.loadSkills ?? (repoTree?.length || repoTreeError ? repositorySkills : undefined)}
@@ -98,6 +99,12 @@ export function WebChatInputBar({
   );
   return (
     <>
+      {setupLaunch && !loadingCloudProviders && !hasMessages && !readyForSetup && !props.isHidden &&
+        <div className="mb-3 flex flex-wrap items-center justify-center gap-2 text-sm text-zinc-400">
+          {needsProvider ? <>Connect a provider to start setup.
+            <button type="button" className="rounded-full bg-white px-3 py-1 text-zinc-900" onClick={openCloudProviders}>Connect provider</button>
+          </> : "Choose a model below to start setup."}
+        </div>}
       {inputBar}
       {!props.isHidden && mcp && mcp.session === props.sessionId && (
         <McpDialog key={props.sessionId} serverId={mcp.serverId} tool={mcp.tool} close={() => openMcp(null)} attach={context => {
