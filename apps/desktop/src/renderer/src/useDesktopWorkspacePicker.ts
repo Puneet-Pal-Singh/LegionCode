@@ -9,7 +9,6 @@ export function useDesktopWorkspacePicker(input: {
   onOpenChange: (open: boolean) => void;
   onStart: (preserveProjectIntent: boolean) => void;
   onPicked: (selection: WorkspaceSelection) => Promise<void>;
-  onCancel: () => void;
   onError: (request?: WorkspacePickRequest) => void;
 }) {
   const current = useRef(input);
@@ -24,10 +23,7 @@ export function useDesktopWorkspacePicker(input: {
     try {
       context.onStart(preserveProjectIntent);
       const selected = await window.desktop.pickWorkspace(request);
-      if (!selected) {
-        current.current.onCancel();
-        return;
-      }
+      if (!selected) return;
       if (!current.current.enabled) {
         current.current.onError(request);
         return;

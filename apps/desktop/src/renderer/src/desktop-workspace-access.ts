@@ -22,13 +22,21 @@ export async function acquireDesktopWorkspaceAccess(
     const grant = await client.grantWorkspace({ selectionToken: source.selection.selectionToken });
     return isCurrent() ? { status: "selected", grant } : { status: "superseded" };
   }
-  const grants = await client.listWorkspaceGrants();
+  const hasAccess = async () => (await client.listWorkspaceGrants())
+    .some((grant) => grant.workspaceId === source.workspaceId && grant.readiness === "ready");
+  const ready = await hasAccess();
   if (!isCurrent()) return { status: "superseded" };
-  if (!grants.some((grant) => grant.workspaceId === source.workspaceId && grant.readiness === "ready")) {
-    return { status: "grant-required" };
+  if (!ready) return { status: "grant-required" };
+  try {
+    const grant = await client.selectWorkspaceGrant(source.workspaceId);
+    return isCurrent() ? { status: "selected", grant } : { status: "superseded" };
+  } catch (error) {
+    // Selection itself may invalidate a stale physical grant. Only prompt
+    // after the server confirms this, never for a transient probe failure.
+    if (!isCurrent()) return { status: "superseded" };
+    const stillReady = await hasAccess();
+    if (!isCurrent()) return { status: "superseded" };
+    if (!stillReady) return { status: "grant-required" };
+    throw error;
   }
-  // Selection revalidates physical access at the canonical owner. Errors are
-  // surfaced, rather than being misreported as a missing grant or picker intent.
-  const grant = await client.selectWorkspaceGrant(source.workspaceId);
-  return isCurrent() ? { status: "selected", grant } : { status: "superseded" };
 }

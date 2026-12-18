@@ -753,11 +753,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       setWorkspaceError(null);
     },
     onPicked: grantWorkspace,
-    onCancel: () => {
-      if (projects.currentIntent.current) {
-        setThreadError("Project access was not changed. Choose the selected project's folder to continue, or select another task.");
-      }
-    },
     onError: (request) => setWorkspaceError(
       request && request !== "open-folder"
         ? "Could not open the project. Check the repository and choose a new folder."
@@ -769,7 +764,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     await changeWorkspace({ kind: "folder", selection });
   }
 
-  async function changeWorkspace(source: DesktopWorkspaceAccessSource, promptForMissingGrant = true): Promise<void> {
+  async function changeWorkspace(source: DesktopWorkspaceAccessSource): Promise<void> {
     if (!active || !sdkReady || !appServerClient || workspaceCommand.current) return;
     const client = appServerClient;
     const retainedSource = source.kind === "retained" ? Object.freeze({ ...source }) : null;
@@ -813,8 +808,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
 
     if (!isCurrent() || result.status === "superseded") return;
     if (result.status === "grant-required") {
-      if (promptForMissingGrant) await chooseWorkspace(true);
-      else setThreadError("This worktree no longer has saved access. Use Choose folder to restore it.");
+      // The recovery view explains which folder is needed before the native
+      // picker opens and retains the exact chat intent if the user cancels.
+      if (intent?.action.kind === "create") await chooseWorkspace(true);
+      else if (!intent) setThreadError("This worktree no longer has saved access. Use Choose folder to restore it.");
       return;
     }
     const granted = result.grant;
@@ -829,7 +826,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     void projects.refresh();
     if (intent && projects.currentIntent.current === intent) {
       if (granted.workspaceId !== intent.workspaceId || granted.readiness !== "ready") {
-        setThreadError("The chosen folder does not restore the selected project. Choose that project's folder before opening or creating its tasks.");
+        setThreadError("The selected folder belongs to a different project.");
         return;
       }
       if (intent.action.kind === "open") await openThread(intent.action.threadId, granted);
@@ -947,6 +944,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     name: build.machineName,
     platformLabel: build.platform === "darwin" ? "This Mac" : "This computer",
   };
+  const pendingProject = projects.intent && projects.navigation?.projects.find(item => item.workspaceId === projects.intent?.workspaceId);
+  const pendingAction = projects.intent?.action;
+  const pendingChat = pendingAction?.kind === "open" ? sidebarThreads.find(item => item.id === pendingAction.threadId) : undefined;
   const projectChangeUnavailableReason = !sdkReady || environment.status !== "ready"
     ? "Reconnect Desktop before changing projects."
     : workspaceBusy || workspacePickerOpen || pendingThreadSelections > 0 ||
@@ -1058,7 +1058,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               threads={sidebarThreads}
               selectedThreadId={selectedThread?.id ?? null}
               loadState={workspaceBootstrapState.status === "error" ? "error" : projects.status}
-              threadError={threadError ?? (projects.status === "error" ? "The local project list could not be loaded." : null) ?? (!workspacePickerOpen ? workspaceError ?? (workspaceBootstrapState.status === "error" ? workspaceBootstrapState.message : null) : null)}
+              threadError={pendingProject?.displayName ? null : threadError ?? (projects.status === "error" ? "The local project list could not be loaded." : null) ?? (!workspacePickerOpen ? workspaceError ?? (workspaceBootstrapState.status === "error" ? workspaceBootstrapState.message : null) : null)}
               canManageWorkspace={(id) => sdkReady && !workspaceBusy && Boolean(projects.navigation?.projects.some((project) => project.workspaceId === id))}
               onRemoveWorkspace={removeProject}
               onOpenSettings={(section = "general") => {
@@ -1088,7 +1088,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           }
           topBar={
             <WorkspaceTopBar
-              title={selectedThread?.activeLeafItemId || selectedThread?.activeRunId || selectedThread?.lastTerminalTurnId ? selectedThread.title : "New thread"}
+              title={pendingChat?.title ?? (selectedThread?.activeLeafItemId || selectedThread?.activeRunId || selectedThread?.lastTerminalTurnId ? selectedThread.title : "New thread")}
               threadActions={active && selectedThread && (selectedThread.activeLeafItemId || selectedThread.activeRunId || selectedThread.lastTerminalTurnId) ? {
                 id: selectedThread.id, platform: "desktop", pinned: Boolean(selectedThread.pinnedAt),
                 unavailable: threadMutationUnavailableReason(selectedThread.id),
@@ -1096,13 +1096,13 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 togglePin: selectedThread.archivedAt ? undefined : () => setThreadPinned(selectedThread.id, !selectedThread.pinnedAt),
                 archive: selectedThread.archivedAt ? undefined : () => archiveThread(selectedThread.id),
               } : undefined}
-              projectName={!projectless && !projects.intent ? workspace?.displayName ?? null : null}
+              projectName={pendingProject?.displayName ?? (!projectless && !projects.intent ? workspace?.displayName ?? null : null)}
               actions={<>
                 {environmentSummary(() => {
                   setRightPanelOpen(true);
                   setChangesRequestId((id) => id + 1);
                 })}
-                {!rightPanelOpen ? (
+                {!rightPanelOpen && !projects.intent ? (
                   <WorkspaceReviewControls
                     onToggleRightSidebar={() => setRightPanelOpen((open) => !open)}
                     toggleButtonRef={rightPanelToggleRef}
@@ -1117,7 +1117,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 agentLauncher={agentLauncher}
                 browserDraft={browserDrafts.draft}
                 browserImageDraft={imageDraft}
-                visible={rightPanelOpen}
+                visible={rightPanelOpen && !projects.intent}
                 onShow={() => setRightPanelOpen(true)}
                 changesRequestId={changesRequestId}
                 onResize={(width) => setRightPanelWidth(clampRightSidebarWidth(width))}
@@ -1217,7 +1217,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               />
             ) : undefined
           }
-          rightPanelVisible={rightPanelOpen}
+          rightPanelVisible={rightPanelOpen && !projects.intent}
           rightPanelWidth={rightPanelWidth}
           rightPanelLabel="Right sidebar"
         >
@@ -1279,14 +1279,15 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
             <DesktopWorkspaceBootstrapHero
               showProjectChip={false}
               workspace={projectless ? null : workspace}
+              pendingProjectName={pendingProject?.displayName}
               state={workspaceBootstrapState}
               threadLoadState={threadLoadState}
-              threadError={threadError}
+              threadError={pendingProject ? workspaceError ?? threadError : threadError}
               onRetryThreads={() => { if (sdkReady) void refreshThreads(); }}
               onChoose={projects.intent ? () => void chooseWorkspace(true) : openComposerProjectPicker}
               onRetry={retryWorkspaceRead}
               onRetryRetainedSelection={retryRetainedSelection}
-              canRetry={environment.status === "ready" && !workspaceBusy && !workspacePickerOpen}
+              canRetry={environment.status === "ready" && !workspaceBusy && !workspacePickerOpen && pendingThreadSelections === 0}
             >
               <DesktopComposer
                 workspaceBar={
@@ -1348,7 +1349,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           onSelect={(workspaceId) => {
             setWorktreePickerScope(null);
             if (worktreePickerScope === threadScope.current)
-              void changeWorkspace({ kind: "retained", workspaceId }, false);
+              void changeWorkspace({ kind: "retained", workspaceId });
           }}
         />
       ) : null}

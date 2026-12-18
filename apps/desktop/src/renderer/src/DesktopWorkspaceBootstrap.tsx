@@ -6,6 +6,7 @@ import {
 import type { AppServerClient, LocalTurnConfigurationOptions } from "@legioncode/sdk";
 import type { AppServerInitializeResponse, LocalWorkspaceGrant } from "@repo/platform-protocol";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { FolderOpen } from "lucide-react";
 
 type BootstrapClient = AppServerClient;
 
@@ -167,6 +168,7 @@ export function useDesktopWorkspaceBootstrap(options: BootstrapOptions) {
 
 export function DesktopWorkspaceBootstrapHero({
   workspace,
+  pendingProjectName,
   state,
   threadLoadState,
   threadError,
@@ -179,6 +181,7 @@ export function DesktopWorkspaceBootstrapHero({
   children,
 }: {
   workspace: LocalWorkspaceGrant | null;
+  pendingProjectName?: string | null;
   state: DesktopWorkspaceBootstrapState;
   threadLoadState: "loading" | "ready" | "error";
   threadError: string | null;
@@ -190,6 +193,26 @@ export function DesktopWorkspaceBootstrapHero({
   showProjectChip?: boolean;
   children?: ReactNode;
 }) {
+  if (pendingProjectName && state.status === "ready") {
+    if (!canRetry) return <BootstrapLoading label="Checking project access" />;
+    return (
+      <section className="m-auto flex max-w-md flex-col items-center px-6 py-8 text-center" aria-live="polite">
+        <FolderOpen size={30} strokeWidth={1.5} className="mb-4 text-zinc-400" aria-hidden="true" />
+        <h1 className="text-lg font-medium tracking-tight [overflow-wrap:anywhere]">
+          {onRetryRetainedSelection ? "Check access to" : "Reconnect"} {pendingProjectName}
+        </h1>
+        <p className="mt-2 text-sm text-zinc-400">
+          {onRetryRetainedSelection ? "LegionCode couldn’t verify project access." :
+            "Choose the original project folder to continue with your saved chats."}
+        </p>
+        {threadError && <p role="alert" className="mt-2 text-sm text-red-400">{threadError}</p>}
+        <button type="button" onClick={onRetryRetainedSelection ?? onChoose}
+          className="mt-5 rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 hover:bg-white">
+          {onRetryRetainedSelection ? "Retry" : "Choose folder"}
+        </button>
+      </section>
+    );
+  }
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
     <ConversationHero projectName={workspace?.displayName} onProjectClick={onChoose} showProjectChip={showProjectChip}>
