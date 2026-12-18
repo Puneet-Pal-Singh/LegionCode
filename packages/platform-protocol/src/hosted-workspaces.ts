@@ -75,6 +75,7 @@ export const CloudEnvironmentCatalogSchema = z.object({
   environments: z.array(z.object({
     id: environmentId,
     draft: CloudEnvironmentDefinitionSchema,
+    prepared: CloudFilesystemSnapshotSchema.optional(),
     published: CloudEnvironmentDefinitionSchema.optional(),
     snapshot: CloudFilesystemSnapshotSchema.optional(),
   }).strict()).max(16),

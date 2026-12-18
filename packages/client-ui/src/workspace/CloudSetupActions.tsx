@@ -38,7 +38,7 @@ export function CloudSetupActions({ entry, messages, edit, disabled }: {
     </section> : <button type="button" disabled={disabled} className={secondary + " inline-flex items-center gap-2 border border-white/10"}
       onClick={() => attention ? setReview(true) : edit(entry.draft)}>
       {attention ? "Needs attention 1" : <>
-        {published ? <><Check size={15} className="text-emerald-400" />Environment published · </> : <Settings size={15} />}
+        {entry.prepared ? "Ready to publish · " : published ? <><Check size={15} className="text-emerald-400" />Environment published · </> : <Settings size={15} />}
         Edit environment
       </>}
     </button>}
@@ -55,7 +55,7 @@ export function SetupProgress({ operation }: { operation?: string }) {
   const time = [Math.floor(elapsed / 60), elapsed % 60].map(n => String(n).padStart(2, "0")).join(":");
   return <div className="flex w-full items-center gap-2 text-zinc-300">
     <LoaderCircle size={16} className="animate-spin" />
-    <span role="status">{operation === "setup" ? "Preparing a clean setup chat…" : operation === "build" ? "Building and verifying before publishing…" : "Saving…"}</span>
+    <span role="status">{operation === "setup" ? "Preparing a clean setup chat…" : operation === "build" ? "Building and verifying in a fresh sandbox…" : operation === "publish" ? "Checking revisions and publishing…" : "Saving…"}</span>
     <span className="ml-auto tabular-nums">{time}</span>
   </div>;
 }

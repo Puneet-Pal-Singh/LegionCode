@@ -65,6 +65,7 @@ function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
     id: config.repository.providerRepoId, name: config.repository.name, owner: config.repository.owner,
   } : undefined;
   const entry = catalog?.environments.find(item => item.id === editor?.id);
+  const snapshot = entry?.prepared ?? entry?.snapshot;
   const dirty = editor && JSON.stringify(editor.initial) !== JSON.stringify(editor.draft);
   const suggestion = entry && !dirty && entry.draft.repositories.some(repo => repo.id === current?.id) ? setupSuggestion(composer?.messages, entry.draft) : undefined;
   const discard = () => !saving && (!dirty || window.confirm("Discard unsaved environment changes?"));
@@ -118,17 +119,23 @@ function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
           }
         } else {
           openEditor(updated.draft, updated.id);
-          setNotice("Draft saved. Review the install script before publishing.");
+          setNotice("Draft saved. Review the installer before building.");
         }
       } else if (change.action === "select") {
         const name = result.catalog.environments.find(item => item.id === change.id)?.published?.name;
         if (menu) menu(name ?? "Default environment");
         else setNotice((name ?? "Default environment") + " selected for new chats.");
+      } else if (change.action === "build" || change.action === "publish") {
+        const updated = result.catalog.environments.find(item => item.id === change.id);
+        if (!updated) throw new Error("Missing environment");
+        openEditor(updated.draft, updated.id);
+        setNotice(change.action === "build"
+          ? "Restored in a fresh sandbox. Review the verified snapshot before publishing."
+          : "Published privately. Existing chats keep their original snapshot.");
       } else {
         setEditor(undefined); setQuery("");
-        if (setup && change.action === "build") setManage(false);
-        if (menu || (composer && (!setup || change.action !== "build"))) setManage(true);
-        setNotice(change.action === "build" ? "Snapshot verified in a fresh sandbox. Select it for new chats." : "Environment deleted.");
+        if (menu || composer) setManage(true);
+        setNotice("Environment deleted.");
       }
     } catch (reason) {
       const server = reason instanceof AppServerClientError ? reason.serverError : undefined;
@@ -160,7 +167,7 @@ function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
       <div className="flex justify-between pb-2 pr-10 text-xs text-zinc-400"><span>Environment</span><span>Sharing</span></div>
       {filtered?.map(item => {
         const repos = item.draft.repositories;
-        const summary = !item.published ? "Draft" : !item.snapshot ? "Rebuild required"
+        const summary = item.prepared ? "Ready to publish" : !item.published ? "Draft" : !item.snapshot ? "Rebuild required"
           : JSON.stringify(item.draft) !== JSON.stringify(item.published) ? "Unpublished edits"
           : selected === item.id ? "Selected" : "Ready";
         return <button type="button" key={item.id} className="flex w-full items-center gap-4 py-3 text-left hover:bg-white/5"
@@ -225,9 +232,9 @@ function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
           {picking && !entry && !project.openSetup && <p role="alert">Open a connected Cloud project to start setup.</p>}
           <CloudEnvironmentEditor manage={() => setPicking(true)} draft={editor.draft} current={current} picking={picking} listRepositories={client.listRepositories}
             change={draft => { setEditor({ ...editor, draft }); setNotice(""); }} />
-          {!picking && entry?.snapshot && <div className="rounded-xl bg-white/5 p-3 text-xs text-zinc-300">
-            Verified snapshot · {entry.snapshot.size.toLocaleString()} bytes · SHA-256 {entry.snapshot.sha256.slice(0, 12)}
-            {entry.snapshot.repositories.map(repo => <p key={repo.id}>{repoName(repo)} · {repo.commit.slice(0, 9)}</p>)}
+          {!picking && snapshot && <div className="rounded-xl bg-white/5 p-3 text-xs text-zinc-300">
+            {entry?.prepared ? "Verified draft" : "Published snapshot"} · {snapshot.size.toLocaleString()} bytes · SHA-256 {snapshot.sha256.slice(0, 12)}
+            {snapshot.repositories.map(repo => <p key={repo.id}>{repoName(repo)} · {repo.commit.slice(0, 9)}</p>)}
           </div>}
           {!picking && !supports(editor.draft) && <p>Open {repoName(editor.draft.repositories[0]!)} to build this environment.</p>}
         </fieldset>
@@ -254,8 +261,10 @@ function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
                 onClick={() => void save({ action: "save", id: entry.id, draft: entry.draft, revision: catalog.revision }, true)}>Set up in new chat</button>}
               {entry.snapshot && entry.published && supports(entry.published) && <button type="button" className={secondary} disabled={saving}
                 onClick={() => select(selected === entry.id ? null : entry.id)}>{selected === entry.id ? "Use default" : "Use for new chats"}</button>}
-              <button type="button" className={primary} disabled={saving || !supports(entry.draft)}
-                onClick={() => void save({ action: "build", id: entry.id, revision: catalog.revision })}>Build &amp; publish</button>
+              <button type="button" className={entry.prepared ? secondary : primary} disabled={saving || !supports(entry.draft)}
+                onClick={() => void save({ action: "build", id: entry.id, revision: catalog.revision })}>{entry.prepared ? "Rebuild" : "Build & verify"}</button>
+              {entry.prepared && <button type="button" className={primary} disabled={saving || !supports(entry.draft)}
+                onClick={() => void save({ action: "publish", id: entry.id, revision: catalog.revision })}>Publish</button>}
             </> : <button type="button" className={primary} disabled={!canSave}
               onClick={() => void save({ action: "save", draft: editor.draft, id: editor.id, revision: catalog.revision })}>Save draft</button>}
           </>}
