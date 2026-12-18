@@ -1,7 +1,7 @@
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
-  createSetupLaunch, ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
+  ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
@@ -28,8 +28,6 @@ import { useDesktopHostedProviderSettings } from "./useDesktopHostedProviderSett
 import { useDesktopRepositoryPicker } from "./useDesktopRepositoryPicker";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
-const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: "ask_always" };
-
 /** Hosted metadata and SDK commands adapt the same shared workspace used by Web. */
 export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacementChange, onOpenLocal }: {
   onOpenLocal: (request: WorkspacePickRequest) => void;
@@ -42,7 +40,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const { accountId, accountKey, binding, metadataClient, sessions } = cloud;
   const inputQueueCustody = useDesktopHostedInputQueueCustody(accountKey);
   const savedReviewCustody = useDesktopHostedSavedReviewCustody(accountKey);
-  const [drafts, setDrafts] = useState<Record<string, DesktopHostedComposerDraft>>({});
+  const { drafts, setDrafts, draftKeyFor, emptyDraft } = cloud;
   const [selections, setSelections] = useState<Record<string, BYOKResolution>>({});
   const draftRevisions = useRef(new Map<string, number>());
   const submittedDrafts = useRef(new Map<string, { key: string; revision: number;
@@ -54,8 +52,6 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     submittedDrafts.current.clear();
     submittedOwner.current = accountKey;
   }
-  const draftKeyFor = (sessionId: string | null, workspaceId: string | null) =>
-    JSON.stringify([accountKey, sessionId ?? "welcome", sessionId ? null : workspaceId]);
   const settleAcceptedDraft = (outgoing: HostedNativeDraft, confirmedKey?: string) => {
     const source = submittedDrafts.current.get(outgoing.id);
     if (!source) return;
@@ -222,12 +218,8 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
   const openSources = () => setSourcesOpen("new-project");
   useEffect(() => setSourcesOpen(false), [active, accountKey]);
-  const openSetup = async ({ sessionId, title, prompt, repository, workspaceId }: SetupChat) => {
-    if (!workspaceId) throw new Error("Choose a Cloud project first.");
-    const created = await sessions.createSession({ setupSessionId: sessionId, title,
-      workspace: { workspaceId, repositoryFullName: repository } });
-    const key = draftKeyFor(created.id, workspaceId);
-    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt, setupLaunch: createSetupLaunch(prompt, repository) } }));
+  const openSetup = async (chat: SetupChat) => {
+    await cloud.startSetup(chat);
     closeSettings();
   };
   const renderEnvironment = (locked = false, messages?: readonly { role: string; content: string }[]) => active && workspaceClient && workspaceId &&

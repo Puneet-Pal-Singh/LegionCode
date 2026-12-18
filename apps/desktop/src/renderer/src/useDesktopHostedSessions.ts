@@ -10,7 +10,8 @@ import {
   type HostedWorkspaceSelectRequest,
 } from "@legioncode/sdk";
 import { HostedSessionParamsSchema } from "@repo/platform-protocol";
-import { shouldRetainCurrentTitleProjection, useForegroundRefresh, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
+import { createSetupLaunch, type SetupChat, shouldRetainCurrentTitleProjection, useForegroundRefresh, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
+import type { DesktopHostedComposerDraft } from "./DesktopHostedComposer";
 import type { HostedAccountSnapshot } from "../../shared/hosted-account";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
 
@@ -73,6 +74,8 @@ const emptySnapshot: Snapshot = {
   mutating: false, pendingCreation: false, error: null, navigationError: null,
 };
 
+const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: "ask_always" };
+
 /** Hosted metadata only. Session UUIDs never stand in for canonical Thread IDs. */
 export function useDesktopCloudProjects(account: HostedAccountSnapshot | null, version: string | undefined, active: boolean, visited: boolean) {
   const accountId = account?.state === "signed_in" && account.account?.cloudAccess ? account.account.id : null;
@@ -88,7 +91,19 @@ export function useDesktopCloudProjects(account: HostedAccountSnapshot | null, v
   const sessions = useDesktopHostedSessions({
     account, client: metadataClient, enabled: Boolean(metadataClient), active, readContext: visited,
   });
-  return { accountId, accountKey, binding, metadataClient, sessions };
+  // A setup chat can start from This computer before the Cloud view mounts.
+  // Its one-use launch belongs to the new hosted session, never the local draft.
+  const [drafts, setDrafts] = useState<Record<string, DesktopHostedComposerDraft>>({});
+  const draftKeyFor = (sessionId: string | null, workspaceId: string | null) =>
+    JSON.stringify([accountKey, sessionId ?? "welcome", sessionId ? null : workspaceId]);
+  const startSetup = async ({ sessionId, title, prompt, repository, workspaceId }: SetupChat) => {
+    if (!workspaceId) throw new Error("Choose a Cloud project first.");
+    const created = await sessions.createSession({ setupSessionId: sessionId, title,
+      workspace: { workspaceId, repositoryFullName: repository } });
+    const key = draftKeyFor(created.id, workspaceId);
+    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt, setupLaunch: createSetupLaunch(prompt, repository) } }));
+  };
+  return { accountId, accountKey, binding, metadataClient, sessions, startSetup, drafts, setDrafts, draftKeyFor, emptyDraft };
 }
 
 export type DesktopCloudProjects = ReturnType<typeof useDesktopCloudProjects>;
