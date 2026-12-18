@@ -18,30 +18,33 @@ export type SettingsEnvironment = {
 };
 
 export function EnvironmentSettings({ environment, onSelect, onClose }: {
-  environment: Extract<SettingsEnvironment, { kind: "cloud" }>;
+  environment: SettingsEnvironment;
   onSelect: (section: SettingsSection) => void;
   onClose: () => void;
 }) {
-  const { chooseProject } = environment;
-  const choose = chooseProject && (() => { onClose(); chooseProject(); });
-  return <>
-    {environment.project ? <CloudProjectSettings
-      key={JSON.stringify([environment.project.workspaceId, environment.project.scopeKey])}
-      project={environment.project} onAdd={choose} />
-      : <PreferenceGroupView title="Current environment">
+  const local = environment.kind === "local";
+  const open = local ? environment.openCloud : environment.chooseProject;
+  const choose = open && (() => { onClose(); open(); });
+  if (local || !environment.project) {
+    return <PreferenceGroupView title="Project">
       <div className="lc-catalog-row">
-        <Cloud size={20} aria-hidden />
+        <Cloud size={18} aria-hidden />
         <div className="lc-connection-label">
-          <strong>Cloud workspace</strong>
-          <small>Select a cloud project to edit its name and starting branch.</small>
+          <strong>{local ? "Working on this computer" : "No project selected"}</strong>
+          <small>{local ? "Switch to Cloud to manage repositories, branches and environments."
+            : "Choose a GitHub repository to set up a Cloud project."}</small>
         </div>
         {choose && <button type="button" className="lc-key-action"
-          onClick={choose}>Add project</button>}
+          onClick={choose}>{local ? "Open Cloud" : "Add project"}</button>}
       </div>
-      {environment.status && <div className="lc-catalog-row"><EnvironmentStatus snapshot={environment.status} /></div>}
-    </PreferenceGroupView>}
+      {!local && environment.status && <EnvironmentStatus snapshot={environment.status} />}
+    </PreferenceGroupView>;
+  }
+  return <>
+    <CloudProjectSettings key={JSON.stringify([environment.project.workspaceId, environment.project.scopeKey])}
+      project={environment.project} onAdd={choose} />
     {environment.project && !environment.project.client.initialize && environment.status && <EnvironmentStatus snapshot={environment.status} />}
-    <PreferenceGroupView title="Cloud settings">
+    <PreferenceGroupView title="Connections">
       <div className="lc-catalog-row">
         <div className="lc-connection-label"><strong>Providers and models</strong>
           <small>Manage access and model visibility for this project.</small>

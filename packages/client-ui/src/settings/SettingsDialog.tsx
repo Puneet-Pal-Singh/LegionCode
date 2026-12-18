@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
-import { CloudEnvironmentDetails } from "./CloudEnvironmentDetails.js";
+import { CloudComputerSettings } from "./CloudEnvironmentDetails.js";
 import { EnvironmentSettings, type SettingsEnvironment } from "./EnvironmentSettings.js";
 import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountPanel } from "../account/AccountPanels.js";
@@ -104,29 +104,11 @@ function OpenSettings({
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
       {account && ["account", "privacy", "cloud", "git"].includes(section) && <AccountPanel section={section}
         onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
-      {section === "computer" && <>
-        <p className="mb-6 text-sm text-zinc-400">Each Cloud run starts in an isolated Linux workspace. Published environments restore the files you prepared there.</p>
-        {environment?.kind === "cloud" && environment.project?.client.initialize
-          ? <CloudEnvironmentDetails check={environment.project.client.initialize} initial={environment.status} />
-          : <div className="lc-catalog-row">Open a Cloud project to check the connection.</div>}
-        <div className="lc-catalog-row"><div className="lc-connection-label">
-          <strong>Included development tools</strong>
-          <small>Node.js 22, npm, TypeScript, Python 3, pip, GCC, Git, GitHub CLI, ripgrep and jq</small>
-        </div></div>
-        <div className="lc-catalog-row"><div className="lc-connection-label">
-          <strong>Workspace storage</strong>
-          <small>Install dependencies inside the checkout. System packages, home directories and running processes are outside the snapshot.</small>
-        </div><button type="button" className="lc-key-action" onClick={() => handleSectionSelect("cloud")}>Manage environments</button></div>
-      </>}
+      {section === "computer" && <CloudComputerSettings environment={environment}
+        onProjects={() => handleSectionSelect("cloud")} />}
       {section === "cloud" && <>
-        {environment?.kind === "cloud" ? <EnvironmentSettings environment={environment}
-          onSelect={handleSectionSelect} onClose={onClose} /> : <div className="lc-catalog-row">
-          <div className="lc-connection-label"><strong>Cloud workspace</strong>
-            <small>Open Cloud to manage a project, its starting branch and its coding agents. Device keys stay local unless you choose to copy one.</small>
-          </div>
-          {environment?.openCloud && <button type="button" className="lc-key-action"
-            onClick={() => { onClose(); environment.openCloud?.(); }}>Open Cloud</button>}
-        </div>}
+        {environment && <EnvironmentSettings environment={environment}
+          onSelect={handleSectionSelect} onClose={onClose} />}
         <Preferences section="cloud" desktop={Boolean(browserContent)} />
       </>}
       {section === "terminal" && environment?.kind === "local" && environment.commandExecution &&

@@ -28,8 +28,8 @@ export const sections = {
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections executable binary path config.toml sign in CODEX_HOME environment variables launch arguments" },
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
-  computer: { title: "Cloud computer", icon: Monitor, terms: "hosted sandbox tools software capabilities connection status" },
-  cloud: { title: "LegionCode Cloud", icon: Cloud, terms: "cloud environments workspace project name configuration sandbox repository starting branch startup agents server connection status available capabilities protocol github package.json scripts project commands" },
+  computer: { title: "Cloud computer", icon: Monitor, terms: "hosted sandbox tools software capabilities connection status server protocol storage linux" },
+  cloud: { title: "Cloud projects", icon: Cloud, terms: "legioncode cloud access environments workspace project name configuration repository starting branch startup agents github package.json scripts project commands" },
   account: { title: "Account", icon: CircleUserRound, terms: "profile name email avatar link unlink sign-in methods sign in sign out log out logout github google" },
   privacy: { title: "Privacy", icon: ShieldCheck, terms: "telemetry analytics data sharing" },
 };
@@ -110,7 +110,7 @@ export const groups: PreferenceGroup[] = [
     { id: "showDetachedWorktrees", desktop: true, label: "Show detached worktrees", description: "Include worktrees checked out at a commit without a branch." },
     { id: "confirmWorktreeSwitch", desktop: true, label: "Confirm worktree switch", description: "Review the folder and branch before switching from the worktree picker." },
   ] },
-  { section: "cloud", title: "Repository defaults on this device", rows: [
+  { section: "cloud", title: "Repository defaults", rows: [
     { id: "cloudPackageManager", label: "Package manager", description: "Format project commands for copying or inserting in drafts. Auto uses packageManager in package.json or npm when unspecified.",
       options: { auto: "Auto", npm: "npm", pnpm: "pnpm", yarn: "Yarn", bun: "Bun" } },
     { id: "repositoryScope", label: "Repository filter", description: "Choose which GitHub repositories appear in the project and cloud draft pickers.",
@@ -119,7 +119,7 @@ export const groups: PreferenceGroup[] = [
       options: { updated: "Last updated", pushed: "Last push", created: "Newest first", full_name: "Name" } },
     { id: "requireBranchChoice", label: "Choose a starting branch", description: "Require a branch when adding a project or a branch or commit when inserting a file. Otherwise use the repository default." },
   ] },
-  { section: "cloud", title: "Cloud agent drafts on this device", rows: [
+  { section: "cloud", title: "Cloud drafts", rows: [
     { id: "cloudDraftHistory", label: "Starting context", description: "Choose how much chat history to include when opening a cloud draft. You can change it before sending.",
       options: { inherit: "Use handoff settings", none: "New request only", recent: "Last four entries", history: "First request and recent history" } },
     { id: "reviewCloudDraft", label: "Review before sending", description: "Show the model, request, inserted code and included history before you send a cloud draft." },
