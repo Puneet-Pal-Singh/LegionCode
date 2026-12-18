@@ -35,6 +35,7 @@ import { formatModelDisplayName } from "./modelDisplayName.js";
 import { useModelFavorites, toggleModelFavorite } from "./modelFavorites.js";
 import { ModelPickerDetailsPanel } from "./ModelPickerDetailsPanel.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
+import { LegionCodeSources } from "./LegionCodeSources.js";
 import { LegionCodeMark } from "../LegionCodeMark.js";
 import { ProviderIcon } from "./ProviderIcon.js";
 import type { ProviderSettingsPort } from "./ProviderSettingsPort.js";
@@ -401,8 +402,8 @@ export function ModelPickerPopover({
 
   const sources = useMemo(() => catalog.filter(entry =>
     canShowProviderInPrimaryUi(policy, entry.providerId) &&
-    (entry.providerId === AXIS_PROVIDER_ID || connectedProviderIds.has(entry.providerId))),
-    [catalog, connectedProviderIds, policy]);
+    (entry.providerId === AXIS_PROVIDER_ID ? Boolean(providerModels[AXIS_PROVIDER_ID]?.length) : connectedProviderIds.has(entry.providerId))),
+    [catalog, connectedProviderIds, policy, providerModels]);
   const selectedSource = sources.find(entry => entry.providerId === providerFilter);
   const browsingSelection = browsedHarness?.id === harnessChoice?.harnessId &&
     (!selectedSource || selectedSource.providerId === activeProviderId);
@@ -458,7 +459,7 @@ export function ModelPickerPopover({
     if (!isOpen) {
       setSearchQuery("");
       setBrowsedHarnessId(harnessChoice?.harnessId ?? null);
-      setProviderFilter(null);
+      setProviderFilter(harnessChoice ? null : activeProviderId);
       setFavoritesOnly(false);
       setSelectionError(null);
     }
@@ -573,7 +574,7 @@ export function ModelPickerPopover({
               role="dialog"
               aria-label="Model picker"
               data-testid="model-picker-popover"
-              className="lc-model-picker ui-surface-popover flex min-h-0 flex-col overflow-hidden rounded-xl text-sm"
+              className="lc-model-picker lc-provider-glass relative flex min-h-0 flex-col overflow-hidden rounded-xl text-sm"
               style={{ maxHeight: `min(30rem, ${popoverPosition.maxHeight ?? 384}px)` }}
             >
               {deviceKeys?.error && <p role="alert" className="px-3 py-2 text-xs text-red-300">{deviceKeys.error}</p>}
@@ -606,22 +607,16 @@ export function ModelPickerPopover({
                   </button>
                 </div>
               </div> : <>
-              <div className="grid min-h-0 grid-cols-1 overflow-y-auto @[30rem]:grid-cols-[3.25rem_minmax(0,1fr)_11.5rem] @[30rem]:overflow-hidden">
+              <div className="lc-picker-grid grid min-h-0 grid-cols-1 overflow-y-auto @[30rem]:grid-cols-[3.25rem_minmax(0,1fr)_11.5rem] @[30rem]:overflow-hidden">
                 <nav aria-label="Model sources" className="flex gap-1 overflow-auto border-b ui-muted-divider p-1 @[30rem]:flex-col @[30rem]:border-b-0 @[30rem]:border-r">
                   <button type="button" className={railButton} aria-label="Favorites only" title="Favorites only"
                     aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}>
                     <Star size={18} fill={favoritesOnly ? "currentColor" : "none"} />
                   </button>
-                  {sources.length > 1 && <button type="button" className={railButton} aria-label="All providers" title="All providers"
-                    disabled={selecting} aria-pressed={!browsedHarness && !selectedSource} onClick={() => browse(null)}>
-                    <LegionCodeMark className="size-5" />
-                  </button>}
-                  {sources.map(source => <button key={source.providerId} type="button" className={railButton}
-                    title={source.displayName} aria-label={source.displayName} disabled={selecting}
-                    aria-pressed={!browsedHarness && (selectedSource === source || sources.length === 1)}
-                    onClick={() => browse(null, source.providerId)}>
-                    <ProviderIcon providerId={source.providerId} className="size-5!" />
-                  </button>)}
+                  <LegionCodeSources sources={sources} active={!browsedHarness}
+                    selected={selectedSource?.providerId} buttonClass={railButton} disabled={selecting}
+                    onBrowse={provider => browse(null, provider)}
+                    onConnect={() => openSettings(onConnectProvider)} />
                   {openCloudDraft && <button type="button" disabled={selecting} aria-haspopup="dialog" className={railButton}
                     title="Cloud agents" aria-label="Cloud agents" onClick={() => openSettings(() => openCloudDraft(snapshot(), history(), onManageAgents))}>
                     <Cloud size={18} />

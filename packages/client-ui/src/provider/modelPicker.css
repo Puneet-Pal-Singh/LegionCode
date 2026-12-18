@@ -1,0 +1,78 @@
+.lc-provider-glass {
+  background: var(--lc-color-surface-elevated);
+  color: var(--lc-color-text-primary);
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: 1rem;
+  box-shadow: 0 16px 52px rgb(0 0 0 / 42%), inset 0 1px rgb(255 255 255 / 3%);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  .lc-provider-glass {
+    background: color-mix(in srgb, var(--lc-color-surface-elevated) 76%, transparent);
+    backdrop-filter: blur(26px) saturate(135%);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .lc-provider-glass {
+    background: var(--lc-color-surface-elevated);
+    backdrop-filter: none;
+  }
+}
+
+.lc-model-picker {
+  --active: var(--lc-color-text-primary);
+  font: 400 1rem/1.45 var(--lc-font-sans);
+}
+
+.lc-model-picker .ui-muted-divider {
+  border-color: rgb(255 255 255 / 7%);
+}
+
+.lc-model-picker section > div:has(> input:focus) {
+  border-bottom-color: #538bff;
+}
+
+.lc-model-picker .ui-popover-item {
+  font-size: inherit;
+  min-height: 2.4rem;
+  line-height: 1.35;
+}
+.lc-model-picker .ui-popover-item:hover { background: rgb(255 255 255 / 6%); }
+.lc-model-picker .ui-popover-item:is([aria-pressed=true], [aria-checked=true]) {
+  color: white;
+  background: rgb(255 255 255 / 9%);
+}
+.lc-model-picker footer .ui-popover-item { font-size: var(--lc-text-meta); }
+.lc-model-picker nav button[aria-expanded=true] { background: rgb(255 255 255 / 8%); }
+
+.lc-source-menu {
+  position: absolute;
+  z-index: 2;
+  top: 3rem;
+  left: 3.6rem;
+  width: min(21rem, calc(100% - 4rem));
+  max-height: calc(100% - 3.6rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: .4rem;
+  background: color-mix(in srgb, var(--lc-color-surface-elevated) 92%, #555);
+}
+.lc-source-menu svg { flex-shrink: 0; }
+.lc-source-heading {
+  font-size: var(--lc-text-meta);
+  font-weight: 500;
+  padding: .5rem .75rem;
+  color: var(--lc-color-text-secondary);
+}
+.lc-source-menu .lc-key-badge {
+  padding: 0 .35rem;
+  border-radius: .32rem;
+  background: rgb(255 255 255 / 8%);
+  color: #c4c4ca;
+  font-size: .8rem;
+}
+
+@container (width < 30rem) {
+  .lc-source-menu { left: .5rem; width: calc(100% - 1rem); }
+}
