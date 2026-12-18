@@ -45,6 +45,7 @@ type SidebarAction = "archive" | "unpin";
 
 export interface ThreadSidebarGroupProps {
   label: string;
+  projectButtonRef?: (element: HTMLButtonElement | null) => void;
   workspaceSelectionId?: WorkspaceSelectionId;
   expanded?: boolean;
   onToggle?: () => void;
@@ -220,6 +221,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
         ) : (
           <button
             type="button"
+            ref={props.projectButtonRef}
             onClick={props.onToggle}
             className="grid h-11 min-w-0 grid-cols-[2.75rem_minmax(0,1fr)] items-center rounded-xl text-left text-zinc-300 transition hover:text-zinc-200"
             aria-expanded={props.expanded}

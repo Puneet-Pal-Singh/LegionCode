@@ -30,7 +30,7 @@ Local work is free. If Desktop finds an older profile, you can associate it with
 
 Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Desktop groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
 
-In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Hover over a chat to see its age, location and pull requests. Use the search icon in the sidebar header to find a project or chat.
+In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Hover over a chat to see its age, location and pull requests. Open Search in the sidebar header with **⌘K** or **Ctrl+K**. Web starts with Chats and Desktop starts with All. Search chat titles and project names, open settings or run an action. Use the arrow keys and Enter to select a result, or Escape to close.
 
 To reuse project setup, open the location menu below the new chat composer. On Desktop choose **This computer** for local work or open **Cloud**. Web offers Cloud only. Choose **Cloud → Create environment**, select the current project and any additional GitHub repositories, then choose **Get started**. The current project is the primary checkout. Other repositories appear under `cloud-repos/owner/name`.
 
