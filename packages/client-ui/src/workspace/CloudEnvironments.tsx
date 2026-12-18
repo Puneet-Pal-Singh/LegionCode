@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { Check, Cloud, Ellipsis, Maximize2, Minimize2, Plus, Settings, X } from "lucide-react";
 import { AppServerClientError, type AppServerClient, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudEnvironmentChange, CloudEnvironmentDefinition } from "@repo/platform-protocol";
@@ -15,14 +16,14 @@ export type EnvironmentProject = {
 };
 type Composer = { messages?: readonly SetupMessage[]; input: string; onChange: (input: string) => void; disabled?: boolean };
 export type EnvironmentControls = { project: EnvironmentProject; composer?: Composer };
-type Props = EnvironmentControls & { menu?: (name: string) => void; onLabel?: (name: string) => void };
+type Props = EnvironmentControls & { onDialogOpen?: () => void; menu?: (name: string) => void; onLabel?: (name: string) => void };
 type Editor = { id?: string; initial: CloudEnvironmentDefinition; draft: CloudEnvironmentDefinition };
 
 export function CloudEnvironments(props: Props) {
   return <Catalog key={JSON.stringify([props.project.scopeKey, props.project.workspaceId])} {...props} />;
 }
 
-function Catalog({ project, composer, menu, onLabel }: Props) {
+function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
   const labelRef = useRef(onLabel);
   labelRef.current = onLabel;
   const [expanded, setExpanded] = useState(false);
@@ -44,9 +45,11 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
   const [attempt, setAttempt] = useState(0);
   const { client, workspaceId } = project;
   const modal = Boolean(editor || manage);
-  useEffect(() => {
-    if (modal) dialog.current?.showModal();
-  }, [modal]);
+  useLayoutEffect(() => {
+    if (!modal || dialog.current?.open) return;
+    onDialogOpen?.();
+    dialog.current?.showModal();
+  }, [modal, onDialogOpen]);
   useEffect(() => {
     let active = true;
     setError("");
@@ -67,7 +70,7 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
   const discard = () => !saving && (!dirty || window.confirm("Discard unsaved environment changes?"));
   const dismiss = () => {
     if (!discard()) return;
-    setEditor(undefined); setManage(false); setError(""); setNotice("");
+    setEditor(undefined); setManage(false); setError(""); setNotice(""); menu?.("");
   };
   const openEditor = (draft: CloudEnvironmentDefinition, id?: string) => {
     setError(""); setNotice(""); setPicking(!id); setEditor({ initial: draft, draft, id });
@@ -114,7 +117,7 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
       } else {
         setEditor(undefined); setQuery("");
         if (setup && change.action === "build") setManage(false);
-        if (composer && (!setup || change.action !== "build")) setManage(true);
+        if (menu || (composer && (!setup || change.action !== "build"))) setManage(true);
         setNotice(change.action === "build" ? "Snapshot verified in a fresh sandbox. Select it for new chats." : "Environment deleted.");
       }
     } catch (reason) {
@@ -133,7 +136,7 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
   const status = <>
     {notice && <p role="status" className="mb-3 rounded-xl bg-emerald-400/10 p-3 text-emerald-200">{notice}</p>}
     {error && <p role="alert" className="my-2 text-rose-300">{error} <button type="button" className="underline" onClick={() => {
-      if (discard()) { setEditor(undefined); setConfig(undefined); setAttempt(n => n + 1); }
+      if (discard()) { if (menu) setManage(true); setEditor(undefined); setConfig(undefined); setAttempt(n => n + 1); }
     }}>Reload</button></p>}
     {!catalog && !error && <p role="status" className="p-3 text-zinc-400">Loading environments…</p>}
   </>;
@@ -190,7 +193,7 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
       }} /> : composer ? <button type="button" onClick={() => setManage(true)} disabled={composer.disabled}
       className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-zinc-400 hover:bg-white/5" title="Manage cloud environments"><Cloud size={15} />Environments</button>
       : <div className="mb-6">{!modal && status}{list}</div>}
-    {modal && <dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
+    {modal && createPortal(<dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
       aria-label="Cloud environments" className={sidebar
         ? "fixed inset-y-0 left-auto right-0 m-0 flex h-dvh max-h-dvh max-w-full flex-col border-l border-white/10 bg-zinc-950 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/25"
         : "fixed inset-0 m-auto max-h-[90dvh] w-[min(36rem,94vw)] overflow-auto rounded-3xl border border-white/10 bg-zinc-900 p-6 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/60"}
@@ -237,7 +240,7 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
             {entry && <button type="button" className="mr-auto text-rose-300" disabled={saving} onClick={() => {
               if (window.confirm("Delete this draft and publication? Existing chats keep their snapshots.")) void save({ action: "delete", id: entry.id, revision: catalog.revision });
             }}>Delete</button>}
-            <button type="button" className={secondary} disabled={saving} onClick={() => { if (discard()) { setEditor(undefined); setNotice(""); setError(""); } }}>Back</button>
+            <button type="button" className={secondary} disabled={saving} onClick={() => { if (discard()) { if (menu) setManage(true); setEditor(undefined); setNotice(""); setError(""); } }}>Back</button>
             {entry && !dirty ? <>
               {project.openSetup && supports(entry.draft) && <button type="button" className={secondary} disabled={saving || composer?.disabled}
                 onClick={() => void save({ action: "save", id: entry.id, draft: entry.draft, revision: catalog.revision }, true)}>Set up in new chat</button>}
@@ -251,6 +254,6 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
         </div>
         </div>
       </> : list)}
-    </dialog>}
+    </dialog>, document.body)}
   </>;
 }

@@ -49,6 +49,8 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const isOpen = openScope === scopeKey && !disabledReason;
   const [choice, setChoice] = useState<{ scope: string; name: string }>();
   const [search, setSearch] = useState("");
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const menuVisible = isOpen && !dialogOpen;
   const [submenu, setSubmenu] = useState(false);
   const environments = props.environments;
   const showCloud = () => {
@@ -69,12 +71,12 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
     return () => { active = false; };
   }, [scopeKey, projectClient, workspaceId, isOpen]);
   const label = choice?.scope === scopeKey ? choice.name : undefined;
-  const closeMenu = useCallback(() => { setOpenScope(null); setSearch(""); setSubmenu(false); }, []);
+  const closeMenu = useCallback(() => { setOpenScope(null); setDialogOpen(false); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
-  const menuStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
-    align: "auto", placement: "below", keepTriggerVisible: true, preferredWidth: environments && submenu ? 608 : 280,
+  const menuStyle = useViewportPopoverPosition(menuVisible, triggerRef, panelRef, {
+    align: "auto", placement: "below", minSpaceBelow: 124, keepTriggerVisible: true, preferredWidth: environments && submenu ? 608 : 280,
   });
-  useOutsideDismiss(rootRef, isOpen, closeMenu, {
+  useOutsideDismiss(rootRef, menuVisible, closeMenu, {
     additionalRefs: insideRefs,
     escapeFocusRef: triggerRef,
   });
@@ -160,7 +162,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
         title={placementReason ?? `Work in ${labelFor(placement)}`}
         aria-label={`Work in ${labelFor(placement)}`}
         aria-haspopup="menu"
-        aria-expanded={isOpen}
+        aria-expanded={menuVisible}
         aria-controls={isOpen ? menuId : undefined}
         aria-describedby={placementReason ? placementReasonId : undefined}
         onClick={() => setOpenScope(isOpen ? null : scopeKey)}
@@ -182,7 +184,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       {props.branchControl}
       {isOpen && typeof document !== "undefined" ? createPortal(
         <div ref={panelRef} id={menuId} role="menu" aria-label="Work in" tabIndex={-1}
-          className="fixed z-50 grid items-start gap-1 overflow-y-auto sm:grid-flow-col sm:auto-cols-fr" style={menuStyle} onKeyDown={handleMenuKeyDown}>
+          className="fixed z-50 grid items-start gap-1 overflow-y-auto sm:grid-flow-col sm:auto-cols-fr" style={dialogOpen ? { display: "none" } : menuStyle} onKeyDown={handleMenuKeyDown}>
           <div className="ui-surface-popover min-w-0 p-1.5">
           <label className="mx-2 mb-1 flex items-center gap-2 border-b border-white/10 py-2 text-zinc-400">
             <Search size={15} /><input type="search" className="min-w-0 flex-1 bg-transparent text-sm outline-none" placeholder="Work in" aria-label="Search locations"
@@ -223,7 +225,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
           </>}
           </div>
           {environments && <div hidden={!submenu} style={{ display: submenu ? undefined : "none" }} className="ui-surface-popover min-w-0 p-1.5">
-            <CloudEnvironments {...environments} onLabel={name => setChoice({ scope: scopeKey, name })} menu={name => {
+            <CloudEnvironments {...environments} onDialogOpen={() => setDialogOpen(true)} onLabel={name => setChoice({ scope: scopeKey, name })} menu={name => {
               if (name) {
                 setChoice({ scope: scopeKey, name });
                 if (placement === "local") return selectPlacement("cloud");
