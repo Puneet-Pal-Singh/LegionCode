@@ -37,6 +37,7 @@ const ACTIVITY_SECTIONS = [
 type ActivityExpansion = Partial<Record<SidebarActivitySection, boolean>>;
 
 export interface ThreadSidebarProps {
+  platform?: "web" | "desktop";
   model: ThreadSidebarReadModel;
   localMachineName?: string;
   /** Review the latest terminal turn for the selected chat. */
@@ -76,6 +77,7 @@ export interface ThreadSidebarProps {
 }
 
 export function ThreadSidebar({
+  platform = "desktop",
   model,
   localMachineName,
   onActivityReview,
@@ -329,14 +331,14 @@ export function ThreadSidebar({
       onClick={() => isSearchOpen ? closeSearch() : setIsSearchOpen(true)}
       aria-label="Search"
       title="Search"
-      className={isActivity
-        ? "grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-[length:var(--lc-text-body)] font-normal text-zinc-100 transition hover:bg-zinc-800/55 hover:text-white"
-        : "grid size-9 place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100"}
+      className="grid size-9 place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
     >
-      <span className="flex size-8 items-center justify-center"><Search size={isActivity ? 16 : 18} aria-hidden="true" /></span>
-      {isActivity && <span className="truncate">Search</span>}
+      <Search size={18} aria-hidden="true" />
     </button>
   );
+  const sidebarToggle = onClose ? (
+    <WorkspaceSidebarToggle side="left" expanded label="Close sidebar" onClick={onClose} />
+  ) : null;
 
   const projectActions = (
     <>
@@ -367,11 +369,9 @@ export function ThreadSidebar({
     <aside className="lc-thread-sidebar ui-sidebar-surface !text-zinc-100 flex h-full flex-col overflow-hidden border-r" style={{ width }} aria-label="Workspace navigation">
       <ThreadAlerts model={model} onSelect={history.select} />
       <div className="flex h-14 shrink-0 items-center gap-2 px-4">
-        {onClose ? (
-          <WorkspaceSidebarToggle side="left" expanded label="Close sidebar" onClick={onClose} />
-        ) : null}
+        {platform === "desktop" && sidebarToggle}
         <div className="min-w-0 flex-1">{brand}</div>
-        {!isActivity && searchButton}
+        {platform === "desktop" && (
         <div className="flex shrink-0 items-center" role="group" aria-label="Chat history">
           <button
             type="button"
@@ -394,6 +394,9 @@ export function ThreadSidebar({
             <ArrowRight size={16} aria-hidden="true" />
           </button>
         </div>
+        )}
+        {searchButton}
+        {platform === "web" && sidebarToggle}
       </div>
 
       <div data-testid="sidebar-utility" className={isActivity ? "shrink-0 px-4 pb-3 pt-3" : "shrink-0 px-3 pb-2 pt-1"}>
@@ -408,7 +411,6 @@ export function ThreadSidebar({
               <span>New chat</span>
             </button>
           ) : null}
-          {isActivity && searchButton}
           {isSearchOpen ? (
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600" size={15} aria-hidden="true" />

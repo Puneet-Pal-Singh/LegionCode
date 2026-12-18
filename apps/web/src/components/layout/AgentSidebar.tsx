@@ -84,6 +84,7 @@ export function AgentSidebar({
 
   return (
     <ThreadSidebar
+      platform="web"
       model={model}
       visible={visible}
       onActivityReview={onActivityReview}
