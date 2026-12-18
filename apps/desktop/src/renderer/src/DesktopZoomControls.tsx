@@ -1,21 +1,13 @@
 import { Minus, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { nativeSizePercent, nextZoom } from "../../shared/window-zoom";
 
-// Use the usual browser stops, including finer adjustments near 100%.
-const stops = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
 const button = "flex h-[28px] min-w-[28px] items-center justify-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-white focus-visible:outline focus-visible:outline-white disabled:pointer-events-none disabled:opacity-40";
 
 // Stay anchored to the viewport even inside a blurred or clipped native dialog.
 function showControls(node: HTMLDivElement | null) {
   node?.showPopover();
-}
-
-function nextZoom(percent: number, direction: "in" | "out" | "reset") {
-  if (direction === "reset") return 100;
-  return direction === "in"
-    ? stops.find(value => value > percent)
-    : stops.filter(value => value < percent).at(-1);
 }
 
 export function DesktopZoomControls() {
@@ -68,7 +60,7 @@ export function DesktopZoomControls() {
   const { percent } = notice;
   return createPortal(
     <div ref={showControls} popover="manual" role="group" aria-label="Window zoom"
-      style={{ zoom: 100 / percent }}
+      style={{ zoom: nativeSizePercent / percent }}
       className="fixed top-[5px] right-[8px] bottom-auto left-auto m-0 flex h-[44px] items-center rounded-full border border-white/10 bg-[var(--lc-color-surface)] py-0 pr-[8px] pl-[12px] text-[12px] text-white shadow-xl select-none"
       onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}
       onMouseDown={event => event.preventDefault()}
