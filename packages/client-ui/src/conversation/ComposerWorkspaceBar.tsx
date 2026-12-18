@@ -47,7 +47,6 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const latest = useRef(props);
   latest.current = props;
   const [openScope, setOpenScope] = useState<string | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const menuId = useId();
@@ -86,7 +85,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
     ...workspacePickerPosition, minSpaceBelow: 124,
     preferredWidth: hasCloudMenu && submenu ? 2 * workspacePickerPosition.preferredWidth + 4 : workspacePickerPosition.preferredWidth,
   });
-  useOutsideDismiss(rootRef, menuVisible, closeMenu, {
+  useOutsideDismiss(triggerRef, menuVisible, closeMenu, {
     additionalRefs: insideRefs,
     escapeFocusRef: triggerRef,
   });
@@ -163,7 +162,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const labelFor = (value: Placement) => PLACEMENT_LABELS[value];
 
   return (
-    <div ref={rootRef} role="group" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5" aria-label="Workspace and execution location">
+    <div role="group" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5" aria-label="Workspace and execution location">
       {placementReason ? <span id={placementReasonId} className="sr-only">{placementReason}</span> : null}
       <button
         ref={triggerRef}
