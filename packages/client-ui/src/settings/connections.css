@@ -179,3 +179,96 @@
   .lc-agent-link strong { margin-left: 0; }
   .lc-connection-label span { display: block; margin: 0; }
 }
+
+.lc-key-setup {
+  width: min(100%, 560px);
+  margin-inline: auto;
+}
+.lc-key-setup > [role=alert] { margin-bottom: 1rem; }
+.lc-key-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  container-type: inline-size;
+}
+.lc-key-back, .lc-key-heading, .lc-key-footer, .lc-key-footer p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lc-key-back {
+  justify-self: start;
+  font-size: .96rem;
+  color: var(--lc-color-text-secondary);
+}
+.lc-key-back:hover { color: inherit; }
+.lc-key-heading {
+  font-size: 1.35rem;
+  font-weight: 550;
+  letter-spacing: -.025em;
+  gap: 12px;
+  margin-bottom: 4px;
+}
+.lc-key-heading > span {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--stroke);
+}
+.lc-key-heading svg { width: 21px; height: 21px; }
+.lc-key-fields {
+  display: grid;
+  gap: 16px;
+}
+@container (min-width: 460px) {
+  .lc-key-fields:has(label + label) { grid-template-columns: 3fr 2fr; }
+}
+.lc-key-form label {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  font-weight: 500;
+}
+.lc-key-form label input {
+  min-width: 0;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--lc-color-border-subtle);
+  background: var(--panel, var(--lc-color-surface-elevated));
+  font-weight: 400;
+}
+.lc-key-form label input:focus-visible {
+  border-color: #92929d;
+  outline: 2px solid rgb(255 255 255 / 8%);
+  outline-offset: 0;
+}
+.lc-key-form input::placeholder, .lc-key-footer p, .lc-key-hint { color: var(--lc-color-text-secondary); }
+.lc-key-hint { margin-top: -12px; font-size: .94rem; }
+.lc-key-footer {
+  flex-wrap: wrap;
+  border-top: 1px solid var(--lc-color-border-subtle);
+  padding-top: 16px;
+  gap: 14px;
+}
+.lc-key-footer p {
+  flex: 1 1 240px;
+  align-items: flex-start;
+  font-size: .94rem;
+}
+.lc-key-footer svg { flex-shrink: 0; margin-top: .12em; }
+.lc-key-footer button {
+  margin-left: auto;
+  padding: 7px 19px;
+  font-weight: 500;
+  border-radius: 9px;
+  background: #f4f4f5;
+  color: #141416;
+}
+.lc-key-footer button:hover:enabled { background: #dfdfe3; }
+.lc-key-footer button:disabled {
+  background: rgb(255 255 255 / 9%);
+  color: var(--lc-color-text-secondary);
+  cursor: not-allowed;
+}
