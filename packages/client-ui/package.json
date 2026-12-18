@@ -16,6 +16,8 @@
   },
   "dependencies": {
     "@legioncode/sdk": "workspace:*",
+    "@pierre/diffs": "1.7.3",
+    "@pierre/trees": "1.1.1",
     "@repo/chat-media": "workspace:*",
     "@repo/platform-protocol": "workspace:*",
     "@repo/shared-types": "workspace:*",
