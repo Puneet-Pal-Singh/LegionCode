@@ -16,7 +16,7 @@ export const CloudInspectionSchema = z.discriminatedUnion("kind", [
     kind: z.literal("desktop"),
     viewer: z.string().uuid(),
     action: z.enum(["open", "watch", "take", "release", "input"]),
-    events: z.array(z.union([pointer, key])).max(32),
+    events: z.array(z.union([pointer, key, z.object({ app: z.enum(["browser", "terminal", "files"]) }).strict()])).max(32),
   }).strict(),
 ]);
 const count = z.number().int().nonnegative();
