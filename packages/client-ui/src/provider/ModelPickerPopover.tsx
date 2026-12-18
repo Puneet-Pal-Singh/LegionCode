@@ -10,7 +10,6 @@ import {
   Cloud,
   ChevronDown,
   Plug,
-  ChevronRight,
   Plus,
   RefreshCw,
   Search,
@@ -35,9 +34,7 @@ import { useModelFavorites, toggleModelFavorite } from "./modelFavorites.js";
 import { ModelPickerDetailsPanel } from "./ModelPickerDetailsPanel.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { LegionCodeSources } from "./LegionCodeSources.js";
-import { providerGroups } from "../harness/AgentProviderDialog.js";
 import { ProviderIcon } from "./ProviderIcon.js";
-import { apiKeyProviders, type ProviderSettingsPort } from "./ProviderSettingsPort.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 
 export interface ModelPickerReasoning {
@@ -62,7 +59,6 @@ export interface PickerHarnessChoice { harnessId: string; modelId: string; effor
 
 export interface ModelPickerPopoverProps {
   openRequest?: number;
-  onConnectProviderById?: (id: string) => void;
   policy: ProviderProductPolicy;
   catalog: ProviderRegistryEntry[];
   credentials: ReadonlyArray<Pick<ProviderCredential, "providerId">>;
@@ -84,7 +80,6 @@ export interface ModelPickerPopoverProps {
   onEnsureSelectedProviderModels?: (providerId: string) => Promise<unknown>;
   onRefreshSelectedProviderModels?: (providerId: string) => Promise<void>;
   hasSavedProviders?: boolean;
-  deviceKeys?: ProviderSettingsPort["deviceKeys"];
   onConnectProvider: () => void;
   onManageAgents?: () => void;
   onManageModels: () => void;
@@ -246,7 +241,6 @@ function buildConnectedProviderIds(
 
 export function ModelPickerPopover({
   openRequest,
-  onConnectProviderById,
   policy,
   catalog,
   credentials,
@@ -264,7 +258,6 @@ export function ModelPickerPopover({
   onEnsureSelectedProviderModels,
   onRefreshSelectedProviderModels,
   hasSavedProviders,
-  deviceKeys,
   onConnectProvider,
   onManageAgents,
   onManageModels,
@@ -310,31 +303,6 @@ export function ModelPickerPopover({
   );
   const needsProvider = connectedProviderIds.size === 0 &&
     (policy.isByokFirstProduction || !providerModels[AXIS_PROVIDER_ID]?.length);
-  const showProviders = isOpen && onConnectProviderById && needsProvider && !hasSavedProviders &&
-    !favoritesOnly && !browsedHarness && catalog.length > 0;
-  const choices = showProviders ? providerGroups(apiKeyProviders(catalog)
-    .filter(entry => canShowProviderInPrimaryUi(policy, entry.providerId))
-    .map(entry => ({ id: entry.providerId, name: entry.displayName })), searchQuery.trim().toLowerCase()) : [];
-  const availableKeys = deviceKeys && deviceKeys.providers.length > 0 && <>
-    <p className="px-3 py-2 text-xs text-zinc-400">
-      Saved on this device
-    </p>
-    {deviceKeys.providers.map(({ providerId, displayName }) => <button key={providerId} type="button"
-      data-cloud-key={providerId} data-cloud-workspace={deviceKeys.workspaceId}
-          aria-label={"Use " + displayName + " device key in Cloud"}
-      className="ui-popover-item gap-3"
-      disabled={disabled || selecting || Boolean(deviceKeys.pendingProviderId)}
-      onClick={() => openSettings(() => deviceKeys.requestCopy(providerId))}>
-      <ProviderIcon providerId={providerId} className="size-4!" />
-      <span className="min-w-0 flex-1 text-left">
-        <span className="block truncate">{displayName}</span>
-        <small className="block truncate text-xs text-zinc-400">
-          {deviceKeys.pendingProviderId === providerId ? "Connecting…" : "Use in Cloud"}
-        </small>
-      </span>
-      <Cloud size={14} aria-hidden="true" />
-    </button>)}
-  </>;
   const pickerWidth = 540;
   const popoverPosition = useViewportPopoverPosition(
     isOpen && !disabled,
@@ -580,7 +548,6 @@ export function ModelPickerPopover({
               className="lc-model-picker lc-provider-glass relative flex h-[28rem] min-h-0 flex-col overflow-hidden"
               style={{ maxHeight: `min(30rem, ${popoverPosition.maxHeight ?? 384}px)` }}
             >
-              {deviceKeys?.error && <p role="alert" className="px-3 py-2 text-xs text-red-300">{deviceKeys.error}</p>}
               <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto @[30rem]:grid-cols-[3.25rem_minmax(0,1fr)_11.5rem] @[30rem]:overflow-hidden">
                 <nav aria-label="Model sources" className="flex gap-1 overflow-auto border-b ui-muted-divider p-1 @[30rem]:flex-col @[30rem]:border-b-0 @[30rem]:border-r">
                   <button type="button" className={railButton} aria-label="Favorites only" title="Favorites only"
@@ -603,7 +570,7 @@ export function ModelPickerPopover({
                     </button>
                   ))}
                   <button type="button" className={railButton + " ml-auto @[30rem]:mt-auto"} disabled={selecting}
-                    onClick={() => openSettings(onConnectProvider)} aria-label={hasSavedProviders ? "Manage saved providers" : "Connect provider"}
+                    onClick={() => openSettings(onConnectProvider)} aria-label="Open provider settings"
                     title={hasSavedProviders ? "Manage saved providers" : "Connect provider"}><Plus size={18} /></button>
                 </nav>
 
@@ -673,8 +640,8 @@ export function ModelPickerPopover({
                       <input
                         ref={searchInputRef}
                         type="search"
-                        aria-label={showProviders ? "Search providers" : "Search models"}
-                        placeholder={showProviders ? "Search providers…" : "Search models…"}
+                        aria-label="Search models"
+                        placeholder="Search models…"
                         value={searchQuery}
                         onChange={(event) => setSearchQuery(event.target.value)}
                         onKeyDown={(event) => {
@@ -703,22 +670,7 @@ export function ModelPickerPopover({
                           <Check size={15} aria-label="Selected" className="shrink-0" />
                         </div>
                       ) : null}
-                      {!isLoading && needsProvider && !favoritesOnly && !searchQuery.trim() && availableKeys}
-                      {!isLoading && !isHydratingVisibleModels && showProviders && <>
-                        {choices.length === 0 && <p role="status" className="px-2 py-3 text-zinc-400">No matching providers.</p>}
-                        {choices.map(group => <div key={group.label}>
-                          <div className="lc-source-heading">{group.label}</div>
-                          {group.items.map(({ id, name }) => <button key={id} type="button" data-model-choice
-                            className="ui-popover-item gap-2" aria-label={"Connect " + name}
-                            onKeyDown={focusAdjacentChoice}
-                            onClick={() => openSettings(() => onConnectProviderById(id))}>
-                            <ProviderIcon providerId={id} className="size-5! shrink-0" />
-                            <span className="min-w-0 flex-1 truncate text-left">{name}</span>
-                            <ChevronRight size={14} className="text-zinc-400" />
-                          </button>)}
-                        </div>)}
-                      </>}
-                      {!isLoading && !isHydratingVisibleModels && !showProviders && !showPendingModel && filteredGroups.length === 0 ? (
+                      {!isLoading && !isHydratingVisibleModels && !showPendingModel && filteredGroups.length === 0 ? (
                         <p className="px-2 py-3 text-zinc-400">
                           {favoritesOnly && !searchQuery.trim()
                             ? "Star a visible model to find it here."
@@ -727,11 +679,11 @@ export function ModelPickerPopover({
                             : needsProvider
                               ? hasSavedProviders
                                 ? "Open saved providers to reconnect and load models."
-                                : "Connect an API provider to choose models."
+                                : "Connect a provider to see its models."
                               : "No visible models. Check model visibility in Settings."}
-                          {!searchQuery && !favoritesOnly && <button type="button" className="mt-3 block font-medium text-zinc-100 hover:underline"
+                          {!searchQuery && !favoritesOnly && <button type="button" data-model-choice className="mt-3 block rounded-lg bg-white/10 px-3 py-1.5 font-medium text-zinc-100 hover:bg-white/15"
                             onClick={() => openSettings(needsProvider ? onConnectProvider : onManageModels)}>
-                            {needsProvider ? "Browse providers" : "Manage models"}
+                            {needsProvider ? "Connect provider" : "Manage models"}
                           </button>}
                         </p>
                       ) : null}

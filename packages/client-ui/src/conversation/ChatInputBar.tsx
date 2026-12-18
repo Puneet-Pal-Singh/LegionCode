@@ -79,7 +79,6 @@ export interface ChatInputBarProps extends ComposerSources {
   renderModelPicker?: (onModelSwitchWarning: () => void) => ReactNode;
   providerNotice?: ReactNode;
   providerQuota?: ReactNode;
-  providerDialog?: ReactNode;
   showContextWindowUsage?: boolean;
   input: string;
   inputReadOnly?: boolean;
@@ -153,7 +152,6 @@ function ChatInputBarView({
   renderModelPicker,
   providerNotice,
   providerQuota,
-  providerDialog,
   showContextWindowUsage = true,
   input,
   inputReadOnly = false,
@@ -977,7 +975,6 @@ function ChatInputBarView({
         </div>
         {!isHidden && workspaceBar ? <div className="lc-composer-workspace-row min-w-0">{workspaceBar}</div> : null}
       </form>
-      {providerDialog && <ComposerSnapshot.Provider value={composerSnapshot}>{providerDialog}</ComposerSnapshot.Provider>}
     </>
   );
 }

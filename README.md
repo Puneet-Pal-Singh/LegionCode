@@ -46,9 +46,9 @@ To continue a Desktop chat in the other location, type `/handoff` and review the
 
 Open the model picker and choose the **LegionCode** icon below Favorites to filter models by connected provider. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
 
-On Web and Desktop Cloud, search for your first provider in the picker or choose **Connect provider** to add another. Select the provider, enter the key and choose **Save in Cloud**. Check the workspace before you confirm.
+On Web and Desktop, choose **Connect provider** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
 
-To reuse a device key, open the Cloud project on Desktop, choose **Use in Cloud** in the composer or **Providers**, and confirm the workspace. This saves an encrypted copy for Cloud agents and keeps the original on your device. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
+To reuse a device key, open the Cloud project on Desktop, choose **Use in Cloud** in **Settings → Providers**, and confirm the workspace. This saves an encrypted copy for Cloud agents and keeps the original on your device. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
 
 In LegionCode Native, **Ask for approval** prompts before file edits and commands. **Approve for me** automatically accepts small, exact replacements in selected source and documentation files. It uses path, size and text rules that can miss unsafe code. Commands, whole-file writes and edits outside these rules still prompt. **Full access** allows both automatically, including commands that may access files outside the project on your Mac. All three let the agent read project files and inspect Git status and diffs without prompting. For supported local actions, open the menu beside **Allow once** to allow matching requests in this chat. Dedicated web search and MCP calls still ask. Plan mode remains read-only.
 

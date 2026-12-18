@@ -4,11 +4,10 @@ import type { useDesktopHostedProviderSettings } from "./useDesktopHostedProvide
 
 const policy = createProviderProductPolicy("production");
 
-export function DesktopHostedModelPicker({ openRequest, controls, disabled = false, onConnectProviderById, onConnectProvider, onManageAgents, onManageModels, reasoning }: {
+export function DesktopHostedModelPicker({ openRequest, controls, disabled = false, onConnectProvider, onManageAgents, onManageModels, reasoning }: {
   openRequest?: number;
   controls: ReturnType<typeof useDesktopHostedProviderSettings>;
   disabled?: boolean;
-  onConnectProviderById: (id: string) => void;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
   onManageModels: () => void;
@@ -20,11 +19,9 @@ export function DesktopHostedModelPicker({ openRequest, controls, disabled = fal
     key.credentialId === provider.selectedCredentialId) ? provider.selectedProviderId : null;
   return <ModelPickerPopover
     key={provider.credentialScopeKey}
-    onConnectProviderById={onConnectProviderById}
     openRequest={openRequest}
     policy={policy}
     catalog={provider.catalog}
-    deviceKeys={provider.deviceKeys}
     credentials={connected}
     providerModels={provider.providerModels}
     visibleModelIds={provider.visibleModelIds}

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { isProviderModelAvailable, useCloudProviders } from "@legioncode/client-ui";
-import { providerSettingsAdapter } from "../provider/providerSettingsAdapter.js";
+import { isProviderModelAvailable } from "@legioncode/client-ui";
 import type { ProviderId } from "@repo/shared-types";
 import {
   AXIS_PROVIDER_ID,
@@ -35,11 +34,9 @@ export function useWebComposerProviderControls({
 }) {
   const [openRequest, requestPicker] = useState(0);
   const store = useProviderStore(runId, sessionId);
+  const openProviderSettings = () => dispatchOpenSettingsDialog("connect");
   const manageAgents = () => dispatchOpenSettingsDialog("agents");
   const manageModels = () => dispatchOpenSettingsDialog("models");
-  const { openCloudProvider, openCloudProviders, providerDialog } = useCloudProviders(providerSettingsAdapter(store), isComposerAvailable, {
-    providers: () => dispatchOpenSettingsDialog("connect"), agents: manageAgents, models: manageModels,
-  });
   const {
     catalog,
     credentials: savedKeys,
@@ -116,8 +113,7 @@ export function useWebComposerProviderControls({
   }, [ensureProviderModelsFresh, selectedProviderId]);
 
   return {
-    openCloudProviders,
-    providerDialog,
+    openProviderSettings,
     loadingCloudProviders: status === "loading",
     hasProviderConnection: credentials.length > 0,
     readyForSetup: status === "ready" && Boolean(selectedProviderId && selectedModelId && selectedModel &&
@@ -160,7 +156,7 @@ export function useWebComposerProviderControls({
               item.providerId === providerId && item.credentialId === selectedCredentialId
             ) ?? findCredentialByProviderId(credentials, providerId);
             if (!credential) {
-              openCloudProviders();
+              openProviderSettings();
               return "close";
             }
             if (hasMessages && !isComposerActiveRun) {
@@ -176,8 +172,7 @@ export function useWebComposerProviderControls({
           onLoadMoreSelectedProviderModels={loadMoreProviderModels}
           onEnsureSelectedProviderModels={ensureProviderModelsFresh}
           onRefreshSelectedProviderModels={refreshProviderModels}
-          onConnectProviderById={openCloudProvider}
-          onConnectProvider={openCloudProviders}
+          onConnectProvider={openProviderSettings}
           onManageAgents={manageAgents}
           onManageModels={manageModels}
           isLoading={isModelPickerLoading}
