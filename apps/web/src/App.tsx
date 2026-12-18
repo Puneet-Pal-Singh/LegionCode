@@ -798,7 +798,8 @@ function AppContent() {
           ? ownedWorkspaceSelection.workspaceName.trim() || activeSession.repository
           : activeSession.repository,
         onOpen: () => prioritizeSession(activeSession.id, true),
-        onOpenChanges: () => handleOpenReviewSidebar(),
+        onOpenChanges: activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity
+          ? () => handleOpenReviewSidebar() : undefined,
         onOpenSources:
           isSessionPersistenceReady(activeSession.persistenceStatus) &&
           (activeSavedSources.images.length > 0 ||
@@ -942,7 +943,9 @@ function AppContent() {
       <WorkspaceFrame
         inspector={hostedContext && activeSession?.repository && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
           client: hostedContext.client, account: hostedContext.userId, sessionId: activeSession.id,
-          repository: activeSession.repository, runId: activeSession.activeRunId || activeSession.latestRunId || undefined,
+          repository: activeSession.repository,
+          runId: activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity
+            ? activeSession.activeRunId || activeSession.latestRunId || undefined : undefined,
         } : undefined}
         rightPanel={<div ref={setPanelTarget} className="flex min-h-0" />}
         rightPanelVisible={panel.visible}

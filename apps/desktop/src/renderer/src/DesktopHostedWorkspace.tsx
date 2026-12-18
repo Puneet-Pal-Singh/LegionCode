@@ -301,8 +301,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   return <>
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
-      <WorkspaceFrame inspector={active && workspaceClient && session?.repository ? {
-          client: workspaceClient, account: accountKey, sessionId: session.id, repository: session.repository, runId: runId ?? undefined,
+      <WorkspaceFrame inspector={active && accountKey && workspaceClient && session?.repository ? {
+          client: workspaceClient, account: accountKey, sessionId: session.id, repository: session.repository,
+          runId: session.threadId || session.lastTerminalTurnId ? runId ?? undefined : undefined,
         } : undefined} className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
         sidebar={<DesktopProjectSidebar location="cloud" localMachineName={build.machineName} visible={active && sidebarOpen} width={320}
