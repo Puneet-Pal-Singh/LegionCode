@@ -83,6 +83,8 @@ export interface ChatInputBarProps extends ComposerSources {
   showContextWindowUsage?: boolean;
   input: string;
   inputReadOnly?: boolean;
+  /** Only collapse the unchanged request produced by an explicit Cloud setup action. */
+  setupRequest?: boolean;
   onChange: (value: string) => void;
   onSubmit: (
     attachments?: ChatSubmitAttachments,
@@ -137,6 +139,7 @@ function OwnedImageDraftInputBar(props: ChatInputBarProps) {
 }
 
 function ChatInputBarView({
+  setupRequest,
   workspaceBar,
   draftContext,
   hasDraftContent = Boolean(draftContext),
@@ -227,6 +230,8 @@ function ChatInputBarView({
     string | null
   >(null);
   const hasImageAttachments = imageDraft.attachments.length > 0;
+  const [expandedSetup, setExpandedSetup] = useState<string>();
+  const collapsedSetup = setupRequest && expandedSetup !== sessionId;
   const hasInput = input.trim().length > 0;
   const hasReviewComments = reviewComments.length > 0;
   const unavailableReason = submissionUnavailableReason ??
@@ -303,7 +308,7 @@ function ChatInputBarView({
     shouldShowFilePicker && suggestedEntries[highlightedSuggestionIndex]
       ? `${filePickerListId}-option-${highlightedSuggestionIndex}`
       : undefined;
-  useChatComposerTextareaAutosize(textareaRef, input, hasInput, isHidden);
+  useChatComposerTextareaAutosize(textareaRef, input, hasInput, isHidden || Boolean(collapsedSetup));
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -802,7 +807,19 @@ function ChatInputBarView({
             onRemove={imageDraft.remove}
           />
 
+          {collapsedSetup && <button type="button" className="flex w-full items-center justify-between gap-2 text-left text-sm"
+            onClick={() => {
+              setExpandedSetup(sessionId);
+              requestAnimationFrame(() => {
+                textareaRef.current?.focus();
+                textareaRef.current?.setSelectionRange(0, 0);
+              });
+            }}>
+            <span className="min-w-0 truncate">{input.split("\n", 1)[0]}</span>
+            <span className="shrink-0 text-xs text-zinc-400 hover:text-white">Review request</span>
+          </button>}
           <textarea
+            hidden={collapsedSetup}
             spellCheck={spellcheck}
             ref={textareaRef}
             readOnly={inputReadOnly}
@@ -843,7 +860,7 @@ function ChatInputBarView({
             className={`w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none resize-none overflow-x-hidden overflow-y-auto min-h-[20px] ${hasInput ? "max-h-[200px]" : "max-h-[400px]"}`}
             style={{ lineHeight: "1.5", fieldSizing: "content" }}
           />
-          {!composerPreferences.plainTextComposer && input.trim() ? (
+          {!collapsedSetup && !composerPreferences.plainTextComposer && input.trim() ? (
             <details open className="mt-2 border-t border-zinc-800/70 pt-2">
               <summary className="w-fit cursor-pointer select-none text-[11px] text-zinc-500 hover:text-zinc-300">
                 Formatted Markdown preview

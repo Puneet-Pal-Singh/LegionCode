@@ -426,7 +426,7 @@ function AppContent() {
     ? { client: hostedContext.client, workspaceId: harnessWorkspace.data,
         scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection,
         openSetup: async ({ sessionId, title, prompt, repository, workspaceId, selection }: SetupChat) => {
-          inheritComposerSelection(sessionId);
+          if (workspaceId === providerScopeWorkspaceId) inheritComposerSelection(sessionId);
           setSetupDrafts(current => ({ ...current, [sessionId]: { task: prompt, imageAttachments: [], productMode: "ask_always", setupLaunch: createSetupLaunch(prompt, repository) } }));
           await createSession(title, repository, undefined, workspaceId, sessionId);
           if (selection) {

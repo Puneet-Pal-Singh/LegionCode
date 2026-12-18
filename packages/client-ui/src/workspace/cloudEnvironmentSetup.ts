@@ -42,6 +42,7 @@ export function createSetupLaunch(prompt: string, repository: string) {
   const expires = Date.now() + 60_000;
   return {
     repository,
+    matches(input: string) { return input === prompt; },
     cancel() { pending = false; },
     claim(input: string) {
       const ready = pending && Date.now() < expires && input === prompt;
