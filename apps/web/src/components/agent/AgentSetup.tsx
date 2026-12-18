@@ -15,6 +15,8 @@ import { useGitHubTree } from "../layout/workspace/useGitHubTree";
 import { useFileLoader } from "../layout/workspace/useFileLoader";
 import type { FileExplorerHandle } from "../FileExplorer";
 import {
+  CloudEnvironments,
+  type EnvironmentProject,
   ConversationHero,
   useChatImageAttachmentDraft,
   type ChatSubmitAttachments,
@@ -29,6 +31,7 @@ import { GitReviewProvider } from "../git/GitReviewContext";
 import type { AgentSetupDraft, AgentSetupDraftReader } from "./setupDraft";
 
 interface AgentSetupProps {
+  environmentProject?: EnvironmentProject;
   initialDraft?: AgentSetupDraft;
   draftRef?: Ref<AgentSetupDraftReader>;
   sessionId: string;
@@ -57,6 +60,7 @@ export function AgentSetup({
   sessionId,
   productMode,
   onProductModeChange,
+  environmentProject,
   initialDraft,
   draftRef,
   panel,
@@ -196,7 +200,11 @@ export function AgentSetup({
                   projectName={repo?.name}
                   renderProjectTrigger={renderProjectTrigger}
                   branchControl={hasRepositoryContext ? (
-                    <ChatBranchSelector onBranchSelect={onBranchSelect} />
+                    <>
+                      <ChatBranchSelector onBranchSelect={onBranchSelect} />
+                      {environmentProject && <CloudEnvironments project={environmentProject}
+                        composer={{ input: task, onChange: setTask }} />}
+                    </>
                   ) : null}
                 />
               }

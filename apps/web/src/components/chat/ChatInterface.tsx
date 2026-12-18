@@ -43,7 +43,7 @@ import {
   type ComposerLayout,
 } from "./chat-interface/ChatComposerControls";
 import { createHostedAppServerClient } from "../../services/api/appServerClient";
-import { ChatInterfaceView, QuestionDock, hasPendingQuestion } from "@legioncode/client-ui";
+import { CloudEnvironments, ChatInterfaceView, QuestionDock, hasPendingQuestion } from "@legioncode/client-ui";
 import { createWebPlatformClient } from "../../services/api/platformClient";
 import { useChatPresentation } from "@legioncode/client-ui";
 import type { InitialPromptSubmission } from "../../lib/initial-prompt-submission";
@@ -528,16 +528,23 @@ export function ChatInterface({
   // its persisted project fixed; AgentSetup owns the draft-preserving picker.
   const projectUnavailableReason = "Start a new task to change projects.";
   const questionVisible = !mutationUnavailableReason && !pendingApproval && hasPendingQuestion(lifecycleProjection);
+  const environmentControl = conversationScope?.workspaceId && !questionVisible ? (
+    <CloudEnvironments project={{ client: questionClient, workspaceId: conversationScope.workspaceId,
+      scopeKey: JSON.stringify([sessionId, runId, conversationScope.threadId]) }}
+      composer={{ input, onChange: handleInputChangeWrapper, disabled: Boolean(workspaceControlsDisabledReason) }} />
+  ) : null;
   const renderComposerControls = (layout: ComposerLayout) => (
     <>
     {questionVisible && <QuestionDock client={questionClient}
       onStop={activeRunLoading ? () => { if (isMutationAllowed()) stop(); } : undefined}
       projection={lifecycleProjection} canRespond={isMutationAllowed} />}
+    {layout !== "hero" && environmentControl}
     <ChatComposerControls
       questionVisible={questionVisible}
       layout={layout}
       workspaceBar={layout === "hero" ? (
         <WebComposerWorkspaceBar
+          branchControl={environmentControl}
           scopeKey={JSON.stringify([
             sessionId,
             runId,
