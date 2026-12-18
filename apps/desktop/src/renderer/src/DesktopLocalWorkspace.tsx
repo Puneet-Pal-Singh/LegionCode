@@ -116,6 +116,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     useState<AppServerEnvironmentSnapshot | null>(null);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [worktreePickerScope, setWorktreePickerScope] = useState<number | null>(null);
+  const [workspaceUnconfirmed, setWorkspaceUnconfirmed] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [threadLoadState, setThreadLoadState] =
@@ -213,6 +214,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     commandActive: workspaceCommand,
     pickerOpen: workspacePickerOpen,
     onScopeReset: () => {
+      setWorkspaceUnconfirmed(false);
+      setWorkspaceError(null);
       setRetainedSelectionRetry(null);
       threadScope.current += 1;
       selectionRequest.current += 1;
@@ -267,7 +270,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     ? unboundReviewDraftScope(workspace) : draftScope;
   const browserDrafts = useDesktopBrowserDraft(draftScope, reviewDraftScope);
   const imageDraft = useChatImageAttachmentDraft(false, [], { scopeKey: draftScope, viewActive: active });
-  const workspaceAvailability = desktopWorkspaceAvailability(environment, workspace, sdkReady, serverTurnConfiguration);
+  const workspaceAvailability = desktopWorkspaceAvailability(environment, workspace, sdkReady && !workspaceUnconfirmed, serverTurnConfiguration);
   const turnConfigurationOptions = workspaceAvailability.folderPlan && serverTurnConfiguration
     ? { ...serverTurnConfiguration, modes: ["plan" as const],
         commandExecution: { plan: "unavailable" as const } }
@@ -380,7 +383,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       workspace?.readiness !== "ready" ||
       threadLoadState !== "ready" ||
       selectedThread || projectless ||
-      threadError ||
+      threadError || workspaceUnconfirmed ||
       pendingThreadSelections > 0 ||
       projects.intent ||
       workspacePickerOpen ||
@@ -406,6 +409,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     threadLoadState,
     selectedThread,
     threadError,
+    workspaceUnconfirmed,
     threads,
     drafts.hasUnboundDraft,
     browserDrafts.draft.entries.length,
@@ -513,7 +517,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   function startNewTask(workspaceSelectionId?: string): void {
     closeCompactSidebar();
     if (workspaceCommand.current || workspacePickerActive.current || creatingThread.current) return;
-    if (workspaceSelectionId && (workspace?.workspaceId !== workspaceSelectionId || workspace.readiness !== "ready")) {
+    if (workspaceUnconfirmed && !workspaceSelectionId && workspace) workspaceSelectionId = workspace.workspaceId;
+    if (workspaceSelectionId && (workspaceUnconfirmed || workspace?.workspaceId !== workspaceSelectionId || workspace.readiness !== "ready")) {
       const project = projects.navigation?.projects.find((item) => item.workspaceId === workspaceSelectionId);
       if (!project) {
         setThreadError("The selected project could not be loaded.");
@@ -535,7 +540,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     setNewDraftRequested(true);
   }
 
-  async function openThread(threadId: string, granted = workspace): Promise<void> {
+  async function openThread(threadId: string, granted = workspaceUnconfirmed ? null : workspace): Promise<void> {
     if (workspaceCommand.current || workspacePickerActive.current) return;
     const knownThread = sidebarThreads.find((thread) => thread.id === threadId);
     if (!knownThread) return;
@@ -739,7 +744,19 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         setRetainedSelectionRetry({ client, scope: commandScope, selection: commandSelection, intent, source: retainedSource });
         return;
       }
-      setThreadError("Workspace access could not be confirmed. Choose a folder again before opening or creating a task.");
+      // A failed switch can leave the old grant intact, or fail after publication.
+      // Only resume the mounted conversation for the very same verified grant.
+      if (workspace?.readiness === "ready") {
+        const current = await client.getWorkspaceGrant().catch(() => null);
+        if (!isCurrent()) return;
+        const confirmed = current?.readiness === "ready" &&
+          current.workspaceId === workspace.workspaceId && current.grantedAt === workspace.grantedAt;
+        setWorkspaceUnconfirmed(!confirmed);
+        if (confirmed) {
+          setWorkspace(current);
+          if (threadLoadState === "loading") void refreshThreads();
+        }
+      }
       setWorkspaceError(
         error instanceof AppServerClientError && error.code === "server_error" &&
         (error.method === "workspace/grant" || error.method === "workspace/selectGrant") && error.serverError
@@ -767,6 +784,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     setSelectedThread(null);
     setThreadError(null);
     setThreads([]);
+    setWorkspaceUnconfirmed(false);
     setWorkspace(granted);
     closeCompactSidebar();
     void projects.refresh();
@@ -826,6 +844,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         threadScope.current += 1;
         selectionRequest.current += 1;
         threadListRequest.current += 1;
+        setWorkspaceUnconfirmed(false);
         setWorkspace(current);
         setSelectedThread(null);
         setThreads([]);
@@ -850,17 +869,17 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   }
 
   useEffect(() => {
-    if (!active || !sdkReady || workspaceBusy || workspacePickerOpen || !nativeOpenRequest || nativeOpenRequest === lastNativeOpenRequest.current) return;
+    if (!active || !sdkReady || workspaceBootstrapState.status === "loading" || workspaceBusy || workspacePickerOpen || !nativeOpenRequest || nativeOpenRequest === lastNativeOpenRequest.current) return;
     lastNativeOpenRequest.current = nativeOpenRequest;
     void chooseWorkspace(false, nativeOpenRequest.request);
-  }, [active, sdkReady, workspaceBusy, workspacePickerOpen, nativeOpenRequest, chooseWorkspace]);
+  }, [active, sdkReady, workspaceBootstrapState.status, workspaceBusy, workspacePickerOpen, nativeOpenRequest, chooseWorkspace]);
 
   const commandExecution =
     sdkReady && initialization?.client === appServerClient &&
     environment?.kind === "local" && environment.status === "ready" &&
     workspaceBootstrapState.status === "ready" && workspace?.readiness === "ready" &&
     workspaceAvailability.execution.available &&
-    !projects.intent && !workspaceBusy && !workspacePickerOpen && !workspaceError
+    !projects.intent && !workspaceBusy && !workspacePickerOpen
       ? turnConfigurationOptions?.commandExecution
       : undefined;
 
@@ -931,7 +950,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       .filter(item => item.association === "known")
       .map(item => ({ id: item.workspaceId, label: item.displayName ?? "Local folder" })),
     onSelect: (id: string) => {
-      if (active && !projectChangeUnavailableReason && (projects.intent || id !== workspace?.workspaceId || !selectedThread))
+      if (active && !projectChangeUnavailableReason && (workspaceUnconfirmed || projects.intent || id !== workspace?.workspaceId || !selectedThread))
         startNewTask(id);
     },
   };
@@ -953,7 +972,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         !(confirmedSummaryKey === reviewSourceKey || selectedThread.activeRunId ||
           selectedThread.activeLeafItemId || selectedThread.lastTerminalTurnId)) return null;
     if (selectedThread.workspaceId !== workspace?.workspaceId ||
-        workspace.readiness !== "ready" || projects.intent || workspaceBusy || workspacePickerOpen || workspaceError) return null;
+        workspace.readiness !== "ready" || projects.intent || workspaceBusy || workspacePickerOpen || workspaceUnconfirmed) return null;
     return (
       <EnvironmentSummaryMenu
         key={reviewSourceKey}

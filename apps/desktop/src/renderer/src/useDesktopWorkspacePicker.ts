@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useRef } from "react";
 import type { WorkspacePickRequest, WorkspaceSelection } from "../../shared/desktop-api";
 
 /** Native Open is the user's grant intent; only the existing token flow adds it. */
@@ -41,8 +41,5 @@ export function useDesktopWorkspacePicker(input: {
     }
   }, []);
 
-  useEffect(() => window.desktop.onOpenWorkspaceRequested(() => {
-    void choose();
-  }), [choose]);
   return choose;
 }
