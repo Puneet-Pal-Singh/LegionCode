@@ -62,6 +62,11 @@ body {
    Keep Tailwind utility sizes local to the overlay, including nested forms. */
 :where(dialog, [role="dialog"], [role="alertdialog"], [role="menu"], .lc-composer-suggestions,
        .ui-surface-popover, .ui-surface-modal) {
+  --lc-text-body: 1rem;
+  --lc-text-meta: 0.875rem;
+  --lc-text-heading: 1.125rem;
+  --text-xl: var(--lc-text-heading);
+  --text-lg: var(--lc-text-heading);
   --text-base: var(--lc-text-body);
   --text-sm: var(--lc-text-body);
   --text-xs: var(--lc-text-meta);
