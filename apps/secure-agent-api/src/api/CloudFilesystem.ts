@@ -1,5 +1,5 @@
 import { clonePinnedWorkspace } from "@repo/git-service/pinned-checkout";
-import { archivePrefix, CloudFilesystemRequestSchema, type CloudFilesystemRequest } from "@repo/worker-protocol/private/cloud-filesystem";
+import { CloudInspectionResultSchema, archivePrefix, CloudFilesystemRequestSchema, type CloudFilesystemRequest } from "@repo/worker-protocol/private/cloud-filesystem";
 import type { Env } from "../index";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
 import { runSafeCommand } from "../plugins/security/SafeCommand";
@@ -50,6 +50,70 @@ async function restore(box: Box, owner: string, snapshot: Snapshot, root: string
   for (const repo of snapshot.repositories.slice(1)) await checkHead(box, root + "/cloud-repos/" + path(repo), repo);
 }
 
+type Inspection = Extract<CloudFilesystemRequest, { action: "inspect" }>;
+
+async function inspect(request: Request, env: Env, runtime: Record<string, unknown>, input: Inspection) {
+  const { target, operation } = input;
+  if (operation.kind === "describe") return new Response(null, { status: 400 });
+  let box: Box;
+  let root: string;
+  if (target.kind === "checkout") {
+    const auth = await authorizeSessionRequest(request, runtime, target.sessionId);
+    if (!auth.ok) return auth.response;
+    const { lease, workspaceScope, executionDomain, runId, cleanupInProgress } = auth.session;
+    if (executionDomain || cleanupInProgress || lease.expiresAt <= Date.now() ||
+        lease.leaseId !== target.leaseId || lease.generation !== target.generation ||
+        runId !== target.runId || lease.owner !== target.sessionId ||
+        !/^\/home\/sandbox\/checkouts\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(workspaceScope.root))
+      return new Response(null, { status: 409 });
+    root = workspaceScope.root;
+    box = env.Sandbox.getByName(lease.sandboxId);
+  } else {
+    root = source;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([input.owner, target.snapshot.id])));
+    box = env.Sandbox.getByName("preview-" + Buffer.from(digest).toString("hex").slice(0, 48));
+    if (target.gitToken) {
+      const claim = await box.claimPreview();
+      if (claim === "busy") return new Response(null, { status: 409 });
+      if (claim === "start") {
+        try {
+          await checkout(box, { action: "build", owner: input.owner, repositories: target.snapshot.repositories,
+            gitToken: target.gitToken, installScript: "" }, true);
+          await restore(box, input.owner, target.snapshot, root);
+        } catch (error) {
+          await box.destroy();
+          throw error;
+        } finally {
+          await box.finishPreview();
+        }
+      }
+    }
+  }
+  const args = operation.kind === "desktop"
+    ? ["-I", "/opt/legioncode/cloud-desktop.py", root, JSON.stringify(operation)]
+    : reviewArgs(root, target, operation);
+  const executable = operation.kind === "desktop" ? "python3" : "setpriv";
+  const result = await runSafeCommand(box, {
+    command: executable, args, borrowedLease: true, timeoutMs: 15000, toolName: "environment." + operation.kind,
+  }, [executable]);
+  if (result.exitCode !== 0) return new Response(null, { status: 409 });
+  const inspection = CloudInspectionResultSchema.parse(JSON.parse(result.stdout));
+  if (inspection.kind !== operation.kind) throw new Error("Invalid inspection");
+  return Response.json({ inspection });
+}
+
+function reviewArgs(root: string, target: Inspection["target"],
+  operation: Extract<Inspection["operation"], { kind: "changes" }>) {
+  const repo = target.snapshot?.repositories[operation.index];
+  if (operation.index && !repo) throw new Error("Unknown repository");
+  const cwd = operation.index && repo ? root + "/cloud-repos/" + path(repo) : root;
+  const base = operation.base === "head" ? "HEAD"
+    : !operation.index && target.kind === "checkout" ? target.startTree : repo?.tree;
+  if (!base) throw new Error("Missing comparison base");
+  return ["--no-new-privs", "--reuid", "65531", "--regid", "65531", "--clear-groups",
+    "/usr/bin/python3", "-I", "/opt/legioncode/inspect-changes.py", cwd, base];
+}
+
 // Service binding only. Neither the browser nor a task tool can choose an R2 key or a sandbox.
 export async function handleCloudFilesystem(request: Request, env: Env, runtime: Record<string, unknown>) {
   const parsed = CloudFilesystemRequestSchema.safeParse(await request.json().catch(() => null));
@@ -58,6 +122,7 @@ export async function handleCloudFilesystem(request: Request, env: Env, runtime:
   let stage = "authorization";
   let pending: string | undefined;
   try {
+    if (input.action === "inspect") return await inspect(request, env, runtime, input);
     if (input.action === "restore") {
       const auth = await authorizeSessionRequest(request, runtime, input.sessionId);
       if (!auth.ok) return auth.response;

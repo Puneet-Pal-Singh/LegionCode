@@ -1,3 +1,4 @@
+export { CloudInspectionResultSchema } from "@repo/platform-protocol";
 import { CloudInspectionSchema, CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 

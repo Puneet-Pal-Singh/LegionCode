@@ -149,6 +149,22 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     });
   }
 
+  // A preview owns one disposable checkout. Racing viewers cannot clone into
+  // a running desktop or supply its GUI processes with a fresh Git credential.
+  async claimPreview() {
+    if (!this.ctx.id.name?.startsWith("preview-")) throw new Error("Invalid preview");
+    const until = this.ctx.storage.kv.get<number>("preview:starting");
+    if (until && until > Date.now()) return "busy";
+    if (this.container.running) return until ? "busy" : "ready";
+    this.ctx.storage.kv.put("preview:starting", Date.now() + 300_000);
+    return "start";
+  }
+
+  async finishPreview() {
+    if (!this.ctx.id.name?.startsWith("preview-")) throw new Error("Invalid preview");
+    this.ctx.storage.kv.delete("preview:starting");
+  }
+
   async captureEnvironment(owner: string) {
     if (!this.ctx.id.name?.startsWith("draft-")) throw new Error("A disposable builder is required");
     return this.environmentStorage(owner).backup({
