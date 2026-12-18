@@ -82,6 +82,14 @@ import {
   WorkspaceSelectionTokens,
 } from "./request-security";
 
+// A launcher can close its log pipes before Electron finishes reporting an
+// IPC rejection. A detached console must not interrupt runtime shutdown.
+function handleConsoleError(error: NodeJS.ErrnoException) {
+  if (error.code !== "EPIPE") throw error;
+}
+process.stdout.on("error", handleConsoleError);
+process.stderr.on("error", handleConsoleError);
+
 const preloadPath = fileURLToPath(
   new URL("../preload/index.cjs", import.meta.url),
 );
@@ -186,7 +194,7 @@ function requestFolder(path?: string) {
 }
 
 app.on("open-url", (event, url) => {
-  if (url !== "legioncode://open") return;
+  if (url !== "legioncode://open" || isQuitting || shutdownPromise) return;
   event.preventDefault();
   const main = BrowserWindow.getAllWindows().find(win => expectedRendererUrls.has(win.webContents.id));
   main?.show();
@@ -197,9 +205,9 @@ app.on("open-file", (event, path) => {
   requestFolder(path);
 });
 app.on("second-instance", (_event, argv) => {
+  if (!isPrimaryInstance || isQuitting || shutdownPromise) return;
   const path = requestedWorkspace(argv);
   if (path) requestFolder(path);
-  if (!isPrimaryInstance || isQuitting || shutdownPromise) return;
   const window = BrowserWindow.getAllWindows().find(
     (candidate) => !candidate.isDestroyed() && !candidate.webContents.isDestroyed(),
   );
@@ -715,11 +723,13 @@ function createWindow(profile?: LocalProfile): void {
   webContents.on("render-process-gone", closeWindowTools);
   webContents.once("destroyed", closeWindowTools);
   window.once("closed", () => {
-    expectedRendererUrls.delete(webContents.id);
-    verifiedPullRequestLinks.delete(webContents.id);
-    pendingWorkspaceSelections.clearForSender(webContents.id);
+    expectedRendererUrls.delete(senderId);
+    verifiedPullRequestLinks.delete(senderId);
+    pendingWorkspaceSelections.clearForSender(senderId);
   });
-  window.once("ready-to-show", () => window.show());
+  window.once("ready-to-show", () => {
+    if (!isQuitting && !shutdownPromise) window.show();
+  });
   void window.loadURL(rendererUrl);
 }
 
@@ -863,6 +873,11 @@ app.on("before-quit", (event) => {
   if (isQuitting) return;
   event.preventDefault();
   if (!shutdownPromise) {
+    // The local server can stop before hosted requests finish draining.
+    // Never leave a partially shut down workspace open for interaction.
+    const visible = BrowserWindow.getAllWindows().filter(win =>
+      win.isVisible() && expectedRendererUrls.has(win.webContents.id));
+    for (const win of visible) win.hide();
     pendingWorkspaceSelections.clear();
     codexPreparation?.controller.abort();
     const stopLocal = (desktopStartup ?? Promise.resolve()).catch(() => undefined).then(() =>
@@ -872,6 +887,7 @@ app.on("before-quit", (event) => {
       app.quit();
     }).catch(() => {
       shutdownPromise = null;
+      for (const win of visible) if (!win.isDestroyed()) win.show();
       dialog.showErrorBox(
         "Local runtime is still running",
         "LegionCode could not confirm that its local runtime stopped. Try quitting again.",
