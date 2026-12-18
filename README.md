@@ -36,7 +36,7 @@ If Desktop asks you to reconnect a saved chat, select **Choose folder** and open
 
 In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Hover over a chat to see its age, location and pull requests. Open Search in the sidebar header with **⌘K** or **Ctrl+K**. Web starts with Chats and Desktop starts with All. Search chat titles and project names, open settings or run an action. Use the arrow keys and Enter to select a result, or Escape to close.
 
-For local command permissions, select **This computer** and open **Settings → Terminal → Local command access**. To manage Cloud projects, open **Settings → LegionCode Cloud**.
+For local command permissions, select **This computer** and open **Settings → Terminal → Local command access**. Open **Settings → Cloud projects** to manage repositories, starting branches and environments. Use **Settings → Cloud computer** to check the connection and see which tools and files are available during a run.
 
 To reuse project setup, open **Cloud** in the location menu below the new chat composer. On Desktop, check the project name above the environments. If the local folder has no unique match, Desktop uses the last selected Cloud project or asks you to choose one.
 
@@ -50,9 +50,9 @@ Open the environment summary and select a repository under **Changes** to compar
 
 To continue a Desktop chat in the other location, type `/handoff` and review the selected history. Open the matching project, insert the text into an empty draft and add your next request. This moves conversation context only. Check the branch and working tree separately.
 
-Open the model picker and choose the **LegionCode** icon below Favorites to filter models by connected provider. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
+In the model picker, expand **LegionCode** below Favorites to see connected providers. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
 
-On Web and Desktop, choose **Connect provider** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
+On Web and Desktop, choose **+** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
 
 To reuse a device key, open the Cloud project on Desktop, choose **Use in Cloud** in **Settings → Providers**, and confirm the workspace. This saves an encrypted copy for Cloud agents and keeps the original on your device. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
 
