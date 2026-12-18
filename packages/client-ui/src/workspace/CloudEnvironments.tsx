@@ -1,9 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { CheckCircle2, ChevronDown, Cloud, CloudCog, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Cloud, Ellipsis, Plus, Settings, X } from "lucide-react";
 import { AppServerClientError, type AppServerClient, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
-import type { CloudEnvironmentCatalog, CloudEnvironmentChange, CloudEnvironmentDefinition } from "@repo/platform-protocol";
-import { composerWorkspaceChipClass } from "../conversation/ComposerWorkspaceBar.js";
+import type { CloudEnvironmentChange, CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { setupRequest, setupSuggestion, type SetupMessage } from "./cloudEnvironmentSetup.js";
 import { CloudEnvironmentEditor, field, primary, repoName, secondary } from "./CloudEnvironmentEditor.js";
 
@@ -13,53 +11,20 @@ export type EnvironmentProject = {
   workspaceId: string;
   scopeKey: string;
 };
-type Entry = CloudEnvironmentCatalog["environments"][number];
 type Composer = { messages?: readonly SetupMessage[]; input: string; onChange: (input: string) => void; disabled?: boolean };
-type Props = { project: EnvironmentProject; composer?: Composer };
-type Applied = { definition: CloudEnvironmentDefinition; prefix: string };
+export type EnvironmentControls = { project: EnvironmentProject; composer?: Composer };
+type Props = EnvironmentControls & { menu?: (name: string) => void; onLabel?: (name: string) => void };
 type Editor = { id?: string; initial: CloudEnvironmentDefinition; draft: CloudEnvironmentDefinition };
 
-function instructions(definition: CloudEnvironmentDefinition, current: string, setup: boolean) {
-  return [
-    (setup ? "Set up" : "Use") + " the Cloud environment “" + definition.name + "” for " + current + ".",
-    "Only the current project is checked out. This environment covers " + definition.repositories.map(repoName).join(", ") + ".",
-    setup ? setupRequest(definition.name)
-      : "Check the current environment first. Use the following setup as needed before working on my task. Report any setup failures.",
-    definition.installScript.trim() && "Install script\n" + definition.installScript,
-    definition.startInstructions.trim() && "Startup instructions\n" + definition.startInstructions,
-  ].filter(Boolean).join("\n\n") + "\n\n";
-}
-
 export function CloudEnvironments(props: Props) {
-  return <EnvironmentLauncher key={JSON.stringify([props.project.scopeKey, props.project.workspaceId])} {...props} />;
+  return <Catalog key={JSON.stringify([props.project.scopeKey, props.project.workspaceId])} {...props} />;
 }
 
-function EnvironmentLauncher({ project, composer }: Props) {
-  const [open, setOpen] = useState(false);
-  const [applied, setApplied] = useState<Applied>();
-  const selected = composer && applied && composer.input.startsWith(applied.prefix) ? applied : undefined;
-  return <>
-    <button type="button" className={composer ? composerWorkspaceChipClass : "lc-key-action"}
-      disabled={composer?.disabled} aria-haspopup="dialog" onClick={() => setOpen(true)}>
-      {composer ? <><Cloud size={15} aria-hidden /><span className="max-w-44 truncate">{selected?.definition.name ?? "Default environment"}</span>
-        <ChevronDown size={13} aria-hidden /></> : "Manage environments"}
-    </button>
-    {open && createPortal(<CatalogDialog project={project} close={() => setOpen(false)}
-      messages={composer?.messages} selected={selected?.definition} disabled={composer?.disabled}
-      apply={composer ? (definition, prefix = "") => {
-        if (composer.disabled) return;
-        composer.onChange(prefix + composer.input.slice(selected?.prefix.length ?? 0));
-        setApplied(definition ? { definition, prefix } : undefined);
-        setOpen(false);
-      } : undefined} />, document.body)}
-  </>;
-}
-
-function CatalogDialog({ project, close, apply, selected, disabled, messages }: {
-  messages?: readonly SetupMessage[];
-  project: EnvironmentProject; close: () => void; selected?: CloudEnvironmentDefinition; disabled?: boolean;
-  apply?: (definition?: CloudEnvironmentDefinition, prefix?: string) => void;
-}) {
+function Catalog({ project, composer, menu, onLabel }: Props) {
+  const labelRef = useRef(onLabel);
+  labelRef.current = onLabel;
+  const [manage, setManage] = useState(false);
+  const [picking, setPicking] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const [config, setConfig] = useState<HostedWorkspaceConfiguration>();
   const [editor, setEditor] = useState<Editor>();
@@ -69,15 +34,10 @@ function CatalogDialog({ project, close, apply, selected, disabled, messages }: 
   const [saving, setSaving] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const { client, workspaceId } = project;
-  // A save can outlive the dialog or a change of active conversation.
-  const activeComposer = useRef<typeof apply>(undefined);
-  useLayoutEffect(() => {
-    activeComposer.current = disabled ? undefined : apply;
-    return () => { activeComposer.current = undefined; };
-  }, [apply, disabled]);
+  const modal = Boolean(editor || manage);
   useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
+    if (modal) dialog.current?.showModal();
+  }, [modal]);
   useEffect(() => {
     let active = true;
     setError("");
@@ -94,15 +54,18 @@ function CatalogDialog({ project, close, apply, selected, disabled, messages }: 
   } : undefined;
   const entry = catalog?.environments.find(item => item.id === editor?.id);
   const dirty = editor && JSON.stringify(editor.initial) !== JSON.stringify(editor.draft);
-  const suggestion = entry && !dirty && entry.draft.repositories.some(repo => repo.id === current?.id) ? setupSuggestion(messages, entry.draft) : undefined;
+  const suggestion = entry && !dirty && entry.draft.repositories.some(repo => repo.id === current?.id) ? setupSuggestion(composer?.messages, entry.draft) : undefined;
   const discard = () => !saving && (!dirty || window.confirm("Discard unsaved environment changes?"));
-  const dismiss = () => { if (discard()) close(); };
-  const openEditor = (draft: CloudEnvironmentDefinition, id?: string) => {
-    setError(""); setNotice(""); setEditor({ initial: draft, draft, id });
+  const dismiss = () => {
+    if (!discard()) return;
+    setEditor(undefined); setManage(false); setError(""); setNotice("");
   };
-  const supports = (definition: CloudEnvironmentDefinition) => definition.repositories.some(repo => repo.id === current?.id);
+  const openEditor = (draft: CloudEnvironmentDefinition, id?: string) => {
+    setError(""); setNotice(""); setPicking(!id); setEditor({ initial: draft, draft, id });
+  };
+  const supports = (definition: CloudEnvironmentDefinition) => definition.repositories[0]?.id === current?.id;
   const canSave = Boolean(editor?.draft.name.trim() && editor.draft.repositories.length && !saving);
-  async function save(change: CloudEnvironmentChange, startSetup = false) {
+  async function save(change: CloudEnvironmentChange) {
     if (!config || saving) return;
     setSaving(true); setError(""); setNotice("");
     try {
@@ -115,15 +78,16 @@ function CatalogDialog({ project, close, apply, selected, disabled, messages }: 
         const updated = change.id ? result.catalog.environments.find(item => item.id === change.id)
           : result.catalog.environments.find(item => !catalog?.environments.some(previous => previous.id === item.id));
         if (!updated) throw new Error("Missing draft");
-        if (startSetup && current && activeComposer.current && supports(updated.draft)) {
-          activeComposer.current(updated.draft, instructions(updated.draft, repoName(current), true));
-          return;
-        }
         openEditor(updated.draft, updated.id);
-        setNotice("Draft saved. Review it before publishing.");
+        setNotice("Draft saved. Review the install script before publishing.");
+      } else if (change.action === "select") {
+        const name = result.catalog.environments.find(item => item.id === change.id)?.published?.name;
+        if (menu) menu(name ?? "Default environment");
+        else setNotice((name ?? "Default environment") + " selected for new chats.");
       } else {
         setEditor(undefined); setQuery("");
-        setNotice(change.action === "publish" ? "Setup published for future chats. Fresh sandboxes may need to reinstall dependencies." : "Environment deleted.");
+        if (composer) setManage(true);
+        setNotice(change.action === "build" ? "Snapshot verified in a fresh sandbox. Select it for new chats." : "Environment deleted.");
       }
     } catch (reason) {
       const server = reason instanceof AppServerClientError ? reason.serverError : undefined;
@@ -132,90 +96,116 @@ function CatalogDialog({ project, close, apply, selected, disabled, messages }: 
   }
   const filtered = catalog?.environments.filter(({ draft, published }) =>
     [draft.name, published?.name, ...draft.repositories.map(repoName), ...(published?.repositories.map(repoName) ?? [])].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
-  const showList = () => { setError(""); setNotice(""); setEditor(undefined); };
-  return <dialog ref={dialog} aria-label="Cloud environments" onCancel={e => { e.preventDefault(); dismiss(); }}
-    onKeyDown={event => event.stopPropagation()}
-    className="fixed inset-0 m-auto max-h-[90dvh] w-[min(36rem,94vw)] overflow-auto rounded-3xl border border-white/10 bg-[#222] p-0 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/60">
-    <div className="sticky top-0 z-10 flex items-center gap-3 bg-[#222] px-6 py-5">
-      <CloudCog size={24} className="text-sky-400" aria-hidden />
-      <h2 className="grow text-xl font-semibold tracking-tight">{editor ? entry ? "Edit environment" : "Create a cloud environment" : "Cloud environments"}</h2>
-      <button type="button" className="rounded-full p-1.5 hover:bg-white/10" disabled={saving} aria-label="Close environments" onClick={dismiss}><X size={18} /></button>
+  const selected = current && catalog?.defaults?.[current.id];
+  useEffect(() => {
+    if (catalog) labelRef.current?.(catalog.environments.find(item => item.id === selected)?.published?.name ?? "Default environment");
+  }, [catalog, selected]);
+  const create = () => current && openEditor({ name: current.name, repositories: [], installScript: "", startInstructions: "" });
+  const select = (id: string | null) => catalog && void save({ action: "select", id, revision: catalog.revision });
+  const status = <>
+    {notice && <p role="status" className="mb-3 rounded-xl bg-emerald-400/10 p-3 text-emerald-200">{notice}</p>}
+    {error && <p role="alert" className="my-2 text-rose-300">{error} <button type="button" className="underline" onClick={() => {
+      if (discard()) { setEditor(undefined); setConfig(undefined); setAttempt(n => n + 1); }
+    }}>Reload</button></p>}
+    {!catalog && !error && <p role="status" className="p-3 text-zinc-400">Loading environments…</p>}
+  </>;
+  const list = <section className="space-y-4 text-sm text-zinc-100">
+    <div className="flex flex-wrap items-center gap-2">
+      <h3 className="mr-auto font-medium">Environments</h3>
+      <input className={field + " max-w-44"} type="search" value={query} placeholder="Search" aria-label="Search environments" onChange={e => setQuery(e.target.value)} />
+      <button type="button" className={primary + " flex items-center gap-1"} disabled={!current || saving} onClick={create}><Plus size={16} />Create environment</button>
     </div>
-    {notice && <p role="status" className="mx-6 mb-4 flex items-center gap-2 rounded-xl bg-emerald-400/10 p-3 text-emerald-200"><CheckCircle2 size={16} />{notice}</p>}
-    {error && <div role="alert" className="mx-6 mb-4 text-rose-300">{error} <button className="underline" type="button" onClick={() => {
-      if (discard()) { showList(); setConfig(undefined); setAttempt(value => value + 1); }
-    }}>Reload</button></div>}
-    {!catalog && !error && <p role="status" className="p-6">Loading environments…</p>}
-    {catalog && current && (editor ? <>
-      <fieldset className="min-w-0 px-6" disabled={saving}>
-        {suggestion && (suggestion.installScript !== editor.draft.installScript || suggestion.startInstructions !== editor.draft.startInstructions) &&
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sky-400/10 p-3">
-            <p>Review the setup proposed in the latest reply.</p>
-            <button type="button" className={secondary} onClick={() => {
-              setNotice("Review the proposed script and instructions before saving.");
-              setEditor({ ...editor, draft: { ...editor.draft, ...suggestion } });
-            }}>Load suggestion</button>
+    <div className="divide-y divide-white/10">
+      <div className="flex justify-between pb-2 pr-10 text-xs text-zinc-400"><span>Environment</span><span>Sharing</span></div>
+      {filtered?.map(item => {
+        const repos = item.draft.repositories;
+        const summary = !item.published ? "Draft" : !item.snapshot ? "Rebuild required"
+          : JSON.stringify(item.draft) !== JSON.stringify(item.published) ? "Unpublished edits"
+          : selected === item.id ? "Selected" : "Ready";
+        return <button type="button" key={item.id} className="flex w-full items-center gap-4 py-3 text-left hover:bg-white/5"
+          aria-label={"Edit " + item.draft.name} onClick={() => openEditor(item.draft, item.id)}>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate">{item.draft.name}</span>
+            <span className="block truncate text-xs text-zinc-400">{repoName(repos[0]!)} {repos.length > 1 && "+" + (repos.length - 1) + " more"} · {summary}</span>
+          </span>
+          <span className="text-zinc-400">Private</span><Ellipsis size={18} aria-hidden />
+        </button>;
+      })}
+      {filtered?.length === 0 && <p className="py-5 text-center text-zinc-400">{query ? "No matching environments" : "No saved environments yet"}</p>}
+    </div>
+  </section>;
+  const menuItem = "ui-popover-item min-h-9 gap-2 disabled:opacity-50";
+  return <>
+    {menu ? <div role="menu" aria-label="Cloud environments" className="text-sm">
+      {!modal && status}
+      {catalog && <>
+        <button type="button" role="menuitemradio" aria-checked={!selected} className={menuItem} disabled={saving}
+          onClick={() => select(null)}><Cloud size={16} />Default environment{!selected && <Check size={15} className="ml-auto" />}</button>
+        {catalog.environments.map(item => {
+          const def = item.published ?? item.draft;
+          const usable = item.snapshot && supports(def);
+          return <button type="button" key={item.id} role="menuitemradio" aria-checked={selected === item.id} className={menuItem} disabled={saving}
+            onClick={() => usable ? select(item.id) : openEditor(item.draft, item.id)}>
+            <Cloud size={16} className="shrink-0" /><span className="truncate">{def.name}</span>
+            <span className="truncate text-zinc-400">{def.repositories[0]?.name} {def.repositories.length > 1 && "+" + (def.repositories.length - 1)}{!item.snapshot && " · Draft"}</span>
+            {selected === item.id && <Check size={15} className="ml-auto" />}
+          </button>;
+        })}
+        <div role="separator" className="my-1 border-t border-white/10" />
+        <button type="button" role="menuitem" disabled={saving} className={menuItem} onClick={create}><Plus size={16} />Create environment</button>
+        <button type="button" role="menuitem" disabled={saving} className={menuItem} onClick={() => setManage(true)}><Settings size={16} />Manage environments</button>
+      </>}
+    </div> : composer ? <button type="button" onClick={() => setManage(true)} disabled={composer.disabled}
+      className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-zinc-400 hover:bg-white/5" title="Manage cloud environments"><Cloud size={15} />Environments</button>
+      : <div className="mb-6">{!modal && status}{list}</div>}
+    {modal && <dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
+      aria-label="Cloud environments" className="fixed inset-0 m-auto max-h-[90dvh] w-[min(36rem,94vw)] overflow-auto rounded-3xl border border-white/10 bg-zinc-900 p-6 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/60">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-xl font-semibold">{editor ? picking ? "" : entry ? "Edit environment" : "Configure environment" : "Cloud environments"}</h2>
+        <button type="button" className="rounded-lg p-1.5 hover:bg-white/10" disabled={saving} aria-label="Close environments" onClick={dismiss}><X size={18} /></button>
+      </div>
+      {status}
+      {catalog && current && (editor ? <>
+        <fieldset disabled={saving} className="min-w-0 space-y-3">
+          {!picking && <button type="button" className="text-zinc-400 hover:text-white" onClick={() => setPicking(true)}>Manage repositories</button>}
+          {!picking && suggestion && <button type="button" className={secondary} onClick={() => {
+            setEditor({ ...editor, draft: { ...editor.draft, ...suggestion } });
+            setNotice("Review the proposed script and instructions before saving.");
+          }}>Load suggestion from chat</button>}
+          <CloudEnvironmentEditor draft={editor.draft} current={current} picking={picking} listRepositories={client.listRepositories}
+            change={draft => { setEditor({ ...editor, draft }); setNotice(""); }} />
+          {!picking && entry?.snapshot && <div className="rounded-xl bg-white/5 p-3 text-xs text-zinc-300">
+            Verified snapshot · {entry.snapshot.size.toLocaleString()} bytes · SHA-256 {entry.snapshot.sha256.slice(0, 12)}
+            {entry.snapshot.repositories.map(repo => <p key={repo.id}>{repoName(repo)} · {repo.commit.slice(0, 9)}</p>)}
           </div>}
-        {apply && <p className="mb-4 text-zinc-400">{!supports(editor.draft)
-          ? "Select the current project to use this setup here."
-          : entry ? "Apply edits to your next message without changing the published setup." :
-            "Get started saves a draft and prepares a setup request for review. Apply to this chat uses your edits once without saving."}</p>}
-        <CloudEnvironmentEditor draft={editor.draft} current={current} listRepositories={client.listRepositories}
-          change={draft => { setEditor({ ...editor, draft }); setNotice(""); }} />
-      </fieldset>
-      <div className="sticky bottom-0 mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-white/10 bg-[#222] p-4">
-        {entry && <button type="button" className="mr-auto px-2 text-rose-300" disabled={saving} onClick={() => {
-          if (window.confirm("Delete this draft and its published environment?")) void save({ action: "delete", id: entry.id, revision: catalog.revision });
-        }}>Delete</button>}
-        <button type="button" className={secondary} disabled={saving} onClick={() => { if (discard()) showList(); }}>Back</button>
-        {apply && <button type="button" className={secondary} disabled={disabled || !canSave || !supports(editor.draft)}
-          onClick={() => apply(editor.draft, instructions(editor.draft, repoName(current), false))}>Apply to this chat</button>}
-        {entry && !dirty ? <>
-          {apply && <button type="button" className={secondary} disabled={disabled || saving || !supports(entry.draft)}
-            onClick={() => apply(entry.draft, instructions(entry.draft, repoName(current), true))}>Set up in chat</button>}
-          <button type="button" className={primary} disabled={saving || JSON.stringify(entry.draft) === JSON.stringify(entry.published)}
-            onClick={() => void save({ action: "publish", id: entry.id, revision: catalog.revision })}>{entry.published ? "Republish" : "Publish"}</button>
-        </> : <>
-          <button type="button" className={apply && !entry ? secondary : primary} disabled={!canSave}
-            onClick={() => void save({ action: "save", draft: editor.draft, id: editor.id, revision: catalog.revision })}>Save draft</button>
-          {apply && !entry && <button type="button" className={primary} disabled={disabled || !canSave || !supports(editor.draft)}
-            onClick={() => void save({ action: "save", draft: editor.draft, revision: catalog.revision }, true)}>Get started</button>}
-        </>}
-      </div>
-    </> : <div className="space-y-4 px-6 pb-6">
-      <p className="text-zinc-400">Private to your account. {apply ? "Choose a setup for your next message. Publishing saves instructions only. Installed files stay in the original sandbox." : "Save a draft here, then open it from the Cloud composer to set it up in chat."}</p>
-      <div className="flex flex-wrap items-center gap-2">
-        <input className={field + " min-w-32 flex-1"} type="search" value={query} placeholder="Search environments" aria-label="Search environments" onChange={e => setQuery(e.target.value)} />
-        <button type="button" className={primary + " flex items-center gap-1"} onClick={() =>
-          openEditor({ name: current.name, repositories: [current], installScript: "", startInstructions: "" })}><Plus size={16} />Create environment</button>
-      </div>
-      {selected && <div className="flex flex-wrap items-center gap-2 border-b border-white/10 pb-4">
-        <span className="w-full truncate text-zinc-300">In this message · {selected.name}</span>
-        <button type="button" disabled={disabled} className={secondary} onClick={() => apply?.()}>Use default environment</button>
-        <button type="button" disabled={disabled} className={secondary}
-          onClick={() => openEditor({ ...selected, name: catalog.environments.some(item =>
-            [item.draft.name, item.published?.name].includes(selected.name)) ? "" : selected.name })}>Save for future chats</button>
-      </div>}
-      <div className="divide-y divide-white/10">
-        {!filtered?.length && <p className="py-4 text-center text-zinc-400">{query ? "No matching environments" : "No saved environments yet"}</p>}
-        {filtered?.map(item => <EnvironmentRow key={item.id} item={item} edit={() => openEditor(item.draft, item.id)}
-          disabled={disabled || !item.published || !supports(item.published)}
-          apply={apply && item.published ? () => {
-            if (item.published) apply(item.published, instructions(item.published, repoName(current), false));
-          } : undefined} />)}
-      </div>
-    </div>)}
-  </dialog>;
-}
-
-function EnvironmentRow({ item, edit, apply, disabled }: { item: Entry; edit: () => void; apply?: () => void; disabled: boolean }) {
-  const published = item.published;
-  return <div className="flex flex-wrap items-center gap-2 py-3">
-    <div className="min-w-0 flex-1 basis-40">
-      <strong className="block truncate">{published?.name ?? item.draft.name}</strong>
-      <p className="break-words text-xs text-zinc-400">{!published ? "Draft" : JSON.stringify(published) === JSON.stringify(item.draft) ? "Published" : "Unpublished edits"} · {(published ?? item.draft).repositories.map(repoName).join(", ")}</p>
-    </div>
-    <button type="button" className={secondary} onClick={edit}>Edit</button>
-    {apply && <button type="button" className={primary} disabled={disabled} onClick={apply}>Apply to this chat</button>}
-  </div>;
+          {!picking && !supports(editor.draft) && <p>Open {repoName(editor.draft.repositories[0]!)} to build this environment.</p>}
+        </fieldset>
+        {saving && <p role="status" className="mt-4 text-zinc-300">{entry && !dirty ? "Checking out repositories, installing and verifying in a fresh sandbox…" : "Saving…"}</p>}
+        <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+          {picking ? <>
+            <span className="mr-auto text-zinc-400">{editor.draft.repositories.length || "None"} selected</span>
+            <button type="button" className={secondary} onClick={dismiss}>Cancel</button>
+            <button type="button" className={primary} disabled={!editor.draft.repositories.length} onClick={() => {
+              setPicking(false);
+              if (!entry && !editor.draft.name.trim()) setEditor({ ...editor, draft: { ...editor.draft, name: editor.draft.repositories[0]!.name } });
+            }}>{entry ? "Continue" : "Get started"}</button>
+          </> : <>
+            {entry && <button type="button" className="mr-auto text-rose-300" disabled={saving} onClick={() => {
+              if (window.confirm("Delete this draft and publication? Existing chats keep their snapshots.")) void save({ action: "delete", id: entry.id, revision: catalog.revision });
+            }}>Delete</button>}
+            <button type="button" className={secondary} disabled={saving} onClick={() => { if (discard()) { setEditor(undefined); setNotice(""); setError(""); } }}>Back</button>
+            {entry && !dirty ? <>
+              {composer && supports(entry.draft) && <button type="button" className={secondary} disabled={saving || composer.disabled}
+                onClick={() => { composer.onChange(setupRequest(entry.draft.name) + "\n\n" + composer.input); dismiss(); menu?.(""); }}>Set up in chat</button>}
+              {entry.snapshot && entry.published && supports(entry.published) && <button type="button" className={secondary} disabled={saving}
+                onClick={() => select(selected === entry.id ? null : entry.id)}>{selected === entry.id ? "Use default" : "Use for new chats"}</button>}
+              <button type="button" className={primary} disabled={saving || !supports(entry.draft)}
+                onClick={() => void save({ action: "build", id: entry.id, revision: catalog.revision })}>Build &amp; publish</button>
+            </> : <button type="button" className={primary} disabled={!canSave}
+              onClick={() => void save({ action: "save", draft: editor.draft, id: editor.id, revision: catalog.revision })}>Save draft</button>}
+          </>}
+        </div>
+      </> : list)}
+    </dialog>}
+  </>;
 }
