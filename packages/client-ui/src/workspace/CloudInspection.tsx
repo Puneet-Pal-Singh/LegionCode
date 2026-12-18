@@ -1,5 +1,6 @@
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Cloud, FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
+import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
+import { FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { CloudInspection, CloudInspectionResult } from "@repo/platform-protocol";
 import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, summarySectionsClass } from "./SummaryRows.js";
@@ -51,14 +52,14 @@ export function useCloudInspection(target?: CheckoutInspector) {
     show: (index, name) => select({ index, name, scope }),
   } : null, [client, inspect, repository, runId, panel, results, scope]);
   return {
-    value,
+    value, dismiss: () => select(undefined),
     view: panel && value ? <InspectorPanel key={scope + panel.index} panel={panel} inspect={inspect}
       preview={value.preview} close={() => select(undefined)} remember={remember} /> : null,
   };
 }
 
-export function InspectionMenu({ close, settings, children, branch, environment }: {
-  close: () => void; settings?: () => void; children: ReactNode; branch: string; environment: string;
+export function InspectionMenu({ close, children, branch }: {
+  close: () => void; children: ReactNode; branch: string;
 }) {
   const controller = useContext(InspectionContext);
   const inspect = controller?.inspect;
@@ -93,15 +94,11 @@ export function InspectionMenu({ close, settings, children, branch, environment 
     </section>}
     {failed && <p role="alert" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">Could not load environment repositories.</p>}
     {children}
-    <section>
-      <SectionHeading>Environment</SectionHeading>
-      <button type="button" className={row} onClick={settings} disabled={!settings}>
-        <Cloud className={summaryIconClass} /><span className="truncate">{data?.name || (data?.repositories.length ? environment : "Default environment")}</span>
-      </button>
+    <EnvironmentSummaryRow close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}>
       {repos.length > 0 && <button type="button" className={row} onClick={() => { controller.show(null, "Desktop"); close(); }}>
         <Monitor className={summaryIconClass} />Desktop{controller.preview && <span className="truncate text-[length:var(--lc-text-meta)] text-zinc-400">Setup preview</span>}
       </button>}
-    </section>
+    </EnvironmentSummaryRow>
   </div>;
 }
 

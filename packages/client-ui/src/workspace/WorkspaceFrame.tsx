@@ -1,3 +1,5 @@
+import { EnvironmentTabContext, useEnvironmentController } from "./EnvironmentTab.js";
+import type { EnvironmentProject } from "./CloudEnvironments.js";
 import { InspectionContext, useCloudInspection, type CheckoutInspector } from "./CloudInspection.js";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { WorkspaceSidebarToggle } from "./WorkspaceSidebarToggle.js";
@@ -9,6 +11,8 @@ const COMPACT_WORKSPACE_QUERY = "(max-width: 1023px)";
 
 export interface WorkspaceFrameProps {
   inspector?: CheckoutInspector;
+  environmentProject?: EnvironmentProject;
+  onShowRightPanel?: () => void;
   sidebar: ReactNode;
   topBar: ReactNode;
   children: ReactNode;
@@ -39,7 +43,7 @@ function useCompactWorkspaceLayout(): boolean {
 
 /** Responsive shared application frame. Platform entries supply the content slots. */
 export function WorkspaceFrame({
-  inspector,
+  inspector, environmentProject, onShowRightPanel,
   sidebar,
   topBar,
   children,
@@ -122,11 +126,16 @@ export function WorkspaceFrame({
   }, [isCompact, isSidebarOpen]);
 
   const inspection = useCloudInspection(inspector);
+  const environments = useEnvironmentController(environmentProject, onShowRightPanel && (() => {
+    inspection.dismiss();
+    onShowRightPanel();
+  }));
   const isModalOpen = isCompact && isSidebarOpen;
   const panelStyle: (CSSProperties & { "--lc-workspace-panel-width"?: string }) | undefined =
     rightPanelWidth === undefined ? undefined : { "--lc-workspace-panel-width": `${rightPanelWidth}px` };
 
   return (
+    <EnvironmentTabContext.Provider value={environments}>
     <InspectionContext.Provider value={inspection.value}>
     <WorkspaceSummaryProvider>
     <div className={`lc-workspace-frame${className ? ` ${className}` : ""}`} style={panelStyle}>
@@ -175,5 +184,6 @@ export function WorkspaceFrame({
     </div>
     </WorkspaceSummaryProvider>
     </InspectionContext.Provider>
+    </EnvironmentTabContext.Provider>
   );
 }

@@ -50,6 +50,8 @@
   color: var(--lc-color-text-primary);
 }
 
+.lc-sidebar-tab[data-kind="environment"] { max-width: 17rem; }
+
 .lc-sidebar-tab:hover { background: var(--lc-color-surface-elevated); }
 
 .lc-sidebar-tab-label {

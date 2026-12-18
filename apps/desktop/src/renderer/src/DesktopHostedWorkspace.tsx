@@ -308,7 +308,12 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   return <>
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
-      <WorkspaceFrame inspector={active && accountKey && workspaceClient && session?.repository ? {
+      <WorkspaceFrame
+        environmentProject={active && workspaceClient && workspaceId && session ? {
+          client: workspaceClient, workspaceId, scopeKey: JSON.stringify([accountKey, session.id]), openSetup,
+        } : undefined}
+        onShowRightPanel={() => setRightOpen(true)}
+        inspector={active && accountKey && workspaceClient && session?.repository ? {
           client: workspaceClient, account: accountKey, sessionId: session.id, repository: session.repository,
           runId: session.threadId || session.lastTerminalTurnId ? runId ?? undefined : undefined,
         } : undefined} className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
@@ -336,7 +341,6 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           {active && session && (runId || session.repository) ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
             location={{ kind: "cloud", name: sessions.workspaces.find(entry => entry.workspace.id === workspaceId)?.workspace.name.trim()
               || session.repository || "Cloud" }}
-            onOpenEnvironment={() => setSettings("cloud")}
             branch={branch} readOnlyBranch reviewFiles={summaryReview?.files}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={pullRequestResult}

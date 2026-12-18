@@ -1,7 +1,8 @@
+import { EnvironmentTabContext } from "../workspace/EnvironmentTab.js";
 import { CloudEnvironments, type EnvironmentControls } from "../workspace/CloudEnvironments.js";
 import { Check, ChevronDown, ChevronRight, Cloud, Folder, Folders, Plus, LaptopMinimal, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
@@ -58,6 +59,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const menuVisible = isOpen && !dialogOpen;
   const [submenu, setSubmenu] = useState(false);
   const { environments, cloudProjects } = props;
+  const environmentTab = useContext(EnvironmentTabContext);
   const environmentScope = environments?.project.scopeKey ?? scopeKey;
   const hasCloudMenu = Boolean(environments || cloudProjects);
   const currentCloudProject = cloudProjects?.items.find(item => item.id === environments?.project.workspaceId);
@@ -77,7 +79,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       setChoice(name ? { scope: environmentScope, name } : undefined);
     }, () => { if (active) setChoice(undefined); });
     return () => { active = false; };
-  }, [environmentScope, projectClient, workspaceId, isOpen]);
+  }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision]);
   const label = choice?.scope === environmentScope ? choice.name : undefined;
   const closeMenu = useCallback(() => { setOpenScope(null); setDialogOpen(false); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
@@ -235,7 +237,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
             {currentCloudProject && <div className="mx-2 mb-1 flex items-center gap-2 border-b border-white/10 py-2 text-sm text-zinc-400">
               <Folder size={14} className="shrink-0" /><span className="truncate">{currentCloudProject.label}</span>
             </div>}
-            {environments ? <CloudEnvironments {...environments} onDialogOpen={() => setDialogOpen(true)} onLabel={name => setChoice({ scope: environmentScope, name })} menu={name => {
+            {environments ? <CloudEnvironments {...environments} onChanged={environmentTab?.refresh} onDialogOpen={() => setDialogOpen(true)} onLabel={name => setChoice({ scope: environmentScope, name })} menu={name => {
               if (name) {
                 setChoice({ scope: environmentScope, name });
                 if (placement === "local" && cloudProjects) {

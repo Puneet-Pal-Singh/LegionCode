@@ -1,3 +1,4 @@
+import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { InspectionContext, InspectionMenu } from "./CloudInspection.js";
 import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
 import { useSummaryContent } from "./SummaryContent.js";
@@ -19,7 +20,6 @@ import {
 import { createPortal } from "react-dom";
 import {
   ChevronDown,
-  Cloud,
   FileDiff,
   GitBranch,
   GitCommitHorizontal,
@@ -71,7 +71,6 @@ export interface EnvironmentSummaryMenuProps {
   onBranchChange?: (branch: string) => void;
   onOpenChanges?: () => void;
   onOpenCommit?: () => void;
-  onOpenEnvironment?: () => void;
   onOpenSources?: () => void;
   onOpen?: () => void;
   renderBranchPanel?: (context: EnvironmentBranchPanelContext) => ReactNode;
@@ -311,7 +310,6 @@ function EnvironmentPanel({
         onClose={onClose}
         onOpenChanges={closeAfter(props.onOpenChanges)}
         onOpenCommit={closeAfter(props.onOpenCommit)}
-        onOpenEnvironment={closeAfter(props.onOpenEnvironment)}
         onOpenSources={closeAfter(props.onOpenSources)}
       />
     </div>
@@ -358,7 +356,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
   const local = location.kind === "local";
   const inspector = useContext(InspectionContext);
   if (!local && inspector) {
-    return <InspectionMenu close={props.onClose} settings={props.onOpenEnvironment} environment={location.name} branch={branch}>
+    return <InspectionMenu close={props.onClose} branch={branch}>
       {openReview && <SummaryButton icon={<FileDiff size={16} />} label="Saved turn review" onClick={openReview}
         detail={showTotals ? <ChangeStats {...totals} /> : undefined} />}
       {repo && branchEnabled && <BranchAction repo={repo} branch={branch} onToggle={onOpenBranch}
@@ -368,19 +366,14 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;
   }
-  const Icon = local ? Laptop : Cloud;
   return (
     <div className={summarySectionsClass}>
-      <section aria-label={local ? "Computer" : "Cloud environment"}>
-        {!local && <SectionHeading>Cloud environment</SectionHeading>}
-        {local && location.actions ? <div className="px-2">{location.actions}</div> : <div className={summaryRowClass}>
-          <Icon className={summaryIconClass} aria-hidden="true" />
+      {local ? <section aria-label="Computer">
+        {location.actions ? <div className="px-2">{location.actions}</div> : <div className={summaryRowClass}>
+          <Laptop className={summaryIconClass} aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate" title={location.name}>{location.name}</span>
         </div>}
-        {!local && props.onOpenEnvironment && (
-          <SummaryButton icon={<Cloud size={16} />} label="Environment settings" onClick={props.onOpenEnvironment} />
-        )}
-      </section>
+      </section> : <EnvironmentSummaryRow close={props.onClose} />}
       {hasEnvironmentActions ? (
         <section aria-label="Repository">
           <SectionHeading>Changes</SectionHeading>
