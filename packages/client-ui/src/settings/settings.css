@@ -186,6 +186,7 @@
   line-height: 1.5;
 }
 .lc-preference-group > h3,
+.lc-settings-environments h3,
 .lc-settings-content .desktop-browser-settings h2,
 .lc-restore-dialog h3 {
   font-weight: 600;
@@ -199,6 +200,10 @@
   overflow: hidden;
   background: var(--panel);
 }
+.lc-settings-environments h3 { margin: 0 auto 0 2px; }
+.lc-settings-environments { font-size: 1.04rem; }
+.lc-settings-environments .lc-preference-rows > :is(div, button) { padding: .94rem 1.24rem; }
+.lc-settings-environments .lc-preference-rows > div { padding-right: 3.75rem; }
 .lc-preference-row, .lc-settings-content .desktop-browser-settings label {
   display: flex;
   align-items: center;
