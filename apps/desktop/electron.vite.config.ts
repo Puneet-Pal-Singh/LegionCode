@@ -13,6 +13,7 @@ export default defineConfig({
     plugins: [
       externalizeDepsPlugin({
         exclude: [
+          "@legioncode/client-ui",
           "@legioncode/app-server",
           "@legioncode/execution-engine",
           "@repo/git-service",
@@ -41,7 +42,7 @@ export default defineConfig({
   preload: {
     plugins: [
       externalizeDepsPlugin({
-        exclude: ["@legioncode/app-server", "@repo/platform-protocol", "@repo/shared-types", "zod"],
+        exclude: ["@legioncode/client-ui", "@legioncode/app-server", "@repo/platform-protocol", "@repo/shared-types", "zod"],
       }),
     ],
     build: {
