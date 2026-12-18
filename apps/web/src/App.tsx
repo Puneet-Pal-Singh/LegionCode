@@ -961,6 +961,7 @@ function AppContent() {
         sidebar={
           <div className="flex h-full">
             <AgentSidebar
+              setupClient={hostedContext?.client ?? null}
               sessions={sessions}
               visible={isSidebarOpen}
               repositories={repositories}

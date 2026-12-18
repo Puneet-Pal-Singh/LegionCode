@@ -1,6 +1,6 @@
 import { useMemo } from "react";
-import { ThreadSidebar, type SettingsSection, type ThreadSidebarProps } from "@legioncode/client-ui";
-import type { HostedSessionPullRequestsResponse } from "@legioncode/sdk";
+import { ThreadSidebar, useSetupChatIds, type SettingsSection, type ThreadSidebarProps } from "@legioncode/client-ui";
+import type { AppServerClient, HostedSessionPullRequestsResponse } from "@legioncode/sdk";
 import type {
   AgentSession,
   SessionHydrationStatus,
@@ -11,6 +11,7 @@ import { PROJECTLESS_SELECTION_ID, projectAgentSessionsForSidebar } from "../../
 
 interface AgentSidebarProps {
   sessions: AgentSession[];
+  setupClient: AppServerClient | null;
   visible?: boolean;
   repositories: string[];
   repositoryLabels?: Readonly<Record<string, string>>;
@@ -38,6 +39,7 @@ interface AgentSidebarProps {
 
 export function AgentSidebar({
   sessions,
+  setupClient,
   visible = true,
   repositories,
   repositoryLabels = {},
@@ -62,11 +64,13 @@ export function AgentSidebar({
   onPreviewSelectionChange,
   width = 280,
 }: AgentSidebarProps): React.ReactElement {
+  const setupChatIds = useSetupChatIds(setupClient, sessions);
   const chatLinks = useMemo(() => new Map(sessions.map(session => [session.id, privateChatLink(session)])), [sessions]);
   const model = useMemo(
     () =>
       projectAgentSessionsForSidebar({
         sessions,
+        setupChatIds,
         repositories,
         repositoryLabels,
         hiddenRepositoryIds,
@@ -80,6 +84,7 @@ export function AgentSidebar({
       repositories,
       repositoryLabels,
       sessions,
+      setupChatIds,
     ],
   );
 
