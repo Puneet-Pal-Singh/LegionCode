@@ -1,3 +1,4 @@
+export { CloudEnvironments, type EnvironmentProject } from "./workspace/CloudEnvironments.js";
 export { LegionCodeMark } from "./LegionCodeMark.js";
 export {
   ClientErrorBoundary,
