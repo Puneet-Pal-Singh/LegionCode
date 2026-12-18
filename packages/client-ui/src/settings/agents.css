@@ -6,7 +6,7 @@
   gap: .65rem;
 }
 .lc-agent-toolbar { flex-wrap: wrap; gap: 1.25rem; }
-.lc-agent-toolbar h3 { margin-right: auto; font-weight: 550; font-size: 1.75rem; letter-spacing: -.04em; }
+.lc-agent-toolbar h3 { margin-right: auto; font-weight: 550; font-size: var(--lc-text-heading); letter-spacing: -.04em; }
 .lc-agent-toolbar > span { color: var(--muted); }
 .lc-agent-toolbar button:not(.lc-key-action) { color: var(--muted); }
 .lc-agent-tabs {
@@ -18,7 +18,7 @@
 .lc-agent-tabs button {
   white-space: nowrap;
   padding: 1rem .15rem;
-  font-size: 1.07rem;
+  font-size: var(--lc-text-body);
   font-weight: 500;
   color: var(--muted);
   border-bottom: 2px solid transparent;
@@ -33,9 +33,9 @@
   padding-block: 1.25rem;
   border-bottom: 1px solid var(--stroke);
   gap: 1.4rem;
-  font-size: 1rem;
+  font-size: var(--lc-text-body);
 }
-.lc-agent-method h3 { font-weight: 550; font-size: 1.05rem; }
+.lc-agent-method h3 { font-weight: 550; font-size: var(--lc-text-body); }
 .lc-agent-method p { color: var(--muted); margin-top: .25rem; }
 .lc-agent-method select { max-width: 65%; background: var(--panel); }
 .lc-agent-method input { min-width: 0; width: 100%; }
@@ -59,11 +59,11 @@
 .lc-agent-auth {
   display: grid;
   gap: 1.15rem;
-  font-size: 1rem;
+  font-size: var(--lc-text-body);
   padding-block: 1rem 1.8rem;
   border-bottom: 1px solid var(--stroke);
 }
-.lc-agent-auth > h3 { font-size: 1.04rem; font-weight: 550; }
+.lc-agent-auth > h3 { font-size: var(--lc-text-body); font-weight: 550; }
 .lc-agent-auth > .lc-agent-method { padding-top: 0; }
 .lc-agent-auth > .lc-agent-method:last-child { border: 0; padding-bottom: 0; }
 .lc-agent-options {
@@ -94,7 +94,7 @@
 }
 .lc-agent-option[aria-pressed=true] > svg:last-child { position: absolute; top: .9rem; right: .9rem; }
 .lc-agent-option strong { font-weight: 550; }
-.lc-agent-option small { display: block; color: var(--muted); font-size: .93rem; margin-top: .25rem; }
+.lc-agent-option small { display: block; color: var(--muted); font-size: var(--lc-text-meta); margin-top: .25rem; }
 .lc-agent-option:not(:disabled):hover { background: var(--hover); color: inherit; }
 .lc-agent-option[aria-pressed=true] {
   background: color-mix(in srgb, currentColor 10%, var(--pane));
@@ -121,7 +121,7 @@
 }
 
 .lc-agent-disclosure {
-  font-size: 1rem;
+  font-size: var(--lc-text-body);
   border-bottom: 1px solid var(--stroke);
 }
 .lc-agent-disclosure > summary {
@@ -156,8 +156,8 @@
   min-height: clamp(20rem, 50dvh, 36rem);
 }
 .lc-agent-empty > span[aria-hidden], .lc-agent-empty > span svg { width: 4rem; height: 4rem; }
-.lc-agent-empty h3 { font-size: 1.3rem; font-weight: 550; }
-.lc-agent-empty p { font-size: 1rem; color: var(--muted); }
+.lc-agent-empty h3 { font-size: var(--lc-text-heading); font-weight: 550; }
+.lc-agent-empty p { font-size: var(--lc-text-body); color: var(--muted); }
 .lc-agent-panel .lc-agent-primary {
   background: var(--lc-color-text-primary);
   color: var(--lc-color-surface);
@@ -173,7 +173,7 @@
 .lc-agent-key-form { min-width: 0; }
 .lc-agent-key-form input#provider-search { padding-left: 2.3rem; }
 .lc-agent-key-form button[type=submit]:enabled { color: var(--lc-color-surface); background: var(--lc-color-text-primary); }
-.lc-agent-version { font: .9rem ui-monospace, monospace; border: 1px solid var(--stroke); border-radius: .4rem; padding: .2rem .55rem; }
+.lc-agent-version { font: var(--lc-text-meta) ui-monospace, monospace; border: 1px solid var(--stroke); border-radius: .4rem; padding: .2rem .55rem; }
 .lc-agent-heading { padding-top: .75rem; }
 @container (max-width: 30rem) {
   .lc-agent-options:has(> :nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -202,7 +202,7 @@
   justify-content: space-between;
   padding-inline: var(--gutter) calc(var(--gutter) - .4rem);
 }
-.lc-provider-dialog > header h2 { font-size: 1.17rem; font-weight: 550; }
+.lc-provider-dialog > header h2 { font-size: var(--lc-text-heading); font-weight: 550; }
 .lc-provider-dialog > header button { color: var(--muted); padding: .4rem; border-radius: .5rem; }
 .lc-provider-dialog > header button:hover { color: inherit; background: var(--hover); }
 .lc-provider-query {
@@ -233,7 +233,7 @@
 .lc-provider-choices > p, .lc-provider-choices h3 {
   padding: 0 .8rem .35rem;
   color: var(--muted);
-  font-size: 1rem;
+  font-size: var(--lc-text-meta);
   font-weight: 400;
 }
 .lc-provider-choices > section + section { margin-top: 1rem; }

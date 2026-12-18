@@ -791,7 +791,7 @@
   border-radius: 8px;
   background: var(--lc-color-surface);
   box-shadow: 0 8px 24px #0008;
-  font-size: var(--desktop-tool-font-size);
+  font-size: var(--lc-text-body);
 }
 .desktop-file-open-menu > button {
   display: flex;
@@ -806,9 +806,9 @@
 .desktop-file-open-menu > button:focus-visible { background: var(--lc-color-surface-elevated); }
 .desktop-file-open-menu[role="alert"] { width: 210px; padding: 8px; color: var(--lc-color-text-secondary); }
 
-.local-provider-profile { color: #ededee; font-size: .875rem; line-height: 1.5; container-type: inline-size; }
+.local-provider-profile { color: #ededee; font-size: var(--lc-text-body); line-height: 1.5; container-type: inline-size; }
 .local-provider-profile fieldset { min-width: 0; }
-.local-provider-profile h4 { font-size: 1rem; font-weight: 600; }
+.local-provider-profile h4 { font-size: var(--lc-text-heading); font-weight: 600; }
 .lp-section { padding: 1.2rem 1.25rem .5rem; }
 .lp-section h4 { margin-bottom: .55rem; }
 .lp-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; border-bottom: 1px solid #222225; padding: .85rem 0; }
@@ -821,7 +821,6 @@ fieldset > .lp-row { margin-inline: 1.25rem; }
 .local-provider-profile input { background: #111113; border: 1px solid #353538; border-radius: .45rem; padding: .35rem .6rem; min-width: 0; max-width: 100%; }
 .lp-path-row { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; margin: .7rem 0; }
 .lp-path-row code { flex: 1 1 16rem; padding: .55rem .8rem; border: 1px solid var(--stroke); border-radius: 7px; overflow-wrap: anywhere; background: var(--panel); }
-.lc-agent-panel .local-provider-profile { font-size: 1rem; }
 .lc-agent-panel .lp-section { padding-inline: 0; }
 .lc-agent-panel fieldset > .lp-row { margin-inline: 0; }
 .lc-agent-panel .lp-row { padding-block: 1.15rem; border-color: var(--stroke); }
@@ -899,7 +898,7 @@ fieldset > .lp-row { margin-inline: 1.25rem; }
 .desktop-source-section-label {
   padding: 10px 8px 7px;
   color: var(--lc-color-text-secondary);
-  font-size: var(--desktop-helper-size, 12px);
+  font-size: var(--lc-text-meta);
 }
 
 .desktop-source-option {
@@ -920,7 +919,7 @@ fieldset > .lp-row { margin-inline: 1.25rem; }
 .desktop-source-description {
   text-align: end;
   color: var(--lc-color-text-secondary);
-  font-size: var(--desktop-picker-detail-size, 12px);
+  font-size: var(--lc-text-meta);
 }
 
 .desktop-source-icon { color: var(--lc-color-text-secondary); }

@@ -30,7 +30,6 @@
   overflow: hidden;
   color: #f4f4f5;
   background: var(--pane);
-  font: 1rem/1.45 var(--lc-font-sans);
   color-scheme: dark;
 }
 
@@ -79,7 +78,7 @@
   height: 100%;
   outline: none;
   color: #fafafa;
-  font-size: 1rem;
+  font-size: var(--lc-text-body);
   background: transparent;
 }
 .lc-settings-search input::placeholder { color: var(--muted); }
@@ -92,7 +91,7 @@
   border: 1px solid rgb(255 255 255 / 9%);
   border-radius: 5px;
   background: var(--hover);
-  font: 0.88rem/1 ui-monospace, "SF Mono", monospace;
+  font: var(--lc-text-meta)/1 ui-monospace, "SF Mono", monospace;
 }
 .lc-settings-sidebar nav {
   overflow-y: auto;
@@ -102,7 +101,7 @@
 .lc-settings-sidebar nav p {
   margin: 1.6rem 10px 0.55rem;
   color: var(--muted);
-  font-size: 0.89rem;
+  font-size: var(--lc-text-meta);
   font-weight: 500;
 }
 .lc-settings-back, .lc-settings-sidebar nav button {
@@ -113,7 +112,7 @@
   padding: 7px 10px;
   border-radius: 7px;
   text-align: left;
-  font-size: 1.03rem;
+  font-size: var(--lc-text-body);
   transition: background 120ms, color 120ms;
 }
 .lc-settings-sidebar nav button {
@@ -148,7 +147,7 @@
   gap: 14px;
   margin-right: auto;
   font-weight: 550;
-  font-size: 1.08rem;
+  font-size: var(--lc-text-body);
 }
 .lc-settings-header h2 span { color: var(--muted); font-weight: 400; }
 .lc-settings-header h2 span + span { opacity: 0.5; }
@@ -159,7 +158,7 @@
   padding: 8px;
   border-radius: 7px;
   color: #c1c1c8;
-  font-size: 0.94rem;
+  font-size: var(--lc-text-body);
 }
 .lc-settings-mobile { display: none; }
 .lc-settings-scroll {
@@ -181,7 +180,7 @@
   margin: 0 auto;
 }
 .lc-settings-note, .lc-preference-copy p {
-  font-size: 0.96rem;
+  font-size: var(--lc-text-meta);
   color: var(--muted);
   line-height: 1.5;
 }
@@ -190,7 +189,7 @@
 .lc-settings-content .desktop-browser-settings h2,
 .lc-restore-dialog h3 {
   font-weight: 600;
-  font-size: 1.16rem;
+  font-size: var(--lc-text-heading);
   letter-spacing: -0.015em;
   margin: 0 0 12px 2px;
 }
@@ -201,7 +200,7 @@
   background: var(--panel);
 }
 .lc-settings-environments h3 { margin: 0 auto 0 2px; }
-.lc-settings-environments { font-size: 1.04rem; }
+.lc-settings-environments { font-size: var(--lc-text-body); }
 .lc-settings-environments .lc-preference-rows > :is(div, button) { padding: .94rem 1.24rem; }
 .lc-settings-environments .lc-preference-rows > div { padding-right: 3.75rem; }
 .lc-preference-row, .lc-settings-content .desktop-browser-settings label {
@@ -210,7 +209,7 @@
   justify-content: space-between;
   gap: 24px;
   padding: 1.23rem 1.45rem;
-  font-size: 1.04rem;
+  font-size: var(--lc-text-body);
   scroll-margin-block: 1rem;
 }
 .lc-preference-row + .lc-preference-row, .lc-code-sample { border-top: 1px solid var(--stroke); }
@@ -229,7 +228,7 @@
   border-radius: 7px;
   padding: 5px 28px 5px 11px;
   color: #e4e4e7;
-  font-size: 1rem;
+  font-size: var(--lc-text-body);
 }
 .lc-preference-select select:hover { border-color: rgb(255 255 255 / 28%); }
 .lc-preference-select svg, .lc-settings-mobile svg {
@@ -261,7 +260,7 @@
   padding: 6px 11px;
   color: var(--muted);
   border-radius: 6px;
-  font-size: 0.97rem;
+  font-size: var(--lc-text-body);
   font-weight: 500;
 }
 .lc-segmented button[aria-pressed="true"] {
@@ -322,13 +321,13 @@
 .lc-settings-content .desktop-browser-settings label { padding-inline: 0; }
 .lc-settings-content .desktop-browser-settings select,
 .lc-settings-content .desktop-browser-settings > button {
-  font-size: 1rem;
+  font-size: var(--lc-text-body);
   min-height: 2.55rem;
   padding: 5px 11px;
   background: var(--rail);
 }
 .lc-settings-content .desktop-browser-settings select { width: 14.4rem; }
-.lc-settings-content .desktop-browser-settings p { font-size: 0.96rem; }
+.lc-settings-content .desktop-browser-settings p { font-size: var(--lc-text-meta); }
 .lc-settings-status {
   position: absolute;
   bottom: 18px;
