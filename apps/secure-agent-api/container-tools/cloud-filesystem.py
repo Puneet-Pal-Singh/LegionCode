@@ -51,6 +51,8 @@ def validate(path):
             node = Path(root, name)
             require(name.casefold() != ".git" and not any(ord(c) < 32 for c in name))
             mode = node.lstat().st_mode
+            # Restore ownership after the unprivileged install, including secondary Git roots.
+            os.chown(node, 0, 0, follow_symlinks=False)
             if stat.S_ISLNK(mode):
                 require(not os.path.isabs(os.readlink(node)) and node.resolve().is_relative_to(path))
             else:
