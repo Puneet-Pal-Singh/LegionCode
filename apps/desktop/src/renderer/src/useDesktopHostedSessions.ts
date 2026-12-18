@@ -395,7 +395,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
       // user's selected workspace, current draft, or pending creation receipt.
       const [sessions, projects] = await Promise.all([
         owner.client.listSessions({ includeActivity: true }),
-        reason === "resume" ? owner.client.listHostedWorkspaces() : undefined,
+        reason === "resume" || state.current.refreshError ? owner.client.listHostedWorkspaces() : undefined,
       ]);
       if (!isCurrent()) return;
       if (sessions.some((session) => session.userId !== owner.accountId) ||
@@ -405,7 +405,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
       publish(owner, { sessions, refreshError: null, ...(projects ? { workspaces: projects.workspaces } : {}) });
     } catch {
       if (isCurrent() && reason === "resume") {
-        publish(owner, { refreshError: "Cloud tasks could not be refreshed. Reload to try again." });
+        publish(owner, { refreshError: "Couldn’t refresh Cloud chats. Showing the last synced list." });
       }
     }
   }, [connection, current, publish, reload]);
@@ -503,7 +503,12 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     sessions: visible.sessions, workspaces: visible.workspaces, workspaceSelection: visible.workspaceSelection,
     selectedSession, runId, workspaceContext: visibleContext?.value ?? null,
     loading: visible.loading, mutating: visible.mutating, pendingCreation: visible.pendingCreation,
-    error: visible.error ?? visible.navigationError ?? visible.refreshError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
+    refreshWarning: visible.refreshError && connection ? {
+      message: visible.refreshError,
+      dismiss: () => publish(connection, { refreshError: null }),
+      retry: () => refreshSessions("resume"),
+    } : null,
+    error: visible.error ?? visible.navigationError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
     contextLoading: visibleContext?.loading ?? false, contextError: visibleContext?.error ?? null,
     reload, selectNewChat, selectSession, selectWorkspace, createSession, retryPendingCreation,
     renameSession, pinSession, unpinSession, archiveSession, unarchiveSession, setActivityReview,

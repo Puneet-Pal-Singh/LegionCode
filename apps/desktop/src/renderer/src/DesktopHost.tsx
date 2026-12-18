@@ -3,6 +3,7 @@ import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { AccountProvider, PendingMenu, BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
 import type { DesktopBuildInfo, WorkspacePickRequest } from "../../shared/desktop-api";
 import { DesktopNavigation, useDesktopProjectNavigationShell } from "./DesktopProjectNavigation";
+import { DesktopWorkspaceToast } from "./DesktopWorkspaceToast";
 import { DesktopLocalWorkspace } from "./DesktopLocalWorkspace";
 import { useDesktopCloudProjects } from "./useDesktopHostedSessions";
 import { useDesktopHostedAccount, type DesktopHostedAccountControls } from "./useDesktopHostedAccount";
@@ -61,6 +62,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     if (next === "cloud") setCloudVisited(true);
     setPlacement(next);
   };
+  const warning = cloud.sessions.refreshWarning;
   const navigation = useDesktopProjectNavigationShell(cloud, placement, choosePlacement);
   useEffect(() => {
     let current = true;
@@ -103,6 +105,8 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
       accountId: profile.id, target: account.snapshot!.target, generation: account.snapshot!.generation,
     }, { clientVersion: build?.version ?? "0.1.0" }),
   }}>
+    {warning && <DesktopWorkspaceToast notice={{ message: warning.message, action: "cloud" }}
+      onDismiss={warning.dismiss} onAction={() => void warning.retry()} />}
     <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
       <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={navigation.switchLocation}
         nativeOpenRequest={nativeOpenRequest} />
