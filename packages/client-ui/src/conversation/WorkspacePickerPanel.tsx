@@ -71,15 +71,17 @@ export function WorkspacePickerPanel({
           <p role="status" className="px-2 py-2 text-xs text-zinc-400">{!items.length && empty ? empty : "No matching " + kind}</p>
         ) : visible.map(item => {
           const active = item.id === current;
-          const split = !projects && item.label.length > 28;
+          const characters = !projects && item.label.length > 28 ? Array.from(item.label) : null;
+          const refName = projects ? undefined : item.id;
           return (
             <button key={item.id} type="button" className={pickerRow} aria-pressed={active}
-              title={item.detail ? item.detail + " / " + item.label : item.label}
+              aria-label={refName}
+              title={refName ?? (item.detail ? item.detail + " / " + item.label : item.label)}
               onClick={() => onSelect(item.id)}>
               {projects && <Folder size={15} aria-hidden className="shrink-0 text-zinc-400" />}
               <span className="flex min-w-0 flex-1">
-                <span className="truncate">{split ? item.label.slice(0, -12) : item.label}</span>
-                {split && <span className="max-w-[55%] truncate">{item.label.slice(-12)}</span>}
+                <span className="truncate">{characters ? characters.slice(0, -12).join("") : item.label}</span>
+                {characters && <span className="max-w-[55%] shrink-0 truncate">{characters.slice(-12).join("")}</span>}
               </span>
               {item.detail && <span className="max-w-[42%] truncate text-[11px] text-zinc-400">{item.detail}</span>}
               {active && (projects ? <Check size={14} aria-label="Selected" className="shrink-0" />
