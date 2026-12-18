@@ -153,8 +153,6 @@ function OpenSettings({
           chooseRepository();
         } : undefined}
         isVisible={isProviderVisible} selected={selected} onSelect={setSelected}
-        onOpenCloud={environment?.kind === "local" && environment.openCloud
-          ? () => { onClose(); environment.openCloud?.(); } : undefined}
         onAgents={agentSetupAvailable && agentConnections ? () => handleSectionSelect("agents") : undefined}
         onModels={id => handleSectionSelect("models", id)} />}
       {(section === "agents" || section === "models") && provider.status === "idle" &&

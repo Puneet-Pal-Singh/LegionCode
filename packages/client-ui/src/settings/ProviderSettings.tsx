@@ -11,12 +11,11 @@ const families: Record<string, string> = {
   openrouter: "Multi-provider gateway",
 };
 
-export function ProviderSettings({ provider, isVisible, onChooseProject, onAgents, onModels, onOpenCloud, selected, onSelect }: {
+export function ProviderSettings({ provider, isVisible, onChooseProject, onAgents, onModels, selected, onSelect }: {
   provider: ProviderSettingsPort;
   isVisible: (id: string) => boolean;
   onChooseProject?: () => void;
   onAgents?: () => void;
-  onOpenCloud?: () => void;
   onModels: (id: string) => void;
   selected?: string;
   onSelect: (id?: string) => void;
@@ -89,9 +88,6 @@ export function ProviderSettings({ provider, isVisible, onChooseProject, onAgent
         <p>{cloud
           ? "Keys saved in this Cloud workspace are available on Web and Desktop."
           : "Keys saved here stay on this device."}</p></div>
-      {!cloud && onOpenCloud && <button type="button" className="lc-key-action" disabled={pending} onClick={onOpenCloud}>
-        <Cloud size={14} /> Open Cloud
-      </button>}
     </div>
     {onAgents && <button type="button" className="lc-agent-link" onClick={onAgents}>
       <Bot size={18} /><span>Using a subscription, CLI or ACP agent?</span> <strong>Coding agents</strong><ChevronRight size={15} />
