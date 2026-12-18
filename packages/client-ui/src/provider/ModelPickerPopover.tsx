@@ -62,6 +62,7 @@ export interface PickerHarnessChoice { harnessId: string; modelId: string; effor
 
 export interface ModelPickerPopoverProps {
   openRequest?: number;
+  connectWhenEmpty?: boolean;
   policy: ProviderProductPolicy;
   catalog: ProviderRegistryEntry[];
   credentials: ReadonlyArray<Pick<ProviderCredential, "providerId">>;
@@ -245,6 +246,7 @@ function buildConnectedProviderIds(
 
 export function ModelPickerPopover({
   openRequest,
+  connectWhenEmpty = false,
   policy,
   catalog,
   credentials,
@@ -270,7 +272,7 @@ export function ModelPickerPopover({
   disabled = false,
   isHydratingVisibleModels = false,
 }: ModelPickerPopoverProps): React.ReactElement {
-  const [isOpen, setIsOpen] = useState(false);
+  const [requested, setIsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const openCloudDraft = React.useContext(OpenCloudDraft);
   const snapshot = React.useContext(ComposerSnapshot);
@@ -309,6 +311,15 @@ export function ModelPickerPopover({
   const needsProvider = connectedProviderIds.size === 0 &&
     (policy.isByokFirstProduction || !providerModels[AXIS_PROVIDER_ID]?.length);
   const firstRun = needsProvider && !isLoading && !harnesses.length && !harnessChoice;
+  // Click and /model share one request. If the catalog is still loading, keep
+  // the picker dismissible and route only after it confirms there are no keys.
+  const directConnect = connectWhenEmpty && firstRun;
+  const isOpen = requested && !directConnect;
+  useEffect(() => {
+    if (!requested || !directConnect || disabled) return;
+    setIsOpen(false);
+    onConnectProvider();
+  }, [requested, directConnect, disabled, onConnectProvider]);
   const availableKeys = deviceKeys && deviceKeys.providers.length > 0 && <>
     <p className="px-3 py-2 text-xs text-zinc-400">
       Saved on this device
@@ -541,7 +552,7 @@ export function ModelPickerPopover({
         className="lc-composer-model-trigger inline-flex h-8 min-w-0 max-w-[min(18rem,100%,calc(100vw-6rem))] items-center gap-1.5 rounded-lg px-2 text-sm text-zinc-300 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-white/80 disabled:opacity-50"
         aria-label="Open model picker" aria-description={tooltipLabel}
         aria-haspopup="dialog"
-        aria-expanded={isOpen && !disabled}
+        aria-expanded={directConnect ? undefined : isOpen && !disabled}
         aria-controls={isOpen && !disabled ? pickerId : undefined}
         title={modelEffortLabel ? `${tooltipLabel} · ${modelEffortLabel}` : tooltipLabel}
       >

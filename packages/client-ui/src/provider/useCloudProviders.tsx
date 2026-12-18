@@ -1,12 +1,44 @@
-import { useEffect, useState } from "react";
-import { Cloud } from "lucide-react";
+import { useContext, useEffect, useState } from "react";
+import { Bot, Cloud, Settings, SlidersHorizontal } from "lucide-react";
+import { OpenCloudDraft } from "../harness/CloudAgentProvider.js";
+import { ComposerSnapshot } from "../harness/composerHandoff.js";
+import { HandoffHistory } from "../harness/handoffHistory.js";
 import { AgentProviderDialog } from "../harness/AgentProviderDialog.js";
 import { AgentProviderKey } from "../harness/AgentProviderKey.js";
 import { apiKeyProviders, isUsableCredential, type ProviderSettingsPort } from "./ProviderSettingsPort.js";
 
+type CloudActions = {
+  providers: () => void;
+  agents?: () => void;
+  models: () => void;
+};
+
+function CloudProviderFooter({ actions, close }: { actions: CloudActions; close: () => void }) {
+  const { agents } = actions;
+  const openDraft = useContext(OpenCloudDraft);
+  const snapshot = useContext(ComposerSnapshot);
+  const history = useContext(HandoffHistory);
+  const launch = (action: () => void) => { close(); action(); };
+  const item = "inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 hover:bg-white/5 hover:text-white";
+  return <div className="flex flex-wrap items-center justify-between border-t border-white/10 pt-2 text-[13px] text-zinc-300">
+    {openDraft && <button type="button" className={item} onClick={() => launch(() => openDraft(snapshot(), history(), actions.agents))}>
+      <Cloud size={15} /> Cloud agents
+    </button>}
+    {agents && <button type="button" className={item} onClick={() => launch(agents)}>
+      <Bot size={15} /> Coding agents
+    </button>}
+    <button type="button" className={item} onClick={() => launch(actions.models)}>
+      <SlidersHorizontal size={15} /> Manage models
+    </button>
+    <button type="button" className={item} onClick={() => launch(actions.providers)}>
+      <Settings size={15} /> Provider settings
+    </button>
+  </div>;
+}
+
 // The dialog lives outside the composer form. A different account, workspace
 // or session must never inherit an open form or its unsaved credential.
-export function useCloudProviders(provider: ProviderSettingsPort, active: boolean, manage: () => void) {
+export function useCloudProviders(provider: ProviderSettingsPort, active: boolean, actions: CloudActions) {
   const scope = active && provider.credentialStorage === "cloud" ? provider.credentialScopeKey : undefined;
   const [dialog, setDialog] = useState<{ scope: string }>();
   useEffect(() => {
@@ -15,12 +47,12 @@ export function useCloudProviders(provider: ProviderSettingsPort, active: boolea
 
   function openCloudProviders() {
     if (scope && provider.status === "ready" && provider.catalog.length) setDialog({ scope });
-    else manage();
+    else actions.providers();
   }
 
   if (!dialog || dialog.scope !== scope) return { openCloudProviders, providerDialog: null };
   const close = () => setDialog(current => current === dialog ? undefined : current);
-  const edit = () => { close(); manage(); };
+  const edit = () => { close(); actions.providers(); };
   const entries = apiKeyProviders(provider.catalog).map(({ providerId, displayName }) => ({
     id: providerId,
     name: displayName,
@@ -50,10 +82,7 @@ export function useCloudProviders(provider: ProviderSettingsPort, active: boolea
           save={provider.connectCredential} done={close} />}
       </>;
     }}
-    footer={<div className="flex flex-wrap items-center justify-between gap-2 text-sm text-zinc-400">
-      <span className="inline-flex items-center gap-2"><Cloud size={15} /> Cloud workspace</span>
-      <button type="button" className="lc-key-action" onClick={edit}>Provider settings</button>
-    </div>}
+    footer={<CloudProviderFooter actions={actions} close={close} />}
   />;
   return { openCloudProviders, providerDialog };
 }

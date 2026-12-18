@@ -977,7 +977,7 @@ function ChatInputBarView({
         </div>
         {!isHidden && workspaceBar ? <div className="lc-composer-workspace-row min-w-0">{workspaceBar}</div> : null}
       </form>
-      {providerDialog}
+      {providerDialog && <ComposerSnapshot.Provider value={composerSnapshot}>{providerDialog}</ComposerSnapshot.Provider>}
     </>
   );
 }

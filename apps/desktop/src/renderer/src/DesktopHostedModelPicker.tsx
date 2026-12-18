@@ -18,6 +18,8 @@ export function DesktopHostedModelPicker({ openRequest, controls, disabled = fal
   const selected = connected.some(key => key.providerId === provider.selectedProviderId &&
     key.credentialId === provider.selectedCredentialId) ? provider.selectedProviderId : null;
   return <ModelPickerPopover
+    key={provider.credentialScopeKey}
+    connectWhenEmpty
     openRequest={openRequest}
     policy={policy}
     catalog={provider.catalog}
