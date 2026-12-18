@@ -149,7 +149,15 @@ function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
     if (catalog) labelRef.current?.(catalog.environments.find(item => item.id === selected)?.published?.name ?? "Default environment");
   }, [catalog, selected]);
   const create = () => current && openEditor({ name: "", repositories: [], installScript: "", startInstructions: "" });
-  const select = (id: string | null) => catalog && void save({ action: "select", id, revision: catalog.revision });
+  const select = (id: string | null) => {
+    if (!catalog) return;
+    // Entering Cloud with the existing default is navigation, so it needs no write.
+    if (menu && id === (selected ?? null)) {
+      menu(catalog.environments.find(item => item.id === id)?.published?.name ?? "Default environment");
+      return;
+    }
+    void save({ action: "select", id, revision: catalog.revision });
+  };
   const status = <>
     {notice && <p role="status" className="mb-3 rounded-xl bg-emerald-400/10 p-3 text-emerald-200">{notice}</p>}
     {error && <p role="alert" className="my-2 text-rose-300">{error} <button type="button" className="underline" onClick={() => {
