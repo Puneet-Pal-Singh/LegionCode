@@ -1,5 +1,6 @@
 import {
   evaluatePermission,
+  isRoutineWorkspaceEdit,
   type PermissionPolicy,
   type PermissionRequest,
   type PolicyDecisionResult,
@@ -105,6 +106,12 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
     }
     if (decision.effect === "allow") {
+      return { status: "authorized", toolCall: resolved.toolCall };
+    }
+    if (decision.matchedRule?.reviewer === "workspace_edit" && !singleUse &&
+        input.run.mode === "auto_edit" && input.run.executionCapability === "repository" &&
+        resolved.definition.sandboxClass === "write" && resolved.definition.route.plugin === "filesystem" &&
+        isRoutineWorkspaceEdit(resolved.definition.id, resolved.toolCall.input)) {
       return { status: "authorized", toolCall: resolved.toolCall };
     }
     const matcherKey = await createGrantMatcherKey(

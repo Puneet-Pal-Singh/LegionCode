@@ -32,6 +32,7 @@ export const PermissionRuleSchema = z
     effect: PermissionEffectSchema,
     reason: z.string().min(1).max(2_000).optional(),
     riskLevel: PermissionRiskLevelSchema.optional(),
+    reviewer: z.literal("workspace_edit").optional(),
     approvalPrompt: z.string().min(1).max(2_000).optional(),
   })
   .strict();
@@ -117,7 +118,7 @@ export type PermissionRequest = z.infer<typeof PermissionRequestSchema>;
 
 export type MatchedRule = Pick<
   PermissionRule,
-  "id" | "pattern" | "effect" | "reason" | "riskLevel"
+  "id" | "pattern" | "effect" | "reason" | "riskLevel" | "reviewer"
 >;
 
 type DecisionBase = {

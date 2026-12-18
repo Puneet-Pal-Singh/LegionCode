@@ -1,3 +1,4 @@
+import { isRoutineWorkspaceEdit } from "@repo/permission-policy";
 import {
   APPROVAL_DECISION_KINDS,
   RISKY_ACTION_CATEGORIES,
@@ -94,6 +95,7 @@ interface ClassifiedRiskAction {
   gitAction?: "stage" | "commit" | "push" | "pull";
   providerOperation?: "validate" | "connect";
   destructive: boolean;
+  routineEdit?: boolean;
 }
 
 export async function evaluateToolPermission(
@@ -278,6 +280,7 @@ function classifyRiskAction(
     return {
       category: RISKY_ACTION_CATEGORIES.FILESYSTEM_WRITE,
       title: "LegionCode wants to edit files",
+      routineEdit: isRoutineWorkspaceEdit(toolName, toolArgs),
       reason:
         "This action mutates workspace files and should be confirmed based on your permission mode.",
       affectedPaths,
@@ -441,13 +444,8 @@ function getProductModeDecision(
     case "ask_always":
       return { kind: "ask" };
     case "auto_for_safe":
-      return isAutoForSafeCategory(classified.category)
-        ? { kind: "ask" }
-        : { kind: "allow" };
     case "auto_for_same_repo":
-      return isSameRepoApprovalCategory(classified.category)
-        ? { kind: "ask" }
-        : { kind: "allow" };
+      return classified.routineEdit ? { kind: "allow" } : { kind: "ask" };
     case "full_agent":
       return isFullAgentApprovalCategory(classified.category)
         ? { kind: "ask" }
@@ -458,19 +456,6 @@ function getProductModeDecision(
         reason: "Unknown product mode. Refusing to run mutating action.",
       };
   }
-}
-
-function isAutoForSafeCategory(category: RiskyActionCategory): boolean {
-  return isSameRepoApprovalCategory(category);
-}
-
-function isSameRepoApprovalCategory(category: RiskyActionCategory): boolean {
-  return (
-    category === RISKY_ACTION_CATEGORIES.GIT_MUTATION ||
-    category === RISKY_ACTION_CATEGORIES.SHELL_COMMAND ||
-    category === RISKY_ACTION_CATEGORIES.NETWORK_EXTERNAL ||
-    category === RISKY_ACTION_CATEGORIES.DEPLOY_OR_INFRA_MUTATION
-  );
 }
 
 function isFullAgentApprovalCategory(category: RiskyActionCategory): boolean {
