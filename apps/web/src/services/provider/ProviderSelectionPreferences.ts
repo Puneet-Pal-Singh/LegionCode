@@ -28,7 +28,7 @@ export function readSessionScopedSelection(
     const serialized = localStorage.getItem(key);
     if (serialized !== null) {
       const parsed: unknown = JSON.parse(serialized);
-      if (isProviderSelectionSnapshot(parsed)) return parsed;
+      if (isProviderSelectionSnapshot(parsed)) return explicitSelection(parsed);
     }
   } catch (error) {
     console.warn(
@@ -42,7 +42,7 @@ export function readSessionScopedSelection(
     if (!serialized) return null;
     const parsed: unknown = JSON.parse(serialized);
     if (!isProviderSelectionSnapshot(parsed)) return null;
-    return parsed;
+    return explicitSelection(parsed);
   } catch (error) {
     console.warn(
       "[provider/store] failed to restore legacy session-scoped selection",
@@ -50,6 +50,13 @@ export function readSessionScopedSelection(
     );
     return null;
   }
+}
+
+// Empty inherited selections must follow Cloud defaults after a reload. Keep
+// an explicit provider/credential even if its model now requires user input.
+function explicitSelection(selection: ProviderSelectionSnapshot) {
+  return selection.selectedProviderId || selection.selectedCredentialId || selection.selectedModelId
+    ? selection : null;
 }
 
 function buildSessionScopedSelectionStorageKey(sessionId: string): string {

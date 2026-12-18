@@ -4,6 +4,7 @@ import {
 } from "./ProviderSelectionPreferences.js";
 import {
   PROVIDER_MODEL_CACHE_MAX_AGE_MS,
+  assertProviderModelDiscoveryAvailable,
   loadCompletePickerInventory,
   loadManageProviderModelInventory,
   includeManagedPickerModels,
@@ -371,6 +372,9 @@ export class ProviderStore {
   /** Carry an unsent composer's explicit choice into the chat it creates. */
   copySessionSelection(sourceSessionId: string, destinationSessionId: string): void {
     const source = this.getStateForSession(sourceSessionId);
+    // A new setup chat can be created before the first key or model loads.
+    // Do not pin a blank inventory as the user's explicit routing choice.
+    if (!source.selectedProviderId || !source.selectedCredentialId || !source.selectedModelId) return;
     writeSessionScopedSelection(destinationSessionId, {
       selectedProviderId: source.selectedProviderId,
       selectedCredentialId: source.selectedCredentialId,
@@ -973,6 +977,7 @@ export class ProviderStore {
         return result.models;
       }
 
+      assertProviderModelDiscoveryAvailable(result);
       const currentModels = this.state.providerModels[providerId] ?? [];
       const mergedModels = options.append
         ? mergeModelsById(currentModels, result.models)
