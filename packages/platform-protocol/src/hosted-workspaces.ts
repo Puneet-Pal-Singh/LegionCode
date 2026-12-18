@@ -79,6 +79,7 @@ export const CloudEnvironmentCatalogSchema = z.object({
 }).strict();
 const CloudEnvironmentChangeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("save"), revision, id: environmentId.optional(), draft: CloudEnvironmentDefinitionSchema }).strict(),
+  z.object({ action: z.literal("build"), revision, id: environmentId }).strict(),
   z.object({ action: z.literal("publish"), revision, id: environmentId }).strict(),
   z.object({ action: z.literal("select"), revision, id: environmentId.nullable() }).strict(),
   z.object({ action: z.literal("delete"), revision, id: environmentId }).strict(),

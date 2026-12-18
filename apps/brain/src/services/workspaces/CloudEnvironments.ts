@@ -5,6 +5,8 @@ import {
   type CloudEnvironmentChange,
 } from "@repo/platform-protocol";
 import type { GitHubAPIClient } from "@legioncode/github-bridge";
+import { archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
+import { buildEnvironment } from "./CloudFilesystem";
 import type { Env } from "../../types/ai";
 
 function conflict(message = "Cloud environments changed. Reload before saving again.") {
@@ -30,14 +32,24 @@ export async function readCloudEnvironments(env: Env, userId: string) {
 
 export async function changeCloudEnvironment(
   env: Env, userId: string, client: Pick<GitHubAPIClient, "getRepository">,
-  change: CloudEnvironmentChange,
+  change: CloudEnvironmentChange, primaryId: string, branch: string,
 ) {
   const { bucket, key, etag, catalog } = await readCatalog(env, userId);
   if (catalog.revision !== change.revision) throw conflict();
   const entries = catalog.environments;
   const existing = entries.find(entry => entry.id === change.id);
   if (change.id && !existing) throw conflict();
-  if (change.action === "delete") {
+  const defaults = catalog.defaults ??= {};
+  let candidate: string | undefined;
+  if (change.action === "select") {
+    if (!change.id) delete defaults[primaryId];
+    else {
+      if (!existing?.snapshot || existing.snapshot.repositories[0]?.id !== primaryId)
+        throw conflict("Build the environment for this project before selecting it.");
+      defaults[primaryId] = change.id;
+    }
+  } else if (change.action === "delete") {
+    for (const [repo, id] of Object.entries(defaults)) if (id === change.id) delete defaults[repo];
     catalog.environments = entries.filter(entry => entry.id !== change.id);
   } else {
     const draft = change.action === "save" ? change.draft : existing?.draft;
@@ -53,8 +65,15 @@ export async function changeCloudEnvironment(
       if (String(authorized.id) !== repo.id) throw conflict("A selected GitHub repository changed. Select it again.");
     }
     if (existing) {
-      if (change.action === "publish") existing.published = draft;
-      else existing.draft = draft;
+      if (change.action === "publish") throw conflict("Reload before building a filesystem snapshot.");
+      if (change.action === "build") {
+        if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before building.");
+        const snapshot = await buildEnvironment(env, userId, draft, branch);
+        candidate = archivePrefix(userId) + snapshot.id + ".tar.zst";
+        existing.published = draft;
+        existing.snapshot = snapshot;
+        for (const [repo, id] of Object.entries(defaults)) if (id === existing.id && repo !== primaryId) delete defaults[repo];
+      } else existing.draft = draft;
     } else {
       entries.unshift({ id: crypto.randomUUID(), draft });
     }
@@ -63,6 +82,9 @@ export async function changeCloudEnvironment(
   const written = await bucket.put(key, JSON.stringify(catalog), {
     onlyIf: etag ? { etagMatches: etag } : { etagDoesNotMatch: "*" },
   });
-  if (!written) throw conflict();
+  if (!written) {
+    if (candidate) await bucket.delete(candidate);
+    throw conflict();
+  }
   return catalog;
 }
