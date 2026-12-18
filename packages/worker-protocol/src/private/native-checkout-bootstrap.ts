@@ -399,3 +399,6 @@ export function parseNativeCheckoutReadyEvidence(value: unknown): NativeCheckout
     throw new Error("NATIVE_BOOTSTRAP_PROVENANCE_MISMATCH");
   return freezeBootstrap(evidence);
 }
+
+// Shared private checkout operations used before handing the workspace to the agent.
+export { archivePrefix, CLOUD_FILESYSTEM_PATH, type CloudFilesystemRequest } from "./cloud-filesystem.js";

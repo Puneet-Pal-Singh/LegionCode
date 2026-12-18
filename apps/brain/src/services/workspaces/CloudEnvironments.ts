@@ -5,7 +5,7 @@ import {
   type CloudEnvironmentChange,
 } from "@repo/platform-protocol";
 import type { GitHubAPIClient } from "@legioncode/github-bridge";
-import { archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
+import { archivePrefix } from "../secure-execution/SecureExecutionSessionClient";
 import { buildEnvironment } from "./CloudFilesystem";
 import type { Env } from "../../types/ai";
 

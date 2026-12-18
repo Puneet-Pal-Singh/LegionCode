@@ -1,3 +1,6 @@
+import { AppServerOperationError } from "@legioncode/app-server/server";
+import { CLOUD_FILESYSTEM_PATH, type CloudFilesystemRequest } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+export { archivePrefix } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { NativeSandboxPhysicalBindingSchema, snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitLookupResultSchema, NativeArtifactGitPlanSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
   NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
@@ -1129,4 +1132,22 @@ export function validateNativeOriginalSessionReference(
     throw new Error("NATIVE_SANDBOX_ORIGINAL_BINDING_UNAVAILABLE");
   }
   return original;
+}
+
+export async function filesystemOperation(env: Env, body: CloudFilesystemRequest, session?: { id: string; token: string }) {
+  const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
+  if (!secret) throw new Error("Missing execution service");
+  const query = session ? "?session=" + encodeURIComponent(session.id) : "";
+  const response = await env.SECURE_API.fetch("http://internal" + CLOUD_FILESYSTEM_PATH + query, {
+    method: "POST", redirect: "manual", body: JSON.stringify(body),
+    headers: { "Content-Type": "application/json", "X-Internal-Runtime-Secret": secret,
+      ...(session ? { Authorization: "Bearer " + session.token } : {}) },
+  });
+  const data = await response.json().catch(() => null) as { snapshot?: unknown; restored?: unknown; stage?: unknown } | null;
+  if (!response.ok || !data) {
+    const stage = typeof data?.stage === "string" && ["authorization", "checkout", "installation", "archive", "verification", "restore"].includes(data.stage)
+      ? data.stage : "sandbox preparation";
+    throw new AppServerOperationError(409, "conflict", "Cloud " + stage + " failed. Check repository access and setup commands. The previous publication is unchanged.");
+  }
+  return data;
 }

@@ -2,7 +2,8 @@ import { CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
 import type { WorkspaceBootstrapper } from "@legioncode/execution-engine/runtime";
 import { DomainError } from "../../domain/errors";
 import { readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
-import { authorizeSnapshotRepositories, filesystemOperation } from "../../services/workspaces/CloudFilesystem";
+import { authorizeSnapshotRepositories } from "../../services/workspaces/CloudFilesystem";
+import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "./TaskCheckoutIssuer";
 
