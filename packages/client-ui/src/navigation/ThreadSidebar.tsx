@@ -2,7 +2,7 @@ import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountMenu } from "../account/AccountMenu.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, FolderPlus, MoreHorizontal, Pin, Search, Settings, SquarePen, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, FolderPlus, MoreHorizontal, Search, Settings, SquarePen, X } from "lucide-react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
 import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
 import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
@@ -119,6 +119,7 @@ export function ThreadSidebar({
   const initialRows = Number(groupSize);
   const [pendingAction, setPendingAction] = useState<ThreadSidebarGroupProps["pendingAction"]>(null);
   const [previewSelectionId, setPreviewSelectionId] = useState<string | null>(null);
+  const [isPinnedOpen, setIsPinnedOpen] = useState(true);
   const [isProjectsOpen, setIsProjectsOpen] = useState(true);
   const [isArchivedOpen, setIsArchivedOpen] = useState(false);
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<ReadonlySet<string>>(() => new Set());
@@ -202,7 +203,7 @@ export function ThreadSidebar({
   );
   const archived = isActivity || model.status !== "ready" ? [] : unfiltered
     ? model.archived : model.archived.filter((thread) => matches(thread, normalizedQuery, statusFilter));
-  const visiblePinned = visibleItems(pinned, visibleCounts["\0pinned"] ?? initialRows);
+  const visiblePinned = isPinnedOpen ? visibleItems(pinned, visibleCounts["\0pinned"] ?? initialRows) : [];
   const orderedGroups = collapsibleProjects
     ? [...groups.filter((group) => group.workspaceSelectionId !== recentWorkspaceSelectionId && isProjectsOpen),
       ...groups.filter((group) => group.workspaceSelectionId === recentWorkspaceSelectionId)]
@@ -245,7 +246,7 @@ export function ThreadSidebar({
   const activeIndex = entries.length === 0 ? 0 : Math.min(focusedIndex, entries.length - 1);
   const hasNoMatches = collapsibleProjects
     ? pinned.length === 0 && groups.every((group) => group.threads.length === 0) && archived.length === 0 && Boolean(normalizedQuery || statusFilter !== "all")
-    : entries.length === 0 && archived.length === 0;
+    : entries.length === 0 && pinned.length === 0 && archived.length === 0;
 
   function resetListInteractions(): void {
     setFocusedIndex(0);
@@ -320,6 +321,23 @@ export function ThreadSidebar({
   } satisfies Partial<ThreadSidebarGroupProps>;
   const activeDescendant = entries[activeIndex] ? `thread-${entries[activeIndex].item.selectionId}` : undefined;
 
+  const searchButton = (
+    <button
+      ref={searchButtonRef}
+      type="button"
+      aria-expanded={isSearchOpen}
+      onClick={() => isSearchOpen ? closeSearch() : setIsSearchOpen(true)}
+      aria-label="Search"
+      title="Search"
+      className={isActivity
+        ? "grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-[length:var(--lc-text-body)] font-normal text-zinc-100 transition hover:bg-zinc-800/55 hover:text-white"
+        : "grid size-9 place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100"}
+    >
+      <span className="flex size-8 items-center justify-center"><Search size={isActivity ? 16 : 18} aria-hidden="true" /></span>
+      {isActivity && <span className="truncate">Search</span>}
+    </button>
+  );
+
   const projectActions = (
     <>
       {onAddWorkspace ? (
@@ -353,6 +371,7 @@ export function ThreadSidebar({
           <WorkspaceSidebarToggle side="left" expanded label="Close sidebar" onClick={onClose} />
         ) : null}
         <div className="min-w-0 flex-1">{brand}</div>
+        {!isActivity && searchButton}
         <div className="flex shrink-0 items-center" role="group" aria-label="Chat history">
           <button
             type="button"
@@ -377,28 +396,19 @@ export function ThreadSidebar({
         </div>
       </div>
 
-      <div data-testid="sidebar-utility" className="shrink-0 px-4 pb-3 pt-3">
+      <div data-testid="sidebar-utility" className={isActivity ? "shrink-0 px-4 pb-3 pt-3" : "shrink-0 px-3 pb-2 pt-1"}>
         <div className="space-y-1">
           {onCreate ? (
             <button
               type="button"
               onClick={() => onCreate()}
-              className="grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-[length:var(--lc-text-body)] font-normal text-zinc-100 transition-colors hover:bg-zinc-800/65 hover:text-white"
+              className={`grid w-full items-center rounded-lg text-left text-[length:var(--lc-text-body)] font-normal transition-colors hover:bg-zinc-800/65 hover:text-white ${isActivity ? "h-9 grid-cols-[2rem_minmax(0,1fr)] text-zinc-100" : "h-11 grid-cols-[2.75rem_minmax(0,1fr)] text-zinc-300"}`}
             >
-              <span className="flex size-8 items-center justify-center"><SquarePen size={16} aria-hidden="true" /></span>
+              <span className="flex items-center justify-center"><SquarePen size={isActivity ? 16 : 17} aria-hidden="true" /></span>
               <span>New chat</span>
             </button>
           ) : null}
-          <button
-            ref={searchButtonRef}
-            type="button"
-            aria-expanded={isSearchOpen}
-            onClick={() => isSearchOpen ? closeSearch() : setIsSearchOpen(true)}
-            className="grid h-9 w-full grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-[length:var(--lc-text-body)] font-normal text-zinc-100 transition hover:bg-zinc-800/55 hover:text-white"
-          >
-            <span className="flex size-8 items-center justify-center"><Search size={16} aria-hidden="true" /></span>
-            <span className="truncate">Search</span>
-          </button>
+          {isActivity && searchButton}
           {isSearchOpen ? (
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-600" size={15} aria-hidden="true" />
@@ -408,6 +418,7 @@ export function ThreadSidebar({
                 value={query}
                 onChange={(event) => {
                   setQuery(event.target.value);
+                  if (event.target.value.trim()) setIsPinnedOpen(true);
                   setSearchExpansion({});
                   setFocusedIndex(0);
                 }}
@@ -429,7 +440,7 @@ export function ThreadSidebar({
         </div>
       </div>
 
-      <nav className="sidebar-scroll-region flex-1 overflow-y-auto px-4 pb-3 pt-3" aria-label="Threads">
+      <nav className={isActivity ? "sidebar-scroll-region flex-1 overflow-y-auto px-4 pb-3 pt-3" : "sidebar-scroll-region flex-1 overflow-y-auto px-3 pb-3 pt-2"} aria-label="Threads">
         {model.status === "loading" ? <p className="px-2 py-3 text-xs text-zinc-500" role="status">Loading threads…</p> : null}
         {model.status === "error" ? <p className="px-2 py-3 text-xs text-red-300" role="alert">{model.error || "Could not load threads."}</p> : null}
         {isActivity ? (
@@ -517,28 +528,16 @@ export function ThreadSidebar({
           </div>
         ) : model.status === "ready" || model.status === "empty" || (retainWorkspaceGroups && model.workspaceGroups.length > 0) ? (
           <div className="space-y-2">
-            {collapsibleProjects ? (
-              <ThreadSidebarSectionHeader label="Projects" expanded={isProjectsOpen} onToggle={() => setIsProjectsOpen((open) => !open)}>
-                {projectActions}
-              </ThreadSidebarSectionHeader>
-            ) : (
-              <div className="group/projects flex h-8 items-center justify-between px-2">
-                <span className="text-[length:var(--lc-text-meta)] font-normal text-zinc-400">Projects</span>
-                <div className="flex items-center gap-1">{projectActions}</div>
-              </div>
-            )}
             <div
               role="listbox"
               aria-label="Thread list"
               aria-activedescendant={activeDescendant}
             >
             {pinned.length > 0 ? (
-              <section className="space-y-1">
-                <div className="grid h-9 grid-cols-[2rem_minmax(0,1fr)] items-center">
-                  <span className="flex size-8 items-center justify-center text-zinc-500"><Pin size={14} aria-hidden="true" /></span>
-                  <span className="text-[length:var(--lc-text-meta)] font-normal text-zinc-400">Pinned</span>
-                </div>
-                <ThreadSidebarGroup
+              <section className="mb-5">
+                <ThreadSidebarSectionHeader label="Pinned" expanded={isPinnedOpen} onToggle={() => setIsPinnedOpen(!isPinnedOpen)} />
+                {isPinnedOpen && <ThreadSidebarGroup
+                  pinnedGroup
                   {...groupInteractions}
                   label="Pinned"
                   entries={visiblePinned.map((item) => ({
@@ -554,9 +553,19 @@ export function ThreadSidebar({
                     ...current,
                     ["\0pinned"]: Math.min((current["\0pinned"] ?? initialRows) + LOAD_MORE_ROWS, pinned.length),
                   }))}
-                />
+                />}
               </section>
             ) : null}
+            {collapsibleProjects ? (
+              <ThreadSidebarSectionHeader label="Projects" expanded={isProjectsOpen} onToggle={() => setIsProjectsOpen((open) => !open)}>
+                {projectActions}
+              </ThreadSidebarSectionHeader>
+            ) : (
+              <div className="group/projects flex h-11 items-center justify-between px-2">
+                <span className="text-[length:var(--lc-text-body)] font-normal text-zinc-400">Projects</span>
+                <div className="flex items-center gap-1">{projectActions}</div>
+              </div>
+            )}
             {collapsibleProjects && isProjectsOpen && (normalizedQuery || statusFilter !== "all") &&
               !groups.some((group) => group.workspaceSelectionId !== recentWorkspaceSelectionId) ? (
               <p className="px-2 py-3 text-xs italic text-zinc-600">No matching projects</p>

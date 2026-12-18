@@ -16,6 +16,8 @@ import {
   GitMerge,
   GitPullRequest,
   Activity,
+  LoaderCircle,
+  MessageCircle,
   MoreHorizontal,
   Pencil,
   Pause,
@@ -48,6 +50,7 @@ export interface ThreadSidebarGroupProps {
   onToggle?: () => void;
   placement?: "local" | "hosted" | null;
   showWorkspaceLabel?: boolean;
+  pinnedGroup?: boolean;
   localMachineName?: string;
   activitySection?: SidebarActivitySection;
   activityReviewPendingId?: string | null;
@@ -187,7 +190,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
   return (
     <section role="group" className="space-y-0.5" aria-label={props.label}>
       {workspaceSelectionId && props.onToggle ? (
-      <div className="group/project grid h-9 grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg transition hover:bg-zinc-800/35">
+      <div className="group/project grid h-11 grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg transition hover:bg-zinc-800/35">
         {isRenaming && workspaceSelectionId && props.onRenameWorkspace ? (
           <input
             autoFocus
@@ -218,12 +221,12 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
           <button
             type="button"
             onClick={props.onToggle}
-            className="grid h-9 min-w-0 grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-zinc-500 transition hover:text-zinc-200"
+            className="grid h-11 min-w-0 grid-cols-[2.75rem_minmax(0,1fr)] items-center rounded-xl text-left text-zinc-300 transition hover:text-zinc-200"
             aria-expanded={props.expanded}
             aria-label={`Toggle ${props.label}`}
           >
-            <span className="flex size-8 items-center justify-center"><FolderIcon size={16} aria-hidden="true" /></span>
-            <span className="min-w-0 flex-1 truncate text-[length:var(--lc-text-body)] font-normal text-zinc-200">{props.label}</span>
+            <span className="flex items-center justify-center"><FolderIcon size={18} strokeWidth={1.7} aria-hidden="true" /></span>
+            <span className="min-w-0 flex-1 truncate text-[length:var(--lc-text-body)] font-normal text-zinc-300">{props.label}</span>
           </button>
         )}
 
@@ -284,6 +287,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                     <ThreadSidebarRow
                       key={item.selectionId}
                       item={item}
+                      pinnedGroup={props.pinnedGroup}
                       workspaceLabel={workspaceLabel}
                       relativeTime={getRelativeTime(activityTime ?? item.updatedAt)}
                       showWorkspaceLabel={props.showWorkspaceLabel ?? !workspaceSelectionId}
@@ -324,7 +328,9 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                 <button
                   type="button"
                   onClick={props.onShowMore}
-                  className={`mt-0.5 flex min-h-10 items-center gap-1.5 ${(props.showWorkspaceLabel ?? !workspaceSelectionId) ? "pl-2" : "pl-8"} pr-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:text-zinc-200`}
+                  className={`mt-0.5 flex items-center gap-1.5 pr-2 font-normal text-zinc-400 transition-colors hover:text-zinc-200 ${props.activitySection || props.archived
+                    ? "min-h-10 pl-2 text-[length:var(--lc-text-meta)]"
+                    : "min-h-11 pl-11 text-[length:var(--lc-text-body)]"}`}
                 >
                   <span>Show more</span>
                   <ChevronDown size={13} aria-hidden="true" />
@@ -343,6 +349,7 @@ interface ThreadSidebarRowProps {
   workspaceLabel: string;
   relativeTime: string;
   showWorkspaceLabel: boolean;
+  pinnedGroup?: boolean;
   localMachineName?: string;
   activitySection?: SidebarActivitySection;
   activityReviewInProgress: boolean;
@@ -379,6 +386,7 @@ function ThreadSidebarRow({
   workspaceLabel,
   relativeTime,
   showWorkspaceLabel,
+  pinnedGroup,
   localMachineName,
   activitySection,
   activityReviewInProgress,
@@ -627,6 +635,16 @@ function ThreadSidebarRow({
   // Opening a failed turn clears the notification, never the underlying result.
   const datedFailure = outcome === "failed" && (item.activityRun?.outcome === "failed" || item.activityRun?.isTerminal);
   const status = datedFailure && (!item.isUnread || item.isSelected) ? "idle" : outcome;
+  const projectRow = !activitySection && !archived;
+  const visual = STATUS_VISUALS[status];
+  const StatusGlyph = status === "running" ? LoaderCircle : visual?.icon;
+  const showGlyph = projectRow && status !== "completed" && Boolean(StatusGlyph);
+  const layout = projectRow ? "min-h-11 items-center rounded-xl" : compact
+    ? "min-h-10 items-center gap-2 rounded-lg py-1.5" : "flex-col gap-1 rounded-lg py-3";
+  const indent = pinnedGroup ? "pl-0" : showWorkspaceLabel ? "pl-2" : projectRow ? "pl-11" : "pl-8";
+  const appearance = item.isSelected
+    ? projectRow ? "bg-white/[0.09] text-zinc-50" : "bg-zinc-800/55 text-zinc-100"
+    : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100";
   const accessibleStatus = status === "waiting_for_approval" ? "awaiting approval"
     : status === "needs_input" ? "awaiting your answer"
     : status === "failed" ? "failed"
@@ -678,7 +696,7 @@ function ThreadSidebarRow({
           onKeyDown(event, index, item);
         }}
         onClick={() => onSelect(item.selectionId)}
-        className={`relative flex w-full ${compact ? "min-h-10 items-center gap-2 py-1.5" : "flex-col gap-1 py-3"} rounded-lg pr-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500 ${showWorkspaceLabel ? "pl-2" : "pl-8"} ${item.isSelected ? "bg-zinc-800/55 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100"}`}
+        className={`relative flex w-full pr-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500 ${layout} ${indent} ${appearance}`}
       >
         {!compact && (
           <span className="flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400">
@@ -688,6 +706,7 @@ function ThreadSidebarRow({
               className={`shrink-0 text-right tabular-nums transition-opacity ${passiveVisibility}`}>{relativeTime}</span>
           </span>
         )}
+        {pinnedGroup && <span className="grid w-11 shrink-0 place-items-center"><MessageCircle size={17} aria-hidden /></span>}
         <span className={`truncate text-[length:var(--lc-text-body)] font-normal leading-6 ${compact ? "min-w-0 flex-1" : "w-full"}`}>
           {item.title}
         </span>
@@ -698,7 +717,10 @@ function ThreadSidebarRow({
           {status !== "completed" && <StatusIndicator status={status} activity={Boolean(activitySection)} />}
           {compact && <span>{relativeTime}</span>}
         </span>
-        {compact ? (
+        {projectRow ? (
+          <span aria-hidden className={confirming ? "w-32 shrink-0" : actionSlots ? "shrink-0 group-hover:min-w-16 group-focus-within:min-w-16" : "shrink-0"}
+            style={confirming ? undefined : { width: (indicatorSlots + Number(showGlyph)) * 20 }} />
+        ) : compact ? (
           <span
             aria-hidden="true"
             style={{ minWidth: actionGutter, paddingRight: indicatorSlots * 20 }}
@@ -711,6 +733,9 @@ function ThreadSidebarRow({
         <div
           className={`absolute ${compact ? overlayPosition : "top-3.5"} flex items-center justify-end gap-1 transition-opacity right-2 ${passiveVisibility}`}
         >
+            {showGlyph && StatusGlyph && <span title={visual?.label} aria-hidden>
+              <StatusGlyph size={15} className={status === "running" ? "animate-spin text-zinc-300 motion-reduce:animate-none" : visual?.className} />
+            </span>}
             {unread && !datedFailure ? (
               <span className="inline-flex size-4 items-center justify-center" aria-label="Unread activity" title="Unread activity">
                 <span className="size-2 rounded-full bg-sky-400" />
