@@ -72,7 +72,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const closeMenu = useCallback(() => { setOpenScope(null); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
   const menuStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
-    align: "auto", placement: "auto", preferredWidth: environments && submenu ? 572 : 264,
+    align: "auto", placement: "above", keepTriggerVisible: true, preferredWidth: environments && submenu ? 608 : 280,
   });
   useOutsideDismiss(rootRef, isOpen, closeMenu, {
     additionalRefs: insideRefs,
@@ -155,7 +155,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       <button
         ref={triggerRef}
         type="button"
-        className={composerWorkspaceChipClass}
+        className={composerWorkspaceChipClass + " aria-expanded:bg-white/10 aria-expanded:text-zinc-100"}
         disabled={Boolean(placementReason)}
         title={placementReason ?? `Work in ${labelFor(placement)}`}
         aria-label={`Work in ${labelFor(placement)}`}

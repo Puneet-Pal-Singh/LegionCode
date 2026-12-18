@@ -695,6 +695,7 @@ function ChatInputBarView({
               )}
           </ComposerSuggestions>
         ) : null}
+        {!isHidden && layout === "hero" && workspaceBar ? <div className="mb-2 min-w-0">{workspaceBar}</div> : null}
         <div
           ref={surfaceRef}
           data-testid="chat-composer-drop-zone"
@@ -958,7 +959,7 @@ function ChatInputBarView({
             }
           />
         </div>
-        {!isHidden && workspaceBar ? <div className="lc-composer-workspace-row min-w-0">{workspaceBar}</div> : null}
+        {!isHidden && layout === "docked" && workspaceBar ? <div className="lc-composer-workspace-row min-w-0">{workspaceBar}</div> : null}
       </form>
       {providerDialog}
     </>
