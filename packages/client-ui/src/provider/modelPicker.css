@@ -44,35 +44,13 @@
   background: rgb(255 255 255 / 9%);
 }
 .lc-model-picker footer .ui-popover-item { font-size: var(--lc-text-meta); }
-.lc-model-picker nav button[aria-expanded=true] { background: rgb(255 255 255 / 8%); }
 
-.lc-source-menu {
-  position: absolute;
-  z-index: 2;
-  top: 3rem;
-  left: 3.6rem;
-  width: min(21rem, calc(100% - 4rem));
-  max-height: calc(100% - 3.6rem);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: .4rem;
-  background: color-mix(in srgb, var(--lc-color-surface-elevated) 92%, #555);
+.lc-model-picker nav { scrollbar-width: none; }
+.lc-source-group[data-expanded=true] {
+  background: rgb(255 255 255 / 5%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 4%);
 }
-.lc-source-menu svg { flex-shrink: 0; }
-.lc-source-heading {
-  font-size: var(--lc-text-meta);
-  font-weight: 500;
-  padding: .5rem .75rem;
-  color: var(--lc-color-text-secondary);
+.lc-source-group [role=group] button[aria-pressed=true] {
+  background: rgb(255 255 255 / 9%);
 }
-.lc-source-menu .lc-key-badge {
-  padding: 0 .35rem;
-  border-radius: .32rem;
-  background: rgb(255 255 255 / 8%);
-  color: #c4c4ca;
-  font-size: .8rem;
-}
-
-@container (width < 30rem) {
-  .lc-source-menu { left: .5rem; width: calc(100% - 1rem); }
-}
+.lc-source-group button:is(:hover, [aria-pressed=true]) > span { color: inherit; }

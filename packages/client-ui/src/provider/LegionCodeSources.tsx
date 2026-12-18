@@ -1,108 +1,78 @@
-import { Check, ChevronDown, Layers, Plus } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { useId, useRef, useState } from "react";
 import { AXIS_PROVIDER_ID, type ProviderRegistryEntry } from "@repo/shared-types";
 import { LegionCodeMark } from "../LegionCodeMark.js";
 import { ProviderIcon } from "./ProviderIcon.js";
 
-interface SourceMenuProps {
+interface SourceGroupProps {
   sources: readonly ProviderRegistryEntry[];
   active: boolean;
   selected?: string;
   disabled: boolean;
   buttonClass: string;
   onBrowse: (provider: string | null) => void;
-  onConnect: () => void;
 }
 
-// This menu filters LegionCode's inventory. Only choosing a model changes
-// the running harness or its credential selection.
+// Browsing only filters the model list. Credentials change on model selection.
 export function LegionCodeSources({
-  sources, active, selected, disabled, buttonClass, onBrowse, onConnect,
-}: SourceMenuProps) {
-  const [open, setOpen] = useState(false);
+  sources, active, selected, disabled, buttonClass, onBrowse,
+}: SourceGroupProps) {
+  const [expanded, setExpanded] = useState(false);
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  const current = sources.find(entry => entry.providerId === selected);
+  const providers = sources.filter(entry => entry.providerId !== AXIS_PROVIDER_ID);
+  const current = providers.find(entry => entry.providerId === selected);
+  const open = expanded && active && providers.length > 0;
 
-  useEffect(() => {
-    if (!open) return;
-    const panel = menu.current;
-    (panel?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ??
-      panel?.querySelector("button"))?.focus({ preventScroll: true });
-    function dismiss(event: Event) {
-      const target = event.target;
-      if (target instanceof Node && !panel?.contains(target) && !trigger.current?.contains(target))
-        setOpen(false);
-    }
-    document.addEventListener("pointerdown", dismiss);
-    document.addEventListener("focusin", dismiss);
-    return () => {
-      document.removeEventListener("pointerdown", dismiss);
-      document.removeEventListener("focusin", dismiss);
-    };
-  }, [open]);
-
-  function choose(provider: string | null) {
-    setOpen(false);
+  function collapse() {
+    setExpanded(false);
     trigger.current?.focus();
-    onBrowse(provider);
+    if (current) onBrowse(null);
   }
 
-  return <>
+  return <div className="lc-source-group flex shrink-0 gap-1 rounded-xl @[30rem]:flex-col"
+    data-expanded={open} onKeyDown={event => {
+      if (disabled) return;
+      const parent = event.target === trigger.current;
+      if (open && event.key === "ArrowLeft") {
+        event.preventDefault();
+        collapse();
+      } else if (parent && providers.length && (event.key === "ArrowRight" || event.key === "ArrowDown")) {
+        event.preventDefault();
+        if (!active) onBrowse(null);
+        setExpanded(true);
+        const group = event.currentTarget;
+        requestAnimationFrame(() => group.querySelector<HTMLButtonElement>('[role="group"] button')?.focus());
+      } else if (!parent && ["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+        const index = buttons.indexOf(event.target as HTMLButtonElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+          : index + (event.key === "ArrowDown" ? 1 : -1);
+        buttons[next]?.focus();
+      }
+    }}>
     <button type="button" ref={trigger} className={buttonClass}
-      aria-label="LegionCode providers" title={active && current ? "LegionCode · " + current.displayName : "LegionCode providers"}
-      aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
-      aria-pressed={active} disabled={disabled} onClick={() => setOpen(!open)}
-      onKeyDown={event => {
-        if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-          event.preventDefault();
-          setOpen(true);
-        }
+      aria-label="LegionCode providers" title={open ? "Collapse providers" : active && current ? "LegionCode · " + current.displayName : "LegionCode providers"}
+      aria-expanded={providers.length ? open : undefined} aria-controls={open ? id : undefined}
+      aria-pressed={active && !(open && current)} disabled={disabled}
+      onClick={() => {
+        if (open) return collapse();
+        if (!active || !providers.length) onBrowse(null);
+        setExpanded(providers.length > 0);
       }}>
       <LegionCodeMark className="size-5" />
-      <ChevronDown className="absolute bottom-0 right-0" size={10} aria-hidden />
+      {providers.length > 0 && <ChevronDown className={open ? "absolute bottom-0 right-0 rotate-180" : "absolute bottom-0 right-0"} size={10} aria-hidden />}
     </button>
-    {open && <div role="menu" id={id} ref={menu} aria-label="LegionCode providers"
-      className="lc-source-menu lc-provider-glass" onKeyDown={event => {
-        if (event.key === "Escape" || event.key === "ArrowLeft") {
-          event.preventDefault();
-          event.stopPropagation();
-          setOpen(false);
-          trigger.current?.focus();
-          return;
-        }
-        const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
-        if (!keys.includes(event.key)) return;
-        event.preventDefault();
-        const items = Array.from(event.currentTarget.querySelectorAll("button"));
-        const index = items.indexOf(event.target as HTMLButtonElement);
-        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
-          : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-        items[next]?.focus();
-      }}>
-      <div className="lc-source-heading">LegionCode</div>
-      {(sources.length > 0 || !active) && <button type="button" role="menuitemradio" aria-checked={active && !current}
-        className="ui-popover-item gap-2" onClick={() => choose(null)}>
-        <Layers size={15} /> All providers
-        {active && !current && <Check size={14} className="ml-auto" />}
-      </button>}
-      {sources.map(({ providerId, displayName }) => {
-        const checked = active && selected === providerId;
-        return <button key={providerId} type="button" role="menuitemradio" aria-checked={checked}
-          className="ui-popover-item gap-2" onClick={() => choose(providerId)}>
+    {open && <div id={id} role="group" aria-label="Connected providers" className="flex gap-1 @[30rem]:flex-col">
+      {providers.map(({ providerId, displayName }) => {
+        const checked = selected === providerId;
+        return <button key={providerId} type="button" className={buttonClass}
+          title={displayName} aria-label={displayName} aria-pressed={checked} disabled={disabled}
+          onClick={() => onBrowse(checked ? null : providerId)}>
           <ProviderIcon providerId={providerId} className="size-5!" />
-          <span className="min-w-0 flex-1 truncate">{displayName}</span>
-          {providerId !== AXIS_PROVIDER_ID && <small className="lc-key-badge">API key</small>}
-          {checked && <Check size={14} />}
         </button>;
       })}
-      {!sources.length && <p className="px-3 pb-2 text-zinc-400">Connect a provider to use its models with LegionCode.</p>}
-      <div className="mt-1 border-t border-white/10 pt-1">
-        <button type="button" role="menuitem" className="ui-popover-item gap-2" onClick={onConnect}>
-          <Plus size={15} /> Connect provider
-        </button>
-      </div>
     </div>}
-  </>;
+  </div>;
 }
