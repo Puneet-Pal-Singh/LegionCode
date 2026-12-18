@@ -23,6 +23,7 @@ import {
 export const LOCAL_USER_ID = UserIdSchema.parse("usr_localdesktop");
 export type LocalThreadServiceOptions = {
   events: LocalPersistence["events"];
+  listProjects?: LocalPersistence["workspaceGrants"]["listProjects"];
   readRuntimeSummary?: LocalPersistence["turnAdmissions"]["readThreadSummary"];
   readActivity?: LocalPersistence["turnAdmissions"]["readThreadActivity"];
   appendActivityReview?: LocalPersistence["appendThreadActivityReview"];
@@ -30,6 +31,7 @@ export type LocalThreadServiceOptions = {
 };
 
 export class LocalThreadService {
+  private readonly listProjects: LocalThreadServiceOptions["listProjects"];
   private readonly eventStore: LocalThreadServiceOptions["events"];
   private readonly getWorkspace: LocalThreadServiceOptions["getWorkspace"];
   private readonly readRuntimeSummary: LocalThreadServiceOptions["readRuntimeSummary"];
@@ -41,15 +43,16 @@ export class LocalThreadService {
 
   constructor(options: LocalThreadServiceOptions) {
     this.eventStore = options.events;
+    this.listProjects = options.listProjects;
     this.getWorkspace = options.getWorkspace;
     this.readRuntimeSummary = options.readRuntimeSummary;
     this.readActivity = options.readActivity;
     this.appendActivityReview = options.appendActivityReview;
     this.pins = new LocalThreadPinService({
       events: this.eventStore,
-      serializeMetadataMutation: (threadId, mutation) => this.serializeMetadataMutation(
+      serializeMetadataMutation: (threadId, mutation) => this.serializeSidebarMutation(
         threadId,
-        (workspace) => mutation({ readThread: () => this.readAuthorizedThread(threadId, workspace) }),
+        (readThread) => mutation({ readThread }),
       ),
     });
     this.generatedTitles = new LocalThreadGeneratedTitleMetadata({
@@ -92,7 +95,7 @@ export class LocalThreadService {
       .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
   }
 
-  /** Navigation projection only. Does not authorize history, files, or mutations. */
+  /** Navigation projection only. Does not authorize history or files. */
   async listProjectMetadata(): Promise<Thread[]> {
     return (await this.rebuildProjections())
       .filter((thread) => thread.userId === LOCAL_USER_ID)
@@ -275,25 +278,25 @@ export class LocalThreadService {
 
   private setArchived(threadId: string, archived: boolean): Promise<Thread> {
     const id = ThreadIdSchema.parse(threadId);
-    return this.serializeMetadataMutation(id, (workspace) => this.setArchivedCurrent(id, archived, workspace));
+    return this.serializeSidebarMutation(id, (readThread) => this.setArchivedCurrent(id, archived, readThread));
   }
 
-  private async setArchivedCurrent(threadId: ThreadId, archived: boolean, workspace: LocalWorkspaceGrant): Promise<Thread> {
-    const thread = await this.readAuthorizedThread(threadId, workspace);
+  private async setArchivedCurrent(threadId: ThreadId, archived: boolean, readThread: () => Promise<Thread>): Promise<Thread> {
+    const thread = await readThread();
     if ((thread.status === "archived") === archived) return thread;
     const timestamp = new Date().toISOString();
     const metadataEvents = await this.eventStore.listAll(threadId);
     const nextMetadataSequence = metadataEvents.reduce((last, event) =>
       event.scopeType === "thread" && event.scopeId === thread.id
         ? Math.max(last, event.sequence) : last, 0) + 1;
+    const current = await readThread();
     const next = ThreadSchema.parse({
-      ...thread,
+      ...current,
       status: archived ? "archived" : "active",
       archivedAt: archived ? timestamp : null,
       updatedAt: timestamp,
       lastEventSequence: nextMetadataSequence,
     });
-    await this.assertWorkspaceCurrent(workspace);
     await this.eventStore.append({
       threadId: thread.id,
       workspaceId: thread.workspaceId,
@@ -306,7 +309,27 @@ export class LocalThreadService {
       producer: { kind: "control_plane", id: "local-app-server" },
       schemaVersion: EVENT_SCHEMA_VERSION,
     });
-    return await this.readAuthorizedThread(thread.id, workspace);
+    return readThread();
+  }
+
+  /** Pin and archive only organize saved local chats. The local creation
+   * event and visible project record authorize these two metadata edits.
+   * No folder access, runtime summary or grant selection is involved. */
+  private serializeSidebarMutation<T>(
+    id: ThreadId,
+    mutation: (readThread: () => Promise<Thread>) => Promise<T>,
+  ): Promise<T> {
+    const listProjects = this.listProjects;
+    // Hosts without retained navigation can only act on a current grant.
+    if (!listProjects) {
+      return this.serializeMetadataMutation(id, (workspace) => mutation(() => this.readAuthorizedThread(id, workspace)));
+    }
+    return this.enqueueMetadataMutation(id, this.threadWorkspaceId(id), (workspaceId) => mutation(async () => {
+      const thread = await this.projectThreadMetadata(id, workspaceId);
+      if (thread.userId !== LOCAL_USER_ID || !(await listProjects()).some(project => project.workspaceId === workspaceId))
+        throw new LocalThreadNotFoundError();
+      return thread;
+    }));
   }
 
   /** Every existing-Thread metadata writer acquires this one service-owned queue. */
@@ -356,6 +379,10 @@ export class LocalThreadService {
   }
 
   private async projectThread(threadId: ThreadId, workspaceId: WorkspaceId): Promise<Thread> {
+    return this.withRuntimeSummary(await this.projectThreadMetadata(threadId, workspaceId));
+  }
+
+  private async projectThreadMetadata(threadId: ThreadId, workspaceId: WorkspaceId): Promise<Thread> {
     const allEvents = await this.eventStore.listAll(threadId);
     const events = allEvents
       .filter((event) => event.threadId === threadId)
@@ -364,7 +391,7 @@ export class LocalThreadService {
     if (!snapshot || snapshot.thread.workspaceId !== workspaceId) {
       throw new LocalThreadNotFoundError();
     }
-    return this.withRuntimeSummary(snapshot.thread);
+    return snapshot.thread;
   }
 
   private async withRuntimeSummary(thread: Thread): Promise<Thread> {
@@ -418,7 +445,7 @@ export class LocalThreadService {
     return threads;
   }
 
-  private async requireThreadWorkspace(threadId: ThreadId): Promise<LocalWorkspaceGrant> {
+  private async threadWorkspaceId(threadId: ThreadId): Promise<WorkspaceId> {
     const { events: [created] } = await this.eventStore.replay({
       scope: { scopeType: "thread", scopeId: threadId }, afterCursor: null, limit: 1,
     });
@@ -427,8 +454,13 @@ export class LocalThreadService {
         created.payload.thread.id !== threadId || created.payload.thread.workspaceId !== created.workspaceId ||
         created.payload.thread.userId !== LOCAL_USER_ID)
       throw new LocalThreadNotFoundError();
-    const workspace = await this.getWorkspace(created.workspaceId);
-    if (!workspace || workspace.readiness !== "ready" || workspace.workspaceId !== created.workspaceId)
+    return created.workspaceId;
+  }
+
+  private async requireThreadWorkspace(threadId: ThreadId): Promise<LocalWorkspaceGrant> {
+    const workspaceId = await this.threadWorkspaceId(threadId);
+    const workspace = await this.getWorkspace(workspaceId);
+    if (!workspace || workspace.readiness !== "ready" || workspace.workspaceId !== workspaceId)
       throw new LocalThreadNotFoundError();
     return workspace;
   }
