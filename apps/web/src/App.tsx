@@ -954,6 +954,11 @@ function AppContent() {
       environment={environment.status === "ready" ? undefined : environment}
     >
       <WorkspaceFrame
+        environmentProject={activeSession && hostedContext && providerScopeWorkspaceId ? {
+          client: hostedContext.client, workspaceId: providerScopeWorkspaceId,
+          scopeKey: JSON.stringify([hostedContext.userId, activeSession.id]), openSetup: settingsProject?.openSetup,
+        } : undefined}
+        onShowRightPanel={() => setIsRightSidebarOpen(true)}
         inspector={hostedContext && activeSession?.repository && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
           client: hostedContext.client, account: hostedContext.userId, sessionId: activeSession.id,
           repository: activeSession.repository,

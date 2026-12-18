@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { clampRightSidebarWidth, WorkspaceToolsPanel } from "@legioncode/client-ui";
+import { useEnvironmentTab, clampRightSidebarWidth, WorkspaceToolsPanel } from "@legioncode/client-ui";
 import { ChangesPanel } from "../../sidebar/ChangesPanel";
 import type { SavedChatSourcesProjection } from "../../../lib/saved-chat-sources";
 import type { useWorkspaceState } from "./useWorkspaceState";
@@ -25,6 +25,7 @@ interface SidebarContentProps {
 export function SidebarContent({ host, state, files, savedSources }: SidebarContentProps) {
   const [changesOpen, setChangesOpen] = useState(true);
   const [filesOpen, setFilesOpen] = useState(true);
+  const environment = useEnvironmentTab(state.openTool);
   if (!host.target) return null;
   const openFiles = (query = "") => {
     setFilesOpen(true);
@@ -37,7 +38,7 @@ export function SidebarContent({ host, state, files, savedSources }: SidebarCont
       tabs={state.tabs}
       activeId={state.activeId}
       onAddTab={state.addTab}
-      onCloseTab={state.closeTab}
+      onCloseTab={id => environment.close(id, state.closeTab)}
       onSelectTab={state.selectTab}
       onClose={host.onClose}
       visible={host.visible}
@@ -46,6 +47,7 @@ export function SidebarContent({ host, state, files, savedSources }: SidebarCont
       onSearchFiles={files.repo || files.checkoutTurn ? openFiles : undefined}
     >
       {(tab, active) => {
+        if (tab.kind === "environment") return environment.content;
         if (!active || !host.visible) return null;
         if (tab.kind === "changes") {
           return <ChangesPanel mode="modal" layout="stacked" changesRailPlacement="right" isChangesOpen={changesOpen}
