@@ -100,7 +100,9 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   async exec(argv: string[], options?: ToolboxCommandExecutionOptions) {
-    await this.ensureRunning();
+    const name = this.ctx.id.name;
+    // Reserve headroom for package managers and the on-demand X server.
+    await this.ensureRunning(name?.startsWith("preview-") || name?.startsWith("draft-") ? "basic" : "lite");
     return this.execIfRunning(argv, options);
   }
 
@@ -151,11 +153,16 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   // A preview owns one disposable checkout. Racing viewers cannot clone into
   // a running desktop or supply its GUI processes with a fresh Git credential.
-  async claimPreview() {
+  async claimPreview(): Promise<"busy" | "ready" | "start"> {
     if (!this.ctx.id.name?.startsWith("preview-")) throw new Error("Invalid preview");
     const until = this.ctx.storage.kv.get<number>("preview:starting");
     if (until && until > Date.now()) return "busy";
-    if (this.container.running) return until ? "busy" : "ready";
+    if (this.container.running && !until) return "ready";
+    // A disconnected client can interrupt restoration. Never reuse a partial tree.
+    if (this.container.running) {
+      await this.destroy();
+      return this.claimPreview();
+    }
     this.ctx.storage.kv.put("preview:starting", Date.now() + 300_000);
     return "start";
   }

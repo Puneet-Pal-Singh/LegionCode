@@ -37,6 +37,12 @@ def desktop():
     # The controller identity lives outside the GUI user's home.
     state = Path("/run/legioncode/display.json")
     now = time.monotonic()
+    if state.exists() and request["action"] == "open":
+        try:
+            run("xdotool", "getdisplaygeometry")
+        except subprocess.CalledProcessError:
+            # A stopped X server invalidates the old control lease.
+            state.unlink()
     if not state.exists():
         if request["action"] != "open":
             raise RuntimeError("Reconnect to desktop")
@@ -97,6 +103,7 @@ def desktop():
                           control="mine" if mine else "busy" if saved["holder"] else "view")))
 
 
+Path("/run/legioncode").mkdir(mode=0o700, exist_ok=True)
 with open("/run/legioncode/display.lock", "w") as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
     desktop()

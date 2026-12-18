@@ -71,10 +71,10 @@ async function inspect(request: Request, env: Env, runtime: Record<string, unkno
   } else {
     root = source;
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([input.owner, target.snapshot.id])));
-    box = env.Sandbox.getByName("preview-" + Buffer.from(digest).toString("hex").slice(0, 48));
+    box = env.Sandbox.getByName("preview-v2-" + Buffer.from(digest).toString("hex").slice(0, 48));
     if (target.gitToken) {
       const claim = await box.claimPreview();
-      if (claim === "busy") return new Response(null, { status: 409 });
+      if (claim === "busy") return Response.json({ stage: "starting" }, { status: 409 });
       if (claim === "start") {
         try {
           await checkout(box, { action: "build", owner: input.owner, repositories: target.snapshot.repositories,
@@ -96,7 +96,18 @@ async function inspect(request: Request, env: Env, runtime: Record<string, unkno
   const result = await runSafeCommand(box, {
     command: executable, args, borrowedLease: true, timeoutMs: 15000, toolName: "environment." + operation.kind,
   }, [executable]);
-  if (result.exitCode !== 0) return new Response(null, { status: 409 });
+  if (result.exitCode !== 0) {
+    // Only classify fixed diagnostics. Never forward program output, input or paths.
+    const stage = operation.kind === "changes" ? "comparison"
+      : result.status === "timeout" ? "timeout"
+      : result.stderr.includes("Display unavailable") ? "display"
+      : result.stderr.includes("xauth") ? "display authentication"
+      : result.stderr.includes("ImageGrab") ? "capture"
+      : result.stderr.includes("PermissionError") ? "display permissions"
+      : result.stderr.includes("Control expired") ? "control"
+      : result.stderr.includes("Reconnect to desktop") ? "disconnected" : "desktop startup";
+    return Response.json({ stage }, { status: 409 });
+  }
   const inspection = CloudInspectionResultSchema.parse(JSON.parse(result.stdout));
   if (inspection.kind !== operation.kind) throw new Error("Invalid inspection");
   return Response.json({ inspection });
@@ -122,7 +133,10 @@ export async function handleCloudFilesystem(request: Request, env: Env, runtime:
   let stage = "authorization";
   let pending: string | undefined;
   try {
-    if (input.action === "inspect") return await inspect(request, env, runtime, input);
+    if (input.action === "inspect") {
+      stage = input.target.kind === "preview" ? "preview restore" : "inspection";
+      return await inspect(request, env, runtime, input);
+    }
     if (input.action === "restore") {
       const auth = await authorizeSessionRequest(request, runtime, input.sessionId);
       if (!auth.ok) return auth.response;

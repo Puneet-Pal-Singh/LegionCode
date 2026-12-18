@@ -1145,9 +1145,16 @@ export async function filesystemOperation(env: Env, body: CloudFilesystemRequest
   });
   const data = await response.json().catch(() => null) as { inspection?: unknown; snapshot?: unknown; restored?: unknown; stage?: unknown } | null;
   if (!response.ok || !data) {
-    if (body.action === "inspect") throw new AppServerOperationError(409, "conflict",
-      body.target.kind === "preview" ? "The setup preview is starting or has expired. Reconnect to try again." :
-        "The original checkout is unavailable. Open the saved turn review to see earlier changes.");
+    if (body.action === "inspect") {
+      const failure = typeof data?.stage === "string" ? data.stage : "";
+      const detail = ["display", "capture", "timeout", "display permissions", "display authentication",
+        "desktop startup", "control", "disconnected", "comparison", "preview restore"].includes(failure)
+        ? "Cloud " + failure + " failed. " : "";
+      throw new AppServerOperationError(409, "conflict", failure === "starting"
+        ? "Another request is preparing this preview. Try again shortly."
+        : detail + (body.target.kind === "preview" ? "Retry the setup preview."
+          : "Retry or open the saved turn review for earlier changes."));
+    }
     const stage = typeof data?.stage === "string" && ["authorization", "checkout", "installation", "archive", "verification", "restore"].includes(data.stage)
       ? data.stage : "sandbox preparation";
     throw new AppServerOperationError(409, "conflict", "Cloud " + stage + " failed. Check repository access and setup commands. The previous publication is unchanged.");
