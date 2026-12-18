@@ -7,6 +7,7 @@ import {
   ChatInputBar,
   captureHostedNativeDraft,
   startHostedReplyTiming,
+  useCloudProviders,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
   type ChatSubmitAttachments,
@@ -92,6 +93,8 @@ export function DesktopHostedComposer({
   }, [scopeKey, active, isHidden]);
   const hidden = !active || isHidden;
   const locked = configurationLocked || busy || preparing;
+  const { openCloudProviders, providerDialog } = useCloudProviders(controls.provider, !hidden, onConnectProvider);
+  const setupRequest = allowSetup && draft.setupLaunch?.matches(draft.input);
   const changeInput = (input: string) => { if (!hidden) { draft.setupLaunch?.cancel(); onDraftChange({ input }); setError(null); } };
   const handoff = useDesktopHandoff("cloud", workspaceId, scopeKey, !locked && !hidden,
     layout === "hero", draft.input, changeInput);
@@ -172,7 +175,19 @@ export function DesktopHostedComposer({
         : "Check the task status before retrying. Your existing draft has been kept."}
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
     {handoff.panel}
+    {setupRequest && !hidden && !locked && !selection && controls.provider.status !== "loading" &&
+      <div className="mb-3 flex flex-wrap items-center justify-center gap-2 text-sm text-zinc-400">
+        {controls.provider.credentials.some(key => key.status === "connected")
+          ? "Choose a model below to start setup."
+          : <>Connect a provider to start setup.
+            <button type="button" className="rounded-full bg-white px-3 py-1 text-zinc-900" onClick={openCloudProviders}>
+              Connect provider
+            </button>
+          </>}
+      </div>}
     <ChatInputBar
+      setupRequest={setupRequest}
+      providerDialog={providerDialog}
       composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked ? [
         { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
       ] : [])]}
@@ -216,7 +231,7 @@ export function DesktopHostedComposer({
             if (changed && capturedLifetime === lifetime.current) onModelSwitchWarning();
           } }}
           disabled={locked}
-          onConnectProvider={onConnectProvider}
+          onConnectProvider={openCloudProviders}
           onManageAgents={onManageAgents}
           onManageModels={onManageModels}
           reasoning={reasoning?.efforts.length ? {
