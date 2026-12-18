@@ -39,6 +39,7 @@ type ActivityExpansion = Partial<Record<SidebarActivitySection, boolean>>;
 
 export interface ThreadSidebarProps {
   platform?: "web" | "desktop";
+  chatLinks?: ReadonlyMap<string, string | undefined>;
   model: ThreadSidebarReadModel;
   localMachineName?: string;
   /** Review the latest terminal turn for the selected chat. */
@@ -79,6 +80,7 @@ export interface ThreadSidebarProps {
 
 export function ThreadSidebar({
   platform = "desktop",
+  chatLinks,
   model,
   localMachineName,
   onActivityReview,
@@ -281,6 +283,7 @@ export function ThreadSidebar({
   }
 
   const groupInteractions = {
+    chatLinks: visible ? chatLinks : undefined,
     focusedIndex: activeIndex,
     rowRefs: rowRefs.current,
     pendingAction,

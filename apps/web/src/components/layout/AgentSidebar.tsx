@@ -5,6 +5,7 @@ import type {
   AgentSession,
   SessionHydrationStatus,
 } from "../../hooks/useSessionManager";
+import { privateChatLink } from "../../lib/privateChatLink";
 import { PROJECTLESS_SELECTION_ID, projectAgentSessionsForSidebar } from "../../lib/session-sidebar-selectors";
 
 
@@ -61,6 +62,7 @@ export function AgentSidebar({
   onPreviewSelectionChange,
   width = 280,
 }: AgentSidebarProps): React.ReactElement {
+  const chatLinks = useMemo(() => new Map(sessions.map(session => [session.id, privateChatLink(session)])), [sessions]);
   const model = useMemo(
     () =>
       projectAgentSessionsForSidebar({
@@ -85,6 +87,7 @@ export function AgentSidebar({
   return (
     <ThreadSidebar
       platform="web"
+      chatLinks={chatLinks}
       model={model}
       visible={visible}
       onActivityReview={onActivityReview}

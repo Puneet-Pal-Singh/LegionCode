@@ -32,6 +32,7 @@ import {
 import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem } from "@legioncode/sdk";
+import { ThreadActionsMenu } from "./ThreadActionsMenu.js";
 import type { SidebarActivitySection } from "./useThreadSidebarActivity.js";
 
 export interface ThreadSidebarEntry {
@@ -45,6 +46,7 @@ type SidebarAction = "archive" | "unpin";
 
 export interface ThreadSidebarGroupProps {
   label: string;
+  chatLinks?: ReadonlyMap<string, string | undefined>;
   projectButtonRef?: (element: HTMLButtonElement | null) => void;
   workspaceSelectionId?: WorkspaceSelectionId;
   expanded?: boolean;
@@ -302,6 +304,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       confirming={confirming}
                       onFocus={props.onFocus}
                       onKeyDown={props.onKeyDown}
+                      chatLinks={props.chatLinks}
                       onSelect={props.onSelect}
                       previewSelectionId={props.previewSelectionId}
                       onPreviewOpen={props.onPreviewOpen}
@@ -347,6 +350,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
 }
 
 interface ThreadSidebarRowProps {
+  chatLinks?: ThreadSidebarGroupProps["chatLinks"];
   item: ThreadSidebarItem;
   workspaceLabel: string;
   relativeTime: string;
@@ -384,6 +388,7 @@ interface ThreadSidebarRowProps {
 }
 
 function ThreadSidebarRow({
+  chatLinks,
   item,
   workspaceLabel,
   relativeTime,
@@ -433,7 +438,8 @@ function ThreadSidebarRow({
   const [renameDraft, setRenameDraft] = useState(item.title);
   const [isRenamePending, setIsRenamePending] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
-  const isDetailsOpen = previewSelectionId === item.selectionId;
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const isDetailsOpen = !actionsOpen && previewSelectionId === item.selectionId;
   const [detailsPosition, setDetailsPosition] = useState<{ left: number; top: number } | null>(null);
   const detailsId = `thread-details-${item.selectionId}`;
   const metadataId = `thread-row-metadata-${item.selectionId}`;
@@ -625,7 +631,8 @@ function ThreadSidebarRow({
   const activityAction = item.activityRun?.id ? onSettle ?? onRestore : undefined;
   const ActivityActionIcon = onSettle ? Check : RotateCcw;
   const activityActionLabel = onSettle ? "Settle" : "Move to Done";
-  const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(onArchive));
+  const moreActions = chatLinks && !archived && !activitySection;
+  const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(moreActions || onArchive));
   const compact = !activitySection || compactRows;
   const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
   const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-2.5";
@@ -655,7 +662,7 @@ function ThreadSidebarRow({
   return (
     <li
       ref={rowRef}
-      className="group relative"
+      className={actionsOpen ? "group relative rounded-xl bg-white/10" : "group relative"}
       onMouseEnter={keepPreviewOpen}
       onMouseLeave={handlePreviewMouseLeave}
       onFocusCapture={() => {
@@ -752,7 +759,7 @@ function ThreadSidebarRow({
       </button>
 
       {!confirming && actionSlots > 0 ? (
-        <div className={`absolute ${overlayPosition} flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 ${activityAction ? "right-7" : "right-1"}`}>
+        <div className={`absolute ${overlayPosition} flex items-center gap-0.5 ${actionsOpen ? "opacity-100" : "opacity-0"} transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 ${activityAction ? "right-7" : "right-1"}`}>
           {!archived && pinAction ? (
             <button
               type="button"
@@ -766,7 +773,15 @@ function ThreadSidebarRow({
               <PinActionIcon size={14} aria-hidden="true" />
             </button>
           ) : null}
-          {archived && onUnarchive ? (
+          {moreActions ? (
+            <ThreadActionsMenu sidebar title={item.title} onToggle={setActionsOpen} actions={{
+              id: item.selectionId, platform: "web", pinned: item.isPinned,
+              unavailable: mutationUnavailableReason, link: chatLinks.get(item.selectionId),
+              rename: onRenameSession ? title => onRenameSession(item.selectionId, title) : undefined,
+              togglePin: pinAction ? () => pinAction(item.selectionId) : undefined,
+              archive: onArchive ? () => onArchive(item.selectionId) : undefined,
+            }} />
+          ) : archived && onUnarchive ? (
             <button
               type="button"
               data-testid="task-archive-action"
