@@ -34,13 +34,7 @@ export function WebComposerWorkspaceBar({
       }}
       renderProjectTrigger={renderProjectTrigger}
       placement="cloud"
-      placementOptions={[
-        {
-          value: "local",
-          unavailableReason: "Local execution is unavailable in the web app.",
-        },
-        { value: "cloud" },
-      ]}
+      placementOptions={[{ value: "cloud" }]}
       disabledReason={disabledReason}
     />
   );

@@ -2,6 +2,7 @@ import { DesktopBranchPicker } from "./DesktopBranchPicker";
 import { ComposerWorkspaceBar, ProjectChooser, RetryIcon, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
 
 export interface LocalProjectChoices {
+  environments?: ComposerWorkspaceBarProps["environments"];
   onNoProject?: () => void;
   onClone?: () => void;
   onOpenFolder?: () => void;
@@ -52,6 +53,7 @@ export function DesktopComposerWorkspaceBar({
       onWorktrees={!projectUnavailableReason && !disabledReason ? choices?.onWorktrees : undefined}
       branchControl={active && !projectUnavailableReason && !disabledReason && choices?.branchPicker &&
         <DesktopBranchPicker key={scopeKey} {...choices.branchPicker} />}
+      environments={active && onPlacementChange ? choices?.environments : undefined}
       placement="local"
       onPlacementChange={onPlacementChange}
       placementOptions={[

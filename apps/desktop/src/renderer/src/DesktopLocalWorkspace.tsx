@@ -28,6 +28,7 @@ import type {
   WorkspaceSelection,
 } from "../../shared/desktop-api";
 import { DesktopLocalPublicationReplySchema, type DesktopLocalPublicationScope } from "../../shared/local-publication";
+import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { DesktopSidebar } from "./DesktopSidebar";
 import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
@@ -953,7 +954,19 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       setChangesRequestId(id => id + 1);
     },
   } : undefined;
+  // A local grant never authorizes Cloud. Bind only the unique hosted
+  // repository match that switching location would actually open.
+  const cloudBinding = navigation.cloud.binding;
+  const cloudWorkspace = active && navigation.lists.selectedLocal
+    ? navigation.lists.localToCloud.get(navigation.lists.selectedLocal) : undefined;
+  const environments = useMemo(() => cloudBinding && cloudWorkspace && build ? {
+    project: {
+      workspaceId: cloudWorkspace, scopeKey: JSON.stringify([cloudBinding, cloudWorkspace]),
+      client: createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version }),
+    },
+  } : undefined, [cloudBinding, cloudWorkspace, build]);
   const projectChoices = {
+    environments,
     branchPicker,
     onNoProject: () => {
       if (!active || projectChangeUnavailableReason || creatingThread.current || workspaceCommand.current) return;
