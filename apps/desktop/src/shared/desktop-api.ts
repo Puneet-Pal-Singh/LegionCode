@@ -164,6 +164,8 @@ export type HostedHooksCommand = {
 );
 
 export type DesktopApi = {
+  getWindowZoom(): number;
+  setWindowZoom(percent: number): void;
   localHooks(command: import("./local-hooks").LocalHooksCommand): Promise<import("./local-hooks").LocalHookRow[]>;
   hostedHooks(command: HostedHooksCommand): Promise<unknown>;
   entire(command: import("./entire-connector").EntireCommand): Promise<import("./entire-connector").EntireStatus>;

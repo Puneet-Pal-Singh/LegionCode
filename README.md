@@ -30,6 +30,8 @@ Local work is free. If Desktop finds an older profile, you can associate it with
 
 Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Desktop groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
 
+On Desktop, press **⌘+** or **⌘−** to zoom in or out. Use **⌘0** or choose **Reset** in the top-right zoom controls to return to 100%. On Windows and Linux, use **Ctrl** in place of **⌘**.
+
 During a local server restart, saved chats stay visible. Wait for Desktop to reconnect before opening or changing local chats. If Cloud refresh fails, choose **Retry** in the notification to refresh the list without reloading Desktop.
 
 If a folder fails to open, Desktop shows one notification. Use **Choose folder** to try again or dismiss it to stay in your chat. Desktop checks that it can still access the original project before resuming commands.

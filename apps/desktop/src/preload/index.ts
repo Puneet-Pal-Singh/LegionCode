@@ -8,7 +8,7 @@ import { ENTIRE_CHANNEL, EntireCommandSchema, EntireStatusSchema } from "../shar
 import { BrowserElementSchema } from "../shared/browser-annotation";
 import { BROWSER_COMMAND_CHANNEL, BROWSER_EVENT_CHANNEL, BrowserCommandSchema, BrowserEventSchema, BrowserScreenshotSchema } from "../shared/desktop-browser";
 import { TERMINAL_COMMAND_CHANNEL, TERMINAL_EVENT_CHANNEL, TerminalCommandSchema, TerminalEventSchema } from "../shared/desktop-terminal";
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webFrame } from "electron";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema, HostedAccountSnapshotSchema } from "../shared/hosted-account";
 import {
   CANCEL_HOSTED_DRAFT, CancelHostedDraftSchema, HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, HostedRequestSchema,
@@ -87,6 +87,8 @@ window.addEventListener("click", event => {
 }, true);
 
 const desktopApi: DesktopApi = {
+  getWindowZoom: () => Math.round(webFrame.getZoomFactor() * 100),
+  setWindowZoom: percent => webFrame.setZoomFactor(z.number().int().min(25).max(500).parse(percent) / 100),
   localHooks: command => ipcRenderer.invoke(LOCAL_HOOKS_CHANNEL, command),
   hostedHooks: command => ipcRenderer.invoke(HOSTED_HOOKS_CHANNEL, command),
   entire: async command => EntireStatusSchema.parse(
