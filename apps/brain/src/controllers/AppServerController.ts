@@ -1,3 +1,4 @@
+import { composeCloudInspection } from "../integration/app-server/HostedCloudInspection";
 import { AppServerEnvironmentIdSchema } from "@repo/platform-protocol";
 import { composeHostedHarnessOperations } from "../integration/app-server/HostedHarnessOperations";
 import { composeHostedCheckoutReads } from "../integration/app-server/HostedCheckoutReads";
@@ -117,6 +118,7 @@ export const AppServerController = {
     let hostedThreadInputOperationsService: ReturnType<typeof composeHostedThreadInputOperations> | undefined;
     let hostedLifecycleOperationsService: ReturnType<typeof composeHostedLifecycleOperations> | undefined;
     let hostedEditArtifactReadsService: ReturnType<typeof composeHostedEditArtifactReads> | undefined;
+    let inspectCheckout: ReturnType<typeof composeCloudInspection> | undefined;
     let hostedCheckoutReadsService: ReturnType<typeof composeHostedCheckoutReads> | undefined;
     let hostedGitOperationsService: ReturnType<typeof composeHostedGitOperations> | undefined;
     let hostedCodeArtifactReadsService: ReturnType<typeof composeHostedCodeArtifactReads> | undefined;
@@ -161,6 +163,7 @@ export const AppServerController = {
         hostedThreadInputOperationsService = composeHostedThreadInputOperations(request, env, auth.userId, executionContext);
         hostedLifecycleOperationsService = composeHostedLifecycleOperations(request, env, auth.userId);
         hostedEditArtifactReadsService = composeHostedEditArtifactReads(env, auth.userId);
+        inspectCheckout = composeCloudInspection(request, env, auth.userId);
         hostedCheckoutReadsService = composeHostedCheckoutReads(request, env, auth.userId);
         hostedGitOperationsService = composeHostedGitOperations(request, env, auth.userId);
         hostedCodeArtifactReadsService = composeHostedCodeArtifactReads(env, auth.userId);
@@ -257,6 +260,7 @@ export const AppServerController = {
         hostedThreadInputOperationsService,
         hostedLifecycleOperationsService,
         hostedEditArtifactReadsService,
+        inspectCheckout,
         hostedCheckoutReadsService,
         hostedGitOperationsService,
         hostedSavedCommitService: environmentId ? hostedGitOperationsService?.savedCommit : undefined,

@@ -1143,8 +1143,11 @@ export async function filesystemOperation(env: Env, body: CloudFilesystemRequest
     headers: { "Content-Type": "application/json", "X-Internal-Runtime-Secret": secret,
       ...(session ? { Authorization: "Bearer " + session.token } : {}) },
   });
-  const data = await response.json().catch(() => null) as { snapshot?: unknown; restored?: unknown; stage?: unknown } | null;
+  const data = await response.json().catch(() => null) as { inspection?: unknown; snapshot?: unknown; restored?: unknown; stage?: unknown } | null;
   if (!response.ok || !data) {
+    if (body.action === "inspect") throw new AppServerOperationError(409, "conflict",
+      body.target.kind === "preview" ? "The setup preview is starting or has expired. Reconnect to try again." :
+        "The original checkout is unavailable. Open the saved turn review to see earlier changes.");
     const stage = typeof data?.stage === "string" && ["authorization", "checkout", "installation", "archive", "verification", "restore"].includes(data.stage)
       ? data.stage : "sandbox preparation";
     throw new AppServerOperationError(409, "conflict", "Cloud " + stage + " failed. Check repository access and setup commands. The previous publication is unchanged.");

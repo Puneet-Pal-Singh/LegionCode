@@ -13,6 +13,7 @@ import { toSecureExecutionWorkspaceScope, type SecureExecutionWorkspaceScope } f
 import type { Env } from "../../types/ai";
 
 export interface OwnedCheckoutExecution {
+  readonly startTree: string;
   readonly runId: string;
   readonly brainSessionId: string;
   readonly workspaceScope: SecureExecutionWorkspaceScope;
@@ -219,7 +220,7 @@ export async function resolveOwnedCheckoutExecution(
       const publishSavedArtifact: OwnedCheckoutExecution["publishSavedArtifact"] = savedPublicationCheckout
         ? (plan) => sessionClient.publishNativeCheckoutArtifact(original, plan)
         : undefined;
-      return { runId, brainSessionId: run.sessionId, workspaceScope, session: original.session,
+      return { startTree: checkout.startTreeId, runId, brainSessionId: run.sessionId, workspaceScope, session: original.session,
         nativeGitIdentity: original.identity, ...(publishSavedArtifact ? { publishSavedArtifact } : {}) };
     }
     if (savedPublicationCheckout) throw checkoutUnavailable("A qualified Native saved checkout is required.");
@@ -232,6 +233,7 @@ export async function resolveOwnedCheckoutExecution(
       executionDomain,
     );
     return {
+      startTree: checkout.startTreeId,
       runId,
       brainSessionId: run.sessionId,
       workspaceScope,
