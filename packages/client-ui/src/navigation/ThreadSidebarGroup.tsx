@@ -333,9 +333,9 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                 <button
                   type="button"
                   onClick={props.onShowMore}
-                  className={`mt-0.5 flex items-center gap-1.5 pr-2 font-normal text-zinc-400 transition-colors hover:text-zinc-200 ${props.activitySection || props.archived
+                  className={`mt-0.5 flex items-center gap-1.5 pr-2 font-normal text-zinc-400 transition-colors hover:text-zinc-200 ${props.archived
                     ? "min-h-10 pl-2 text-[length:var(--lc-text-meta)]"
-                    : "min-h-11 pl-11 text-[length:var(--lc-text-body)]"}`}
+                    : "min-h-11 text-[length:var(--lc-text-body)] " + (props.activitySection ? "pl-2" : "pl-11")}`}
                 >
                   <span>Show more</span>
                   <ChevronDown size={13} aria-hidden="true" />
