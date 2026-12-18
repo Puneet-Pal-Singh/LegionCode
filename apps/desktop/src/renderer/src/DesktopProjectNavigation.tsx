@@ -1,7 +1,7 @@
 import type { ReviewedHandoff } from "./useDesktopHandoff";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ThreadSidebar, useSessionPullRequests, type ThreadSidebarProps } from "@legioncode/client-ui";
-import { desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
+import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps } from "@legioncode/client-ui";
+import { desktopRecents, desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
 type Destination = { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
@@ -16,8 +16,9 @@ export function useDesktopProjectNavigationShell(
   const [local, setLocal] = useState<LocalProjects | null>(null);
   const localActions = useRef<Actions | null>(null);
   const { sessions } = cloud;
-  const lists = useMemo(() => desktopProjectSidebar(local, sessions, location), [
-    local, location, sessions.selectedSession, sessions.workspaceSelection, sessions.sessions, sessions.workspaces,
+  const setupChatIds = useSetupChatIds(cloud.metadataClient, sessions.sessions);
+  const lists = useMemo(() => desktopProjectSidebar(local, sessions, location, setupChatIds), [
+    local, location, setupChatIds, sessions.selectedSession, sessions.workspaceSelection, sessions.sessions, sessions.workspaces,
   ]);
   const pending = useRef<Pending | null>(null);
   const open = (next: Location, destination?: Destination) => {
@@ -97,7 +98,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     else open(next, { kind: "thread", id });
   };
   const create = (workspaceId?: string) => {
-    if (!workspaceId) return actions.onCreate?.();
+    if (!workspaceId || workspaceId === desktopRecents) return actions.onCreate?.();
     const target = lists.cloudTargets.get(workspaceId);
     const next = target === undefined ? "local" : "cloud";
     if (target === null) {
@@ -107,6 +108,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     else open(next, { kind: "project", id: target ?? workspaceId });
   };
   return <ThreadSidebar {...actions} onAddWorkspace={onNewProject ?? actions.onAddWorkspace} model={lists.model} collapsibleProjects retainWorkspaceGroups
+    recentWorkspaceSelectionId={desktopRecents}
     pullRequestsBySessionId={requests.pullRequestsBySessionId}
     onVisibleSelectionChange={requests.handleVisibleSessionChange}
     onPreviewSelectionChange={requests.prioritizeSession}
