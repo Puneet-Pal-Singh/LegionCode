@@ -247,7 +247,7 @@ function WorkspaceChipButton({ icon: Icon, label, actionLabel, reason, onClick, 
 }): React.JSX.Element {
   const reasonId = useId();
   const trigger = (
-    <button type="button" className={composerWorkspaceChipClass} disabled={Boolean(reason)} title={reason ?? label}
+    <button type="button" className={composerWorkspaceChipClass + " aria-expanded:rounded-full aria-expanded:bg-white/10 aria-expanded:text-zinc-100"} disabled={Boolean(reason)} title={reason ?? label}
       aria-label={`${actionLabel}: ${label}`} aria-describedby={reason ? reasonId : undefined} onClick={onClick}>
       <Icon size={14} className="shrink-0 text-zinc-400" aria-hidden="true" />
       <span className="min-w-0 max-w-64 truncate">{label}</span>

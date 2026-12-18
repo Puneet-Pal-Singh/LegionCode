@@ -145,10 +145,10 @@ export function AgentSetup({
           <ProjectChooser
             key={projectScope}
             currentProject={projects.includes(repo?.full_name ?? "") ? repo?.full_name : repo?.name}
-            projects={projects.map(id => ({ id, label: id.split("/").at(-1) || id }))}
+            projects={projects.map(id => ({ id, label: id.split("/").at(-1) || id, detail: id.includes("/") ? id.split("/")[0] : undefined }))}
             onSelect={(project) => onProjectSelect?.(project, currentDraft())}
             onNewProject={() => onRepoClick?.(currentDraft())}
-            onNoProject={() => onNoProject?.(currentDraft())}
+            onNoProject={onNoProject && (() => onNoProject(currentDraft()))}
           >
             {trigger}
           </ProjectChooser>
