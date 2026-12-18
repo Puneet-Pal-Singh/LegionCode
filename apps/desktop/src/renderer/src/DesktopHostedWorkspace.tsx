@@ -205,12 +205,23 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     try { await operation(); }
     catch { if (current.current.accountKey === owner) setActionError("The cloud task change could not be confirmed. Reload before retrying."); }
   };
+  // A foreground read preserves the local draft, even if Web selected a different
+  // workspace for setup. Only an explicit project choice can restore that selection.
+  const needsWorkspaceSelection = (id: string) => id !== project?.workspaceId ||
+    !sessions.workspaces.some(item => item.workspace.id === id && item.selected) ||
+    (!session && Boolean(provider.provider.error));
   const createNewChat = (selectedWorkspaceId?: string) => navigate(() => {
-    if (selectedWorkspaceId && selectedWorkspaceId !== sessions.workspaceSelection?.workspaceId) {
-      const item = sessions.workspaces.find((entry) => entry.workspace.id === selectedWorkspaceId);
-      if (item) void perform(() => sessions.selectWorkspace({ repository: {
-        owner: item.repository.owner, name: item.repository.name }, selectedBranch: item.workspace.lastSelectedBranch }));
-    } else sessions.selectNewChat();
+    if (!selectedWorkspaceId || !needsWorkspaceSelection(selectedWorkspaceId)) return sessions.selectNewChat();
+    void perform(async () => {
+      const item = sessions.workspaces.find(entry => entry.workspace.id === selectedWorkspaceId);
+      if (!item || item.workspace.status !== "active") throw new Error("Cloud workspace is unavailable.");
+      const { owner, name } = item.repository;
+      const selectedBranch = selectedWorkspaceId === project?.workspaceId
+        ? project.selectedBranch : item.workspace.lastSelectedBranch;
+      await sessions.selectWorkspace({ repository: { owner, name }, selectedBranch }, selectedWorkspaceId);
+      // A different project or session gets a fresh provider controller on navigation.
+      if (!session && selectedWorkspaceId === workspaceId) await provider.refresh("reselect");
+    });
   });
   const { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
     active, account, canOpen: Boolean(binding && !sessions.pendingCreation && !sessions.mutating), settings, setSettings,
@@ -247,7 +258,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
       <ProjectChooser key={viewKey} currentProject={workspaceId ?? undefined}
         projects={sessions.workspaces.filter(item => item.workspace.status === "active")
           .map(({ workspace }) => ({ id: workspace.id, label: workspace.name }))}
-        onSelect={id => { if (id !== workspaceId) createNewChat(id); }}
+        onSelect={id => { if (id !== workspaceId || (!session && needsWorkspaceSelection(id))) createNewChat(id); }}
         onNewProject={openSources}
         onGitHub={openPicker}
         onClone={() => setSourcesOpen("git-url")}

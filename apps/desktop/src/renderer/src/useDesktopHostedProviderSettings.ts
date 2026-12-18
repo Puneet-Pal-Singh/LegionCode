@@ -301,10 +301,10 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
 
   // Serialize with credential and visibility writes so an old focus response
   // cannot replace a newer choice or invalidate its in-flight resolution.
-  const refresh = useCallback(async () => {
-    if (!scope || active.current !== scope || scope.snapshot.status === "loading") return;
+  const refresh = useCallback(async (reason: "resume" | "poll" | "reselect") => {
+    if (!scope || active.current !== scope || (scope.snapshot.status === "loading" && reason !== "reselect")) return;
     try {
-      await write(() => reload(true));
+      await write(() => reload(reason !== "reselect"));
     } catch (error) {
       if (active.current === scope && !(error instanceof DOMException && error.name === "AbortError"))
         publish(scope, { status: "error", error: "Hosted providers could not be refreshed. Retry provider setup.", resolution: null });
@@ -524,7 +524,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     expected.reads.set(key, pending);
     return pending;
   }, [requireCurrent, loadPage, publish]);
-  return { provider, selection: snapshot.resolution, reasoning: reasoningSelection(snapshot), reload, selectModel,
+  return { provider, selection: snapshot.resolution, reasoning: reasoningSelection(snapshot), reload, refresh, selectModel,
     resolveForSubmission: (reasoning?: { key: string; effort: string }) => write(async (expected) => {
       const assertReasoning = () => {
         const current = reasoningSelection(expected.snapshot);
