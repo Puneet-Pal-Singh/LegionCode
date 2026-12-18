@@ -398,15 +398,15 @@ export function ThreadSidebar({
         {platform === "web" && sidebarToggle}
       </div>
 
-      <div data-testid="sidebar-utility" className={isActivity ? "shrink-0 px-4 pb-3 pt-3" : "shrink-0 px-3 pb-2 pt-1"}>
+      <div data-testid="sidebar-utility" className="shrink-0 px-3 pb-2 pt-1">
         <div className="space-y-1">
           {onCreate ? (
             <button
               type="button"
               onClick={() => onCreate()}
-              className={`grid w-full items-center rounded-lg text-left text-[length:var(--lc-text-body)] font-normal transition-colors hover:bg-zinc-800/65 hover:text-white ${isActivity ? "h-9 grid-cols-[2rem_minmax(0,1fr)] text-zinc-100" : "h-11 grid-cols-[2.75rem_minmax(0,1fr)] text-zinc-300"}`}
+              className="grid h-11 w-full grid-cols-[2.75rem_minmax(0,1fr)] items-center rounded-lg text-left text-[length:var(--lc-text-body)] font-normal text-zinc-300 transition-colors hover:bg-zinc-800/65 hover:text-white"
             >
-              <span className="flex items-center justify-center"><SquarePen size={isActivity ? 16 : 17} aria-hidden="true" /></span>
+              <span className="flex items-center justify-center"><SquarePen size={17} aria-hidden="true" /></span>
               <span>New chat</span>
             </button>
           ) : null}
@@ -419,7 +419,7 @@ export function ThreadSidebar({
           dismiss={() => { setIsSearchOpen(false); searchButtonRef.current?.focus(); }} />
       )}
 
-      <nav className={isActivity ? "sidebar-scroll-region flex-1 overflow-y-auto px-4 pb-3 pt-3" : "sidebar-scroll-region flex-1 overflow-y-auto px-3 pb-3 pt-2"} aria-label="Threads">
+      <nav className="sidebar-scroll-region flex-1 overflow-y-auto px-3 pb-3 pt-2" aria-label="Threads">
         {model.status === "loading" ? <p className="px-2 py-3 text-xs text-zinc-500" role="status">Loading threads…</p> : null}
         {model.status === "error" ? <p className="px-2 py-3 text-xs text-red-300" role="alert">{model.error || "Could not load threads."}</p> : null}
         {isActivity ? (
@@ -455,7 +455,7 @@ export function ThreadSidebar({
                           focusAt(section.startIndex);
                         }
                       }}
-                      className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-zinc-500"
+                      className="lc-thread-section-toggle flex h-11 w-full items-center gap-2 rounded-md px-2 text-left text-[length:var(--lc-text-body)] font-normal text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-zinc-500"
                     >
                       <span className="flex-1 truncate">{section.label}</span>
                       <span className="text-[length:var(--lc-text-meta)] tabular-nums text-zinc-400">{section.items.length}</span>
