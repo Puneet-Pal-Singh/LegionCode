@@ -1,3 +1,4 @@
+import { AXIS_PROVIDER_ID, getLaunchSupportedProviders } from "@repo/shared-types";
 import type {
   BYOKCredentialConnectRequest,
   BYOKPreference,
@@ -5,6 +6,11 @@ import type {
   ProviderRegistryEntry,
 } from "@repo/shared-types";
 import type { ModelPickerModel } from "./modelPickerTypes.js";
+
+export function apiKeyProviders(catalog?: ProviderRegistryEntry[]) {
+  return getLaunchSupportedProviders(catalog).filter(entry =>
+    entry.providerId !== AXIS_PROVIDER_ID && entry.authModes.includes("api_key"));
+}
 
 /** Metadata only. Native credentials are identified by their actual provider;
  * hosted credentials additionally retain their canonical credential ID. */

@@ -164,6 +164,7 @@ export { WorkspaceReviewControls } from "./workspace/WorkspaceReviewControls.js"
 
 export { readComposerPreferences, updateComposerPreferences, useComposerPreferences, type ComposerPreferences } from "./conversation/composerPreferences.js";
 
+export { useCloudProviders } from "./provider/useCloudProviders.js";
 export type { ProviderSettingsPort, ProviderSettingsCredential, ProviderSettingsModel } from "./provider/ProviderSettingsPort.js";
 export { ConnectionGroup, ConnectionTabs, ConnectionSearch, connectionAction } from "./settings/ConnectionSettings.js";
 export { pullRequestDefaults } from "./settings/pullRequestDefaults.js";
