@@ -191,6 +191,7 @@ body {
 button:focus-visible { outline-color: var(--lc-color-focus); }
 
 .lc-workspace-frame {
+  --lc-workspace-header-height: 3rem;
   --lc-color-surface: var(--lc-color-background);
   --lc-workspace-panel-background: var(--lc-color-background);
   display: flex;
@@ -201,6 +202,8 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   overflow: hidden;
   background: var(--lc-color-background);
 }
+
+.web-workspace-frame { --lc-workspace-header-height: 4rem; }
 
 .lc-workspace-sidebar {
   position: fixed;
@@ -231,7 +234,7 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
 .lc-workspace-topbar {
   z-index: 20;
   display: flex;
-  flex: 0 0 3rem;
+  flex: 0 0 var(--lc-workspace-header-height);
   align-items: center;
   gap: 0.5rem;
   background: var(--lc-color-surface);
@@ -244,19 +247,8 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
 .lc-workspace-topbar-title { display: flex; align-items: center; gap: 0.75rem; min-width: 0; max-width: 52vw; overflow: hidden; margin: 0; color: var(--lc-color-text-primary); font-size: var(--lc-text-body); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .lc-workspace-topbar-spacer { flex: 1; }
 .lc-workspace-content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: auto; }
-.lc-workspace-summary-layout, .lc-summary-card {
-  --lc-summary-card-width: 302px;
-}
-.lc-summary-card {
-  width: min(var(--lc-summary-card-width), calc(100vw - 1rem));
-  padding: 0.625rem 1.25rem;
-  border: 1px solid rgb(255 255 255 / 8%);
-  border-radius: 1.25rem;
-  background: rgb(47 47 47 / 98%);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
-  color: var(--lc-color-text-primary);
-}
 .lc-workspace-summary-layout {
+  --lc-summary-card-width: 288px;
   --lc-summary-chat-min-width: 40rem;
   --lc-summary-card-clearance: 2rem;
   --lc-summary-edge-gap: 0.75rem;
