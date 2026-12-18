@@ -222,7 +222,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
   const openSources = () => setSourcesOpen("new-project");
   useEffect(() => setSourcesOpen(false), [active, accountKey]);
-  const openSetup = async ({ sessionId, title, prompt, repository }: SetupChat) => {
+  const openSetup = async ({ sessionId, title, prompt, repository, workspaceId }: SetupChat) => {
     if (!workspaceId) throw new Error("Choose a Cloud project first.");
     const created = await sessions.createSession({ setupSessionId: sessionId, title,
       workspace: { workspaceId, repositoryFullName: repository } });
@@ -231,7 +231,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     closeSettings();
   };
   const renderEnvironment = (locked = false, messages?: readonly { role: string; content: string }[]) => active && workspaceClient && workspaceId &&
-    <CloudEnvironments project={{ client: workspaceClient, workspaceId, scopeKey: viewKey }}
+    <CloudEnvironments project={{ client: workspaceClient, workspaceId, scopeKey: viewKey, openSetup }}
       composer={{ input: draft.input, messages, onChange: input => changeDraft({ input }),
         disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) }} />;
   const renderWorkspaceBar = (locked = false) => <ComposerWorkspaceBar scopeKey={viewKey}

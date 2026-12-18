@@ -1,3 +1,4 @@
+import { SetupLauncher } from "./components/agent/setupDraft";
 import { McpProvider } from "./components/mcp/McpProvider";
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
@@ -424,10 +425,14 @@ function AppContent() {
     !workspaceSelectionError && harnessWorkspace.success && harnessWorkspace.data === providerScopeWorkspaceId
     ? { client: hostedContext.client, workspaceId: harnessWorkspace.data,
         scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection,
-        openSetup: async ({ sessionId, title, prompt, repository }: SetupChat) => {
+        openSetup: async ({ sessionId, title, prompt, repository, workspaceId, selection }: SetupChat) => {
           inheritComposerSelection(sessionId);
           setSetupDrafts(current => ({ ...current, [sessionId]: { task: prompt, imageAttachments: [] } }));
-          await createSession(title, repository, undefined, providerScopeWorkspaceId ?? undefined, sessionId);
+          await createSession(title, repository, undefined, workspaceId, sessionId);
+          if (selection) {
+            recordOwnedWorkspaceSelection(selection);
+            saveSessionBranchPreference(sessionId, repository, selection.selectedBranch);
+          }
           setIsSettingsDialogOpen(false);
         } }
     : undefined;
@@ -1060,6 +1065,7 @@ function AppContent() {
       >
         {/* Main Workspace Layer */}
         <div className="flex min-h-0 flex-1 overflow-hidden relative bg-black">
+          <SetupLauncher.Provider value={settingsProject?.openSetup}>
           <SessionSubmissionContext.Provider value={canFinishSubmission}>
             {activeSessionId && activeSession ? (
               <SessionConversationSurface
@@ -1294,6 +1300,7 @@ function AppContent() {
               </div>
             )}
           </SessionSubmissionContext.Provider>
+          </SetupLauncher.Provider>
 
           {showRepoPicker && isAuthenticated ? (
             <Suspense fallback={null}>

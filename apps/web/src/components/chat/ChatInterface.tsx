@@ -3,7 +3,8 @@ import { loadCodeArtifactContent } from "../../services/api/codeArtifactReads";
 import { ChatDebugPanel } from "./chat-interface/ChatDebugPanel";
 import { WebComposerWorkspaceBar } from "./WebComposerWorkspaceBar";
 import { buildConversationTurns } from "@legioncode/sdk";
-import { useRef, useEffect, useMemo, useCallback } from "react";
+import { SetupLauncher } from "../agent/setupDraft";
+import { useContext, useRef, useEffect, useMemo, useCallback } from "react";
 import {
   RunIdSchema,
   RunAttemptIdSchema,
@@ -528,8 +529,9 @@ export function ChatInterface({
   // its persisted project fixed; AgentSetup owns the draft-preserving picker.
   const projectUnavailableReason = "Start a new task to change projects.";
   const questionVisible = !mutationUnavailableReason && !pendingApproval && hasPendingQuestion(lifecycleProjection);
+  const openSetup = useContext(SetupLauncher);
   const environments = conversationScope?.workspaceId && !questionVisible ? {
-    project: { client: questionClient, workspaceId: conversationScope.workspaceId,
+    project: { client: questionClient, openSetup, workspaceId: conversationScope.workspaceId,
       scopeKey: JSON.stringify([sessionId, runId, conversationScope.threadId]) },
     composer: { input, messages, onChange: handleInputChangeWrapper, disabled: Boolean(workspaceControlsDisabledReason) },
   } : undefined;

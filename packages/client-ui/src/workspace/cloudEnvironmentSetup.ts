@@ -1,8 +1,40 @@
-import type { CloudEnvironmentDefinition } from "@repo/platform-protocol";
+import type { AppServerClient, HostedWorkspaceConfiguration, HostedWorkspaceSelection } from "@legioncode/sdk";
+import type { CloudEnvironmentCatalog, CloudEnvironmentDefinition } from "@repo/platform-protocol";
 
 export type SetupMessage = { role: string; content: string };
 
-export type SetupChat = { sessionId: string; title: string; repository: string; prompt: string };
+export function nextEnvironmentName(primary: string, catalog: CloudEnvironmentCatalog) {
+  const names = new Set(catalog.environments.flatMap(item => [item.draft.name.toLowerCase(), item.published?.name.toLowerCase()]));
+  for (let n = 1; ; n++) {
+    const suffix = n === 1 ? "" : "-" + n;
+    const name = primary.slice(0, 80 - suffix.length) + suffix;
+    if (!names.has(name.toLowerCase())) return name;
+  }
+}
+
+type SetupClient = Pick<AppServerClient, "readHostedWorkspaceConfiguration"> &
+  Partial<Pick<AppServerClient, "listHostedWorkspaces" | "selectHostedWorkspace" | "listRepositories">>;
+
+export async function resolveSetupTarget(client: SetupClient, config: HostedWorkspaceConfiguration,
+  workspaceId: string, primary: CloudEnvironmentDefinition["repositories"][number]) {
+  if (primary.id === config.repository.providerRepoId) return { workspaceId, config };
+  if (!client.listHostedWorkspaces || !client.selectHostedWorkspace) throw new Error("Cloud project selection unavailable");
+  const { owner, name } = primary;
+  const { workspaces } = await client.listHostedWorkspaces();
+  const existing = workspaces.find(item => item.workspace.status === "active" && item.repository.providerRepoId === primary.id);
+  const branch = existing?.workspace.lastSelectedBranch ??
+    (await client.listRepositories?.({ type: "all", sort: "updated", perPage: 100 }))?.repositories
+      .find(repo => String(repo.id) === primary.id)?.default_branch;
+  if (!branch) throw new Error("Primary branch unavailable");
+  const selection = await client.selectHostedWorkspace({ repository: { owner, name }, selectedBranch: branch });
+  if (selection.repository.providerRepoId !== primary.id) throw new Error("Repository changed");
+  const target = await client.readHostedWorkspaceConfiguration({ workspaceId: selection.workspaceId, includeEnvironments: true });
+  if (target.repository.providerRepoId !== primary.id || target.catalog?.revision !== config.catalog?.revision)
+    throw new Error("Setup target changed");
+  return { workspaceId: selection.workspaceId, config: target, selection };
+}
+
+export type SetupChat = { workspaceId: string; selection?: HostedWorkspaceSelection; sessionId: string; title: string; repository: string; prompt: string };
 export const setupHeading = (name: string) => "Cloud environment setup · " + name;
 
 export function setupRequest(draft: CloudEnvironmentDefinition) {
@@ -10,11 +42,13 @@ export function setupRequest(draft: CloudEnvironmentDefinition) {
   return [
     setupHeading(draft.name),
     "Inspect these checked-out repositories: " + roots.join(", ") + ". Confirm each revision, branch, status, diffs and repository instructions. Preserve existing work.",
+    "Check OS, architecture, available disk, CPU and memory limits, including cgroup limits where readable. Use a bounded job count and check space before large downloads. Don't enumerate credentials.",
     "Compare project version pins and lockfiles with installed tools. Use approved command tools to prepare dependencies and verify the build, then repeat with a clean cache where safe. Report commands, failures, retries and gaps.",
+    "Identify required services, package registries and missing configuration. Ask for missing non-secret information. Never ask for secrets in the chat. Stop rather than bypassing network or access controls.",
     "Keep the setup private. No repository edits, tests or fixtures added or changed, Git mutations, delegation, publication, permission changes or secrets. Keep planning and architecture documents out of Git. Respect the project’s commit rules for any later work.",
-    "Propose a repeatable Bash installer using relative paths. It runs at the root without Git metadata or credentials. Only workspace files persist. Include startup and verification guidance.",
-    "End with one fenced json block using these fields for review.",
-    JSON.stringify({ cloudEnvironment: draft.name, installScript: "", startInstructions: "" }),
+    "Propose a repeatable Bash installer using relative paths. It runs at the root without Git metadata or credentials. Only new workspace files persist. Pin versions, verify downloads, avoid global writes and use workspace-relative caches. Explain how to start services and confirm readiness. State what you actually tested and what remains unverified.",
+    "Fill in a short description, the install script and startup instructions. End with one fenced json block using these fields for review.",
+    JSON.stringify({ cloudEnvironment: draft.name, description: "", installScript: "", startInstructions: "" }),
   ].join("\n");
 }
 
@@ -35,7 +69,10 @@ export function setupSuggestion(messages: readonly SetupMessage[] | undefined, d
         !("installScript" in value) || typeof value.installScript !== "string" || value.installScript.length > 8192 ||
         !("startInstructions" in value) || typeof value.startInstructions !== "string" || value.startInstructions.length > 4096 ||
         (!value.installScript.trim() && !value.startInstructions.trim())) return;
-    return { installScript: value.installScript, startInstructions: value.startInstructions };
+    const description = "description" in value && typeof value.description === "string" ? value.description.trim() : "";
+    if (description.length > 600 || [description, value.installScript, value.startInstructions].some(field => field.includes("\0"))) return;
+    return { installScript: value.installScript, startInstructions: value.startInstructions,
+      ...(description && !draft.description?.trim() ? { description } : {}) };
   } catch {
     return;
   }

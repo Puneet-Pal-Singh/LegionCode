@@ -12,11 +12,11 @@ export function CloudSetupActions({ entry, messages, edit, disabled }: {
   disabled?: boolean;
   edit: (draft: CloudEnvironmentDefinition) => void;
 }) {
-  const [review, setReview] = useState(false);
+  const [review, setReview] = useState(true);
   const [skipped, setSkipped] = useState<string>();
   const suggestion = setupSuggestion(messages, entry.draft);
   const proposed = { ...entry.draft, ...suggestion };
-  const changed = suggestion && (suggestion.installScript !== entry.draft.installScript ||
+  const changed = suggestion && (suggestion.description || suggestion.installScript !== entry.draft.installScript ||
     suggestion.startInstructions !== entry.draft.startInstructions);
   const key = JSON.stringify(suggestion);
   const attention = changed && key !== skipped;
@@ -25,6 +25,7 @@ export function CloudSetupActions({ entry, messages, edit, disabled }: {
     {review && attention ? <section className="w-full max-w-xl space-y-3 rounded-2xl border border-white/10 bg-zinc-900 p-4">
       <h3 className="font-semibold">Configure setup instructions</h3>
       <p className="text-zinc-400">Check the proposed commands. Finish review opens the editor with unsaved changes.</p>
+      {suggestion?.description && <p>{suggestion.description}</p>}
       {([["Install script", proposed.installScript], ["Startup instructions", proposed.startInstructions]] as const).map(([label, text]) =>
         <details key={label} className="rounded-xl bg-black/25 p-3">
           <summary className="cursor-pointer">{label}</summary>
