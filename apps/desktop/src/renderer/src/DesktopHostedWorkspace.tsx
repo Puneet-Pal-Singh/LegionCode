@@ -1,6 +1,6 @@
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
-  AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, ComposerWorkspaceBar, ProjectChooser,
+  AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
   ConversationHero, EnvironmentSummaryMenu, PickerModal,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
@@ -222,8 +222,12 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
   const openSources = () => setSourcesOpen("new-project");
   useEffect(() => setSourcesOpen(false), [active, accountKey]);
-  const renderWorkspaceBar = () => <ComposerWorkspaceBar scopeKey={viewKey}
-    branchControl={active && project && metadataClient && !sessions.pendingCreation && !sessions.mutating &&
+  const renderEnvironment = (locked = false) => active && workspaceClient && workspaceId &&
+    <CloudEnvironments project={{ client: workspaceClient, workspaceId, scopeKey: viewKey }}
+      composer={{ input: draft.input, onChange: input => changeDraft({ input }),
+        disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) }} />;
+  const renderWorkspaceBar = (locked = false) => <ComposerWorkspaceBar scopeKey={viewKey}
+    branchControl={<>{active && project && metadataClient && !sessions.pendingCreation && !sessions.mutating &&
       <DesktopBranchPicker key={welcomeComposerKey} branch={project.selectedBranch}
         load={async () => {
           const { branches } = await metadataClient.listRepositoryBranches({ owner: project.repository.owner, repo: project.repository.name });
@@ -231,7 +235,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         }}
         onSelect={selectedBranch => navigate(() => void perform(() => sessions.selectWorkspace({
           repository: { owner: project.repository.owner, name: project.repository.name }, selectedBranch,
-        })))} />}
+        })))} />}{renderEnvironment(locked)}</>}
     renderProjectTrigger={trigger => (
       <ProjectChooser key={viewKey} currentProject={workspaceId ?? undefined}
         projects={sessions.workspaces.filter(item => item.workspace.status === "active")
@@ -352,9 +356,10 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
                   remediation="Retry only the unchanged message, or reload its saved status."
                   actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
+                {layout !== "hero" && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop))}
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
-                  workspaceBar={layout === "hero" ? renderWorkspaceBar() : undefined}
+                  workspaceBar={layout === "hero" ? renderWorkspaceBar(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop)) : undefined}
                   configurationLocked={Boolean(captured?.locked || controller.pendingDraft || pendingDelivery)}
                   busy={controller.isSubmitting || controller.isStopping || controller.canStop} canStop={controller.canStop} onStop={controller.stop}
                   onConnectProvider={connectProvider} onManageAgents={manageAgents} onManageModels={manageModels}
