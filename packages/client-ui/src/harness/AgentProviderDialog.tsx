@@ -2,10 +2,11 @@ import { ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 
-type Provider = { id: string; name: string; connected?: boolean };
+type Provider = { id: string; name: string; connected?: boolean; apiKey?: boolean };
 const popular = [
   "opencode-go",
   "opencode",
+  "opencode-zen",
   "openai",
   "github-copilot",
   "github-models",
@@ -13,51 +14,40 @@ const popular = [
   "google",
   "vercel",
   "openrouter",
+  "cloudflare-ai-gateway",
+  "cloudflare-workers-ai",
 ];
 
-function providerGroups(entries: readonly Provider[]) {
-  const remaining = new Map(entries.map((item) => [item.id, item]));
-  const groups: { id: string; name: string; items: Provider[] }[] = [];
-  const ordered = [
-    ...popular,
-    ...entries
-      .slice()
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((p) => p.id),
-  ];
-  for (const id of ordered) {
-    const first = remaining.get(id);
-    if (!first) continue;
-    const items = [first];
-    remaining.delete(id);
-    const pair =
-      id === "opencode-go"
-        ? "opencode"
-        : id === "github-copilot"
-          ? "github-models"
-          : undefined;
-    if (pair && remaining.has(pair)) {
-      items.push(remaining.get(pair)!);
-      remaining.delete(pair);
-    }
-    groups.push({
-      id,
-      name: items
-        .map((p) => (p.id === "opencode" ? "OpenCode Zen" : p.name))
-        .join(" / "),
-      items,
-    });
+function providerGroups(entries: readonly Provider[], search: string) {
+  const connected: Provider[] = [];
+  const suggested: Provider[] = [];
+  const others: Provider[] = [];
+  const providers = new Map(entries.map(entry => [entry.id, entry]));
+  for (const entry of providers.values()) {
+    const provider = entry.id === "opencode" ? { ...entry, name: "OpenCode Zen" } : entry;
+    if (search && ![provider.id, provider.name, entry.name].some(value =>
+      value.toLowerCase().includes(search))) continue;
+    if (provider.connected) connected.push(provider);
+    else if (popular.includes(provider.id)) suggested.push(provider);
+    else others.push(provider);
   }
-  return groups;
+  const byName = (a: Provider, b: Provider) => a.name.localeCompare(b.name);
+  return [
+    { label: "Connected", items: connected.sort(byName) },
+    { label: "Popular", items: suggested.sort((a, b) => popular.indexOf(a.id) - popular.indexOf(b.id)) },
+    { label: "Other providers", items: others.sort(byName) },
+  ].filter(group => group.items.length);
 }
 
 export function AgentProviderDialog({
   entries,
+  initialProviderId,
   close,
   renderProvider,
   footer,
 }: {
   entries: readonly Provider[];
+  initialProviderId?: string;
   close(): void;
   renderProvider(id: string): ReactNode;
   footer?: ReactNode;
@@ -65,25 +55,19 @@ export function AgentProviderDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const [query, setQuery] = useState("");
-  const [all, setAll] = useState(false);
-  const [expanded, setExpanded] = useState("");
+  const [expanded, setExpanded] = useState(initialProviderId);
   const search = query.trim().toLowerCase();
-  const groups = providerGroups(entries);
-  const visible = search
-    ? groups.filter((group) =>
-        [group.name, ...group.items.flatMap((p) => [p.id, p.name])].some(
-          (text) => text.toLowerCase().includes(search),
-        ),
-      )
-    : all
-      ? groups
-      : groups.slice(0, 7);
+  const groups = providerGroups(entries, search);
 
   useEffect(() => {
     const node = dialog.current!;
     const trigger = document.activeElement;
     node.showModal();
-    node.querySelector("input")?.focus();
+    const form = node.querySelector(".lc-provider-choice");
+    const field = form?.querySelector<HTMLElement>("input:enabled, select:enabled")
+      ?? form?.querySelector<HTMLButtonElement>("button:enabled");
+    (field ?? node.querySelector("input"))?.focus();
+    form?.parentElement?.scrollIntoView({ block: "nearest" });
     return () => {
       node.close();
       if (trigger instanceof HTMLElement && trigger.isConnected)
@@ -93,7 +77,7 @@ export function AgentProviderDialog({
 
   return (
     <dialog
-      className="lc-provider-dialog"
+      className="lc-provider-dialog lc-provider-glass"
       aria-labelledby={title}
       ref={dialog}
       onKeyDown={event => event.stopPropagation()}
@@ -116,9 +100,10 @@ export function AgentProviderDialog({
       <header>
         <h2 id={title}>Providers</h2>
         <button type="button" aria-label="Close providers" onClick={close}>
-          <X size={18} aria-hidden />
+          <X size={17} aria-hidden />
         </button>
       </header>
+      {entries.some(entry => entry.apiKey) && <p>Connect your own API keys to use models with LegionCode.</p>}
       <label className="lc-provider-query">
         <Search size={16} aria-hidden />
         <input
@@ -128,61 +113,43 @@ export function AgentProviderDialog({
           placeholder="Search providers"
           onChange={(e) => {
             setQuery(e.target.value);
-            setExpanded("");
+            setExpanded(undefined);
           }}
         />
       </label>
-      <div className="lc-provider-choices" key={search + all}>
-        {!visible.length && <p role="status">No matching providers.</p>}
-        {visible.map((group) => (
-          <div key={group.id}>
-            <button
-              type="button"
-              aria-expanded={expanded === group.id}
-              onClick={(event) => {
-                setExpanded(expanded === group.id ? "" : group.id);
-                const button = event.currentTarget;
-                if (expanded !== group.id)
-                  requestAnimationFrame(() =>
-                    button.parentElement?.scrollIntoView({ block: "nearest" }),
-                  );
-              }}
-            >
-              <ChevronRight size={15} aria-hidden />
-              <ProviderIcon providerId={group.id} />
-              {group.name}
-              {group.items.some((p) => p.connected) && (
-                <small>Configured</small>
-              )}
-            </button>
-            {expanded === group.id &&
-              group.items.map((item) => (
-                <div key={item.id} className="lc-provider-choice">
-                  {group.items.length > 1 && (
-                    <strong>
-                      {item.id === "opencode" ? "OpenCode Zen" : item.name}
-                    </strong>
-                  )}
-                  {renderProvider(item.id)}
-                </div>
-              ))}
-          </div>
+      <div className="lc-provider-choices" key={search}>
+        {!groups.length && <p role="status">No matching providers.</p>}
+        {groups.map(({ label, items }) => (
+          <section key={label} aria-label={label}>
+            <h3>{label}</h3>
+            {items.map(({ id, name, connected, apiKey }) => (
+              <div key={id}>
+                <button
+                  className="lc-provider-row"
+                  type="button"
+                  aria-expanded={expanded === id}
+                  onClick={(event) => {
+                    const button = event.currentTarget;
+                    setExpanded(expanded === id ? undefined : id);
+                    if (expanded !== id)
+                      requestAnimationFrame(() =>
+                        button.parentElement?.scrollIntoView({ block: "nearest" }),
+                      );
+                  }}
+                >
+                  <ProviderIcon providerId={id} className="size-5!" />
+                  <span>{name}</span>
+                  {connected && apiKey && <small>API key</small>}
+                  <ChevronRight size={14} aria-hidden />
+                </button>
+                {expanded === id && (
+                  <div className="lc-provider-choice">{renderProvider(id)}</div>
+                )}
+              </div>
+            ))}
+          </section>
         ))}
       </div>
-      {!search && groups.length > 7 && (
-        <button
-          className="lc-provider-more"
-          type="button"
-          onClick={() => {
-            setAll(!all);
-            setExpanded("");
-          }}
-        >
-          {all
-            ? "Show popular providers"
-            : "View all providers (" + groups.length + ")"}
-        </button>
-      )}
       {footer}
     </dialog>
   );
