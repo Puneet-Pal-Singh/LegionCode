@@ -63,8 +63,8 @@ export function validateCloudflareDevIsolation() {
   if (devApi.name !== "legioncode-api-dev") {
     errors.push("dev API name must be legioncode-api-dev");
   }
-  if (devApi.containers?.[0]?.name !== "legioncode-api-sandbox-dev") {
-    errors.push("dev container name must be legioncode-api-sandbox-dev");
+  if (devApi.containers?.[0]?.name !== "legioncode-api-workspace-dev") {
+    errors.push("dev container name must be legioncode-api-workspace-dev");
   }
   if (devWeb.name !== "legioncode-web-dev") {
     errors.push("dev Pages project name must be legioncode-web-dev");

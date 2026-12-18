@@ -19,8 +19,8 @@
   },
   "containers": [
     {
-      "name": "legioncode-api-sandbox-dev",
-      "class_name": "Sandbox",
+      "name": "legioncode-api-workspace-dev",
+      "class_name": "WorkspaceSandbox",
       "scheduling_policy": "durable_object",
       "images": {
         "sandbox": { "dockerfile": "./Dockerfile" }
@@ -43,7 +43,7 @@
       },
       {
         "name": "Sandbox",
-        "class_name": "Sandbox",
+        "class_name": "WorkspaceSandbox",
       },
       {
         "name": "SANDBOX_CAPACITY",
@@ -75,6 +75,10 @@
     {
       "tag": "v6-native-sandbox-basic",
       "new_sqlite_classes": ["NativeSandbox"],
+    },
+    {
+      "tag": "v7-managed-workspace",
+      "new_sqlite_classes": ["WorkspaceSandbox"],
     },
   ],
   "r2_buckets": [

@@ -56,6 +56,9 @@ import { StorageService } from "./services/StorageService";
 
 export { Sandbox, SandboxCapacity, NativeSandbox, AgentRuntime, LaunchRateLimiter, composeRuntime };
 
+// The original dev Sandbox namespace is permanently bound to legacy scheduling.
+export class WorkspaceSandbox extends Sandbox {}
+
 /**
  * SRP: Separate Environment definition
  */

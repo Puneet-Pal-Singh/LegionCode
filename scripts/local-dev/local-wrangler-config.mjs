@@ -170,8 +170,9 @@ export function hasLocalHyperdriveConfiguration(config) {
 
 /** The SDK 1.x scheduler delegates instance limits to the sandbox coordinator. */
 export function sandboxCapacity(config) {
+  const binding = config.durable_objects?.bindings?.find((entry) => entry.name === "Sandbox");
   const sandbox = config.containers?.find(
-    (entry) => entry.class_name === "Sandbox",
+    (entry) => binding && entry.class_name === binding.class_name,
   );
   const coordinator = config.durable_objects?.bindings?.some(
     (entry) =>
