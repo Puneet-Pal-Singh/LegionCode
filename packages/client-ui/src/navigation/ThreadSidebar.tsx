@@ -64,7 +64,7 @@ export interface ThreadSidebarProps {
   onUnarchive?: (selectionId: string) => void | Promise<void>;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
   /** Optional host scope gate. Opening a row remains available for access recovery. */
-  threadMutationUnavailableReason?: (selectionId: string) => string | undefined;
+  threadMutationUnavailableReason?: (selectionId: string, action: "organize" | "edit") => string | undefined;
   pullRequestsBySessionId?: ReadonlyMap<string, HostedSessionPullRequestsResponse>;
   /** Explicitly unavailable host reader; omitted preserves asynchronous lookup behavior. */
   pullRequestUnavailableReason?: string;

@@ -582,12 +582,13 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     }
   }
 
-  function threadMutationUnavailableReason(threadId: string): string | undefined {
+  function threadMutationUnavailableReason(threadId: string, action: "organize" | "edit" = "edit"): string | undefined {
     const thread = sidebarThreads.find((item) => item.id === threadId);
     if (!thread) return "The local task is unavailable.";
     if (!sdkReady || workspaceBusy || workspaceCommand.current || workspacePickerActive.current) {
       return "Task actions are unavailable while project access is changing.";
     }
+    if (action === "organize") return undefined;
     if (workspace?.readiness !== "ready" || thread.workspaceId !== workspace.workspaceId) {
       const project = projects.navigation?.projects.find((item) => item.workspaceId === thread.workspaceId);
       return project?.association === "unlinked"
@@ -628,94 +629,39 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     }
   }
 
-  async function archiveThread(threadId: string): Promise<void> {
-    const unavailableReason = threadMutationUnavailableReason(threadId);
-    if (unavailableReason) {
-      setThreadError(unavailableReason);
-      return;
-    }
-    const thread = threads.find((item) => item.id === threadId);
-    if (!thread) return;
-    const scope = threadScope.current;
-    const request = selectionRequest.current;
-    try {
-      if (!appServerClient) return;
-      const updated = await appServerClient.archiveThread(thread.id);
-      if (scope !== threadScope.current) return;
-      if (
-        request === selectionRequest.current &&
-        selectedThread?.id === updated.id
-      ) {
-        setSelectedThread((current) =>
-          current?.id === updated.id ? updated : current,
-        );
-      }
-      await refreshThreads();
-    } catch {
-      if (scope !== threadScope.current || request !== selectionRequest.current)
-        return;
-      setThreadError("The local thread could not be updated.");
-    }
-  }
-
-  async function unarchiveThread(threadId: string): Promise<void> {
-    const unavailableReason = threadMutationUnavailableReason(threadId);
-    if (unavailableReason) {
-      setThreadError(unavailableReason);
-      return;
-    }
-    const thread = threads.find((item) => item.id === threadId);
-    if (!thread) throw new Error("The archived task is no longer available.");
-    const scope = threadScope.current;
-    const request = selectionRequest.current;
-    try {
-      if (!appServerClient) throw new Error("The local environment is unavailable.");
-      const updated = await appServerClient.unarchiveThread(thread.id);
-      if (scope !== threadScope.current) throw new Error("The workspace scope changed.");
-      if (
-        request === selectionRequest.current &&
-        selectedThread?.id === updated.id
-      ) {
-        setSelectedThread((current) =>
-          current?.id === updated.id ? updated : current,
-        );
-      }
-      await refreshThreads();
-    } catch {
-      if (scope === threadScope.current && request === selectionRequest.current)
-        setThreadError("The local thread could not be updated.");
-      throw new Error("The local thread could not be unarchived.");
-    }
-  }
-
-  async function setThreadPinned(
+  async function organizeThread(
     threadId: string,
-    pinned: boolean,
+    command: "pinThread" | "unpinThread" | "archiveThread" | "unarchiveThread",
   ): Promise<void> {
-    const unavailableReason = threadMutationUnavailableReason(threadId);
-    if (unavailableReason) {
-      setThreadError(unavailableReason);
+    const thread = sidebarThreads.find((item) => item.id === threadId);
+    const reason = threadMutationUnavailableReason(threadId, "organize");
+    if (reason || !thread || !appServerClient) {
+      const message = reason ?? "The local task is unavailable.";
+      setThreadError(message);
+      if (command === "unarchiveThread") throw new Error(message);
       return;
     }
-    const thread = threads.find((item) => item.id === threadId);
-    if (!thread || !appServerClient) return;
     const scope = threadScope.current;
-    const request = selectionRequest.current;
+    setThreadError(null);
     try {
-      const updated = pinned
-        ? await appServerClient.pinThread(thread.id)
-        : await appServerClient.unpinThread(thread.id);
-      if (scope !== threadScope.current) return;
-      if (request === selectionRequest.current) {
-        setSelectedThread((current) =>
-          current?.id === updated.id ? updated : current,
-        );
+      const updated = await appServerClient[command](thread.id);
+      if (updated.id !== thread.id || updated.workspaceId !== thread.workspaceId)
+        throw new Error("The task scope changed.");
+      // Only merge organization fields into an open conversation. Navigation
+      // receipts have no runtime summary and the folder may already be offline.
+      if (scope === threadScope.current && workspace?.workspaceId === thread.workspaceId) {
+        const merge = (current: Thread): Thread => current.id !== updated.id ? current : {
+          ...current, pinnedAt: updated.pinnedAt, archivedAt: updated.archivedAt,
+          status: updated.status, updatedAt: updated.updatedAt,
+        };
+        setThreads((current) => current.map(merge));
+        setSelectedThread((current) => current && merge(current));
       }
-      await refreshThreads();
+      await projects.refresh();
     } catch {
-      if (scope !== threadScope.current || request !== selectionRequest.current)
-        return;
-      setThreadError("The local thread could not be updated.");
+      const message = "The local task could not be updated. Try again.";
+      if (scope === threadScope.current) setThreadError(message);
+      if (command === "unarchiveThread") throw new Error(message);
     }
   }
 
@@ -1078,11 +1024,11 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               }
               onRenameSession={renameThread}
               threadMutationUnavailableReason={threadMutationUnavailableReason}
-              onPin={(threadId) => setThreadPinned(threadId, true)}
-              onUnpin={(threadId) => setThreadPinned(threadId, false)}
-              onArchive={archiveThread}
+              onPin={(threadId) => organizeThread(threadId, "pinThread")}
+              onUnpin={(threadId) => organizeThread(threadId, "unpinThread")}
+              onArchive={(id) => organizeThread(id, "archiveThread")}
               onActivityReview={setThreadActivityReview}
-              onUnarchive={(id) => unarchiveThread(id).catch(() => {})}
+              onUnarchive={(id) => organizeThread(id, "unarchiveThread").catch(() => {})}
               onClose={() => setSidebarOpen(false)}
             />
           }
@@ -1093,8 +1039,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 id: selectedThread.id, platform: "desktop", pinned: Boolean(selectedThread.pinnedAt),
                 unavailable: threadMutationUnavailableReason(selectedThread.id),
                 rename: title => renameThread(selectedThread.id, title),
-                togglePin: selectedThread.archivedAt ? undefined : () => setThreadPinned(selectedThread.id, !selectedThread.pinnedAt),
-                archive: selectedThread.archivedAt ? undefined : () => archiveThread(selectedThread.id),
+                togglePin: selectedThread.archivedAt ? undefined : () => organizeThread(selectedThread.id, selectedThread.pinnedAt ? "unpinThread" : "pinThread"),
+                archive: selectedThread.archivedAt ? undefined : () => organizeThread(selectedThread.id, "archiveThread"),
               } : undefined}
               projectName={pendingProject?.displayName ?? (!projectless && !projects.intent ? workspace?.displayName ?? null : null)}
               actions={<>
@@ -1400,7 +1346,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           } : undefined}
           initialSection={settingsTarget ?? "general"}
           onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
-          onUnarchiveThread={unarchiveThread}
+          onUnarchiveThread={(id) => organizeThread(id, "unarchiveThread")}
           onClose={() => {
             setSettingsTarget(null);
             setProviderRevision((value) => value + 1);

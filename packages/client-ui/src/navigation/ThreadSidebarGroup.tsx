@@ -76,7 +76,7 @@ export interface ThreadSidebarGroupProps {
   onSettle?: (item: ThreadSidebarItem) => void;
   onRestore?: (item: ThreadSidebarItem) => void;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
-  threadMutationUnavailableReason?: (selectionId: string) => string | undefined;
+  threadMutationUnavailableReason?: (selectionId: string, action: "organize" | "edit") => string | undefined;
   pullRequestsBySessionId?: ReadonlyMap<string, HostedSessionPullRequestsResponse>;
   pullRequestUnavailableReason?: string;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
@@ -317,7 +317,8 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       onSettle={props.activitySection === "done" ? props.onSettle : undefined}
                       onRestore={props.activitySection === "settled" ? props.onRestore : undefined}
                       onRenameSession={props.onRenameSession}
-                      mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId)}
+                      mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId, "edit")}
+                      organizeUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId, "organize")}
                       pullRequestResult={props.pullRequestsBySessionId?.get(item.selectionId)}
                       pullRequestUnavailableReason={props.pullRequestsBySessionId?.has(item.selectionId) ? undefined : props.pullRequestUnavailableReason}
                       onVisibleSelectionChange={props.onVisibleSelectionChange}
@@ -379,6 +380,7 @@ interface ThreadSidebarRowProps {
   onRestore?: (item: ThreadSidebarItem) => void;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
   mutationUnavailableReason?: string;
+  organizeUnavailableReason?: string;
   pullRequestResult?: HostedSessionPullRequestsResponse;
   pullRequestUnavailableReason?: string;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
@@ -416,6 +418,7 @@ function ThreadSidebarRow({
   onRestore,
   onRenameSession,
   mutationUnavailableReason,
+  organizeUnavailableReason,
   pullRequestResult,
   pullRequestUnavailableReason,
   onVisibleSelectionChange,
@@ -626,6 +629,7 @@ function ThreadSidebarRow({
   }, [isDetailsOpen, isRenaming, renameError, item.selectionId, item.title, workspaceLabel, relativeTime, pullRequestResult, pullRequestUnavailableReason, onPreviewClose]);
 
   const mutationReasonId = mutationUnavailableReason ? `thread-mutation-unavailable-${item.selectionId}` : undefined;
+  const organizeReasonId = organizeUnavailableReason ? `thread-organize-unavailable-${item.selectionId}` : undefined;
   const pinAction = item.isPinned ? onUnpin : onPin;
   const PinActionIcon = item.isPinned ? PinOff : Pin;
   const activityAction = item.activityRun?.id ? onSettle ?? onRestore : undefined;
@@ -676,6 +680,7 @@ function ThreadSidebarRow({
         if (!ownsPreviewTarget(event.relatedTarget)) schedulePreviewClose();
       }}
     >
+      {organizeReasonId ? <span id={organizeReasonId} className="sr-only">{organizeUnavailableReason}</span> : null}
       {mutationReasonId ? <span id={mutationReasonId} className="sr-only">{mutationUnavailableReason}</span> : null}
       <button
         type="button"
@@ -764,9 +769,9 @@ function ThreadSidebarRow({
             <button
               type="button"
               aria-label={`${item.isPinned ? "Unpin" : "Pin"} ${item.title}`}
-              title={mutationUnavailableReason ?? `${item.isPinned ? "Unpin" : "Pin"} ${item.title}`}
-              disabled={Boolean(mutationUnavailableReason)}
-              aria-describedby={mutationReasonId}
+              title={organizeUnavailableReason ?? `${item.isPinned ? "Unpin" : "Pin"} ${item.title}`}
+              disabled={Boolean(organizeUnavailableReason)}
+              aria-describedby={organizeReasonId}
               onClick={() => { if (item.isPinned) requestAction("unpin", item.selectionId); else void pinAction(item.selectionId); }}
               className="grid size-6 place-items-center rounded p-1 text-zinc-500 transition hover:bg-zinc-700/70 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
             >
@@ -786,9 +791,9 @@ function ThreadSidebarRow({
               type="button"
               data-testid="task-archive-action"
               aria-label={`Unarchive ${item.title}`}
-              title={mutationUnavailableReason}
-              disabled={Boolean(mutationUnavailableReason)}
-              aria-describedby={mutationReasonId}
+              title={organizeUnavailableReason}
+              disabled={Boolean(organizeUnavailableReason)}
+              aria-describedby={organizeReasonId}
               onClick={() => { void onUnarchive(item.selectionId); }}
               className="grid size-6 place-items-center rounded p-1 text-zinc-500 transition hover:bg-zinc-700/70 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
             >
@@ -799,9 +804,9 @@ function ThreadSidebarRow({
               type="button"
               data-testid="task-archive-action"
               aria-label={`Archive ${item.title}`}
-              title={mutationUnavailableReason ?? `Archive ${item.title}`}
-              disabled={Boolean(mutationUnavailableReason)}
-              aria-describedby={mutationReasonId}
+              title={organizeUnavailableReason ?? `Archive ${item.title}`}
+              disabled={Boolean(organizeUnavailableReason)}
+              aria-describedby={organizeReasonId}
               onClick={() => requestAction("archive", item.selectionId)}
               className="grid size-6 place-items-center rounded p-1 text-zinc-500 transition hover:bg-zinc-700/70 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
             >
@@ -839,9 +844,9 @@ function ThreadSidebarRow({
           <button
             type="button"
             aria-label={`Confirm ${confirming} for ${item.title}`}
-            title={mutationUnavailableReason}
-            disabled={Boolean(mutationUnavailableReason)}
-            aria-describedby={mutationReasonId}
+            title={organizeUnavailableReason}
+            disabled={Boolean(organizeUnavailableReason)}
+            aria-describedby={organizeReasonId}
             onClick={(event) => {
               event.stopPropagation();
               cancelAction();

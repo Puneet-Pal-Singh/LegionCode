@@ -118,6 +118,6 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     onArchive={id => owner(id)?.onArchive?.(id)} onUnarchive={id => owner(id)?.onUnarchive?.(id)}
     onRenameSession={async (id, title) => { await owner(id)?.onRenameSession?.(id, title); }}
     onActivityReview={async (id, turn, settled) => { await owner(id)?.onActivityReview?.(id, turn, settled); }}
-    threadMutationUnavailableReason={id => owner(id)?.threadMutationUnavailableReason?.(id)}
+    threadMutationUnavailableReason={(id, action) => owner(id)?.threadMutationUnavailableReason?.(id, action)}
   />;
 }
