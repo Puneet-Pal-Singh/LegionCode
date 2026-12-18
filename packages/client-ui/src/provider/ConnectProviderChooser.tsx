@@ -240,8 +240,6 @@ export function ConnectProviderChooser({
     presentation === "plain"
       ? "space-y-5 text-neutral-100"
       : "space-y-5 rounded-xl border border-neutral-700 bg-neutral-900 p-4 text-neutral-100";
-  const saveLabel = credentialStorage === "device" ? "Save on this device" : "Submit";
-  const submitLabel = savesToCloud ? "Save in Cloud" : saveLabel;
   const keyInputId = selectedProvider
     ? `${selectedProvider.providerId}-api-key`
     : "api-key";
@@ -515,7 +513,7 @@ export function ConnectProviderChooser({
                 ${canSubmit ? "bg-blue-600 text-white hover:bg-blue-700" : "bg-neutral-700 text-neutral-400"}
               `}
             >
-              {isConnecting ? "Saving…" : inlineAgent && !savesToCloud ? "Save key" : submitLabel}
+              {isConnecting ? "Saving…" : "Save"}
             </button>
           </div>
         </form>
