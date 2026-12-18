@@ -18,6 +18,7 @@ export interface DesktopReviewScopeControls {
   value: DesktopReviewSource;
   onChange: (scope: DesktopReviewSource) => void;
   availableScopes: readonly DesktopReviewSource[];
+  labels?: Partial<Record<DesktopReviewSource, string>>;
 }
 
 type Layout = "stacked" | "split";
@@ -92,11 +93,11 @@ export function DesktopChangesToolbar({
           <label>
             <select aria-label="Changes source" value={scope.value}
               onChange={(event) => scope.onChange(event.target.value as DesktopReviewSource)}>
-              {scope.availableScopes.map((key) => <option key={key} value={key}>{sourceLabels[key]}</option>)}
+              {scope.availableScopes.map((key) => <option key={key} value={key}>{scope.labels?.[key] ?? sourceLabels[key]}</option>)}
             </select>
             <ChevronDown size={13} aria-hidden="true" />
           </label>
-        ) : <span>{sourceLabels[scope.value]}</span>}
+        ) : <span>{scope.labels?.[scope.value] ?? sourceLabels[scope.value]}</span>}
         {comparison ? <DesktopComparisonRefPicker {...comparison} /> : null}
         {checkoutBranch ? (
           <span className="desktop-comparison-branch" title={`Working tree on ${checkoutBranch}`}>

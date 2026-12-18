@@ -69,6 +69,7 @@ export function DesktopReviewPresentation({
   missingDiffLabel,
   comparison,
   checkoutBranch,
+  repositoryTotals,
   notice,
   fullContext = false,
   truncated = false,
@@ -92,6 +93,7 @@ export function DesktopReviewPresentation({
   missingDiffLabel?: string;
   comparison?: DesktopComparisonControls;
   checkoutBranch?: string;
+  repositoryTotals?: { additions: number; deletions: number } | null;
   notice?: string;
   fullContext?: boolean;
   truncated?: boolean;
@@ -121,7 +123,7 @@ export function DesktopReviewPresentation({
     }
   };
   const countedFiles = visibleFiles.filter((file) => file.additions !== null && file.deletions !== null);
-  const counts = countedFiles.length ? {
+  const counts = repositoryTotals === null ? null : repositoryTotals ? { ...repositoryTotals, partial: false } : countedFiles.length ? {
     ...countedFiles.reduce((total, file) => ({
       additions: total.additions + (file.additions ?? 0),
       deletions: total.deletions + (file.deletions ?? 0),

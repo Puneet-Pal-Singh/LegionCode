@@ -1,9 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Cloud, FileDiff, GitBranch, Maximize2, Minimize2, Monitor, RefreshCw, X } from "lucide-react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Cloud, FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { CloudInspection, CloudInspectionResult } from "@repo/platform-protocol";
 import { SectionHeading, summaryActionClass, summaryRowClass } from "./SummaryRows.js";
 import { CloudDesktop } from "./CloudDesktop.js";
+
+const ChangesReview = lazy(() => import("./CloudChangesReview.js"));
 
 export type CheckoutInspector = {
   client: Pick<AppServerClient, "inspectCheckout">;
@@ -147,23 +149,8 @@ function Review({inspect, index, name, remember}: {
     }).catch(reason => { if (active) fail(reason instanceof Error ? reason.message : "Review unavailable."); });
     return () => { active = false; };
   }, [inspect, index, base, revision, remember]);
-  return <>
-    <div className="flex flex-wrap items-center gap-2 px-4 py-3 text-sm">
-      <span className="truncate" title={name}>{name}{result && " · " + result.branch}</span>
-      <select aria-label="Compare working tree against" className="rounded-full bg-white/10 px-3 py-2" value={base}
-        onChange={e => setBase(e.target.value === "start" ? "start" : "head")}>
-        <option value="start">Since checkout</option><option value="head">Uncommitted</option>
-      </select>
-      <button type="button" aria-label="Refresh changes" className="rounded-full p-2 hover:bg-white/10" onClick={() => refresh(x => x+1)}><RefreshCw size={15}/></button>
-      {result && !result.truncated && <Totals stats={result}/>}
-    </div>
-    {result?.truncated && <p role="status" className="px-4 text-sm text-amber-300">Showing part of this diff. Totals are unavailable.</p>}
-    {result?.patch ? <pre className="min-h-0 flex-1 overflow-auto border-t border-white/10 py-2 font-mono text-xs leading-5">{result.patch.split("\n").map((line, i) =>
-      <span key={i} className={"block min-h-5 w-max min-w-full px-4 " + (line.startsWith("+") ? "bg-green-500/10 text-green-300" : line.startsWith("-") ? "bg-red-500/10 text-red-300" : line.startsWith("@@") ? "text-sky-300" : "text-zinc-300")}>{line}</span>)}</pre> :
-      <div role="status" className="m-auto flex max-w-sm flex-col items-center gap-3 p-6 text-center">
-        <FileDiff size={52} strokeWidth={1.2} className="-rotate-12 text-zinc-500"/>
-        <p>{error || (!result ? "Checking changes…" : result.truncated ? "Diff incomplete" : "No file changes yet")}</p>
-        {result && !result.truncated && <p className="text-sm text-zinc-400">Changes in this repository will appear here.</p>}
-      </div>}
-  </>;
+  return <Suspense fallback={<p role="status" className="m-auto text-sm text-zinc-400">Loading review…</p>}>
+    <ChangesReview name={name} result={result} error={error} base={base}
+      changeBase={setBase} refresh={() => refresh(value => value + 1)} />
+  </Suspense>;
 }
