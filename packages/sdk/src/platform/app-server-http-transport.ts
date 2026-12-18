@@ -77,10 +77,11 @@ export function createAppServerHttpTransport(
       if (options.signal?.aborted || signal?.aborted) controller.abort();
       // A cold agent can require a sandbox boot and a verified runtime download.
       const agentRequest = envelope.method === "harness/models" || envelope.method === "harness/generate";
+      const building = envelope.method === "workspace/configuration/update" && envelope.params.patch.environmentChange?.action === "build";
       const timeout = options.timeoutMs === null ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, options.timeoutMs ?? (agentRequest ? 300_000 : 5_000));
+      }, options.timeoutMs ?? (building ? 900_000 : agentRequest ? 300_000 : 5_000));
 
       try {
         const assertPreparedRequest = options.prepareRequest?.(envelope);

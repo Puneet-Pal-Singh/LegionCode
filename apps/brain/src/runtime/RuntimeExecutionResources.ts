@@ -1,3 +1,4 @@
+import { prepareCloudCheckout } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
   IAgent,
@@ -225,6 +226,10 @@ async function prepareOwnedRuntimeResources(
       issuedTaskCheckout: claimedCheckout,
       nativeProviderCredentials: nativeCredentials,
     });
+    const prepared = await prepareCloudCheckout(env, {
+      userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
+    }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native);
+    assertCanStartCheckout?.();
     const repoOwner = selected.owner.toLowerCase();
     const repoName = selected.repo.toLowerCase();
     const artifactScope = Object.freeze({
@@ -298,7 +303,7 @@ async function prepareOwnedRuntimeResources(
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
         ...dependencies.runEngineDeps,
-        workspaceBootstrapper: !native ? dependencies.runEngineDeps.workspaceBootstrapper : {
+        workspaceBootstrapper: !native ? prepared ?? dependencies.runEngineDeps.workspaceBootstrapper : {
           async bootstrap({ runId: requestedRunId, repositoryContext }) {
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||
               repositoryContext.repo?.toLowerCase() !== repoName || repositoryContext.branch !== selected.branch ||
