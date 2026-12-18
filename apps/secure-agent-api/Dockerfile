@@ -112,6 +112,7 @@ RUN python3 -m pip install --no-cache-dir --only-binary=:all: --require-hashes \
 COPY --from=go-builder --chmod=0755 /app/redis-binary /usr/local/bin/my-redis-server
 RUN mkdir -p /data
 
+COPY container-tools/cloud-filesystem.py /opt/legioncode/cloud-filesystem.py
 COPY --from=agent-builder /out/run.mjs /opt/legioncode/agents/run.mjs
 COPY container-tools/agents/prepare.mjs /opt/legioncode/agents/prepare.mjs
 
