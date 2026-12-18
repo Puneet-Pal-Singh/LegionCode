@@ -18,6 +18,7 @@ export interface DesktopSidebarProps extends Pick<ThreadSidebarProps,
   threads: readonly Thread[];
   selectedThreadId: Thread["id"] | null;
   loadState: "loading" | "ready";
+  reconnecting: boolean;
   /** Optional presentation supplied by canonical SDK replay/read receipts. */
   threadPresentation?: ReadonlyMap<Thread["id"], Pick<ThreadSidebarThreadInput, "displayStatus" | "isUnread">>;
 }
@@ -29,6 +30,7 @@ export function DesktopSidebar({
   threads,
   selectedThreadId,
   loadState,
+  reconnecting,
   threadPresentation,
   ...actions
 }: DesktopSidebarProps): React.JSX.Element {
@@ -96,7 +98,11 @@ export function DesktopSidebar({
       selectedSelectionId: selectedThreadId,
     };
   }, [loadState, workspace, projects, threads, selectedThreadId, threadPresentation, seen]);
-  useLayoutEffect(() => { setLocal(local); }, [local, setLocal]);
+  // Keep the account-scoped sidebar projection during a runtime restart.
+  // Workspace grants and actions still come from the live controller.
+  useLayoutEffect(() => {
+    if (!reconnecting) setLocal(local);
+  }, [local, reconnecting, setLocal]);
   useLayoutEffect(() => () => setLocal(null), [setLocal]);
 
   return (

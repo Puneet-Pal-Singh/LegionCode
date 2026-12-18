@@ -313,6 +313,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     enabled: sdkReady && (workspaceBootstrapState.status === "ready" || workspaceBootstrapState.status === "error"),
     revision: workspace?.grantedAt ?? null,
   });
+  const reconnecting = !sdkReady || workspaceBootstrapState.status === "loading" ||
+    workspaceBootstrapState.status === "connecting" || projects.status === "loading";
   const sidebarThreads = useMemo(() => {
     const metadata = new Map((projects.navigation?.threads ?? []).map((thread) => [thread.id, thread]));
     for (const thread of threads) {
@@ -538,6 +540,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   }
 
   function startNewTask(workspaceSelectionId?: string): void {
+    if (workspaceSelectionId && reconnecting) {
+      setNotice({ message: "Wait for Desktop to reconnect before opening a project." });
+      return;
+    }
     closeCompactSidebar();
     if (workspaceCommand.current || workspacePickerActive.current || creatingThread.current) return;
     if (workspaceUnconfirmed && !workspaceSelectionId && workspace) workspaceSelectionId = workspace.workspaceId;
@@ -612,6 +618,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
 
   function threadMutationUnavailableReason(threadId: string, action: "organize" | "edit" = "edit"): string | undefined {
     const thread = sidebarThreads.find((item) => item.id === threadId);
+    if (reconnecting) return "Wait for Desktop to reconnect.";
     if (!thread) return "The local task is unavailable.";
     if (!sdkReady || workspaceBusy || workspaceCommand.current || workspacePickerActive.current) {
       return "Task actions are unavailable while project access is changing.";
@@ -1074,6 +1081,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               localMachineName={localMachine.name}
               width={320}
               workspace={workspace}
+              reconnecting={reconnecting}
               projects={projects.navigation?.projects}
               threads={sidebarThreads}
               selectedThreadId={selectedThread?.id ?? null}
@@ -1086,6 +1094,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               }}
               visible={active && sidebarOpen}
               onSelect={(threadId) => {
+                if (reconnecting) {
+                  setNotice({ message: "Wait for Desktop to reconnect before opening a chat." });
+                  return;
+                }
                 closeCompactSidebar();
                 if (workspaceCommand.current || workspacePickerActive.current) return;
                 projects.clear();
