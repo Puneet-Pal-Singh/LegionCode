@@ -1,4 +1,4 @@
-import { WorkspacePickerPanel, composerWorkspaceChipClass, useOutsideDismiss, useViewportPopoverPosition } from "@legioncode/client-ui";
+import { WorkspacePickerPanel, workspacePickerPosition, composerWorkspaceChipClass, useOutsideDismiss, useViewportPopoverPosition } from "@legioncode/client-ui";
 import { ChevronDown, GitBranch } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -16,7 +16,7 @@ export function DesktopBranchPicker(props: Options) {
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const inside = useMemo(() => [panel], []);
-  const style = useViewportPopoverPosition(open, trigger, panel, { placement: "below", align: "auto", preferredWidth: 320, minWidth: 252, gap: 5, keepTriggerVisible: true, minSpaceBelow: 200 });
+  const style = useViewportPopoverPosition(open, trigger, panel, workspacePickerPosition);
   useOutsideDismiss(root, open, () => setOpen(false), { additionalRefs: inside, escapeFocusRef: trigger });
   return <div ref={root} className="ml-auto min-w-0 max-w-full">
     <button type="button" ref={trigger} className={composerWorkspaceChipClass + " aria-expanded:bg-white/10 aria-expanded:text-zinc-100"}
@@ -24,13 +24,13 @@ export function DesktopBranchPicker(props: Options) {
       aria-haspopup="dialog" onClick={() => setOpen(!open)}>
       <GitBranch size={15} /><span className="max-w-44 truncate">{props.branch}</span><ChevronDown size={13} />
     </button>
-    {open && createPortal(<DesktopBranchPanel {...props} panelRef={panel} style={style}
+    {open && createPortal(<DesktopBranchPanel {...props} className="lc-composer-picker" panelRef={panel} style={style}
       onClose={() => { setOpen(false); trigger.current?.focus(); }} />, document.body)}
   </div>;
 }
 
-export function DesktopBranchPanel({ branch, compare, load, onSelect, panelRef, style, onClose }: Options & {
-  panelRef: RefObject<HTMLDivElement | null>; style: CSSProperties; onClose: () => void;
+export function DesktopBranchPanel({ branch, compare, load, onSelect, panelRef, style, className, onClose }: Options & {
+  panelRef: RefObject<HTMLDivElement | null>; style: CSSProperties; className?: string; onClose: () => void;
 }) {
   const [result, setResult] = useState<Awaited<ReturnType<Options["load"]>> | "error">();
   const [attempt, retry] = useState(0);
@@ -49,7 +49,7 @@ export function DesktopBranchPanel({ branch, compare, load, onSelect, panelRef, 
   })) : [], [result, compare]);
   return (
     <WorkspacePickerPanel
-      panelRef={panelRef} style={style} title={compare ? "Compare branches" : "Choose starting branch"}
+      panelRef={panelRef} style={style} className={className} title={compare ? "Compare branches" : "Choose starting branch"}
       searchLabel="Search refs" kind="refs" current={current} items={items}
       truncated={result && result !== "error" && result.truncated}
       hint={compare ? "Compare with the current checkout" : undefined}

@@ -1,4 +1,4 @@
-import { pickerRow, WorkspacePickerPanel } from "./WorkspacePickerPanel.js";
+import { pickerRow, WorkspacePickerPanel, workspacePickerPosition } from "./WorkspacePickerPanel.js";
 import {
   cloneElement,
   useCallback,
@@ -42,9 +42,7 @@ export function ProjectChooser({
   const panelRef = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setIsOpen(false), []);
   const insideRefs = useMemo(() => [panelRef], []);
-  const panelStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
-    align: "auto", placement: "below", minSpaceBelow: 200, preferredWidth: 320, minWidth: 252, gap: 5, keepTriggerVisible: true,
-  });
+  const panelStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, workspacePickerPosition);
   // The shared dismissal owner also guards Escape during IME composition and
   // restores the trigger without reclaiming focus after an outside click.
   useOutsideDismiss(rootRef, isOpen, close, {
@@ -77,7 +75,7 @@ export function ProjectChooser({
       })}
       {isOpen && typeof document !== "undefined" ? createPortal(
         <WorkspacePickerPanel
-          panelRef={panelRef} id={dialogId} style={panelStyle} title="Choose project"
+          panelRef={panelRef} id={dialogId} style={panelStyle} className="lc-composer-picker" title="Choose project"
           searchLabel="Search projects" kind="projects" items={projects} current={currentProject}
           empty={onNoProject ? "No projects yet. Add one to work with a repository." : "No projects yet. Add a local folder to get started."}
           onSelect={id => choose(() => onSelect(id))}

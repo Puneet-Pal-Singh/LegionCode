@@ -73,6 +73,27 @@ body {
   font: 400 var(--lc-text-body)/1.45 var(--lc-font-sans);
 }
 
+/* Keep the three composer menus compact, including the Cloud submenu. */
+.lc-composer-picker,
+.lc-composer-picker :is(.ui-surface-popover, [role="menu"]) {
+  --lc-text-body: 0.925rem;
+  --lc-text-meta: 0.85rem;
+  --picker-row-height: 26px;
+  --picker-search-height: 2rem;
+  --spacing: 0.21875rem;
+}
+
+.lc-composer-picker svg {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+}
+
+.lc-composer-picker .ui-popover-item {
+  min-height: var(--picker-row-height);
+  padding: 0.2rem 0.45rem;
+}
+
 .lc-client-shell {
   display: flex;
   flex-direction: column;

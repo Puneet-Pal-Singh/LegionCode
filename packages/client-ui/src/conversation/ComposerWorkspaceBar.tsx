@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHT
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
-import { pickerRow, WorkspacePickerSearch } from "./WorkspacePickerPanel.js";
+import { pickerRow, workspacePickerPosition, WorkspacePickerSearch } from "./WorkspacePickerPanel.js";
 
 type Placement = "local" | "cloud";
 type WorkspaceChip = {
@@ -83,7 +83,8 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const closeMenu = useCallback(() => { setOpenScope(null); setDialogOpen(false); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
   const menuStyle = useViewportPopoverPosition(menuVisible, triggerRef, panelRef, {
-    align: "auto", placement: "below", minSpaceBelow: 124, gap: 5, keepTriggerVisible: true, preferredWidth: hasCloudMenu && submenu ? 644 : 320,
+    ...workspacePickerPosition, minSpaceBelow: 124,
+    preferredWidth: hasCloudMenu && submenu ? 2 * workspacePickerPosition.preferredWidth + 4 : workspacePickerPosition.preferredWidth,
   });
   useOutsideDismiss(rootRef, menuVisible, closeMenu, {
     additionalRefs: insideRefs,
@@ -194,7 +195,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       {props.branchControl}
       {isOpen && typeof document !== "undefined" ? createPortal(
         <div ref={panelRef} id={menuId} role="menu" aria-label="Work in" tabIndex={-1}
-          className="fixed z-50 grid items-start gap-1 overflow-y-auto sm:grid-flow-col sm:auto-cols-fr" style={dialogOpen ? { display: "none" } : menuStyle} onKeyDown={handleMenuKeyDown}>
+          className="lc-composer-picker fixed z-50 grid items-start gap-[4px] overflow-y-auto sm:grid-flow-col sm:auto-cols-fr" style={dialogOpen ? { display: "none" } : menuStyle} onKeyDown={handleMenuKeyDown}>
           <div className="ui-surface-popover min-w-0 rounded-xl p-1.5">
           <WorkspacePickerSearch label="Search locations" value={search} onChange={setSearch} />
           {placementOptions.filter(option => labelFor(option.value).toLowerCase().includes(search.trim().toLowerCase())).map((option) => {
