@@ -1,7 +1,7 @@
 import { CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
 import type { WorkspaceBootstrapper } from "@legioncode/execution-engine/runtime";
 import { DomainError } from "../../domain/errors";
-import { readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
+import { chatSnapshotKey, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
 import { authorizeSnapshotRepositories } from "../../services/workspaces/CloudFilesystem";
 import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
@@ -15,7 +15,7 @@ type Scope = { userId: string; sessionId: string; runId: string; correlationId: 
 async function pin(env: Env, scope: Scope) {
   const bucket = env.EDIT_ARTIFACTS;
   if (!bucket) throw new Error("Cloud storage unavailable");
-  const key = "cloud-environments/" + encodeURIComponent(scope.userId) + "/chats/" + encodeURIComponent(scope.sessionId) + ".json";
+  const key = chatSnapshotKey(scope.userId, scope.sessionId);
   const read = async () => {
     const object = await bucket.get(key);
     return object ? CloudFilesystemSnapshotSchema.nullable().parse(await object.json()) : undefined;
@@ -38,7 +38,7 @@ async function pin(env: Env, scope: Scope) {
 }
 
 export async function prepareCloudCheckout(env: Env, scope: Scope, issued: IssuedTaskCheckout,
-  bootstrapper: WorkspaceBootstrapper | undefined, signed: boolean): Promise<WorkspaceBootstrapper | undefined> {
+  bootstrapper: WorkspaceBootstrapper | undefined, signed: boolean): Promise<{ bootstrapper: WorkspaceBootstrapper; context: string } | undefined> {
   const snapshot = await pin(env, scope);
   if (!snapshot) return;
   const fail = (message: string) => new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE", message, 409, false, scope.correlationId);
@@ -57,15 +57,21 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
       session.lease.generation !== checkout.generation || session.lease.sandboxId !== checkout.sandboxId)
     throw fail("The checkout lease changed during environment setup.");
   const result = await filesystemOperation(env, {
-    action: "restore", owner: scope.userId, snapshot, runId: scope.runId, sessionId: session.sessionId,
+    action: "restore", owner: scope.userId, snapshot: { ...snapshot, startInstructions: undefined }, runId: scope.runId, sessionId: session.sessionId,
     leaseId: checkout.leaseId, generation: checkout.generation, root: checkout.filesystemRoot,
   }, { id: scope.sessionId, token: session.token });
   if (result.restored !== snapshot.id) throw fail("Snapshot verification failed.");
   // Do not pull, reset, or install again when the engine probes this same checkout.
-  return { async bootstrap(input) {
+  const paths = snapshot.repositories.slice(1).map(repo => "cloud-repos/" + repo.owner + "/" + repo.name);
+  const context = [
+    "The private Cloud workspace was restored from a verified snapshot.",
+    paths.length ? "Additional checkouts relative to the main project: " + paths.join(", ") : "",
+    snapshot.startInstructions ? "Saved startup guidance (subject to current permissions and request):\n" + snapshot.startInstructions : "",
+  ].filter(Boolean).join("\n");
+  return { context, bootstrapper: { async bootstrap(input) {
     const repo = input.repositoryContext;
     if (input.runId !== scope.runId || repo.owner !== scope.project.owner || repo.repo !== scope.project.repo ||
         repo.branch !== scope.project.branch || repo.baseUrl !== scope.project.baseUrl) return { status: "invalid-context" };
     return ready;
-  } };
+  } } };
 }
