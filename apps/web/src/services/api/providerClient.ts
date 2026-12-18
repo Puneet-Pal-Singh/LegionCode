@@ -32,6 +32,7 @@ import type {
   BYOKModelDiscoverySurface,
   ProviderModelAvailability,
 } from "@repo/shared-types";
+import { getHostedAccountId } from "./appServerClient.js";
 import { getBrainHttpBase } from "../../lib/platform-endpoints.js";
 
 export type ConnectCredentialRequest = BYOKCredentialConnectRequest;
@@ -269,7 +270,10 @@ export class ProviderApiClient {
         "Provider setup is unavailable until an owned workspace is selected.",
       );
     }
-    return workspaceId ? { "X-Workspace-Id": workspaceId } : {};
+    return {
+      "X-LegionCode-Account": getHostedAccountId(),
+      ...(workspaceId ? { "X-Workspace-Id": workspaceId } : {}),
+    };
   }
 
   private async call<T>(operation: () => Promise<T>): Promise<T> {

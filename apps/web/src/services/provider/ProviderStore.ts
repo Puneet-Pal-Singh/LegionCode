@@ -48,6 +48,7 @@ import {
   type ProviderModelsQuery,
 } from "../api/providerClient.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
+import { getHostedAccountId } from "../api/appServerClient.js";
 import { preloadConnectedProviderModels } from "./ConnectedProviderModelPreloader.js";
 
 const WEB_PROVIDER_POLICY = resolveWebProviderProductPolicy();
@@ -473,12 +474,8 @@ export class ProviderStore {
       if (this.isWorkspaceEpochStale("bootstrap", epoch) || superseded()) {
         return;
       }
-      if (refreshAccountId) {
-        if ([preferences, ...savedKeys].some(item =>
-          item.userId !== refreshAccountId || item.workspaceId !== this.activeWorkspaceId))
-          throw new Error("Provider settings belong to another account or workspace.");
-        if (prior.status === "ready" && sameHostedProviderSettings(prior, { credentials, preferences })) return;
-      }
+      this.verifyOwner([preferences, ...savedKeys]);
+      if (refreshAccountId && prior.status === "ready" && sameHostedProviderSettings(prior, { credentials, preferences })) return;
       const inventory = refreshAccountId ? createInitialWorkspaceGlobalState() : this.state;
       const visibleModelIds = this.hydrateVisibleModelIds(preferences);
       const selection = deriveConnectedSelection({
@@ -568,103 +565,74 @@ export class ProviderStore {
     return result;
   }
 
-  /**
-   * Connect a new credential
-   */
+  private verifyOwner(values: ReadonlyArray<{ userId: string; workspaceId: string }>): void {
+    const accountId = getHostedAccountId();
+    if (values.some(item => item.userId !== accountId || item.workspaceId !== this.activeWorkspaceId))
+      throw new Error("Provider settings belong to another account or workspace.");
+  }
+
   async connectCredential(req: ConnectCredentialRequest): Promise<void> {
-    const key = `connect:${req.providerId}`;
-
-    if (this.inflight.has(key)) {
-      this.log("[connectCredential] Request already in flight");
-      await this.inflight.get(key)?.promise;
-      return;
-    }
-
+    // A second submit may contain a different key. Never acknowledge it with
+    // the first write's result or abort an already submitted save.
+    const key = "connect";
+    if (this.inflight.has(key)) throw new Error("A provider key is already being saved.");
     const promise = this.executeConnect(req);
     this.trackInflight(key, promise, "workspace");
-
     try {
       await promise;
     } finally {
-      this.inflight.delete(key);
+      if (this.inflight.get(key)?.promise === promise) this.inflight.delete(key);
     }
   }
 
-  /**
-   * Internal connect implementation
-   */
   private async executeConnect(req: ConnectCredentialRequest): Promise<void> {
-    this.log("[connectCredential] Starting", { providerId: req.providerId });
     const epoch = this.workspaceEpoch;
+    const requireCurrent = () => {
+      if (epoch !== this.workspaceEpoch)
+        throw new DOMException("The provider workspace changed. Check Cloud settings.", "AbortError");
+    };
+    const credential = await this.apiClient.connectCredential(req);
+    requireCurrent();
+    this.verifyOwner([credential]);
+    if (credential.providerId !== req.providerId || !isConnectedCredential(credential))
+      throw new Error("The provider did not confirm this connection.");
 
+    // Use the same read as a fresh Desktop Cloud session. A reconnect may
+    // change the active key, preferences and the available model inventory.
+    const [savedKeys, preferences] = await Promise.all([
+      this.apiClient.getCredentials(),
+      this.apiClient.getPreferences(),
+    ]);
+    requireCurrent();
+    this.verifyOwner([preferences, ...savedKeys]);
+    const credentials = savedKeys.filter(key => key.deletedAt === null);
+    if (!credentials.some(key => key.providerId === credential.providerId &&
+        key.credentialId === credential.credentialId && isConnectedCredential(key)))
+      throw new Error("Couldn’t confirm the saved Cloud key. Reload provider settings before retrying.");
+    const visibleModelIds = this.hydrateVisibleModelIds(preferences);
+    const providerModels = { ...this.state.providerModels };
+    const manageProviderModels = { ...this.state.manageProviderModels };
+    const providerModelsMetadata = { ...this.state.providerModelsMetadata };
+    const providerModelsPage = { ...this.state.providerModelsPage };
+    for (const inventory of [providerModels, manageProviderModels, providerModelsMetadata, providerModelsPage])
+      delete inventory[req.providerId];
+    const selection = deriveConnectedSelection({
+      catalog: this.state.catalog, credentials, preferences,
+      providerModels, visibleModelIds,
+      selectedProviderId: this.hasExplicitSessionSelection ? this.state.selectedProviderId : null,
+      selectedCredentialId: this.hasExplicitSessionSelection ? this.state.selectedCredentialId : null,
+      selectedModelId: this.hasExplicitSessionSelection ? this.state.selectedModelId : null,
+      hasExplicitSessionSelection: this.hasExplicitSessionSelection,
+    });
+    this.setState({ credentials, preferences, visibleModelIds, ...selection,
+      providerModels, manageProviderModels, providerModelsMetadata, providerModelsPage, error: null });
     try {
-      const credential = await this.apiClient.connectCredential(req);
-      if (credential.providerId !== req.providerId || !isConnectedCredential(credential))
-        throw new Error("The provider did not confirm this connection.");
-      const preferences = await this.apiClient.getPreferences();
-      if (this.isWorkspaceEpochStale("connectCredential", epoch)) {
-        return;
-      }
-
-      try {
-        await this.loadProviderModels(req.providerId);
-      } catch (error) {
-        this.log("[connectCredential] model preload failed", { error });
-      }
-      if (this.isWorkspaceEpochStale("connectCredential", epoch)) return;
-      // Discovery already published its result. Keep other providers' concurrent updates.
-      const providerModels = this.state.providerModels;
-
-      const defaultModelId =
-        (preferences.defaultProviderId === req.providerId
-          ? preferences.defaultModelId
-          : undefined) ??
-        providerModels[req.providerId]?.[0]?.id ??
-        this.state.catalog.find((p) => p.providerId === req.providerId)
-          ?.defaultModelId ??
-        null;
-      const currentCredentialIndex = this.state.credentials.findIndex(
-        (existing) => existing.credentialId === credential.credentialId,
-      );
-      const nextCredentials =
-        currentCredentialIndex === -1
-          ? [...this.state.credentials, credential]
-          : this.state.credentials.map((existing) =>
-              existing.credentialId === credential.credentialId
-                ? credential
-                : existing,
-            );
-      const selection = deriveConnectedSelection({
-        catalog: this.state.catalog,
-        credentials: nextCredentials,
-        preferences,
-        providerModels,
-        visibleModelIds: this.state.visibleModelIds,
-        selectedProviderId: this.state.selectedProviderId ?? req.providerId,
-        selectedCredentialId:
-          this.state.selectedCredentialId ?? credential.credentialId,
-        selectedModelId: this.state.selectedModelId ?? defaultModelId,
-        hasExplicitSessionSelection: this.hasExplicitSessionSelection,
-      });
-
-      this.setState({
-        credentials: nextCredentials,
-        preferences,
-        providerModels,
-        selectedProviderId: selection.selectedProviderId,
-        selectedCredentialId: selection.selectedCredentialId,
-        selectedModelId: selection.selectedModelId,
-      });
-
-      this.log("[connectCredential] Success", {
-        credentialId: credential.credentialId,
-      });
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Failed to connect credential";
-      this.log("[connectCredential] Error", { error: message });
-      throw error;
+      await this.loadProviderModels(req.providerId);
+    } catch {
+      requireCurrent();
+      this.setState({ error: "Cloud key saved. Refresh models to retry discovery." });
     }
+    requireCurrent();
   }
 
   /**
