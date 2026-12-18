@@ -3,12 +3,41 @@ import { ChevronDown, GitBranch } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 
+type BranchList = { refs: readonly string[]; truncated?: boolean };
+
 type Options = {
   branch: string;
   compare?: boolean;
-  load: () => Promise<{ refs: readonly string[]; truncated?: boolean }>;
+  load: () => Promise<BranchList>;
+  peek?: () => BranchList | undefined;
+  preload?: () => void;
   onSelect: (ref: string) => void;
 };
+
+/** One local checkout per instance. Never persist refs or retain failed reads. */
+export function localBranchSource(read: Options["load"]) {
+  let pending: Promise<BranchList> | undefined;
+  let snapshot: BranchList | undefined;
+  let refreshed = 0;
+  function load() {
+    if (pending) return pending;
+    if (snapshot && performance.now() - refreshed < 15_000) return Promise.resolve(snapshot);
+    pending = read().then(result => {
+      snapshot = result;
+      refreshed = performance.now();
+      return result;
+    }, error => {
+      snapshot = undefined;
+      throw error;
+    }).finally(() => { pending = undefined; });
+    return pending;
+  }
+  function preload() {
+    // A failed preload is evicted. Opening the menu retries with visible errors.
+    void load().catch(() => {});
+  }
+  return { load, peek: () => snapshot, preload };
+}
 
 export function DesktopBranchPicker(props: Options) {
   const [open, setOpen] = useState(false);
@@ -16,29 +45,35 @@ export function DesktopBranchPicker(props: Options) {
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const inside = useMemo(() => [panel], []);
+  const { preload } = props;
+  useEffect(() => {
+    if (!preload) return;
+    const timer = window.setTimeout(preload, 500);
+    return () => window.clearTimeout(timer);
+  }, [preload]);
   const style = useViewportPopoverPosition(open, trigger, panel, workspacePickerPosition);
   useOutsideDismiss(root, open, () => setOpen(false), { additionalRefs: inside, escapeFocusRef: trigger });
   return <div ref={root} className="ml-auto min-w-0 max-w-full">
     <button type="button" ref={trigger} className={composerWorkspaceChipClass + " aria-expanded:bg-white/10 aria-expanded:text-zinc-100"}
       title={props.compare ? "Compare branches" : "Choose starting branch"} aria-expanded={open}
-      aria-haspopup="dialog" onClick={() => setOpen(!open)}>
+      onPointerEnter={preload} onFocus={preload} aria-haspopup="dialog" onClick={() => setOpen(!open)}>
       <GitBranch size={15} /><span className="max-w-44 truncate">{props.branch}</span><ChevronDown size={13} />
     </button>
-    {open && createPortal(<DesktopBranchPanel {...props} className="lc-composer-picker" panelRef={panel} style={style}
+    {open && createPortal(<DesktopBranchPanel key={props.branch} {...props} className="lc-composer-picker" panelRef={panel} style={style}
       onClose={() => { setOpen(false); trigger.current?.focus(); }} />, document.body)}
   </div>;
 }
 
-export function DesktopBranchPanel({ branch, compare, load, onSelect, panelRef, style, className, onClose }: Options & {
+export function DesktopBranchPanel({ branch, compare, load, peek, onSelect, panelRef, style, className, onClose }: Options & {
   panelRef: RefObject<HTMLDivElement | null>; style: CSSProperties; className?: string; onClose: () => void;
 }) {
-  const [result, setResult] = useState<Awaited<ReturnType<Options["load"]>> | "error">();
+  const [result, setResult] = useState<BranchList | "error" | undefined>(() => peek?.());
   const [attempt, retry] = useState(0);
   const loader = useRef(load);
   loader.current = load;
   useEffect(() => {
     let active = true;
-    setResult(undefined);
+    if (attempt) setResult(undefined);
     void loader.current().then(value => { if (active) setResult(value); },
       () => { if (active) setResult("error"); });
     return () => { active = false; };

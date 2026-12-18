@@ -1,4 +1,4 @@
-import { DesktopBranchPanel } from "./DesktopBranchPicker";
+import { DesktopBranchPanel, localBranchSource } from "./DesktopBranchPicker";
 import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
 import { DesktopProjectSources } from "./DesktopProjectSources";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
@@ -948,6 +948,12 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       current?.action === "threads" ? null : current);
   }, [bootstrapError, projects.status, threadLoadState]);
 
+  const branchWorkspace = active && workspaceAvailability.gitReads && !projects.intent && !projectless && workspace?.branch
+    ? workspace.workspaceId : null;
+  const branchSource = useMemo(() => appServerClient && branchWorkspace
+    ? localBranchSource(() => appServerClient.listGitComparisonRefs({ workspaceId: branchWorkspace }))
+    : null, [appServerClient, branchWorkspace, workspace?.grantedAt, workspace?.branch]);
+
   if (!build || !environment) {
     return <ClientShellLoading label="Loading Desktop" />;
   }
@@ -978,10 +984,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       ? "Wait for project access to finish before changing projects."
       : undefined;
 
-  const branchPicker = workspace?.branch && workspaceAvailability.gitReads && appServerClient && !projects.intent && !projectless ? {
+  const branchPicker = workspace?.branch && branchSource ? {
     branch: workspace.branch,
     compare: true,
-    load: () => appServerClient.listGitComparisonRefs({ workspaceId: workspace.workspaceId }),
+    ...branchSource,
     onSelect: (ref: string) => {
       setComparison({ key: reviewSourceKey, ref });
       setReviewSource({ key: reviewSourceKey, value: "branch-changes" });
