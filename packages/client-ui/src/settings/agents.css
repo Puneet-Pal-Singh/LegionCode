@@ -205,7 +205,6 @@
 .lc-provider-dialog > header h2 { font-size: 1.17rem; font-weight: 550; }
 .lc-provider-dialog > header button { color: var(--muted); padding: .4rem; border-radius: .5rem; }
 .lc-provider-dialog > header button:hover { color: inherit; background: var(--hover); }
-.lc-provider-dialog > p { padding-inline: var(--gutter); color: var(--muted); }
 .lc-provider-query {
   margin-top: .45rem;
   padding-inline: var(--gutter);
@@ -250,15 +249,6 @@
 .lc-provider-row:is(:hover, [aria-expanded=true]) { background: var(--hover); }
 .lc-provider-row > svg { margin-left: auto; color: var(--muted); flex-shrink: 0; }
 .lc-provider-row[aria-expanded=true] > svg { transform: rotate(90deg); }
-.lc-provider-row small {
-  flex-shrink: 0;
-  color: var(--muted);
-  font-size: .875rem;
-  background: rgb(255 255 255 / 8%);
-  border: 1px solid rgb(255 255 255 / 9%);
-  border-radius: .3rem;
-  padding-inline: .4rem;
-}
 .lc-provider-choice {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
