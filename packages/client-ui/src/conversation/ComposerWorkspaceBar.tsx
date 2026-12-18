@@ -1,5 +1,5 @@
 import { CloudEnvironments, type EnvironmentControls } from "../workspace/CloudEnvironments.js";
-import { Check, ChevronDown, ChevronRight, Search, Cloud, Folder, Folders, LaptopMinimal, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Search, Cloud, Folder, Folders, Plus, LaptopMinimal, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
@@ -24,6 +24,11 @@ export interface ComposerWorkspaceBarProps {
   placementOptions: readonly { value: Placement; unavailableReason?: string }[];
   onPlacementChange?: (placement: Placement) => void | Promise<void>;
   environments?: EnvironmentControls;
+  cloudProjects?: {
+    items: readonly { id: string; label: string }[];
+    onOpen: (workspaceId?: string) => void;
+    loading?: boolean;
+  };
   onWorktrees?: () => void;
   branchControl?: ReactNode;
   disabledReason?: string;
@@ -52,7 +57,10 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const [dialogOpen, setDialogOpen] = useState(false);
   const menuVisible = isOpen && !dialogOpen;
   const [submenu, setSubmenu] = useState(false);
-  const environments = props.environments;
+  const { environments, cloudProjects } = props;
+  const environmentScope = environments?.project.scopeKey ?? scopeKey;
+  const hasCloudMenu = Boolean(environments || cloudProjects);
+  const currentCloudProject = cloudProjects?.items.find(item => item.id === environments?.project.workspaceId);
   const showCloud = () => {
     setSubmenu(true);
     requestAnimationFrame(() => panelRef.current?.querySelector<HTMLButtonElement>('[aria-label="Cloud environments"] button')?.focus());
@@ -66,21 +74,21 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       if (!active || !repository.providerRepoId) return;
       const id = catalog?.defaults?.[repository.providerRepoId];
       const name = catalog?.environments.find(item => item.id === id)?.published?.name;
-      setChoice(name ? { scope: scopeKey, name } : undefined);
+      setChoice(name ? { scope: environmentScope, name } : undefined);
     }, () => { if (active) setChoice(undefined); });
     return () => { active = false; };
-  }, [scopeKey, projectClient, workspaceId, isOpen]);
-  const label = choice?.scope === scopeKey ? choice.name : undefined;
+  }, [environmentScope, projectClient, workspaceId, isOpen]);
+  const label = choice?.scope === environmentScope ? choice.name : undefined;
   const closeMenu = useCallback(() => { setOpenScope(null); setDialogOpen(false); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
   const menuStyle = useViewportPopoverPosition(menuVisible, triggerRef, panelRef, {
-    align: "auto", placement: "below", minSpaceBelow: 124, keepTriggerVisible: true, preferredWidth: environments && submenu ? 608 : 280,
+    align: "auto", placement: "below", minSpaceBelow: 124, keepTriggerVisible: true, preferredWidth: hasCloudMenu && submenu ? 608 : 280,
   });
   useOutsideDismiss(rootRef, menuVisible, closeMenu, {
     additionalRefs: insideRefs,
     escapeFocusRef: triggerRef,
   });
-  useEffect(closeMenu, [closeMenu, scopeKey, placement, disabledReason]);
+  useEffect(closeMenu, [closeMenu, scopeKey, environmentScope, placement, disabledReason]);
 
   useEffect(() => {
     if (!isOpen || menuStyle.visibility !== "visible") return;
@@ -111,8 +119,9 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
     if (value !== current.placement) void current.onPlacementChange?.(value);
   };
   const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (shouldIgnoreGlobalKeyDown(event.nativeEvent)) return;
-    if (environments && event.key === "ArrowRight" && !submenu) {
+    if (!menuVisible || shouldIgnoreGlobalKeyDown(event.nativeEvent)) return;
+    if (hasCloudMenu && event.key === "ArrowRight" &&
+        event.target instanceof HTMLButtonElement && event.target.getAttribute("aria-haspopup") === "menu") {
       event.preventDefault();
       showCloud();
       return;
@@ -165,7 +174,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
         aria-expanded={menuVisible}
         aria-controls={isOpen ? menuId : undefined}
         aria-describedby={placementReason ? placementReasonId : undefined}
-        onClick={() => setOpenScope(isOpen ? null : scopeKey)}
+        onClick={() => isOpen ? closeMenu() : setOpenScope(scopeKey)}
         onKeyDown={(event) => {
           if (shouldIgnoreGlobalKeyDown(event.nativeEvent)) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -198,19 +207,19 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
             return (
               <button key={option.value} type="button" role="menuitemradio" aria-checked={selected}
                 disabled={Boolean(reason)} title={reason ?? (option.value === "local" ? props.localMachine?.name : undefined)}
-                aria-haspopup={option.value === "cloud" && environments ? "menu" : undefined}
-                aria-expanded={option.value === "cloud" && environments ? submenu : undefined}
-                onPointerEnter={() => setSubmenu(option.value === "cloud" && !reason && Boolean(environments))}
+                aria-haspopup={option.value === "cloud" && hasCloudMenu ? "menu" : undefined}
+                aria-expanded={option.value === "cloud" && hasCloudMenu ? submenu : undefined}
+                onPointerEnter={() => setSubmenu(option.value === "cloud" && !reason && hasCloudMenu)}
                 onClick={() => {
-                  if (option.value === "cloud" && environments) showCloud();
+                  if (option.value === "cloud" && hasCloudMenu) showCloud();
                   else selectPlacement(option.value);
                 }}
                 className="ui-popover-item min-h-10 gap-2 aria-expanded:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50">
                 <Icon size={15} className="shrink-0 text-zinc-400" aria-hidden="true" />
                 <span className="min-w-0 flex-1 truncate text-left">{labelFor(option.value)}
-                  {option.value === "cloud" && environments && <span className="ml-1 text-zinc-400">{label ?? "Default environment"}</span>}</span>
-                {option.value === "cloud" && environments && <ChevronRight size={15} />}
-                {selected && !(environments && option.value === "cloud") ? <Check size={15} className="shrink-0 text-zinc-300" aria-hidden="true" /> : null}
+                  {option.value === "cloud" && hasCloudMenu && <span className="ml-1 text-zinc-400">{environments ? label ?? "Default environment" : "Choose project"}</span>}</span>
+                {option.value === "cloud" && hasCloudMenu && <ChevronRight size={15} />}
+                {selected && !(hasCloudMenu && option.value === "cloud") ? <Check size={15} className="shrink-0 text-zinc-300" aria-hidden="true" /> : null}
               </button>
             );
           })}
@@ -224,14 +233,32 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
               onClick={closeMenu}><Folder size={15} /> Current checkout <Check size={15} className="ml-auto" /></button>
           </>}
           </div>
-          {environments && <div hidden={!submenu} style={{ display: submenu ? undefined : "none" }} className="ui-surface-popover min-w-0 p-1.5">
-            <CloudEnvironments {...environments} onDialogOpen={() => setDialogOpen(true)} onLabel={name => setChoice({ scope: scopeKey, name })} menu={name => {
+          {hasCloudMenu && submenu && <div className="ui-surface-popover min-w-0 p-1.5">
+            {currentCloudProject && <div className="mx-2 mb-1 flex items-center gap-2 border-b border-white/10 py-2 text-sm text-zinc-400">
+              <Folder size={14} className="shrink-0" /><span className="truncate">{currentCloudProject.label}</span>
+            </div>}
+            {environments ? <CloudEnvironments {...environments} onDialogOpen={() => setDialogOpen(true)} onLabel={name => setChoice({ scope: environmentScope, name })} menu={name => {
               if (name) {
-                setChoice({ scope: scopeKey, name });
+                setChoice({ scope: environmentScope, name });
+                if (placement === "local" && cloudProjects) {
+                  closeMenu();
+                  cloudProjects.onOpen(environments.project.workspaceId);
+                  return;
+                }
                 if (placement === "local") return selectPlacement("cloud");
               }
               closeAndRestoreFocus();
-            }} />
+            }} /> : cloudProjects && <div role="menu" aria-label="Cloud environments">
+              <p className="px-2 py-2 text-sm text-zinc-400">{cloudProjects.loading ? "Loading Cloud projects…" : "Choose a Cloud project"}</p>
+              {cloudProjects.items.map(item => <button key={item.id} type="button" role="menuitem" className="ui-popover-item gap-2"
+                onClick={() => { closeMenu(); cloudProjects.onOpen(item.id); }}>
+                <Folder size={15} /><span className="truncate">{item.label}</span>
+              </button>)}
+              <button type="button" role="menuitem" className="ui-popover-item gap-2"
+                onClick={() => { closeMenu(); cloudProjects.onOpen(); }}>
+                <Plus size={15} />Add Cloud project
+              </button>
+            </div>}
           </div>}
         </div>, document.body,
       ) : null}

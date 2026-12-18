@@ -227,6 +227,10 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
       composer={{ input: draft.input, messages, onChange: input => changeDraft({ input }),
         disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) }} />;
   const renderWorkspaceBar = (locked = false) => <ComposerWorkspaceBar scopeKey={viewKey}
+    cloudProjects={active && binding && !workspaceId && !sessions.pendingCreation && !sessions.mutating ? {
+      items: cloud.projectItems, loading: sessions.loading,
+      onOpen: id => id ? createNewChat(id) : openPicker(),
+    } : undefined}
     environments={active && workspaceClient && workspaceId ? { project: { client: workspaceClient, workspaceId, scopeKey: viewKey, openSetup },
       composer: { input: draft.input, onChange: input => changeDraft({ input }),
         disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) } } : undefined}

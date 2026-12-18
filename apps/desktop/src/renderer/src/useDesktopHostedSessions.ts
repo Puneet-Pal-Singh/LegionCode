@@ -103,7 +103,10 @@ export function useDesktopCloudProjects(account: HostedAccountSnapshot | null, v
     const key = draftKeyFor(created.id, workspaceId);
     setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt, setupLaunch: createSetupLaunch(prompt, repository) } }));
   };
-  return { accountId, accountKey, binding, metadataClient, sessions, startSetup, drafts, setDrafts, draftKeyFor, emptyDraft };
+  const projectItems = useMemo(() => sessions.workspaces
+    .filter(({ workspace, repository }) => workspace.status === "active" && workspace.repoId === repository.id)
+    .map(({ workspace, repository }) => ({ id: workspace.id, label: repository.fullName })), [sessions.workspaces]);
+  return { accountId, accountKey, binding, metadataClient, sessions, projectItems, startSetup, drafts, setDrafts, draftKeyFor, emptyDraft };
 }
 
 export type DesktopCloudProjects = ReturnType<typeof useDesktopCloudProjects>;

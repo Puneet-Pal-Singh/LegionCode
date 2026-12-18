@@ -15,6 +15,7 @@ import {
   WorkspaceSummaryLayout,
   WorkspaceTopBar,
   type SettingsSection,
+  type SetupChat,
   useChatImageAttachmentDraft,
 } from "@legioncode/client-ui";
 import { AppServerClientError, createAppServerClient, type AppServerClient } from "@legioncode/sdk";
@@ -908,17 +909,29 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   useEffect(() => {
     if (!canBrowseWorktrees) setWorktreePickerScope(null);
   }, [canBrowseWorktrees]);
-  // A local grant never authorizes Cloud. Bind only the unique hosted
-  // repository match that switching location would actually open.
-  const cloudBinding = navigation.cloud.binding;
-  const cloudWorkspace = active && navigation.lists.selectedLocal
-    ? navigation.lists.localToCloud.get(navigation.lists.selectedLocal) : undefined;
-  const environments = useMemo(() => cloudBinding && cloudWorkspace && build ? {
+  // Use only the signed-in account's active Cloud projects. An unmatched
+  // folder keeps the last Cloud project visible by name in the submenu.
+  const { cloud, lists } = navigation;
+  const linkedProject = !projectless && lists.selectedLocal ? lists.localToCloud.get(lists.selectedLocal) : undefined;
+  const targetId = linkedProject ?? lists.selectedCloud ?? cloud.sessions.workspaceSelection?.workspaceId;
+  const cloudWorkspace = active && cloud.projectItems.find(item => item.id === targetId)?.id;
+  const cloudBinding = cloud.binding;
+  const cloudClient = useMemo(() => cloudBinding && cloudWorkspace && build
+    ? createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version })
+    : null, [cloudBinding, cloudWorkspace, build]);
+  const environments = cloudClient && cloudWorkspace ? {
     project: {
-      workspaceId: cloudWorkspace, scopeKey: JSON.stringify([cloudBinding, cloudWorkspace]),
-      client: createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version }),
+      client: cloudClient, workspaceId: cloudWorkspace, scopeKey: JSON.stringify([cloud.accountKey, cloudWorkspace]),
+      openSetup: async (chat: SetupChat) => {
+        await cloud.startSetup(chat);
+        navigation.open("cloud");
+      },
     },
-  } : undefined, [cloudBinding, cloudWorkspace, build]);
+  } : undefined;
+  const cloudProjects = cloudBinding ? {
+    items: cloud.projectItems, loading: cloud.sessions.loading,
+    onOpen: (id?: string) => navigation.open("cloud", id ? { kind: "project", id } : { kind: "picker" }),
+  } : undefined;
   const bootstrapError = workspaceBootstrapState.status === "error" ? workspaceBootstrapState.message : null;
   useEffect(() => {
     if (bootstrapError) setNotice({ message: bootstrapError, action: "bootstrap" });
@@ -970,7 +983,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     },
   } : undefined;
   const projectChoices = {
-    environments,
+    environments, cloudProjects,
     branchPicker,
     onNoProject: () => {
       if (!active || projectChangeUnavailableReason || creatingThread.current || workspaceCommand.current) return;
