@@ -1,9 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
-import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 import { CloudEnvironments } from "../workspace/CloudEnvironments.js";
 import { RepositoryCommands } from "../workspace/RepositoryCommands.js";
-import { CloudEnvironmentDetails } from "./CloudEnvironmentDetails.js";
 import { FolderGit2, GitBranch, RefreshCw } from "lucide-react";
 import { HostedWorkspaceConfigurationForm, type HostedWorkspaceConfigurationEditorProps } from "../workspace/HostedWorkspaceConfigurationEditor.js";
 import { useHostedWorkspaceConfiguration } from "../workspace/useHostedWorkspaceConfiguration.js";
@@ -13,10 +11,9 @@ export type Project = Omit<HostedWorkspaceConfigurationEditorProps, "onClose"> &
   client: HostedWorkspaceConfigurationEditorProps["client"] & Partial<Pick<AppServerClient, "initialize" | "getRepositoryContents" | "listRepositories">>;
 };
 
-export function CloudProjectSettings({ project, onAdd, status }: {
+export function CloudProjectSettings({ project, onAdd }: {
   project: Project;
   onAdd?: () => void;
-  status?: AppServerEnvironmentSnapshot;
 }) {
   const editor = useHostedWorkspaceConfiguration(project);
   const { configuration, branchConfirmed, branchState } = editor;
@@ -26,7 +23,9 @@ export function CloudProjectSettings({ project, onAdd, status }: {
     // Let the native dialog focus the editor's first control on open.
     if (open && dialog.current && !dialog.current.open) dialog.current.showModal();
   }, [open]);
-  return <PreferenceGroupView title="Cloud project">
+  return <>
+    <CloudEnvironments project={project} />
+    <PreferenceGroupView title="Cloud project">
     <div className="lc-catalog-row">
       <FolderGit2 size={18} aria-hidden />
       <div className="lc-connection-label" role="status">
@@ -58,14 +57,6 @@ export function CloudProjectSettings({ project, onAdd, status }: {
         source={{ owner: configuration.repository.owner, repo: configuration.repository.name, ref: configuration.selectedBranch }}
         read={project.client.getRepositoryContents} />
     </div>}
-    <div className="lc-catalog-row">
-      <div className="lc-connection-label">
-        <strong>Cloud environments</strong>
-        <small>Save repository setup and startup instructions for future chats.</small>
-      </div>
-      <CloudEnvironments project={project} />
-    </div>
-    {project.client.initialize && <CloudEnvironmentDetails check={project.client.initialize} initial={status} />}
     <dialog ref={dialog} aria-label="Cloud project settings"
       className="fixed inset-0 m-auto max-w-[min(42rem,94vw)] w-full bg-transparent text-zinc-100 backdrop:bg-black/70"
       onCancel={event => event.preventDefault()} onClose={() => setOpen(false)}>
@@ -78,5 +69,6 @@ export function CloudProjectSettings({ project, onAdd, status }: {
         }
       }} />}
     </dialog>
-  </PreferenceGroupView>;
+  </PreferenceGroupView>
+  </>;
 }

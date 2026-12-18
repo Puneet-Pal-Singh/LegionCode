@@ -32,7 +32,7 @@ export function EnvironmentSettings({ environment, onSelect, onClose }: {
   return <>
     {!local && environment.project ? <CloudProjectSettings
       key={JSON.stringify([environment.project.workspaceId, environment.project.scopeKey])}
-      project={environment.project} onAdd={choose} status={environment.status} />
+      project={environment.project} onAdd={choose} />
       : <PreferenceGroupView title="Current environment">
       <div className="lc-catalog-row">
         <Icon size={20} aria-hidden />

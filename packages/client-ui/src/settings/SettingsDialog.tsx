@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
+import { CloudEnvironmentDetails } from "./CloudEnvironmentDetails.js";
 import { EnvironmentSettings, type SettingsEnvironment } from "./EnvironmentSettings.js";
 import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountPanel } from "../account/AccountPanels.js";
@@ -78,6 +79,7 @@ function OpenSettings({
   const available = (section: SettingsSection): boolean => {
     switch (section) {
       case "environment": return environment?.kind === "local";
+      case "computer":
       case "cloud": return Boolean(environment || account);
       case "privacy":
       case "account": return Boolean(account);
@@ -104,6 +106,20 @@ function OpenSettings({
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
       {account && ["account", "privacy", "cloud", "git"].includes(section) && <AccountPanel section={section}
         onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
+      {section === "computer" && <>
+        <p className="mb-6 text-sm text-zinc-400">Each Cloud run starts in an isolated Linux workspace. Published environments restore the files you prepared there.</p>
+        {environment?.kind === "cloud" && environment.project?.client.initialize
+          ? <CloudEnvironmentDetails check={environment.project.client.initialize} initial={environment.status} />
+          : <div className="lc-catalog-row">Open a Cloud project to check the connection.</div>}
+        <div className="lc-catalog-row"><div className="lc-connection-label">
+          <strong>Included development tools</strong>
+          <small>Node.js 22, npm, TypeScript, Python 3, pip, GCC, Git, GitHub CLI, ripgrep and jq</small>
+        </div></div>
+        <div className="lc-catalog-row"><div className="lc-connection-label">
+          <strong>Workspace storage</strong>
+          <small>Install dependencies inside the checkout. System packages, home directories and running processes are outside the snapshot.</small>
+        </div><button type="button" className="lc-key-action" onClick={() => handleSectionSelect("cloud")}>Manage environments</button></div>
+      </>}
       {section === "cloud" && <>
         {environment?.kind === "cloud" ? <EnvironmentSettings environment={environment}
           onSelect={handleSectionSelect} onClose={onClose} /> : <div className="lc-catalog-row">
