@@ -1,5 +1,4 @@
 import {
-  ChatErrorNotice,
   ClientShellLoading,
   ConversationHero,
 } from "@legioncode/client-ui";
@@ -171,10 +170,7 @@ export function DesktopWorkspaceBootstrapHero({
   pendingProjectName,
   state,
   threadLoadState,
-  threadError,
-  onRetryThreads,
   onChoose,
-  onRetry,
   onRetryRetainedSelection,
   canRetry,
   showProjectChip = true,
@@ -184,10 +180,7 @@ export function DesktopWorkspaceBootstrapHero({
   pendingProjectName?: string | null;
   state: DesktopWorkspaceBootstrapState;
   threadLoadState: "loading" | "ready" | "error";
-  threadError: string | null;
-  onRetryThreads: () => void;
   onChoose: () => void;
-  onRetry: () => void;
   onRetryRetainedSelection?: () => void;
   canRetry: boolean;
   showProjectChip?: boolean;
@@ -205,7 +198,6 @@ export function DesktopWorkspaceBootstrapHero({
           {onRetryRetainedSelection ? "LegionCode couldn’t verify project access." :
             "Choose the original project folder to continue with your saved chats."}
         </p>
-        {threadError && <p role="alert" className="mt-2 text-sm text-red-400">{threadError}</p>}
         <button type="button" onClick={onRetryRetainedSelection ?? onChoose}
           className="mt-5 rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 hover:bg-white">
           {onRetryRetainedSelection ? "Retry" : "Choose folder"}
@@ -218,26 +210,6 @@ export function DesktopWorkspaceBootstrapHero({
     <ConversationHero projectName={workspace?.displayName} onProjectClick={onChoose} showProjectChip={showProjectChip}>
       {state.status === "connecting" || state.status === "loading" ? (
         <BootstrapLoading label={state.status === "connecting" ? "Connecting Desktop" : "Restoring workspace access"} />
-      ) : state.status === "error" ? (
-        <ChatErrorNotice
-          message={state.message}
-          remediation="Try loading the saved workspace again."
-          actionLabel="Retry"
-          onOpen={canRetry ? onRetry : undefined}
-        />
-      ) : onRetryRetainedSelection ? (
-        <ChatErrorNotice
-          message="Project access could not be confirmed."
-          actionLabel="Retry"
-          onOpen={canRetry ? onRetryRetainedSelection : undefined}
-        />
-      ) : workspace?.readiness === "ready" && (threadError || threadLoadState === "error") ? (
-        <ChatErrorNotice
-          message={threadError ?? "The local task list could not be loaded."}
-          remediation={threadError ? "Select an existing task or use New task to try again." : "Try loading the project's tasks again."}
-          actionLabel="Retry"
-          onOpen={!threadError && canRetry ? onRetryThreads : undefined}
-        />
       ) : workspace?.readiness === "ready" && threadLoadState === "loading" ? (
         <BootstrapLoading label="Loading conversation" />
       ) : null}

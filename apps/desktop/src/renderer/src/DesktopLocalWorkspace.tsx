@@ -30,6 +30,7 @@ import type {
 import { DesktopLocalPublicationReplySchema, type DesktopLocalPublicationScope } from "../../shared/local-publication";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
+import { DesktopWorkspaceToast, type WorkspaceNotice } from "./DesktopWorkspaceToast";
 import { DesktopSidebar } from "./DesktopSidebar";
 import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
 import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from "./desktop-workspace-access";
@@ -94,6 +95,23 @@ function createLocalPublication(scope: DesktopLocalPublicationScope): DesktopSav
   };
 }
 
+function workspaceAccessMessage(error: unknown): string {
+  if (!(error instanceof AppServerClientError) || !error.serverError) {
+    return "Couldn’t confirm folder access. Try again.";
+  }
+  const metadata = "metadata" in error.serverError ? error.serverError.metadata : undefined;
+  switch (metadata?.reason) {
+    case "protected_scope_overlap": return "Choose a project outside LegionCode’s application and data folders.";
+    case "repository_root_mismatch": return "Choose the root folder of the Git repository.";
+    case "metadata_identity_changed": return "The repository changed. Choose its original folder again.";
+    case "git_executable_unavailable": return "Git is unavailable. Install Git and try again.";
+  }
+  if (metadata?.nodeCode === "ENOENT") return "The folder couldn’t be found. Check its location.";
+  if (metadata?.nodeCode === "EACCES" || metadata?.nodeCode === "EPERM") return "Allow LegionCode to access this folder and try again.";
+  if ("operationCode" in error.serverError && error.serverError.operationCode === "workspace_grant_git_probe") return "Couldn’t verify this Git repository. Check Git and try again.";
+  return "Couldn’t open this folder. Check access and try again.";
+}
+
 function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: string }) {
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
@@ -117,7 +135,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [worktreePickerScope, setWorktreePickerScope] = useState<number | null>(null);
   const [workspaceUnconfirmed, setWorkspaceUnconfirmed] = useState(false);
-  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<WorkspaceNotice | null>(null);
+  const dismissNotice = useCallback(() => setNotice(null), []);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [threadLoadState, setThreadLoadState] =
     useState<ThreadLoadState>("loading");
@@ -174,7 +193,11 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const [pendingThreadSelections, setPendingThreadSelections] = useState(0);
   const [newDraftRequested, setNewDraftRequested] = useState(false);
   const drafts = useDesktopComposerDraft();
-  const [threadError, setThreadError] = useState<string | null>(null);
+  const [threadActionFailed, setThreadActionFailed] = useState(false);
+  function setThreadError(message: string | null) {
+    setThreadActionFailed(Boolean(message));
+    setNotice(message ? { message } : null);
+  }
   const [retainedSelectionRetry, setRetainedSelectionRetry] = useState<{
     client: AppServerClient;
     scope: number;
@@ -215,7 +238,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     pickerOpen: workspacePickerOpen,
     onScopeReset: () => {
       setWorkspaceUnconfirmed(false);
-      setWorkspaceError(null);
       setRetainedSelectionRetry(null);
       threadScope.current += 1;
       selectionRequest.current += 1;
@@ -383,7 +405,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       workspace?.readiness !== "ready" ||
       threadLoadState !== "ready" ||
       selectedThread || projectless ||
-      threadError || workspaceUnconfirmed ||
+      threadActionFailed || workspaceUnconfirmed ||
       pendingThreadSelections > 0 ||
       projects.intent ||
       workspacePickerOpen ||
@@ -408,7 +430,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     workspace?.readiness,
     threadLoadState,
     selectedThread,
-    threadError,
+    threadActionFailed,
     workspaceUnconfirmed,
     threads,
     drafts.hasUnboundDraft,
@@ -701,14 +723,12 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     onStart: (preserveProjectIntent) => {
       setRetainedSelectionRetry(null);
       if (!preserveProjectIntent) projects.clear();
-      setWorkspaceError(null);
+      dismissNotice();
     },
     onPicked: grantWorkspace,
-    onError: (request) => setWorkspaceError(
-      request && request !== "open-folder"
-        ? "Could not open the project. Check the repository and choose a new folder."
-        : "The folder could not be added. Choose it again to retry.",
-    ),
+    onError: (request) => setNotice(request && request !== "open-folder"
+      ? { message: "Couldn’t open the project. Check the repository and destination folder." }
+      : { message: "Couldn’t open the folder picker.", action: "folder" }),
   });
 
   async function grantWorkspace(selection: WorkspaceSelection): Promise<void> {
@@ -722,7 +742,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     setRetainedSelectionRetry(null);
     workspaceCommand.current = true;
     setWorkspaceBusy(true);
-    setWorkspaceError(null);
+    dismissNotice();
     const intent = projects.currentIntent.current;
     threadScope.current += 1;
     selectionRequest.current += 1;
@@ -741,6 +761,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       if (!isCurrent()) return;
       if (retainedSource && intent && retainedSource.workspaceId === intent.workspaceId) {
         setThreadError(null);
+        if (!projects.navigation?.projects.find(item => item.workspaceId === intent.workspaceId)?.displayName) {
+          setNotice({ message: "Couldn’t verify project access.", action: "selection" });
+        }
         setRetainedSelectionRetry({ client, scope: commandScope, selection: commandSelection, intent, source: retainedSource });
         return;
       }
@@ -757,12 +780,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           if (threadLoadState === "loading") void refreshThreads();
         }
       }
-      setWorkspaceError(
-        error instanceof AppServerClientError && error.code === "server_error" &&
-        (error.method === "workspace/grant" || error.method === "workspace/selectGrant") && error.serverError
-          ? error.message
-          : "Workspace access could not be confirmed.",
-      );
+      setNotice({ message: workspaceAccessMessage(error), action: intent ? undefined : "folder" });
       return;
     } finally {
       workspaceCommand.current = false;
@@ -774,7 +792,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       // The recovery view explains which folder is needed before the native
       // picker opens and retains the exact chat intent if the user cancels.
       if (intent?.action.kind === "create") await chooseWorkspace(true);
-      else if (!intent) setThreadError("This worktree no longer has saved access. Use Choose folder to restore it.");
+      else if (!intent) setNotice({ message: "Choose the worktree folder to restore access.", action: "folder" });
       return;
     }
     const granted = result.grant;
@@ -901,6 +919,15 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       client: createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version }),
     },
   } : undefined, [cloudBinding, cloudWorkspace, build]);
+  const bootstrapError = workspaceBootstrapState.status === "error" ? workspaceBootstrapState.message : null;
+  useEffect(() => {
+    if (bootstrapError) setNotice({ message: bootstrapError, action: "bootstrap" });
+    else if (projects.status === "error") setNotice({ message: "Couldn’t load local projects.", action: "projects" });
+    else if (threadLoadState === "error") setNotice({ message: "Couldn’t load chats for this project.", action: "threads" });
+    else setNotice(current => current?.action === "bootstrap" || current?.action === "projects" ||
+      current?.action === "threads" ? null : current);
+  }, [bootstrapError, projects.status, threadLoadState]);
+
   if (!build || !environment) {
     return <ClientShellLoading label="Loading Desktop" />;
   }
@@ -910,6 +937,18 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     platformLabel: build.platform === "darwin" ? "This Mac" : "This computer",
   };
   const pendingProject = projects.intent && projects.navigation?.projects.find(item => item.workspaceId === projects.intent?.workspaceId);
+  const canRetry = environment.status === "ready" && !workspaceBusy && !workspacePickerOpen && pendingThreadSelections === 0;
+  function retryNotice(action: NonNullable<WorkspaceNotice["action"]>) {
+    if (!canRetry) return;
+    dismissNotice();
+    switch (action) {
+      case "folder": void chooseWorkspace(Boolean(projects.intent)); break;
+      case "bootstrap": retryWorkspaceRead(); break;
+      case "threads": void refreshThreads(); break;
+      case "projects": void projects.refresh(); break;
+      case "selection": retryRetainedSelection?.(); break;
+    }
+  }
   const pendingAction = projects.intent?.action;
   const pendingChat = pendingAction?.kind === "open" ? sidebarThreads.find(item => item.id === pendingAction.threadId) : undefined;
   const projectChangeUnavailableReason = !sdkReady || environment.status !== "ready"
@@ -1006,6 +1045,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
 
   return (
     <>
+      {active && notice && (!notice.action || canRetry) && (
+        <DesktopWorkspaceToast notice={notice} onAction={retryNotice} onDismiss={dismissNotice} />
+      )}
       <ClientShell
         environment={environment.status === "ready" ? undefined : environment}
         onEnvironmentRetry={() => void window.desktop.restartEnvironment()}
@@ -1022,8 +1064,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               projects={projects.navigation?.projects}
               threads={sidebarThreads}
               selectedThreadId={selectedThread?.id ?? null}
-              loadState={workspaceBootstrapState.status === "error" ? "error" : projects.status}
-              threadError={pendingProject?.displayName ? null : threadError ?? (projects.status === "error" ? "The local project list could not be loaded." : null) ?? (!workspacePickerOpen ? workspaceError ?? (workspaceBootstrapState.status === "error" ? workspaceBootstrapState.message : null) : null)}
+              loadState={projects.status === "loading" && !bootstrapError ? "loading" : "ready"}
               canManageWorkspace={(id) => sdkReady && !workspaceBusy && Boolean(projects.navigation?.projects.some((project) => project.workspaceId === id))}
               onRemoveWorkspace={removeProject}
               onOpenSettings={(section = "general") => {
@@ -1247,12 +1288,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               pendingProjectName={pendingProject?.displayName}
               state={workspaceBootstrapState}
               threadLoadState={threadLoadState}
-              threadError={pendingProject ? workspaceError ?? threadError : threadError}
-              onRetryThreads={() => { if (sdkReady) void refreshThreads(); }}
               onChoose={projects.intent ? () => void chooseWorkspace(true) : openComposerProjectPicker}
-              onRetry={retryWorkspaceRead}
               onRetryRetainedSelection={retryRetainedSelection}
-              canRetry={environment.status === "ready" && !workspaceBusy && !workspacePickerOpen && pendingThreadSelections === 0}
+              canRetry={canRetry}
             >
               <DesktopComposer
                 workspaceBar={
