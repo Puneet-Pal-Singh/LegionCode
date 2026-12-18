@@ -9,7 +9,7 @@ import { CloudEnvironmentEditor, field, primary, repoName, secondary } from "./C
 
 export type EnvironmentProject = {
   client: Pick<AppServerClient, "readHostedWorkspaceConfiguration" | "updateHostedWorkspaceConfiguration"> &
-    Partial<Pick<AppServerClient, "listRepositories" | "listHostedWorkspaces" | "selectHostedWorkspace">>;
+    Partial<Pick<AppServerClient, "inspectCheckout" | "listRepositories" | "listHostedWorkspaces" | "selectHostedWorkspace">>;
   workspaceId: string;
   scopeKey: string;
   openSetup?: (chat: SetupChat) => Promise<void>;

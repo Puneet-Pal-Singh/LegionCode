@@ -1189,6 +1189,7 @@ function AppContent() {
                         sessionId={activeSession.id}
                       >
                         <AgentSetup
+                          sessionTitle={activeSession.name}
                           environmentProject={settingsProject}
                           draftRef={setupDraftReaderRef}
                           sessionId={activeSessionId}
