@@ -30,7 +30,7 @@ export function LegionCodeSources({
     if (current) onBrowse(null);
   }
 
-  return <div className="lc-source-group flex shrink-0 gap-1 rounded-xl @[30rem]:flex-col"
+  return <div className="lc-source-group flex shrink-0 items-center gap-1 rounded-xl @[30rem]:flex-col"
     data-expanded={open} onKeyDown={event => {
       if (disabled) return;
       const parent = event.target === trigger.current;
@@ -61,8 +61,8 @@ export function LegionCodeSources({
         if (!active || !providers.length) onBrowse(null);
         setExpanded(providers.length > 0);
       }}>
-      <LegionCodeMark className="size-5" />
-      {providers.length > 0 && <ChevronDown className={open ? "absolute bottom-0 right-0 rotate-180" : "absolute bottom-0 right-0"} size={10} aria-hidden />}
+      <LegionCodeMark className={providers.length ? "size-5 -translate-y-0.5" : "size-5"} />
+      {providers.length > 0 && <ChevronDown className="lc-source-chevron" size={10} aria-hidden />}
     </button>
     {open && <div id={id} role="group" aria-label="Connected providers" className="flex gap-1 @[30rem]:flex-col">
       {providers.map(({ providerId, displayName }) => {
