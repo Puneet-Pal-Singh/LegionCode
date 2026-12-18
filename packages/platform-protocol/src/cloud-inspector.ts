@@ -1,0 +1,39 @@
+import { z } from "zod";
+
+const coordinate = (max: number) => z.number().int().min(0).max(max);
+const pointer = z.object({
+  x: coordinate(1023), y: coordinate(767),
+  button: z.enum(["left", "right", "up", "down"]),
+}).strict();
+const key = z.object({
+  key: z.string().regex(/^(?:[ -~]|Return|Escape|BackSpace|Tab|Delete|Left|Right|Up|Down|Home|End|Page_Up|Page_Down)$/),
+  ctrl: z.boolean(),
+}).strict();
+export const CloudInspectionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("describe") }).strict(),
+  z.object({ kind: z.literal("changes"), index: coordinate(7), base: z.enum(["start", "head"]) }).strict(),
+  z.object({
+    kind: z.literal("desktop"),
+    viewer: z.string().uuid(),
+    action: z.enum(["open", "watch", "take", "release", "input"]),
+    events: z.array(z.union([pointer, key])).max(32),
+  }).strict(),
+]);
+const count = z.number().int().nonnegative();
+export const CloudInspectionResultSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("describe"),
+    name: z.string().max(80).optional(),
+    repositories: z.array(z.string().max(256)).max(8),
+  }).strict(),
+  z.object({
+    kind: z.literal("changes"), branch: z.string().max(256), base: z.string().regex(/^[0-9a-f]{40}$/),
+    additions: count, deletions: count, patch: z.string().max(200000), truncated: z.boolean(),
+  }).strict(),
+  z.object({
+    kind: z.literal("desktop"), frame: z.string().min(4).max(800000).regex(/^[A-Za-z0-9+/]+=*$/),
+    control: z.enum(["view", "mine", "busy"]),
+  }).strict(),
+]);
+export type CloudInspection = z.infer<typeof CloudInspectionSchema>;
+export type CloudInspectionResult = z.infer<typeof CloudInspectionResultSchema>;

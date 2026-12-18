@@ -4,7 +4,7 @@ import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, Harness
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse, type HarnessModelsRequest, type HarnessModelsResponse, type HarnessSelectionReadRequest, type HarnessSelectionResponse, type HarnessSelectRequest } from "@repo/platform-protocol";
 import { HarnessGenerateRequestSchema, type HarnessGenerateRequest, type HarnessGenerateResponse } from "@repo/platform-protocol";
 import { HarnessOpenCodeGoQuotaRequestSchema, type HarnessOpenCodeGoQuotaRequest, type HarnessOpenCodeGoQuotaResponse } from "@repo/platform-protocol";
-import { CheckoutListFilesParamsSchema, CheckoutReadParamsSchema } from "@legioncode/app-server/protocol";
+import { InspectionParamsSchema, CheckoutListFilesParamsSchema, CheckoutReadParamsSchema } from "@legioncode/app-server/protocol";
 import type { CheckoutListFilesResult, CheckoutReadFileResult } from "@legioncode/app-server/protocol";
 import type { BYOKPreference, BYOKPreferencesUpdateRequest, BYOKResolution, BYOKResolveRequest } from "@repo/shared-types";
 import type { DiffContent, GitBranchMutationResult, GitMutationErrorCode, GitMutationErrorMetadata, GitPullRequestMutationResult, GitPushMutationResult, GitStatusResponse } from "@repo/shared-types";
@@ -281,6 +281,7 @@ export type AppServerClient = {
   getLatestEditArtifactReviewSource(params: { runId: string; sessionId?: string; identity: EditArtifactIdentity }): Promise<ArtifactReviewLookupResult>;
   getEditArtifactReviewSourceByMessage(params: { runId: string; assistantMessageId: string; identity: EditArtifactIdentity }): Promise<ArtifactReviewLookupResult>;
   getEditArtifactDiff(params: { artifactId: string; path: string; identity: EditArtifactIdentity }): Promise<EditArtifactDiffResponse>;
+  inspectCheckout(params: z.input<typeof InspectionParamsSchema>): Promise<import("@repo/platform-protocol").CloudInspectionResult>;
   listCheckoutFiles(params: z.input<typeof CheckoutListFilesParamsSchema>): Promise<CheckoutListFilesResult>;
   readCheckoutFile(params: z.input<typeof CheckoutReadParamsSchema>): Promise<CheckoutReadFileResult>;
   listGitComparisonRefs(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]):
@@ -632,6 +633,9 @@ export function createAppServerClient(
       method: "artifact/diff",
       params: { artifactId, path, ...identity },
     }, AppServerResultSchemas["artifact/diff"]),
+    inspectCheckout: (params) => request(options, {
+      method: "checkout/inspect", params: InspectionParamsSchema.parse(params),
+    }, AppServerResultSchemas["checkout/inspect"]),
     listCheckoutFiles: (params) => request(options, {
       method: "checkout/listFiles", params: CheckoutListFilesParamsSchema.parse(params),
     }, AppServerResultSchemas["checkout/listFiles"]),
