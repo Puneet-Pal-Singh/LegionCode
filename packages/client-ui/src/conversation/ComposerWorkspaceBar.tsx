@@ -72,7 +72,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const closeMenu = useCallback(() => { setOpenScope(null); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
   const menuStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
-    align: "auto", placement: "above", keepTriggerVisible: true, preferredWidth: environments && submenu ? 608 : 280,
+    align: "auto", placement: "below", keepTriggerVisible: true, preferredWidth: environments && submenu ? 608 : 280,
   });
   useOutsideDismiss(rootRef, isOpen, closeMenu, {
     additionalRefs: insideRefs,
@@ -182,7 +182,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       {props.branchControl}
       {isOpen && typeof document !== "undefined" ? createPortal(
         <div ref={panelRef} id={menuId} role="menu" aria-label="Work in" tabIndex={-1}
-          className="fixed z-50 grid items-end gap-1 overflow-y-auto sm:grid-flow-col sm:auto-cols-fr" style={menuStyle} onKeyDown={handleMenuKeyDown}>
+          className="fixed z-50 grid items-start gap-1 overflow-y-auto sm:grid-flow-col sm:auto-cols-fr" style={menuStyle} onKeyDown={handleMenuKeyDown}>
           <div className="ui-surface-popover min-w-0 p-1.5">
           <label className="mx-2 mb-1 flex items-center gap-2 border-b border-white/10 py-2 text-zinc-400">
             <Search size={15} /><input type="search" className="min-w-0 flex-1 bg-transparent text-sm outline-none" placeholder="Work in" aria-label="Search locations"
