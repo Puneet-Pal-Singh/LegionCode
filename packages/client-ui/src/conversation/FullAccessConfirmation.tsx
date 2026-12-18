@@ -1,6 +1,6 @@
 import { useEffect, useRef, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { Folder, Globe2, ShieldAlert, Terminal } from "lucide-react";
+import { Folder, Globe2, TriangleAlert, Terminal } from "lucide-react";
 
 interface FullAccessConfirmationProps {
   environmentKind?: "hosted" | "local";
@@ -70,10 +70,10 @@ export function FullAccessConfirmation({
       className="fixed inset-0 z-[60] flex h-dvh items-center justify-center overflow-y-auto bg-black/70 p-4 text-left"
       data-testid="full-access-confirmation"
     >
-      <section className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto rounded-2xl border border-zinc-700/80 bg-zinc-950 p-5 text-zinc-100 shadow-2xl shadow-black/50 sm:p-6">
+      <section className="max-h-[calc(100dvh-2rem)] w-full max-w-[490px] overflow-y-auto rounded-3xl border border-white/10 bg-[#232323] p-5 text-zinc-100 shadow-2xl shadow-black/50 sm:p-6">
         <div className="flex items-start gap-3">
-          <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-amber-400/20 bg-amber-400/10 text-amber-300">
-            <ShieldAlert size={19} aria-hidden="true" />
+          <span className="mt-0.5 shrink-0">
+            <TriangleAlert size={19} aria-hidden="true" />
           </span>
           <div>
             <h2
@@ -93,54 +93,56 @@ export function FullAccessConfirmation({
           </div>
         </div>
 
-        <ul className="mt-5 divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-900/40">
+        <ul className="mt-5 divide-y divide-white/10 rounded-2xl bg-white/5">
           <li className="flex items-center gap-3 px-3.5 py-3 text-sm text-zinc-200">
             <Folder
-              size={16}
-              className="shrink-0 text-sky-300"
+              size={20}
+              className="shrink-0 text-sky-400 fill-sky-400/40"
               aria-hidden="true"
             />
             <span>
               <span className="block font-medium">Files and folders</span>
-              <span className="mt-0.5 block text-xs text-zinc-500">
-                Read and edit project files in this workspace
+              <span className="mt-0.5 block text-xs text-zinc-400">
+                Read, modify or delete files in the workspace
               </span>
             </span>
           </li>
           <li className="flex items-center gap-3 px-3.5 py-3 text-sm text-zinc-200">
             <Terminal
-              size={16}
-              className="shrink-0 text-emerald-300"
+              size={20}
+              className="shrink-0 text-zinc-200"
               aria-hidden="true"
             />
             <span>
               <span className="block font-medium">Terminal commands</span>
-              <span className="mt-0.5 block text-xs text-zinc-500">
-                Run commands in the workspace environment
+              <span className="mt-0.5 block text-xs text-zinc-400">
+                Run programs and install dependencies
               </span>
             </span>
           </li>
           <li className="flex items-center gap-3 px-3.5 py-3 text-sm text-zinc-400">
             <Globe2
-              size={16}
-              className="shrink-0 text-violet-300"
+              size={20}
+              className="shrink-0 text-cyan-400"
               aria-hidden="true"
             />
             <span>
               <span className="block font-medium text-zinc-200">
-                Network and integrations
+                Internet and connected apps
               </span>
-              <span className="mt-0.5 block text-xs text-zinc-500">
-                Tool-specific approvals still apply to integrations and web searches.
+              <span className="mt-0.5 block text-xs text-zinc-400">
+                Tool-specific approvals still apply to integrations and web
+                searches.
               </span>
             </span>
           </li>
         </ul>
 
-        <p className="mt-3 text-xs leading-5 text-zinc-500">
+        <p className="mt-3 text-xs leading-5 text-zinc-400">
+          Untrusted instructions could cause data loss or exposure.{" "}
           {environmentKind === "local"
             ? "Local commands run with your macOS account’s filesystem and network access. The selected workspace folder does not confine those commands."
-            : "Workspace access controls still apply. This does not grant access to files on your computer."}
+            : "Cloud workspace restrictions still apply. Your computer stays separate."}
         </p>
 
         <div className="mt-6 flex justify-end gap-2">
@@ -155,9 +157,9 @@ export function FullAccessConfirmation({
           <button
             type="button"
             onClick={onConfirm}
-            className="rounded-full border border-rose-700/70 bg-rose-950/80 px-4 py-2 text-sm font-semibold text-rose-100 transition hover:border-rose-600 hover:bg-rose-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400"
+            className="inline-flex items-center gap-2 rounded-full bg-red-400/15 px-5 py-2 text-sm font-medium text-red-400 transition hover:bg-red-400/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400"
           >
-            Turn on Full access
+            <TriangleAlert size={15} aria-hidden="true" /> Confirm
           </button>
         </div>
       </section>
