@@ -33,8 +33,14 @@ export function createDiffContentReader(patch: string): (path: string) => DiffCo
   };
 }
 
+/** Parse a bounded multi-file patch when the server supplies no separate file list. */
+export function readPatchDiffs(patch: string): DiffContent[] {
+  return splitFilePatches(patch).map(toDiffContent);
+}
+
 function toDiffContent(filePatch: FilePatch): DiffContent {
   const lines = filePatch.text.split(/\r?\n/u);
+  if (lines.at(-1) === "") lines.pop();
   return {
     oldPath: filePatch.oldPath,
     newPath: filePatch.newPath,
@@ -108,7 +114,8 @@ function readPathLine(
   if (!line || line === `${prefix}/dev/null`) {
     return null;
   }
-  return stripQuotedPath(line.slice(prefix.length), gitPrefix);
+  // Git terminates an unquoted filename containing spaces with a tab.
+  return stripQuotedPath(line.slice(prefix.length).replace(/\t$/u, ""), gitPrefix);
 }
 
 function stripQuotedPath(value: string, gitPrefix: string): string {

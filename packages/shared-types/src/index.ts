@@ -36,7 +36,7 @@ export {
   type InternalRuntimeEventEnvelope,
 } from "./runtime-events.js";
 
-export { buildDiffContentFromPatch, createDiffContentReader } from "./git-diff-patch.js";
+export { buildDiffContentFromPatch, createDiffContentReader, readPatchDiffs } from "./git-diff-patch.js";
 export {
   buildGitStatusResponse,
   toSharedFileStatus,
