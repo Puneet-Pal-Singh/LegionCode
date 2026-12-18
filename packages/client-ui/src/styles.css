@@ -241,8 +241,6 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   background: var(--lc-color-background);
 }
 
-.web-workspace-frame { --lc-workspace-header-height: 4rem; }
-
 .lc-workspace-sidebar {
   position: fixed;
   z-index: 80;
@@ -328,6 +326,25 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
   border-right: 1px solid var(--lc-color-border);
   background: var(--lc-color-background);
   color: var(--lc-color-text-secondary);
+}
+
+.lc-thread-sidebar :is(.lc-thread-title, .lc-thread-section-toggle, .lc-account-trigger) {
+  font: 400 var(--lc-text-body)/1.5 var(--lc-font-sans);
+}
+
+.lc-thread-sidebar .lc-account-trigger {
+  color: var(--color-zinc-300);
+}
+
+.lc-thread-sidebar .lc-account-trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--lc-color-surface-elevated);
+  color: var(--lc-color-text-primary);
+}
+
+.lc-thread-sidebar [role="option"][aria-selected="true"]:not(:focus-visible) {
+  background: rgb(var(--lc-composer-rgb));
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 7%);
+  color: var(--lc-color-text-primary);
 }
 
 .lc-thread-sidebar-header { display: flex; height: 3.5rem; flex: 0 0 auto; align-items: center; padding: 0 1rem; }
