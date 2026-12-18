@@ -135,45 +135,22 @@ export function useProviderStore(
   }, [store]);
 
   useEffect(() => {
-    if (sessionId) store.setActiveSessionId(sessionId);
-  }, [sessionId, store]);
-
-  useEffect(() => {
+    // Only the authenticated workspace binding owns the transport scope.
+    // Chat consumers can have a locally generated run ID before admission.
     if (workspaceIdOverride === undefined) return;
-    const needsBootstrap = store.setActiveWorkspaceId(workspaceIdOverride);
+    const workspaceChanged = store.setActiveWorkspaceId(workspaceIdOverride);
     if (!workspaceIdOverride) return;
     if (sessionId) store.setActiveSessionId(sessionId);
-    if (isCanonicalRunId(runId)) {
-      store.setActiveRunId(runId);
-    } else if (runId === null) {
-      store.clearActiveRunId();
-    }
-    if (needsBootstrap) {
+    const needsRunBootstrap = isCanonicalRunId(runId)
+      ? store.setActiveRunId(runId)
+      : false;
+    if (runId === null) store.clearActiveRunId();
+    if (workspaceChanged || needsRunBootstrap) {
       store.bootstrap().catch((error) => {
         console.error("[provider/store] bootstrap failed", error);
       });
     }
   }, [runId, sessionId, store, workspaceIdOverride]);
-
-  useEffect(() => {
-    if (workspaceIdOverride === null) return;
-    if (store.getActiveWorkspaceId() === null) return;
-    if (runId === null) {
-      store.clearActiveRunId();
-      return;
-    }
-    if (!isCanonicalRunId(runId)) {
-      return;
-    }
-
-    const needsBootstrap = store.setActiveRunId(runId);
-
-    if (needsBootstrap) {
-      store.bootstrap().catch((error) => {
-        console.error("[provider/store] bootstrap failed", error);
-      });
-    }
-  }, [runId, store, workspaceIdOverride]);
 
   const bootstrap = useCallback(() => store.bootstrap(), [store]);
   const connectCredential = useCallback(

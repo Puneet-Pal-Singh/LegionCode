@@ -390,10 +390,9 @@ function AppContent() {
   );
 
 
-  const providerScopeSession = activeSession ?? sessions[0] ?? null;
   const providerScopeRunId =
-    providerScopeSession?.activeRunId ??
-    providerScopeSession?.latestRunId ??
+    activeSession?.activeRunId ??
+    activeSession?.latestRunId ??
     undefined;
   const authenticatedUserId = user?.id;
   const {
@@ -410,16 +409,21 @@ function AppContent() {
     ? { workspaceId: harnessWorkspace.data, environmentId: handshake.environmentId }
     : null;
 
-  const providerScopeWorkspaceId = providerScopeSession
-    ? providerScopeSession.id === activeSession?.id &&
-      sessionWorkspaceContext?.sessionId === providerScopeSession.id
-      ? sessionWorkspaceContext.workspaceStatus === "active"
-        ? sessionWorkspaceContext.workspaceId
-        : null
-      : providerScopeSession.workspaceId
-    : workspaceSelectionIsResolved
-      ? (ownedWorkspaceSelection?.workspaceId ?? null)
-      : undefined;
+  // Brain authorizes an unbound draft against the current owned selection.
+  // A bound or archived conversation must never borrow that setup scope.
+  const selectedWorkspaceId = workspaceSelectionIsResolved && !workspaceSelectionError && harnessWorkspace.success
+    ? harnessWorkspace.data : null;
+  const usesSetupScope = !activeSession || (
+    activeSession.repository === null && activeSession.workspaceId === null &&
+    !activeSession.threadId && !providerScopeRunId &&
+    !sessionWorkspaceContext?.workspaceId && !sessionWorkspaceContext?.workspaceStatus
+  );
+  const providerScopeWorkspaceId = usesSetupScope
+    ? workspaceSelectionIsResolved ? selectedWorkspaceId : undefined
+    : sessionWorkspaceContext?.workspaceStatus === "archived"
+      ? null
+      // The first admission can bind the session before its draft context is re-read.
+      : sessionWorkspaceContext?.workspaceId ?? activeSession.workspaceId ?? null;
   // Agent setup and handoffs must agree on the selected workspace, even while a session is changing.
   const settingsScope = harnessScope?.workspaceId === providerScopeWorkspaceId ? harnessScope : null;
   // Keep a valid editor mounted while its acknowledged save refreshes the project list.
@@ -428,7 +432,7 @@ function AppContent() {
     ? { client: hostedContext.client, workspaceId: harnessWorkspace.data,
         scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection,
         openSetup: async ({ sessionId, title, prompt, repository, workspaceId, selection }: SetupChat) => {
-          if (workspaceId === providerScopeWorkspaceId) inheritComposerSelection(sessionId);
+          inheritComposerSelection(sessionId, workspaceId);
           setSetupDrafts(current => ({ ...current, [sessionId]: { task: prompt, imageAttachments: [], productMode: "ask_always", setupLaunch: createSetupLaunch(prompt, repository) } }));
           await createSession(title, repository, undefined, workspaceId, sessionId);
           if (selection) {
@@ -450,9 +454,9 @@ function AppContent() {
   const { credentials } = useProviderStore(
     isAuthenticated ? providerScopeRunId : undefined,
     isAuthenticated
-      ? (providerScopeSession?.id ?? setupSession?.id)
+      ? (activeSession?.id ?? setupSession?.id)
       : undefined,
-    isAuthenticated ? providerScopeWorkspaceId : undefined,
+    verifiedUserId ? providerScopeWorkspaceId ?? null : null,
   );
 
 
@@ -706,7 +710,7 @@ function AppContent() {
           workspaceId,
         );
         if (draft) {
-          inheritComposerSelection(sessionId);
+          inheritComposerSelection(sessionId, workspaceId);
           setSetupDrafts((current) => ({
             ...current,
             [sessionId]: copySetupDraft(draft),
@@ -727,10 +731,12 @@ function AppContent() {
     }
   };
 
-  const inheritComposerSelection = (sessionId: string) => {
+  const inheritComposerSelection = (sessionId: string, destinationWorkspaceId: string | null) => {
+    if (!destinationWorkspaceId || destinationWorkspaceId !== providerScopeWorkspaceId) return;
     const sourceId = activeSession?.id ?? setupSession?.id;
-    if (sourceId)
-      ProviderStore.getInstance().copySessionSelection(sourceId, sessionId);
+    const providers = ProviderStore.getInstance();
+    if (sourceId && providers.getActiveWorkspaceId() === destinationWorkspaceId)
+      providers.copySessionSelection(sourceId, sessionId);
   };
 
   const handleChooseExistingProject = (
@@ -745,7 +751,7 @@ function AppContent() {
     const sessionId = await createSession("New chat", null);
     setShowRepoPicker(false);
     clearContext();
-    inheritComposerSelection(sessionId);
+    inheritComposerSelection(sessionId, selectedWorkspaceId);
     setSetupDrafts((current) => ({
       ...current,
       [sessionId]: copySetupDraft(draft),
@@ -912,7 +918,7 @@ function AppContent() {
       selectedBranch,
     );
     if (projectPickerDraftRef.current) {
-      inheritComposerSelection(sessionId);
+      inheritComposerSelection(sessionId, selection.workspaceId);
       const draft = projectPickerDraftRef.current;
       setSetupDrafts((current) => ({ ...current, [sessionId]: draft }));
       projectPickerDraftRef.current = undefined;
@@ -1013,7 +1019,7 @@ function AppContent() {
         }
         topBar={
           <>
-            {!providerScopeSession && workspaceSelectionError ? (
+            {usesSetupScope && workspaceSelectionError ? (
               <div className="border-b border-amber-500/20 bg-amber-500/10 px-4 py-2">
                 <ChatErrorNotice
                   message="Workspace setup could not be loaded."
@@ -1266,7 +1272,7 @@ function AppContent() {
                         null,
                         config.mode,
                       );
-                      inheritComposerSelection(sessionId);
+                      inheritComposerSelection(sessionId, selectedWorkspaceId);
                       clearContext();
                       setSetupDrafts((current) => ({
                         ...current,

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useForegroundRefresh } from "@legioncode/client-ui";
 import {
   listWorkspaces,
   type WorkspaceSelection,
@@ -31,18 +32,17 @@ export function useOwnedWorkspaceSelection(userId: string | undefined) {
     };
   }, [account, revision]);
 
-  useEffect(() => {
+  const readSelection = useCallback(async (signal?: AbortSignal) => {
     if (!userId) return;
-    const controller = new AbortController();
     const requestId = ++requestIdRef.current;
-    const isCurrent = () => !controller.signal.aborted &&
+    const isCurrent = () => !signal?.aborted &&
       requestId === requestIdRef.current && activeAccountRef.current === account;
-    void Promise.resolve().then(() => listWorkspaces(controller.signal))
+    await Promise.resolve().then(() => listWorkspaces(signal))
       .then((response) => {
         if (!isCurrent()) return;
         const selection = response.selection;
         const ownedAndActive = selection !== null && response.workspaces.some(
-          ({ selected, workspace }) => selected &&
+          ({ selected, workspace }) => selected && workspace.userId === userId &&
             workspace.id === selection.workspaceId && workspace.status === "active",
         );
         setRead({
@@ -63,8 +63,16 @@ export function useOwnedWorkspaceSelection(userId: string | undefined) {
           error: error instanceof Error ? error.message : String(error),
         }));
       });
-    return () => controller.abort();
   }, [account, revision, userId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void readSelection(controller.signal);
+    return () => controller.abort();
+  }, [readSelection]);
+
+  const refresh = useCallback(() => readSelection(), [readSelection]);
+  useForegroundRefresh({ enabled: Boolean(userId), refresh });
 
   const recordSelection = useCallback((selection: WorkspaceSelection) => {
     if (!account.userId || activeAccountRef.current !== account) return;
