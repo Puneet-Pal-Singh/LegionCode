@@ -2,7 +2,7 @@ import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useM
 import { Cloud, FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { CloudInspection, CloudInspectionResult } from "@repo/platform-protocol";
-import { SectionHeading, summaryActionClass, summaryRowClass } from "./SummaryRows.js";
+import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, summarySectionsClass } from "./SummaryRows.js";
 import { CloudDesktop } from "./CloudDesktop.js";
 
 const ChangesReview = lazy(() => import("./CloudChangesReview.js"));
@@ -76,7 +76,7 @@ export function InspectionMenu({ close, settings, children, branch, environment 
   if (!controller) return null;
   const repos = data?.repositories.length ? data.repositories : controller.preview ? [] : [controller.repository];
   const row = summaryRowClass + " " + summaryActionClass;
-  return <div className="space-y-2.5">
+  return <div className={summarySectionsClass}>
     {repos.length > 0 && <section>
       <SectionHeading>Changes</SectionHeading>
       {repos.map((fullName, index) => {
@@ -86,27 +86,27 @@ export function InspectionMenu({ close, settings, children, branch, environment 
         return <button type="button" key={fullName} title={fullName}
           className={row + (controller.selected === index ? " bg-white/10" : "")}
           onClick={() => { controller.show(index, fullName); close(); }}>
-          <GitBranch size={15} /><span className="min-w-0 flex-1 truncate">{name}{ref && " · " + ref}</span>
+          <GitBranch className={summaryIconClass} /><span className="min-w-0 flex-1 truncate">{name}{ref && " · " + ref}</span>
           {stats && !stats.truncated && <Totals stats={stats} />}
         </button>;
       })}
     </section>}
-    {failed && <p role="alert" className="text-xs text-zinc-400">Could not load environment repositories.</p>}
+    {failed && <p role="alert" className="px-2.5 py-1 text-[12px] text-zinc-400">Could not load environment repositories.</p>}
     {children}
     <section>
       <SectionHeading>Environment</SectionHeading>
       <button type="button" className={row} onClick={settings} disabled={!settings}>
-        <Cloud size={16} /><span className="truncate">{data?.name || (data?.repositories.length ? environment : "Default environment")}</span>
+        <Cloud className={summaryIconClass} /><span className="truncate">{data?.name || (data?.repositories.length ? environment : "Default environment")}</span>
       </button>
       {repos.length > 0 && <button type="button" className={row} onClick={() => { controller.show(null, "Desktop"); close(); }}>
-        <Monitor size={16} />Desktop{controller.preview && <span className="text-zinc-400">Setup preview</span>}
+        <Monitor className={summaryIconClass} />Desktop{controller.preview && <span className="truncate text-[12px] text-zinc-400">Setup preview</span>}
       </button>}
     </section>
   </div>;
 }
 
 function Totals({stats}: {stats: Stats}) {
-  return <span className="flex gap-1 tabular-nums"><span className="text-green-400">+{stats.additions}</span><span className="text-red-400">−{stats.deletions}</span></span>;
+  return <span className="flex shrink-0 gap-1 text-[12px] tabular-nums"><span className="text-green-400">+{stats.additions}</span><span className="text-red-400">−{stats.deletions}</span></span>;
 }
 
 function InspectorPanel({panel, inspect, preview, close, remember}: {
