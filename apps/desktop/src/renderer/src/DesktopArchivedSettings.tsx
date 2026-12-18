@@ -33,20 +33,17 @@ export function DesktopArchivedSettings({
       };
     }
     setLoading(true);
-    void Promise.all([client.getWorkspaceGrant(), client.listThreads()])
-      .then(([workspace, result]) => {
+    void client.listLocalWorkspaceProjects()
+      .then(({ projects, threads }) => {
         if (active.current !== scope) return;
-        const archived = result.filter(
-          (thread) =>
-            thread.status === "archived" &&
-            thread.workspaceId === workspace?.workspaceId,
-        );
+        const names = new Map(projects.map((project) => [project.workspaceId, project.displayName]));
+        const archived = threads.filter((thread) => thread.status === "archived");
         setThreads(archived);
         setRows(
           archived.map((thread) => ({
             id: thread.id,
             name: thread.title,
-            repository: workspace?.displayName,
+            repository: names.get(thread.workspaceId) ?? "Unlinked local folder",
             archivedAt: thread.archivedAt,
             updatedAt: thread.updatedAt,
           })),
@@ -55,7 +52,7 @@ export function DesktopArchivedSettings({
       .catch(() => {
         if (active.current === scope)
           setError(
-            "Archived tasks could not be loaded. Restore workspace access and reopen settings.",
+            "Archived tasks could not be loaded. Reopen settings to try again.",
           );
       })
       .finally(() => {
@@ -86,7 +83,7 @@ export function DesktopArchivedSettings({
         } catch {
           if (active.current === scope)
             setError(
-              "Task could not be unarchived. Restore workspace access and retry.",
+              "Task could not be unarchived. Try again.",
             );
           throw new Error("Task could not be unarchived.");
         }
