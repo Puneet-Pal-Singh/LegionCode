@@ -67,12 +67,12 @@ export function FullAccessConfirmation({
       onClick={(event) => {
         if (event.target === event.currentTarget) onCancel();
       }}
-      className="fixed inset-0 z-[60] flex h-dvh items-center justify-center overflow-y-auto bg-black/70 p-4 text-left"
+      className="fixed inset-0 z-[60] flex h-dvh items-center justify-center ui-overlay overflow-y-auto p-4 text-left"
       data-testid="full-access-confirmation"
     >
-      <section className="max-h-[calc(100dvh-2rem)] w-full max-w-[490px] overflow-y-auto rounded-3xl border border-white/10 bg-[#232323] p-5 text-zinc-100 shadow-2xl shadow-black/50 sm:p-6">
+      <section className="max-h-[calc(100dvh-2rem)] w-full max-w-[490px] overflow-y-auto ui-surface-modal p-5 sm:p-6">
         <div className="flex items-start gap-3">
-          <span className="mt-0.5 shrink-0">
+          <span className="mt-0.5 shrink-0 text-orange-400">
             <TriangleAlert size={19} aria-hidden="true" />
           </span>
           <div>
@@ -93,7 +93,7 @@ export function FullAccessConfirmation({
           </div>
         </div>
 
-        <ul className="mt-5 divide-y divide-white/10 rounded-2xl bg-white/5">
+        <ul className="ui-surface-section mt-5 divide-y divide-zinc-800">
           <li className="flex items-center gap-3 px-3.5 py-3 text-sm text-zinc-200">
             <Folder
               size={20}
