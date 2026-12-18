@@ -67,7 +67,7 @@ export function FullAccessConfirmation({
       onClick={(event) => {
         if (event.target === event.currentTarget) onCancel();
       }}
-      className="fixed inset-0 z-[60] flex h-dvh items-center justify-center ui-overlay overflow-y-auto p-4 text-left"
+      className="fixed inset-0 z-[60] flex items-center justify-center ui-overlay overflow-y-auto p-4 text-left"
       data-testid="full-access-confirmation"
     >
       <section className="max-h-[calc(100dvh-2rem)] w-full max-w-[490px] overflow-y-auto ui-surface-modal p-5 sm:p-6">

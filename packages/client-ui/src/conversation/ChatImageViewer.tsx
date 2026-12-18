@@ -35,7 +35,7 @@ export function ChatImageViewer({ images, index, onSelect, onClose }: {
     <dialog
       ref={dialog}
       aria-label={`Image preview: ${image.name}`}
-      className="fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none bg-zinc-950/95 p-0 text-zinc-100 backdrop:bg-black/60"
+      className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none bg-zinc-950/95 p-0 text-zinc-100 backdrop:bg-black/60"
       onCancel={onClose}
       onKeyDown={(event) => {
         event.stopPropagation();

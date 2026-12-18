@@ -221,9 +221,9 @@ function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
       : <div>{!modal && status}{list}</div>}
     {modal && createPortal(<dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
       aria-label="Cloud environments" className={sidebar
-        ? "fixed inset-y-0 left-auto right-0 m-0 flex h-dvh max-h-dvh max-w-full flex-col border-l border-white/10 bg-zinc-950 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/25"
+        ? "fixed inset-y-0 left-auto right-0 m-0 flex h-full max-h-full max-w-full flex-col border-l border-white/10 bg-zinc-950 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/25"
         : "fixed inset-0 m-auto max-h-[90dvh] w-[min(36rem,94vw)] overflow-auto rounded-3xl border border-white/10 bg-zinc-900 p-6 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/60"}
-      style={sidebar ? { width: expanded ? "100vw" : "min(38rem,100vw)" } : undefined}>
+      style={sidebar ? { width: expanded ? "100%" : "min(38rem,100%)" } : undefined}>
       <div className={sidebar ? "flex items-center gap-2 border-b border-white/10 px-5 py-3" : "mb-3 flex items-center justify-between"}>
         <h2 className="mr-auto text-lg font-medium">{sidebar ? "Cloud environment" : picking && editor ? "" : "Cloud environments"}</h2>
         {sidebar && <button type="button" className="rounded-lg p-1.5 hover:bg-white/10" aria-label={expanded ? "Collapse environment" : "Expand environment"}

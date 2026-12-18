@@ -104,7 +104,7 @@ function RedirectToAgents({ target }: { target: string }) {
   }, [target]);
 
   return (
-    <div className="flex h-screen w-screen items-center justify-center bg-black text-sm text-zinc-500">
+    <div className="flex h-full w-full items-center justify-center bg-black text-sm text-zinc-500">
       Opening LegionCode agents...
     </div>
   );
