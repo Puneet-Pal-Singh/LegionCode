@@ -5,7 +5,7 @@ import type { WorkspaceId } from "@repo/platform-protocol";
 import type { DiffContent, GitStatusReady } from "@repo/shared-types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopReview, type DesktopReviewProps } from "./DesktopReview";
-import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "./DesktopReviewPresentation";
+import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "@legioncode/client-ui/review";
 
 type GitReviewClient = Pick<AppServerClient, "getGitStatus" | "getGitDiff" | "listGitComparisonRefs">;
 type WorkspaceRead = { git: GitStatusReady } | { error: string };

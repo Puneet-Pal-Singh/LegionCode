@@ -7,6 +7,8 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./review": "./src/review/DesktopReviewPresentation.tsx",
+    "./diff-surface": "./src/review/DesktopDiffSurface.tsx",
     "./styles.css": "./src/styles.css"
   },
   "scripts": {

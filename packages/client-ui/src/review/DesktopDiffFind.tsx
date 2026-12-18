@@ -2,7 +2,7 @@ import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import { useDeferredValue, useMemo, useRef, useState } from "react";
 import type { DiffContent } from "@repo/shared-types";
 import type { AnnotationSide } from "@pierre/diffs";
-import { hideWhitespaceOnlyChanges } from "./desktop-diff-display";
+import { hideWhitespaceOnlyChanges } from "./desktop-diff-display.js";
 
 export type SearchableDiff = {
   path: string;

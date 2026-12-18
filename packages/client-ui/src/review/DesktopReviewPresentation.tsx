@@ -1,24 +1,36 @@
-import {
-  ReviewFileStack,
-  ReviewPanelLayout,
-  useChangesPanelViewState,
-  useDevicePreferences,
-  type ReviewCommentContext,
-} from "@legioncode/client-ui";
+import { ReviewFileStack } from "./ReviewFileStack.js";
+import { ReviewPanelLayout } from "./ReviewPanelLayout.js";
+import { useChangesPanelViewState } from "./useChangesPanelViewState.js";
+import { useDevicePreferences } from "../settings/devicePreferences.js";
+import type { ReviewCommentContext } from "./reviewComments.js";
 import type { DiffContent, FileStatus } from "@repo/shared-types";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { DesktopRightPanelControls } from "./DesktopRightPanel";
-import { DesktopChangesToolbar, type DesktopReviewScopeControls } from "./DesktopChangesToolbar";
-import type { DesktopComparisonControls } from "./DesktopComparisonRefPicker";
-import { DesktopChangedFilesTree } from "./DesktopChangedFilesTree";
-import { isReviewTestFile } from "./desktop-diff-display";
-import type { DiffCommentThread } from "./DesktopDiffComment";
-import { useDesktopDiffFind, type SearchableDiff } from "./DesktopDiffFind";
+import { DesktopChangesToolbar, type DesktopReviewScopeControls } from "./DesktopChangesToolbar.js";
+import type { DesktopComparisonControls } from "./DesktopComparisonRefPicker.js";
+import { DesktopChangedFilesTree } from "./DesktopChangedFilesTree.js";
+import { isReviewTestFile } from "./desktop-diff-display.js";
+import type { DiffCommentThread } from "./DesktopDiffComment.js";
+import { useDesktopDiffFind, type SearchableDiff } from "./DesktopDiffFind.js";
+
+export { DesktopTreeExpansionButton } from "./DesktopTreeExpansionButton.js";
+
+export interface ReviewDraftBinding {
+  reviewComments: readonly ReviewCommentContext[];
+  addReview(comments: readonly ReviewCommentContext[]): boolean;
+  remove(ids: readonly string[]): void;
+}
+
+export interface ReviewPresentationControls {
+  isReviewVisible?: boolean;
+  reviewDraft?: ReviewDraftBinding;
+  isChangesOpen: boolean;
+  onToggleChanges: () => void;
+}
 
 const noFiles: DesktopReviewFile[] = [];
 const noThreads: readonly DiffCommentThread[] = [];
 
-const loadDiffSurface = () => import("./DesktopDiffSurface");
+const loadDiffSurface = () => import("./DesktopDiffSurface.js");
 const DiffScroll = lazy(async () => ({ default: (await loadDiffSurface()).DesktopDiffScroll }));
 const DiffPatch = lazy(async () => ({ default: (await loadDiffSurface()).DesktopDiffPatch }));
 
@@ -30,7 +42,7 @@ function renderDiffScroll(children: ReactNode, className: string) {
   );
 }
 
-export type { DesktopReviewSource, DesktopReviewScopeControls } from "./DesktopChangesToolbar";
+export type { DesktopReviewSource, DesktopReviewScopeControls } from "./DesktopChangesToolbar.js";
 export type DesktopReviewFile = Omit<FileStatus, "additions" | "deletions"> & {
   additions: number | null;
   deletions: number | null;
@@ -61,7 +73,7 @@ export function DesktopReviewPresentation({
   fullContext = false,
   truncated = false,
 }: {
-  controls: DesktopRightPanelControls;
+  controls: ReviewPresentationControls;
   scopeControls?: DesktopReviewScopeControls;
   canonicalTurn?: boolean;
   files?: DesktopReviewFile[];
@@ -185,7 +197,7 @@ export function DesktopReviewPresentation({
     />;
   };
   return (
-    <div className="h-full min-h-0" onKeyDown={(event) => {
+    <div className="lc-review-presentation h-full min-h-0" onKeyDown={(event) => {
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f" && hasVisibleFiles) {
         event.preventDefault();
         openFind();

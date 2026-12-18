@@ -1,5 +1,5 @@
-import { DesktopComparisonRefPicker, type DesktopComparisonControls } from "./DesktopComparisonRefPicker";
-import { useOutsideDismiss } from "@legioncode/client-ui";
+import { DesktopComparisonRefPicker, type DesktopComparisonControls } from "./DesktopComparisonRefPicker.js";
+import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import {
   Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, Folders, FlaskConicalOff,
   GitBranch, Pilcrow, RefreshCw, Rows3, Search, SquareSplitHorizontal, WrapText, type LucideIcon,

@@ -1,5 +1,5 @@
 import { TreeFilter } from "@legioncode/client-ui";
-import { DesktopTreeExpansionButton } from "./DesktopTreeExpansionButton";
+import { DesktopTreeExpansionButton } from "@legioncode/client-ui/review";
 import type { FileExplorerCursor, FileExplorerEntry, FileExplorerReadPort } from "@legioncode/client-ui";
 import type { FileTreeBatchOperation } from "@pierre/trees";
 import { FileTree, useFileTree } from "@pierre/trees/react";
