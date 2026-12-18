@@ -352,7 +352,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
               savedReviewCustody={savedReviewCustody}
-              active={active} projectName={projectName} onControllerReady={observe}
+              cloudSetup={draft.input.startsWith("Cloud environment setup · ")} active={active} projectName={projectName} onControllerReady={observe}
               onAcceptedDraft={(outgoing) => {
                 if (current.current.accountKey !== accountKey) return;
                 settleAcceptedDraft(outgoing);
@@ -367,7 +367,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
                   remediation="Retry only the unchanged message, or reload its saved status."
                   actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
-                {layout !== "hero" && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop), controller.canonicalMessages)}
+                {(layout !== "hero" || draft.input.startsWith("Cloud environment setup · ")) && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop), controller.canonicalMessages)}
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
                   workspaceBar={layout === "hero" ? renderWorkspaceBar(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop)) : undefined}

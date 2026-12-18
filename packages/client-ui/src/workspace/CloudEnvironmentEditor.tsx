@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Cloud, Github, Search } from "lucide-react";
+import { Cloud, Github, Lock, Pencil, Search } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { CloudEnvironmentDefinition } from "@repo/platform-protocol";
 
@@ -9,11 +9,12 @@ export const secondary = "rounded-full bg-white/10 px-3 py-2 text-sm font-medium
 export const primary = "rounded-full bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-white disabled:opacity-40";
 export const repoName = (repo: Repository) => repo.owner + "/" + repo.name;
 
-export function CloudEnvironmentEditor({ draft, change, current, picking, listRepositories }: {
+export function CloudEnvironmentEditor({ draft, change, current, picking, listRepositories, manage }: {
   draft: CloudEnvironmentDefinition;
   change: (draft: CloudEnvironmentDefinition) => void;
   current: Repository;
   picking: boolean;
+  manage: () => void;
   listRepositories?: AppServerClient["listRepositories"];
 }) {
   const [query, setQuery] = useState("");
@@ -84,22 +85,50 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
       <input className={field + " mt-1.5"} value={draft.name} maxLength={80}
         onChange={e => change({ ...draft, name: e.target.value })} />
     </label>
-    <div className="rounded-xl border border-white/10 text-sm">
-      {draft.repositories.map((repo, index) => <div className="flex items-center gap-2 px-3 py-2" key={repo.id}>
-        <Github size={15} /><span className="truncate">{repoName(repo)}</span>
-        <small className="ml-auto text-zinc-400">{index === 0 ? "Primary" : "Default branch"}</small>
-      </div>)}
+    <label className="block">Description
+      <textarea className={field + " mt-1.5"} rows={2} maxLength={600} placeholder="When should you use this environment?"
+        value={draft.description ?? ""} onChange={e => change({ ...draft, description: e.target.value })} />
+    </label>
+    <div>
+      <div className="mb-2 flex items-center justify-between">Repositories
+        <button type="button" className={secondary} onClick={manage}>Manage</button>
+      </div>
+      <div className="divide-y divide-white/10 rounded-2xl border border-white/10">
+        {draft.repositories.map((repo, index) => <div className="flex items-center gap-2 px-4 py-3" key={repo.id}>
+          <Github size={16} /><span className="truncate">{repoName(repo)}</span>
+          <small className="ml-auto shrink-0 text-zinc-400">{index === 0 ? "Primary" : "Default branch"}</small>
+        </div>)}
+      </div>
     </div>
-    <label className="block">Install script
-      <textarea className={field + " mt-1.5 font-mono"} rows={3} maxLength={8192} spellCheck={false}
-        placeholder="Optional commands to install dependencies" value={draft.installScript}
-        onChange={e => change({ ...draft, installScript: e.target.value })} />
-    </label>
-    <label className="block">Startup instructions
-      <textarea className={field + " mt-1.5"} rows={3} maxLength={4096}
-        placeholder="How should the agent start and verify the project?" value={draft.startInstructions}
-        onChange={e => change({ ...draft, startInstructions: e.target.value })} />
-    </label>
-    <p className="text-xs text-zinc-400">Keep secrets out of these fields. Install commands run in a clean checkout. Only files created under the workspace are captured. Additional repositories are under cloud-repos/owner/name.</p>
+    <div>
+      <h3 className="mb-2">Scripts</h3>
+      <div className="divide-y divide-white/10 rounded-2xl border border-white/10">
+        {(["installScript", "startInstructions"] as const).map(key => {
+          const install = key === "installScript";
+          const title = install ? "Install script" : "Startup instructions";
+          return <details key={key} className="px-4 py-3">
+            <summary className="flex cursor-pointer items-center gap-3">
+              <span className="shrink-0">{title}</span>
+              <code className="min-w-0 flex-1 truncate text-zinc-400">{draft[key] || "Add…"}</code>
+              <Pencil size={15} className="shrink-0 text-zinc-400" />
+            </summary>
+            <textarea aria-label={title} className={field + " mt-3 font-mono"} rows={install ? 8 : 4}
+              maxLength={install ? 8192 : 4096} spellCheck={false} value={draft[key]}
+              placeholder={install ? "Bash commands to install dependencies" : "How should the agent start and verify the project?"}
+              onChange={e => change({ ...draft, [key]: e.target.value })} />
+          </details>;
+        })}
+      </div>
+      <p className="mt-2 text-xs leading-5 text-zinc-400">Only new workspace files persist. Additional repositories live under cloud-repos/owner/name. Keep secrets out of both fields.</p>
+    </div>
+    <div>
+      <h3 className="mb-2">Internet access</h3>
+      <p className="rounded-2xl border border-white/10 px-4 py-3 text-zinc-300">Install scripts can access the internet. Review commands before publishing.</p>
+    </div>
+    <div>
+      <h3 className="mb-2">Privacy</h3>
+      <div className="flex items-center gap-2 rounded-2xl border border-white/10 px-4 py-3">Who can use this environment
+        <Lock size={15} className="ml-auto" />Only me</div>
+    </div>
   </div>;
 }
