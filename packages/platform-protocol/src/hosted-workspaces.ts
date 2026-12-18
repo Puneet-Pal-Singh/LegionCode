@@ -35,10 +35,45 @@ export type HostedWorkspaceSelection = z.infer<typeof HostedWorkspaceSelectionSc
 export type HostedWorkspaceListItem = z.infer<typeof HostedWorkspaceListItemSchema>;
 export type HostedWorkspaceListResponse = z.infer<typeof HostedWorkspaceListResponseSchema>;
 
+const repositoryPart = z.string().min(1).max(100).regex(/^[a-zA-Z0-9_.-]+$/).refine(
+  (part) => part !== "." && part !== "..",
+);
+const CloudEnvironmentDefinitionSchema = z.object({
+  name: z.string().trim().min(1).max(80).regex(/^[^\r\n]+$/),
+  repositories: z.array(z.object({
+    id: z.string().regex(/^[1-9][0-9]{0,19}$/),
+    owner: repositoryPart,
+    name: repositoryPart,
+  }).strict()).min(1).max(8).refine(
+    (repos) => new Set(repos.map((repo) => repo.id)).size === repos.length,
+  ),
+  installScript: z.string().max(8192),
+  startInstructions: z.string().max(4096),
+}).strict();
+const revision = z.string().uuid().nullable();
+const environmentId = z.string().uuid();
+export const CloudEnvironmentCatalogSchema = z.object({
+  revision,
+  environments: z.array(z.object({
+    id: environmentId,
+    draft: CloudEnvironmentDefinitionSchema,
+    published: CloudEnvironmentDefinitionSchema.optional(),
+  }).strict()).max(16),
+}).strict();
+const CloudEnvironmentChangeSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("save"), revision, id: environmentId.optional(), draft: CloudEnvironmentDefinitionSchema }).strict(),
+  z.object({ action: z.literal("publish"), revision, id: environmentId }).strict(),
+  z.object({ action: z.literal("delete"), revision, id: environmentId }).strict(),
+]);
+export type CloudEnvironmentDefinition = z.infer<typeof CloudEnvironmentDefinitionSchema>;
+export type CloudEnvironmentCatalog = z.infer<typeof CloudEnvironmentCatalogSchema>;
+export type CloudEnvironmentChange = z.infer<typeof CloudEnvironmentChangeSchema>;
+
 // Saved primary-repository configuration; deliberately contains no machine state.
 export const HostedWorkspaceConfigurationReadRequestSchema = z
   .object({
     workspaceId: z.string().min(1).max(200),
+    includeEnvironments: z.boolean().optional(),
   })
   .strict();
 const WorkspaceNameSchema = z.string().trim().min(1).max(200);
@@ -73,12 +108,13 @@ export const HostedWorkspaceConfigurationUpdateRequestSchema = z
     patch: z
       .object({
         name: WorkspaceNameSchema.optional(),
+        environmentChange: CloudEnvironmentChangeSchema.optional(),
         selectedBranch: WorkspaceBranchSchema.optional(),
       })
       .strict()
       .refine(
         (patch) =>
-          patch.name !== undefined || patch.selectedBranch !== undefined,
+          Boolean(patch.environmentChange) !== (patch.name !== undefined || patch.selectedBranch !== undefined),
         "Provide a configuration change",
       ),
   })
@@ -87,6 +123,7 @@ export const HostedWorkspaceConfigurationSchema = z
   .object({
     workspaceId: z.string().min(1),
     repository: HostedWorkspaceRepositorySchema,
+    catalog: CloudEnvironmentCatalogSchema.optional(),
     version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     name: z.string(),
     selectedBranch: z.string(),
