@@ -52,17 +52,35 @@ const CloudEnvironmentDefinitionSchema = z.object({
 }).strict();
 const revision = z.string().uuid().nullable();
 const environmentId = z.string().uuid();
+const commit = z.string().regex(/^[0-9a-f]{40}$/);
+export const CloudFilesystemSnapshotSchema = z.object({
+  version: z.literal(1),
+  id: z.string().uuid(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  size: z.number().int().positive().safe(),
+  preparedAt: z.string().datetime(),
+  repositories: z.array(z.object({
+    id: z.string().regex(/^[1-9][0-9]{0,19}$/),
+    owner: repositoryPart,
+    name: repositoryPart,
+    commit, tree: commit,
+  }).strict()).min(1).max(8),
+}).strict();
+export type CloudFilesystemSnapshot = z.infer<typeof CloudFilesystemSnapshotSchema>;
 export const CloudEnvironmentCatalogSchema = z.object({
   revision,
+  defaults: z.record(z.string().regex(/^[1-9][0-9]{0,19}$/), environmentId).optional(),
   environments: z.array(z.object({
     id: environmentId,
     draft: CloudEnvironmentDefinitionSchema,
     published: CloudEnvironmentDefinitionSchema.optional(),
+    snapshot: CloudFilesystemSnapshotSchema.optional(),
   }).strict()).max(16),
 }).strict();
 const CloudEnvironmentChangeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("save"), revision, id: environmentId.optional(), draft: CloudEnvironmentDefinitionSchema }).strict(),
   z.object({ action: z.literal("publish"), revision, id: environmentId }).strict(),
+  z.object({ action: z.literal("select"), revision, id: environmentId.nullable() }).strict(),
   z.object({ action: z.literal("delete"), revision, id: environmentId }).strict(),
 ]);
 export type CloudEnvironmentDefinition = z.infer<typeof CloudEnvironmentDefinitionSchema>;
