@@ -233,4 +233,4 @@ export { Welcome, CloudPending, BrowserSignIn } from "./account/Welcome.js";
 export { WorkspaceToolsPanel, type WorkspaceToolsPanelProps, type WorkspaceToolTab } from "./workspace/WorkspaceToolsPanel.js";
 export { createLauncherTab, changesTab, openWorkspaceTool, closeWorkspaceTool } from "./workspace/toolTabs.js";
 
-export type { SetupChat } from "./workspace/cloudEnvironmentSetup.js";
+export { createSetupLaunch, type SetupChat, type SetupLaunch } from "./workspace/cloudEnvironmentSetup.js";

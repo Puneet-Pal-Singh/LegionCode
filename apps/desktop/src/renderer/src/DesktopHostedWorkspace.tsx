@@ -1,7 +1,7 @@
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
-  type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
+  createSetupLaunch, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
@@ -227,7 +227,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     const created = await sessions.createSession({ setupSessionId: sessionId, title,
       workspace: { workspaceId, repositoryFullName: repository } });
     const key = draftKeyFor(created.id, workspaceId);
-    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt } }));
+    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt, setupLaunch: createSetupLaunch(prompt, repository) } }));
     closeSettings();
   };
   const renderEnvironment = (locked = false, messages?: readonly { role: string; content: string }[]) => active && workspaceClient && workspaceId &&
@@ -383,6 +383,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
                 {(layout !== "hero" || draft.input.startsWith("Cloud environment setup · ")) && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop), controller.canonicalMessages)}
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
+                  allowSetup={layout === "hero" && !controller.canonicalMessages.length && session.repository === draft.setupLaunch?.repository}
                   scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
                   workspaceBar={layout === "hero" ? renderWorkspaceBar(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop)) : undefined}
                   configurationLocked={Boolean(captured?.locked || controller.pendingDraft || pendingDelivery)}

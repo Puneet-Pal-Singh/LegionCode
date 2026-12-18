@@ -35,6 +35,23 @@ export async function resolveSetupTarget(client: SetupClient, config: HostedWork
 }
 
 export type SetupChat = { workspaceId: string; selection?: HostedWorkspaceSelection; sessionId: string; title: string; repository: string; prompt: string };
+// Only the explicit setup action can issue this one-use launch. Never infer
+// permission to submit from pasted text, transcript content or a restored draft.
+export function createSetupLaunch(prompt: string, repository: string) {
+  let pending = true;
+  const expires = Date.now() + 60_000;
+  return {
+    repository,
+    cancel() { pending = false; },
+    claim(input: string) {
+      const ready = pending && Date.now() < expires && input === prompt;
+      pending = false;
+      return ready;
+    },
+  };
+}
+export type SetupLaunch = ReturnType<typeof createSetupLaunch>;
+
 export const setupHeading = (name: string) => "Cloud environment setup · " + name;
 
 export function setupRequest(draft: CloudEnvironmentDefinition) {

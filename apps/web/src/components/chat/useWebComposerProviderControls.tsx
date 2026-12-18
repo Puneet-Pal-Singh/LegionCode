@@ -109,6 +109,8 @@ export function useWebComposerProviderControls({
 
   return {
     hasProviderConnection: credentials.length > 0,
+    readyForSetup: status === "ready" && Boolean(selectedProviderId && selectedModelId && selectedModel)
+      && !isModelPickerLoading && !isSelectedProviderModelHydrationPending,
     composerCommands: isComposerAvailable && !isComposerActiveRun ? [
       { name: "model", description: "Choose a model for this chat", run: () => requestPicker(n => n + 1) },
     ] : [],

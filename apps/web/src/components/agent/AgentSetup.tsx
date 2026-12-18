@@ -121,6 +121,7 @@ export function AgentSetup({
 
   const submit = async (attachments?: ChatSubmitAttachments) => {
     if (starting.current || missingRepository) return false;
+    initialDraft?.setupLaunch?.cancel();
     starting.current = true;
     try {
       await onStart({
@@ -180,10 +181,12 @@ export function AgentSetup({
             {cloudSetup && environmentProject && <CloudEnvironments project={environmentProject} composer={{ input: task, onChange: setTask }} />}
             <WebChatInputBar
               layout="hero"
+              setupLaunch={environmentProject && repo?.full_name === initialDraft?.setupLaunch?.repository &&
+                productMode === "ask_always" && !imageDraft.attachments.length ? initialDraft?.setupLaunch : undefined}
               requireProvider
               sessionId={sessionId}
               input={task}
-              onChange={setTask}
+              onChange={input => { initialDraft?.setupLaunch?.cancel(); setTask(input); }}
               onSubmit={submit}
               submissionUnavailableReason={missingRepository ? "Connect a repository to start." : undefined}
               imageDraft={imageDraft}

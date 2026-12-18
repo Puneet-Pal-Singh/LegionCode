@@ -8,7 +8,7 @@ import {
   ChatErrorNotice,
   WorkspaceFrame,
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
-  type AppServerEnvironmentSnapshot, type SetupChat,
+  type AppServerEnvironmentSnapshot, createSetupLaunch, type SetupChat,
 } from "@legioncode/client-ui";
 import { SessionSubmissionContext } from "./hooks/chat/SessionSubmissionContext";
 import { useSessionManager } from "./hooks/useSessionManager";
@@ -427,7 +427,7 @@ function AppContent() {
         scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection,
         openSetup: async ({ sessionId, title, prompt, repository, workspaceId, selection }: SetupChat) => {
           inheritComposerSelection(sessionId);
-          setSetupDrafts(current => ({ ...current, [sessionId]: { task: prompt, imageAttachments: [] } }));
+          setSetupDrafts(current => ({ ...current, [sessionId]: { task: prompt, imageAttachments: [], productMode: "ask_always", setupLaunch: createSetupLaunch(prompt, repository) } }));
           await createSession(title, repository, undefined, workspaceId, sessionId);
           if (selection) {
             recordOwnedWorkspaceSelection(selection);

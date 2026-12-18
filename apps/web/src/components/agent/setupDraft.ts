@@ -1,5 +1,5 @@
 import { createContext } from "react";
-import type { EnvironmentProject } from "@legioncode/client-ui";
+import type { EnvironmentProject, SetupLaunch } from "@legioncode/client-ui";
 import type { ProductMode } from "@repo/shared-types";
 import type { ChatImageAttachment } from "@legioncode/client-ui";
 
@@ -8,6 +8,7 @@ export const SetupLauncher = createContext<EnvironmentProject["openSetup"]>(unde
 /** An unsent UI draft transferred only after an explicit project choice. */
 export interface AgentSetupDraft {
   task: string;
+  setupLaunch?: SetupLaunch;
   imageAttachments: ChatImageAttachment[];
   productMode?: ProductMode;
 }

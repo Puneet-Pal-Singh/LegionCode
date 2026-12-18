@@ -1,7 +1,7 @@
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ChatErrorNotice,
   ChatInputBar,
@@ -10,7 +10,7 @@ import {
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
   type ChatSubmitAttachments,
-  type HostedNativeDraft,
+  type HostedNativeDraft, type SetupLaunch,
 } from "@legioncode/client-ui";
 import { PRODUCT_MODES, RunModeSchema, resolveImageInputSupport, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
 import { DesktopHostedModelPicker } from "./DesktopHostedModelPicker";
@@ -32,12 +32,14 @@ function CloudProviderNotice({ controls, onConnect }: {
 
 export interface DesktopHostedComposerDraft {
   readonly input: string;
+  readonly setupLaunch?: SetupLaunch;
   readonly mode: RunMode;
   readonly productMode: ProductMode;
   readonly reasoningEffort?: ReasoningEffort;
   readonly reasoningBinding?: string;
 }
 export interface DesktopHostedComposerProps {
+  readonly allowSetup?: boolean;
   readonly draft: DesktopHostedComposerDraft;
   readonly imageDraft: ChatImageAttachmentDraftBinding;
   readonly browserDraft?: BrowserDraftBinding;
@@ -66,7 +68,7 @@ const availablePermissionModes = Object.values(PRODUCT_MODES);
 
 /** Shared composer presentation; the host owns draft persistence, admission and retry identity. */
 export function DesktopHostedComposer({
-  draft, imageDraft, browserDraft, onDraftChange, controls, workspaceId, scopeKey, active, layout, workspaceBar, isHidden = false,
+  allowSetup, draft, imageDraft, browserDraft, onDraftChange, controls, workspaceId, scopeKey, active, layout, workspaceBar, isHidden = false,
   configurationLocked = false, busy, canStop, onStop, onConnectProvider, onManageAgents, onManageModels,
   unavailableReason, onSubmit, onFollowUpSubmit,
 }: DesktopHostedComposerProps) {
@@ -90,7 +92,7 @@ export function DesktopHostedComposer({
   }, [scopeKey, active, isHidden]);
   const hidden = !active || isHidden;
   const locked = configurationLocked || busy || preparing;
-  const changeInput = (input: string) => { if (!hidden) { onDraftChange({ input }); setError(null); } };
+  const changeInput = (input: string) => { if (!hidden) { draft.setupLaunch?.cancel(); onDraftChange({ input }); setError(null); } };
   const handoff = useDesktopHandoff("cloud", workspaceId, scopeKey, !locked && !hidden,
     layout === "hero", draft.input, changeInput);
   const selection = controls.selection;
@@ -115,6 +117,7 @@ export function DesktopHostedComposer({
     if (blocked || submitting.current || (attachments?.imageAttachments.length && !acceptsImages) || (!draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
       (delivery ? !busy || !onFollowUpSubmit : busy)) return false;
     // Freeze the human's draft before any provider request can yield to editing or navigation.
+    draft.setupLaunch?.cancel();
     const captured = Object.freeze({ ...draft });
     const capturedImages = Object.freeze((attachments?.imageAttachments ?? []).map((image) => Object.freeze({ ...image })));
     const messageId = crypto.randomUUID();
@@ -153,6 +156,15 @@ export function DesktopHostedComposer({
       }
     }
   };
+
+  useEffect(() => {
+    const launch = draft.setupLaunch;
+    if (!allowSetup || !launch || blocked || locked || !selection || draft.productMode !== "ask_always" ||
+        imageDraft.attachments.length || browserDraft?.entries.length) return;
+    // Defer past the development StrictMode lifetime reset before consuming the launch.
+    const timer = window.setTimeout(() => { if (launch.claim(draft.input)) void submit(); }, 0);
+    return () => window.clearTimeout(timer);
+  });
 
   return <>
     {!hidden && error ? <ChatErrorNotice message={error.message}
