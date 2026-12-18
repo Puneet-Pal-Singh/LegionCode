@@ -1,4 +1,5 @@
-import { Files } from "@cloudflare/sandbox";
+import { archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
+import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../index";
 import type { Sandbox as SandboxPort } from "../ports/Sandbox";
@@ -140,6 +141,26 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   async writeFile(path: string, content: string): Promise<void> {
     // Files only operate on a prepared workspace. A lost draft must fail closed.
     await new Files(this.readyContainer).writeFile(path, content);
+  }
+
+  private environmentStorage(owner: string) {
+    return new DirectoryBackup(this.readyContainer, this.ctx.exports.DirectoryBackupGateway, {
+      binding: "ARTIFACTS", prefix: archivePrefix(owner),
+    });
+  }
+
+  async captureEnvironment(owner: string) {
+    if (!this.ctx.id.name?.startsWith("draft-")) throw new Error("A disposable builder is required");
+    return this.environmentStorage(owner).backup({
+      dir: "/opt/legioncode/prepared", signal: AbortSignal.timeout(180_000),
+    });
+  }
+
+  async restoreEnvironment(owner: string, record: Pick<DirectoryBackupRecord, "id" | "size" | "sha256">) {
+    await this.environmentStorage(owner).restore({
+      id: record.id, sha256: record.sha256, size: record.size,
+      dir: "/opt/legioncode/prepared", format: "tar+zstd/1",
+    }, { signal: AbortSignal.timeout(180_000) });
   }
 
   async destroy(): Promise<void> {

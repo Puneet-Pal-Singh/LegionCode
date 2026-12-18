@@ -282,7 +282,7 @@ async function recordLog(
   });
 }
 
-async function authorizeSessionRequest(
+export async function authorizeSessionRequest(
   request: Request,
   runtime: RuntimeStub,
   sessionId: string,

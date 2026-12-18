@@ -1,3 +1,6 @@
+export { DirectoryBackupGateway } from "@cloudflare/sandbox";
+import { CLOUD_FILESYSTEM_PATH } from "@repo/worker-protocol/private/cloud-filesystem";
+import { handleCloudFilesystem } from "./api/CloudFilesystem";
 import { AgentRuntime } from "./core/AgentRuntime";
 import { Sandbox } from "./runtime/Sandbox";
 import { SandboxCapacity } from "./runtime/SandboxCapacity";
@@ -158,6 +161,10 @@ export default {
 
       if (url.pathname === "/api/debug/runtime" && request.method === "GET") {
         response = Response.json(buildSecureRuntimeDebugPayload(env));
+      } else if (url.pathname === CLOUD_FILESYSTEM_PATH && request.method === "POST") {
+        response = enforceInternalServiceBinding(request, env)
+          ?? await enforceLaunchSafetyForRoute(request, env, "session_create")
+          ?? await handleCloudFilesystem(request, env, stub);
       } else if (url.pathname === AGENT_DRAFT_PATH && request.method === "POST") {
         response = enforceInternalServiceBinding(request, env)
           ?? await enforceLaunchSafetyForRoute(request, env, "session_create")

@@ -11,7 +11,7 @@
 		"cpu_ms": 60000
 	},
 	"compatibility_flags": [
-		"nodejs_compat"
+		"nodejs_compat", "enable_ctx_exports"
 	],
 	"observability": {
 		"enabled": true
