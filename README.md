@@ -32,7 +32,7 @@ Desktop shows local and Cloud chats together in Projects. Each chat takes one li
 
 In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Hover over a chat to see its age, location and pull requests. Use the search icon in the sidebar header to find a project or chat.
 
-To reuse project setup, open the location menu above the new chat composer. On Desktop choose **This computer** for local work or open **Cloud**. Web offers Cloud only. Choose **Cloud → Create environment**, select the current project and any additional GitHub repositories, then choose **Get started**. The current project is the primary checkout. Other repositories appear under `cloud-repos/owner/name`.
+To reuse project setup, open the location menu below the new chat composer. On Desktop choose **This computer** for local work or open **Cloud**. Web offers Cloud only. Choose **Cloud → Create environment**, select the current project and any additional GitHub repositories, then choose **Get started**. The current project is the primary checkout. Other repositories appear under `cloud-repos/owner/name`.
 
 For an existing environment, open **Manage environments**, choose the environment and click **Set up in new chat**. The setup chat gets a clean checkout. Review and send its prefilled request with a connected provider. If the agent proposes setup instructions, open **Needs attention** and review the commands. **Finish review** opens the editor with unsaved changes. You can also edit the install script and startup instructions manually. Installers have network access. Keep credentials out of the scripts and workspace.
 
