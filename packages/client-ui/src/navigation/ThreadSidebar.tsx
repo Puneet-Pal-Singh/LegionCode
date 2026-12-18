@@ -2,7 +2,7 @@ import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountMenu } from "../account/AccountMenu.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, FolderPlus, MoreHorizontal, Search, Settings, SquarePen, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, FolderPlus, ListFilter, MoreHorizontal, Search, Settings, SquarePen, X } from "lucide-react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
 import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
 import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
@@ -105,7 +105,7 @@ export function ThreadSidebar({
   onOpenSettings,
   mutationError,
   brand = (
-    <div className="truncate text-lg font-semibold tracking-tight">
+    <div className="truncate font-semibold tracking-tight">
       <span className="text-zinc-100">Legion</span>
       <span className="text-zinc-500">Code</span>
     </div>
@@ -340,6 +340,26 @@ export function ThreadSidebar({
     <WorkspaceSidebarToggle side="left" expanded label="Close sidebar" onClick={onClose} />
   ) : null;
 
+  const desktopHeader = platform === "desktop" && !isActivity;
+  const FilterIcon = desktopHeader ? ListFilter : MoreHorizontal;
+  const statusMenu = (
+    <div className="relative" ref={filterMenuRef}>
+      <button type="button" aria-label="Filter tasks" title="Filter tasks" aria-haspopup="menu" aria-expanded={isFilterMenuOpen} onClick={() => setIsFilterMenuOpen((open) => !open)} className="grid size-9 place-items-center rounded-lg text-zinc-400 transition hover:bg-white/5 hover:text-zinc-100">
+        <FilterIcon size={desktopHeader ? 18 : 15} aria-hidden="true" className={statusFilter !== "all" ? "text-emerald-300" : undefined} />
+      </button>
+      {isFilterMenuOpen ? (
+        <div role="menu" className="ui-surface-popover absolute right-0 top-full z-30 w-48 p-2">
+          <div className="px-2 pb-1 pt-1 text-sm text-zinc-500">Show tasks</div>
+          {FILTER_OPTIONS.map((option) => (
+            <button key={option.value} type="button" role="menuitemradio" aria-checked={statusFilter === option.value} onClick={() => { setStatusFilter(option.value); setIsFilterMenuOpen(false); setFocusedIndex(0); }} className="flex min-h-9 w-full items-center justify-between rounded-md px-2 py-2 text-left text-sm text-zinc-200 transition-colors hover:bg-zinc-800">
+              <span>{option.label}</span>{statusFilter === option.value ? <Check size={14} className="text-zinc-300" aria-hidden="true" /> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+
   const projectActions = (
     <>
       {onAddWorkspace ? (
@@ -347,54 +367,43 @@ export function ThreadSidebar({
           <FolderPlus size={14} aria-hidden="true" />
         </button>
       ) : null}
-      <div className="relative" ref={filterMenuRef}>
-        <button type="button" aria-label="Filter tasks" title="Filter tasks" aria-haspopup="menu" aria-expanded={isFilterMenuOpen} onClick={() => setIsFilterMenuOpen((open) => !open)} className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800/60 hover:text-zinc-200">
-          <MoreHorizontal size={14} aria-hidden="true" className={statusFilter !== "all" ? "text-emerald-300" : undefined} />
-        </button>
-        {isFilterMenuOpen ? (
-          <div role="menu" className="ui-surface-popover absolute right-0 top-8 z-30 w-48 p-2">
-            <div className="px-2 pb-1 pt-1 text-sm text-zinc-500">Show tasks</div>
-            {FILTER_OPTIONS.map((option) => (
-              <button key={option.value} type="button" role="menuitemradio" aria-checked={statusFilter === option.value} onClick={() => { setStatusFilter(option.value); setIsFilterMenuOpen(false); setFocusedIndex(0); }} className="flex min-h-9 w-full items-center justify-between rounded-md px-2 py-2 text-left text-sm text-zinc-200 transition-colors hover:bg-zinc-800">
-                <span>{option.label}</span>{statusFilter === option.value ? <Check size={14} className="text-zinc-300" aria-hidden="true" /> : null}
-              </button>
-            ))}
-          </div>
-        ) : null}
-      </div>
+      {!desktopHeader && statusMenu}
     </>
   );
 
   return (
-    <aside className="lc-thread-sidebar ui-sidebar-surface !text-zinc-100 flex h-full flex-col overflow-hidden border-r" style={{ width }} aria-label="Workspace navigation">
+    <aside className="lc-thread-sidebar overflow-hidden" style={{ width, background: platform === "desktop" ? "var(--lc-color-surface-elevated)" : "var(--lc-color-background)" }} aria-label="Workspace navigation">
       <ThreadAlerts model={model} onSelect={history.select} />
-      <div className="flex h-14 shrink-0 items-center gap-2 px-4">
-        {platform === "desktop" && sidebarToggle}
-        <div className="min-w-0 flex-1">{brand}</div>
-        {platform === "desktop" && (
-        <div className="flex shrink-0 items-center" role="group" aria-label="Chat history">
-          <button
-            type="button"
-            onClick={history.back}
-            disabled={!history.back}
-            aria-label="Go back"
-            title="Go back"
-            className="grid size-8 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-100 disabled:text-zinc-700 disabled:hover:bg-transparent"
-          >
-            <ArrowLeft size={16} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            onClick={history.forward}
-            disabled={!history.forward}
-            aria-label="Go forward"
-            title="Go forward"
-            className="grid size-8 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-100 disabled:text-zinc-700 disabled:hover:bg-transparent"
-          >
-            <ArrowRight size={16} aria-hidden="true" />
-          </button>
+      {platform === "desktop" && (
+        <div className="flex h-12 shrink-0 items-center justify-between px-4">
+          {sidebarToggle}
+          <div className="ml-auto flex shrink-0 items-center gap-2" role="group" aria-label="Chat history">
+            <button
+              type="button"
+              onClick={history.back}
+              disabled={!history.back}
+              aria-label="Go back"
+              title="Go back"
+              className="grid size-8 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-100 disabled:text-zinc-700 disabled:hover:bg-transparent"
+            >
+              <ArrowLeft size={17} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={history.forward}
+              disabled={!history.forward}
+              aria-label="Go forward"
+              title="Go forward"
+              className="grid size-8 place-items-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-100 disabled:text-zinc-700 disabled:hover:bg-transparent"
+            >
+              <ArrowRight size={17} aria-hidden="true" />
+            </button>
+          </div>
         </div>
-        )}
+      )}
+      <div className="flex h-16 shrink-0 items-center gap-2 px-4">
+        <div className={platform === "desktop" ? "min-w-0 flex-1 text-[1.6rem]" : "min-w-0 flex-1 text-[1.4rem]"}>{brand}</div>
+        {desktopHeader && statusMenu}
         {searchButton}
         {platform === "web" && sidebarToggle}
       </div>
