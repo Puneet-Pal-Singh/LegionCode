@@ -310,7 +310,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     <ClientShell>
       <WorkspaceFrame
         environmentProject={active && workspaceClient && workspaceId && session ? {
-          client: workspaceClient, workspaceId, scopeKey: JSON.stringify([accountKey, session.id]), openSetup,
+          client: workspaceClient, workspaceId, scopeKey: JSON.stringify([accountKey, session.id]), sessionTitle: session.title, openSetup,
         } : undefined}
         onShowRightPanel={() => setRightOpen(true)}
         inspector={active && accountKey && workspaceClient && session?.repository ? {

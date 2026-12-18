@@ -12,6 +12,7 @@ export type EnvironmentProject = {
     Partial<Pick<AppServerClient, "inspectCheckout" | "listRepositories" | "listHostedWorkspaces" | "selectHostedWorkspace">>;
   workspaceId: string;
   scopeKey: string;
+  sessionTitle?: string | null;
   openSetup?: (chat: SetupChat) => Promise<void>;
 };
 type Composer = { messages?: readonly SetupMessage[]; input: string; onChange: (input: string) => void; disabled?: boolean };
@@ -26,7 +27,7 @@ type Props = EnvironmentControls & {
   onChanged?: () => void;
   onDialogOpen?: () => void;
   menu?: (name: string) => void;
-  onLabel?: (name: string) => void;
+  onLabel?: (name: string, config?: HostedWorkspaceConfiguration) => void;
 };
 type Editor = { id?: string; initial: CloudEnvironmentDefinition; draft: CloudEnvironmentDefinition };
 
@@ -183,9 +184,9 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
   useEffect(() => {
     if (catalog) labelRef.current?.(selected
       ? catalog.environments.find(item => item.id === selected)?.published?.name ?? "Environment unavailable"
-      : "Default environment");
+      : "Default environment", config);
     else if (error) labelRef.current?.("Environment unavailable");
-  }, [catalog, selected, error]);
+  }, [catalog, selected, error, config]);
   const create = () => current && openEditor({ name: "", repositories: [], installScript: "", startInstructions: "" });
   const select = (id: string | null) => {
     if (!catalog) return;
