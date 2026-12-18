@@ -2,7 +2,23 @@ import { Check, Folder, Search } from "lucide-react";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { cn } from "../classnames.js";
 
-export const pickerRow = "flex min-h-[30px] w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] leading-5 text-zinc-200 hover:bg-white/[0.07] aria-pressed:bg-white/[0.07] aria-pressed:text-white focus-visible:bg-white/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500";
+export const pickerRow = "flex min-h-[30px] w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[length:var(--lc-text-body)] leading-snug text-zinc-200 hover:bg-white/[0.07] aria-pressed:bg-white/[0.07] aria-pressed:text-white aria-checked:bg-white/[0.07] aria-checked:text-white focus-visible:bg-white/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500";
+
+export function WorkspacePickerSearch({ label, inputRef, value, onChange }: {
+  label: string;
+  inputRef?: RefObject<HTMLInputElement | null>;
+  value: string;
+  onChange: (query: string) => void;
+}) {
+  return (
+    <label className="mx-2 mb-1.5 flex h-9 shrink-0 items-center gap-2 border-b border-white/10 text-zinc-400 focus-within:border-blue-500/80">
+      <Search size={14} aria-hidden="true" className="shrink-0" />
+      <input ref={inputRef} type="search" value={value} aria-label={label} placeholder={label + "…"}
+        onChange={event => onChange(event.target.value)}
+        className="min-w-0 flex-1 bg-transparent text-zinc-100 outline-none placeholder:text-zinc-400" />
+    </label>
+  );
+}
 
 type Item = { id: string; label: string; detail?: string };
 
@@ -59,12 +75,8 @@ export function WorkspacePickerPanel({
           (buttons[next] ?? search.current)?.focus();
         }
       }}>
-      <label className="mx-2 mb-1.5 flex h-9 shrink-0 items-center gap-2 border-b border-white/10 text-zinc-400 focus-within:border-blue-500/80">
-        <Search size={14} aria-hidden="true" className="shrink-0" />
-        <input ref={search} type="search" value={query} aria-label={searchLabel} placeholder={searchLabel + "…"}
-          onChange={event => { setQuery(event.target.value); list.current?.scrollTo(0, 0); }}
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-zinc-100 outline-none placeholder:text-zinc-400" />
-      </label>
+      <WorkspacePickerSearch label={searchLabel} inputRef={search} value={query}
+        onChange={value => { setQuery(value); list.current?.scrollTo(0, 0); }} />
       {hint && <p className="px-2 py-1 text-xs text-zinc-400">{hint}</p>}
       <div ref={list} className="max-h-[240px] min-h-[32px] overflow-y-auto overscroll-contain [scrollbar-width:thin]">
         {status || (!visible.length ? (
@@ -83,9 +95,9 @@ export function WorkspacePickerPanel({
                 <span className="truncate">{characters ? characters.slice(0, -12).join("") : item.label}</span>
                 {characters && <span className="max-w-[55%] shrink-0 truncate">{characters.slice(-12).join("")}</span>}
               </span>
-              {item.detail && <span className="max-w-[42%] truncate text-[11px] text-zinc-400">{item.detail}</span>}
+              {item.detail && <span className="max-w-[42%] truncate text-xs text-zinc-400">{item.detail}</span>}
               {active && (projects ? <Check size={14} aria-label="Selected" className="shrink-0" />
-                : <span className="text-[11px] text-zinc-400">current</span>)}
+                : <span className="text-xs text-zinc-400">current</span>)}
             </button>
           );
         }))}

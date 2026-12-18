@@ -1,10 +1,11 @@
 import { CloudEnvironments, type EnvironmentControls } from "../workspace/CloudEnvironments.js";
-import { Check, ChevronDown, ChevronRight, Search, Cloud, Folder, Folders, Plus, LaptopMinimal, type LucideIcon } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Cloud, Folder, Folders, Plus, LaptopMinimal, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
+import { pickerRow, WorkspacePickerSearch } from "./WorkspacePickerPanel.js";
 
 type Placement = "local" | "cloud";
 type WorkspaceChip = {
@@ -82,7 +83,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const closeMenu = useCallback(() => { setOpenScope(null); setDialogOpen(false); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
   const menuStyle = useViewportPopoverPosition(menuVisible, triggerRef, panelRef, {
-    align: "auto", placement: "below", minSpaceBelow: 124, keepTriggerVisible: true, preferredWidth: hasCloudMenu && submenu ? 608 : 280,
+    align: "auto", placement: "below", minSpaceBelow: 124, gap: 5, keepTriggerVisible: true, preferredWidth: hasCloudMenu && submenu ? 644 : 320,
   });
   useOutsideDismiss(rootRef, menuVisible, closeMenu, {
     additionalRefs: insideRefs,
@@ -194,11 +195,8 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       {isOpen && typeof document !== "undefined" ? createPortal(
         <div ref={panelRef} id={menuId} role="menu" aria-label="Work in" tabIndex={-1}
           className="fixed z-50 grid items-start gap-1 overflow-y-auto sm:grid-flow-col sm:auto-cols-fr" style={dialogOpen ? { display: "none" } : menuStyle} onKeyDown={handleMenuKeyDown}>
-          <div className="ui-surface-popover min-w-0 p-1.5">
-          <label className="mx-2 mb-1 flex items-center gap-2 border-b border-white/10 py-2 text-zinc-400">
-            <Search size={15} /><input type="search" className="min-w-0 flex-1 bg-transparent text-sm outline-none" placeholder="Work in" aria-label="Search locations"
-              value={search} onChange={e => setSearch(e.target.value)} />
-          </label>
+          <div className="ui-surface-popover min-w-0 rounded-xl p-1.5">
+          <WorkspacePickerSearch label="Search locations" value={search} onChange={setSearch} />
           {placementOptions.filter(option => labelFor(option.value).toLowerCase().includes(search.trim().toLowerCase())).map((option) => {
             const selected = option.value === placement;
             const reason = option.unavailableReason ??
@@ -214,10 +212,10 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
                   if (option.value === "cloud" && hasCloudMenu) showCloud();
                   else selectPlacement(option.value);
                 }}
-                className="ui-popover-item min-h-10 gap-2 aria-expanded:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50">
+                className={pickerRow + " aria-expanded:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"}>
                 <Icon size={15} className="shrink-0 text-zinc-400" aria-hidden="true" />
                 <span className="min-w-0 flex-1 truncate text-left">{labelFor(option.value)}
-                  {option.value === "cloud" && hasCloudMenu && <span className="ml-1 text-zinc-400">{environments ? label ?? "Default environment" : "Choose project"}</span>}</span>
+                  {option.value === "cloud" && hasCloudMenu && <span className="ml-1 text-xs text-zinc-400">{environments ? label ?? "Default environment" : "Choose project"}</span>}</span>
                 {option.value === "cloud" && hasCloudMenu && <ChevronRight size={15} />}
                 {selected && !(hasCloudMenu && option.value === "cloud") ? <Check size={15} className="shrink-0 text-zinc-300" aria-hidden="true" /> : null}
               </button>
@@ -225,15 +223,15 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
           })}
           {placement === "local" && props.onWorktrees && <>
             <div role="separator" className="my-1 border-t border-white/10" />
-            <button type="button" role="menuitem" className="ui-popover-item gap-2"
+            <button type="button" role="menuitem" className={pickerRow}
               onClick={() => { closeMenu(); props.onWorktrees?.(); }}>
               <Folders size={15} /> Existing worktree <ChevronDown size={13} className="ml-auto -rotate-90" />
             </button>
-            <button type="button" role="menuitemradio" aria-checked="true" className="ui-popover-item gap-2"
+            <button type="button" role="menuitemradio" aria-checked="true" className={pickerRow}
               onClick={closeMenu}><Folder size={15} /> Current checkout <Check size={15} className="ml-auto" /></button>
           </>}
           </div>
-          {hasCloudMenu && submenu && <div className="ui-surface-popover min-w-0 p-1.5">
+          {hasCloudMenu && submenu && <div className="ui-surface-popover min-w-0 rounded-xl p-1.5">
             {currentCloudProject && <div className="mx-2 mb-1 flex items-center gap-2 border-b border-white/10 py-2 text-sm text-zinc-400">
               <Folder size={14} className="shrink-0" /><span className="truncate">{currentCloudProject.label}</span>
             </div>}
@@ -250,11 +248,11 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
               closeAndRestoreFocus();
             }} /> : cloudProjects && <div role="menu" aria-label="Cloud environments">
               <p className="px-2 py-2 text-sm text-zinc-400">{cloudProjects.loading ? "Loading Cloud projects…" : "Choose a Cloud project"}</p>
-              {cloudProjects.items.map(item => <button key={item.id} type="button" role="menuitem" className="ui-popover-item gap-2"
+              {cloudProjects.items.map(item => <button key={item.id} type="button" role="menuitem" className={pickerRow}
                 onClick={() => { closeMenu(); cloudProjects.onOpen(item.id); }}>
                 <Folder size={15} /><span className="truncate">{item.label}</span>
               </button>)}
-              <button type="button" role="menuitem" className="ui-popover-item gap-2"
+              <button type="button" role="menuitem" className={pickerRow}
                 onClick={() => { closeMenu(); cloudProjects.onOpen(); }}>
                 <Plus size={15} />Add Cloud project
               </button>
