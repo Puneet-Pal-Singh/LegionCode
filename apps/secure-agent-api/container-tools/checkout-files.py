@@ -1,4 +1,5 @@
 """Bounded text operations on an existing isolated checkout. No shell or Git writes."""
+import errno
 import hashlib
 import json
 import os
@@ -21,7 +22,14 @@ def require(allowed):
 
 
 def read(parent, name):
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    except OSError as error:
+        # O_NOFOLLOW rejects a final symlink before the regular-file check.
+        # This is a known input rejection, never retry it by following the link.
+        if error.errno == errno.ELOOP:
+            raise ValueError() from error
+        raise
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(fd)
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
