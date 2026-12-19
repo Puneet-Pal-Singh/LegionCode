@@ -1258,6 +1258,7 @@ export class RunEngineRequestHandler {
     // Clear the receipt synchronously before handing capability to that owner.
     let preparationCleanup: NativePreparationCleanupReceipt | undefined = { kind: "no_exposure" };
     let retainedOwnerClaimed = false;
+    let startupPhase = "provider-binding";
     let startupOwner = false;
     const attemptController = new AbortController();
     let payload: ExecuteRunPayload;
@@ -1462,6 +1463,7 @@ export class RunEngineRequestHandler {
         });
         const effectivePayload: ExecuteRunPayload = { ...payload,
           input: resolveNativeAdmissionExecutionInput(payload.input, nativeCredentials, payload.correlationId) };
+        startupPhase = "attempt-lease";
         await new RunAdmissionService(this.env).claimAttempt(runAttemptId, payload.admissionLease, claimId, payload.correlationId);
         retainedOwnerClaimed = true;
         nativeObserver?.claimed(Object.freeze({
@@ -1486,8 +1488,11 @@ export class RunEngineRequestHandler {
           attemptController.abort(new DOMException("Run cancelled", "AbortError"));
           throw new DOMException("Run cancelled before Native checkout reservation", "AbortError");
         };
+        startupPhase = "workspace-scope";
         const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, nativeCredentials,
-          receipt => { preparationCleanup = receipt; }, assertCanStartCheckout, attemptController.signal);
+          receipt => { preparationCleanup = receipt; }, assertCanStartCheckout, attemptController.signal,
+          phase => { startupPhase = phase; });
+        startupPhase = "runtime";
         const taskCheckoutLifecycle = resources.checkoutLifecycle;
         const editArtifactCoordinator = resources.artifacts;
         let titleOperation: Promise<unknown> | undefined;
@@ -1722,6 +1727,16 @@ export class RunEngineRequestHandler {
         claimId: string;
       } | null;
       if (claimedExecution) {
+        // Keep upstream prose, repository data and credential bindings out of diagnostics.
+        if (this.env.ENVIRONMENT === "development" && startupPhase !== "runtime") {
+          console.warn(formatDiagnosticLogLine("run/runtime", "startup-failed", {
+            runId: payload.runId,
+            phase: startupPhase,
+            domainCode: domainError && /^[A-Z][A-Z0-9_]{1,79}$/.test(domainError.code) ? domainError.code : "UNCLASSIFIED",
+            status: domainError?.status,
+            retryable: domainError?.retryable,
+          }));
+        }
         startupInterruptReason =
           this.interruptRegistry.takePendingRequest(claimedExecution.turnId) ??
           startupInterruptReason;

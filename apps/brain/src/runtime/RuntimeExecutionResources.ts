@@ -41,6 +41,8 @@ interface RuntimeExecutionResources {
   readonly hooks?: ProductionHookOrchestrator;
 }
 
+type PreparationPhase = "checkout-issue" | "checkout-claim" | "dependencies" | "environment-restore" | "artifacts";
+
 /** Resource capability comes from the owned saved chat, never the mutable global repository. */
 export async function prepareRuntimeExecutionResources(
   ctx: unknown,
@@ -50,12 +52,13 @@ export async function prepareRuntimeExecutionResources(
   failureCleanup?: (receipt: NativePreparationCleanupReceipt) => void,
   assertCanStartCheckout?: () => void,
   attemptSignal?: AbortSignal,
+  onPhase?: (phase: PreparationPhase) => void,
 ): Promise<RuntimeExecutionResources> {
   let exposurePossible = false;
   try {
     return await prepareOwnedRuntimeResources(ctx, env, payload, nativeCredentials, {
       expose: () => { exposurePossible = true; }, closed: receipt => failureCleanup?.(receipt),
-    }, assertCanStartCheckout, attemptSignal);
+    }, assertCanStartCheckout, attemptSignal, onPhase);
   } catch (error) {
     if (!exposurePossible) failureCleanup?.({ kind: "no_exposure" });
     throw error;
@@ -68,6 +71,7 @@ async function prepareOwnedRuntimeResources(
   ownership: { expose(): void; closed(receipt: NativePreparationCleanupReceipt): void },
   assertCanStartCheckout?: () => void,
   attemptSignal?: AbortSignal,
+  onPhase?: (phase: PreparationPhase) => void,
 ): Promise<RuntimeExecutionResources> {
   const { identity, userId, workspaceId, sessionId, runId } = payload;
   if (!identity || !userId || !workspaceId)
@@ -146,6 +150,7 @@ async function prepareOwnedRuntimeResources(
   if (env.NATIVE_CHECKOUT_MODE !== undefined && !native)
     throw new DomainError("INVALID_CHECKOUT_MODE", "Unknown checkout mode", 503, false, payload.correlationId);
   assertCanStartCheckout?.();
+  onPhase?.("checkout-issue");
   const issuer = new TaskCheckoutIssuer(env);
   const issued = !native ? await issuer.issue(payload, {
     resumeSnapshot: payload.resumeSnapshotRef,
@@ -202,6 +207,7 @@ async function prepareOwnedRuntimeResources(
     turnId: identity.turnId,
     runAttemptId: identity.runAttemptId,
   });
+  onPhase?.("checkout-claim");
   let checkout;
   try {
     checkout = await orchestrator.claimForExecution(checkoutScope, payload.correlationId);
@@ -222,15 +228,18 @@ async function prepareOwnedRuntimeResources(
       checkout: Object.freeze({ ...checkout }),
       workspaceScope: Object.freeze({ ...issued.workspaceScope }),
     });
+    onPhase?.("dependencies");
     const dependencies = buildRuntimeDependencies(ctx, env, payload, {
       strict: true,
       issuedTaskCheckout: claimedCheckout,
       nativeProviderCredentials: nativeCredentials,
     });
+    onPhase?.("environment-restore");
     const prepared = await prepareCloudCheckout(env, {
       userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
     }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native);
     assertCanStartCheckout?.();
+    onPhase?.("artifacts");
     const repoOwner = selected.owner.toLowerCase();
     const repoName = selected.repo.toLowerCase();
     const artifactScope = Object.freeze({
