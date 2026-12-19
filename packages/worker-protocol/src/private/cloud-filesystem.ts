@@ -1,5 +1,5 @@
 export { CloudInspectionResultSchema } from "@repo/platform-protocol";
-import { packageHosts, CloudAccessSchema, CloudSecretWriteSchema, CloudInspectionSchema, CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
+import { packageHosts, CloudAccessSchema, CloudSecretWriteSchema, CloudRuntimeInspectionSchema, CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 
 export const CLOUD_FILESYSTEM_PATH = "/api/v1/internal/cloud-filesystem";
@@ -11,7 +11,7 @@ export type RuntimeAccess = z.infer<typeof RuntimeAccessSchema>;
 const owner = z.string().min(1).max(256).refine(id => id !== "." && id !== "..");
 export const CloudFilesystemRequestSchema = z.discriminatedUnion("action", [
   z.object({
-    action: z.literal("inspect"), owner, operation: CloudInspectionSchema,
+    action: z.literal("inspect"), owner, operation: CloudRuntimeInspectionSchema,
     target: z.discriminatedUnion("kind", [
       z.object({
         kind: z.literal("checkout"), sessionId: z.string().min(1), runId: z.string().min(1),
