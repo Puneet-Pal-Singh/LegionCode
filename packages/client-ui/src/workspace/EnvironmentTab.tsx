@@ -59,7 +59,11 @@ export function EnvironmentSummaryRow({ close, pinned, pending, failed, hasRun, 
     ? matchSetupChat(active.config, pinned, title) : undefined;
   const setup = legacy?.matches ? legacy.entry : undefined;
   const pinnedName = pinned?.name || setup?.draft.name || (pinned?.repositories.length ? "Saved environment" : undefined);
-  const label = pinnedName || (controller ? selected : failed ? "Environment unavailable" : "Default environment");
+  const label = pinnedName || (failed ? "Environment unavailable" : hasRun || !controller ? "Default environment" : selected);
+  const openSettings = () => {
+    if (controller?.open({ name: pinned?.name, setupId: pinned?.environmentId ?? pinned?.setupEnvironmentId ?? setup?.id,
+      useProjectDefault: !pinnedName && !hasRun })) close();
+  };
   const collapse = () => {
     setExpanded(false);
     trigger.current?.focus();
@@ -74,18 +78,15 @@ export function EnvironmentSummaryRow({ close, pinned, pending, failed, hasRun, 
       {controller ? <>
         <button ref={trigger} type="button" className="flex items-center gap-1 py-1 hover:text-white"
           aria-expanded={expanded} aria-controls={listId} onClick={() => setExpanded(!expanded)}>
-          Environment <ChevronDown size={13} className={expanded ? "rotate-180" : ""} aria-hidden />
+          Cloud environment <ChevronDown size={13} className={expanded ? "rotate-180" : ""} aria-hidden />
         </button>
         <button type="button" aria-label="Environment settings" title="Environment settings"
           disabled={pending || Boolean(pinned?.repositories.length && !pinned.name && !selected)}
           className={"grid size-7 place-items-center hover:text-white " + summaryActionClass}
-          onClick={() => {
-            controller.open({ name: pinned?.name, setupId: pinned?.setupEnvironmentId ?? setup?.id, useProjectDefault: !pinnedName });
-            close();
-          }}>
+          onClick={openSettings}>
           <Settings size={15} aria-hidden />
         </button>
-      </> : "Environment"}
+      </> : "Cloud environment"}
     </SectionHeading>
     {controller && <div id={listId} hidden={!expanded}>
       <p className="px-2.5 py-1 text-xs text-zinc-400">For new chats in this project</p>
@@ -93,11 +94,10 @@ export function EnvironmentSummaryRow({ close, pinned, pending, failed, hasRun, 
         onLabel={(name, config) => setChoice({ scope, name, config })} onChanged={controller.refresh} menu={collapse} />
     </div>}
     {!expanded && <button type="button" className={summaryRowClass + " " + summaryActionClass}
-      disabled={!controller} onClick={() => setExpanded(true)}>
+      disabled={!controller || pending} onClick={openSettings}>
       <Cloud className={summaryIconClass} aria-hidden />
       <span className="truncate" title={label}>{pending ? "Loading environment…" : label || "Loading environment…"}</span>
-      {hasRun && !pinnedName && selected && selected !== "Default environment" &&
-        <span className="ml-auto shrink-0 text-xs text-zinc-400">For new chats</span>}
+
     </button>}
     {children}
   </section>;

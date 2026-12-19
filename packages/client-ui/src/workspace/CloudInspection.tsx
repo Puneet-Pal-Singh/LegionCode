@@ -3,7 +3,7 @@ import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { CloudInspection, CloudInspectionResult } from "@repo/platform-protocol";
-import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, summarySectionsClass } from "./SummaryRows.js";
+import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass } from "./SummaryRows.js";
 import { CloudDesktop } from "./CloudDesktop.js";
 
 const ChangesReview = lazy(() => import("./CloudChangesReview.js"));
@@ -69,7 +69,7 @@ export function InspectionMenu({ close, children, branch }: {
     let active = true;
     setData(undefined);
     setFailed(false);
-    if (inspect) void inspect({ kind: "describe" }).then(result => {
+    if (inspect) void inspect({ kind: "describe", details: true }).then(result => {
       if (active && result.kind === "describe") setData(result);
     }).catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
@@ -77,13 +77,13 @@ export function InspectionMenu({ close, children, branch }: {
   if (!controller) return null;
   const repos = data?.repositories.length ? data.repositories : controller.preview ? [] : [controller.repository];
   const row = summaryRowClass + " " + summaryActionClass;
-  return <div className={summarySectionsClass}>
+  return <div className="space-y-4 p-2 [&_section>button]:min-h-9 [&_section>button]:gap-3">
     {repos.length > 0 && <section>
       <SectionHeading>Changes</SectionHeading>
       {repos.map((fullName, index) => {
         const stats = controller.stats[index];
         const name = fullName.split("/").pop() || fullName;
-        const ref = stats?.branch || (!index && !controller.preview ? branch : "");
+        const ref = stats?.branch || data?.revisions?.[index]?.slice(0, 8) || (!index && !controller.preview ? branch : "");
         return <button type="button" key={fullName} title={fullName}
           className={row + (controller.selected === index ? " bg-white/10" : "")}
           onClick={() => { controller.show(index, fullName); close(); }}>

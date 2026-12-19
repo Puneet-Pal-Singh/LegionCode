@@ -10,7 +10,7 @@ const key = z.object({
   ctrl: z.boolean(),
 }).strict();
 export const CloudInspectionSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("describe") }).strict(),
+  z.object({ kind: z.literal("describe"), details: z.boolean().optional() }).strict(),
   z.object({ kind: z.literal("changes"), index: coordinate(7), base: z.enum(["start", "head"]) }).strict(),
   z.object({
     kind: z.literal("desktop"),
@@ -23,6 +23,9 @@ const count = z.number().int().nonnegative();
 export const CloudInspectionResultSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("describe"),
+    environmentId: z.string().uuid().optional(),
+    snapshotId: z.string().uuid().optional(),
+    revisions: z.array(z.string().regex(/^[a-f0-9]{40}$/)).max(8).optional(),
     setupEnvironmentId: z.string().uuid().optional(),
     name: z.string().max(80).optional(),
     repositories: z.array(z.string().max(256)).max(8),
