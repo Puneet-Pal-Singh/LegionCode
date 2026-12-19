@@ -1,5 +1,5 @@
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
-import { CloudFilesystemSnapshotSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
+import { cloudReviewDigest, CloudFilesystemSnapshotSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
 import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
 import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
@@ -14,6 +14,25 @@ export function composeCloudInspection(request: Request, env: Env, owner: string
     if (!session || session.id !== sessionId || session.userId !== owner)
       throw new AppServerOperationError(404, "not_found", "Chat unavailable.");
     if (!env.EDIT_ARTIFACTS) throw new AppServerOperationError(503, "server_unavailable", "Cloud storage unavailable.");
+    if (operation.kind === "review") {
+      if (!runId) throw new AppServerOperationError(409, "conflict", "Start a Cloud task before drafting a PR.");
+      const key = chatSnapshotKey(owner, sessionId) + ".review-" + encodeURIComponent(runId) + "-" + operation.index;
+      if (!operation.create) {
+        const object = await env.EDIT_ARTIFACTS.get(key);
+        return CloudInspectionResultSchema.parse({ kind: "review", draft: object ? await object.json() : null });
+      }
+      // Fetch an authorized live diff again. Clients only submit review text and a fingerprint.
+      const changes = await composeCloudInspection(request, env, owner)({
+        sessionId, runId, operation: { kind: "changes", index: operation.index, base: "start" },
+      });
+      if (changes.kind !== "changes" || !changes.patch || changes.truncated ||
+          await cloudReviewDigest(changes) !== operation.create.digest)
+        throw new AppServerOperationError(409, "conflict", "Refresh Changes and review the complete diff before saving.");
+      const draft = { ...operation.create, changes, createdAt: Date.now() };
+      const written = await env.EDIT_ARTIFACTS.put(key, JSON.stringify(draft), { onlyIf: { etagDoesNotMatch: "*" } });
+      if (!written) throw new AppServerOperationError(409, "conflict", "A draft already exists. Reopen Changes to view it.");
+      return { kind: "review", draft };
+    }
     const pinned = await env.EDIT_ARTIFACTS.get(chatSnapshotKey(owner, sessionId));
     const snapshot = pinned ? CloudFilesystemSnapshotSchema.nullable().parse(await pinned.json()) : null;
     if (operation.kind === "describe") {
