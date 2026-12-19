@@ -48,7 +48,6 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
   const [expanded, setExpanded] = useState(false);
   const [manage, setManage] = useState(false);
   const [picking, setPicking] = useState(false);
-  const beforePicking = useRef<Editor | undefined>(undefined);
   const dialog = useRef<HTMLDialogElement>(null);
   const [config, setConfig] = useState<HostedWorkspaceConfiguration>();
   const [editor, setEditor] = useState<Editor>();
@@ -253,7 +252,7 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
             setNotice("Review the proposed script and instructions before saving.");
           }}>Load suggestion from chat</button>}
           {picking && !entry && !project.openSetup && <p role="alert">Open a connected Cloud project to start setup.</p>}
-          <CloudEnvironmentEditor embedded={Boolean(tab)} manage={() => { beforePicking.current = editor; setPicking(true); }} draft={editor.draft} current={current} picking={picking} listRepositories={client.listRepositories}
+          <CloudEnvironmentEditor embedded={Boolean(tab)} draft={editor.draft} current={current} picking={picking} listRepositories={client.listRepositories}
             change={draft => { setEditor({ ...editor, draft }); setNotice(""); }} />
           {!picking && snapshot && <div className="rounded-xl bg-white/5 p-3 text-xs text-zinc-300">
             {entry?.prepared ? "Verified draft" : "Published snapshot"} · {snapshot.size.toLocaleString()} bytes · SHA-256 {snapshot.sha256.slice(0, 12)}
@@ -269,12 +268,11 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
           {saving && <SetupProgress key={operation} operation={operation} />}
           {picking ? <>
             <span className="mr-auto text-zinc-400">{editor.draft.repositories.length || "None"} selected</span>
-            <button type="button" className={secondary} disabled={saving} onClick={entry ? () => { setEditor(beforePicking.current); setPicking(false); } : dismiss}>Cancel</button>
+            <button type="button" className={secondary} disabled={saving} onClick={dismiss}>Cancel</button>
             <button type="button" className={primary} disabled={saving || !editor.draft.repositories.length || (!entry && !project.openSetup)} onClick={() => {
-              if (entry) return setPicking(false);
               const name = nextEnvironmentName(editor.draft.repositories[0]!.name, catalog);
               void save({ action: "save", draft: { ...editor.draft, name }, revision: catalog.revision }, true);
-            }}>{entry ? "Continue" : "Get started"}</button>
+            }}>Get started</button>
           </> : <>
             {entry && <button type="button" className="mr-auto text-rose-300" disabled={saving} onClick={() => {
               if (window.confirm("Delete this draft and publication? Existing chats keep their snapshots.")) void save({ action: "delete", id: entry.id, revision: catalog.revision });
