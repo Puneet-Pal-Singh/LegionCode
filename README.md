@@ -66,6 +66,8 @@ Send **use more cloud agents** in a local chat to review two assignments. The se
 
 For a manual transfer in either direction, type `/handoff`, review the history and insert it into an empty draft in the linked project.
 
+When you choose a model in a Cloud chat, Web and Desktop remember it for new chats in that workspace. A chat with its own selection keeps it. Local model choices stay on this computer.
+
 When you open the model picker, connected providers appear under **LegionCode** below Favorites. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
 
 On Web and Desktop, choose **+** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.

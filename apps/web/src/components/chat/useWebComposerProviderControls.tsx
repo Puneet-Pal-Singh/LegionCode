@@ -173,6 +173,7 @@ export function useWebComposerProviderControls({
               providerId,
               credentialId: credential.credentialId,
               modelId,
+              rememberForNewChats: true,
             });
           }}
           onSelectModelView={setModelView}

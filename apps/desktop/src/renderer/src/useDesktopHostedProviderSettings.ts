@@ -349,24 +349,35 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     });
   };
 
-  const applySessionSelection: ProviderSettingsPort["applySessionSelection"] = useCallback((request) => write(async (expected) => {
+  const applySessionSelection = useCallback((request: Parameters<ProviderSettingsPort["applySessionSelection"]>[0],
+    rememberForNewChats = false) => write(async (expected) => {
     if (!request.credentialId) throw new Error("Select the exact hosted provider credential.");
     const selected = { selectedProviderId: request.providerId, selectedCredentialId: request.credentialId,
       selectedModelId: request.modelId ?? expected.snapshot.selected.selectedModelId };
     if (!expected.snapshot.pages[request.providerId]?.models.some((model) => model.id === selected.selectedModelId))
       await loadModels(request.providerId, "picker");
     const resolution = await resolveSelection(expected, selected);
+    if (rememberForNewChats) {
+      const preferences = await expected.client.updateProviderPreferences(expected.binding.runId, {
+        defaultProviderId: resolution.providerId, defaultModelId: resolution.modelId,
+      });
+      requireCurrent(expected);
+      verifyOwner(expected, preferences);
+      if (preferences.defaultProviderId !== resolution.providerId || preferences.defaultModelId !== resolution.modelId)
+        throw new Error("Cloud did not confirm the new chat model.");
+      publish(expected, { preferences });
+    }
     expected.explicitSelection = true;
     publish(expected, { selected, resolution, error: null });
     return resolution;
-  }), [write, loadModels, resolveSelection, publish]);
+  }), [write, loadModels, resolveSelection, publish, requireCurrent]);
   const selectModel = useCallback(async (providerId: string, modelId: string): Promise<void> => {
     const expected = requireCurrent();
     const credentialId = expected.snapshot.credentials.find((item) => item.providerId === providerId &&
       item.credentialId === expected.snapshot.selected.selectedCredentialId)?.credentialId
       ?? expected.snapshot.credentials.find((item) => item.providerId === providerId)?.credentialId;
     if (!credentialId) throw new Error("Connect this hosted provider before selecting a model.");
-    await applySessionSelection({ providerId, credentialId, modelId });
+    await applySessionSelection({ providerId, credentialId, modelId }, true);
   }, [requireCurrent, applySessionSelection]);
   const persistVisibility = useCallback((providerId: string, next: (expected: Scope) => string[]) => {
     const owner = requireCurrent();

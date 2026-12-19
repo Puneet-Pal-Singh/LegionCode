@@ -185,6 +185,7 @@ export interface SessionSelectionRequest {
   providerId: string;
   credentialId: string;
   modelId?: string;
+  rememberForNewChats?: boolean;
 }
 
 export interface LoadProviderModelsOptions {
@@ -1167,6 +1168,11 @@ export class ProviderStore {
       if (this.isWorkspaceEpochStale("updatePreferences", epoch)) {
         return;
       }
+      this.verifyOwner([updated]);
+      if (partial.defaultModelId && (updated.defaultModelId !== partial.defaultModelId ||
+          (partial.defaultProviderId && updated.defaultProviderId !== partial.defaultProviderId))) {
+        throw new Error("Cloud did not confirm the new chat model.");
+      }
       const selection = deriveConnectedSelection({
         catalog: this.state.catalog,
         credentials: this.state.credentials,
@@ -1230,6 +1236,7 @@ export class ProviderStore {
   async applySessionSelection(
     request: SessionSelectionRequest,
   ): Promise<ProviderResolution> {
+    const epoch = this.workspaceEpoch;
     const selection = {
       selectedProviderId: request.providerId,
       selectedCredentialId: request.credentialId,
@@ -1240,7 +1247,16 @@ export class ProviderStore {
       selection.selectedCredentialId,
       selection.selectedModelId ?? undefined,
     );
-    return this.resolveForChat();
+    const resolved = await this.resolveForChat();
+    // Only an explicit picker choice can change the workspace default. A
+    // background resolve or an older chat opening must never write it back.
+    if (request.rememberForNewChats && request.modelId && epoch === this.workspaceEpoch &&
+        this.state.selectedProviderId === resolved.providerId &&
+        this.state.selectedCredentialId === resolved.credentialId &&
+        this.state.selectedModelId === resolved.modelId) {
+      await this.updatePreferences({ defaultProviderId: resolved.providerId, defaultModelId: resolved.modelId });
+    }
+    return resolved;
   }
 
   /** Warm only the active picker. A speculative lookup must never cancel
