@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
-import { useLayoutEffect, useEffect, useRef, useState } from "react";
+import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
+import { useContext, useLayoutEffect, useEffect, useRef, useState } from "react";
 import { Check, Cloud, Ellipsis, Maximize2, Minimize2, Plus, Settings, X } from "lucide-react";
 import { AppServerClientError, type AppServerClient, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudEnvironmentChange, CloudEnvironmentDefinition } from "@repo/platform-protocol";
@@ -18,7 +19,8 @@ export type EnvironmentProject = {
 type Composer = { messages?: readonly SetupMessage[]; input: string; onChange: (input: string) => void; disabled?: boolean };
 export type EnvironmentControls = { project: EnvironmentProject; composer?: Composer };
 export type EnvironmentTabOptions = {
-  initial?: { setupId?: string; name?: string; useProjectDefault: boolean };
+  initial?: { setupId?: string; name?: string; useProjectDefault: boolean;
+    proposal?: { revision: string | null; fields: NonNullable<ReturnType<typeof setupSuggestion>> } };
   canClose: { current: (() => boolean) | null };
 };
 type Props = EnvironmentControls & {
@@ -40,6 +42,7 @@ export function CloudEnvironments(props: Props) {
 }
 
 function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel, onDialogOpen }: Props) {
+  const environmentTab = useContext(EnvironmentTabContext);
   const labelRef = useRef(onLabel);
   labelRef.current = onLabel;
   const [expanded, setExpanded] = useState(false);
@@ -60,6 +63,7 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
     return () => { opener.current = undefined; };
   }, [project.openSetup]);
   const [attempt, setAttempt] = useState(0);
+  const setupRevision = composer && !menu ? environmentTab?.revision : undefined;
   const { client, workspaceId } = project;
   const modal = !tab && Boolean(editor || manage);
   const initial = useRef(tab?.initial);
@@ -84,11 +88,19 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
         const matches = result.catalog.environments.filter(item => id ? item.id === id :
           target.name && item.published?.name === target.name && item.published.repositories[0]?.id === repoId);
         const item = matches.length === 1 ? matches[0] : undefined;
-        if (item) setEditor({ id: item.id, initial: item.draft, draft: item.draft });
+        const proposal = target.proposal;
+        if (proposal && (!item || item.draft.repositories[0]?.id !== repoId || proposal.revision !== result.catalog.revision)) {
+          setError("The environment changed. Review the latest draft before applying setup suggestions.");
+          return;
+        }
+        if (item) {
+          setEditor({ id: item.id, initial: item.draft, draft: proposal ? { ...item.draft, ...proposal.fields } : item.draft });
+          if (proposal) setNotice("Review the proposed setup. Changes are unsaved.");
+        }
       }
     }, () => { if (active) setError("Couldn’t load environments. Check your Cloud connection."); });
     return () => { active = false; };
-  }, [client, workspaceId, attempt]);
+  }, [client, workspaceId, attempt, setupRevision]);
   const catalog = config?.catalog;
   const current = config?.repository.providerRepoId ? {
     id: config.repository.providerRepoId, name: config.repository.name, owner: config.repository.owner,
@@ -312,6 +324,12 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
       </>}
     </div> : composer && setup ? <CloudSetupActions key={setup.id} entry={setup} messages={composer.messages}
       disabled={composer.disabled} edit={draft => {
+        if (environmentTab && environmentTab.project.workspaceId === workspaceId && catalog) {
+          const fields = draft !== setup.draft && setupSuggestion(composer.messages, setup.draft);
+          environmentTab.open({ setupId: setup.id, useProjectDefault: false,
+            ...(fields && { proposal: { revision: catalog.revision, fields } }) });
+          return;
+        }
         setPicking(false); setNotice(""); setError("");
         setEditor({ id: setup.id, initial: setup.draft, draft });
       }} /> : composer ? null

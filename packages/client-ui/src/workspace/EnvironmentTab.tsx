@@ -1,56 +1,38 @@
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useId, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, Cloud, Settings } from "lucide-react";
 import { SectionHeading, summaryIconClass, summaryRowClass, summaryActionClass } from "./SummaryRows.js";
 import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudInspectionResult } from "@repo/platform-protocol";
 import { matchSetupChat } from "./cloudEnvironmentSetup.js";
-import { CloudEnvironments, type EnvironmentProject, type EnvironmentTabOptions } from "./CloudEnvironments.js";
+import { EnvironmentTabContext, type Target } from "./EnvironmentTabContext.js";
+import { CloudEnvironments } from "./CloudEnvironments.js";
 
 export const environmentTab = { id: "environment", kind: "environment", title: "Cloud environment" } as const;
-type Target = NonNullable<EnvironmentTabOptions["initial"]>;
-type Open = (target: Target) => void;
-type Controller = {
-  project: EnvironmentProject;
-  register: (open: Open) => () => void;
-  open: Open;
-  revision: number;
-  refresh: () => void;
-};
-export const EnvironmentTabContext = createContext<Controller | null>(null);
-
-export function useEnvironmentController(project: EnvironmentProject | undefined, show?: () => void) {
-  const opener = useRef<Open | null>(null);
-  const [revision, setRevision] = useState(0);
-  const register = useCallback((open: Open) => {
-    opener.current = open;
-    return () => { if (opener.current === open) opener.current = null; };
-  }, []);
-  const refresh = useCallback(() => setRevision(value => value + 1), []);
-  return project && show ? {
-    project, register, revision, refresh,
-    open: (target: Target) => {
-      opener.current?.(target);
-      show();
-    },
-  } : null;
-}
-
 /** Both clients own their tab lists. Keep the editor mounted across tab switches. */
 export function useEnvironmentTab(openTool: (tab: typeof environmentTab) => void) {
   const controller = useContext(EnvironmentTabContext);
   const register = controller?.register;
-  const [initial, setInitial] = useState<Target>();
+  const [request, setRequest] = useState<{ target: Target; scope: string; serial: number }>();
+  const scope = controller?.project.scopeKey;
   const canClose = useRef<(() => boolean) | null>(null);
   useLayoutEffect(() => register?.(target => {
-    setInitial(target);
+    if (!scope) return false;
+    if (canClose.current?.() === false) return false;
+    setRequest(previous => ({ target, scope, serial: (previous?.serial ?? 0) + 1 }));
     openTool(environmentTab);
-  }), [register, openTool]);
+    return true;
+  }), [register, openTool, scope]);
   return {
     close: (id: string, closeTab: (id: string) => void) => {
-      if (id !== environmentTab.id || canClose.current?.() !== false) closeTab(id);
+      if (id === environmentTab.id) {
+        if (canClose.current?.() === false) return;
+        setRequest(undefined);
+      }
+      closeTab(id);
     },
     content: controller
-      ? <CloudEnvironments project={controller.project} tab={{ initial, canClose }} onChanged={controller.refresh} />
+      ? <CloudEnvironments key={request?.serial ?? 0} project={controller.project}
+          tab={{ initial: request && request.scope === scope ? request.target : undefined, canClose }} onChanged={controller.refresh} />
       : <p className="p-4 text-sm text-zinc-400">Open a Cloud project to manage environments.</p>,
   };
 }

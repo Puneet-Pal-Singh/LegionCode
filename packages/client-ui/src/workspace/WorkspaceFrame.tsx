@@ -1,4 +1,4 @@
-import { EnvironmentTabContext, useEnvironmentController } from "./EnvironmentTab.js";
+import { EnvironmentTabContext, useEnvironmentController } from "./EnvironmentTabContext.js";
 import type { EnvironmentProject } from "./CloudEnvironments.js";
 import { InspectionContext, useCloudInspection, type CheckoutInspector } from "./CloudInspection.js";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";

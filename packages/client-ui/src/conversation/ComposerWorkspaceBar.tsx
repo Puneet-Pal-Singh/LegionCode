@@ -1,4 +1,4 @@
-import { EnvironmentTabContext } from "../workspace/EnvironmentTab.js";
+import { EnvironmentTabContext } from "../workspace/EnvironmentTabContext.js";
 import { CloudEnvironments, type EnvironmentControls } from "../workspace/CloudEnvironments.js";
 import { Check, ChevronDown, ChevronRight, Cloud, Folder, Folders, Plus, LaptopMinimal, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
