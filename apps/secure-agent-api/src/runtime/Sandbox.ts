@@ -1,3 +1,4 @@
+import { CloudFileRequest, CloudFileResult, type CloudFiles } from "../ports/CloudFiles";
 import type { Outbound } from "./EnvironmentOutbound";
 import { type RuntimeAccess, archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
 import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/sandbox";
@@ -200,6 +201,21 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       }
     } finally { await reader.cancel(); }
     return { kind: "http" as const, body: body + decoder.decode(), status: response.status };
+  }
+
+  /** Only the original running WorkspaceSandbox may service a file request. */
+  async checkoutFile(sandboxId: string, root: string, input: Parameters<CloudFiles>[0]) {
+    if (this.env.ENVIRONMENT !== "development" || !/^sb-[0-9a-f]{60}$/.test(sandboxId) ||
+        this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString())
+      throw new Error("Cloud checkout unavailable");
+    const request = CloudFileRequest.parse(input);
+    const process = await this.readyContainer.exec(
+      ["/usr/bin/python3", "-I", "/opt/legioncode/checkout-files.py", root],
+      { stdin: new Response(JSON.stringify(request)).body!, signal: AbortSignal.timeout(10000) },
+    );
+    const result = await process.output();
+    if (result.exitCode !== 0) throw new Error("Cloud file operation failed");
+    return CloudFileResult.parse(JSON.parse(new TextDecoder().decode(result.stdout)));
   }
 
   async readFile(path: string): Promise<string> {

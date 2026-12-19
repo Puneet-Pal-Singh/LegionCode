@@ -141,7 +141,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && groupadd --gid 65531 viewer \
     && useradd --create-home --shell /bin/bash --uid 65531 --gid 65531 viewer
 # Keep changes to the workspace tools independent of the compiler and desktop layers.
-COPY container-tools/cloud-filesystem.py container-tools/inspect-changes.py container-tools/cloud-desktop.py /opt/legioncode/
+COPY container-tools/checkout-files.py container-tools/cloud-filesystem.py container-tools/inspect-changes.py container-tools/cloud-desktop.py /opt/legioncode/
 # Local Wrangler routing only. No public preview/exposePort is used for control.
 EXPOSE 3101
 
