@@ -1,3 +1,4 @@
+import { CloudAccessSchema, CloudSecretWriteSchema } from "./cloud-access.js";
 import { z } from "zod";
 
 // Persisted hosted repository/workspace records are distinct from local grants.
@@ -39,6 +40,7 @@ const repositoryPart = z.string().min(1).max(100).regex(/^[a-zA-Z0-9_.-]+$/).ref
   (part) => part !== "." && part !== "..",
 );
 const CloudEnvironmentDefinitionSchema = z.object({
+  access: CloudAccessSchema.optional(),
   description: z.string().max(600).optional(),
   name: z.string().trim().min(1).max(80).regex(/^[^\r\n]+$/),
   repositories: z.array(z.object({
@@ -60,6 +62,7 @@ export const CloudFilesystemSnapshotSchema = z.object({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   size: z.number().int().positive().safe(),
   preparedAt: z.string().datetime(),
+  access: CloudAccessSchema.optional(),
   startInstructions: z.string().max(4096).optional(),
   repositories: z.array(z.object({
     id: z.string().regex(/^[1-9][0-9]{0,19}$/),
@@ -81,7 +84,8 @@ export const CloudEnvironmentCatalogSchema = z.object({
   }).strict()).max(16),
 }).strict();
 const CloudEnvironmentChangeSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("save"), revision, id: environmentId.optional(), draft: CloudEnvironmentDefinitionSchema }).strict(),
+  z.object({ action: z.literal("save"), revision, id: environmentId.optional(), draft: CloudEnvironmentDefinitionSchema, secretWrites: z.array(CloudSecretWriteSchema).max(16).optional() }).strict(),
+  z.object({ action: z.literal("apply"), revision, id: environmentId, sessionId: z.string().min(1).max(200), snapshotId: environmentId }).strict(),
   z.object({ action: z.literal("setup"), revision, id: environmentId, sessionId: z.string().uuid() }).strict(),
   z.object({ action: z.literal("build"), revision, id: environmentId }).strict(),
   z.object({ action: z.literal("publish"), revision, id: environmentId }).strict(),
