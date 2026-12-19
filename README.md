@@ -56,6 +56,8 @@ Open the environment summary and select a repository under **Changes** to compar
 
 In a local Desktop chat, send **move this task to cloud** on its own. Review the selected history and next request, then choose **Open Cloud draft**. Check the project, branch, environment and model before sending. The original chat, files and uncommitted changes stay on this computer. A nonempty destination draft is preserved.
 
+Send **use more cloud agents** in a local chat to review two assignments. The second defaults to a read-only review. Edit either request, then choose **Review two Cloud chats**. Check the Cloud settings and choose **Start two Cloud chats**. The second chat starts after the first submission is confirmed. Switching projects before confirmation interrupts the launch. Both use the selected provider and can incur usage charges.
+
 For a manual transfer in either direction, type `/handoff`, review the history and insert it into an empty draft in the linked project.
 
 When you open the model picker, connected providers appear under **LegionCode** below Favorites. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
