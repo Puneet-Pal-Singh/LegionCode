@@ -88,7 +88,7 @@ const PublicClassificationSchema = z.object({
 });
 const PublicErrorDetailsSchema = z.object({
   providerStatusCode: z.number().int().min(100).max(599).optional(),
-  reason: z.enum(["observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale"]).optional(),
+  reason: z.enum(["observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale", "github_repository_access_required"]).optional(),
 });
 
 /** Public error text is a contract, never a redacted upstream diagnostic.
@@ -132,7 +132,9 @@ export function toPublicProtocolError(
         ? "Could not load MCP tools. Check the MCP server in Settings and retry in a new turn."
         : code === "policy_denied" && publicDetails.reason === "mcp_selection_stale"
           ? "An attached MCP tool changed or access was revoked. Refresh the server and reattach the tool, or remove it before retrying."
-          : PUBLIC_ERROR_MESSAGES[code],
+          : code === "workspace_prepare_failed" && publicDetails.reason === "github_repository_access_required"
+            ? "Reconnect GitHub repository access in Settings → Git & worktrees, then retry this task."
+            : PUBLIC_ERROR_MESSAGES[code],
       retryable,
       correlationId: trustedCorrelationId,
       details: Object.keys(publicDetails).length > 0 ? publicDetails : null,

@@ -1967,6 +1967,10 @@ function toStartupLifecycleFailure(
       ? {
           domainCode: sanitizeLogText(domainError.code),
           httpStatus: domainError.status,
+          ...(domainError.code === "TASK_SNAPSHOT_AUTH_REQUIRED" ||
+          domainError.code === "TASK_SNAPSHOT_AUTH_INVALID"
+            ? { reason: "github_repository_access_required" }
+            : {}),
         }
       : null,
   };
