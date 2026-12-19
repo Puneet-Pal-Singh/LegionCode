@@ -93,6 +93,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     await this.intercept({ policy: { packages: policy.packages, domains: policy.domains,
       unrestricted: policy.unrestricted, secrets: policy.secrets }, values });
     this.ctx.storage.kv.put("network:variables", policy.variables);
+    this.ctx.storage.kv.put("network:ports", policy.ports);
   }
 
   protected async ensureRunning(instance: "basic" | "lite" = "lite", unrestricted?: boolean): Promise<void> {
@@ -115,6 +116,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           : WORKSPACE_IDLE_MS;
         this.ctx.storage.kv.put("sandbox:reservation", { generation, idleMs });
         this.ctx.storage.kv.delete("network:variables");
+        this.ctx.storage.kv.delete("network:ports");
         this.ctx.storage.kv.delete("network:mode");
         if (unrestricted !== undefined) {
           // Only the trusted bootstrap can contact GitHub until restoration completes.
@@ -177,6 +179,29 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     };
   }
 
+  // Only a bounded, read-only response is returned. No cookies, redirects,
+  // scripts or response headers from an untrusted origin reach the client.
+  async previewHttp(port: number) {
+    if (!this.ctx.storage.kv.get<number[]>("network:ports")?.includes(port))
+      throw new Error("Port unavailable");
+    const response = await this.readyContainer.getTcpPort(port).fetch("http://localhost/", {
+      redirect: "manual", signal: AbortSignal.timeout(5000),
+    });
+    const reader = response.body?.getReader();
+    const decoder = new TextDecoder();
+    let body = "";
+    let remaining = 131072;
+    if (reader) try {
+      while (remaining > 0) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        body += decoder.decode(chunk.value.subarray(0, remaining), { stream: true });
+        remaining -= chunk.value.length;
+      }
+    } finally { await reader.cancel(); }
+    return { kind: "http" as const, body: body + decoder.decode(), status: response.status };
+  }
+
   async readFile(path: string): Promise<string> {
     const response = await new Files(this.readyContainer).readFile(path);
     return response.text();
@@ -232,6 +257,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     await this.withLifecycleLock(async () => {
       if (this.container.running) await this.container.destroy();
       this.ctx.storage.kv.delete("network:variables");
+      this.ctx.storage.kv.delete("network:ports");
       this.ctx.storage.kv.delete("network:mode");
       await this.release();
     });

@@ -1,3 +1,4 @@
+import { CloudHostSchema, CloudPortSchema } from "./cloud-access.js";
 import { z } from "zod";
 
 const coordinate = (max: number) => z.number().int().min(0).max(max);
@@ -10,6 +11,8 @@ const key = z.object({
   ctrl: z.boolean(),
 }).strict();
 export const CloudInspectionSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("http"), port: CloudPortSchema }).strict(),
+  z.object({ kind: z.literal("ssh"), profile: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/) }).strict(),
   z.object({ kind: z.literal("describe"), details: z.boolean().optional() }).strict(),
   z.object({ kind: z.literal("changes"), index: coordinate(7), base: z.enum(["start", "head"]) }).strict(),
   z.object({
@@ -21,8 +24,13 @@ export const CloudInspectionSchema = z.discriminatedUnion("kind", [
 ]);
 const count = z.number().int().nonnegative();
 export const CloudInspectionResultSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("http"), status: z.number().int().min(100).max(599), body: z.string().max(131072) }).strict(),
+  z.object({ kind: z.literal("ssh"), host: CloudHostSchema, port: z.number().int().min(1).max(65535),
+    user: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$/) }).strict(),
   z.object({
     kind: z.literal("describe"),
+    ports: z.array(CloudPortSchema).max(16).optional(),
+    ssh: z.boolean().optional(),
     environmentId: z.string().uuid().optional(),
     snapshotId: z.string().uuid().optional(),
     revisions: z.array(z.string().regex(/^[a-f0-9]{40}$/)).max(8).optional(),

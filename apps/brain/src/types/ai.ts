@@ -34,6 +34,7 @@ export interface Env {
   // Existing bindings
   AI: Ai;
   SECURE_API: Fetcher;
+  CLOUD_SSH_GATEWAY?: Fetcher;
   NATIVE_CHECKOUT_MODE?: "signed";
 
   EDIT_ARTIFACTS?: R2Bucket;

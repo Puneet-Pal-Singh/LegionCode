@@ -1,3 +1,4 @@
+import { CloudConnections } from "./CloudConnections.js";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
@@ -96,6 +97,7 @@ export function InspectionMenu({ close, children, branch }: {
     {failed && <p role="alert" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">Could not load environment repositories.</p>}
     {children}
     <EnvironmentSummaryRow sessionId={controller.sessionId} close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}>
+      <CloudConnections key={controller.sessionId} data={data} inspect={controller.inspect} />
       {repos.length > 0 && <button type="button" className={row} onClick={() => { controller.show(null, "Desktop"); close(); }}>
         <Monitor className={summaryIconClass} />Desktop{controller.preview && <span className="truncate text-[length:var(--lc-text-meta)] text-zinc-400">Setup preview</span>}
       </button>}

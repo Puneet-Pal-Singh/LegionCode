@@ -54,7 +54,7 @@ type Inspection = Extract<CloudFilesystemRequest, { action: "inspect" }>;
 
 async function inspect(request: Request, env: Env, runtime: Record<string, unknown>, input: Inspection) {
   const { target, operation } = input;
-  if (operation.kind === "describe") return new Response(null, { status: 400 });
+  if (operation.kind === "describe" || operation.kind === "ssh") return new Response(null, { status: 400 });
   let box: Box;
   let root: string;
   if (target.kind === "checkout") {
@@ -93,6 +93,10 @@ async function inspect(request: Request, env: Env, runtime: Record<string, unkno
         }
       }
     }
+  }
+  if (operation.kind === "http") {
+    if (!target.snapshot?.access?.ports.includes(operation.port)) return new Response(null, { status: 403 });
+    return Response.json({ inspection: await box.previewHttp(operation.port) });
   }
   const args = operation.kind === "desktop"
     ? ["-I", "/opt/legioncode/cloud-desktop.py", root, JSON.stringify(operation)]
