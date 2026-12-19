@@ -20,6 +20,7 @@ type Changes = Extract<CloudInspectionResult, { kind: "changes" }>;
 type Panel = { name: string; index: number | null; scope: string };
 type Stats = Pick<Changes, "additions" | "deletions" | "branch" | "truncated">;
 type Controller = {
+  sessionId?: string;
   inspect: Inspect;
   repository: string;
   preview: boolean;
@@ -47,7 +48,7 @@ export function useCloudInspection(target?: CheckoutInspector) {
     setResults(last => ({ scope, stats: { ...(last?.scope === scope ? last.stats : {}), [index]: { additions, deletions, truncated, branch } } }));
   }, [scope]);
   const value = useMemo<Controller | null>(() => client && repository ? {
-    inspect, repository, preview: !runId, selected: panel?.index,
+    inspect, sessionId, repository, preview: !runId, selected: panel?.index,
     stats: results?.scope === scope ? results.stats : {},
     show: (index, name) => select({ index, name, scope }),
   } : null, [client, inspect, repository, runId, panel, results, scope]);
@@ -94,7 +95,7 @@ export function InspectionMenu({ close, children, branch }: {
     </section>}
     {failed && <p role="alert" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">Could not load environment repositories.</p>}
     {children}
-    <EnvironmentSummaryRow close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}>
+    <EnvironmentSummaryRow sessionId={controller.sessionId} close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}>
       {repos.length > 0 && <button type="button" className={row} onClick={() => { controller.show(null, "Desktop"); close(); }}>
         <Monitor className={summaryIconClass} />Desktop{controller.preview && <span className="truncate text-[length:var(--lc-text-meta)] text-zinc-400">Setup preview</span>}
       </button>}

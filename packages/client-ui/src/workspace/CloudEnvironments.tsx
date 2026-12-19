@@ -19,7 +19,7 @@ export type EnvironmentProject = {
 type Composer = { messages?: readonly SetupMessage[]; input: string; onChange: (input: string) => void; disabled?: boolean };
 export type EnvironmentControls = { project: EnvironmentProject; composer?: Composer };
 export type EnvironmentTabOptions = {
-  initial?: { setupId?: string; name?: string; useProjectDefault: boolean;
+  initial?: { pin?: { sessionId: string; snapshotId: string }; setupId?: string; name?: string; useProjectDefault: boolean;
     proposal?: { revision: string | null; fields: NonNullable<ReturnType<typeof setupSuggestion>> } };
   canClose: { current: (() => boolean) | null };
 };
@@ -31,7 +31,7 @@ type Props = EnvironmentControls & {
   menu?: (name: string) => void;
   onLabel?: (name: string, config?: HostedWorkspaceConfiguration) => void;
 };
-type Editor = { id?: string; initial: CloudEnvironmentDefinition; draft: CloudEnvironmentDefinition };
+type Editor = { writes?: { key: string; value: string }[]; id?: string; initial: CloudEnvironmentDefinition; draft: CloudEnvironmentDefinition };
 
 export function CloudEnvironments(props: Props) {
   if (props.composer && !props.menu) {
@@ -66,6 +66,7 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
   const { client, workspaceId } = project;
   const modal = !tab && Boolean(editor || manage);
   const initial = useRef(tab?.initial);
+  const [pin, setPin] = useState(tab?.initial?.pin);
   useLayoutEffect(() => {
     if (!modal || dialog.current?.open) return;
     onDialogOpen?.();
@@ -106,7 +107,7 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
   } : undefined;
   const entry = catalog?.environments.find(item => item.id === editor?.id);
   const snapshot = entry?.prepared ?? entry?.snapshot;
-  const dirty = editor && JSON.stringify(editor.initial) !== JSON.stringify(editor.draft);
+  const dirty = editor && (editor.writes?.length || JSON.stringify(editor.initial) !== JSON.stringify(editor.draft));
   const suggestion = entry && !dirty && entry.draft.repositories.some(repo => repo.id === current?.id) ? setupSuggestion(composer?.messages, entry.draft) : undefined;
   const discard = () => !saving && (!dirty || window.confirm("Discard unsaved environment changes?"));
   const guard = tab?.canClose;
@@ -168,6 +169,9 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
           openEditor(updated.draft, updated.id);
           setNotice("Draft saved. Review the installer before building.");
         }
+      } else if (change.action === "apply") {
+        setPin(undefined);
+        setNotice("Applied to this chat. The next checkout will use this publication.");
       } else if (change.action === "select") {
         const name = result.catalog.environments.find(item => item.id === change.id)?.published?.name;
         if (menu) menu(name ?? "Default environment");
@@ -253,7 +257,7 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
           }}>Load suggestion from chat</button>}
           {picking && !entry && !project.openSetup && <p role="alert">Open a connected Cloud project to start setup.</p>}
           <CloudEnvironmentEditor embedded={Boolean(tab)} draft={editor.draft} current={current} picking={picking} listRepositories={client.listRepositories}
-            change={draft => { setEditor({ ...editor, draft }); setNotice(""); }} />
+            writes={editor.writes} change={(draft, writes = editor.writes) => { setEditor({ ...editor, draft, writes }); setNotice(""); }} />
           {!picking && snapshot && <div className="rounded-xl bg-white/5 p-3 text-xs text-zinc-300">
             {entry?.prepared ? "Verified draft" : "Published snapshot"} · {snapshot.size.toLocaleString()} bytes · SHA-256 {snapshot.sha256.slice(0, 12)}
             {snapshot.repositories.map(repo => <p key={repo.id}>{repoName(repo)} · {repo.commit.slice(0, 9)}</p>)}
@@ -278,6 +282,13 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
               if (window.confirm("Delete this draft and publication? Existing chats keep their snapshots.")) void save({ action: "delete", id: entry.id, revision: catalog.revision });
             }}>Delete</button>}
             <button type="button" className={secondary} disabled={saving} onClick={() => { if (discard()) { if (menu) setManage(true); setEditor(undefined); setNotice(""); setError(""); } }}>Back</button>
+            {tab && entry && pin && <button type="button" className={primary}
+              disabled={Boolean(saving || dirty || !entry.snapshot || !entry.published || !supports(entry.published) || pin.snapshotId === entry.snapshot.id ||
+                JSON.stringify(entry.published) !== JSON.stringify(entry.draft))}
+              onClick={() => {
+                if (window.confirm("Use this verified publication on the next checkout? A running task keeps its current environment."))
+                  void save({ action: "apply", id: entry.id, revision: catalog.revision, ...pin });
+              }}>Apply to this chat</button>}
             {entry && !dirty ? <>
               {project.openSetup && <button type="button" className={secondary} disabled={saving || composer?.disabled}
                 onClick={() => void save({ action: "save", id: entry.id, draft: entry.draft, revision: catalog.revision }, true)}>Set up in new chat</button>}
@@ -288,7 +299,7 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
               {entry.prepared && <button type="button" className={primary} disabled={saving || !supports(entry.draft)}
                 onClick={() => void save({ action: "publish", id: entry.id, revision: catalog.revision })}>Publish</button>}
             </> : <button type="button" className={primary} disabled={!canSave}
-              onClick={() => void save({ action: "save", draft: editor.draft, id: editor.id, revision: catalog.revision })}>{tab ? "Update environment" : "Save draft"}</button>}
+              onClick={() => void save({ action: "save", draft: editor.draft, id: editor.id, secretWrites: editor.writes, revision: catalog.revision })}>{tab ? "Update environment" : "Save draft"}</button>}
           </>}
         </div>
         </div>

@@ -1,7 +1,9 @@
+import { EnvironmentAccess } from "./EnvironmentAccess.js";
+import type { SecretWrites } from "./EnvironmentEntries.js";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
 import { EnvironmentScript } from "./EnvironmentScript.js";
 import { useEffect, useState } from "react";
-import { Cloud, Github, Info, KeyRound, Lock, Pencil, Search, Trash2 } from "lucide-react";
+import { Cloud, Github, Lock, Pencil, Search, Trash2 } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { CloudEnvironmentDefinition } from "@repo/platform-protocol";
 
@@ -11,9 +13,10 @@ export const secondary = "rounded-full bg-white/10 px-3 py-2 text-sm font-medium
 export const primary = "rounded-full bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-white disabled:opacity-40";
 export const repoName = (repo: Repository) => repo.owner + "/" + repo.name;
 
-export function CloudEnvironmentEditor({ draft, change, current, picking, listRepositories, embedded, selecting }: {
+export function CloudEnvironmentEditor({ draft, change, current, picking, listRepositories, embedded, selecting, writes = [] }: {
   draft: CloudEnvironmentDefinition;
-  change: (draft: CloudEnvironmentDefinition) => void;
+  writes?: SecretWrites;
+  change: (draft: CloudEnvironmentDefinition, writes?: SecretWrites) => void;
   current: Repository;
   picking: boolean;
   embedded?: boolean;
@@ -144,43 +147,12 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
       </div>
       <p className="mt-2 text-xs leading-5 text-zinc-400">Only new workspace files persist. Additional repositories live under cloud-repos/owner/name. Keep secrets out of both fields.</p>
     </div>
-    {embedded ? <CloudAccess /> : <div>
-      <h3 className="mb-2">Internet access</h3>
-      <p className="rounded-2xl border border-white/10 px-4 py-3 text-zinc-300">Install scripts can access the internet. Review commands before publishing.</p>
-    </div>}
+    <EnvironmentAccess access={draft.access} writes={writes} change={(access, values) => change({ ...draft, access }, values)} />
+    {!draft.access && <p className="text-xs text-zinc-400">Legacy runtime defaults still apply. Edit an access setting to enable this policy on the next build.</p>}
     <div>
       <h3 className="mb-2">Privacy</h3>
       <div className="flex items-center gap-2 rounded-2xl border border-white/10 px-4 py-3">Who can use this environment
         <Lock size={15} className="ml-auto" />Only me</div>
     </div>
   </div>;
-}
-
-// Hosted environment definitions currently expose installer access as a fixed policy.
-function CloudAccess() {
-  const card = "divide-y divide-white/10 rounded-2xl border border-white/15 px-4";
-  const row = "flex min-h-11 items-center justify-between gap-3 py-2";
-  const unavailable = <span className="shrink-0 text-xs text-zinc-400">Unavailable</span>;
-  return <>
-    <section>
-      <h3 className="mb-2 flex items-center justify-between font-medium">Network access
-        <span title="Install scripts can access the internet. Review commands before publishing."><Info size={14} /></span>
-      </h3>
-      <div className={card}>
-        <div className={row}>Install script internet access<span className="text-zinc-300">Allowed</span></div>
-        <div className={row}>Package manager domains{unavailable}</div>
-        <div className={row}>Additional allowed domains{unavailable}</div>
-      </div>
-    </section>
-    <div className={card}>
-      <div className={row}>SSH access{unavailable}</div>
-      <div className={row}>HTTP previews{unavailable}</div>
-    </div>
-    {["HTTP secrets", "Environment variables"].map(title => <section key={title}>
-      <h3 className="mb-2 font-medium">{title}</h3>
-      <div className={card}><div className={row + " justify-start text-zinc-400"}>
-        <KeyRound size={15} aria-hidden />Unavailable for Cloud environments
-      </div></div>
-    </section>)}
-  </>;
 }
