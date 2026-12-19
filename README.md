@@ -32,7 +32,7 @@ Desktop shows local and Cloud chats together in Projects. Each chat takes one li
 
 Web uses the browser’s default scale at 100% zoom. Desktop uses a more compact layout at 100%. On Desktop, press **⌘+** or **⌘−** to zoom in or out. Use **⌘0** or choose **Reset** in the top-right zoom controls to return to 100%. Choose **110%** for the previous Desktop size. On Windows and Linux, use **Ctrl** in place of **⌘**.
 
-During a local server restart, saved chats stay visible. Wait for Desktop to reconnect before opening or changing local chats. If Cloud refresh fails, choose **Retry** in the notification to refresh the list without reloading Desktop.
+During a local server restart, saved chats stay visible. Wait for Desktop to reconnect before opening or changing local chats. While visible, Web and Desktop check Cloud history every 30 seconds when idle and every two seconds during a run or pending approval. Returning to the app also refreshes the list. If Cloud refresh fails, choose **Retry** in the notification to refresh the list without reloading Desktop.
 
 If a folder fails to open, Desktop shows one notification. Use **Choose folder** to try again or dismiss it to stay in your chat. Desktop checks that it can still access the original project before resuming commands.
 

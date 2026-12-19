@@ -10,7 +10,7 @@ import {
   type HostedWorkspaceSelectRequest,
 } from "@legioncode/sdk";
 import { HostedSessionParamsSchema } from "@repo/platform-protocol";
-import { createSetupLaunch, type SetupChat, shouldRetainCurrentTitleProjection, useForegroundRefresh, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
+import { cloudSessionPollMs, createSetupLaunch, type SetupChat, shouldRetainCurrentTitleProjection, useForegroundRefresh, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
 import type { DesktopHostedComposerDraft } from "./DesktopHostedComposer";
 import type { HostedAccountSnapshot } from "../../shared/hosted-account";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
@@ -381,8 +381,6 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     }), [current, perform, publish]);
 
   const visible = snapshot.owner === connection ? snapshot : emptySnapshot;
-  const hasWorkingChats = visible.sessions.some((session) =>
-    session.status === "running" || session.status === "waiting_for_approval");
   const refreshSessions = useCallback(async (reason: "resume" | "poll") => {
     const owner = connection;
     if (!owner || !current(owner) || state.current.loading || mutation.current?.owner === owner) return;
@@ -413,7 +411,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
   }, [connection, current, publish, reload]);
   useForegroundRefresh({
     enabled: enabled && connection !== null, refresh: refreshSessions,
-    pollMs: hasWorkingChats ? 2_000 : undefined,
+    pollMs: cloudSessionPollMs(visible.sessions),
   });
   const previouslyActive = useRef(active);
   useEffect(() => {

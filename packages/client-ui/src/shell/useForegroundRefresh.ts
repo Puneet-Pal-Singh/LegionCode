@@ -1,5 +1,11 @@
 import { useEffect, useRef } from "react";
 
+/** An idle client still needs to discover chats started on the other device. */
+export function cloudSessionPollMs(sessions: readonly { status?: string | null }[]): number {
+  const working = sessions.some(({ status }) => status === "running" || status === "waiting_for_approval");
+  return working ? 2_000 : 30_000;
+}
+
 interface ForegroundRefreshOptions {
   enabled: boolean;
   active?: boolean;
