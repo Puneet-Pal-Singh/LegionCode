@@ -54,7 +54,9 @@ In a Cloud chat, open **Toggle summary**. The **Environment** dropdown lists pub
 
 Open the environment summary and select a repository under **Changes** to compare its files since checkout or view uncommitted changes. Use the same search, file tree, and split view as on Desktop. **Desktop** opens the graphical session when the checkout allows it. An isolated setup preview is temporary. Choose **Take over** to send input and **Return control** when finished. Taking control of the display does not pause terminal commands.
 
-To continue a Desktop chat in the other location, type `/handoff` and review the selected history. Open the matching project, insert the text into an empty draft and add your next request. This moves conversation context only. Check the branch and working tree separately.
+In a local Desktop chat, send **move this task to cloud** on its own. Review the selected history and next request, then choose **Open Cloud draft**. Check the project, branch, environment and model before sending. The original chat, files and uncommitted changes stay on this computer. A nonempty destination draft is preserved.
+
+For a manual transfer in either direction, type `/handoff`, review the history and insert it into an empty draft in the linked project.
 
 When you open the model picker, connected providers appear under **LegionCode** below Favorites. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
 
