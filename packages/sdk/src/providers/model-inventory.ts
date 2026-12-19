@@ -6,7 +6,7 @@ type InventoryPage = {
   page: { limit: number; cursor?: string; nextCursor?: string; hasMore: boolean };
 };
 const COMPLETE_PICKER_PROVIDER_IDS = new Set([
-  "openrouter", "cloudflare-ai-gateway", "cloudflare-workers-ai",
+  "openai", "openrouter", "cloudflare-ai-gateway", "cloudflare-workers-ai",
 ]);
 export const PROVIDER_MODEL_CACHE_MAX_AGE_MS = 60 * 60 * 1_000;
 const COMPLETE_PICKER_PAGE_LIMIT = 150;

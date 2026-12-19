@@ -894,10 +894,7 @@ export class ProviderStore {
   ): Promise<ProviderModelOption[]> {
     const cachedModels = this.state.providerModels[providerId];
     if (!cachedModels) {
-      return this.loadProviderModels(providerId, {
-        view: this.state.selectedModelView,
-        append: false,
-      });
+      return this.loadProviderModels(providerId);
     }
 
     const metadata = this.state.providerModelsMetadata[providerId];
@@ -1142,10 +1139,7 @@ export class ProviderStore {
     if (this.isWorkspaceEpochStale("refreshProviderModels", epoch)) {
       return;
     }
-    await this.loadProviderModels(providerId, {
-      view: this.state.selectedModelView,
-      append: false,
-    });
+    await this.loadProviderModels(providerId);
     if (
       Object.prototype.hasOwnProperty.call(
         this.state.manageProviderModels,
@@ -1643,19 +1637,19 @@ export class ProviderStore {
     options: LoadProviderModelsOptions,
   ): ResolvedLoadProviderModelsOptions {
     const pageState = this.state.providerModelsPage[providerId];
+    const surface = options.surface ?? "picker";
+    const append = options.append ?? false;
+    // Use the same inventory policy as Desktop, including on refresh. A
+    // previous provider's "popular" view can truncate a new model search.
+    const complete = shouldLoadCompletePickerInventory({
+      providerId, surface, append, cursor: options.cursor, view: "all",
+    });
     return {
-      view:
-        options.view ??
-        pageState?.view ??
-        (providerId === "openrouter" ||
-        providerId === "cloudflare-ai-gateway" ||
-        providerId === "cloudflare-workers-ai"
-          ? "all"
-          : this.state.selectedModelView),
-      cursor: options.cursor ?? undefined,
-      surface: options.surface ?? "picker",
+      view: options.view ?? (complete ? "all" : pageState?.view ?? this.state.selectedModelView),
+      cursor: options.cursor,
+      surface,
       limit: options.limit ?? 50,
-      append: options.append ?? false,
+      append,
     };
   }
 
