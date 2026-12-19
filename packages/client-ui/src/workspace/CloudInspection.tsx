@@ -1,3 +1,4 @@
+import { PrivateReview } from "./PrivateReview.js";
 import { CloudConnections } from "./CloudConnections.js";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
@@ -137,11 +138,12 @@ function InspectorPanel({panel, inspect, preview, close, remember}: {
       <button type="button" className="rounded-lg p-2 hover:bg-white/10" aria-label={"Close " + title} onClick={close}><X size={16}/></button>
     </header>
     {panel.index === null ? <CloudDesktop inspect={inspect} terminal={panel.name === "Terminal"}/> :
-      <Review inspect={inspect} index={panel.index} name={panel.name} remember={remember}/>}
+      <Review live={!preview} inspect={inspect} index={panel.index} name={panel.name} remember={remember}/>}
   </aside>;
 }
 
-function Review({inspect, index, name, remember}: {
+function Review({inspect, index, name, remember, live}: {
+  live: boolean;
   inspect: Inspect; index: number; name: string; remember: (index:number, result:Changes) => void;
 }) {
   const [base, setBase] = useState<"start" | "head">("start");
@@ -160,6 +162,7 @@ function Review({inspect, index, name, remember}: {
     return () => { active = false; };
   }, [inspect, index, base, revision, remember]);
   return <Suspense fallback={<p role="status" className="m-auto text-sm text-zinc-400">Loading review…</p>}>
+    {live && <PrivateReview inspect={inspect} index={index} changes={base === "start" ? result : undefined} />}
     <ChangesReview name={name} result={result} error={error} base={base}
       changeBase={setBase} refresh={() => refresh(value => value + 1)} />
   </Suspense>;
