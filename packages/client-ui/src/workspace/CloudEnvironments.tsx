@@ -190,6 +190,21 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
         setNotice("Environment deleted.");
       }
     } catch (reason) {
+      // A publish can commit before the response reaches this client. Never
+      // replay the mutation or accept an older publication of the same name.
+      if (change.action === "publish" && entry?.id === change.id && entry.prepared) {
+        const expected = entry.prepared.id;
+        const confirmed = await client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true })
+          .catch(() => undefined);
+        const published = confirmed?.catalog?.environments.find(item => item.id === change.id);
+        if (confirmed && published?.snapshot?.id === expected && published.published) {
+          setConfig(confirmed);
+          openEditor(published.draft, published.id);
+          setNotice("Verified private publication after reloading. Existing chats keep their original snapshot.");
+          onChanged?.();
+          return;
+        }
+      }
       const server = reason instanceof AppServerClientError ? reason.serverError : undefined;
       setError(server?.code === "conflict" ? server.message :
         reason instanceof AppServerClientError && reason.code === "transport" && change.action === "save" && change.draft.access
