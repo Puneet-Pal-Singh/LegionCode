@@ -125,6 +125,7 @@ export async function changeCloudEnvironment(
       }
       if (change.action === "build") {
         if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before building.");
+        if (draft.access?.ssh) throw conflict("SSH requires a configured gateway. Disable SSH before building on this host.");
         const snapshot = await buildEnvironment(env, userId, draft, branch);
         candidate = archivePrefix(userId) + snapshot.id + ".tar.zst";
         existing.prepared = { ...snapshot, access: draft.access, startInstructions: draft.startInstructions };

@@ -29,7 +29,7 @@ export async function buildEnvironment(env: Env, owner: string, draft: CloudEnvi
     return { ...repo, commit: sha, tree: commit.tree.sha };
   }));
   const result = await filesystemOperation(env, {
-    action: "build", owner, gitToken: token, installScript: draft.installScript, repositories,
+    action: "build", owner, gitToken: token, installScript: draft.installScript, repositories, variables: draft.access?.variables,
   });
   const snapshot = CloudFilesystemSnapshotSchema.parse(result.snapshot);
   if (JSON.stringify(snapshot.repositories) !== JSON.stringify(repositories)) throw new Error("Snapshot identity mismatch");

@@ -2,7 +2,7 @@ import { AppServerOperationError, type AppServerComposition } from "@legioncode/
 import { CloudFilesystemSnapshotSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
 import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
 import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
-import { chatSnapshotKey, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
+import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
 import { authorizeSnapshotRepositories } from "../../services/workspaces/CloudFilesystem";
 import type { Env } from "../../types/ai";
 import { resolveOwnedCheckoutExecution } from "./OwnedCheckoutExecution";
@@ -48,8 +48,10 @@ export function composeCloudInspection(request: Request, env: Env, owner: string
       return CloudInspectionResultSchema.parse(data.inspection);
     }
     if (!saved) throw new AppServerOperationError(409, "conflict", "Start a Cloud task or open a prepared setup chat.");
+    const policy = saved.access;
+    const runtime = policy && access ? { policy, values: await cloudSecretValues(env, owner, pinned?.customMetadata?.environmentId ?? "", policy) } : undefined;
     const data = await filesystemOperation(env, { action: "inspect", owner, operation,
-      target: { kind: "preview", snapshot: saved, gitToken: access?.token } });
+      target: { kind: "preview", snapshot: saved, gitToken: access?.token, access: runtime } });
     return CloudInspectionResultSchema.parse(data.inspection);
   };
 }

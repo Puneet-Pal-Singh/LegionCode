@@ -1,4 +1,5 @@
-import { archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
+import type { Outbound } from "./EnvironmentOutbound";
+import { type RuntimeAccess, archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
 import { DirectoryBackup, Files, type DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../index";
@@ -75,11 +76,35 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     if (failure) throw failure.error;
   }
 
-  protected async ensureRunning(instance: "basic" | "lite" = "lite"): Promise<void> {
-    if (this.container.running) return;
+  private async intercept(outbound: Outbound) {
+    const binding = this.ctx.exports.EnvironmentOutbound({ props: outbound });
+    await this.container.interceptAllOutboundHttp(binding);
+    await this.container.interceptOutboundHttps("*", binding);
+  }
+
+  async prepareNetwork(unrestricted: boolean) {
+    await this.ensureRunning(this.ctx.id.name?.startsWith("preview-") ? "basic" : "lite", unrestricted);
+  }
+
+  async activateNetwork(access: RuntimeAccess) {
+    const { policy, values } = access;
+    if (!this.container.running || this.ctx.storage.kv.get("network:mode") !== (policy.unrestricted ? "open" : "restricted"))
+      throw new Error("Missing environment isolation");
+    await this.intercept({ policy: { packages: policy.packages, domains: policy.domains,
+      unrestricted: policy.unrestricted, secrets: policy.secrets }, values });
+    this.ctx.storage.kv.put("network:variables", policy.variables);
+  }
+
+  protected async ensureRunning(instance: "basic" | "lite" = "lite", unrestricted?: boolean): Promise<void> {
+    if (this.container.running && unrestricted === undefined) return;
     await this.withLifecycleLock(async () => {
       const container = this.container;
-      if (container.running) return;
+      if (container.running) {
+        if (unrestricted !== undefined) throw new Error("A new container is required for network isolation");
+        return;
+      }
+      if (unrestricted === undefined && this.ctx.storage.kv.get("network:mode"))
+        throw new Error("The controlled environment expired. Start a fresh checkout.");
       const image = container.images.sandbox;
       if (!image) throw new Error("Sandbox image is not configured");
       const id = this.ctx.id.toString();
@@ -89,7 +114,19 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           ? DRAFT_IDLE_MS
           : WORKSPACE_IDLE_MS;
         this.ctx.storage.kv.put("sandbox:reservation", { generation, idleMs });
-        container.start({ image, instance, enableInternet: true });
+        this.ctx.storage.kv.delete("network:variables");
+        this.ctx.storage.kv.delete("network:mode");
+        if (unrestricted !== undefined) {
+          // Only the trusted bootstrap can contact GitHub until restoration completes.
+          await this.intercept({ policy: { unrestricted: false, packages: false, domains: ["github.com"], secrets: [] }, values: [] });
+        }
+        container.start({ image, instance, enableInternet: unrestricted ?? true });
+        if (unrestricted !== undefined) {
+          const setup = await container.exec(["/bin/sh", "-ec",
+            "cp /etc/cloudflare/certs/cloudflare-containers-ca.crt /usr/local/share/ca-certificates/legioncode.crt && update-ca-certificates"]);
+          if ((await setup.output()).exitCode !== 0) throw new Error("Environment HTTPS trust unavailable");
+          this.ctx.storage.kv.put("network:mode", unrestricted ? "open" : "restricted");
+        }
         await container.setInactivityTimeout(idleMs);
       } catch (error) {
         if (container.running) await container.destroy();
@@ -113,6 +150,11 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   ) {
     const container = this.readyContainer;
     const env: Record<string, string> = { HOME: "/root", LANG: "C.UTF-8" };
+    // Never inject user variables into Git credential handling or trusted preparation helpers.
+    if (argv[0] === "bash" && argv[1] === "-lc") {
+      for (const entry of this.ctx.storage.kv.get<RuntimeAccess["policy"]["variables"]>("network:variables") ?? [])
+        env[entry.key] = entry.value;
+    }
     for (const [name, value] of Object.entries(options.env ?? {})) {
       if (value !== undefined) env[name] = value;
     }
@@ -189,6 +231,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   async destroy(): Promise<void> {
     await this.withLifecycleLock(async () => {
       if (this.container.running) await this.container.destroy();
+      this.ctx.storage.kv.delete("network:variables");
+      this.ctx.storage.kv.delete("network:mode");
       await this.release();
     });
   }

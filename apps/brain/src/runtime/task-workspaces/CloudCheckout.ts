@@ -1,7 +1,7 @@
 import { CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
 import type { WorkspaceBootstrapper } from "@legioncode/execution-engine/runtime";
 import { DomainError } from "../../domain/errors";
-import { chatSnapshotKey, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
+import { chatSnapshotKey, cloudSecretValues, readCloudEnvironments } from "../../services/workspaces/CloudEnvironments";
 import { authorizeSnapshotRepositories } from "../../services/workspaces/CloudFilesystem";
 import { filesystemOperation } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
@@ -53,16 +53,24 @@ export async function prepareCloudCheckout(env: Env, scope: Scope, issued: Issue
   await authorizeSnapshotRepositories(env, scope.userId, snapshot.repositories);
   const { checkout, executionSession } = issued;
   const request = { runId: scope.runId, repositoryContext: scope.project, mode: "read_only" as const };
-  const ready = await bootstrapper.bootstrap(request);
-  if (ready.status !== "ready") throw fail("Could not prepare the primary repository for the snapshot.");
   const session = await executionSession.acquire();
   if (session.sessionId !== checkout.secureSessionId || session.lease.leaseId !== checkout.leaseId ||
       session.lease.generation !== checkout.generation || session.lease.sandboxId !== checkout.sandboxId)
     throw fail("The checkout lease changed during environment setup.");
-  const result = await filesystemOperation(env, {
-    action: "restore", owner: scope.userId, snapshot: { ...snapshot, startInstructions: undefined }, runId: scope.runId, sessionId: session.sessionId,
+  const operation = {
+    owner: scope.userId, snapshot: { ...snapshot, startInstructions: undefined }, runId: scope.runId, sessionId: session.sessionId,
     leaseId: checkout.leaseId, generation: checkout.generation, root: checkout.filesystemRoot,
-  }, { id: scope.sessionId, token: session.token });
+  };
+  const auth = { id: scope.sessionId, token: session.token };
+  const policy = snapshot.access;
+  if (policy) {
+    await filesystemOperation(env, { ...operation, action: "configure" }, auth);
+  }
+  const ready = await bootstrapper.bootstrap(request);
+  if (ready.status !== "ready") throw fail("Could not prepare the primary repository for the snapshot.");
+  const pinId = policy && (await env.EDIT_ARTIFACTS!.head(chatSnapshotKey(scope.userId, scope.sessionId)))?.customMetadata?.environmentId;
+  const access = policy ? { policy, values: await cloudSecretValues(env, scope.userId, pinId || "", policy) } : undefined;
+  const result = await filesystemOperation(env, { ...operation, action: "restore", access }, auth);
   if (result.restored !== snapshot.id) throw fail("Snapshot verification failed.");
   // Do not pull, reset, or install again when the engine probes this same checkout.
   const paths = snapshot.repositories.slice(1).map(repo => "cloud-repos/" + repo.owner + "/" + repo.name);
