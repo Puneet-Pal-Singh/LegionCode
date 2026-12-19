@@ -153,7 +153,7 @@ export const ChatInterfaceView = forwardRef<
     >
       {props.lifecycleProjection ? (
         <span data-testid="lifecycle-terminal-settled" className="sr-only">
-          {lifecyclePhaseLabel(props.lifecycleProjection.phase)}
+          {props.lifecycleProjection.recovery ? "Recovery required" : lifecyclePhaseLabel(props.lifecycleProjection.phase)}
         </span>
       ) : null}
       <div
@@ -300,7 +300,9 @@ function Transcript(props: ChatInterfaceViewProps) {
       })}
       {props.outgoingMessage ? (
         <OutgoingMessage key={props.outgoingMessage.clientRequestId} message={props.outgoingMessage} host={props} />
-      ) : props.pendingWorkflow ? <div className="sr-only"><PendingWorkflowSurface /></div> : null}
+      ) : props.pendingWorkflow && !props.lifecycleProjection?.recovery ? (
+        <div className="sr-only"><PendingWorkflowSurface /></div>
+      ) : null}
     </>
   );
 }
