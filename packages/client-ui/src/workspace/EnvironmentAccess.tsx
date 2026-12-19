@@ -8,7 +8,7 @@ const card = "divide-y divide-white/10 rounded-2xl border border-white/10 bg-whi
 const row = "flex min-h-11 w-full items-center justify-between gap-3 py-2.5 text-left";
 const note = "block text-xs leading-5 text-zinc-400";
 type Panel = "ports" | "domains" | "packages" | "variables" | "secrets";
-const defaults: CloudAccess = { unrestricted: false, packages: true, domains: [], ports: [], ssh: false, secrets: [], variables: [] };
+export const defaultEnvironmentAccess: CloudAccess = { unrestricted: false, packages: true, domains: [], ports: [], ssh: false, secrets: [], variables: [] };
 
 function ListEditor({ ports, items, close, save }: {
   ports: boolean; items: string[]; close: () => void; save: (items: string[]) => void;
@@ -42,7 +42,7 @@ function ListEditor({ ports, items, close, save }: {
   </EnvironmentDialog>;
 }
 
-export function EnvironmentAccess({ access = defaults, writes, change }: {
+export function EnvironmentAccess({ access = defaultEnvironmentAccess, writes, change }: {
   access?: CloudAccess; writes: SecretWrites; change: (access: CloudAccess, writes: SecretWrites) => void;
 }) {
   const [panel, open] = useState<Panel>();

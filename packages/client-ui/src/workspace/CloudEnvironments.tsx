@@ -1,3 +1,4 @@
+import { defaultEnvironmentAccess } from "./EnvironmentAccess.js";
 import { createPortal } from "react-dom";
 import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
 import { useContext, useLayoutEffect, useEffect, useRef, useState } from "react";
@@ -202,7 +203,8 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
       : "Default environment", config);
     else if (error) labelRef.current?.("Environment unavailable");
   }, [catalog, selected, error, config]);
-  const create = () => current && openEditor({ name: "", repositories: [], installScript: "", startInstructions: "" });
+  const create = () => current && openEditor({ name: "", repositories: [], installScript: "", startInstructions: "",
+    access: defaultEnvironmentAccess });
   const select = (id: string | null) => {
     if (!catalog) return;
     // Entering Cloud with the existing default is navigation, so it needs no write.
@@ -246,6 +248,22 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
     </div>
   </section>;
   const menuItem = "ui-popover-item min-h-9 gap-2 disabled:opacity-50";
+  const lifecycle = catalog && editor && <div className="flex flex-wrap items-center gap-2">
+    {entry && <button type="button" className="mr-auto text-rose-300" disabled={saving} onClick={() => {
+      if (window.confirm("Delete this draft and publication? Existing chats keep their snapshots.")) void save({ action: "delete", id: entry.id, revision: catalog.revision });
+    }}>Delete</button>}
+    <button type="button" className={secondary} disabled={saving} onClick={() => { if (discard()) { if (menu) setManage(true); setEditor(undefined); setNotice(""); setError(""); } }}>Back</button>
+    {entry && !dirty && <>
+      {project.openSetup && <button type="button" className={secondary} disabled={saving || composer?.disabled}
+        onClick={() => void save({ action: "save", id: entry.id, draft: entry.draft, revision: catalog.revision }, true)}>Set up in new chat</button>}
+      {entry.snapshot && entry.published && supports(entry.published) && <button type="button" className={secondary} disabled={saving}
+        onClick={() => select(selected === entry.id ? null : entry.id)}>{selected === entry.id ? "Use default" : "Use for new chats"}</button>}
+      <button type="button" className={entry.prepared ? secondary : primary} disabled={saving || !supports(entry.draft)}
+        onClick={() => void save({ action: "build", id: entry.id, revision: catalog.revision })}>{entry.prepared ? "Rebuild" : "Build & verify"}</button>
+      {entry.prepared && <button type="button" className={primary} disabled={saving || !supports(entry.draft)}
+        onClick={() => void save({ action: "publish", id: entry.id, revision: catalog.revision })}>Publish</button>}
+    </>}
+  </div>;
   const contents = <>
       {!sidebar && !(tab && editor) && status}
       {catalog && current && (editor ? <>
@@ -263,11 +281,11 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
             {snapshot.repositories.map(repo => <p key={repo.id}>{repoName(repo)} · {repo.commit.slice(0, 9)}</p>)}
           </div>}
           {!picking && !supports(editor.draft) && <p>Open {repoName(editor.draft.repositories[0]!)} to build this environment.</p>}
+          {tab && !picking && lifecycle}
         </fieldset>
         </div>
         <div className={sidebar || tab ? "max-h-[40%] shrink-0 overflow-y-auto border-t border-white/10 p-3" : "mt-5"}>
         {(sidebar || tab) && status}
-        {tab && !picking && <p className="mb-2 truncate text-xs text-zinc-400">Started from {editor.initial.name}</p>}
         <div className="flex flex-wrap items-center justify-end gap-2">
           {saving && <SetupProgress key={operation} operation={operation} />}
           {picking ? <>
@@ -278,28 +296,17 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
               void save({ action: "save", draft: { ...editor.draft, name }, revision: catalog.revision }, true);
             }}>Get started</button>
           </> : <>
-            {entry && <button type="button" className="mr-auto text-rose-300" disabled={saving} onClick={() => {
-              if (window.confirm("Delete this draft and publication? Existing chats keep their snapshots.")) void save({ action: "delete", id: entry.id, revision: catalog.revision });
-            }}>Delete</button>}
-            <button type="button" className={secondary} disabled={saving} onClick={() => { if (discard()) { if (menu) setManage(true); setEditor(undefined); setNotice(""); setError(""); } }}>Back</button>
-            {tab && entry && pin && <button type="button" className={primary}
-              disabled={Boolean(saving || dirty || !entry.snapshot || !entry.published || !supports(entry.published) || pin.snapshotId === entry.snapshot.id ||
+            {tab && <span className="mr-auto max-w-full truncate text-xs text-zinc-400">Started from {tab.initial?.name ?? editor.initial.name}</span>}
+            {!tab && lifecycle}
+            {(tab || !entry || dirty) && <button type="button" className={primary} disabled={!canSave || Boolean(entry && !dirty)}
+              onClick={() => void save({ action: "save", draft: editor.draft, id: editor.id, secretWrites: editor.writes, revision: catalog.revision })}>{tab ? "Update environment" : "Save draft"}</button>}
+            {tab && entry && <button type="button" className={primary}
+              disabled={Boolean(!pin || saving || dirty || !entry.snapshot || !entry.published || !supports(entry.published) || pin.snapshotId === entry.snapshot.id ||
                 JSON.stringify(entry.published) !== JSON.stringify(entry.draft))}
               onClick={() => {
-                if (window.confirm("Use this verified publication on the next checkout? A running task keeps its current environment."))
+                if (pin && window.confirm("Use this verified publication on the next checkout? A running task keeps its current environment."))
                   void save({ action: "apply", id: entry.id, revision: catalog.revision, ...pin });
               }}>Apply to this chat</button>}
-            {entry && !dirty ? <>
-              {project.openSetup && <button type="button" className={secondary} disabled={saving || composer?.disabled}
-                onClick={() => void save({ action: "save", id: entry.id, draft: entry.draft, revision: catalog.revision }, true)}>Set up in new chat</button>}
-              {entry.snapshot && entry.published && supports(entry.published) && <button type="button" className={secondary} disabled={saving}
-                onClick={() => select(selected === entry.id ? null : entry.id)}>{selected === entry.id ? "Use default" : "Use for new chats"}</button>}
-              <button type="button" className={entry.prepared ? secondary : primary} disabled={saving || !supports(entry.draft)}
-                onClick={() => void save({ action: "build", id: entry.id, revision: catalog.revision })}>{entry.prepared ? "Rebuild" : "Build & verify"}</button>
-              {entry.prepared && <button type="button" className={primary} disabled={saving || !supports(entry.draft)}
-                onClick={() => void save({ action: "publish", id: entry.id, revision: catalog.revision })}>Publish</button>}
-            </> : <button type="button" className={primary} disabled={!canSave}
-              onClick={() => void save({ action: "save", draft: editor.draft, id: editor.id, secretWrites: editor.writes, revision: catalog.revision })}>{tab ? "Update environment" : "Save draft"}</button>}
           </>}
         </div>
         </div>

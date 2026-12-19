@@ -10,6 +10,7 @@ export function EnvironmentDialog({ title, children, close, save, action = "Save
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
+    dialog.querySelector<HTMLElement>("textarea, input:not([type=checkbox])")?.focus();
     return () => dialog.close();
   }, []);
   return <dialog ref={ref} aria-labelledby={id} onCancel={event => { event.preventDefault(); close(); }}
