@@ -294,6 +294,11 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
           {picking ? <>
             <span className="mr-auto text-zinc-400">{editor.draft.repositories.length || "None"} selected</span>
             <button type="button" className={secondary} disabled={saving} onClick={dismiss}>Cancel</button>
+            <button type="button" className={secondary} disabled={saving || !editor.draft.repositories.length} onClick={() => {
+              const name = nextEnvironmentName(editor.draft.repositories[0]!.name, catalog);
+              setEditor({ ...editor, draft: { ...editor.draft, name } });
+              setPicking(false);
+            }}>Configure manually</button>
             <button type="button" className={primary} disabled={saving || !editor.draft.repositories.length || (!entry && !project.openSetup)} onClick={() => {
               const name = nextEnvironmentName(editor.draft.repositories[0]!.name, catalog);
               void save({ action: "save", draft: { ...editor.draft, name }, revision: catalog.revision }, true);
