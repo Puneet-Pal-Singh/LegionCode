@@ -301,6 +301,7 @@ function EnvironmentPanel({
       aria-label="Environment summary"
       className={cn(
         "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain p-[6px]",
+        props.location.kind === "cloud" && !inline && "!rounded-[20px] !bg-[#242424]",
         inline ? "w-full" : "fixed left-0 top-0 z-[120]",
       )}
       style={panelPosition}
@@ -363,7 +364,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
         enabled expanded={props.isBranchOpen} readOnly={props.readOnlyBranch} triggerRef={props.branchTriggerRef} />}
       {onOpenCommit && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16}/>} label="Commit or push" onClick={onOpenCommit}/>}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
-      <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
+      <SummaryFiles cloud savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;
   }
   return (

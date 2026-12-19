@@ -115,7 +115,7 @@ function InspectorPanel({panel, inspect, preview, close, remember}: {
   const [expanded, expand] = useState(false);
   const desktop = panel.index === null;
   const Icon = desktop ? Monitor : FileDiff;
-  const title = desktop ? "Desktop" : "Changes";
+  const title = desktop ? panel.name : "Changes";
   return <aside aria-label={title} className={"flex min-h-0 flex-col border-l border-white/10 bg-[var(--lc-color-background)] text-zinc-100 " +
     (expanded ? "fixed inset-0 z-50" : "w-[min(46vw,760px)] shrink-0 max-lg:fixed max-lg:inset-0 max-lg:z-40")}>
     <header className="flex h-12 shrink-0 items-center gap-2 border-b border-white/10 px-4">
@@ -126,7 +126,7 @@ function InspectorPanel({panel, inspect, preview, close, remember}: {
       </button>
       <button type="button" className="rounded-lg p-2 hover:bg-white/10" aria-label={"Close " + title} onClick={close}><X size={16}/></button>
     </header>
-    {panel.index === null ? <CloudDesktop inspect={inspect}/> :
+    {panel.index === null ? <CloudDesktop inspect={inspect} terminal={panel.name === "Terminal"}/> :
       <Review inspect={inspect} index={panel.index} name={panel.name} remember={remember}/>}
   </aside>;
 }

@@ -228,3 +228,7 @@
   min-width: min(136px, 45%);
   max-width: 53%;
 }
+
+.lc-sidebar-tools[data-cloud] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.lc-sidebar-tools[data-cloud] button { min-height: 86px; padding: 16px; border-radius: 16px; gap: 15px; }
+.lc-sidebar-launcher:has([data-cloud]) .lc-sidebar-search { min-height: 50px; border-radius: 999px; padding-inline: 18px; }

@@ -258,6 +258,10 @@ function ChatInputBarView({
   const canSwitchToBuild = Boolean(onModeChange) &&
     (!availableModes || availableModes.includes("build"));
   useSummaryComposer(viewActive && !isHidden && (!isComposerActiveRun || onFollowUpSubmit) ? {
+    createOutput: () => {
+      onChange((input.trim() ? input + "\n" : "") + "Create an output file for ");
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    },
     addSource: attachmentsAvailable ? () => imageInputRef.current?.click() : undefined,
   } : null);
   const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
