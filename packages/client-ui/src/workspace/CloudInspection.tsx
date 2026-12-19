@@ -2,7 +2,7 @@ import { CloudConnections } from "./CloudConnections.js";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
-import type { AppServerClient } from "@legioncode/sdk";
+import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
 import type { CloudInspection, CloudInspectionResult } from "@repo/platform-protocol";
 import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass } from "./SummaryRows.js";
 import { CloudDesktop } from "./CloudDesktop.js";
@@ -43,7 +43,15 @@ export function useCloudInspection(target?: CheckoutInspector) {
   }, [scope]);
   const inspect = useCallback<Inspect>(async operation => {
     if (!client || !sessionId) throw new Error("No Cloud session selected.");
-    return client.inspectCheckout({ sessionId, runId, operation });
+    try {
+      return await client.inspectCheckout({ sessionId, runId, operation });
+    } catch (error) {
+      // A hot-reloaded renderer may still have a pre-details IPC validator.
+      // Retry just this idempotent read. Never replay an input or a write.
+      if (operation.kind !== "describe" || !operation.details ||
+          !(error instanceof AppServerClientError) || error.code !== "transport") throw error;
+      return client.inspectCheckout({ sessionId, runId, operation: { kind: "describe" } });
+    }
   }, [client, sessionId, runId]);
   const remember = useCallback((index: number, { additions, deletions, truncated, branch }: Changes) => {
     setResults(last => ({ scope, stats: { ...(last?.scope === scope ? last.stats : {}), [index]: { additions, deletions, truncated, branch } } }));
@@ -95,6 +103,8 @@ export function InspectionMenu({ close, children, branch }: {
       })}
     </section>}
     {failed && <p role="alert" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">Could not load environment repositories.</p>}
+    {data && data.repositories.length > 0 && !data.snapshotId &&
+      <p className="px-2.5 text-xs text-zinc-400">Limited snapshot details. Update the Desktop host to apply settings to this chat.</p>}
     {children}
     <EnvironmentSummaryRow sessionId={controller.sessionId} close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}>
       <CloudConnections key={controller.sessionId} data={data} inspect={controller.inspect} />

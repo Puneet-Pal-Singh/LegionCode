@@ -191,7 +191,10 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
       }
     } catch (reason) {
       const server = reason instanceof AppServerClientError ? reason.serverError : undefined;
-      setError(server?.code === "conflict" ? server.message : "Couldn’t confirm the change. Check repository access and reload to review the saved version.");
+      setError(server?.code === "conflict" ? server.message :
+        reason instanceof AppServerClientError && reason.code === "transport" && change.action === "save" && change.draft.access
+          ? "Couldn’t confirm access settings. Check your connection and Desktop version, then reload to verify before retrying."
+          : "Couldn’t confirm the change. Check repository access and reload to review the saved version.");
     } finally { setSaving(false); setOperation(undefined); }
   }
   const filtered = catalog?.environments.filter(({ draft, published }) =>
