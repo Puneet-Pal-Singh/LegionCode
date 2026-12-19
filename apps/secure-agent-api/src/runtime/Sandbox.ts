@@ -77,12 +77,6 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     if (failure) throw failure.error;
   }
 
-  private async intercept(outbound: Outbound) {
-    const binding = this.ctx.exports.EnvironmentOutbound({ props: outbound });
-    await this.container.interceptAllOutboundHttp(binding);
-    await this.container.interceptOutboundHttps("*", binding);
-  }
-
   async prepareNetwork(unrestricted: boolean) {
     await this.ensureRunning(this.ctx.id.name?.startsWith("preview-") ? "basic" : "lite", unrestricted);
   }
@@ -91,8 +85,11 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     const { policy, values } = access;
     if (!this.container.running || this.ctx.storage.kv.get("network:mode") !== (policy.unrestricted ? "open" : "restricted"))
       throw new Error("Missing environment isolation");
-    await this.intercept({ policy: { packages: policy.packages, domains: policy.domains,
-      unrestricted: policy.unrestricted, secrets: policy.secrets }, values });
+    const binding = this.ctx.exports.EnvironmentOutbound({ props: { policy: {
+      packages: policy.packages, domains: policy.domains, unrestricted: policy.unrestricted, secrets: policy.secrets,
+    }, values } satisfies Outbound });
+    await this.container.interceptAllOutboundHttp(binding);
+    await this.container.interceptOutboundHttps("*", binding);
     this.ctx.storage.kv.put("network:variables", policy.variables);
     this.ctx.storage.kv.put("network:ports", policy.ports);
   }
@@ -119,12 +116,17 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         this.ctx.storage.kv.delete("network:variables");
         this.ctx.storage.kv.delete("network:ports");
         this.ctx.storage.kv.delete("network:mode");
-        if (unrestricted !== undefined) {
-          // Only the trusted bootstrap can contact GitHub until restoration completes.
-          await this.intercept({ policy: { unrestricted: false, packages: false, domains: ["github.com"], secrets: [] }, values: [] });
-        }
+        // Register HTTPS before startup so the container receives its CA certificate.
+        const bootstrap = unrestricted === undefined ? undefined : this.ctx.exports.EnvironmentOutbound({
+          props: { policy: { unrestricted: false, packages: false, domains: ["github.com"], secrets: [] }, values: [] },
+        });
+        if (bootstrap) await container.interceptOutboundHttps("*", bootstrap);
         container.start({ image, instance, enableInternet: unrestricted ?? true });
-        if (unrestricted !== undefined) {
+        if (bootstrap) {
+          // DirectoryBackup needs its own hostname before the HTTP catch-all.
+          // Initially deny all requests. Only restore() can grant a scoped read.
+          await new DirectoryBackup(container, this.ctx.exports.DirectoryBackupGateway, { binding: "ARTIFACTS" }).intercept();
+          await container.interceptAllOutboundHttp(bootstrap);
           const setup = await container.exec(["/bin/sh", "-ec",
             "cp /etc/cloudflare/certs/cloudflare-containers-ca.crt /usr/local/share/ca-certificates/legioncode.crt && update-ca-certificates"]);
           if ((await setup.output()).exitCode !== 0) throw new Error("Environment HTTPS trust unavailable");
