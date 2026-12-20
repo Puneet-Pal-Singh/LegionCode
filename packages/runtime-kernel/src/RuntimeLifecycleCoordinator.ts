@@ -53,6 +53,7 @@ import {
 import { RuntimeLifecycleSettlementError, toProtocolError } from "./errors.js";
 import {
   restoreRuntimeLifecycle,
+  validateNativeStopHistory,
   compactionFailure,
   type RestoredItemSettlement,
 } from "./RuntimeLifecycleRestoration.js";
@@ -266,6 +267,42 @@ export class RuntimeLifecycleCoordinator {
     if (!settled.lifecycleEvents.some((event) => event.turnId === selection.turnId && event.runAttemptId === selection.runAttemptId &&
       (event.type === "turn.failed" || event.type === "turn.interrupted"))) throw new Error("Canonical failure settlement was not confirmed by replay");
     return settled;
+  }
+
+  /** The host has fenced this exact Native attempt. Return a single candidate
+   * batch without exposing a restored executor or touching the workspace. */
+  static async buildFencedNativeInterruption(
+    options: Omit<RuntimeLifecycleCoordinatorOptions, "sink" | "initialSequence">,
+    history: readonly LifecycleEvent[],
+    reason: string,
+  ): Promise<readonly LifecycleEvent[]> {
+    const events = history.map((event) => LifecycleEventSchema.parse(event));
+    const { needsSnapshotDisposition } = validateNativeStopHistory(events, options.producerId);
+    const batch: LifecycleEvent[] = [];
+    const draft = new RuntimeLifecycleCoordinator({
+      ...options,
+      initialSequence: 0,
+      sink: { appendBatch: async (pending) => { batch.push(...pending); return pending; } },
+    });
+    draft.restoreApprovalWaitState(events, false);
+    if (draft.isTerminal || draft.runAttemptStatus !== "running")
+      throw new Error("Native Stop requires a nonterminal attempt");
+
+    // Never overwrite a durable work receipt with a conflicting item outcome.
+    // An unfinished compaction also needs its own settlement owner.
+    if (Object.entries(draft.itemKinds).some(([id, kind]) =>
+        kind === "context_compaction" && draft.itemStatuses[id] === "active") ||
+        Object.entries(draft.toolCallItems).some(([id, item]) =>
+          draft.toolCallStatuses[id] !== "active" && draft.itemStatuses[item] === "active") ||
+        Object.entries(draft.approvalItems).some(([id, item]) =>
+          draft.approvalStatuses[id] !== "pending" && draft.itemStatuses[item] === "active") ||
+        Object.entries(draft.userInputItems).some(([id, item]) =>
+          draft.userInputStatuses[id] !== "pending" && draft.itemStatuses[item] === "active"))
+      throw new Error("Native Stop requires reconciliation of an unfinished work receipt");
+
+    if (needsSnapshotDisposition) await draft.markWorkspaceSnapshotUnavailable("worker_not_quiescent");
+    await draft.interrupt(reason);
+    return batch;
   }
 
   static restoreForInterruption(
