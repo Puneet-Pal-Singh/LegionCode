@@ -1,38 +1,37 @@
-import { ArrowRight, Monitor } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
+import { FaApple } from "react-icons/fa6";
 import { site } from "@/lib/site";
+
+export function GetStarted() {
+  return (
+    <div className="mt-7 flex flex-wrap items-center justify-center gap-3 text-sm font-medium">
+      <a
+        href={site.desktopPreview}
+        className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-5 text-black transition-colors hover:bg-zinc-200"
+      >
+        <FaApple aria-hidden size={17} /> Get the Mac preview
+      </a>
+      <a
+        href="/cloud/"
+        className="inline-flex h-11 items-center gap-2 rounded-full border border-white/20 bg-zinc-950 px-5 text-white transition-colors hover:border-white/60"
+      >
+        Request Cloud access <ArrowUpRight size={16} />
+      </a>
+    </div>
+  );
+}
 
 export default function LandingHero() {
   return (
-    <section className="relative isolate px-5 pt-16 pb-12 text-center sm:pt-16 sm:pb-12">
-      <a
-        href={site.githubUrl}
-        className="mb-5 inline-block text-sm text-zinc-400 hover:text-white"
-      >
-        Open source · MIT license ↗
-      </a>
-      <h1 className="font-display text-[clamp(2.15rem,6.1vw,5.75rem)] leading-[1.02] font-medium tracking-[-0.065em] text-white">
-        One workspace for
-        <br />
-        <span className="text-zinc-400">your coding agents.</span>
+    <section className="px-5 pt-14 pb-10 text-center sm:pt-20 sm:pb-14">
+      <h1 className="text-balance text-[clamp(2.6rem,5.45vw,5.6rem)] font-medium leading-[1.05] tracking-[-0.065em] text-white">
+        Run coding agents in parallel
       </h1>
-      <p className="mx-auto mt-6 max-w-[34rem] text-base leading-relaxed text-zinc-300 sm:text-lg text-balance">
-        Run tasks side by side on your Mac or in isolated Cloud checkouts.
-        Follow commands, steer agents and review each diff before you push.
+      <p className="mx-auto mt-5 max-w-[36rem] text-balance text-base leading-[1.55] tracking-[-0.015em] text-zinc-400 sm:text-lg">
+        Build on your Mac and in the cloud. Bring your own models, preview the
+        app, and review every diff in one open-source workspace.
       </p>
-      <div className="mt-8 flex flex-wrap justify-center gap-3 text-sm font-medium">
-        <a
-          className="inline-flex items-center gap-2 rounded-lg bg-white px-5 py-3 text-black hover:bg-blue-100"
-          href="/cloud/"
-        >
-          Request Cloud access <ArrowRight size={16} />
-        </a>
-        <a
-          className="inline-flex items-center gap-2 rounded-lg border border-white/25 bg-black px-5 py-3 hover:border-white"
-          href={site.desktopPreview}
-        >
-          <Monitor size={16} /> Mac preview
-        </a>
-      </div>
+      <GetStarted />
     </section>
   );
 }

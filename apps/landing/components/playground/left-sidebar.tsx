@@ -1,182 +1,97 @@
-'use client';
-
-import React from 'react';
-import { Settings, ChevronRight, Clock, FolderPlus, SquarePen, Plus } from 'lucide-react';
-
-import { MockTask } from './types';
-
-interface LeftSidebarProps {
-  activeTaskId: string;
-  onSelectTask: (taskId: string) => void;
-  isLeftSidebarOpen: boolean;
-  setIsLeftSidebarOpen: (open: boolean) => void;
-  tasks?: Record<string, MockTask>;
-}
+import { Cloud, Folder, Search, SquarePen } from "lucide-react";
+import { useState } from "react";
+import { tasks } from "./mock-tasks";
+import { site } from "@/lib/site";
 
 export default function LeftSidebar({
-  activeTaskId,
-  onSelectTask,
-  isLeftSidebarOpen,
-  setIsLeftSidebarOpen,
-  tasks = {},
-}: LeftSidebarProps) {
-  const taskList = Object.values(tasks);
-  const legionTasks = taskList.filter((t) => t.repo === 'LegionCode' || !t.repo);
-  const alphaTasks = taskList.filter((t) => t.repo === 'project-alpha');
+  active,
+  select,
+}: {
+  active: number;
+  select: (n: number) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [searching, setSearching] = useState(false);
+  const matches = tasks.filter((t) =>
+    (t.project + " " + t.title).toLowerCase().includes(search.toLowerCase()),
+  );
   return (
-    <div
-      className={`w-56 bg-[#0c0c0ced]/95 lg:bg-black/40 backdrop-blur-xl lg:backdrop-blur-md border-r border-white/5 flex flex-col justify-between select-none shrink-0 absolute lg:static inset-y-0 left-0 z-30 transition-all duration-300 ${
-        isLeftSidebarOpen ? 'translate-x-0 flex' : '-translate-x-full hidden'
-      }`}
-    >
-      <div className="py-2 space-y-2">
-        {/* New Chat Button (Above Workspaces) */}
-        <div className="px-1.5">
-          <button
-            type="button"
-            onClick={() => {
-              onSelectTask('new-task');
-            }}
-            className={`w-full px-2.5 py-1.5 rounded-md flex items-center gap-2 transition-all text-xs cursor-pointer ${
-              activeTaskId === 'new-task'
-                ? 'bg-white/10 text-white font-medium'
-                : 'text-zinc-400 hover:bg-white/[0.05] hover:text-white'
-            }`}
-          >
-            <SquarePen className="w-3.5 h-3.5 text-zinc-400" />
-            <span className="font-medium text-xs">New chat</span>
-          </button>
-        </div>
-
-        {/* Scope Selector block */}
-        <div className="px-3.5 pt-1.5 flex items-center justify-between text-zinc-500 uppercase tracking-wider font-semibold text-[10px]">
-          <span>Projects</span>
-          <Settings className="w-3.5 h-3.5 opacity-60 hover:opacity-100 transition-opacity cursor-pointer" />
-        </div>
-
-        {/* Workspaces & Tasks List */}
-        <div className="px-1.5 space-y-3">
-          {/* LegionCode Workspace */}
-          <div>
-            <div className="px-2 py-1 text-[11px] text-zinc-400 flex items-center justify-between font-mono select-none">
-              <div className="flex items-center gap-1">
-                <ChevronRight className="w-3.5 h-3.5 rotate-90 text-zinc-500" />
-                <span className="font-semibold text-zinc-300">LegionCode/</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectTask('new-task');
-                }}
-                className="hover:text-white text-zinc-500 transition-colors cursor-pointer"
-                title="New Task"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="mt-1 space-y-0.5">
-              {activeTaskId === 'new-task' && (
+    <aside className="flex h-full flex-col overflow-auto bg-[#0c0c0e] p-3 text-zinc-300">
+      <div className="flex h-7 shrink-0 items-center gap-2 px-2">
+        <span aria-hidden className="size-3 rounded-full bg-[#ff5f57]" />
+        <span aria-hidden className="size-3 rounded-full bg-[#febc2e]" />
+        <span aria-hidden className="size-3 rounded-full bg-[#28c840]" />
+        <button
+          aria-label="Search chats"
+          aria-expanded={searching}
+          className="ml-auto rounded p-1 hover:bg-white/10"
+          onClick={() => {
+            setSearching(!searching);
+            setSearch("");
+          }}
+        >
+          <Search size={16} />
+        </button>
+      </div>
+      {searching ? (
+        <input
+          aria-label="Filter chats"
+          placeholder="Search chats"
+          className="my-3 w-full rounded-md bg-white/10 p-2"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+      ) : (
+        <button
+          onClick={() => select(-1)}
+          className="my-3 flex items-center gap-2 rounded-lg p-2 hover:bg-white/10"
+        >
+          <SquarePen size={16} />
+          New chat
+        </button>
+      )}
+      <p className="px-2 pb-1 text-xs text-zinc-400">Projects</p>
+      {Array.from(new Set(matches.map((t) => t.project))).map((project) => (
+        <details key={project} open className="mb-2">
+          <summary className="flex cursor-pointer items-center gap-2 p-2 text-zinc-200">
+            <Folder size={15} />
+            {project}
+          </summary>
+          {matches
+            .filter((t) => t.project === project)
+            .map((t) => {
+              const index = tasks.indexOf(t);
+              return (
                 <button
-                  type="button"
-                  onClick={() => {
-                    onSelectTask('new-task');
-                  }}
-                  className="w-full px-3 py-1.5 text-left rounded-md flex items-center justify-between gap-1 transition-all bg-white/10 text-white cursor-pointer"
+                  key={index}
+                  onClick={() => select(index)}
+                  aria-pressed={active === index}
+                  className="flex w-full items-center gap-2 rounded-lg py-2 pr-2 pl-4 text-left text-zinc-400 hover:bg-white/5 aria-pressed:bg-white/10 aria-pressed:text-white"
                 >
-                  <div className="flex items-center gap-1.5 truncate text-xs font-medium">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                    <span className="truncate">New Task</span>
-                  </div>
-                  <span className="text-[10px] text-zinc-500 font-mono shrink-0">just now</span>
-                </button>
-              )}
-
-              {legionTasks.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    onSelectTask(t.id);
-                  }}
-                  className={`w-full px-3 py-1.5 text-left rounded-md flex flex-col gap-0.5 transition-all cursor-pointer ${
-                    activeTaskId === t.id
-                      ? 'bg-white/10 text-white font-medium'
-                      : 'hover:bg-white/[0.04] text-zinc-400'
-                  }`}
-                >
-                  <span className="font-medium truncate text-xs">{t.title}</span>
-                  <span className="text-[10px] text-zinc-500 flex items-center gap-1 font-mono">
-                    <Clock className="w-2.5 h-2.5 text-zinc-600" /> {t.timeAgo}
+                  <span className="truncate">{t.title}</span>
+                  {t.location === "Cloud" && (
+                    <Cloud size={13} className="shrink-0" />
+                  )}
+                  <span className="ml-auto text-[11px] text-zinc-500">
+                    {t.time}
                   </span>
                 </button>
-              ))}
-            </div>
-          </div>
-
-          {/* project-alpha Workspace */}
-          <div>
-            <div className="px-2 py-1 text-[11px] text-zinc-400 flex items-center gap-1 font-mono select-none">
-              <ChevronRight className="w-3.5 h-3.5 rotate-90 text-zinc-500" />
-              <span className="font-semibold text-zinc-300">project-alpha/</span>
-            </div>
-
-            <div className="mt-1 space-y-0.5">
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectTask('readme');
-                }}
-                className={`w-full px-3 py-1.5 text-left rounded-md flex flex-col gap-0.5 transition-all ${
-                  activeTaskId === 'readme'
-                    ? 'bg-white/10 text-white font-medium'
-                    : 'hover:bg-white/[0.04] text-zinc-400'
-                }`}
-              >
-                <span className="font-medium truncate text-xs">Sync README.md docs</span>
-                <span className="text-[10px] text-zinc-500 flex items-center gap-1 font-mono">
-                  <Clock className="w-2.5 h-2.5 text-zinc-600" /> 1h ago
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectTask('verification');
-                }}
-                className={`w-full px-3 py-1.5 text-left rounded-md flex flex-col gap-0.5 transition-all ${
-                  activeTaskId === 'verification'
-                    ? 'bg-white/10 text-white font-medium'
-                    : 'hover:bg-white/[0.04] text-zinc-400'
-                }`}
-              >
-                <span className="font-medium truncate text-xs">Run validation gates</span>
-                <span className="text-[10px] text-zinc-500 flex items-center gap-1 font-mono">
-                  <Clock className="w-2.5 h-2.5 text-zinc-600" /> 3h ago
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Bottom Footer Actions */}
-      <div className="p-2 border-t border-white/5 flex flex-col gap-1 text-[11px]">
-        <button
-          type="button"
-          className="flex items-center gap-2 px-2 py-1.5 text-zinc-500 hover:text-white rounded hover:bg-white/[0.03] transition-colors cursor-pointer text-left"
-        >
-          <FolderPlus className="w-3.5 h-3.5" />
-          <span>Add repository</span>
-        </button>
-        <button
-          type="button"
-          className="flex items-center gap-2 px-2 py-1.5 text-zinc-500 hover:text-white rounded hover:bg-white/[0.03] transition-colors cursor-pointer text-left"
-        >
-          <Settings className="w-3.5 h-3.5" />
-          <span>Settings</span>
-        </button>
-      </div>
-    </div>
+              );
+            })}
+        </details>
+      ))}
+      {!matches.length && (
+        <p className="p-2 text-zinc-400">No matching chats</p>
+      )}
+      <a
+        href={site.githubUrl}
+        className="mt-auto flex items-center gap-2 p-2 hover:text-white"
+      >
+        <span className="grid size-6 place-items-center rounded-full bg-zinc-700 text-xs">
+          LC
+        </span>{" "}
+        LegionCode
+      </a>
+    </aside>
   );
 }
