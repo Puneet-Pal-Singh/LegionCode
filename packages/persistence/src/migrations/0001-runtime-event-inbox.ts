@@ -46,6 +46,7 @@ import { hookObserverEventsMigration } from "./0048-hook-observer-events.js";
 import { antigravityHarnessMigration } from "./0047-antigravity-harness.js";
 import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
 import { sessionActivityReviewMigration } from "./0053-session-activity-review.js";
+import { reviewedHandoffsMigration } from "./0057-reviewed-handoffs.js";
 import { sidebarPreferencesMigration } from "./0056-sidebar-preferences.js";
 import { hostedReviewedPublicationsMigration } from "./0055-hosted-reviewed-publications.js";
 import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
@@ -146,4 +147,5 @@ export const persistenceMigrations = [
   taskCheckoutOriginalReferenceMigration,
   hostedReviewedPublicationsMigration,
   sidebarPreferencesMigration,
+  reviewedHandoffsMigration,
 ] as const;
