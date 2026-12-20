@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { motion } from "framer-motion";
 import { WorkspaceReviewControls, WorkspaceTopBar } from "@legioncode/client-ui";
 import { GitHubLoginButton } from "../auth/GitHubLoginButton";
@@ -7,6 +8,7 @@ import { TopEnvironmentSummary } from "../navigation/TopEnvironmentSummary";
 import type { TopEnvironmentSummaryProps } from "../navigation/TopEnvironmentSummary";
 
 interface TopNavBarProps {
+  handoff?: ReactNode;
   isRightSidebarOpen?: boolean;
   onToggleRightSidebar?: () => void;
   threadTitle?: string;
@@ -54,6 +56,7 @@ function TopNavActions({
   onToggleRightSidebar,
   isAuthenticated = false,
   onConnectGitHub,
+  handoff,
   environmentSummary,
 }: Pick<
   TopNavBarProps,
@@ -62,6 +65,7 @@ function TopNavActions({
   | "onToggleRightSidebar"
   | "isAuthenticated"
   | "onConnectGitHub"
+  | "handoff"
   | "environmentSummary"
 >) {
   return (
@@ -76,6 +80,7 @@ function TopNavActions({
           variant="secondary"
         />
       ) : null}
+      {handoff}
       {environmentSummary ? (
         <TopEnvironmentSummary key={activeSession?.id} {...environmentSummary} />
       ) : null}

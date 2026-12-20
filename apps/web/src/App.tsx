@@ -27,6 +27,7 @@ import {
   type AgentSetupDraft,
   type AgentSetupDraftReader,
 } from "./components/agent/setupDraft";
+import { LocalChatHandoffs } from "./components/layout/LocalChatHandoffs";
 import { TopNavBar } from "./components/layout/TopNavBar";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import {
@@ -562,6 +563,13 @@ function AppContent() {
 
   const hasProviderConnection = isAuthenticated && credentials.length > 0;
   const hasRealSession = Boolean(activeSession);
+  const handoffWorkspace = usesSetupScope && selectedWorkspaceId && ownedWorkspaceSelection && !workspaceSelectionIsLoading
+    ? { workspaceId: selectedWorkspaceId, repository: ownedWorkspaceSelection.repository.fullName }
+    : activeSession && sessionWorkspaceContext?.sessionId === activeSession.id &&
+      sessionWorkspaceContext.workspaceStatus === "active" && sessionWorkspaceContext.workspaceId &&
+      sessionWorkspaceContext.repository?.fullName
+      ? { workspaceId: sessionWorkspaceContext.workspaceId, repository: sessionWorkspaceContext.repository.fullName }
+      : null;
   const hasRepoContext =
     Boolean(repo?.full_name) ||
     sessions.some((session) => (session.repository?.trim() ?? "").length > 0);
@@ -1044,6 +1052,30 @@ function AppContent() {
               <button onClick={() => setMissingLinkedChat(false)}>Dismiss</button>
             </div>}
             <TopNavBar
+              handoff={hostedContext && handoffWorkspace && (
+                <LocalChatHandoffs
+                  key={JSON.stringify([hostedContext.userId, handoffWorkspace.workspaceId, activeSessionId])}
+                  client={hostedContext.client}
+                  owner={hostedContext.userId}
+                  {...handoffWorkspace}
+                  startDraft={async context => {
+                    const { workspaceId, repository } = handoffWorkspace;
+                    const sessionId = crypto.randomUUID();
+                    inheritComposerSelection(sessionId, workspaceId);
+                    setSetupDrafts(current => ({ ...current, [sessionId]: { task: context, imageAttachments: [], productMode: "ask_always" } }));
+                    try {
+                      await createSession("New Task", repository, undefined, workspaceId, sessionId);
+                    } catch (error) {
+                      setSetupDrafts(current => {
+                        const next = { ...current };
+                        delete next[sessionId];
+                        return next;
+                      });
+                      throw error;
+                    }
+                  }}
+                />
+              )}
               isRightSidebarOpen={panel.visible}
               onToggleRightSidebar={handleToggleRightSidebar}
               threadTitle={threadTitle}
