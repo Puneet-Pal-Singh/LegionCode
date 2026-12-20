@@ -1,6 +1,10 @@
 import type { SidebarPreferences, SidebarResult, ThreadSidebarItem, ThreadSidebarPlacement } from "@legioncode/sdk";
 import { useEffect, useRef, useState } from "react";
 import { useAppAccount } from "../account/AccountProvider.js";
+import { chatKey, orderSidebarChats, positionChats, sidebarSectionOrder } from "./sidebarPlacement.js";
+
+export { chatKey };
+type Change = (layout: SidebarPreferences) => SidebarPreferences;
 
 const refreshError = "Couldn’t refresh sidebar sections.";
 const empty: SidebarPreferences = { sections: [], placements: [] };
@@ -8,19 +12,17 @@ const initial = { preferences: empty, revision: 0, conflict: false };
 
 function deviceLayout(key: string): SidebarPreferences {
   try {
-    const { sections, placements } = JSON.parse(localStorage.getItem(key) ?? "null") ?? {};
+    const { sections, placements, sectionOrder } = JSON.parse(localStorage.getItem(key) ?? "null") ?? {};
     if (Array.isArray(sections) && sections.every(name => typeof name === "string") &&
       Array.isArray(placements) && placements.every(item => typeof item?.key === "string" &&
-        (item.section === null || sections.includes(item.section)) && typeof (item.pinned ?? false) === "boolean"))
-      return { sections, placements };
+        (item.section === null || sections.includes(item.section)) && typeof (item.pinned ?? false) === "boolean" &&
+        (item.position === undefined || (Number.isSafeInteger(item.position) && item.position >= 0))))
+      return { sections, placements, sectionOrder: Array.isArray(sectionOrder) ? sectionOrder : undefined };
   } catch { /* An invalid device cache must never hide chats. */ }
   return empty;
 }
 
 export type CreateSectionChat = (place: (selectionId: string, placement: ThreadSidebarPlacement) => void) => void | Promise<void>;
-
-export const chatKey = (item: Pick<ThreadSidebarItem, "selectionId" | "placement">) =>
-  (item.placement === "hosted" ? "chat:" : "device-chat:") + item.selectionId;
 
 export function useSidebarSections(visible: boolean) {
   const account = useAppAccount();
@@ -71,40 +73,42 @@ export function useSidebarSections(visible: boolean) {
     };
   }, [key, owner, online, visible]);
 
+  const [pendingOrder, setPendingOrder] = useState<{ key: string; cloud: SidebarPreferences; device: SidebarPreferences }>();
   const { local, remote } = state;
-  const sections = [...new Set([...remote.preferences.sections, ...local.sections])];
-  const items = new Map([...local.placements, ...remote.preferences.placements].map(item => [item.key, item]));
+  const view = pendingOrder?.key === key ? pendingOrder : { cloud: remote.preferences, device: local };
+  const names = [...new Set([...view.cloud.sections, ...view.device.sections])];
+  const sectionOrder = sidebarSectionOrder(names, view.cloud.sectionOrder ?? view.device.sectionOrder);
+  const sections = sectionOrder.filter(id => id.startsWith("section:")).map(id => id.slice(8));
+  const items = new Map([...view.device.placements, ...view.cloud.placements].map(item => [item.key, item]));
   const get = (id: string) => items.get(id);
 
-  async function save(id: string, section: string | null, pinned?: boolean) {
+  async function persist(cloud?: Change, device?: Change, retryKey?: string) {
     if (saving.current) { setError("A sidebar change is still saving. Try again."); return false; }
+    if (client.current?.user.id !== owner) return false;
     saving.current = true;
     setError("");
-    const device = id.startsWith("device-") || !sync;
-    const replace = (layout: SidebarPreferences, includeItem: boolean): SidebarPreferences => {
-      const names = section && !layout.sections.includes(section) ? [...layout.sections, section] : layout.sections;
-      if (!includeItem) return { ...layout, sections: names };
-      const placements = layout.placements.filter(item => item.key !== id);
-      if (section || pinned !== undefined) placements.push({ key: id, section, pinned });
-      return { sections: names, placements };
-    };
     try {
-      if (sync && (!device || (section && !remote.preferences.sections.includes(section)))) {
+      if (cloud) {
         if (!online || !client.current || !owner) throw new Error();
+        // Show the drop immediately. Clearing this view restores the last
+        // confirmed layout on failure or the latest server order on conflict.
+        if (!retryKey) setPendingOrder({ key, cloud: cloud(remote.preferences), device: device?.(local) ?? local });
         const api = client.current.cloudClient();
         let base = remote;
         for (let attempt = 0; attempt < 2; attempt++) {
           const result = await api.sidebarPreferences({ owner,
-            update: { revision: base.revision, preferences: replace(base.preferences, !device) } });
+            update: { revision: base.revision, preferences: cloud(base.preferences) } });
+          if (client.current?.user.id !== owner) return false;
           accept(result);
           if (!result.conflict) break;
-          if (attempt || JSON.stringify(result.preferences.placements.find(item => item.key === id)) !==
-            JSON.stringify(base.preferences.placements.find(item => item.key === id))) throw new Error();
+          // A reorder depends on multiple placements. Never overwrite a newer layout.
+          if (!retryKey || attempt || JSON.stringify(result.preferences.placements.find(item => item.key === retryKey)) !==
+            JSON.stringify(base.preferences.placements.find(item => item.key === retryKey))) throw new Error();
           base = result;
         }
       }
       if (device) {
-        const layout = replace(deviceLayout(key), true);
+        const layout = device(deviceLayout(key));
         localStorage.setItem(key, JSON.stringify(layout));
         setState(old => old.key === key ? { ...old, local: layout } : old);
       }
@@ -113,7 +117,45 @@ export function useSidebarSections(visible: boolean) {
       if (client.current?.user.id === owner) setError("Couldn’t save this sidebar change. Check your connection and try again.");
       return false;
     }
-    finally { saving.current = false; }
+    finally { saving.current = false; setPendingOrder(undefined); }
+  }
+
+  function save(id: string, section: string | null, pinned?: boolean) {
+    const device = id.startsWith("device-") || !sync;
+    const addSection: Change = layout => section && !layout.sections.includes(section)
+      ? { ...layout, sections: [...layout.sections, section] } : layout;
+    const replace: Change = layout => {
+      const placements = layout.placements.filter(item => item.key !== id);
+      if (section || pinned !== undefined) placements.push({ key: id, section, pinned });
+      return { ...addSection(layout), placements };
+    };
+    if (!device) return persist(replace, undefined, id);
+    const create = sync && section && !remote.preferences.sections.includes(section);
+    return persist(create ? addSection : undefined, replace, id);
+  }
+
+  function moveSection(id: string, target: string, edge: "before" | "after") {
+    const order = sectionOrder.filter(value => value !== id);
+    if (!sectionOrder.includes(id) || !order.includes(target)) return Promise.resolve(false);
+    order.splice(order.indexOf(target) + (edge === "after" ? 1 : 0), 0, id);
+    const update: Change = layout => ({ ...layout, sectionOrder: order.filter(value =>
+      !value.startsWith("section:") || layout.sections.includes(value.slice(8))) });
+    return sync ? persist(update) : persist(undefined, update);
+  }
+
+  async function moveChat(item: ThreadSidebarItem, section: string | null,
+    orderedItems: readonly ThreadSidebarItem[], pinned = false) {
+    const id = chatKey(item);
+    if ((section && !sections.includes(section)) || !orderedItems.some(row => chatKey(row) === id)) return false;
+    const hosted = item.placement === "hosted";
+    const cloud = sync && (hosted || (section && !remote.preferences.sections.includes(section)));
+    const device = !sync || orderedItems.some(row => row.placement !== "hosted");
+    const saved = await persist(
+      cloud ? layout => positionChats(layout, hosted ? orderedItems : [], id, section, pinned, "cloud") : undefined,
+      device ? layout => positionChats(layout, orderedItems, id, section, pinned, sync ? "device" : "both") : undefined,
+    );
+    if (saved && section) setCollapsed(current => { const next = new Set(current); next.delete(section); return next; });
+    return saved;
   }
 
   const [creating, setCreating] = useState<{ key: string; move: (name: string) => void }>();
@@ -141,7 +183,9 @@ export function useSidebarSections(visible: boolean) {
       if (owner === client.current?.user.id) setError("Couldn’t create a chat in this section. Try again.");
     } finally { setStarting(false); }
   }
-  return { sections, get, menu, collapsed, setCollapsed, startChat, starting, error, dismiss: () => setError(""),
+  const orderChats = (rows: readonly ThreadSidebarItem[]) => orderSidebarChats(rows, items);
+  return { sections, sectionOrder, moveSection, orderChats, moveChat, get, menu, collapsed, setCollapsed,
+    startChat, starting, error, dismiss: () => setError(""),
     pin: (id: string, pinned: boolean) => void save(id, null, pinned),
     dialog: visible && creating?.key === key ? { sections, close: () => setCreating(undefined), move: creating.move } : null };
 }
