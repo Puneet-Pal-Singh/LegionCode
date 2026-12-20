@@ -313,19 +313,23 @@ export function buildActiveWorkflowTrace(
     };
   }
 
-  // A generic waiting indicator must not swallow the last completed group.
-  const current = segments.at(-1);
-  const standalone = current?.children.length === 1 && current.children[0]?.kind === "reasoning"
-    ? current.children[0] : null;
-  const summary = standalone
-    ? summaryLine(standalone.safeSummary ?? "")
-    : current?.reasoning && visibleReasoningTitle(current.reasoning, false);
-  const hasHeading = summary && summary !== "Thinking";
+  // Tool completion does not end the activity. Keep the same disclosure
+  // (including its children) until commentary, an answer or a hard boundary.
+  let heading: string | null = null;
+  let latestTools: ToolActivitySegment | undefined;
+  for (const segment of traceSegments) {
+    if (segment.children.some(isToolItem)) latestTools = segment;
+    const first = segment.children[0];
+    const summary = first?.kind === "reasoning"
+      ? summaryLine(first.safeSummary)
+      : visibleReasoningTitle(segment.reasoning, false);
+    if (summary && summary !== "Thinking") heading = summary;
+  }
   return {
     state: "thinking",
-    title: summary || "Thinking",
-    children: hasHeading ? children : [],
-    consumedSegmentKeys: standalone && summary && current ? [current.key] : hasHeading ? consumedSegmentKeys : [],
+    title: heading ?? (latestTools ? buildSegmentTitle(latestTools) : "Thinking"),
+    children,
+    consumedSegmentKeys,
   };
 }
 
@@ -337,7 +341,7 @@ function collectCurrentTraceSegments(
     const segment = segments[index]!;
     if (
       segment.children.some(
-        (item) => item.kind === "commentary" || item.kind === "reasoning",
+        (item) => item.kind === "commentary",
       )
     ) {
       break;
@@ -354,7 +358,7 @@ function collectCurrentTraceSegments(
     }
     if (
       segment.reasoning ||
-      segment.children.some((item) => isToolItem(item) || isRequestItem(item))
+      segment.children.some((item) => item.kind === "reasoning" || isToolItem(item) || isRequestItem(item))
     ) {
       current.push(segment);
     }

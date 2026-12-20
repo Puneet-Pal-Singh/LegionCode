@@ -1,33 +1,7 @@
-import { useEffect, useState } from "react";
 import {
-  type ToolActivitySegment,
   type TurnWorkflowProjection,
   type WorkflowItem,
 } from "@legioncode/sdk";
-
-export function useWorkflowClock(settled: boolean): number {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (settled) return;
-    let timer: number | undefined;
-    const tick = () => setNow(Date.now());
-    const syncVisibility = () => {
-      window.clearInterval(timer);
-      if (document.hidden) return;
-      tick();
-      timer = window.setInterval(tick, 1_000);
-    };
-    if (!document.hidden) timer = window.setInterval(tick, 1_000);
-    document.addEventListener("visibilitychange", syncVisibility);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", syncVisibility);
-    };
-  }, [settled]);
-
-  return now;
-}
 
 export function formatTurnDuration(
   startedAt: string | null,
@@ -46,7 +20,6 @@ export function formatTurnDuration(
 
 export function resolveWorkflowTitle(
   projection: TurnWorkflowProjection,
-  segments: readonly ToolActivitySegment[],
   duration: string,
 ): string {
   const terminal = projection.terminal;
@@ -56,8 +29,7 @@ export function resolveWorkflowTitle(
     return `Failed after ${duration}`;
   }
 
-  void segments;
-  return `Working for ${duration}`;
+  return "";
 }
 
 export function itemDisplayText(item: WorkflowItem): string | null {

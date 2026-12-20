@@ -117,18 +117,14 @@ function ActiveWorkflowTrace({
 }) {
   const running = children.find(item => item.status === "active" &&
     (item.kind === "tool_call" || item.kind === "command_execution" || item.kind === "file_change"));
-  if (state === "thinking" && !children.length) {
-    return <div role="status" className={WORKFLOW_CADENCE}>
-      <span data-testid="active-workflow-title" className="turn-lifecycle-shimmer">{title}</span>
-    </div>;
-  }
+  const lastTool = children.at(-1);
   return (
     <ActivityDisclosure
       title={title}
       active={state === "thinking" || state === "tool"}
       icon={
         state === "thinking"
-          ? null
+          ? lastTool ? toolIcon(lastTool) : null
           : state === "waiting_for_approval"
             ? Hand
             : state === "waiting_for_user_input"
@@ -311,6 +307,7 @@ function ActivityDisclosure({
         type="button"
         aria-expanded={hasChildren ? expanded : undefined}
         aria-disabled={!hasChildren}
+        tabIndex={hasChildren ? 0 : -1}
         data-testid="activity-disclosure-row"
         data-state={state}
         onClick={() => {
@@ -323,6 +320,7 @@ function ActivityDisclosure({
       >
         {Icon ? <Icon className="h-4 w-4 shrink-0" aria-hidden="true" /> : null}
         <span
+          key="activity-title"
           data-testid={titleTestId}
           className={cn(
             "min-w-0 truncate first-letter:uppercase",

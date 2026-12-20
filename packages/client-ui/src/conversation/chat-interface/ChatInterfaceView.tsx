@@ -290,8 +290,10 @@ function Transcript(props: ChatInterfaceViewProps) {
       })}
       {props.outgoingMessage ? (
         <OutgoingMessage key={props.outgoingMessage.clientRequestId} message={props.outgoingMessage} host={props} />
-      ) : props.pendingWorkflow && !props.lifecycleProjection?.recovery ? (
-        <div className="sr-only"><PendingWorkflowSurface /></div>
+      ) : props.pendingWorkflow && !props.lifecycleProjection?.recovery &&
+        !props.chatEntries.some(entry => entry.kind === "workflow" && !entry.projection.terminal &&
+          entry.turnId === props.lifecycleProjection?.turnId) ? (
+        <PendingWorkflowSurface />
       ) : null}
     </>
   );
@@ -311,7 +313,7 @@ function OutgoingMessage({ message, host }: {
     </div>
     {stream ? (
       <TurnWorkflowEntry props={host} entry={{ kind: "workflow", key: stream.turnId, turnId: stream.turnId, projection: stream }} />
-    ) : null}
+    ) : host.pendingWorkflow && !host.lifecycleProjection?.recovery ? <PendingWorkflowSurface /> : null}
   </>;
 }
 
@@ -414,6 +416,8 @@ function TurnWorkflowEntry({
         </div>
       ) : null}
       <CanonicalWorkflowSurface
+        live={(isCurrentTurn || props.outgoingMessage?.stream === entry.projection) &&
+          !props.lifecycleProjection?.recovery && props.continuation?.status !== "stopped"}
         activityStart={entry.activityStart}
         imageActivity={entry.processedAttachmentInput && (
           <WorkflowImageRow
