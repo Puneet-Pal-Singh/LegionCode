@@ -1,3 +1,4 @@
+import { site } from "@/lib/site";
 import { ArrowUpRight } from "lucide-react";
 import Header from "@/components/layout/header";
 import Footer from "@/components/layout/footer";
@@ -19,7 +20,7 @@ export default function CloudPage() {
           </p>
           <WaitlistForm />
           <a
-            href="https://app.legioncode.dev/login"
+            href={site.agentsUrl}
             className="mt-6 inline-flex items-center gap-1 text-sm text-zinc-300 hover:text-white"
           >
             Already invited? Sign in <ArrowUpRight size={15} />

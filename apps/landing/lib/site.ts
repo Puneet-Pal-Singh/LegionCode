@@ -6,6 +6,7 @@ export const site = {
   githubUrl: "https://github.com/Puneet-Pal-Singh/LegionCode",
   desktopPreview:
     "https://github.com/Puneet-Pal-Singh/LegionCode/releases/tag/v0.1.0-preview.13",
+  agentsUrl: "https://legioncode.dev/agents/",
   docsUrl: "https://legioncode.dev/docs/",
   ogImage: "/assets/legioncode-og-final.png",
 } as const;

@@ -52,13 +52,12 @@ export default function Header() {
           </a>
         </nav>
         <div className="flex items-center gap-3">
-          <Link
-            href="https://app.legioncode.dev/login"
-            prefetch={false}
+          <a
+            href={site.agentsUrl}
             className="inline-flex items-center gap-1 rounded-lg bg-white px-3 py-2 text-xs font-medium text-black hover:bg-zinc-200 max-[365px]:hidden"
           >
             Sign in <ArrowUpRight size={14} />
-          </Link>
+          </a>
           <button
             type="button"
             aria-label={mobileMenuOpen ? "Close navigation" : "Open navigation"}

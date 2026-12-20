@@ -135,7 +135,7 @@ export function CloudWindow() {
           <span className="size-2.5 rounded-full bg-[#28c840]" />
           <div className="mx-auto flex w-2/3 items-center justify-center gap-1.5 rounded-md bg-black/40 py-1 text-[11px] text-zinc-400 sm:mr-[17%]">
             <LockKeyhole size={11} />
-            app.legioncode.dev
+            legioncode.dev/agents
           </div>
         </div>
         <div className="px-4 pt-5 pb-3 sm:px-6">
