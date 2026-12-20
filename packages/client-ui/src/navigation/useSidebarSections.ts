@@ -1,4 +1,4 @@
-import type { SidebarPreferences, SidebarResult, ThreadSidebarItem } from "@legioncode/sdk";
+import type { SidebarPreferences, SidebarResult, ThreadSidebarItem, ThreadSidebarPlacement } from "@legioncode/sdk";
 import { useEffect, useRef, useState } from "react";
 import { useAppAccount } from "../account/AccountProvider.js";
 
@@ -17,7 +17,9 @@ function deviceLayout(key: string): SidebarPreferences {
   return empty;
 }
 
-export const chatKey = (item: ThreadSidebarItem) =>
+export type CreateSectionChat = (place: (selectionId: string, placement: ThreadSidebarPlacement) => void) => void | Promise<void>;
+
+export const chatKey = (item: Pick<ThreadSidebarItem, "selectionId" | "placement">) =>
   (item.placement === "hosted" ? "chat:" : "device-chat:") + item.selectionId;
 
 export function useSidebarSections(visible: boolean) {
@@ -124,7 +126,22 @@ export function useSidebarSections(visible: boolean) {
     };
     return { sections, selected: get(id)?.section, move, create: () => setCreating({ key, move }) };
   }
-  return { sections, get, menu, collapsed, setCollapsed, error, dismiss: () => setError(""),
+  const [starting, setStarting] = useState(false);
+  async function startChat(name: string, create: CreateSectionChat) {
+    if (starting) return;
+    if (saving.current) { setError("A sidebar change is still saving. Try again."); return; }
+    setStarting(true);
+    setError("");
+    try {
+      // Desktop Cloud allocates an ID on first send. Never guess from the next selected chat.
+      await create((selectionId, placement) => {
+        if (owner === client.current?.user.id) void menu(chatKey({ selectionId, placement }), false).move(name);
+      });
+    } catch {
+      if (owner === client.current?.user.id) setError("Couldn’t create a chat in this section. Try again.");
+    } finally { setStarting(false); }
+  }
+  return { sections, get, menu, collapsed, setCollapsed, startChat, starting, error, dismiss: () => setError(""),
     pin: (id: string, pinned: boolean) => void save(id, null, pinned),
     dialog: visible && creating?.key === key ? { sections, close: () => setCreating(undefined), move: creating.move } : null };
 }

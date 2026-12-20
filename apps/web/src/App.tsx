@@ -721,7 +721,7 @@ function AppContent() {
       setShowRepoPicker(false);
       clearContext();
       try {
-        await createSession("New chat", null);
+        return await createSession("New chat", null);
       } catch (error) {
         console.warn("[session/create] Failed to persist session:", error);
       }

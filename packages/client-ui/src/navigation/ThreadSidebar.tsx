@@ -1,4 +1,4 @@
-import { chatKey, useSidebarSections } from "./useSidebarSections.js";
+import { chatKey, useSidebarSections, type CreateSectionChat } from "./useSidebarSections.js";
 import { NewSectionDialog } from "./SectionMenu.js";
 import { useProjectPreferences } from "./useProjectPreferences.js";
 import { useAppAccount } from "../account/AccountProvider.js";
@@ -57,6 +57,7 @@ export interface ThreadSidebarProps {
   retainWorkspaceGroups?: boolean;
   onSelect: (selectionId: string) => void;
   onCreate?: (workspaceSelectionId?: WorkspaceSelectionId) => void;
+  onCreateInSection?: CreateSectionChat;
   onMarkRead?: (id: string) => void | Promise<void>;
   projectLocation?: (id: string) => string | undefined;
   readProjectLocation?: (id: string) => Promise<string>;
@@ -96,6 +97,7 @@ export function ThreadSidebar({
   retainWorkspaceGroups = false,
   onSelect,
   onCreate,
+  onCreateInSection,
   onMarkRead, projectLocation, revealProject, readProjectLocation,
   onAddWorkspace,
   onRenameWorkspace,
@@ -640,11 +642,16 @@ export function ThreadSidebar({
             ) : null}
             {custom.map(({ name, expanded, entries: rows, items, listKey }) => (
               <section key={listKey} className="mb-5" aria-label={name}>
-                <ThreadSidebarSectionHeader label={name} expanded={expanded} onToggle={() => layout.setCollapsed(current => {
-                  const next = new Set(current);
-                  if (expanded) next.add(name); else next.delete(name);
-                  return next;
-                })} />
+                <ThreadSidebarSectionHeader label={name} expanded={expanded}
+                  sectionActions={visible ? {
+                    onCreate: onCreateInSection ? () => void layout.startChat(name, onCreateInSection) : undefined,
+                    starting: layout.starting,
+                  } : undefined}
+                  onToggle={() => layout.setCollapsed(current => {
+                    const next = new Set(current);
+                    if (expanded) next.add(name); else next.delete(name);
+                    return next;
+                  })} />
                 {rows.length > 0 && <ThreadSidebarGroup {...groupInteractions} label={name} entries={rows}
                   startIndex={entries.findIndex(entry => entry.item === rows[0]?.item)}
                   onPin={onPin} onUnpin={onUnpin} onArchive={onArchive}

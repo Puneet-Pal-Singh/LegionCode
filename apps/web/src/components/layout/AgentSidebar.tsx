@@ -19,7 +19,7 @@ interface AgentSidebarProps {
   activeSessionId: string | null;
   hydrationStatus?: SessionHydrationStatus;
   onSelect: (id: string) => void;
-  onCreate: (repo?: string) => void;
+  onCreate: (repo?: string) => Promise<string | undefined>;
   onPin?: (id: string) => void | Promise<void>;
   onUnpin?: (id: string) => void | Promise<void>;
   onMarkRead: (id: string) => Promise<void>;
@@ -105,6 +105,11 @@ export function AgentSidebar({
             : workspaceSelectionId,
         )
       }
+      onCreateInSection={async place => {
+        const id = await onCreate();
+        if (!id) throw new Error("Chat creation was not confirmed.");
+        place(id, "hosted");
+      }}
       onAddWorkspace={onAddRepository}
       canManageWorkspace={(workspaceSelectionId) =>
         workspaceSelectionId !== PROJECTLESS_SELECTION_ID
