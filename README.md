@@ -94,6 +94,8 @@ To reuse a device key, open the intended Cloud project on Desktop. In **Settings
 
 In LegionCode Native, **Ask for approval** prompts before file edits and commands. **Approve for me** automatically accepts small, exact replacements in selected source and documentation files. It uses path, size and text rules that can miss unsafe code. Commands, whole-file writes and edits outside these rules still prompt. **Full access** allows both automatically, including commands that may access files outside the project on your Mac. All three let the agent read project files and inspect Git status and diffs without prompting. For supported local actions, open the menu beside **Allow once** to allow matching requests in this chat. Dedicated web search and MCP calls still ask. Plan mode remains read-only.
 
+To run Cloud tasks in parallel on Web, open a browser tab for each task and click the pencil beside the project in each tab. Reloading a tab restores its selected chat. A fresh tab skips other tabs’ empty drafts when choosing a conversation.
+
 During a turn, **Thinking** updates in place with the current activity. Expand the row to inspect tool calls. Hover over a file name to see its path. After the turn, expand **Worked for** to review the activity.
 
 A failed read or invalid tool input appears in the workflow and the model can continue with another action. When the agent asks for a decision, choose an option, type a reply, or skip an optional question. Answering a question never grants tool permissions.

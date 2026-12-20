@@ -5,14 +5,14 @@ import { SessionStateService } from "../services/SessionStateService";
 export function useSetupPreferenceScope(
   userId: string | undefined,
   workspaceId: string | null | undefined,
-  sessionCount: number,
+  hasActiveSession: boolean,
 ) {
   return useMemo(() => {
     // undefined means the selection is pending. null is a valid first visit.
-    if (!userId || workspaceId === undefined || sessionCount > 0) return null;
+    if (!userId || workspaceId === undefined || hasActiveSession) return null;
     if (workspaceId === null) {
       return SessionStateService.createSetupSession({ userId, workspaceId });
     }
     return SessionStateService.loadOrCreateSetupSession({ userId, workspaceId });
-  }, [userId, workspaceId, sessionCount]);
+  }, [userId, workspaceId, hasActiveSession]);
 }

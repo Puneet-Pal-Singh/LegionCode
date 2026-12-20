@@ -443,7 +443,7 @@ function AppContent() {
   const setupSession = useSetupPreferenceScope(
     isAuthenticated ? authenticatedUserId : undefined,
     providerScopeWorkspaceId,
-    sessions.length,
+    Boolean(activeSession),
   );
   const {
     productMode: setupProductMode,
@@ -561,7 +561,7 @@ function AppContent() {
   }, [isCompact]);
 
   const hasProviderConnection = isAuthenticated && credentials.length > 0;
-  const hasRealSession = sessions.length > 0;
+  const hasRealSession = Boolean(activeSession);
   const hasRepoContext =
     Boolean(repo?.full_name) ||
     sessions.some((session) => (session.repository?.trim() ?? "").length > 0);

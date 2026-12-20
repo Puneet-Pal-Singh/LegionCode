@@ -53,7 +53,13 @@ function resolveActiveSessionId(
   if (sessions.some((session) => session.id === activeSessionId)) {
     return activeSessionId;
   }
-  return sessions[0]?.id ?? null;
+  // A different tab may already be composing the first turn of an idle
+  // session. Its preallocated run ID does not make it a conversation.
+  // Only restore such drafts through an explicit selection or a tab reload.
+  return sessions.find(session =>
+    session.status !== "idle" || session.threadId || session.lastTerminalTurnId ||
+    session.waitingForInputTurnId,
+  )?.id ?? null;
 }
 
 function mergeRepositories(
