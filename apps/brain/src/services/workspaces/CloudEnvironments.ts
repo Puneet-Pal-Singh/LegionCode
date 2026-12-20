@@ -1,6 +1,6 @@
 import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFactory";
 import { SecretVault, retainSecrets, sealSecrets, resolveSecrets } from "./CloudSecrets";
-import { CloudFilesystemSnapshotSchema, type CloudAccess } from "@repo/platform-protocol";
+import { CloudFilesystemSnapshotSchema, type CloudAccess, type CloudFilesystemSnapshot } from "@repo/platform-protocol";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
   CloudEnvironmentCatalogSchema,
@@ -14,6 +14,15 @@ import type { Env } from "../../types/ai";
 
 function conflict(message = "Cloud environments changed. Reload before saving again.") {
   return new AppServerOperationError(409, "conflict", message);
+}
+
+// Saved reviews use repository positions, and live diffs resolve paths and base trees from the chat snapshot.
+function sameCheckouts(current: CloudFilesystemSnapshot, next: CloudFilesystemSnapshot) {
+  return current.repositories.length === next.repositories.length && current.repositories.every((repo, index) => {
+    const candidate = next.repositories[index];
+    return candidate?.id === repo.id && candidate.owner === repo.owner && candidate.name === repo.name &&
+      candidate.commit === repo.commit && candidate.tree === repo.tree;
+  });
 }
 
 // The authenticated account owns one catalog. Never derive a storage key from a
@@ -64,12 +73,14 @@ export async function changeCloudEnvironment(
     const chat = chatSnapshotKey(userId, session.id);
     const object = await bucket.get(chat);
     const old = object && CloudFilesystemSnapshotSchema.nullable().parse(await object.json());
-    if (!object || !old || old.id !== change.snapshotId || old.repositories[0]?.id !== primaryId ||
-        old.repositories[0]?.commit !== next.repositories[0]?.commit)
-      throw conflict("The chat or its base revision changed. Start a new chat to use this checkout.");
+    if (!object || !old || old.id !== change.snapshotId)
+      throw conflict("The chat environment changed. Reload before applying updates.");
+    if (!sameCheckouts(old, next))
+      throw conflict("The repositories, their order or their revisions changed. Start a new chat to use this publication.");
     for (const repo of next.repositories) {
       const authorized = await client.getRepository(repo.owner, repo.name);
-      if (String(authorized.id) !== repo.id) throw conflict("Repository access changed.");
+      if (String(authorized.id) !== repo.id || authorized.owner.login !== repo.owner || authorized.name !== repo.name)
+        throw conflict("A selected GitHub repository changed. Select it again.");
     }
     if ((await bucket.head(key))?.etag !== etag || !await bucket.head(archivePrefix(userId) + next.id + ".tar.zst") ||
         !await bucket.put(chat, JSON.stringify(next), { onlyIf: { etagMatches: object.etag },
