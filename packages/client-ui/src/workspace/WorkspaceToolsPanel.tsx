@@ -212,15 +212,7 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
                   Enter an HTTP or HTTPS address.
                 </p> : null}
                 {launchError && <p role="alert">{launchError}</p>}
-                {environment && <span className="text-sm text-zinc-400">Open</span>}
-                <div data-cloud={environment ? "true" : undefined} className="lc-sidebar-tools" aria-label="Open a workspace tool">
-                  {environment && <>
-                    <button type="button" disabled={!chat} title="Start a separate Cloud agent draft" onClick={() => chat?.(undefined, [])}>
-                      <MessageCirclePlus size={17}/>Side chat</button>
-                    <button type="button" disabled={!inspector} onClick={() => inspector?.show(null, "Terminal")}><SquareTerminal size={17}/>Terminal</button>
-                    <button type="button" disabled={!inspector} onClick={() => inspector?.show(null, "Desktop")}><Monitor size={17}/>Desktop</button>
-                    <button type="button" onClick={() => void openEnvironment()}><Settings size={17}/>Cloud environment</button>
-                  </>}
+                <div className="lc-sidebar-tools" aria-label="Open a workspace tool">
                   {tools.filter(tool => !environment || (tool.id !== "terminal" && actions[tool.id])).map(({ id, title, Icon }) => (
                     <button key={id} type="button" disabled={!actions[id]} onClick={() => {
                       const input = launcherSearch.current?.value.trim();
@@ -232,6 +224,13 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
                       {title}
                     </button>
                   ))}
+                  {environment && <>
+                    <button type="button" disabled={!chat} title="Start a separate Cloud agent draft" onClick={() => chat?.(undefined, [])}>
+                      <MessageCirclePlus size={17}/>Side chat</button>
+                    <button type="button" disabled={!inspector} onClick={() => inspector?.show(null, "Terminal")}><SquareTerminal size={17}/>Terminal</button>
+                    <button type="button" disabled={!inspector} onClick={() => inspector?.show(null, "Desktop")}><Monitor size={17}/>Desktop</button>
+                    <button type="button" onClick={() => void openEnvironment()}><Settings size={17}/>Cloud environment</button>
+                  </>}
                 </div>
                 {launcherFooter}
               </div>
