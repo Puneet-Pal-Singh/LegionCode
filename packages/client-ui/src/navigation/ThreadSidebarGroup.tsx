@@ -122,6 +122,13 @@ function PullRequestMark({ state }: { state: "open" | "merged" | "closed" }) {
   return <Icon size={14} className={`shrink-0 ${color}`} aria-label={`${state} pull request`} />;
 }
 
+// Align late arrivals and remounted rows to the same document timeline.
+function syncRunningGlyph(node: SVGSVGElement | null): void {
+  for (const animation of node?.getAnimations?.() ?? []) {
+    if (animation instanceof CSSAnimation && animation.animationName === "spin") animation.startTime = 0;
+  }
+}
+
 function StatusIndicator({ status, activity }: { status: RowStatus; activity: boolean }): React.ReactElement | null {
   const visual = STATUS_VISUALS[status];
   if (!visual) return null;
@@ -633,7 +640,7 @@ function ThreadSidebarRow({
           className={`absolute ${compact ? overlayPosition : "top-3.5"} flex items-center justify-end gap-1 transition-opacity right-2 ${passiveVisibility}`}
         >
             {showGlyph && StatusGlyph && <span title={visual?.label} aria-hidden>
-              <StatusGlyph size={15} className={status === "running" ? "animate-spin text-zinc-300 motion-reduce:animate-none" : visual?.className} />
+              <StatusGlyph ref={status === "running" ? syncRunningGlyph : undefined} size={15} className={status === "running" ? "animate-spin text-zinc-300 motion-reduce:animate-none" : visual?.className} />
             </span>}
             {unread && !datedFailure ? (
               <span className="inline-flex size-4 items-center justify-center" aria-label="Unread activity" title="Unread activity">
