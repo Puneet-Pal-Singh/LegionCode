@@ -1,5 +1,5 @@
 import { Check, ChevronRight, List, Plus, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { layoutRect, layoutViewport } from "../layoutGeometry.js";
 
@@ -14,6 +14,9 @@ const row = "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left h
 
 export function SectionMenu({ menu, close }: { menu: SectionActions; close(): void }) {
   const [open, setOpen] = useState(false);
+  const leaveTimer = useRef<number | undefined>(undefined);
+  const cancelLeave = () => window.clearTimeout(leaveTimer.current);
+  useEffect(() => cancelLeave, []);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -26,12 +29,17 @@ export function SectionMenu({ menu, close }: { menu: SectionActions; close(): vo
     panel.current.style.left = left + "px";
     panel.current.style.top = Math.max(8, Math.min(anchor.top - 6, screen.height - box.height - 8)) + "px";
   }, [open, menu.sections.length]);
-  return <div onMouseEnter={() => setOpen(true)} onMouseLeave={() => {
-    if (!panel.current?.contains(document.activeElement)) setOpen(false);
+  return <div onMouseEnter={() => { cancelLeave(); setOpen(true); }} onMouseLeave={() => {
+    // Allow a diagonal pointer path to the first or last submenu action.
+    cancelLeave();
+    leaveTimer.current = window.setTimeout(() => {
+      if (!panel.current?.contains(document.activeElement)) setOpen(false);
+    }, 180);
   }} onKeyDown={event => {
     if (event.key === "ArrowRight") {
       event.preventDefault();
       event.stopPropagation();
+      cancelLeave();
       setOpen(true);
       requestAnimationFrame(() => panel.current?.querySelector("button")?.focus());
     } else if (open && (event.key === "ArrowLeft" || event.key === "Escape")) {

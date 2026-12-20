@@ -447,6 +447,7 @@ function ThreadSidebarRow({
   }
 
   function keepPreviewOpen(): void {
+    if (actionsOpen) return;
     if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
     previewTimerRef.current = null;
     onPreviewOpen(item.selectionId);
@@ -663,7 +664,10 @@ function ThreadSidebarRow({
             </button>
           ) : null}
           {moreActions ? (
-            <ThreadActionsMenu sidebar title={item.title} onToggle={setActionsOpen} actions={{
+            <ThreadActionsMenu sidebar title={item.title} onToggle={open => {
+              setActionsOpen(open);
+              if (open) onPreviewClose(item.selectionId);
+            }} actions={{
               id: item.selectionId, platform: chatLinks ? "web" : "desktop", pinned: item.isPinned, sections,
               unavailable: mutationUnavailableReason, link: chatLinks?.get(item.selectionId),
               rename: onRenameSession ? title => onRenameSession(item.selectionId, title) : undefined,
