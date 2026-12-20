@@ -529,6 +529,14 @@ export class RunEngineRequestHandler {
           userId: current.userId, sessionId: current.sessionId, workspaceId: current.workspaceId!,
           runId: current.runId, threadId: current.threadId, turnId: current.turnId, runAttemptId: current.runAttemptId,
         })),
+      interruptUnstarted: async () => {
+        const result = await settleEmptyRuntimeLifecycle({
+          store,
+          identity: settlementIdentity(durableIdentity),
+          outcome: { type: "interrupted", reason: payload.reason },
+        });
+        return "terminalEvent" in result ? result.terminalEvent : undefined;
+      },
       reportUnresolved: () => console.warn(formatDiagnosticLogLine("run/runtime", "persisted-stop-delivery-unresolved", {
         runId: payload.runId, turnId: payload.turnId,
       })),
