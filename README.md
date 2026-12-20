@@ -32,13 +32,17 @@ Desktop shows local and Cloud chats together in Projects. Each chat takes one li
 
 Web uses the browser’s default scale at 100% zoom. Desktop uses a more compact layout at 100%. On Desktop, press **⌘+** or **⌘−** to zoom in or out. Use **⌘0** or choose **Reset** in the top-right zoom controls to return to 100%. Choose **110%** for the previous Desktop size. On Windows and Linux, use **Ctrl** in place of **⌘**.
 
+Open **New tab** in the right sidebar for **Browser**, **Terminal**, **Files** and **Changes**. Cloud projects also have **Cloud environment**. The embedded browser runs in Desktop. Split terminals require an open local project in Desktop.
+
+In **Files**, use the toolbar to copy a path, wrap lines or switch Markdown previews. On Web, choose **Repository** to browse the branch if the task checkout has expired. The branch excludes unsaved task edits. Open **Changes** to review saved edits, search the diff or hide whitespace changes and test files. Hover over a filename in a chat activity row or focus it with the keyboard to see its path.
+
 While a Cloud task runs, **Stop generation** stays beside the follow-up action. **Steer** changes the current task. **Queue** saves a message for a later turn. If the worker disconnects, **Refresh saved status** checks the original attempt without starting it again. Use **Stop generation** to request cancellation. Wait for the saved status to confirm the outcome before resubmitting work.
 
 During a local server restart, saved chats stay visible. Wait for Desktop to reconnect before opening or changing local chats. While visible, Web and Desktop check Cloud history every five seconds when idle and every two seconds during a run or pending approval. Returning to the app also refreshes the list. If Cloud refresh fails, choose **Retry** in the notification to refresh the list without reloading Desktop.
 
 If a folder fails to open, Desktop shows one notification. Use **Choose folder** to try again or dismiss it to stay in your chat. Desktop checks that it can still access the original project before resuming commands.
 
-If Desktop asks you to reconnect a saved chat, select **Choose folder** and open the original project folder. After a Mac volume remount, Desktop can restore the association when the folder and Git metadata still match. You can pin or archive a saved local chat from the sidebar without reopening its folder. To restore a chat, go to **Settings → Archived chats** and choose **Unarchive**.
+If Desktop asks you to reconnect a saved chat, select **Choose folder** and open the original project folder. An older disconnected project may need this once. If macOS renumbers a mounted volume, Desktop can reconnect a project on the same volume as its profile after verifying the profile, folder and Git metadata. You can pin or archive a saved local chat from the sidebar without reopening its folder. To restore a chat, go to **Settings → Archived chats** and choose **Unarchive**.
 
 In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Hover over a chat to see its age, location and pull requests. Open Search in the sidebar header with **⌘K** or **Ctrl+K**. Web starts with Chats and Desktop starts with All. Search chat titles and project names, open settings or run an action. Use the arrow keys and Enter to select a result, or Escape to close.
 
