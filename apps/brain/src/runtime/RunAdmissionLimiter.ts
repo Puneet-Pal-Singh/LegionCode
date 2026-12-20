@@ -129,6 +129,24 @@ export class RunAdmissionLimiter extends DurableObject {
           return jsonResponse({ claimed: true }, 200);
         }
 
+        if (url.pathname === "/retain-checkout") {
+          const payload = ClaimConcurrencyRequestSchema.parse(await request.json());
+          const lease = await this.readLease(payload.leaseId);
+          const prefix = this.buildConcurrencyBucketKey("concurrent_expensive_run_session", "");
+          const key = lease?.bucketKeys.find(key => key.startsWith(prefix));
+          if (!lease || !key || lease.generation !== payload.expectedGeneration ||
+              lease.ownerClaimId !== payload.claimId || lease.expiresAt <= Date.now()) {
+            return jsonResponse({ retained: false }, 200);
+          }
+          // Only the completed run leaves its thread's active-run count.
+          // User, workspace and physical sandbox capacity stay reserved.
+          const state = await this.readConcurrencyBucketState(key);
+          await this.writeConcurrencyBucketState(key, {
+            leaseIds: state.leaseIds.filter(id => id !== payload.leaseId),
+          });
+          return jsonResponse({ retained: true }, 200);
+        }
+
         if (url.pathname === "/release-concurrency") {
           const payload = ReleaseConcurrencyRequestSchema.parse(
             await request.json(),
