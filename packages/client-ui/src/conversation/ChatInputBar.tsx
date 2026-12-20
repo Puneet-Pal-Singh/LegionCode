@@ -595,11 +595,13 @@ function ChatInputBarView({
   );
   const modelPicker = renderModelPicker && (!isHidden || controls?.dock) && (
     <ComposerSnapshot.Provider value={composerSnapshot}>
-      {isComposerActiveRun && <span className="text-xs text-zinc-400"
-        title="The current turn keeps its original model.">Next turn</span>}
-      {renderModelPicker(() => {
-        if (!isComposerActiveRun) showSwitchWarning(IDLE_SWITCH_WARNING);
-      })}
+      <div className={controls?.dock ? "order-last flex min-w-0 items-center gap-1.5" : "contents"}>
+        {isComposerActiveRun && <span className="shrink-0 text-xs text-zinc-400"
+          title="The current turn keeps its original model.">Next turn</span>}
+        {renderModelPicker(() => {
+          if (!isComposerActiveRun) showSwitchWarning(IDLE_SWITCH_WARNING);
+        })}
+      </div>
     </ComposerSnapshot.Provider>
   );
 
