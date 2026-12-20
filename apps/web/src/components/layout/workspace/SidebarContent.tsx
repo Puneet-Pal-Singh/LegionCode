@@ -1,6 +1,6 @@
 import { lazy, Suspense, useState } from "react";
 import { createPortal } from "react-dom";
-import { useEnvironmentTab, clampRightSidebarWidth, WorkspaceToolsPanel } from "@legioncode/client-ui";
+import { launcherPageAddress, useEnvironmentTab, clampRightSidebarWidth, WorkspaceToolsPanel } from "@legioncode/client-ui";
 import type { SavedChatSourcesProjection } from "../../../lib/saved-chat-sources";
 import type { useWorkspaceState } from "./useWorkspaceState";
 import { WorkspaceFilesTree, type WorkspaceFilesTreeProps } from "./WorkspaceFilesTree";
@@ -22,6 +22,16 @@ interface SidebarContentProps {
   files: WorkspaceFilesTreeProps;
   savedSources?: SavedChatSourcesProjection;
 }
+
+const webBrowser = {
+  isAddress: (input: string) => /^https?:\/\//iu.test(input),
+  open(input: string) {
+    const url = launcherPageAddress(input);
+    if (!url) return false;
+    window.open(url, "_blank", "noopener,noreferrer");
+    return true;
+  },
+};
 
 /** Keep session and Git providers in scope while using the same frame slot as Desktop. */
 export function SidebarContent({ host, state, files, savedSources }: SidebarContentProps) {
@@ -45,6 +55,7 @@ export function SidebarContent({ host, state, files, savedSources }: SidebarCont
       onClose={host.onClose}
       visible={host.visible}
       onResize={(width) => host.onResize(clampRightSidebarWidth(width))}
+      browser={webBrowser}
       actions={{ files: openFiles, changes: state.openChanges }}
       onSearchFiles={files.repo || files.checkoutTurn ? openFiles : undefined}
     >
