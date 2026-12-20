@@ -1,3 +1,4 @@
+import { readProfileAnchor } from "./local-workspace-remount.js";
 import { LocalSkills } from "./skills/service.js";
 import { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
 import { createLocalThreadInputOperations, readQueuedInputMediaOwnership } from "./local-thread-inputs.js";
@@ -98,6 +99,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
   try {
     const createProbeExecution = options?.createProbeExecution;
     const workspaceService = new LocalWorkspaceService({
+      profileAnchor: await readProfileAnchor(config.storageDirectory),
       workspaceGrants: persistence.workspaceGrants,
       createMetadataInspector: options?.createMetadataInspector,
       createProbeService: createProbeExecution ? async (authority) => {
