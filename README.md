@@ -52,9 +52,9 @@ During a local server restart, saved chats stay visible. Wait for Desktop to rec
 
 If a folder fails to open, Desktop shows one notification. Use **Choose folder** to try again or dismiss it to stay in your chat. Desktop checks that it can still access the original project before resuming commands.
 
-If Desktop asks you to reconnect a saved chat, select **Choose folder** and open the original project folder. An older disconnected project may need this once. If macOS renumbers a mounted volume, Desktop can reconnect a project on the same volume as its profile after verifying the profile, folder and Git metadata. You can pin or archive a saved local chat from the sidebar without reopening its folder. To restore a chat, go to **Settings → Archived chats** and choose **Unarchive**.
+Connect a local repository once. Desktop checks saved folders on startup. If macOS renumbers the system volume, Desktop can restore older connections in your home directory when the original folder and Git metadata still match. If the folder is unavailable or Desktop cannot verify it, use **Choose folder** to select the original project. You can pin or archive a saved local chat from the sidebar without reopening its folder. To restore a chat, go to **Settings → Archived chats** and choose **Unarchive**.
 
-Open **… → Move to section** on a chat or project to choose a section or create one. Choose **Remove from section** to return it to its original group. Section names, Cloud chat placements and linked repository placements and pins sync between Web and Desktop. Local chat and unlinked folder placements stay on this device.
+Use the pencil beside a section name to start a chat in that section, even when it is collapsed. Open **… → Move to section** on a chat or project to choose a section or create one. Choose **Remove from section** to return it to its original group. Section names, Cloud chat placements and linked repository placements and pins sync between Web and Desktop. Local chat and unlinked folder placements stay on this device.
 
 In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Hover over a chat to see its age, location and pull requests. Open Search in the sidebar header with **⌘K** or **Ctrl+K**. Web starts with Chats and Desktop starts with All. Search chat titles and project names, open settings or run an action. Use the arrow keys and Enter to select a result, or Escape to close.
 
@@ -78,11 +78,13 @@ In **Changes**, **Latest turn** shows the primary repository’s saved turn diff
 
 Open the environment summary and select a repository under **Changes** to compare its files since checkout or view uncommitted changes. Use the same search, file tree, and split view as on Desktop. **Desktop** opens the graphical session when the checkout allows it. An isolated setup preview is temporary. Choose **Take over** to send input and **Return control** when finished. Taking control of the display does not pause terminal commands.
 
-In a local Desktop chat, send **move this task to cloud** on its own. Review the selected history and next request, then choose **Open Cloud draft**. Check the project, branch, environment and model before sending. The original chat, files and uncommitted changes stay on this computer. A nonempty destination draft is preserved.
+In a local Desktop chat, send **move this task to cloud** on its own. Review the selected history and next request, then choose **Continue in Cloud**. Check the project, branch, environment and model before sending. The original chat, files and uncommitted changes stay on this computer. A nonempty destination draft is preserved.
 
 Send **use more cloud agents** in a local chat to review two assignments. The second defaults to a read-only review. Edit either request, then choose **Review two Cloud chats**. Check the Cloud settings and choose **Start two Cloud chats**. The second chat starts after the first submission is confirmed. Switching projects before confirmation interrupts the launch. Both use the selected provider and can incur usage charges.
 
-For a manual transfer in either direction, type `/handoff`, review the history and insert it into an empty draft in the linked project.
+On Desktop, select **Handoff** or type `/handoff`. Review the history, choose **Continue in Cloud** or **Continue on this computer**, then insert it into an empty draft in the linked project. Add your next request and send when ready.
+
+To continue from Web, open **Share a read-only copy on Web** in the Desktop handoff. Check the selected text for private information, then choose **Save read-only copy**. Only the displayed user and assistant text is shared with your account in that project. On Web, open **Handoff** in the same project to read a copy, remove it, or choose **Continue in Cloud** to prepare a new draft. Each project supports up to ten copies. Removing a copy leaves the original chat and any new drafts intact.
 
 When you choose a model in a Cloud chat, Web and Desktop remember it for new chats in that workspace. A chat with its own selection keeps it. Local model choices stay on this computer.
 
