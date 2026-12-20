@@ -1,4 +1,5 @@
 import type { DefaultGitService, GitStatusEntry } from "@repo/git-service";
+import { GitServiceError } from "@repo/git-service/errors";
 import { buildGitStatusResponse } from "@repo/shared-types";
 import {
   TurnAdmissionSchema,
@@ -57,11 +58,12 @@ export class LocalCapturedGitReadWorker implements WorkerProtocolPort {
     // Custody precedes every asynchronous binding or process collaborator.
     const operation = Promise.resolve()
       .then(() => this.read(captured))
-      .catch(() =>
-        failure(
-          "Local Git read failed; its original resource owner retains any uncertain cleanup",
-        ),
-      );
+      .catch((error: unknown) => {
+        if (error instanceof GitServiceError && error.code === "git_command_failed") {
+          return readFailure(error.context.truncated === true);
+        }
+        return failure("Local Git read failed; its original resource owner retains any uncertain cleanup");
+      });
     this.pending.add(operation);
     void operation.then(() => this.pending.delete(operation));
     return operation;
@@ -142,7 +144,7 @@ export class LocalCapturedGitReadWorker implements WorkerProtocolPort {
     await check();
     const entries = status.entries.filter(publicEntry);
     if (entries.length > MAX_FILES)
-      throw new Error("Local Git read exceeds its file bound");
+      return readFailure(true);
     if (name === "git_status") {
       const result = buildGitStatusResponse(
         { branch: status.branch, entries },
@@ -170,12 +172,13 @@ export class LocalCapturedGitReadWorker implements WorkerProtocolPort {
       ),
     ];
     if (paths.length > MAX_FILES)
-      throw new Error("Local Git diff exceeds its file bound");
+      return readFailure(true);
     // Explicit observed paths exclude the native reader's reserved namespace.
     // Empty here means no matching observed change, not an unrestricted pathspec.
     const patch = paths.length
       ? (
           await this.options.git.getDiff({
+            context: "compact",
             workspace: {
               runId: run.id,
               filesystemRoot: binding.filesystemRoot,
@@ -209,8 +212,24 @@ function output(
 ): WorkerToolResult {
   const value = { content, metadata };
   if (appServerJsonByteLength(value) > MAX_BYTES)
-    throw new Error("Local Git output exceeds its byte bound");
+    return readFailure(true);
   return { kind: "completed", output: value };
+}
+
+function readFailure(oversized: boolean): WorkerToolResult {
+  return {
+    kind: "failed",
+    disposition: "recoverable",
+    failure: {
+      code: "command_failed",
+      message: oversized
+        ? "Git output is too large. Request a single changed file or read a smaller range."
+        : "Git could not complete this read.",
+      details: null,
+      retryable: false,
+      correlationId: null,
+    },
+  };
 }
 
 function failure(message: string): WorkerToolResult {
