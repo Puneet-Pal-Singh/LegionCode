@@ -1,10 +1,11 @@
-import { WorkspaceContentView, type FileExplorerReadPort } from "@legioncode/client-ui";
+import { DesktopFileView } from "./DesktopWorkspaceFiles";
+import type { FileExplorerReadPort } from "@legioncode/client-ui";
 import { AppServerClientError, parseReadFileOutput, type AppServerClient, type ConversationScope } from "@legioncode/sdk";
 import { useCallback, useEffect, useState } from "react";
 import { DesktopVirtualFileTree } from "./DesktopVirtualFileTree";
 
 export type HostedCheckout = { client: AppServerClient; scope: ConversationScope };
-type FileRead = { path: string; content: string; startingLineNumber: number } | { path: string; error: string };
+type FileRead = { path: string; content: string; startingLineNumber: number; isBinary: boolean } | { path: string; error: string };
 
 function checkoutError(error: unknown) {
   if (error instanceof AppServerClientError && error.serverError && "operationCode" in error.serverError &&
@@ -19,6 +20,7 @@ export function DesktopCheckoutFiles({ client, scope }: HostedCheckout) {
   const [path, select] = useState<string | null>(null);
   const [file, setFile] = useState<FileRead | null>(null);
   const [query, setQuery] = useState("");
+  const [revision, refresh] = useState(0);
   const [open, setOpen] = useState(true);
   const { sessionId, runId, turnId, runAttemptId } = scope;
   const listFiles: FileExplorerReadPort = useCallback(async (folder, cursor, signal) => {
@@ -41,22 +43,21 @@ export function DesktopCheckoutFiles({ client, scope }: HostedCheckout) {
     void client.readCheckoutFile({ sessionId, runId, turnId, runAttemptId, path }).then(result => {
       if (!active) return;
       const parsed = parseReadFileOutput(result.output);
-      setFile(result.isBinary ? { path, error: "Binary file content is not displayed." } : {
+      setFile({ isBinary: result.isBinary,
         path, content: parsed?.content ?? result.output, startingLineNumber: (parsed?.offset ?? 0) + 1,
       });
     }).catch(error => { if (active) setFile({ path, error: checkoutError(error) }); });
     return () => { active = false; };
-  }, [client, sessionId, runId, turnId, runAttemptId, path]);
+  }, [client, sessionId, runId, turnId, runAttemptId, path, revision]);
 
   const current = file?.path === path ? file : null;
-  return <div className="desktop-sidebar-files h-full min-h-0">
-    <WorkspaceContentView selectedFile={current && "content" in current ? current : null}
-      selectedDiff={null} pathOverride={path ?? undefined} isLoading={Boolean(path && !current)}
-      error={current && "error" in current ? current.error : null}
-      filesOpen={open} onToggleFiles={() => setOpen(value => !value)}
-      railPlacement="inline" inlineFileActions keepFilesRailMounted filesRailMinWidth={136}
-      filesRail={<div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">
-        <DesktopVirtualFileTree listFiles={listFiles} query={query} onQueryChange={setQuery} onFileClick={select} />
-      </div>} />
-  </div>;
+  const ready = current && "content" in current ? current : null;
+  return <DesktopFileView selectedFile={ready && !ready.isBinary ? ready : null}
+    pathOverride={path ?? undefined} isLoading={Boolean(path && !current)}
+    isBinary={ready?.isBinary} error={current && "error" in current ? current.error : null}
+    filesOpen={open} onToggleFiles={() => setOpen(value => !value)}
+    onRefresh={() => refresh(value => value + 1)}
+    filesRail={<div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">
+      <DesktopVirtualFileTree key={revision} listFiles={listFiles} query={query} onQueryChange={setQuery} onFileClick={select} />
+    </div>} />;
 }

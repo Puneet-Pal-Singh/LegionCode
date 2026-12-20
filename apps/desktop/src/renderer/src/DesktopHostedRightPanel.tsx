@@ -132,7 +132,7 @@ export function DesktopHostedRightPanel({
       onResize={onResize} onClose={onClose} onShow={onShow} visible={visible}
       onOpenBrowser={openBrowser} actions={{ browser: openBrowser, files: openFiles, changes: openChanges }}>
       {(tab, active) => tab.kind === "files"
-        ? !active || !visible ? null : checkout ? <DesktopCheckoutFiles key={JSON.stringify(checkout.scope)} {...checkout} />
+        ? checkout ? <DesktopCheckoutFiles key={JSON.stringify(checkout.scope)} {...checkout} />
           : <p role="status" className="p-4 text-sm text-zinc-400">Open a Cloud task to browse its files.</p>
         : tab.kind === "environment" ? environment.content : tab.kind === "browser"
         ? <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl}

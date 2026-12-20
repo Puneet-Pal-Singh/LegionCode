@@ -1,5 +1,6 @@
-import { ArtifactView, type ArtifactOpenHandler } from "@legioncode/client-ui";
-import { createContext, useContext, useMemo, createRef, type ReactNode, type RefObject } from "react";
+import { DesktopFileView } from "./DesktopWorkspaceFiles";
+import type { ArtifactOpenHandler } from "@legioncode/client-ui";
+import { createContext, useContext, useState, useMemo, createRef, type ReactNode, type RefObject } from "react";
 
 export type SavedRead = {
   kind: "file";
@@ -40,14 +41,12 @@ export function DesktopSavedReads({ scope, show, children }: {
 
 export const useDesktopSavedRead = () => useContext(ReadContext);
 
-export function SavedReadView({ file }: { file: SavedRead }) {
-  return <div className="flex min-w-0 flex-1 flex-col">
-    <div title={file.path} className="truncate border-b border-zinc-800 px-4 py-2 text-sm text-zinc-400">
-      Saved read · {file.path}
-    </div>
-    <div className="min-h-0 flex-1">
-      {file.content ? <ArtifactView isOpen title={file.path} content={file.content} startingLineNumber={file.start} />
-        : <p className="p-4 text-sm text-zinc-400">This read returned no saved lines.</p>}
-    </div>
-  </div>;
+export function SavedReadView({ file, openFiles }: { file: SavedRead; openFiles?: () => void }) {
+  const [filesOpen, setFilesOpen] = useState(false);
+  return <DesktopFileView
+    selectedFile={{ path: file.path, content: file.content, startingLineNumber: file.start }}
+    isLoading={false} filesOpen={filesOpen}
+    onToggleFiles={openFiles ?? (() => setFilesOpen(value => !value))}
+    filesRail={<p role="status" className="p-3 text-xs text-zinc-400">Open a workspace to browse files.</p>}
+  />;
 }
