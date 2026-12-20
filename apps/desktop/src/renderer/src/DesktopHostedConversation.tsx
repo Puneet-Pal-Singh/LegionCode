@@ -31,6 +31,54 @@ import { useDesktopHostedInputQueue, type DesktopHostedInputQueueControls, type 
 import { useDesktopHostedImagePreviews } from "./useDesktopHostedImagePreviews";
 
 export type DesktopHostedConversationController = ReturnType<typeof useHostedNativeConversation>;
+
+/** A second client can admit another turn without changing the run ID. The
+ * session list is an invalidation signal only. Read the scope and transcript
+ * together through their existing owner, leaving local delivery untouched. */
+function useRemoteTurnRefresh(
+  scopeKey: string,
+  session: HostedSession,
+  controller: DesktopHostedConversationController,
+  ready: boolean,
+) {
+  const status = session.status;
+  // A lost worker retains the active run for replay and Stop.
+  const disconnected = session.status === "failed" && session.activeRunId !== null;
+  const terminal = session.lastTerminalTurnId ?? null;
+  const question = session.waitingForInputTurnId ?? null;
+  const observed = useRef({ scopeKey, status, disconnected, terminal, question });
+  useEffect(() => {
+    const previous = observed.current;
+    const next = { scopeKey, status, disconnected, terminal, question };
+    if (previous.scopeKey !== scopeKey) {
+      observed.current = next;
+      return;
+    }
+    // Defer changes seen while hidden or during a local reservation. Do not
+    // consume them until the current reader and submission are both settled.
+    if (!ready || controller.loading || !controller.historyReady || controller.isSubmitting ||
+        controller.pendingDraft || controller.isStopping) return;
+    const scope = controller.scope;
+    const projection = controller.activeProjection;
+    const stopped = controller.recoveryRequired || controller.continuationStatus === "stopped";
+    if (scope && !projection && !stopped) return;
+    observed.current = next;
+
+    const running = status === "running" || status === "waiting_for_approval";
+    const terminalChanged = terminal && terminal !== previous.terminal;
+    // Consecutive turns can both look running if one ends between list reads.
+    const successor = running && terminalChanged && terminal === scope?.turnId;
+    const newTerminal = terminalChanged &&
+      !controller.projections[terminal]?.terminal && (terminal !== scope?.turnId || stopped);
+    const newQuestion = question && question !== previous.question && question !== scope?.turnId;
+    const started = running && status !== previous.status && (!scope || projection?.terminal || stopped);
+    if (newTerminal || newQuestion || successor || started ||
+        (disconnected && !previous.disconnected && !controller.recoveryRequired)) {
+      controller.reload();
+    }
+  }, [scopeKey, status, disconnected, terminal, question, ready, controller]);
+}
+
 type AvailableCommitTarget = Extract<HostedSavedCommitTarget, { state: "available" }>;
 type PublicationRequest = HostedSavedPublicationRequest | HostedRecoveredSavedPublicationRequest;
 type PublicationIntent = Exclude<PublicationRequest, { action: "lookup" }>;
@@ -101,6 +149,7 @@ export interface DesktopHostedConversationProps {
   /** Account/session readiness only; changing placement visibility must not detach execution. */
   readonly enabled?: boolean;
   readonly canFinishSubmission?: (sessionId: string, draftId: string) => boolean;
+  readonly submissionLocked: boolean;
   readonly active: boolean;
   readonly projectName?: string;
   readonly cloudSetup?: boolean;
@@ -118,7 +167,7 @@ export interface DesktopHostedConversationProps {
 
 /** Hosted transport/controller bindings only; shared components own the presentation. */
 export function DesktopHostedConversation({
-  client, binding, session, runId, enabled = true, active, projectName, cloudSetup, canFinishSubmission,
+  client, binding, session, runId, enabled = true, active, projectName, cloudSetup, canFinishSubmission, submissionLocked,
   renderComposer, onReviewTurn, onLatestSavedReview, onControllerReady, onAcceptedDraft, onSessionRefresh, onPullRequestPublished, inputQueueCustody, savedReviewCustody,
 }: DesktopHostedConversationProps) {
   const controller = useHostedNativeConversation({ client, binding, session, runId, enabled, canFinishSubmission });
@@ -130,6 +179,8 @@ export function DesktopHostedConversation({
   });
   const scopeKey = JSON.stringify([binding.target, binding.accountId, binding.generation,
     session.id, session.workspaceId, session.threadId, runId]);
+  useRemoteTurnRefresh(scopeKey, session, controller,
+    enabled && active && !session.archivedAt && !submissionLocked && !queue.pendingDelivery);
   const ready = useRef(onControllerReady);
   ready.current = onControllerReady;
   useEffect(() => { onControllerReady?.(controller); }, [controller, onControllerReady]);

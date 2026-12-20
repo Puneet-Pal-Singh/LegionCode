@@ -399,6 +399,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
             {binding && workspaceClient && session && runId ? <DesktopHostedConversation
               key={JSON.stringify([accountKey, session.id, workspaceId, runId])}
               canFinishSubmission={handoff.canFinishSubmission}
+              submissionLocked={Boolean(captured?.locked)}
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
               savedReviewCustody={savedReviewCustody}
