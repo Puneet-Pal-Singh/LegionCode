@@ -10,7 +10,7 @@ type PersistedStopReceipt =
   | { readonly status: "settled"; readonly terminalEvent: LifecycleEvent };
 
 /** Called only AFTER the exact Stop command is durably committed. An unowned
- * attempt must be fenced before requesting interruption of an empty lifecycle.
+ * attempt must be fenced before reconciling its canonical lifecycle.
  * Neither the Stop command nor its settlement proves resource closure. */
 export async function acknowledgePersistedNativeStop(input: {
   readonly admission: TurnAdmissionRecord;
@@ -21,7 +21,7 @@ export async function acknowledgePersistedNativeStop(input: {
   readonly readAdmission: () => Promise<TurnAdmissionRecord | null>;
   readonly readTerminal: () => Promise<LifecycleEvent | undefined>;
   readonly markRecoveryRequired: (current: TurnAdmissionRecord) => Promise<boolean>;
-  readonly interruptUnstarted: () => Promise<LifecycleEvent | undefined>;
+  readonly interruptFenced: () => Promise<LifecycleEvent | undefined>;
   readonly reportUnresolved: () => void;
 }): Promise<PersistedStopReceipt> {
   const reportUnresolved = () => {
@@ -44,8 +44,14 @@ export async function acknowledgePersistedNativeStop(input: {
       }
       // Registry/history absence cannot prove original provider or resource
       // closure. Preserve its claim and record uncertainty in the same PG row.
+      if (current.harnessSelection?.selection != null) return { status: "superseded" };
       if (await input.markRecoveryRequired(current)) {
-        const stopped = await input.interruptUnstarted();
+        const fenced = await input.readAdmission();
+        if (!sameAdmissionIdentity(current, fenced) || fenced.executionState !== "recovery_required" ||
+            fenced.harnessSelection?.selection != null || input.hasActiveOriginal())
+          return { status: "superseded" };
+        const stopped = await input.interruptFenced();
+        if (!stopped) reportUnresolved();
         return stopped ? { status: "settled", terminalEvent: stopped } : { status: "requested" };
       }
       const afterConflict = await input.readTerminal();
@@ -67,7 +73,7 @@ function sameAdmissionIdentity(
   current: TurnAdmissionRecord | null,
 ): current is TurnAdmissionRecord {
   return Boolean(
-    current &&
+    current && current.state === "admitted" &&
       current.userId === original.userId &&
       current.sessionId === original.sessionId &&
       current.clientMessageId === original.clientMessageId &&
