@@ -34,7 +34,13 @@ Web uses the browser’s default scale at 100% zoom. Desktop uses a more compact
 
 Open **New tab** in the right sidebar for **Browser**, **Terminal**, **Files** and **Changes**. Cloud projects also have **Cloud environment**. The embedded browser runs in Desktop. Split terminals require an open local project in Desktop.
 
-In **Files**, use the toolbar to copy a path, wrap lines or switch Markdown previews. On Web, choose **Repository** to browse the branch if the task checkout has expired. The branch excludes unsaved task edits. Open **Changes** to review saved edits, search the diff or hide whitespace changes and test files. Hover over a filename in a chat activity row or focus it with the keyboard to see its path.
+In **Files**, select **Show Markdown source** (`</>`) to see the code and use the book icon to return to the preview. Hover over a blue link or focus it to see the destination. The toolbar also lets you copy paths and text or wrap source lines.
+
+In Desktop, use the VS Code button or choose **Finder** from its menu. Local files open directly. For Cloud files and saved reads, choose a new `.md` or `.txt` file to save the displayed text (up to 1 MiB). A saved read may contain only part of the file.
+
+On Web, the Files tree shows the branch without task edits when the checkout expires. A saved preview stays open. Branch files open in VS Code for the Web. For other previews, use **Download displayed text** and open the copy in your editor.
+
+Open **Changes** to review saved edits, search the diff or hide whitespace changes and test files. Hover over a filename in a chat activity row or focus it with the keyboard to see its path.
 
 While a Cloud task runs, **Stop generation** stays beside the follow-up action. **Steer** changes the current task. **Queue** saves a message for a later turn. If the worker disconnects, **Refresh saved status** checks the original attempt without starting it again. Use **Stop generation** to request cancellation. Wait for the saved status to confirm the outcome before resubmitting work.
 
