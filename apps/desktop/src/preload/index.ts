@@ -44,6 +44,7 @@ import {
   DesktopLocalCodexConnectionResultSchema,
   CODEX_RUNTIME_PREPARE_CHANNEL,
   DesktopCodexRuntimePreparationSchema,
+  PROJECT_DISPLAY_PATH_CHANNEL, ProjectDisplayId, ProjectDisplayPath,
   WORKSPACE_OPEN_FILE_CHANNEL,
   DesktopOpenWorkspaceFileSchema,
   OPEN_FILE_COPY_CHANNEL,
@@ -97,6 +98,9 @@ const desktopApi: DesktopApi = {
   hostedHooks: command => ipcRenderer.invoke(HOSTED_HOOKS_CHANNEL, command),
   entire: async command => EntireStatusSchema.parse(
     await ipcRenderer.invoke(ENTIRE_CHANNEL, EntireCommandSchema.parse(command)),
+  ),
+  projectDisplayPath: async id => ProjectDisplayPath.parse(
+    await ipcRenderer.invoke(PROJECT_DISPLAY_PATH_CHANNEL, ProjectDisplayId.parse(id)),
   ),
   openWorkspaceFile: async (command) => {
     await ipcRenderer.invoke(WORKSPACE_OPEN_FILE_CHANNEL, DesktopOpenWorkspaceFileSchema.parse(command));
