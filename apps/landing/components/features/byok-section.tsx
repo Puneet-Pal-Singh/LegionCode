@@ -18,7 +18,7 @@ export default function ByokSection() {
       className="grid scroll-mt-12 items-center gap-10 border-t border-white/10 py-16 lg:grid-cols-[1fr_1.35fr] lg:gap-20 lg:py-28"
     >
       <div>
-        <h2 className="text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
+        <h2 className="text-balance text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
           Bring your own API keys
         </h2>
         <p className="mt-6 max-w-lg text-lg leading-relaxed text-zinc-300">

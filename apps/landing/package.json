@@ -14,7 +14,6 @@
     "clean": "rm -rf .next out"
   },
   "dependencies": {
-    "@legioncode/client-ui": "workspace:*",
     "lucide-react": "^0.563.0",
     "motion": "^12.23.24",
     "next": "16.2.9",

@@ -7,7 +7,6 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./provider-paths": "./src/provider/providerPaths.ts",
     "./styles.css": "./src/styles.css"
   },
   "scripts": {

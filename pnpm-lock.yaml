@@ -305,9 +305,6 @@ importers:
 
   apps/landing:
     dependencies:
-      '@legioncode/client-ui':
-        specifier: workspace:*
-        version: link:../../packages/client-ui
       lucide-react:
         specifier: ^0.563.0
         version: 0.563.0(react@19.2.4)

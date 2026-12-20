@@ -9,7 +9,7 @@ import LegionCodeMark from "@/components/logo/legioncode-mark";
 
 const navigation = [
   ["Cloud", "/#cloud"],
-  ["Integrations", "/#integrations"],
+  ["Harnesses", "/#integrations"],
   ["Providers", "/#byok"],
   ["Security", "/#security"],
   ["Docs", "/docs/"],
@@ -21,7 +21,7 @@ export default function Header() {
 
   return (
     <header className="sticky top-0 z-50 border-b border-white/10 bg-black px-5">
-      <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-5">
+      <div className="mx-auto flex h-16 max-w-[1680px] items-center justify-between gap-5">
         <Link
           href="/"
           className="flex items-center gap-2 text-xl font-semibold tracking-tight text-white"
@@ -32,7 +32,7 @@ export default function Header() {
         <nav
           id="primary-nav"
           aria-label="Primary"
-          className={`${mobileMenuOpen ? "flex" : "hidden"} absolute inset-x-0 top-full flex-col gap-5 border-b border-white/15 bg-black p-6 text-sm text-zinc-300 lg:static lg:flex lg:flex-row lg:items-center lg:gap-8 lg:border-0 lg:p-0`}
+          className={`${mobileMenuOpen ? "flex" : "hidden"} absolute inset-x-0 top-full flex-col gap-5 border-b border-white/15 bg-black p-6 text-sm text-zinc-300 lg:static lg:flex lg:flex-row lg:items-center lg:gap-5 xl:gap-8 lg:border-0 lg:p-0`}
         >
           {navigation.map(([name, href]) => (
             <a

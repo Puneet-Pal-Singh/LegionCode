@@ -6,8 +6,7 @@ import {
   ShieldCheck,
   Plus,
 } from "lucide-react";
-import { providerPaths } from "@legioncode/client-ui/provider-paths";
-import { SiClaudecode, SiOpencode } from "react-icons/si";
+import Harnesses from "./harnesses";
 import { GetStarted } from "../hero/landing-hero";
 import { site } from "@/lib/site";
 import CloudSection from "./cloud-section";
@@ -68,58 +67,10 @@ const questions = [
   ],
 ];
 
-function Integrations() {
-  return (
-    <section
-      id="integrations"
-      className="scroll-mt-12 py-16 text-center lg:py-24"
-    >
-      <h2 className="text-lg font-normal tracking-tight text-zinc-400">
-        Coding agents coming to LegionCode
-      </h2>
-      <ul className="mx-auto mt-8 grid max-w-5xl grid-cols-2 items-center gap-x-3 gap-y-7 md:grid-cols-4">
-        {[
-          ["codex", "Codex"],
-          ["claude", "Claude Code"],
-          ["antigravity", "Antigravity"],
-          ["opencode", "OpenCode"],
-        ].map(([id, name]) => (
-          <li
-            key={id}
-            className="flex items-center justify-center gap-2 text-sm font-semibold tracking-tight text-white sm:text-xl lg:text-2xl"
-          >
-            {id === "claude" ? (
-              <SiClaudecode
-                className="size-6 text-[#da825f] sm:size-8"
-                aria-hidden
-              />
-            ) : id === "opencode" ? (
-              <SiOpencode className="size-6 sm:size-8" aria-hidden />
-            ) : (
-              <svg
-                aria-hidden
-                className="size-6 sm:size-8"
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                fillRule="evenodd"
-              >
-                {providerPaths.get(id)?.map((d) => (
-                  <path key={d} d={d} />
-                ))}
-              </svg>
-            )}
-            {name}
-          </li>
-        ))}
-      </ul>
-    </section>
-  );
-}
-
 export default function ProductTour() {
   return (
-    <div className="mx-auto max-w-[1248px] px-5 sm:px-8">
-      <Integrations />
+    <div className="mx-auto max-w-[1376px] px-5 sm:px-8">
+      <Harnesses />
       <CloudSection />
       <ByokSection />
       <WorkflowSteps />
