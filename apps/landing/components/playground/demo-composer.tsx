@@ -130,6 +130,10 @@ export default function DemoComposer({
         </>
       )}
       <form
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget))
+            setShowFiles(false);
+        }}
         className="@container relative rounded-2xl border border-white/15 bg-[#0e0e0f] px-3 py-3 focus-within:border-white/35 sm:px-4"
         onSubmit={(event) => {
           event.preventDefault();
@@ -161,6 +165,7 @@ export default function DemoComposer({
         )}
         <textarea
           aria-label={task ? "Demo follow-up" : "Demo prompt"}
+          onFocus={() => setShowFiles(false)}
           value={input}
           rows={task ? 2 : 3}
           onChange={(event) => {
@@ -180,7 +185,7 @@ export default function DemoComposer({
             }
           }}
           placeholder="Ask LegionCode anything, @ for files, $ for skills, / for commands"
-          className="block w-full resize-none bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none"
+          className="block w-full resize-none @max-[260px]:min-h-[60px] bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none"
         />
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[13px] text-zinc-300">
           <div className="flex items-center gap-3">
@@ -195,7 +200,7 @@ export default function DemoComposer({
             </button>
             {showFiles && (
               <div
-                className="absolute bottom-14 left-2 z-10 max-h-36 max-w-full overflow-y-auto rounded-xl border border-white/15 bg-zinc-900 p-1 shadow-xl"
+                className="absolute bottom-14 left-2 z-10 @max-[340px]:bottom-24 max-h-36 max-w-full overflow-y-auto rounded-xl border border-white/15 bg-zinc-900 p-1 shadow-xl"
                 onKeyDown={(event) => {
                   if (event.key === "Escape") setShowFiles(false);
                 }}
@@ -334,15 +339,17 @@ export default function DemoComposer({
             explore the results.
           </p>
           <div className="mt-2 flex flex-wrap justify-center gap-2">
-            {candidates.map((item) => (
-              <button
-                key={item.title}
-                className="rounded-lg bg-white/10 px-3 py-2 text-white hover:bg-white/20"
-                onClick={() => select(tasks.indexOf(item))}
-              >
-                {item.title}
-              </button>
-            ))}
+            {candidates
+              .filter((item) => branch === "main" || branch === item.branch)
+              .map((item) => (
+                <button
+                  key={item.title}
+                  className="rounded-lg bg-white/10 px-3 py-2 text-white hover:bg-white/20"
+                  onClick={() => select(tasks.indexOf(item))}
+                >
+                  {item.title}
+                </button>
+              ))}
           </div>
         </div>
       )}

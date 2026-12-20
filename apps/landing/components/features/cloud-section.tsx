@@ -80,7 +80,7 @@ const jobs = [
   },
   {
     Icon: ShieldQuestion,
-    task: "Partition the events table",
+    task: "Partition audit events",
     branch: "db/partition-events",
     status: "Needs approval",
     color: "text-amber-300",

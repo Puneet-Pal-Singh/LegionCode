@@ -114,7 +114,7 @@ export const tasks: DemoTask[] = [
   },
   {
     project: "atlas",
-    title: "Partition the events table",
+    title: "Partition audit events",
     time: "41m 09s",
     location: "Cloud",
     branch: "db/partition-events",
