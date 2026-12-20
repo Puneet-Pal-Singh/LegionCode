@@ -157,6 +157,8 @@ export interface TurnWorkflowProjection {
   readonly resumeUnavailableReason: string | null;
   readonly lastSequence: number;
   readonly items: readonly WorkflowItem[];
+  /** Transcript snapshots can still contain previews withdrawn by the kernel. */
+  readonly replacedPreviewIds?: readonly ItemId[];
   readonly pendingApproval: WorkflowApproval | null;
   readonly terminal: WorkflowTerminal | null;
   readonly turnDiff: TurnDiffPayload | null;
@@ -541,9 +543,12 @@ function settleItem(
   // Apply the same replacement during live delivery and historical replay.
   if (event.type === "item.completed" && event.producer.kind === "runtime_kernel" &&
       event.payload.result.previewReplaced === true) {
+    const items = projection.items.filter(item => item.itemId !== itemId || item.kind !== "commentary");
+    if (items.length === projection.items.length) return projection;
     return {
       ...projection,
-      items: projection.items.filter(item => item.itemId !== itemId || item.kind !== "commentary"),
+      items,
+      replacedPreviewIds: [...(projection.replacedPreviewIds ?? []), itemId],
     };
   }
   return updateItem(projection, itemId, (item) => ({
