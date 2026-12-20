@@ -84,6 +84,9 @@ export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, search
         for (const entry of page.entries) {
           if (files.has(entry.path)) continue;
           files.set(entry.path, entry);
+          if (page.recursive && entry.type === "directory") {
+            directories.set(entry.path, { nextCursor: null, more: null });
+          }
           const treePath = entry.type === "directory" && !entry.unavailableReason ? `${entry.path}/` : entry.path;
           operations.push({ type: "add", path: treePath });
         }
@@ -98,7 +101,7 @@ export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, search
         directories.set(path, { nextCursor: page.nextCursor, more });
         if (operations.length) model.batch(operations);
         if (path === root) setRootState(files.size || more ? "ready" : "empty");
-        else if (!previous) {
+        if (page.recursive || (path !== root && !previous)) {
           setLoadedDirectories([...directories.keys()].filter((folder) => folder !== root).sort());
         }
       } catch (cause) {

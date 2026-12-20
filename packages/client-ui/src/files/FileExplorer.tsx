@@ -11,6 +11,8 @@ export interface FileExplorerEntry {
 }
 export interface FileExplorerPage {
   entries: FileExplorerEntry[];
+  /** A recursive listing already includes the children of every folder. */
+  recursive?: boolean;
   nextCursor: FileExplorerCursor | null;
 }
 export type FileExplorerReadPort = (path: string, cursor: FileExplorerCursor | null, signal: AbortSignal) => Promise<FileExplorerPage>;
