@@ -8,7 +8,7 @@ import type { LocalProjects } from "./desktop-project-sidebar-model";
 const emptyProjects: readonly LocalWorkspaceProject[] = [];
 
 export interface DesktopSidebarProps extends Pick<ThreadSidebarProps,
-  "localMachineName" | "visible" | "onSelect" | "onCreate" | "onAddWorkspace" | "onRenameSession" |
+  "localMachineName" | "visible" | "onSelect" | "onCreate" | "onCreateInSection" | "onAddWorkspace" | "onRenameSession" |
   "onPin" | "onUnpin" | "onArchive" | "onUnarchive" | "onClose" |
   "onOpenSettings" | "onRemoveWorkspace" | "canManageWorkspace" |
   "threadMutationUnavailableReason" | "onActivityReview"
