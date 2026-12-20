@@ -404,7 +404,7 @@ export function ThreadSidebar({
         onArchive={onArchive}
         onCreate={onCreate ? () => onCreate(group.workspaceSelectionId) : undefined}
         placement={group.placement}
-        project={{
+        project={visible ? {
           pinned: Boolean(group.projectPinned), chats: group.allChats,
           location: projectLocation?.(group.workspaceSelectionId) ?? (platform === "web" ? group.workspaceSelectionId : group.label),
           onReadLocation: group.placement === "local" && readProjectLocation ? () => readProjectLocation(group.workspaceSelectionId) : undefined,
@@ -417,7 +417,7 @@ export function ThreadSidebar({
           onRename: name => isManageable && onRenameWorkspace
             ? onRenameWorkspace(group.workspaceSelectionId, name)
             : preferences.update(group.workspaceSelectionId, { alias: name === group.label ? undefined : name }),
-        }}
+        } : undefined}
         onRemoveWorkspace={isManageable ? onRemoveWorkspace : undefined}
         hasMore={group.visibleThreads.length < group.threads.length}
         onShowMore={() => setVisibleCounts((current) => ({
