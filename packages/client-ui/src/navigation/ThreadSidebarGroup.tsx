@@ -155,7 +155,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
   const expanded = props.expanded || !props.onToggle;
 
   return (
-    <section role="group" className="space-y-0.5" aria-label={props.label}>
+    <section role="group" data-sidebar-owner={workspaceSelectionId} className="space-y-0.5" aria-label={props.label}>
       {workspaceSelectionId && props.onToggle && props.project && (
         <ProjectRow label={props.label} project={props.project} expanded={expanded} buttonRef={props.projectButtonRef}
           onToggle={props.onToggle} onCreate={props.onCreate} onArchive={props.onArchive}
@@ -581,6 +581,9 @@ function ThreadSidebarRow({
           else rowRefs.delete(item.selectionId);
         }}
         data-testid={`thread-${item.selectionId}`}
+        data-sidebar-chat={!archived && !activitySection && !organizeUnavailableReason && !confirming ? item.selectionId : undefined}
+        data-sidebar-title={item.title}
+        aria-keyshortcuts={!archived && !activitySection && !organizeUnavailableReason ? "Alt+Space" : undefined}
         data-thread-id={item.threadId ?? undefined}
         data-unread={unread ? "true" : "false"}
         id={`thread-${item.selectionId}`}

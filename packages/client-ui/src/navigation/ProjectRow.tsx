@@ -105,7 +105,7 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
       <Icon size={16} strokeWidth={1.65} aria-hidden="true" />{title}
       {key && <span className="ml-auto text-xs text-zinc-500">{key}</span>}
     </button>;
-  return <div ref={row} className={`group/project flex h-11 items-center rounded-xl pr-1 hover:bg-zinc-800/40 ${view ? "bg-zinc-800/40" : ""}`}
+  return <div ref={row} data-sidebar-project="" data-sidebar-title={label} className={`group/project flex h-11 items-center rounded-xl pr-1 hover:bg-zinc-800/40 ${view ? "bg-zinc-800/40" : ""}`}
     onMouseLeave={leave} onMouseEnter={cancel}
     onKeyDown={event => {
       if (event.key === "Escape" && view) {

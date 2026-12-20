@@ -16,7 +16,7 @@ export function ThreadSidebarSectionHeader({ label, expanded, onToggle, sectionA
 }): React.ReactElement {
   return (
     <div className="group/header flex h-11 items-center justify-between px-2">
-      <button type="button" aria-label={`Toggle ${label}`} aria-expanded={expanded} onClick={onToggle} className="lc-thread-section-toggle group/section flex min-w-0 flex-1 items-center gap-1 text-left text-[length:var(--lc-text-body)] font-medium text-zinc-400 transition hover:text-zinc-300">
+      <button type="button" data-sidebar-handle="" data-sidebar-title={label} aria-keyshortcuts="Alt+Space" title="Drag to move, or press Option/Alt + Space" aria-label={`Toggle ${label}`} aria-expanded={expanded} onClick={onToggle} className="lc-thread-section-toggle group/section flex h-full select-none min-w-0 flex-1 items-center gap-1 text-left text-[length:var(--lc-text-body)] font-medium text-zinc-400 transition hover:text-zinc-300">
         <span className="truncate">{label}</span>
         <ChevronDown size={13} aria-hidden="true" className={`transition ${expanded ? "opacity-0 group-hover/header:opacity-100 group-focus-within/header:opacity-100" : "-rotate-90"}`} />
       </button>
