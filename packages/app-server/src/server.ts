@@ -33,7 +33,9 @@ import type {
   TurnAdmission,
   ChatRequestBody,
   HostedChatSubmissionResult,
+  TurnPermissionsParams,
   CompactTurnRequest,
+  TurnPermissionsResult,
   CompactTurnResponse,
   InterruptTurnResponse,
   GetTurnDiffRequest,
@@ -116,6 +118,7 @@ export type AppServerComposition = {
     startTurn(params: LocalTurnStartParams): Promise<TurnAdmission>;
     getTurn(turnId: TurnId): Promise<TurnAdmission>;
     readHistory(params: LocalThreadHistoryParams): Promise<LocalThreadHistoryResult>;
+    turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
     interruptTurn(params: LocalTurnInterruptParams): Promise<InterruptTurnResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
@@ -189,6 +192,7 @@ export type AppServerComposition = {
     getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
+    turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
     compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
   };
   hostedEditArtifactReadsService?: {
@@ -571,6 +575,12 @@ async function dispatch(
         ? composition.localTurnService : composition.hostedLifecycleOperationsService;
       if (!service) throw new Error("unsupported");
       return service.submitUserInputResponse(request.params);
+    }
+    case "turn/permissions": {
+      const local = composition.environment === "local";
+      const service = local ? composition.localTurnService : composition.hostedLifecycleOperationsService;
+      if (!service || local !== (request.params.sessionId === undefined)) throw new Error("unsupported");
+      return service.turnPermissions(request.params);
     }
     case "turn/compact": {
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");

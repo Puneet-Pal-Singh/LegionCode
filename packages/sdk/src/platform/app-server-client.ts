@@ -105,7 +105,9 @@ import {
   type ReadTurnArtifactCommitResponse,
   type SubmitLifecycleApprovalRequest,
   type SubmitUserInputResponseRequest,
+  type TurnPermissionsParams,
   type CompactTurnRequest,
+  type TurnPermissionsResult,
   type CompactTurnResponse,
   type LifecycleEvent,
   type ResumeTurnReceipt,
@@ -279,6 +281,7 @@ export type AppServerClient = {
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+  turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
   compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
   getLatestEditArtifactReviewSource(params: { runId: string; sessionId?: string; identity: EditArtifactIdentity }): Promise<ArtifactReviewLookupResult>;
   getEditArtifactReviewSourceByMessage(params: { runId: string; assistantMessageId: string; identity: EditArtifactIdentity }): Promise<ArtifactReviewLookupResult>;
@@ -626,6 +629,9 @@ export function createAppServerClient(
     submitLifecycleApproval: async (params) => request(options, {
       method: "turn/approval", params,
     }, AppServerResultSchemas["turn/approval"]),
+    turnPermissions: async (params) => request(options, {
+      method: "turn/permissions", params,
+    }, AppServerResultSchemas["turn/permissions"]),
     compactTurn: async (params) => request(options, {
       method: "turn/compact", params,
     }, AppServerResultSchemas["turn/compact"]),
