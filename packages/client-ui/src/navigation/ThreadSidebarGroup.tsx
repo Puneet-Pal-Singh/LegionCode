@@ -19,7 +19,6 @@ import {
   LoaderCircle,
   MessageCircle,
   Pencil,
-  Pause,
   Pin,
   PinOff,
   RotateCcw,
@@ -99,7 +98,6 @@ const STATUS_VISUALS: Partial<Record<RowStatus, StatusVisual>> = {
   running: { label: "Working", icon: Activity, className: "text-sky-300" },
   waiting_for_approval: { label: "Needs you", icon: AlertCircle, className: "text-amber-300" },
   needs_input: { label: "Needs you", icon: AlertCircle, className: "text-amber-300" },
-  paused: { label: "Paused", icon: Pause, className: "text-zinc-400" },
   completed: { label: "Done", icon: CircleCheck, className: "text-emerald-400" },
   failed: { label: "Failed", icon: AlertCircle, className: "text-red-400" },
   stopped: { label: "Stopped", icon: CircleStop, className: "text-zinc-400" },
@@ -540,6 +538,7 @@ function ThreadSidebarRow({
     : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100";
   const accessibleStatus = status === "waiting_for_approval" ? "awaiting approval"
     : status === "needs_input" ? "awaiting your answer"
+    : status === "paused" ? "paused"
     : status === "failed" ? "failed"
     : "";
 
