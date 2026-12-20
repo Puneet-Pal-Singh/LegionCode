@@ -1,6 +1,8 @@
+import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
+import { InspectionContext } from "./CloudInspection.js";
 import { Resizer } from "./Resizer.js";
 import { Settings, FileDiff, FileText, FolderOpen, Images, Layers, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 const tools = [
   { id: "browser", title: "Browser", Icon: Globe2 },
   { id: "terminal", title: "Terminal", Icon: SquareTerminal },
@@ -40,6 +42,10 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
   tabs, activeId, dockedTabId, onSelectTab, onCloseTab, onAddTab, onResize, onClose, onSearchFiles,
   actions, visible = true, children, panelRef, className, notice, launcherFooter, browser,
 }: WorkspaceToolsPanelProps<T>) {
+  const environment = useContext(EnvironmentTabContext);
+  const inspector = useContext(InspectionContext);
+  const [opening, setOpening] = useState(false);
+  const [launchError, setLaunchError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [dockHeight, setDockHeight] = useState(260);
   const [invalidAddressTab, setInvalidAddressTab] = useState<string | null>(null);
@@ -58,6 +64,37 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
     const active = document.getElementById(activeTabId);
     active?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeTabId, visible]);
+
+  const latest = useRef({ activeId, inspector, environment });
+  latest.current = { activeId, inspector, environment };
+  async function openEnvironment() {
+    const existing = tabs.find(tab => tab.kind === "environment");
+    if (existing) return onSelectTab(existing.id);
+    if (!environment) return;
+    setLaunchError("");
+    if (!inspector?.sessionId) {
+      environment.open({ useProjectDefault: true });
+      return;
+    }
+    const stillCurrent = () => latest.current.activeId === activeId &&
+      latest.current.inspector?.inspect === inspector.inspect &&
+      latest.current.environment?.project.scopeKey === environment.project.scopeKey;
+    setOpening(true);
+    try {
+      const data = await inspector.inspect({ kind: "describe", details: true });
+      if (!stillCurrent()) return;
+      if (data.kind !== "describe") throw new Error("Missing environment snapshot");
+      environment.open({
+        setupId: data.environmentId ?? data.setupEnvironmentId, name: data.name,
+        pin: data.snapshotId ? { sessionId: inspector.sessionId, snapshotId: data.snapshotId } : undefined,
+        useProjectDefault: !data.snapshotId && inspector.preview,
+      });
+    } catch {
+      if (stillCurrent()) setLaunchError("Could not read the chat environment. Try again.");
+    } finally {
+      setOpening(false);
+    }
+  }
 
   const onTabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const next = {
@@ -196,7 +233,12 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
                       {title}
                     </button>
                   ))}
+                  {environment && <button className="lc-sidebar-environment" type="button" disabled={opening} onClick={() => void openEnvironment()}>
+                    <Settings size={17} strokeWidth={1.65} aria-hidden="true" />
+                    Cloud environment
+                  </button>}
                 </div>
+                {launchError && <p role="alert" className="text-zinc-400">{launchError}</p>}
                 {launcherFooter}
               </div>
             ) : children(tab, active)}

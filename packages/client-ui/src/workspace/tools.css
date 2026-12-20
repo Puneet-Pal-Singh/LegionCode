@@ -172,6 +172,13 @@
 :is(.lc-sidebar-tools, .desktop-agent-tools) button:enabled:hover { background: var(--lc-color-border-subtle); }
 :is(.lc-sidebar-tools, .desktop-agent-tools) button:disabled { color: var(--lc-color-text-tertiary); }
 
+.lc-sidebar-tools > button.lc-sidebar-environment {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  min-height: 38px;
+}
+
 @container (max-width: 320px) {
   :is(.lc-sidebar-tools, .desktop-agent-tools) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
