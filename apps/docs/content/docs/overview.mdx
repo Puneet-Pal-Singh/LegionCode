@@ -1,60 +1,33 @@
 ---
-title: Overview
-description: Learn what LegionCode does, who the private alpha is for, and how the core workflow fits together.
+title: Start with LegionCode
+description: Run a coding agent against a local folder or a GitHub checkout. Follow its commands, review the patch and decide what to publish.
 category: Getting started
-status: alpha
 toc:
-  - id: what-legioncode-is
-    text: What LegionCode is
-  - id: core-workflow
-    text: Core workflow
-  - id: what-is-available
-    text: What is available
+  - id: choose-a-workspace
+    text: Choose a workspace
+  - id: try-a-first-task
+    text: Try a first task
+  - id: build-from-source
+    text: Build from source
 ---
 
-LegionCode is an open-source AI coding-agent workspace. Connect a GitHub repository, choose a provider and model, give the agent a scoped task, and review the resulting code changes before taking a Git action.
+## Choose a workspace
 
-<Callout variant="info" title="Private alpha">
-  Hosted access is approved manually in small batches. Join the waitlist from
-  the [Cloud page](/cloud/). Approved users sign in with GitHub to open the web
-  workspace.
-</Callout>
+| Where | What you need | Where edits go |
+| --- | --- | --- |
+| [Cloud private alpha](/cloud/) | An invitation, GitHub repository access and a model connection | A separate checkout for each task |
+| [Mac preview](https://github.com/Puneet-Pal-Singh/LegionCode/releases/tag/v0.1.0-preview.13) | An Apple silicon Mac and Node.js with npm | The project folder you open on your Mac |
 
-## What LegionCode is
+The Mac preview is unsigned and intended for first-time installation. Read the release notes before installing. A Cloud invitation is separate from the Mac download.
 
-LegionCode is built for review-first development:
+## Try a first task
 
-- **Repository context:** choose the GitHub repository and branch for the task.
-- **Provider choice:** connect your own provider credentials and choose a model.
-- **Isolated work:** keep concurrent tasks in separate writable workspaces.
-- **Visible activity:** follow agent messages and tool activity as the task runs.
-- **Code review:** inspect changed files and diffs before committing, pushing, or opening a pull request.
+Start with [your first Cloud change](/docs/quickstart/). You’ll ask the agent to check a setup command against your repository and correct the README if needed.
 
-Repository commands do not run in the browser. The browser is a control and review surface; execution happens in the runtime attached to the workspace.
+- **Already have an agent?** [Connect Codex, Claude Code, OpenCode or Antigravity](/docs/providers/) in the development build.
+- **Need two changes at once?** [Split a task across checkouts](/docs/parallel-tasks/) and check for overlapping edits.
+- **Returning to a finished chat?** [Review the saved diff](/docs/review/) before you publish.
 
-## Core workflow
+## Build from source
 
-1. Request private-alpha access.
-2. Sign in with the approved GitHub account.
-3. Select a repository and base branch.
-4. Connect a provider credential and choose a model.
-5. Start a task with one concrete outcome.
-6. Follow the agent response and tool activity.
-7. Review the changed files and diff.
-8. Ask for revisions or take an explicit Git action.
-
-Each task keeps its own conversation and writable workspace. Parallel tasks can start from the same repository without sharing uncommitted files.
-
-## What is available
-
-| Surface                | Status         | Purpose                                           |
-| ---------------------- | -------------- | ------------------------------------------------- |
-| Cloud Agents           | Private alpha  | Hosted repository tasks and review workflows      |
-| Documentation          | Available      | Product, setup, and operations guidance           |
-| Desktop                | In development | Local workspace experience                        |
-| CLI                    | In development | Scriptable terminal workflows                     |
-| Local execution        | In development | Repository execution on the user's machine        |
-| Public SDK             | In development | Typed integration with LegionCode workflows       |
-| Agent harness adapters | In development | Codex, OpenCode, Claude Code, and other harnesses |
-
-Continue with the [quickstart](/docs/quickstart/) to run your first task, or review [providers and models](/docs/providers/) before connecting credentials.
+The [local development guide](/docs/local-development/) covers dependencies, configuration and how to start the services. The development branch can include features that have yet to ship in the [Mac preview and Cloud releases](/docs/changelog/).

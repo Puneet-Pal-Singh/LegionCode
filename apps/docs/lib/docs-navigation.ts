@@ -15,8 +15,8 @@ export const sidebarStructure: DocsNavigationCategory[] = [
     id: "getting-started",
     title: "Getting started",
     pages: [
-      { title: "Overview", slug: "overview" },
-      { title: "Quickstart", slug: "quickstart" },
+      { title: "Start here", slug: "overview" },
+      { title: "Your first Cloud change", slug: "quickstart" },
       { title: "Private alpha", slug: "private-alpha", status: "Alpha" },
     ],
   },
@@ -25,7 +25,7 @@ export const sidebarStructure: DocsNavigationCategory[] = [
     title: "Core workflow",
     pages: [
       { title: "Repositories", slug: "repositories" },
-      { title: "Tasks and turns", slug: "runs" },
+      { title: "Steer or queue a request", slug: "runs" },
       { title: "Review and Git", slug: "review" },
       { title: "Parallel tasks", slug: "parallel-tasks" },
     ],
@@ -34,7 +34,7 @@ export const sidebarStructure: DocsNavigationCategory[] = [
     id: "configuration",
     title: "Configuration",
     pages: [
-      { title: "Providers and models", slug: "providers" },
+      { title: "Agents and models", slug: "providers" },
       { title: "Provider credentials", slug: "credentials" },
       { title: "Permissions", slug: "permissions" },
     ],
