@@ -15,6 +15,10 @@ export type ProviderRecoveryTarget =
   | "scope"
   | "general";
 
+export function sandboxCapacityNotice(message?: string | null): string | undefined {
+  return message?.match(/Sandbox capacity is currently full\. Retry in \d+s\./u)?.[0];
+}
+
 export function getProviderRecoveryAdvice(
   rawMessage: string | null | undefined,
   scopeError?: ConversationScopeHttpError | null,
@@ -53,6 +57,16 @@ export function getProviderRecoveryAdvice(
       remediation: scopeError.message,
       technicalDetails,
       recoveryTarget: "scope",
+    };
+  }
+
+  const capacity = sandboxCapacityNotice(message);
+  if (capacity) {
+    return {
+      message: capacity,
+      actionLabel: "View details",
+      remediation: "Wait for capacity, then retry your saved message.",
+      recoveryTarget: "general",
     };
   }
 
