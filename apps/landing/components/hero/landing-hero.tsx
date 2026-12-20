@@ -3,7 +3,7 @@ import { site } from "@/lib/site";
 
 export default function LandingHero() {
   return (
-    <section className="relative isolate px-5 pt-16 pb-12 text-center sm:pt-24 sm:pb-16">
+    <section className="relative isolate px-5 pt-16 pb-12 text-center sm:pt-16 sm:pb-12">
       <svg
         aria-hidden="true"
         viewBox="0 0 1440 560"
@@ -35,15 +35,20 @@ export default function LandingHero() {
           </g>
         ))}
       </svg>
-      <h1 className="font-display text-[clamp(2.6rem,6.1vw,5.75rem)] leading-[1.02] font-medium tracking-[-0.065em] text-white">
-        Coding agents on your Mac
+      <a
+        href={site.githubUrl}
+        className="mb-5 inline-block text-sm text-[#aec5ff] hover:underline"
+      >
+        Open source · MIT license ↗
+      </a>
+      <h1 className="font-display text-[clamp(2.15rem,6.1vw,5.75rem)] leading-[1.02] font-medium tracking-[-0.065em] text-white">
+        One workspace for
         <br />
-        <span className="text-[#aec5ff]">and in the cloud.</span>
+        <span className="text-[#aec5ff]">your coding agents.</span>
       </h1>
       <p className="mx-auto mt-6 max-w-[34rem] text-base leading-relaxed text-zinc-300 sm:text-lg text-balance">
-        Open a local project or run parallel tasks in isolated GitHub checkouts.
-        Bring your own model and review each diff in LegionCode’s open-source
-        workspace.
+        Run tasks side by side on your Mac or in isolated Cloud checkouts.
+        Follow commands, steer agents and review each diff before you push.
       </p>
       <div className="mt-8 flex flex-wrap justify-center gap-3 text-sm font-medium">
         <a

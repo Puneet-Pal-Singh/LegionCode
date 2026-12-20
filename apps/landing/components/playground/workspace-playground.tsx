@@ -43,7 +43,7 @@ export default function WorkspacePlayground() {
   // Interactive state
   const [inputValue, setInputValue] = useState<string>('');
   const [isThinking, setIsThinking] = useState<boolean>(false);
-  const [selectedModel, setSelectedModel] = useState<string>('GPT 5.6 Sol');
+  const [selectedModel, setSelectedModel] = useState<string>('GPT-5');
   const [isLeftSidebarOpen, setIsLeftSidebarOpen] = useState<boolean>(true);
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState<boolean>(true);
 

@@ -279,12 +279,12 @@ export default function AgentChatPanel({
                   {isModelMenuOpen && (
                     <div className="absolute bottom-full left-0 mb-1 w-40 bg-zinc-900 border border-white/10 rounded-lg shadow-xl py-1 z-30 font-mono text-[10px]">
                       {[
-                        'GPT 5.6 Sol',
-                        'GPT 5.6 Luna',
-                        'Gemini 3.6 Flash',
-                        'Claude Fable 5',
-                        'Claude Opus 5',
-                        'Kimi K3',
+                        'GPT-5',
+                        'DeepSeek V3',
+                        'Gemini Flash',
+                        'Claude Sonnet',
+                        'Claude Opus',
+                        'Kimi K2',
                       ].map((model) => (
                         <button
                           key={model}
@@ -649,12 +649,12 @@ export default function AgentChatPanel({
               {isModelMenuOpen && (
                 <div className="absolute bottom-full left-0 mb-1 w-40 bg-zinc-900 border border-white/10 rounded-lg shadow-xl py-1 z-30 font-mono text-[10px]">
                   {[
-                    'GPT 5.6 Sol',
-                    'GPT 5.6 Luna',
-                    'Gemini 3.6 Flash',
-                    'Claude Fable 5',
-                    'Claude Opus 5',
-                    'Kimi K3',
+                    'GPT-5',
+                    'DeepSeek V3',
+                    'Gemini Flash',
+                    'Claude Sonnet',
+                    'Claude Opus',
+                    'Kimi K2',
                   ].map((model) => (
                     <button
                       key={model}
