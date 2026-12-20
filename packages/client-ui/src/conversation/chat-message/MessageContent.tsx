@@ -49,24 +49,6 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
             void node;
             return <div className="overflow-x-auto"><table {...props} /></div>;
           },
-          a: ({ node, className, ...props }) => {
-            void node;
-            return (
-              <a
-                {...props}
-                data-conversation-link={isUser ? undefined : ""}
-                target="_blank"
-                rel="noreferrer noopener"
-                className={cn(
-                  "underline decoration-dotted underline-offset-2 transition-colors",
-                  isUser
-                    ? "text-zinc-100 hover:text-white"
-                    : "text-blue-300 hover:text-blue-200",
-                  className,
-                )}
-              />
-            );
-          },
         }}
       >
         {content}
