@@ -125,7 +125,7 @@ export function Workspace({
   const [isConversationSurfaceReady, setIsConversationSurfaceReady] =
     useState(false);
 
-  const sidebar = useWorkspaceState(Boolean(repository));
+  const sidebar = useWorkspaceState();
   const {
     openChanges, openFileTab, openSourcesTab, openContextTab, setIsLoadingContent, setContentError,
   } = sidebar;

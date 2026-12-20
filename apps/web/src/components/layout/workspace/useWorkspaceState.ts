@@ -37,15 +37,10 @@ type WebToolTab =
   | typeof changesTab
   | (WorkspaceToolTab & { content: SidebarContentTab });
 
-const filesTab = {
-  id: "files", kind: "files", title: "Files",
-  content: { id: "files", kind: "empty", path: "Open file" },
-} as const;
-
-export function useWorkspaceState(withFiles = false) {
+export function useWorkspaceState() {
   const [state, setState] = useState<{ tabs: WebToolTab[]; activeId: string }>(() => {
     const tab = createLauncherTab();
-    return { tabs: withFiles ? [filesTab, tab] : [tab], activeId: tab.id };
+    return { tabs: [tab], activeId: tab.id };
   });
   const [isLoadingContent, setIsLoadingContent] = useState(false);
   const [contentError, setContentError] = useState<string | null>(null);
@@ -78,8 +73,8 @@ export function useWorkspaceState(withFiles = false) {
   }, [openContent]);
   const openFilesTab = useCallback((query = "") => {
     setFileQuery(query);
-    open(filesTab);
-  }, [open]);
+    openContent({ id: "files", kind: "empty", path: "Open file" });
+  }, [openContent]);
   const openSourcesTab = useCallback(() => {
     openContent({ id: "sources", kind: "sources", path: "Sources" });
   }, [openContent]);
