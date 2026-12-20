@@ -46,14 +46,19 @@ export default function CloudWorkflow() {
   const [active, setActive] = useState(0);
   const step = steps[active];
   return (
-    <section className="border-t border-white/15 py-20">
-      <p className="text-sm text-[#aec5ff]">
-        In development · Cloud environments and handoffs
-      </p>
+    <section id="cloud" className="scroll-mt-16 border-t border-white/15 py-20">
+      <p className="text-sm text-[#aec5ff]">LegionCode Cloud · Private alpha</p>
       <h2 className="mt-4 max-w-3xl font-display text-4xl tracking-tight text-white sm:text-5xl">
-        From a local investigation to a cross-repo fix
+        Run parallel tasks without switching branches.
       </h2>
       <p className="mt-5 max-w-2xl leading-7">
+        Connect a GitHub repository and give each agent a separate checkout.
+        Follow both chats in your browser while your local files stay untouched.
+      </p>
+      <h3 className="mt-12 text-2xl text-white">
+        In development · Multi-repo environments and handoffs
+      </h3>
+      <p className="mt-4 max-w-2xl leading-7">
         A payment times out. The customer retries and gets charged twice. Here’s
         how to split the investigation across the storefront and payment
         service.
@@ -84,7 +89,7 @@ export default function CloudWorkflow() {
         <figure
           id="cloud-example"
           aria-live="polite"
-          className="rounded-2xl border border-blue-200/20 bg-[#0d111d] p-6 sm:p-10"
+          className="rounded-2xl border border-white/15 bg-zinc-950 p-6 sm:p-10"
         >
           <figcaption className="mb-6 flex items-center gap-3 font-mono text-sm text-[#aec5ff]">
             <step.Icon size={20} />

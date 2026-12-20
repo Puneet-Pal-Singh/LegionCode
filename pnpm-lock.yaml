@@ -305,6 +305,9 @@ importers:
 
   apps/landing:
     dependencies:
+      '@legioncode/client-ui':
+        specifier: workspace:*
+        version: link:../../packages/client-ui
       lucide-react:
         specifier: ^0.563.0
         version: 0.563.0(react@19.2.4)
@@ -320,6 +323,9 @@ importers:
       react-dom:
         specifier: ^19.2.4
         version: 19.2.4(react@19.2.4)
+      react-icons:
+        specifier: ^5.5.0
+        version: 5.7.0(react@19.2.4)
       zod:
         specifier: ^4.3.6
         version: 4.3.6

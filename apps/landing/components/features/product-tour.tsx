@@ -1,4 +1,13 @@
-import { ArrowUpRight, Cloud, Laptop } from "lucide-react";
+import {
+  ArrowUpRight,
+  Cloud,
+  Laptop,
+  KeyRound,
+  ShieldCheck,
+  Box,
+} from "lucide-react";
+import { providerPaths } from "@legioncode/client-ui/provider-paths";
+import { SiClaudecode, SiOpencode } from "react-icons/si";
 import CloudWorkflow from "./cloud-workflow";
 import { site } from "@/lib/site";
 
@@ -32,39 +41,55 @@ const questions = [
 export default function ProductTour() {
   return (
     <div className="mx-auto max-w-6xl px-6 text-zinc-300">
-      <section className="grid gap-8 py-16 md:grid-cols-2 sm:py-24">
-        <div>
-          <h2 className="font-display text-4xl tracking-tight text-white sm:text-5xl">
-            Keep the agents you already use.
-          </h2>
-          <p className="mt-6 leading-7">
-            In the open-source development build, connect a coding agent through
-            its CLI or choose a model directly with a provider key. Use the same
-            workspace to follow commands, approve edits and compare diffs.
-          </p>
-          <a
-            href="/docs/providers/"
-            className="mt-6 inline-flex items-center gap-1 text-[#aec5ff] hover:underline"
-          >
-            Connect an agent <ArrowUpRight size={16} />
-          </a>
-        </div>
-        <dl>
+      <section id="integrations" className="scroll-mt-16 py-16 sm:py-24">
+        <p className="text-sm text-[#aec5ff]">
+          Agent integrations · In development
+        </p>
+        <h2 className="mt-4 font-display text-4xl tracking-tight text-white sm:text-5xl">
+          Bring the agents you already use.
+        </h2>
+        <p className="mt-5 max-w-2xl leading-7">
+          We’re building a shared place to follow commands, approve edits and
+          compare patches across four coding agents.
+        </p>
+        <dl className="mt-10 grid gap-7 sm:grid-cols-2 lg:grid-cols-4">
           {[
-            ["Codex", "ChatGPT, CLI or OpenAI key"],
-            ["Claude Code", "CLI or Anthropic key"],
-            ["OpenCode", "Installed provider catalog"],
-            ["Antigravity", "Google sign-in or Gemini key"],
-          ].map(([agent, method]) => (
-            <div
-              key={agent}
-              className="flex flex-wrap items-center justify-between gap-2 border-b border-white/15 py-5"
-            >
-              <dt className="text-xl font-medium text-white">{agent}</dt>
-              <dd className="text-sm text-zinc-400">{method}</dd>
+            ["codex", "Codex", "ChatGPT or OpenAI key"],
+            ["claude", "Claude Code", "CLI sign-in or Anthropic key"],
+            ["antigravity", "Antigravity", "Google sign-in or Gemini key"],
+            ["opencode", "OpenCode", "Your CLI’s provider catalog"],
+          ].map(([id, agent, method]) => (
+            <div key={id} className="border-t border-white/15 pt-5">
+              <dt className="flex items-center gap-3 text-xl font-medium text-white">
+                {id === "claude" ? (
+                  <SiClaudecode aria-hidden size={28} />
+                ) : id === "opencode" ? (
+                  <SiOpencode aria-hidden size={28} />
+                ) : (
+                  <svg
+                    aria-hidden
+                    viewBox="0 0 24 24"
+                    className="size-7"
+                    fill="currentColor"
+                    fillRule="evenodd"
+                  >
+                    {providerPaths.get(id)?.map((d) => (
+                      <path key={d} d={d} />
+                    ))}
+                  </svg>
+                )}
+                {agent}
+              </dt>
+              <dd className="mt-3 text-sm text-zinc-400">{method}</dd>
             </div>
           ))}
         </dl>
+        <a
+          className="mt-9 inline-flex items-center gap-1 text-[#aec5ff] hover:underline"
+          href="/docs/providers/"
+        >
+          Use a model provider today <ArrowUpRight size={16} />
+        </a>
       </section>
       <CloudWorkflow />
       <section className="grid gap-10 border-y border-white/15 py-16 sm:grid-cols-2 sm:gap-20">
@@ -99,6 +124,53 @@ export default function ProductTour() {
             </a>
           </div>
         ))}
+      </section>
+      <section
+        id="security"
+        className="scroll-mt-16 border-b border-white/15 py-20"
+      >
+        <p className="text-sm text-[#aec5ff]">Security</p>
+        <h2 className="mt-4 font-display text-4xl tracking-tight text-white sm:text-5xl">
+          Decide what an agent can touch.
+        </h2>
+        <div className="mt-10 grid gap-10 md:grid-cols-3">
+          {[
+            {
+              Icon: Box,
+              title: "Separate checkouts",
+              copy: "Each Cloud task gets its own writable checkout. Two agents can start from the same branch without overwriting each other’s uncommitted work.",
+              slug: "execution",
+              label: "Cloud isolation",
+            },
+            {
+              Icon: ShieldCheck,
+              title: "Command approval",
+              copy: "Choose Supervised in Cloud to inspect commands and file edits before they run. Check the path and arguments, then approve or decline the request.",
+              slug: "permissions",
+              label: "Permission modes",
+            },
+            {
+              Icon: KeyRound,
+              title: "Provider keys",
+              copy: "Cloud stores keys encrypted on the server and uses them to call your provider. The Desktop development build relies on OS file permissions for its unencrypted local key database.",
+              slug: "credentials",
+              label: "Storage and rotation",
+            },
+          ].map(({ Icon, title, copy, slug, label }) => (
+            <div key={slug} className="flex flex-col items-start">
+              <Icon size={25} className="text-[#aec5ff]" />
+              <h3 className="mt-4 text-xl text-white">{title}</h3>
+              <p className="mt-3 mb-5 leading-7">{copy}</p>
+              <a
+                href={`/docs/${slug}/`}
+                className="mt-auto inline-flex items-center gap-1 text-[#aec5ff] hover:underline"
+              >
+                {label}
+                <ArrowUpRight size={16} />
+              </a>
+            </div>
+          ))}
+        </div>
       </section>
       <section className="grid gap-8 py-20 md:grid-cols-[2fr_3fr]">
         <h2 className="font-display text-4xl tracking-tight text-white">
