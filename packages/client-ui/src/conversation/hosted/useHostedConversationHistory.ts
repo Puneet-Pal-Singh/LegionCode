@@ -128,8 +128,9 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
       // workspace, history and attempt all agree. Replay still owns mutations.
       if (scope && scope.turnId === identity.terminalTurnIdAtOpen &&
           turns.some(turn => turn.turnId === scope.turnId)) {
-        const saved = completed.read(scope.turnId, scope);
-        if (saved) projections[scope.turnId] = saved;
+        const saved = completed.read(TurnIdSchema.parse(scope.turnId));
+        if (saved?.runtimeAttempt?.threadId === scope.threadId &&
+            saved.runtimeAttempt.runAttemptId === scope.runAttemptId) projections[scope.turnId] = saved;
       }
       const pending = turnIds.filter((id) => {
         const saved = completed.read(id);
