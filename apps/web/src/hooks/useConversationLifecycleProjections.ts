@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TurnIdSchema } from "@legioncode/sdk";
-import type { ConversationTurn, PlatformClient, TurnId } from "@legioncode/sdk";
+import type { ConversationScope, ConversationTurn, PlatformClient, TurnId } from "@legioncode/sdk";
 import { useAuthenticatedConversationLifecycleClient } from "./useAuthenticatedConversationLifecycleClient";
 import { useAuth } from "../contexts/AuthContext";
 import {
@@ -8,6 +8,33 @@ import {
   settledTurnCache,
   type LifecycleProjection,
 } from "@legioncode/sdk";
+
+// The current turn is excluded from the historical reader below. Reuse its
+// immutable workflow for display only while a fresh, authorized replay loads.
+// Mutations, recovery and live controls still use the current reader.
+export function useSettledTurnPreview(
+  turns: readonly ConversationTurn[],
+  scope: ConversationScope | null | undefined,
+  projection: LifecycleProjection | null,
+  restoring: boolean,
+): LifecycleProjection | null {
+  const { user, isAuthenticated } = useAuth();
+  const sessionId = scope?.sessionId;
+  const cache = useMemo(() => user && isAuthenticated && sessionId
+    ? settledTurnCache(user, JSON.stringify([user.id, sessionId])) : null, [user, isAuthenticated, sessionId]);
+  useEffect(() => {
+    if (projection?.terminal && scope && projection.turnId === scope.turnId &&
+        projection.runtimeAttempt?.threadId === scope.threadId &&
+        projection.runtimeAttempt.runAttemptId === scope.runAttemptId) cache?.remember(projection);
+  }, [cache, projection, scope]);
+  return useMemo(() => {
+    if (!restoring || !scope || !projection || projection.turnId !== scope.turnId ||
+        !turns.some(turn => turn.turnId === projection.turnId)) return projection;
+    const saved = cache?.read(projection.turnId);
+    return saved?.runtimeAttempt?.threadId === scope.threadId &&
+      saved.runtimeAttempt.runAttemptId === scope.runAttemptId ? saved : projection;
+  }, [cache, projection, restoring, scope, turns]);
+}
 
 const REPLAY_CONCURRENCY = 3;
 type ProjectionMap = Readonly<Record<string, LifecycleProjection>>;

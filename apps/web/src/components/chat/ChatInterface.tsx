@@ -48,7 +48,7 @@ import { CloudEnvironments, ChatInterfaceView, QuestionDock, hasPendingQuestion 
 import { createWebPlatformClient } from "../../services/api/platformClient";
 import { useChatPresentation } from "@legioncode/client-ui";
 import type { InitialPromptSubmission } from "../../lib/initial-prompt-submission";
-import { useConversationLifecycleProjections } from "../../hooks/useConversationLifecycleProjections";
+import { useConversationLifecycleProjections, useSettledTurnPreview } from "../../hooks/useConversationLifecycleProjections";
 import { mergeLifecycleProjections } from "@legioncode/sdk";
 import {
   updateComposerPreferences,
@@ -416,14 +416,17 @@ export function ChatInterface({
     undefined,
     sessionId,
   );
+  const displayedProjection = useSettledTurnPreview(
+    conversationTurns, conversationScope, lifecycleProjection, !activeTurn.isReplayReady && !activeRunLoading,
+  );
   const lifecycleProjectionsByTurnId = useMemo(
     () =>
       mergeLifecycleProjections(
         historicalLifecycleProjections,
         {},
-        lifecycleProjection,
+        displayedProjection,
       ),
-    [historicalLifecycleProjections, lifecycleProjection],
+    [historicalLifecycleProjections, displayedProjection],
   );
   const latestLifecycleProjection = useMemo(() => {
     if (lifecycleProjection) return lifecycleProjection;
