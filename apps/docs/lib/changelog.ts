@@ -16,6 +16,7 @@ export interface ChangelogRelease {
   id: string;
   title: string;
   date: string;
+  tag?: string;
   phase?: "development" | "launch";
   highlights?: ChangelogHighlight[];
   sections: ChangelogSection[];

@@ -42,9 +42,69 @@ export const launchRelease: ChangelogRelease = {
   ],
 };
 
-// Backfill through main d390186c (PR #481). Dates are main-branch merges
-// in Asia/Kolkata. Development-only work and internal-only PRs are omitted.
+// Dates follow main merges or tagged previews in Asia/Kolkata.
 export const changelogReleases: ChangelogRelease[] = [
+  {
+    id: "mac-preview-13",
+    title: "Desktop Preview 13 for Apple silicon",
+    date: "2026-12-02",
+    tag: "v0.1.0-preview.13",
+    sections: [
+      {
+        category: "product",
+        title: "First-time installation",
+        items: [
+          "Use the PKG installer for the app and local execution service. Open File → Set Up Local Execution to select Node and npm. Local execution works without Docker.",
+          "This preview is unsigned and unnotarized. It rejects existing or partial Native installations. Upgrades and recovery are still under development.",
+        ],
+      },
+    ],
+  },
+  {
+    id: "cached-model-list",
+    title: "Open the model picker sooner",
+    date: "2026-11-14",
+    sections: [
+      {
+        category: "providers",
+        title: "Model selection",
+        items: [
+          "When a saved list is available, the picker shows it without waiting for fresh provider metadata.",
+        ],
+      },
+    ],
+    pullRequests: [536],
+  },
+  {
+    id: "cloud-login",
+    title: "A clearer Cloud sign-in screen",
+    date: "2026-10-23",
+    sections: [
+      {
+        category: "product",
+        title: "Sign-in",
+        items: [
+          "Centered the sign-in controls and reduced background detail so the account options are easier to find.",
+        ],
+      },
+    ],
+    pullRequests: [549],
+  },
+  {
+    id: "chats-without-projects",
+    title: "Start a chat before choosing a repository",
+    date: "2026-10-21",
+    sections: [
+      {
+        category: "product",
+        title: "Chats",
+        items: [
+          "Ask a question without opening a project. Chats without a checkout no longer show Git review warnings.",
+        ],
+      },
+    ],
+    pullRequests: [537],
+  },
   {
     id: "steer-queue-and-resume",
     title: "Steering, queued messages, and Play",

@@ -90,7 +90,7 @@ function CategoryFilters({
             "rounded-full px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white",
             active === category.id
               ? "bg-white/10 text-white"
-              : "text-zinc-500 hover:bg-white/5 hover:text-zinc-200",
+              : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200",
           )}
         >
           {category.label}
@@ -137,7 +137,7 @@ function ReleaseArticle({ release }: { release: ChangelogRelease }) {
       <div className="pt-1 sm:sticky sm:top-24 sm:self-start">
         <time
           dateTime={release.date}
-          className="text-xs leading-6 text-zinc-500"
+          className="text-xs leading-6 text-zinc-400"
         >
           {dateFormatter.format(new Date(`${release.date}T00:00:00Z`))}
         </time>
@@ -154,8 +154,16 @@ function ReleaseArticle({ release }: { release: ChangelogRelease }) {
             {release.title}
           </a>
         </h3>
+        {release.tag && (
+          <a
+            className="mt-3 inline-flex text-sm text-blue-300 hover:underline"
+            href={`https://github.com/Puneet-Pal-Singh/LegionCode/releases/tag/${release.tag}`}
+          >
+            Downloads and installation notes ↗
+          </a>
+        )}
         {release.phase === "launch" && (
-          <p className="mt-2 text-xs text-zinc-500">Private-alpha launch</p>
+          <p className="mt-2 text-xs text-zinc-400">Private-alpha launch</p>
         )}
         {hasHighlights && (
           <ul aria-label="Highlights" className="mt-6 space-y-5">
@@ -174,7 +182,7 @@ function ReleaseArticle({ release }: { release: ChangelogRelease }) {
         {release.sections.length > 0 &&
           (hasHighlights ? (
             <details className="group mt-6">
-              <summary className="flex w-fit cursor-pointer list-none items-center gap-2 text-xs text-zinc-500 transition-colors hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white [&::-webkit-details-marker]:hidden">
+              <summary className="flex w-fit cursor-pointer list-none items-center gap-2 text-xs text-zinc-400 transition-colors hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white [&::-webkit-details-marker]:hidden">
                 More changes
                 <svg
                   aria-hidden="true"
@@ -234,7 +242,7 @@ function ChangelogMonths({ months }: { months: ChangelogMonth[] }) {
           <a
             key={month.id}
             href={`#${month.id}`}
-            className="block text-xs text-zinc-500 transition-colors hover:text-white"
+            className="block text-xs text-zinc-400 transition-colors hover:text-white"
           >
             {month.label}
           </a>
@@ -255,8 +263,9 @@ export function ChangelogView() {
           <h1 className="mb-2 text-3xl font-semibold tracking-tight text-white">
             Changelog
           </h1>
-          <p className="text-sm leading-relaxed text-zinc-500">
-            New features, improvements, and fixes in LegionCode.
+          <p className="text-sm leading-relaxed text-zinc-400">
+            Mac previews and Cloud updates, with installation notes and links to
+            the changes on GitHub.
           </p>
         </header>
         <CategoryFilters active={activeCategory} onChange={setActiveCategory} />
@@ -270,7 +279,7 @@ export function ChangelogView() {
             >
               <h2
                 id={`${month.id}-title`}
-                className="mb-7 border-t border-white/10 pt-5 text-xs font-medium text-zinc-500"
+                className="mb-7 border-t border-white/10 pt-5 text-xs font-medium text-zinc-400"
               >
                 {month.label}
               </h2>
