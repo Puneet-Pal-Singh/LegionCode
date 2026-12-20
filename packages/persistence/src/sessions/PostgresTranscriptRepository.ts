@@ -1894,6 +1894,12 @@ const listSessionsSql = (byId: boolean) => `
     latest_admission.run_id AS latest_run_id,
     s.mode,
     CASE
+      -- Preserve the admitted run for replay and Stop. Its lost owner cannot
+      -- service a pending approval or input, even if a blocking event remains.
+      WHEN s.status = 'running'
+        AND latest_admission.run_id = s.active_run_id
+        AND latest_admission.execution_state = 'recovery_required'
+      THEN 'failed'
       WHEN s.status = 'running'
         AND current_turn_event.event_type = 'turn.blocking_changed'
         AND current_turn_event.event_json #>> '{payload,blockingState,kind}' = 'waiting_for_approval'
@@ -1901,6 +1907,7 @@ const listSessionsSql = (byId: boolean) => `
       ELSE s.status
     END AS session_status,
     CASE WHEN s.status = 'running'
+      AND latest_admission.execution_state IS DISTINCT FROM 'recovery_required'
       AND current_turn_event.event_type = 'turn.blocking_changed'
       AND current_turn_event.event_json #>> '{payload,blockingState,kind}' = 'waiting_for_user_input'
       THEN current_turn.turn_id
@@ -1912,7 +1919,7 @@ const listSessionsSql = (byId: boolean) => `
   FROM tasks
   LEFT JOIN sessions s ON s.task_id = tasks.id AND s.archived_at IS NULL
   LEFT JOIN LATERAL (
-    SELECT admission.run_id
+    SELECT admission.run_id, admission.execution_state
     FROM canonical_turn_admissions admission
     WHERE admission.session_id = s.id
       AND admission.turn_id = s.current_turn_id
