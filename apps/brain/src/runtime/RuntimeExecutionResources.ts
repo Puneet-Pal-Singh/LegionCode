@@ -286,6 +286,7 @@ async function prepareOwnedRuntimeResources(
             baseCommitSha: issued.authorizedCommitId,
           }
         : undefined,
+      treeId => artifacts?.setBaseline(treeId),
     );
     const buildCheckoutIntent = Object.freeze({
       version: 1 as const,
@@ -368,7 +369,6 @@ async function prepareOwnedRuntimeResources(
         prepareMutationCapture: async () => {
           if (artifacts) {
             await issued.restoreWorkspaceProgress?.();
-            await artifacts.prepare();
             return;
           }
           if (issued.restoreWorkspaceProgress)
