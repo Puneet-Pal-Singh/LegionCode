@@ -53,7 +53,7 @@ export class LocalWorkspaceProjectRecords {
     return this.readAll().find((record) => recordAssociationKey(record) === key)?.project.workspaceId ?? null;
   }
 
-  rememberValidated(grant: LocalWorkspaceGrant, identity: string | LocalFilesystemWorkspaceIdentity, restoreHidden = false, remountedIdentity?: string): void {
+  rememberValidated(grant: LocalWorkspaceGrant, identity: string | LocalFilesystemWorkspaceIdentity, restoreHidden = false, remountedIdentity?: string | LocalFilesystemWorkspaceIdentity): void {
     const existing = this.readAll();
     const key = associationKey(identity);
     const association = existing.find((record) => recordAssociationKey(record) === key);
@@ -61,7 +61,7 @@ export class LocalWorkspaceProjectRecords {
     const previousKey = previous && recordAssociationKey(previous);
     const conflicts = remountedIdentity === undefined
       ? previousKey && previousKey !== key
-      : !restoreHidden || previousKey !== associationKey(remountedIdentity);
+      : previousKey !== associationKey(remountedIdentity) || (!restoreHidden && previous?.hidden);
     if ((association && association.project.workspaceId !== grant.workspaceId) || conflicts) {
       throw new Error("Workspace project identity conflicts with its known association");
     }

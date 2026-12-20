@@ -29,13 +29,19 @@ export class LocalWorkspaceGrantRecords {
     return rows.map((row) => parseRow(row.workspace_id, row.value_json));
   }
 
-  write(value: StoredLocalWorkspaceGrant, select = true, remounted?: Extract<StoredLocalWorkspaceGrant, { version: 2 }>): void {
+  write(value: StoredLocalWorkspaceGrant, select = true, remounted?: Extract<StoredLocalWorkspaceGrant, { version: 2 | 3 }>): void {
     const parsed = parseStoredGrant(value);
     this.database.transaction(() => {
       // Replace the grant and its private navigation association together.
       // A revoke or another grant since the native probe cancels recovery.
-      if (remounted && (!select || parsed.version !== 2 || parsed.grant.readiness !== "ready" ||
-          parsed.path !== remounted.path || !isDeepStrictEqual(this.read(parsed.grant.workspaceId), remounted))) throw corrupt();
+      if (remounted) {
+        const current = this.read(parsed.grant.workspaceId);
+        if (!select && isDeepStrictEqual(current, parsed)) return;
+        if (parsed.version !== remounted.version || parsed.grant.readiness !== "ready" ||
+            parsed.path !== remounted.path || !isDeepStrictEqual(current, remounted)) throw corrupt();
+        if (!select && (remounted.grant.readiness !== "ready" || !remounted.profileAnchor ||
+            !isDeepStrictEqual(parsed.grant, remounted.grant))) throw corrupt();
+      }
       // One physical repository cannot acquire two independent grant identities.
       for (const existing of this.list()) {
         if (existing.grant.workspaceId !== parsed.grant.workspaceId && existing.version === 2 && parsed.version === 2 &&
@@ -46,9 +52,11 @@ export class LocalWorkspaceGrantRecords {
             existing.filesystemIdentity.birthtimeNs === parsed.filesystemIdentity.birthtimeNs) throw corrupt();
       }
       if (parsed.version === 2 && parsed.grant.readiness === "ready")
-        new LocalWorkspaceProjectRecords(this.database).rememberValidated(parsed.grant, parsed.gitMetadataIdentity, select, remounted?.gitMetadataIdentity);
+        new LocalWorkspaceProjectRecords(this.database).rememberValidated(parsed.grant, parsed.gitMetadataIdentity, select,
+          remounted?.version === 2 ? remounted.gitMetadataIdentity : undefined);
       if (parsed.version === 3 && parsed.grant.readiness === "ready")
-        new LocalWorkspaceProjectRecords(this.database).rememberValidated(parsed.grant, parsed.filesystemIdentity, select);
+        new LocalWorkspaceProjectRecords(this.database).rememberValidated(parsed.grant, parsed.filesystemIdentity, select,
+          remounted?.version === 3 ? remounted.filesystemIdentity : undefined);
       this.database.prepare(`INSERT INTO workspace_grant(workspace_id, value_json) VALUES (?, ?)
         ON CONFLICT(workspace_id) DO UPDATE SET value_json = excluded.value_json`)
         .run(parsed.grant.workspaceId, JSON.stringify(parsed));

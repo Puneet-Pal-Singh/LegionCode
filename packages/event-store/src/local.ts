@@ -150,7 +150,7 @@ export class LocalPersistence {
   readonly workspaceGrants: {
     read(workspaceId?: WorkspaceId): Promise<StoredLocalWorkspaceGrant | null>;
     list(): Promise<readonly StoredLocalWorkspaceGrant[]>;
-    write(value: StoredLocalWorkspaceGrant, select?: boolean, remounted?: Extract<StoredLocalWorkspaceGrant, { version: 2 }>): Promise<void>;
+    write(value: StoredLocalWorkspaceGrant, select?: boolean, remounted?: Extract<StoredLocalWorkspaceGrant, { version: 2 | 3 }>): Promise<void>;
     select(workspaceId: WorkspaceId): Promise<void>;
     clear(workspaceId?: WorkspaceId): Promise<void>;
     listProjects(): Promise<LocalWorkspaceProject[]>;
