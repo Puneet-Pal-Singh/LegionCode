@@ -90,8 +90,8 @@ export class PostgresLifecycleEventStore implements LifecycleEventStore {
             await projectAssistantMessageDelta(tx, appended, admission);
           }
           if (isTerminalLifecycleEventType(appended.type)) {
-            await projectTerminalStatus(tx, appended, admission);
-            await projectUndeliveredThreadInputs(tx, appended, admission);
+            const settledCurrent = await projectTerminalStatus(tx, appended, admission);
+            await projectUndeliveredThreadInputs(tx, appended, admission, settledCurrent);
           }
         }
         result.push(appended);
@@ -346,6 +346,7 @@ async function projectUndeliveredThreadInputs(
   client: SqlClient,
   event: LifecycleEvent,
   admission: AdmissionRow,
+  settledCurrent: boolean,
 ): Promise<void> {
   if (!isTerminalLifecycleEventType(event.type)) return;
   if (!admission.session_id) return;
@@ -356,7 +357,7 @@ async function projectUndeliveredThreadInputs(
   ]);
   // A completed turn can still leave accepted steering unapplied. As with
   // Stop and failure, require an explicit start before consuming more work.
-  if (event.type === "turn.completed" && pending.rows.length > 0) {
+  if (settledCurrent && event.type === "turn.completed" && pending.rows.length > 0) {
     await client.query(PAUSE_THREAD_INPUT_QUEUE_SQL, [
       admission.session_id, event.threadId, "Steering delivery requires reconciliation.",
     ]);
@@ -398,20 +399,22 @@ async function projectTerminalStatus(
   client: SqlClient,
   event: LifecycleEvent,
   admission: AdmissionRow,
-): Promise<void> {
-  if (!admission.session_id || !admission.run_id) return;
+): Promise<boolean> {
+  if (!admission.session_id || !admission.run_id) return false;
   const activeResult = await client.query<SessionRow>(READ_ACTIVE_TURN_SQL, [admission.session_id]);
   const active = activeResult.rows[0];
   await client.query(SETTLE_ADMISSION_EXECUTION_SQL, [event.turnId]);
   const state = event.type === "turn.completed" ? "completed" : event.type === "turn.interrupted" ? "paused" : "failed";
   const runState = event.type === "turn.completed" ? "completed" : event.type === "turn.interrupted" ? "cancelled" : "failed";
   await client.query(SETTLE_RUN_STATUS_SQL, [admission.run_id, admission.session_id, runState, event.createdAt, event.turnId]);
-  if (active?.active_run_id === admission.run_id && active.latest_turn_id === event.turnId) {
-    await client.query(SETTLE_ACTIVE_SESSION_SQL, [admission.session_id, admission.run_id, state, event.createdAt, event.turnId]);
-  }
+  // A late terminal still owns its admission and steering receipts. Only
+  // the session's current turn can change the session or pause its queue.
+  if (active?.active_run_id !== admission.run_id || active.latest_turn_id !== event.turnId) return false;
+  await client.query(SETTLE_ACTIVE_SESSION_SQL, [admission.session_id, admission.run_id, state, event.createdAt, event.turnId]);
   if (event.type === "turn.failed" || event.type === "turn.interrupted") {
     await client.query(PAUSE_THREAD_INPUT_QUEUE_SQL, [admission.session_id, event.threadId, event.type]);
   }
+  return true;
 }
 
 function requiredString(value: unknown, field: string): string {
