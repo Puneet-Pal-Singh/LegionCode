@@ -1816,6 +1816,17 @@ const LIST_TRANSCRIPT_SQL = `
       AND ($6::uuid IS NULL OR s2.user_id = $6)
     GROUP BY m2.id
     HAVING MIN(p2.session_sequence) > $3
+      -- A provisional first chunk is persisted as commentary. Keep the event
+      -- history intact, but exclude withdrawn previews before paging messages.
+      AND CASE WHEN m2.canonical_phase = 'commentary' THEN NOT EXISTS (
+        SELECT 1 FROM canonical_lifecycle_events e
+        WHERE e.turn_id = m2.canonical_turn_id
+          AND e.run_attempt_id = m2.canonical_run_attempt_id
+          AND e.event_type = 'item.completed'
+          AND e.event_json ->> 'itemId' = m2.canonical_item_id
+          AND e.event_json #>> '{producer,kind}' = 'runtime_kernel'
+          AND e.event_json #> '{payload,result,previewReplaced}' = 'true'::jsonb
+      ) ELSE TRUE END
     ORDER BY MIN(p2.session_sequence) ASC, m2.id ASC
     LIMIT $5
   )
