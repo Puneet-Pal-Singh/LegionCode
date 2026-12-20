@@ -46,6 +46,7 @@ export function resolveActiveProjectionTurnId(input: {
 export function useActiveTurnProjection(input: {
   turnId: string | null | undefined;
   transportLoading: boolean;
+  locallyReserved?: boolean;
   enabled?: boolean;
 }): ActiveTurnProjection {
   const normalizedTurnId = input.turnId?.trim() || null;
@@ -75,7 +76,9 @@ export function useActiveTurnProjection(input: {
       isReplayReady,
       isActive: isReplayReady && !isTerminal,
       isTerminal,
-      isTransportPending: input.transportLoading && !turnId,
+      // A fresh reservation can be stopped while waiting for its first replay.
+      // Restoring an existing turn ID alone says nothing about whether it's live.
+      isTransportPending: !isReplayReady && (input.transportLoading || Boolean(turnId && input.locallyReserved)),
       continuationStatus,
       continuationError: error,
       retryContinuation: retry,
@@ -85,6 +88,7 @@ export function useActiveTurnProjection(input: {
     error,
     initialReplayComplete,
     input.transportLoading,
+    input.locallyReserved,
     projection,
     readCurrentProjection,
     retry,

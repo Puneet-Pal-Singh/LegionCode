@@ -424,6 +424,7 @@ export function useChatCore(
       isSubmitting,
     }),
     transportLoading: isSubmitting,
+    locallyReserved: sameConversationScope(activeConversationScope, retainedSubmissionScopeRef.current),
   });
   const { isMutationAllowed, isInterruptAllowed, requiresRecoveryReview, prepareMutationRequest } = useConversationMutationAvailability(sessionId, runId, activeConversationScope, activeTurnProjection);
   const prepareHostedMutation = useCallback<NonNullable<PlatformHttpTransportOptions["prepareRequest"]>>(

@@ -217,14 +217,10 @@ export function ChatInterface({
   }, [conversationScope, isMutationAllowed, mutationClient, runId]);
   // The canonical lifecycle projection is the only workflow/activity source.
   // RunEvent and persisted activity backfills are deliberately not rendered.
-  const awaitingCanonicalLifecycle =
-    activeTurn.isTransportPending ||
-    (activeTurn.hasCanonicalTurn && !activeTurn.hasReplay) ||
-    (isLoading && activeTurn.isTerminal);
-  const activeRunLoading =
-    activeTurn.isActive ||
-    activeTurn.isTransportPending ||
-    awaitingCanonicalLifecycle;
+  // Hydration still gates Send below. Only a live projection or a submission
+  // from this view can render a pending workflow or offer Stop.
+  const activeRunLoading = activeTurn.isActive || activeTurn.isTransportPending;
+  const awaitingCanonicalLifecycle = activeRunLoading && !activeTurn.hasReplay;
   // A reservation can be stopped before it has a runtime to accept follow-ups.
   const acceptingFollowUps = activeRunLoading && activeTurn.hasReplay && !activeTurn.isTerminal &&
     lifecycleProjection?.turnId === conversationScope?.turnId;
