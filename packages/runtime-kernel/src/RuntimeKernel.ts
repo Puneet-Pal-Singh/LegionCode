@@ -747,6 +747,7 @@ export class RuntimeKernel {
             ? error.message
             : "Model provider request failed",
           error,
+          { streamed: previewId !== undefined, toolsRan: toolResults.length > 0 },
         );
       }
       if (step.usage) {
