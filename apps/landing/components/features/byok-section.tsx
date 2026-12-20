@@ -1,35 +1,29 @@
-import {
-  SiAnthropic,
-  SiCloudflare,
-  SiGooglegemini,
-  SiOpencode,
-  SiOpenrouter,
-} from "react-icons/si";
+import Image from "next/image";
 import { AiOutlineOpenAI } from "react-icons/ai";
 import { ArrowUpRight } from "lucide-react";
 
 const providers = [
-  { name: "OpenAI", Icon: AiOutlineOpenAI },
-  { name: "Anthropic", Icon: SiAnthropic },
-  { name: "Gemini", Icon: SiGooglegemini },
-  { name: "OpenRouter", Icon: SiOpenrouter },
-  { name: "OpenCode", Icon: SiOpencode },
-  { name: "Cloudflare AI", Icon: SiCloudflare },
+  { name: "OpenAI", icon: "openai" },
+  { name: "Anthropic", icon: "claude" },
+  { name: "Google Gemini", icon: "gemini" },
+  { name: "OpenRouter", icon: "openrouter" },
+  { name: "Groq", icon: "groq" },
+  { name: "Cloudflare AI", icon: "cloudflare" },
 ];
 
 export default function ByokSection() {
   return (
     <section
       id="byok"
-      className="grid items-center gap-10 border-t border-white/10 py-16 lg:grid-cols-[1fr_1.35fr] lg:gap-20 lg:py-28"
+      className="grid scroll-mt-12 items-center gap-10 border-t border-white/10 py-16 lg:grid-cols-[1fr_1.35fr] lg:gap-20 lg:py-28"
     >
       <div>
         <h2 className="text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
-          Bring your own keys
+          Bring your own API keys
         </h2>
         <p className="mt-6 max-w-lg text-lg leading-relaxed text-zinc-300">
-          Use Claude for a code review, GPT for a migration, or an open model
-          like Kimi through OpenRouter. Choose a model for each task.
+          Connect your model providers once. Pick a model for each chat, from a
+          quick code review to a migration across services.
         </p>
         <p className="mt-4 leading-relaxed text-zinc-400">
           Your provider bills you directly. LegionCode adds no markup to token
@@ -37,18 +31,28 @@ export default function ByokSection() {
         </p>
         <a
           className="mt-6 inline-flex items-center gap-1 text-sm text-white hover:underline"
-          href="/docs/providers/"
+          href="/docs/providers/#supported-providers"
         >
-          All providers <ArrowUpRight size={15} />
+          See all model providers <ArrowUpRight size={15} />
         </a>
       </div>
       <ul className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-white/10 bg-zinc-800 sm:grid-cols-3">
-        {providers.map(({ Icon, name }) => (
+        {providers.map(({ icon, name }) => (
           <li
-            className="flex h-32 flex-col items-center justify-center gap-3 bg-zinc-950 text-sm font-medium text-white sm:h-40"
+            className="flex h-32 flex-col items-center justify-center gap-4 bg-[#0c0c0e] text-sm font-medium text-white sm:h-40"
             key={name}
           >
-            <Icon aria-hidden size={32} />
+            {icon === "openai" ? (
+              <AiOutlineOpenAI aria-hidden size={38} />
+            ) : (
+              <Image
+                src={`/brands/${icon}.svg`}
+                width={36}
+                height={36}
+                alt=""
+                unoptimized
+              />
+            )}
             {name}
           </li>
         ))}
