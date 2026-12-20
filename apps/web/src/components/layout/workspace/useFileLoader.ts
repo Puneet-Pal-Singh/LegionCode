@@ -47,9 +47,8 @@ export function useFileLoader({ sessionId, runId, checkoutTurn, setIsLoadingCont
         const parsed = parseReadFileOutput(result.output);
         file = {
           path,
-          content: result.isBinary
-            ? "// [LegionCode] This file is a binary and cannot be displayed in the text editor."
-            : parsed?.content ?? result.output,
+          isBinary: result.isBinary,
+          content: result.isBinary ? "Binary file content is not displayed." : parsed?.content ?? result.output,
           startingLineNumber: parsed ? parsed.offset + 1 : 1,
         };
       } else {
@@ -59,7 +58,7 @@ export function useFileLoader({ sessionId, runId, checkoutTurn, setIsLoadingCont
         const content = result.encoding === "base64"
           ? new TextDecoder().decode(Uint8Array.from(atob(result.content.replace(/\s/g, "")), (character) => character.charCodeAt(0)))
           : result.content;
-        file = { path, content };
+        file = { path, content, branchFile: { repository: repo.full_name, branch } };
       }
       if (!isCurrent()) return;
       rememberFileView(scope, { source, path });
