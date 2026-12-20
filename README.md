@@ -30,9 +30,13 @@ Local work is free. If Desktop finds an older profile, you can associate it with
 
 Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Desktop groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
 
+Drag the right edge of **Projects** to resize the sidebar. Double-click the divider to reset it, or focus it and use the arrow keys. Hover over a project to see its location and chat counts. The pencil starts a chat. Open **…** to pin the project, edit its displayed name, mark chats as read or archive inactive, unpinned chats. Project pins and Desktop display names stay on this device. **Reveal in Finder** opens the verified local folder.
+
 Web uses the browser’s default scale at 100% zoom. Desktop uses a more compact layout at 100%. On Desktop, press **⌘+** or **⌘−** to zoom in or out. Use **⌘0** or choose **Reset** in the top-right zoom controls to return to 100%. Choose **110%** for the previous Desktop size. On Windows and Linux, use **Ctrl** in place of **⌘**.
 
 Open **New tab** in the right sidebar for **Browser**, **Terminal**, **Files** and **Changes**. Cloud projects also have **Cloud environment**. The embedded browser runs in Desktop. Split terminals require an open local project in Desktop.
+
+On **New tab**, open **…** beside **Open** to pin or hide shortcuts, add a named HTTP or HTTPS page, or reset the shortcuts. Custom pages and hidden shortcuts last for the current panel session. Web opens pages in a new browser tab.
 
 In **Files**, select **Show Markdown source** (`</>`) to see the code and use the book icon to return to the preview. Hover over a blue link or focus it to see the destination. The toolbar also lets you copy paths and text or wrap source lines.
 
