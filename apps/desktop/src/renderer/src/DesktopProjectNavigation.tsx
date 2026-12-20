@@ -1,3 +1,4 @@
+import { WorkspaceIdSchema } from "@repo/platform-protocol";
 import type { ReviewedHandoff } from "./useDesktopHandoff";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps } from "@legioncode/client-ui";
@@ -82,6 +83,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     try { await operation; } catch { /* Displayed from sessions.error below. */ }
   };
   const cloudActions: Actions = {
+    onMarkRead: sessions.markRead,
     onSelect: sessions.selectSession,
     onPin: id => update(sessions.pinSession(id)),
     onUnpin: id => update(sessions.unpinSession(id)),
@@ -114,6 +116,10 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     onPreviewSelectionChange={requests.prioritizeSession}
     mutationError={actions.mutationError ?? (location === "local" ? sessions.error : null)}
     onSelect={select} onCreate={create}
+    projectLocation={id => sessions.workspaces.find(entry => entry.workspace.id === lists.cloudTargets.get(id))?.repository.fullName}
+    readProjectLocation={id => window.desktop.projectDisplayPath(WorkspaceIdSchema.parse(id))}
+    revealProject={id => window.desktop.openWorkspaceFile({ workspaceId: WorkspaceIdSchema.parse(id), path: ".", target: "finder" })}
+    onMarkRead={id => owner(id)?.onMarkRead?.(id)}
     onPin={id => owner(id)?.onPin?.(id)} onUnpin={id => owner(id)?.onUnpin?.(id)}
     onArchive={id => owner(id)?.onArchive?.(id)} onUnarchive={id => owner(id)?.onUnarchive?.(id)}
     onRenameSession={async (id, title) => { await owner(id)?.onRenameSession?.(id, title); }}

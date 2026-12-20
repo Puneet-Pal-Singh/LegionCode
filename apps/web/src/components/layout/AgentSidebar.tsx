@@ -22,6 +22,7 @@ interface AgentSidebarProps {
   onCreate: (repo?: string) => void;
   onPin?: (id: string) => void | Promise<void>;
   onUnpin?: (id: string) => void | Promise<void>;
+  onMarkRead: (id: string) => Promise<void>;
   onArchive: (id: string) => void | Promise<void>;
   onUnarchive?: (id: string) => void | Promise<void>;
   onActivityReview?: ThreadSidebarProps["onActivityReview"];
@@ -49,6 +50,7 @@ export function AgentSidebar({
   onCreate,
   onPin,
   onUnpin,
+  onMarkRead,
   onArchive,
   onUnarchive,
   onActivityReview,
@@ -121,6 +123,7 @@ export function AgentSidebar({
             }
           : undefined
       }
+      onMarkRead={onMarkRead}
       onArchive={(selectionId) => onArchive(selectionId)}
       onPin={onPin}
       onUnpin={onUnpin}

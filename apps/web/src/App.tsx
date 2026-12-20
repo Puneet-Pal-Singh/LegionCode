@@ -980,6 +980,7 @@ function AppContent() {
               onCreate={handleNewTask}
               onPin={pinSession}
               onUnpin={unpinSession}
+              onMarkRead={acknowledgeSession}
               onArchive={async (sessionId) => {
                 if (await archiveSession(sessionId)) {
                   retireSessionInitialPrompt(sessionId);

@@ -1,3 +1,4 @@
+import { useProjectPreferences } from "./useProjectPreferences.js";
 import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountMenu } from "../account/AccountMenu.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
@@ -54,6 +55,10 @@ export interface ThreadSidebarProps {
   retainWorkspaceGroups?: boolean;
   onSelect: (selectionId: string) => void;
   onCreate?: (workspaceSelectionId?: WorkspaceSelectionId) => void;
+  onMarkRead?: (id: string) => void | Promise<void>;
+  projectLocation?: (id: string) => string | undefined;
+  readProjectLocation?: (id: string) => Promise<string>;
+  revealProject?: (id: string) => Promise<void>;
   onAddWorkspace?: () => void;
   onRenameWorkspace?: (workspaceSelectionId: WorkspaceSelectionId, newLabel: string) => void | Promise<void>;
   onRemoveWorkspace?: (workspaceSelectionId: WorkspaceSelectionId) => void | Promise<void>;
@@ -89,6 +94,7 @@ export function ThreadSidebar({
   retainWorkspaceGroups = false,
   onSelect,
   onCreate,
+  onMarkRead, projectLocation, revealProject, readProjectLocation,
   onAddWorkspace,
   onRenameWorkspace,
   onRemoveWorkspace,
@@ -174,6 +180,7 @@ export function ThreadSidebar({
 
   useEffect(() => setVisibleCounts({}), [initialRows]);
 
+  const preferences = useProjectPreferences();
   const projects = useMemo(
     () => isActivity ? [] : orderSidebarProjects(model, projectOrder, chatOrder),
     [model, projectOrder, chatOrder, isActivity],
@@ -183,16 +190,22 @@ export function ThreadSidebar({
   }
   const groups = projects.map(group => ({
     ...group,
-    label: group.workspaceSelectionId === recentWorkspaceSelectionId ? "Recents" : group.label,
+    label: group.workspaceSelectionId === recentWorkspaceSelectionId ? "Recents"
+      : preferences.values.get(group.workspaceSelectionId)?.alias || group.label,
+    projectPinned: group.workspaceSelectionId !== recentWorkspaceSelectionId && preferences.values.get(group.workspaceSelectionId)?.pinned,
+    allChats: [...group.threads, ...model.pinned.filter(item => item.workspaceSelectionId === group.workspaceSelectionId)],
     threads: filterStatus(group.threads),
   }));
   const pinned = isActivity ? [] : filterStatus(model.pinned);
   const archived = isActivity || model.status !== "ready" ? [] : filterStatus(model.archived);
   const visiblePinned = isPinnedOpen ? visibleItems(pinned, visibleCounts["\0pinned"] ?? initialRows) : [];
-  const orderedGroups = collapsibleProjects
-    ? [...groups.filter((group) => group.workspaceSelectionId !== recentWorkspaceSelectionId && isProjectsOpen),
-      ...groups.filter((group) => group.workspaceSelectionId === recentWorkspaceSelectionId)]
-    : groups;
+  const pinnedProjects = groups.filter(group => group.projectPinned);
+  const orderedGroups = [
+    ...(isPinnedOpen ? pinnedProjects : []),
+    ...groups.filter(group => !group.projectPinned && group.workspaceSelectionId !== recentWorkspaceSelectionId &&
+      (!collapsibleProjects || isProjectsOpen)),
+    ...groups.filter(group => group.workspaceSelectionId === recentWorkspaceSelectionId),
+  ];
   const visibleGroups = orderedGroups.map((group) => ({
     ...group,
     visibleThreads: visibleItems(group.threads, visibleCounts[group.workspaceSelectionId] ?? initialRows),
@@ -359,6 +372,70 @@ export function ThreadSidebar({
     </>
   );
 
+  function renderProject(group: (typeof visibleGroups)[number]) {
+    const groupEntries = group.visibleThreads.map((item) => ({ item, workspaceLabel: group.label ?? "Unknown workspace" }));
+    const startIndex = entries.findIndex((entry) => entry.item.selectionId === groupEntries[0]?.item.selectionId);
+    const isRecent = group.workspaceSelectionId === recentWorkspaceSelectionId;
+    const isExpanded = !collapsedWorkspaces.has(group.workspaceSelectionId);
+    const toggleGroup = () => setCollapsedWorkspaces((current) => {
+      const next = new Set(current);
+      if (next.has(group.workspaceSelectionId)) next.delete(group.workspaceSelectionId);
+      else next.add(group.workspaceSelectionId);
+      return next;
+    });
+    const isManageable = canManageWorkspace?.(group.workspaceSelectionId) ?? true;
+    const label = group.label ?? "Unknown workspace";
+    const content = <ThreadSidebarGroup
+        {...groupInteractions}
+        key={group.workspaceSelectionId}
+        showWorkspaceLabel={false}
+        label={label}
+        projectButtonRef={element => {
+          if (element) projectRefs.current.set(group.workspaceSelectionId, element);
+          else projectRefs.current.delete(group.workspaceSelectionId);
+        }}
+        workspaceSelectionId={isRecent ? undefined : group.workspaceSelectionId}
+        expanded={isExpanded}
+        onToggle={isRecent ? undefined : toggleGroup}
+        entries={isExpanded ? groupEntries : []}
+        startIndex={Math.max(0, startIndex)}
+        onPin={onPin}
+        onUnpin={onUnpin}
+        onArchive={onArchive}
+        onCreate={onCreate ? () => onCreate(group.workspaceSelectionId) : undefined}
+        placement={group.placement}
+        project={{
+          pinned: Boolean(group.projectPinned), chats: group.allChats,
+          location: projectLocation?.(group.workspaceSelectionId) ?? (platform === "web" ? group.workspaceSelectionId : group.label),
+          onReadLocation: group.placement === "local" && readProjectLocation ? () => readProjectLocation(group.workspaceSelectionId) : undefined,
+          onReveal: group.placement === "local" && revealProject ? () => revealProject(group.workspaceSelectionId) : undefined,
+          onMarkRead, onPinChange: pinned => {
+            preferences.update(group.workspaceSelectionId, { pinned });
+            if (pinned) setIsPinnedOpen(true);
+            else setIsProjectsOpen(true);
+          },
+          onRename: name => isManageable && onRenameWorkspace
+            ? onRenameWorkspace(group.workspaceSelectionId, name)
+            : preferences.update(group.workspaceSelectionId, { alias: name === group.label ? undefined : name }),
+        }}
+        onRemoveWorkspace={isManageable ? onRemoveWorkspace : undefined}
+        hasMore={group.visibleThreads.length < group.threads.length}
+        onShowMore={() => setVisibleCounts((current) => ({
+          ...current,
+          [group.workspaceSelectionId]: Math.min((current[group.workspaceSelectionId] ?? initialRows) + LOAD_MORE_ROWS, group.threads.length),
+        }))}
+      />;
+    return isRecent ? (
+      <section key={group.workspaceSelectionId} aria-label="Recents" className="space-y-1 pt-5">
+          <ThreadSidebarSectionHeader label="Recents" expanded={isExpanded} onToggle={toggleGroup}>
+            {onCreate ? <button type="button" aria-label="New chat" title="New chat" onClick={() => onCreate(group.workspaceSelectionId)} className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800/60 hover:text-zinc-200"><SquarePen size={14} aria-hidden="true" /></button> : null}
+          </ThreadSidebarSectionHeader>
+        {isExpanded ? content : null}
+        {isExpanded && group.threads.length === 0 ? <p className="px-2 py-3 text-xs italic text-zinc-600">{statusFilter !== "all" ? "No matching chats" : "Chats without a project appear here"}</p> : null}
+      </section>
+    ) : content;
+  }
+
   return (
     <aside className="lc-thread-sidebar w-full overflow-hidden" aria-label="Workspace navigation">
       <ThreadAlerts model={model} onSelect={history.select} />
@@ -506,10 +583,10 @@ export function ThreadSidebar({
               aria-label="Thread list"
               aria-activedescendant={activeDescendant}
             >
-            {pinned.length > 0 ? (
+            {pinned.length > 0 || pinnedProjects.length > 0 ? (
               <section className="mb-5">
                 <ThreadSidebarSectionHeader label="Pinned" expanded={isPinnedOpen} onToggle={() => setIsPinnedOpen(!isPinnedOpen)} />
-                {isPinnedOpen && <ThreadSidebarGroup
+                {isPinnedOpen && pinned.length > 0 && <ThreadSidebarGroup
                   pinnedGroup
                   {...groupInteractions}
                   label="Pinned"
@@ -527,6 +604,7 @@ export function ThreadSidebar({
                     ["\0pinned"]: Math.min((current["\0pinned"] ?? initialRows) + LOAD_MORE_ROWS, pinned.length),
                   }))}
                 />}
+                {visibleGroups.filter(group => group.projectPinned).map(renderProject)}
               </section>
             ) : null}
             {collapsibleProjects ? (
@@ -543,56 +621,7 @@ export function ThreadSidebar({
               !groups.some((group) => group.workspaceSelectionId !== recentWorkspaceSelectionId) ? (
               <p className="px-2 py-3 text-xs italic text-zinc-600">No matching projects</p>
             ) : null}
-            {visibleGroups.map((group) => {
-              const groupEntries = group.visibleThreads.map((item) => ({ item, workspaceLabel: group.label ?? "Unknown workspace" }));
-              const startIndex = entries.findIndex((entry) => entry.item.selectionId === groupEntries[0]?.item.selectionId);
-              const isRecent = group.workspaceSelectionId === recentWorkspaceSelectionId;
-              const isExpanded = !collapsedWorkspaces.has(group.workspaceSelectionId);
-              const toggleGroup = () => setCollapsedWorkspaces((current) => {
-                const next = new Set(current);
-                if (next.has(group.workspaceSelectionId)) next.delete(group.workspaceSelectionId);
-                else next.add(group.workspaceSelectionId);
-                return next;
-              });
-              const isManageable = canManageWorkspace?.(group.workspaceSelectionId) ?? true;
-              const label = group.label ?? "Unknown workspace";
-              const content = <ThreadSidebarGroup
-                  {...groupInteractions}
-                  key={group.workspaceSelectionId}
-                  showWorkspaceLabel={false}
-                  label={label}
-                  projectButtonRef={element => {
-                    if (element) projectRefs.current.set(group.workspaceSelectionId, element);
-                    else projectRefs.current.delete(group.workspaceSelectionId);
-                  }}
-                  workspaceSelectionId={isRecent ? undefined : group.workspaceSelectionId}
-                  expanded={isExpanded}
-                  onToggle={isRecent ? undefined : toggleGroup}
-                  entries={isExpanded ? groupEntries : []}
-                  startIndex={Math.max(0, startIndex)}
-                  onPin={onPin}
-                  onUnpin={onUnpin}
-                  onArchive={onArchive}
-                  onCreate={onCreate ? () => onCreate(group.workspaceSelectionId) : undefined}
-                  placement={group.placement}
-                  onRenameWorkspace={isManageable ? onRenameWorkspace : undefined}
-                  onRemoveWorkspace={isManageable ? onRemoveWorkspace : undefined}
-                  hasMore={group.visibleThreads.length < group.threads.length}
-                  onShowMore={() => setVisibleCounts((current) => ({
-                    ...current,
-                    [group.workspaceSelectionId]: Math.min((current[group.workspaceSelectionId] ?? initialRows) + LOAD_MORE_ROWS, group.threads.length),
-                  }))}
-                />;
-              return isRecent ? (
-                <section key={group.workspaceSelectionId} aria-label="Recents" className="space-y-1 pt-5">
-                    <ThreadSidebarSectionHeader label="Recents" expanded={isExpanded} onToggle={toggleGroup}>
-                      {onCreate ? <button type="button" aria-label="New chat" title="New chat" onClick={() => onCreate(group.workspaceSelectionId)} className="rounded-md p-1.5 text-zinc-500 transition hover:bg-zinc-800/60 hover:text-zinc-200"><SquarePen size={14} aria-hidden="true" /></button> : null}
-                    </ThreadSidebarSectionHeader>
-                  {isExpanded ? content : null}
-                  {isExpanded && group.threads.length === 0 ? <p className="px-2 py-3 text-xs italic text-zinc-600">{statusFilter !== "all" ? "No matching chats" : "Chats without a project appear here"}</p> : null}
-                </section>
-              ) : content;
-            })}
+            {visibleGroups.filter(group => !group.projectPinned).map(renderProject)}
             {archived.length > 0 ? (
               <section className="space-y-1">
                 <button type="button" aria-expanded={isArchivedOpen} onClick={() => setIsArchivedOpen((open) => !open)} className="flex h-8 w-full items-center justify-between px-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 hover:text-zinc-300">

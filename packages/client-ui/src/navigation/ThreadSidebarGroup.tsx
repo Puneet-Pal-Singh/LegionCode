@@ -1,3 +1,4 @@
+import { ProjectRow, type ProjectActions } from "./ProjectRow.js";
 import { layoutRect, layoutViewport } from "../layoutGeometry.js";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -11,22 +12,17 @@ import {
   Cloud,
   Laptop,
   GitPullRequestClosed,
-  Edit2,
   Folder,
-  FolderOpen,
   GitMerge,
   GitPullRequest,
   Activity,
   LoaderCircle,
   MessageCircle,
-  MoreHorizontal,
   Pencil,
   Pause,
   Pin,
   PinOff,
-  Plus,
   RotateCcw,
-  Trash2,
   ChevronDown,
   type LucideIcon,
 } from "lucide-react";
@@ -85,7 +81,7 @@ export interface ThreadSidebarGroupProps {
   requestAction: (action: SidebarAction, selectionId: string) => void;
   cancelAction: () => void;
   onCreate?: () => void;
-  onRenameWorkspace?: (workspaceSelectionId: WorkspaceSelectionId, newLabel: string) => void | Promise<void>;
+  project?: ProjectActions;
   onRemoveWorkspace?: (workspaceSelectionId: WorkspaceSelectionId) => void | Promise<void>;
   hasMore?: boolean;
   onShowMore?: () => void;
@@ -148,133 +144,16 @@ function StatusIndicator({ status, activity }: { status: RowStatus; activity: bo
 }
 
 export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactElement {
-  const [isRenaming, setIsRenaming] = useState(false);
-  const [draftLabel, setDraftLabel] = useState(props.label);
-  const [isConfirmingWorkspaceRemoval, setIsConfirmingWorkspaceRemoval] = useState(false);
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const cancelRenameBlurRef = useRef(false);
-  const renameFinalizedRef = useRef(false);
   const workspaceSelectionId = props.workspaceSelectionId;
-
-  useEffect(() => {
-    function handleOutsideClick(event: MouseEvent): void {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setIsMenuOpen(false);
-        setIsConfirmingWorkspaceRemoval(false);
-      }
-    }
-    document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
-  }, []);
-
-  useEffect(() => {
-    if (!isConfirmingWorkspaceRemoval) return;
-    const timer = window.setTimeout(() => setIsConfirmingWorkspaceRemoval(false), 4000);
-    return () => window.clearTimeout(timer);
-  }, [isConfirmingWorkspaceRemoval]);
-
-  function confirmRename(): void {
-    if (renameFinalizedRef.current) return;
-    renameFinalizedRef.current = true;
-    const trimmedLabel = draftLabel.trim();
-    if (!trimmedLabel || trimmedLabel === props.label || !workspaceSelectionId) {
-      setDraftLabel(props.label);
-      setIsRenaming(false);
-      return;
-    }
-    void props.onRenameWorkspace?.(workspaceSelectionId, trimmedLabel);
-    setIsRenaming(false);
-    setIsMenuOpen(false);
-  }
-
-  const FolderIcon = props.expanded ? FolderOpen : Folder;
   const expanded = props.expanded || !props.onToggle;
 
   return (
     <section role="group" className="space-y-0.5" aria-label={props.label}>
-      {workspaceSelectionId && props.onToggle ? (
-      <div className="group/project grid h-11 grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg transition hover:bg-zinc-800/35">
-        {isRenaming && workspaceSelectionId && props.onRenameWorkspace ? (
-          <input
-            autoFocus
-            aria-label={`Rename ${props.label}`}
-            value={draftLabel}
-            onBlur={() => {
-              if (cancelRenameBlurRef.current) {
-                cancelRenameBlurRef.current = false;
-                return;
-              }
-              confirmRename();
-            }}
-            onChange={(event) => setDraftLabel(event.currentTarget.value)}
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") confirmRename();
-              if (event.key === "Escape") {
-                event.preventDefault();
-                cancelRenameBlurRef.current = true;
-                renameFinalizedRef.current = true;
-                setDraftLabel(props.label);
-                setIsRenaming(false);
-              }
-            }}
-            className="h-7 min-w-0 rounded border border-zinc-700 bg-zinc-900 px-2 text-sm text-zinc-100 outline-none"
-          />
-        ) : (
-          <button
-            type="button"
-            ref={props.projectButtonRef}
-            onClick={props.onToggle}
-            className="grid h-11 min-w-0 grid-cols-[2.75rem_minmax(0,1fr)] items-center rounded-xl text-left text-zinc-300 transition hover:text-zinc-200"
-            aria-expanded={props.expanded}
-            aria-label={`Toggle ${props.label}`}
-          >
-            <span className="flex items-center justify-center"><FolderIcon size={18} strokeWidth={1.7} aria-hidden="true" /></span>
-            <span className="min-w-0 flex-1 truncate text-[length:var(--lc-text-body)] font-normal text-zinc-300">{props.label}</span>
-          </button>
-        )}
-
-        <div className="relative flex items-center" ref={menuRef}>
-          {props.onCreate ? (
-            <button type="button" aria-label={`New task in ${props.label}`} title={`New task in ${props.label}`} onClick={(event) => { event.stopPropagation(); props.onCreate?.(); }} className="rounded p-1.5 text-zinc-500 opacity-0 transition hover:bg-zinc-800/70 hover:text-zinc-200 focus-visible:opacity-100 group-hover/project:opacity-100">
-              <Plus size={14} aria-hidden="true" />
-            </button>
-          ) : null}
-          {workspaceSelectionId && (props.onRenameWorkspace || props.onRemoveWorkspace) ? (
-            <>
-              <button type="button" aria-label={`Workspace actions for ${props.label}`} title={`Actions for ${props.label}`} aria-haspopup="menu" aria-expanded={isMenuOpen} onClick={(event) => { event.stopPropagation(); setIsMenuOpen((open) => !open); setIsConfirmingWorkspaceRemoval(false); }} className="rounded p-1.5 text-zinc-500 opacity-0 transition hover:bg-zinc-800/70 hover:text-zinc-200 focus-visible:opacity-100 group-hover/project:opacity-100">
-                <MoreHorizontal size={14} aria-hidden="true" />
-              </button>
-              <AnimatePresence>
-                {isMenuOpen ? (
-                  <motion.div initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -6, scale: 0.98 }} role="menu" className="ui-surface-popover absolute right-0 top-7 z-30 w-48 py-1">
-                    {props.onRenameWorkspace ? (
-                      <button type="button" role="menuitem" onClick={() => { cancelRenameBlurRef.current = false; renameFinalizedRef.current = false; setDraftLabel(props.label); setIsRenaming(true); setIsConfirmingWorkspaceRemoval(false); setIsMenuOpen(false); }} className="flex w-full items-center gap-2 px-2.5 py-1.5 text-zinc-200 transition-colors hover:bg-zinc-800">
-                        <Edit2 size={12} className="text-zinc-500" aria-hidden="true" />Rename
-                      </button>
-                    ) : null}
-                    {props.onRemoveWorkspace ? isConfirmingWorkspaceRemoval ? (
-                      <div className="px-2.5 py-1.5" role="group" aria-label={`Confirm removal of ${props.label}`}>
-                        <div className="mb-1.5 text-xs font-medium text-zinc-500">Confirm remove?</div>
-                        <div className="flex items-center gap-1">
-                          <button type="button" onClick={() => setIsConfirmingWorkspaceRemoval(false)} className="flex-1 rounded border border-zinc-700 px-1.5 py-1 font-medium text-zinc-300 transition-colors hover:bg-zinc-800">Cancel</button>
-                          <button type="button" onClick={() => { void props.onRemoveWorkspace?.(workspaceSelectionId); setIsConfirmingWorkspaceRemoval(false); setIsMenuOpen(false); }} className="flex-1 rounded border border-red-700/70 bg-red-950/40 px-1.5 py-1 font-semibold text-red-300 transition-colors hover:bg-red-900/40">Confirm</button>
-                        </div>
-                      </div>
-                    ) : (
-                      <button type="button" role="menuitem" onClick={() => setIsConfirmingWorkspaceRemoval(true)} className="flex w-full items-center gap-2 px-2.5 py-1.5 text-red-300 transition-colors hover:bg-red-950/40">
-                        <Trash2 size={12} className="text-red-300" aria-hidden="true" />Remove
-                      </button>
-                    ) : null}
-                  </motion.div>
-                ) : null}
-              </AnimatePresence>
-            </>
-          ) : null}
-        </div>
-      </div>
-      ) : null}
+      {workspaceSelectionId && props.onToggle && props.project && (
+        <ProjectRow label={props.label} project={props.project} expanded={expanded} buttonRef={props.projectButtonRef}
+          onToggle={props.onToggle} onCreate={props.onCreate} onArchive={props.onArchive}
+          onRemove={props.onRemoveWorkspace ? () => props.onRemoveWorkspace?.(workspaceSelectionId) : undefined} />
+      )}
 
       <div aria-hidden={!expanded || undefined} inert={!expanded}>
         <AnimatePresence initial={false}>
