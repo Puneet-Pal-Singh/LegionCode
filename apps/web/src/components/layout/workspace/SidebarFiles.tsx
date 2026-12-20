@@ -4,8 +4,7 @@ import { useCallback, useImperativeHandle, useState } from "react";
 import { useCheckoutFileList } from "../../useCheckoutFileList";
 import type { WorkspaceFilesTreeProps } from "./WorkspaceFilesTree";
 import type { SelectedFile } from "./useWorkspaceState";
-
-export type FileSourceChoice = { scope: string; source: "checkout" | "repository" };
+import { CheckoutUnavailableError } from "../../../services/api/checkoutReads";
 
 interface SidebarFilesProps {
   files: WorkspaceFilesTreeProps;
@@ -16,21 +15,30 @@ interface SidebarFilesProps {
   error: string | null;
   open: boolean;
   toggle: () => void;
-  choice?: FileSourceChoice;
-  onChoose: (choice: FileSourceChoice) => void;
 }
 
 export function SidebarFiles({ files, selected, query, onQueryChange, loading, error,
-  open, toggle, choice, onChoose }: SidebarFilesProps) {
+  open, toggle }: SidebarFilesProps) {
   const { repo, branch, repoTree, checkoutTurn, sandboxId, runId } = files;
   const checkout = useCheckoutFileList({ sessionId: sandboxId, runId, checkoutTurn });
   const scope = JSON.stringify([checkout.scopeKey, repo?.full_name, branch]);
-  const source = selected?.source ?? (choice?.scope === scope ? choice.source :
-    checkoutTurn ? "checkout" : "repository");
-  const repository = source === "repository";
+  // Expiry affects the tree only. Never replace a saved read or retry a
+  // failed file read against a different checkout.
+  const [expiredScope, setExpiredScope] = useState<string>();
+  const expired = Boolean(repo && checkoutTurn && expiredScope === scope);
+  const repository = !checkoutTurn || selected?.source === "repository" || expired;
+  const listCheckout = useCallback<FileExplorerReadPort>(async (folder, cursor, signal) => {
+    try {
+      return await checkout.listFiles(folder, cursor, signal);
+    } catch (cause) {
+      if (!signal.aborted && cause instanceof CheckoutUnavailableError) setExpiredScope(scope);
+      throw cause;
+    }
+  }, [checkout.listFiles, scope]);
   const [revision, setRevision] = useState(0);
   const refresh = () => {
-    if (repository) files.retryRepoTree();
+    if (expired && selected?.source !== "repository") setExpiredScope(undefined);
+    else if (repository) files.retryRepoTree();
     else setRevision(value => value + 1);
   };
   useImperativeHandle(files.explorerRef, () => ({ refresh }));
@@ -53,29 +61,26 @@ export function SidebarFiles({ files, selected, query, onQueryChange, loading, e
   ) : repository && files.repoTreeError ? (
     <div role="alert" className="desktop-file-tree-status">
       <p>{files.repoTreeError}</p>
-      <button type="button" onClick={refresh}>Retry</button>
+      <button type="button" onClick={files.retryRepoTree}>Retry</button>
     </div>
   ) : (
-    <DesktopVirtualFileTree key={JSON.stringify([scope, source, revision])}
-      listFiles={repository ? listRepository : checkout.listFiles}
+    <DesktopVirtualFileTree key={JSON.stringify([scope, repository, revision])}
+      listFiles={repository ? listRepository : listCheckout}
       query={query} onQueryChange={onQueryChange}
       onFileClick={repository ? files.onGitHubFileSelect : files.onLocalFileSelect} />
   );
 
   return <DesktopFileView
     selectedFile={selected}
-    workspaceName={repository ? repo?.name : undefined}
+    workspaceName={selected?.source === "repository" ? repo?.name : undefined}
     isLoading={loading} error={error}
     filesOpen={open} onToggleFiles={toggle}
     onRefresh={available ? refresh : undefined}
-    primaryFileActions={repo && checkoutTurn && (
-      <select aria-label="File source" value={source} disabled={loading}
-        className="max-w-28 rounded bg-transparent py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-white"
-        onChange={event => onChoose({ scope, source: event.target.value === "repository" ? "repository" : "checkout" })}>
-        <option value="checkout">Task checkout</option>
-        <option value="repository">Repository</option>
-      </select>
-    )}
-    filesRail={<div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">{rail}</div>}
+    filesRail={<div className="desktop-sidebar-file-tree flex min-h-0 min-w-0 flex-1 flex-col">
+      {repository && checkoutTurn && repo && <p role="status" className="px-3 py-1 text-xs text-zinc-400">
+        {expired && "Checkout unavailable. "}Browsing {branch} without task edits.
+      </p>}
+      {rail}
+    </div>}
   />;
 }

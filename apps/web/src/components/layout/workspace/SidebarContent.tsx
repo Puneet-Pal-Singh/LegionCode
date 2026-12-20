@@ -5,7 +5,6 @@ import type { SavedChatSourcesProjection } from "../../../lib/saved-chat-sources
 import type { useWorkspaceState } from "./useWorkspaceState";
 import { WorkspaceFilesTree, type WorkspaceFilesTreeProps } from "./WorkspaceFilesTree";
 import { WorkspaceSurfaceBody } from "./WorkspaceSurfaceBody";
-import type { FileSourceChoice } from "./SidebarFiles";
 
 const SidebarFiles = lazy(async () => ({ default: (await import("./SidebarFiles")).SidebarFiles }));
 const SidebarChanges = lazy(async () => ({ default: (await import("./SidebarChanges")).SidebarChanges }));
@@ -27,7 +26,6 @@ interface SidebarContentProps {
 /** Keep session and Git providers in scope while using the same frame slot as Desktop. */
 export function SidebarContent({ host, state, files, savedSources }: SidebarContentProps) {
   const [changesOpen, setChangesOpen] = useState(true);
-  const [choice, setChoice] = useState<FileSourceChoice>();
   const [filesOpen, setFilesOpen] = useState(true);
   const environment = useEnvironmentTab(state.openTool);
   if (!host.target) return null;
@@ -72,8 +70,7 @@ export function SidebarContent({ host, state, files, savedSources }: SidebarCont
             <SidebarFiles files={files} selected={content.kind === "file" ? content : null}
               query={state.fileQuery} onQueryChange={state.setFileQuery}
               loading={state.isLoadingContent} error={state.contentError}
-              open={filesOpen} toggle={() => setFilesOpen(open => !open)}
-              choice={choice} onChoose={next => { setChoice(next); openFiles(); }} />
+              open={filesOpen} toggle={() => setFilesOpen(open => !open)} />
           </Suspense>;
         }
         return (
