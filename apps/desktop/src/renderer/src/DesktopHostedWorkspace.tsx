@@ -337,7 +337,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           runId: session.threadId || session.lastTerminalTurnId ? runId ?? undefined : undefined,
         } : undefined} className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
-        sidebar={<DesktopProjectSidebar location="cloud" localMachineName={build.machineName} visible={active && sidebarOpen} width={320}
+        sidebar={<DesktopProjectSidebar location="cloud" localMachineName={build.machineName} visible={active && sidebarOpen}
           mutationError={actionError === sessions.error ? undefined : actionError ?? undefined}
           onSelect={(id) => navigate(() => sessions.selectSession(id))}
           onCreate={binding ? createNewChat : undefined}

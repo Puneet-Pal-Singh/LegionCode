@@ -1087,7 +1087,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           sidebar={
             <DesktopSidebar
               localMachineName={localMachine.name}
-              width={320}
               workspace={workspace}
               reconnecting={reconnecting}
               projects={projects.navigation?.projects}

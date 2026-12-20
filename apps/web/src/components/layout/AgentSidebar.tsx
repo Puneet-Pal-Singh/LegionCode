@@ -34,7 +34,6 @@ interface AgentSidebarProps {
   pullRequestsBySessionId?: ReadonlyMap<string, HostedSessionPullRequestsResponse>;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
   onPreviewSelectionChange?: (selectionId: string | null) => void;
-  width?: number;
 }
 
 export function AgentSidebar({
@@ -62,7 +61,6 @@ export function AgentSidebar({
   pullRequestsBySessionId,
   onVisibleSelectionChange,
   onPreviewSelectionChange,
-  width = 280,
 }: AgentSidebarProps): React.ReactElement {
   const setupChatIds = useSetupChatIds(setupClient, sessions);
   const chatLinks = useMemo(() => new Map(sessions.map(session => [session.id, privateChatLink(session)])), [sessions]);
@@ -133,7 +131,6 @@ export function AgentSidebar({
       onPreviewSelectionChange={onPreviewSelectionChange}
       onClose={onClose}
       onOpenSettings={onOpenSettings}
-      width={width}
     />
   );
 }

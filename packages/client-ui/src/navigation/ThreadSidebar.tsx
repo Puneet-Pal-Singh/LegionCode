@@ -75,7 +75,6 @@ export interface ThreadSidebarProps {
   mutationError?: string | null;
   brand?: ReactNode;
   footer?: ReactNode;
-  width?: number;
 }
 
 export function ThreadSidebar({
@@ -114,7 +113,6 @@ export function ThreadSidebar({
     </div>
   ),
   footer,
-  width = 280,
 }: ThreadSidebarProps): React.ReactElement {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -362,7 +360,7 @@ export function ThreadSidebar({
   );
 
   return (
-    <aside className="lc-thread-sidebar overflow-hidden" style={{ width }} aria-label="Workspace navigation">
+    <aside className="lc-thread-sidebar w-full overflow-hidden" aria-label="Workspace navigation">
       <ThreadAlerts model={model} onSelect={history.select} />
       {platform === "desktop" && (
         <div className="flex h-12 shrink-0 items-center justify-between px-4">

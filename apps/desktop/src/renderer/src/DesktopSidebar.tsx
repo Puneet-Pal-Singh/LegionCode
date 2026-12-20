@@ -10,7 +10,7 @@ const emptyProjects: readonly LocalWorkspaceProject[] = [];
 export interface DesktopSidebarProps extends Pick<ThreadSidebarProps,
   "localMachineName" | "visible" | "onSelect" | "onCreate" | "onAddWorkspace" | "onRenameSession" |
   "onPin" | "onUnpin" | "onArchive" | "onUnarchive" | "onClose" |
-  "onOpenSettings" | "onRemoveWorkspace" | "canManageWorkspace" | "width" |
+  "onOpenSettings" | "onRemoveWorkspace" | "canManageWorkspace" |
   "threadMutationUnavailableReason" | "onActivityReview"
 > {
   workspace: LocalWorkspaceGrant | null;

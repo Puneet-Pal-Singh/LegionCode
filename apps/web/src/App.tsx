@@ -35,7 +35,6 @@ import {
 } from "./components/github/GitHubContextProvider";
 import type { Repository } from "./services/GitHubService";
 import * as WorkspaceSelection from "./services/api/workspaceSelection";
-import { Resizer } from "./components/ui/Resizer";
 import { RunContextProvider } from "./hooks/useRunContext";
 import { useProviderStore } from "./hooks/useProviderStore";
 import { useSessionProductMode } from "./components/agent/hooks/useSessionProductMode";
@@ -71,7 +70,6 @@ import {
 } from "@legioncode/sdk";
 import { isSessionPersistenceReady } from "./lib/session-persistence";
 
-const DEFAULT_LEFT_SIDEBAR_WIDTH = 320;
 
 const RepositoryPickerModal = lazy(async () => ({
   default: (await import("./components/github/RepositoryPickerModal")).RepositoryPickerModal,
@@ -465,7 +463,6 @@ function AppContent() {
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(() => {
     return localStorage.getItem("legioncode_right_sidebar_open") === "true";
   });
-  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_LEFT_SIDEBAR_WIDTH);
   const [rightSidebarWidth, setRightSidebarWidth] = useState(
     getInitialRightSidebarWidth,
   );
@@ -970,7 +967,6 @@ function AppContent() {
         rightPanelWidth={rightSidebarWidth}
         rightPanelLabel="Right sidebar"
         sidebar={
-          <div className="flex h-full">
             <AgentSidebar
               setupClient={hostedContext?.client ?? null}
               sessions={sessions}
@@ -1008,19 +1004,7 @@ function AppContent() {
                 if (isCompact) setIsSidebarOpen(false);
                 openSettingsDialog(section);
               }}
-              width={isCompact ? Math.min(sidebarWidth, 360) : sidebarWidth}
             />
-            {!isCompact ? (
-              <Resizer
-                side="left"
-                onResize={(delta) =>
-                  setSidebarWidth((prev) =>
-                    Math.max(160, Math.min(520, prev + delta)),
-                  )
-                }
-              />
-            ) : null}
-          </div>
         }
         topBar={
           <>
