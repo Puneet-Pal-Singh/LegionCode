@@ -69,6 +69,14 @@ export function groupToolActivity(
     if (isRequestItem(item)) {
       flush();
       segments.push(createStandaloneSegment(item));
+    } else if (item.kind === "reasoning") {
+      // Public progress updates rename the surrounding tools, including on replay.
+      // An empty or partial update must not split the group or erase its title.
+      const heading = summaryLine(item.safeSummary);
+      if (heading && heading !== "Thinking") {
+        first ??= item;
+        reasoning = item;
+      }
     } else if (item.kind === "plan") {
       if ((item.status === "active" || item.status === "completed") &&
           (item.safeSummary?.trim() || item.text.trim())) {
@@ -82,7 +90,7 @@ export function groupToolActivity(
       children.push(item);
     } else {
       flush();
-      if (item.kind === "commentary" || item.kind === "reasoning" || HARD_BOUNDARY_KINDS.has(item.kind)) {
+      if (item.kind === "commentary" || HARD_BOUNDARY_KINDS.has(item.kind)) {
         segments.push(createStandaloneSegment(item));
       }
     }
@@ -319,10 +327,7 @@ export function buildActiveWorkflowTrace(
   let latestTools: ToolActivitySegment | undefined;
   for (const segment of traceSegments) {
     if (segment.children.some(isToolItem)) latestTools = segment;
-    const first = segment.children[0];
-    const summary = first?.kind === "reasoning"
-      ? summaryLine(first.safeSummary)
-      : visibleReasoningTitle(segment.reasoning, false);
+    const summary = visibleReasoningTitle(segment.reasoning, false);
     if (summary && summary !== "Thinking") heading = summary;
   }
   return {
@@ -358,7 +363,7 @@ function collectCurrentTraceSegments(
     }
     if (
       segment.reasoning ||
-      segment.children.some((item) => item.kind === "reasoning" || isToolItem(item) || isRequestItem(item))
+      segment.children.some((item) => isToolItem(item) || isRequestItem(item))
     ) {
       current.push(segment);
     }
@@ -391,7 +396,7 @@ function visibleReasoningTitle(
 ): string | null {
   if (!item) return null;
   const visibleTitle = summaryLine(
-    item.safeSummary ?? item.text ?? item.detail,
+    item.kind === "reasoning" ? item.safeSummary : item.safeSummary ?? item.text ?? item.detail,
   );
   if (visibleTitle) return visibleTitle;
   return useFallback ? "Thinking" : null;

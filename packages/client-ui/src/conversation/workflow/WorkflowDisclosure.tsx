@@ -7,6 +7,7 @@ import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
 interface WorkflowDisclosureProps {
   showThinkingState: boolean;
+  streamingAnswer?: boolean;
   segments: readonly ToolActivitySegment[];
   turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
@@ -14,6 +15,7 @@ interface WorkflowDisclosureProps {
 
 export function WorkflowDisclosure({
   showThinkingState,
+  streamingAnswer,
   segments,
   turnDiff,
   onArtifactOpen,
@@ -25,6 +27,7 @@ export function WorkflowDisclosure({
         turnDiff={turnDiff}
         onArtifactOpen={onArtifactOpen}
         showThinkingState={showThinkingState}
+        streamingAnswer={streamingAnswer}
       />
     </div>
   );

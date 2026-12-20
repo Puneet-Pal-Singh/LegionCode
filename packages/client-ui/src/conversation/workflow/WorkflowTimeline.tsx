@@ -61,6 +61,7 @@ interface WorkflowTimelineProps {
   segments: readonly ToolActivitySegment[];
   turnDiff: TurnDiffPayload | null;
   showThinkingState: boolean;
+  streamingAnswer?: boolean;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
@@ -68,11 +69,13 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
   segments,
   turnDiff,
   showThinkingState,
+  streamingAnswer,
   onArtifactOpen,
 }: WorkflowTimelineProps) {
-  const activeTrace = showThinkingState
-    ? buildActiveWorkflowTrace(segments)
-    : null;
+  const trace = showThinkingState ? buildActiveWorkflowTrace(segments) : null;
+  // Preserve the open tool history as the answer streams. A plain answer
+  // needs no extra Thinking placeholder once the first text arrives.
+  const activeTrace = streamingAnswer && !trace?.children.length ? null : trace;
   const consumed = activeTrace?.consumedSegmentKeys.length
     ? new Set(activeTrace.consumedSegmentKeys)
     : null;
@@ -88,12 +91,12 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
           />
         ),
       )}
-      {showThinkingState ? (
+      {activeTrace ? (
         <ActiveWorkflowTrace
           key="active-workflow-trace"
-          title={activeTrace?.title ?? "Thinking"}
-          state={activeTrace?.state ?? "thinking"}
-          children={activeTrace?.children ?? []}
+          title={activeTrace.title}
+          state={activeTrace.state}
+          children={activeTrace.children}
           turnDiff={turnDiff}
           onArtifactOpen={onArtifactOpen}
         />
@@ -171,10 +174,6 @@ function WorkflowSegment({
     segment.children.length === 1 && segment.children[0]?.kind === "commentary"
       ? segment.children[0]
       : null;
-  const reasoning =
-    segment.children.length === 1 && segment.children[0]?.kind === "reasoning"
-      ? segment.children[0]
-      : null;
   const request =
     segment.children.length === 1 &&
     (segment.children[0]?.kind === "approval_request" ||
@@ -209,20 +208,6 @@ function WorkflowSegment({
     );
   }
 
-  if (reasoning) {
-    return (
-      <div className="py-2.5 text-[length:var(--lc-text-body)] leading-7 text-zinc-100">
-        <div
-          className={
-            reasoning.status === "active" ? "turn-lifecycle-shimmer" : undefined
-          }
-        >
-          <MarkdownMessageContent content={itemDisplayText(reasoning) ?? ""} />
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-1">
       {segment.reasoning && segment.children.length === 0 ? (
@@ -230,7 +215,7 @@ function WorkflowSegment({
           <span
             className={segment.isActive ? "turn-lifecycle-shimmer" : undefined}
           >
-            {itemDisplayText(segment.reasoning) ?? "Thinking"}
+            {segment.reasoning.kind === "reasoning" ? buildSegmentTitle(segment) : itemDisplayText(segment.reasoning)}
           </span>
         </div>
       ) : null}

@@ -43,7 +43,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     segment.children[0]?.kind === "user_input_request" && segment.children[0].request?.state === "answered"),
     [activity]);
   const segments = showActivity ? activity : answers;
-  const showLive = live && !terminal && !projection.assistantText.trim() &&
+  const showLive = live && !terminal &&
     !segments.some(segment => segment.children[0]?.kind === "context_compaction" && segment.children[0].status === "active");
   const duration = formatTurnDuration(
     projection.startedAt,
@@ -73,6 +73,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
       {showLive || segments.length > 0 ? (
         <WorkflowDisclosure
           showThinkingState={showLive}
+          streamingAnswer={Boolean(projection.assistantText.trim())}
           segments={segments}
           turnDiff={projection.turnDiff}
           onArtifactOpen={onArtifactOpen}
