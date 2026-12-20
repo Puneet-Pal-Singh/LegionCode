@@ -1,3 +1,4 @@
+import { useDesktopSavedRead } from "./DesktopSavedRead";
 import {
   ApprovalDock,
   QuestionDock,
@@ -371,6 +372,7 @@ export function DesktopHostedConversation({
     placeholderVisible: !active || (controller.loading && !controller.historyReady && entries.length === 0),
     scopeKey, scrollRef });
   const showHeroComposer = controller.historyReady && !controller.loading && entries.length === 0;
+  const reader = useDesktopSavedRead();
   const unavailableArtifact = async (): Promise<never> => {
     throw new Error("Open this reply's captured canonical changes to review its files.");
   };
@@ -384,6 +386,7 @@ export function DesktopHostedConversation({
   };
 
   return <ChatInterfaceView
+    onArtifactOpen={active ? reader?.open : undefined}
     ref={scrollRef}
     workspaceId={controller.scope?.workspaceId ?? controller.workspaceContext?.workspaceId ?? session.workspaceId}
     threadId={controller.scope?.threadId ?? controller.workspaceContext?.threadId ?? session.threadId}

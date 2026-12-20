@@ -1,3 +1,4 @@
+import { useDesktopSavedRead } from "./DesktopSavedRead";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
@@ -322,11 +323,13 @@ function SelectedConversation({
     label: conversation.deliveryError ? "Check message delivery" : "Retry loading chat",
     retry: conversation.reload,
   } : undefined;
+  const reader = useDesktopSavedRead();
   const unavailableArtifact = async (): Promise<never> => {
     throw new Error("This environment does not provide this saved artifact.");
   };
   return (
     <ChatInterfaceView
+      onArtifactOpen={active ? reader?.open : undefined}
       ref={scrollRef}
       summaryActive={active && !sideMove}
       workspaceId={thread.workspaceId}

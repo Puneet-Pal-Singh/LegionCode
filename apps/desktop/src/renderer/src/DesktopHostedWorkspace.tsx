@@ -1,3 +1,4 @@
+import { DesktopSavedReads } from "./DesktopSavedRead";
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
@@ -319,6 +320,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   return <>
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
+      <DesktopSavedReads scope={viewKey} show={setRightOpen}>
       <WorkspaceFrame
         environmentProject={active && workspaceClient && workspaceId && session ? {
           client: workspaceClient, workspaceId, scopeKey: JSON.stringify([accountKey, session.id]), sessionTitle: session.title, openSetup,
@@ -456,6 +458,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           </div>
         </WorkspaceSummaryLayout>
       </WorkspaceFrame>
+      </DesktopSavedReads>
     </ClientShell>
     </CloudAgentProvider>
     {active && sourcesOpen && <DesktopProjectSources initialPage={sourcesOpen}
