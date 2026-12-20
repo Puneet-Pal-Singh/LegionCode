@@ -111,7 +111,7 @@ export class RunEngineRuntime extends DurableObject {
               "X-Run-Id": admission.runId, "X-Thread-Id": admission.threadId,
               "X-Turn-Id": admission.turnId, "X-Run-Attempt-Id": admission.runAttemptId,
           }),
-        settled: attempt => new ThreadInputCommandService(env).onNativeAttemptSettled(request, attempt),
+        settled: (attempt, disposition) => new ThreadInputCommandService(env).onNativeAttemptSettled(request, attempt, disposition),
         reportError: error => reportBrainError(env, { request, operation: "run.engine.retained-attempt", error }),
       });
     }

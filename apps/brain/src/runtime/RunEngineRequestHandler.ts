@@ -1745,9 +1745,12 @@ export class RunEngineRequestHandler {
             // A void checkout/session release (including HTTP 404) proves no
             // physical closure. Repository Plan also acquired that owner, so
             // retain its grant until an exact cleanup/retention receipt exists.
-            const physicalResourcesClosed = !resources.workspace && taskCheckoutLifecycle === undefined;
-            if (providerDrained && bodyDrained && artifactsSettled && checkoutSettled && physicalResourcesClosed) {
-              nativeObserver?.cleanupSettled();
+            if (providerDrained && bodyDrained && artifactsSettled && checkoutSettled) {
+              if (!resources.workspace && taskCheckoutLifecycle === undefined) {
+                nativeObserver?.resourcesSettled("closed");
+              } else if (taskCheckoutLifecycle?.retainedForReview) {
+                nativeObserver?.resourcesSettled("retained_for_review");
+              }
             }
           } finally {
             startupInterruptReason =
@@ -1875,7 +1878,7 @@ export class RunEngineRequestHandler {
     } finally {
       // This receipt comes from the preparation owner, after known no-exposure
       // or successful compensation. An arbitrary preparation Error grants nothing.
-      if (preparationCleanup && executionClaim && retainedOwnerClaimed) nativeObserver?.cleanupSettled();
+      if (preparationCleanup && executionClaim && retainedOwnerClaimed) nativeObserver?.resourcesSettled("closed");
       if (startupOwner && payload.identity) this.interruptRegistry.unregister(payload.identity.turnId);
     }
   }
