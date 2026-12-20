@@ -54,7 +54,7 @@ export default function ReviewPanel({
       aria-label="Workspace tools"
       className="flex h-full min-h-0 flex-col overflow-hidden border-white/10 bg-[#0c0c0e] lg:border-l"
     >
-      <div className="flex h-11 shrink-0 items-center gap-1 border-b border-white/10 px-2">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-white/10 px-2">
         {(Object.keys(tabs) as Panel[]).map((tab) => {
           const Icon = tabs[tab];
           if (tab === "Browser" && !task.preview) return null;
@@ -81,11 +81,14 @@ export default function ReviewPanel({
             <span className="text-emerald-400">❯ </span>
             {task.command}
           </p>
+          <pre className="my-4 whitespace-pre-wrap text-zinc-300">
+            {task.output.join("\n")}
+          </pre>
           <p className="text-zinc-400">Process exited with code 0</p>
         </div>
       )}
       {panel === "Changes" && (
-        <div className="min-h-0 overflow-auto">
+        <div key={selected} className="min-h-0 overflow-auto">
           <div className="flex items-center gap-2 p-3 text-xs text-zinc-400">
             Last turn <Counts lines={Object.values(task.files).flat()} />
             <button

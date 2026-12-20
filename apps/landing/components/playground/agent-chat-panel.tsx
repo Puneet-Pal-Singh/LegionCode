@@ -64,6 +64,7 @@ export default function AgentChatPanel({
         <p className="ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-md bg-[#202022] px-4 py-2.5 text-zinc-100">
           {task.prompt}
         </p>
+        <p>{task.discovery}</p>
         <details className="group text-[13px] text-zinc-400">
           <summary className="flex cursor-pointer items-center gap-1 hover:text-white">
             Worked for {task.time}{" "}

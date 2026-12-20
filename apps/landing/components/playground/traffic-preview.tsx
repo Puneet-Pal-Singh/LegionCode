@@ -36,9 +36,16 @@ const periods = {
   },
 };
 
+const regions = ["North America", "Europe", "Asia Pacific"];
+const colors = ["#376bfd", "#72afff", "#c6ddff"];
+
 export default function TrafficPreview() {
   const [period, setPeriod] = useState<keyof typeof periods>("24h");
+  const [region, select] = useState<number | null>(null);
   const { values, total, delta, times, shares } = periods[period];
+  const count = Number(total.replaceAll(",", ""));
+  const counts = shares.map((share) => Math.round((count * share) / 100));
+  counts[2] = count - counts[0] - counts[1];
   return (
     <div className="h-full overflow-y-auto bg-[#0c0c0e]">
       <div className="flex items-center gap-2 border-b border-white/10 px-4 py-2 text-xs text-zinc-400">
@@ -62,18 +69,29 @@ export default function TrafficPreview() {
             ))}
           </div>
         </div>
-        <p className="mt-7 text-xs text-zinc-400">Requests</p>
+        <p className="mt-7 text-xs text-zinc-400">
+          {region === null ? "All requests" : regions[region]}
+        </p>
         <div className="mt-1 flex items-center gap-3 text-[30px] font-medium tracking-tight text-white">
-          {total}
-          <span className="flex items-center text-xs tracking-normal text-emerald-400">
-            <ArrowUpRight size={14} />
-            {delta}%
-          </span>
+          {region === null ? total : counts[region].toLocaleString("en-US")}
+          {region === null ? (
+            <span className="flex items-center text-xs tracking-normal text-emerald-400">
+              <ArrowUpRight size={14} />
+              {delta}%
+            </span>
+          ) : (
+            <button
+              onClick={() => select(null)}
+              className="text-xs tracking-normal text-zinc-300 hover:text-white"
+            >
+              Show all
+            </button>
+          )}
         </div>
         <svg
-          className="mt-5 h-40 w-full"
+          className="mt-5 h-44 w-full lg:h-56"
           role="img"
-          aria-label={`Requests over ${period} by region`}
+          aria-label={`Requests over ${period} ${region === null ? "by region" : "in " + regions[region]}`}
           viewBox="0 0 400 130"
           preserveAspectRatio="none"
         >
@@ -89,31 +107,24 @@ export default function TrafficPreview() {
             const x = (i * 400) / values.length;
             const width = 400 / values.length - 2;
             const h = v * 1.24;
-            const asia = (h * shares[2]) / 100;
-            const europe = (h * shares[1]) / 100;
+            let y = 124;
             return (
               <g key={i}>
-                <rect
-                  x={x}
-                  y={124 - h}
-                  width={width}
-                  height={asia}
-                  fill="#b9d6ff"
-                />
-                <rect
-                  x={x}
-                  y={124 - h + asia}
-                  width={width}
-                  height={europe}
-                  fill="#629dff"
-                />
-                <rect
-                  x={x}
-                  y={124 - h + asia + europe}
-                  width={width}
-                  height={h - asia - europe}
-                  fill="#315df5"
-                />
+                {shares.map((share, index) => {
+                  if (region !== null && region !== index) return null;
+                  const height = (h * share) / 100;
+                  y -= height;
+                  return (
+                    <rect
+                      key={index}
+                      x={x}
+                      y={y}
+                      width={width}
+                      height={height}
+                      fill={colors[index]}
+                    />
+                  );
+                })}
               </g>
             );
           })}
@@ -124,20 +135,27 @@ export default function TrafficPreview() {
           ))}
         </div>
         <div className="mt-6 text-xs">
-          {["North America", "Europe", "Asia Pacific"].map((name, i) => (
-            <div
+          {regions.map((name, i) => (
+            <button
               key={name}
-              className="flex items-center gap-2 border-t border-white/10 py-3"
+              onClick={() => select(region === i ? null : i)}
+              aria-pressed={region === i}
+              className="flex items-center w-full gap-2 border-t border-white/10 px-2 py-4 hover:bg-white/5 aria-pressed:bg-white/10"
             >
               <span
                 className="size-2 rounded-sm"
                 style={{
-                  backgroundColor: ["#315df5", "#629dff", "#b9d6ff"][i],
+                  backgroundColor: colors[i],
                 }}
               />
               {name}
-              <span className="ml-auto tabular-nums">{shares[i]}%</span>
-            </div>
+              <span className="ml-auto tabular-nums">
+                {counts[i].toLocaleString("en-US")}
+              </span>
+              <span className="w-10 text-right tabular-nums text-zinc-400">
+                {shares[i]}%
+              </span>
+            </button>
           ))}
         </div>
       </div>

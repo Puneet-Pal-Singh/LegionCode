@@ -73,22 +73,22 @@ function DesktopWallpaperBackground() {
 const jobs = [
   {
     Icon: CircleDashed,
-    task: "Cache the team directory",
-    branch: "perf/directory",
+    task: "Live incident timeline",
+    branch: "feat/live-incidents",
     status: "Running",
     color: "text-blue-400",
   },
   {
     Icon: ShieldQuestion,
-    task: "Fix CSV exports",
-    branch: "fix/csv",
+    task: "Partition the events table",
+    branch: "db/partition-events",
     status: "Needs approval",
     color: "text-amber-300",
   },
   {
     Icon: CheckCircle2,
-    task: "Retry rate-limited requests",
-    branch: "fix/backoff",
+    task: "Regional failover",
+    branch: "edge/failover",
     status: "Ready for review",
     color: "text-emerald-400",
   },
