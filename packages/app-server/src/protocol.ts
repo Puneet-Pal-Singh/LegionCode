@@ -102,12 +102,17 @@ export { ReviewedHandoffResponse, reviewedHandoffMessagesSchema, type ReviewedHa
 const SectionName = z.string().trim().min(1).max(64).regex(/^[^\x00-\x1f\x7f]+$/u);
 export const SidebarPreferencesSchema = z.object({
   sections: z.array(SectionName).max(64),
+  sectionOrder: z.array(z.string().max(72)).max(68).optional(),
   placements: z.array(z.object({
     key: z.string().max(200).regex(/^(?:chat:[0-9a-f-]{36}|project:[a-z0-9_.-]+\/[a-z0-9_.-]+)$/u),
     section: SectionName.nullable(),
+    position: z.number().int().nonnegative().max(1_000_000).optional(),
     pinned: z.boolean().optional(),
   }).strict()).max(1000),
-}).strict().refine(({ sections, placements }) =>
+}).strict().refine(({ sections, sectionOrder, placements }) =>
+  (!sectionOrder || (new Set(sectionOrder).size === sectionOrder.length &&
+    sectionOrder.every(id => ["pinned", "projects", "recents", "archived"].includes(id) ||
+      (id.startsWith("section:") && sections.includes(id.slice(8)))))) &&
   new Set(sections.map(name => name.toLowerCase())).size === sections.length &&
   new Set(placements.map(item => item.key)).size === placements.length &&
   placements.every(item => item.section === null || sections.includes(item.section)));
