@@ -379,7 +379,7 @@ export function DesktopHostedConversation({
     ? { status: controller.continuationStatus, onRetry: controller.reload } : null;
   const stopPendingTurn = () => {
     const selected = current.current;
-    if (!selected.active || selected.scopeKey !== scopeKey || !selected.controller.isMutationAllowed()) return;
+    if (!selected.active || selected.scopeKey !== scopeKey || !selected.controller.canStop) return;
     return selected.controller.stop();
   };
 
@@ -397,11 +397,11 @@ export function DesktopHostedConversation({
       actionLabel: "Reload saved history", onOpen: controller.reload,
     } : null}
     continuation={continuation}
-    canStopPendingTurn={active && mutationsAllowed && controller.canStop}
+    canStopPendingTurn={active && controller.canStop}
     renderComposer={(layout) => <>
       {controller.recoveryRequired ? <ChatErrorNotice
-        message="This task needs recovery review. Work was not restarted."
-        remediation="Saved messages and changes remain available. Refreshing only reads the saved task status."
+        message="The Cloud worker disconnected. This task was not restarted."
+        remediation="Use Stop to cancel this attempt. Refresh checks its status without repeating work."
         actionLabel="Refresh saved status" onOpen={controller.reload} /> : null}
       {controller.deliveryError ? <ChatErrorNotice message={controller.deliveryError}
         remediation="Your unchanged draft is retained. Read saved status before retrying."

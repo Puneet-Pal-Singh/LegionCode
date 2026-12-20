@@ -107,6 +107,13 @@ export class HostedRecoveryObservation {
       Boolean(target && matchesRecoveryScope(identity, known.recovery, target));
   }
 
+  // Stop may fence the exact lost attempt. No other mutation is safe until settlement.
+  canInterrupt(identity: HostedConversationIdentity, target: ConversationScope | null): boolean {
+    if (identity !== this.identity || !identity.enabled || target !== this.selected) return false;
+    const recovery = this.recovery;
+    return !recovery || Boolean(target && matchesRecoveryScope(identity, recovery, target));
+  }
+
   isMutationAllowed(identity: HostedConversationIdentity, target?: ConversationScope | null): boolean {
     return identity === this.identity && identity.enabled && !this.requiresReview(identity, target);
   }
