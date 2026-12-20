@@ -28,6 +28,7 @@ import {
 import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem } from "@legioncode/sdk";
+import type { SectionActions } from "./SectionMenu.js";
 import { ThreadActionsMenu } from "./ThreadActionsMenu.js";
 import type { SidebarActivitySection } from "./useThreadSidebarActivity.js";
 
@@ -42,6 +43,7 @@ type SidebarAction = "archive" | "unpin";
 
 export interface ThreadSidebarGroupProps {
   label: string;
+  sectionMenu?: (item: ThreadSidebarItem) => SectionActions;
   chatLinks?: ReadonlyMap<string, string | undefined>;
   projectButtonRef?: (element: HTMLButtonElement | null) => void;
   workspaceSelectionId?: WorkspaceSelectionId;
@@ -182,6 +184,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       confirming={confirming}
                       onFocus={props.onFocus}
                       onKeyDown={props.onKeyDown}
+                      sections={props.sectionMenu?.(item)}
                       chatLinks={props.chatLinks}
                       onSelect={props.onSelect}
                       previewSelectionId={props.previewSelectionId}
@@ -229,6 +232,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
 }
 
 interface ThreadSidebarRowProps {
+  sections?: SectionActions;
   chatLinks?: ThreadSidebarGroupProps["chatLinks"];
   item: ThreadSidebarItem;
   workspaceLabel: string;
@@ -269,6 +273,7 @@ interface ThreadSidebarRowProps {
 
 function ThreadSidebarRow({
   chatLinks,
+  sections,
   item,
   workspaceLabel,
   relativeTime,
@@ -513,7 +518,7 @@ function ThreadSidebarRow({
   const activityAction = item.activityRun?.id ? onSettle ?? onRestore : undefined;
   const ActivityActionIcon = onSettle ? Check : RotateCcw;
   const activityActionLabel = onSettle ? "Settle" : "Move to Done";
-  const moreActions = chatLinks && !archived && !activitySection;
+  const moreActions = (chatLinks || sections) && !archived && !activitySection;
   const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(moreActions || onArchive));
   const compact = !activitySection || compactRows;
   const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
@@ -659,8 +664,8 @@ function ThreadSidebarRow({
           ) : null}
           {moreActions ? (
             <ThreadActionsMenu sidebar title={item.title} onToggle={setActionsOpen} actions={{
-              id: item.selectionId, platform: "web", pinned: item.isPinned,
-              unavailable: mutationUnavailableReason, link: chatLinks.get(item.selectionId),
+              id: item.selectionId, platform: chatLinks ? "web" : "desktop", pinned: item.isPinned, sections,
+              unavailable: mutationUnavailableReason, link: chatLinks?.get(item.selectionId),
               rename: onRenameSession ? title => onRenameSession(item.selectionId, title) : undefined,
               togglePin: pinAction ? () => pinAction(item.selectionId) : undefined,
               archive: onArchive ? () => onArchive(item.selectionId) : undefined,

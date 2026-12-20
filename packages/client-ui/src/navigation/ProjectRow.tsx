@@ -1,5 +1,6 @@
+import { SectionMenu, type SectionActions } from "./SectionMenu.js";
 import type { ThreadSidebarItem } from "@legioncode/sdk";
-import { Archive, Check, ChevronRight, Ellipsis, Folder, FolderOpen, List, MessageCircle, Pin, PinOff, Settings, SquarePen, X, type LucideIcon } from "lucide-react";
+import { Archive, Check, Ellipsis, Folder, FolderOpen, MessageCircle, Pin, PinOff, Settings, SquarePen, X, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
@@ -8,6 +9,7 @@ import { layoutRect, layoutViewport } from "../layoutGeometry.js";
 
 type ChatAction = (id: string) => void | Promise<void>;
 export interface ProjectActions {
+  sections: SectionActions;
   chats: ThreadSidebarItem[];
   location?: string | null;
   pinned: boolean;
@@ -27,7 +29,7 @@ interface Props {
   onArchive?: ChatAction;
   onRemove?: () => void | Promise<void>;
 }
-type View = "preview" | "menu" | "settings" | "move" | "remove" | "archive";
+type View = "preview" | "menu" | "settings" | "remove" | "archive";
 const iconButton = "grid size-7 shrink-0 place-items-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-zinc-100 focus-visible:bg-white/10";
 const action = "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-white/[.08] focus-visible:bg-white/[.08] disabled:opacity-40";
 const divider = "mx-2 my-1 border-t border-white/10";
@@ -102,7 +104,6 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
     <button type="button" className={action} disabled={busy || disabled} onClick={select} data-key={key}>
       <Icon size={16} strokeWidth={1.65} aria-hidden="true" />{title}
       {key && <span className="ml-auto text-xs text-zinc-500">{key}</span>}
-      {title === "Move to section" && <ChevronRight size={14} className="ml-auto text-zinc-400" />}
     </button>;
   return <div ref={row} className={`group/project flex h-11 items-center rounded-xl pr-1 hover:bg-zinc-800/40 ${view ? "bg-zinc-800/40" : ""}`}
     onMouseLeave={leave} onMouseEnter={cancel}
@@ -158,7 +159,7 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
         {option(PinIcon, pinLabel, () => pin(!project.pinned), false, "P")}
         {option(Settings, project.onReveal ? "Local project settings" : "Project settings", () => setView("settings"), false, "E")}
         <div className={divider} />
-        {option(List, "Move to section", () => setView("move"))}
+        <SectionMenu menu={project.sections} close={close} />
         {reveal && option(FolderOpen, navigator.platform.startsWith("Mac") ? "Reveal in Finder" : "Show in folder", () => void run(reveal), false, "O")}
         <div className={divider} />
         {project.onMarkRead && option(Check, "Mark all as read", () => void run(async () => {
@@ -166,9 +167,6 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
         }), !unread.length)}
         {onArchive && option(Archive, "Archive chats", () => setView("archive"), !archivable.length, "A")}
         {onRemove && <><div className={divider} />{option(X, "Remove project", () => setView("remove"))}</>}
-      </> : view === "move" ? <>
-        {option(Pin, "Pinned", () => pin(true), project.pinned)}
-        {option(Folder, "Projects", () => pin(false), !project.pinned)}
       </> : <form className="space-y-3 p-2" onSubmit={event => {
         event.preventDefault();
         const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();

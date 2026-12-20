@@ -116,7 +116,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     onPreviewSelectionChange={requests.prioritizeSession}
     mutationError={actions.mutationError ?? (location === "local" ? sessions.error : null)}
     onSelect={select} onCreate={create}
-    projectLocation={id => sessions.workspaces.find(entry => entry.workspace.id === lists.cloudTargets.get(id))?.repository.fullName}
+    projectLocation={id => sessions.workspaces.find(entry => entry.workspace.id === (lists.localToCloud.get(id) ?? lists.cloudTargets.get(id)))?.repository.fullName}
     readProjectLocation={id => window.desktop.projectDisplayPath(WorkspaceIdSchema.parse(id))}
     revealProject={id => window.desktop.openWorkspaceFile({ workspaceId: WorkspaceIdSchema.parse(id), path: ".", target: "finder" })}
     onMarkRead={id => owner(id)?.onMarkRead?.(id)}
