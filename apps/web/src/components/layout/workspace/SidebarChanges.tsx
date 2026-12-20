@@ -23,7 +23,7 @@ export function SidebarChanges({ open, toggle }: { open: boolean; toggle: () => 
     else if (selectedFile) selectFile(selectedFile);
   };
 
-  return <div className="min-h-0 flex-1">
+  return <div className="h-full min-h-0">
     <DesktopReviewPresentation
       controls={{ isReviewVisible: true, isChangesOpen: open, onToggleChanges: toggle }}
       scopeControls={{
