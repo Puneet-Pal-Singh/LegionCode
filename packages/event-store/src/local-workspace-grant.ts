@@ -35,6 +35,17 @@ export type StoredLocalWorkspaceGrant = {
   readonly filesystemIdentity: LocalFilesystemWorkspaceIdentity;
 };
 
+export const GIT_IDENTITY_CHANGED = "Workspace or Git metadata identity changed; explicit regrant is required";
+
+// Only the former native identity mismatch retained a complete Git receipt.
+// Revoked grants, other failures and already anchored grants are ineligible.
+export function isLegacyGitMismatch(value: StoredLocalWorkspaceGrant): boolean {
+  const { grant } = value;
+  return value.version === 2 && !value.profileAnchor && grant.readiness === "missing" &&
+    grant.reason === GIT_IDENTITY_CHANGED && grant.capabilities.length === 0 &&
+    grant.branch === null && grant.repositoryIdentity === null && grant.githubRepository == null;
+}
+
 export function parseStoredGrant(value: unknown): StoredLocalWorkspaceGrant {
   // Legacy records remain readable, but only explicit grant can establish identity.
   const grant = z.union([

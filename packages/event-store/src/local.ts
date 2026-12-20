@@ -9,6 +9,7 @@ import { LocalWorkspaceProjectRecords } from "./local-workspace-projects.js";
 import { LocalWorkspaceGrantRecords } from "./local-workspace-grants.js";
 import { parseStoredGrant, type LocalFilesystemWorkspaceIdentity, type StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
 export type { LocalFilesystemWorkspaceIdentity, StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
+export { GIT_IDENTITY_CHANGED, isLegacyGitMismatch } from "./local-workspace-grant.js";
 import { readLocalPlatformThreadActivity, type LocalThreadRuntimeScope, type LocalThreadRuntimeSummary } from "./local-thread-runtime-summary.js";
 import { LocalThreadReads } from "./local-thread-reads.js";
 import { hasLocalApprovalGrant, type LocalApprovalGrantQuery } from "./local-approval-grants.js";
