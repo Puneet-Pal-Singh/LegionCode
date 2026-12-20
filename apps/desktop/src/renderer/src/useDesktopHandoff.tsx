@@ -2,6 +2,7 @@ import { useContext, useEffect, useState } from "react";
 import { HandoffHistory, HandoffPreview, useHandoffPreview } from "@legioncode/client-ui";
 import type { HandoffMessage } from "@legioncode/sdk";
 import { ThreadInputContentSchema } from "@repo/platform-protocol";
+import { WebHandoffReview } from "./WebHandoffReview";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 import type { Location } from "./desktop-project-sidebar-model";
 
@@ -63,7 +64,7 @@ export function useDesktopHandoff(location: Location, workspace: string | null, 
       setTransfer(text ? { owner, from: workspace, to: target, destination, text, companion, prefill: !companion && Boolean(review.directive) } : null);
       open(destination, { kind: "project", id: target });
     };
-    return { command, panel: <Review key={scope} messages={review.messages} destination={destination} moving={Boolean(review.directive)} parallel={Boolean(review.directive && parallel)}
+    return { command, panel: <Review key={scope} webWorkspace={destination === "cloud" && target && owner && !review.directive ? target : undefined} messages={review.messages} destination={destination} moving={Boolean(review.directive)} parallel={Boolean(review.directive && parallel)}
       label={label} close={close} onContinue={target && owner ? continueWith : undefined}
       onChoose={!target && owner ? () => { close(); open(destination, { kind: "picker" }); } : undefined} /> };
   }
@@ -87,8 +88,8 @@ export function useDesktopHandoff(location: Location, workspace: string | null, 
   </section> };
 }
 
-function Review({ messages, destination, label, moving, parallel, close, onContinue, onChoose }: {
-  messages: readonly HandoffMessage[]; destination: Location; label: string;
+function Review({ messages, webWorkspace, destination, label, moving, parallel, close, onContinue, onChoose }: {
+  webWorkspace?: string; messages: readonly HandoffMessage[]; destination: Location; label: string;
   moving: boolean; parallel: boolean;
   close: () => void; onContinue?: (text: string, companion?: string) => void; onChoose?: () => void;
 }) {
@@ -101,8 +102,9 @@ function Review({ messages, destination, label, moving, parallel, close, onConti
   const ready = (!parallel || (Boolean(second.trim()) && second.trim() !== request.trim())) && (!moving || Boolean(request.trim())) && !preview.prepared.overLimit &&
     (preview.mode === "none" || preview.prepared.included > 0 || (moving && !messages.length));
   return <section aria-label="Review handoff" className={panel}>
-    <p>Continue on {label}</p>
+    <p>Handoff to {label}</p>
     <HandoffPreview {...preview} />
+    {webWorkspace && <WebHandoffReview key={webWorkspace + preview.mode} workspaceId={webWorkspace} carried={preview.prepared.carried} />}
     {moving && <label className="grid gap-1">{parallel ? "First agent" : "Next request"}
       <textarea className="rounded-lg border border-white/10 bg-transparent p-2" rows={3}
         value={request} onChange={event => setRequest(event.target.value)} />
@@ -111,14 +113,14 @@ function Review({ messages, destination, label, moving, parallel, close, onConti
       <textarea className="rounded-lg border border-white/10 bg-transparent p-2" rows={3}
         value={second} onChange={event => setSecond(event.target.value)} />
     </label>}
-    <p className="text-xs text-zinc-400">Review the text for secrets. Files and uncommitted changes stay here. Nothing is sent until you submit the new draft.</p>
+    <p className="text-xs text-zinc-400">Review the text for secrets. Files and uncommitted changes stay here. Continuing opens a draft without running an agent.</p>
     {!messages.length ? <p role="status">No saved conversation is available yet.</p> :
       !onContinue && <p role="status">{onChoose ? "Link the same GitHub repository in both locations, then retry /handoff." : "Connect your Cloud account to continue."}</p>}
     <div className="flex items-center justify-end gap-4">
       <button type="button" onClick={close}>Cancel</button>
       {onChoose ? <button type="button" className={action} onClick={onChoose}>Choose project</button> :
         <button type="button" className={action} disabled={!onContinue || !ready}
-          onClick={() => onContinue?.(first, companion)}>{parallel ? "Review two Cloud chats" : moving ? "Open Cloud draft" : "Open new draft"}</button>}
+          onClick={() => onContinue?.(first, companion)}>{parallel ? "Review two Cloud chats" : destination === "cloud" ? "Continue in Cloud" : "Continue on this computer"}</button>}
     </div>
   </section>;
 }
