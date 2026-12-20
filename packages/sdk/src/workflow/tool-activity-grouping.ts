@@ -225,6 +225,13 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
   if (heading && heading !== "Thinking") return heading;
   if (segment.isActive) {
     const activeTool = segment.children.find(isActiveToolItem);
+    if (activeTool && getItemFamilyLabel(activeTool) === "shell") {
+      // Keep command text in the expandable rows. Count only commands still running.
+      const count = segment.children.filter(item =>
+        isActiveToolItem(item) && getItemFamilyLabel(item) === "shell",
+      ).length;
+      return count === 1 ? "Running a command" : `Running ${count} commands`;
+    }
     const activeToolTitle = visibleActivityTitle(activeTool);
     if (activeToolTitle) {
       return activeToolTitle;
@@ -375,9 +382,8 @@ function collectCurrentTraceSegments(
  * Returns the short, user-visible status for a workflow segment.
  *
  * Only display-safe lifecycle fields are considered here. In particular, the
- * projection never turns private reasoning into a status title. Active tool
- * display data wins while a command is running; the already-visible reasoning
- * or plan summary remains as the stable fallback between tool calls.
+ * projection never turns private reasoning into a status title. Tool display
+ * data supplies a fallback when there is no public progress heading.
  */
 function visibleActivityTitle(item: WorkflowItem | undefined): string | null {
   if (!item) return null;
@@ -449,11 +455,6 @@ function structuredToolActivityTitle(item: WorkflowItem): string | null {
       return formatToolTarget(
         editActivityVerb(active, item.editChange),
         item.filePath ?? inputTarget ?? displayTarget ?? toolTarget,
-      );
-    case "shell":
-      return formatToolTarget(
-        active ? "Running" : "Ran",
-        item.command ?? inputTarget ?? displayTarget ?? toolTarget,
       );
     case "git":
       return formatToolTarget(

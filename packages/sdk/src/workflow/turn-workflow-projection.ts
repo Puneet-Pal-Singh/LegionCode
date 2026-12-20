@@ -738,7 +738,8 @@ function readToolFamily(payload: Record<string, unknown>): string | null {
   const display = readRecord(payload.display);
   return (
     readBoundedString(payload.toolFamily, 80) ??
-    readBoundedString(display?.family, 80)
+    readBoundedString(display?.family, 80) ??
+    (payload.kind === "command_execution" ? "shell" : null)
   );
 }
 
