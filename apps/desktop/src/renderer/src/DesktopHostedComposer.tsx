@@ -237,7 +237,7 @@ export function DesktopHostedComposer({
       showContextWindowUsage={preferences.showContextWindowUsage}
       submissionUnavailableReason={blocked}
       showSubmissionUnavailableNotice={false}
-      renderModelPicker={hidden ? undefined : (onModelSwitchWarning) => (
+      renderModelPicker={!active || (hidden && !busy) ? undefined : (onModelSwitchWarning) => (
         <DesktopHostedModelPicker
           openRequest={openRequest}
           controls={{ ...controls, selectModel: async (providerId, modelId) => {
@@ -246,7 +246,7 @@ export function DesktopHostedComposer({
             await controls.selectModel(providerId, modelId);
             if (changed && capturedLifetime === lifetime.current) onModelSwitchWarning();
           } }}
-          disabled={locked}
+          disabled={configurationLocked || preparing || (busy && !canStop)}
           onConnectProvider={onConnectProvider}
           onManageAgents={onManageAgents}
           onManageModels={onManageModels}

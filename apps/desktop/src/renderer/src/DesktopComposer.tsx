@@ -536,19 +536,19 @@ function ThreadComposer({
         attachmentsAvailable={!deliveryPending && attachmentsAvailable}
         attachmentsUnavailableReason={attachmentsUnavailableReason}
         renderModelPicker={
-          isHidden || (!showNativeRoute && !harnesses?.length)
+          (isHidden && !busy) || (!showNativeRoute && !harnesses?.length)
             ? undefined
             : (onModelSwitchWarning) => (
               <DesktopModelPicker
                 openRequest={modelRequest}
                 controls={modelPicker}
                 selectionOverride={pendingSelection ?? undefined}
-                disabled={configurationLocked}
+                disabled={submitting || deliveryPending || pendingConfiguration !== null || (busy && Boolean(localChoice))}
                 onModelSwitchWarning={onModelSwitchWarning}
                 onConnectProvider={onConnectProvider}
                 onManageAgents={onManageAgents}
                 onManageModels={onManageModels}
-                harnesses={harnesses}
+                harnesses={busy ? undefined : harnesses}
                 harnessChoice={localChoice} onHarnessChoice={choice => updateDraft(current => ({ ...current, configurationTouched: true, harnessChoice: choice }))}
                 reasoning={showReasoningPicker && reasoningKey ? {
                   efforts: reasoningEfforts,

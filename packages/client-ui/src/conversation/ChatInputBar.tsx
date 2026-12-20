@@ -589,6 +589,20 @@ function ChatInputBarView({
     setCursorPosition(field?.selectionStart ?? input.length);
   };
 
+  const livePermission = controls?.owner && (
+    <LivePermissionControl key={JSON.stringify(controls.owner.scope)}
+      owner={controls.owner} availableModes={availablePermissionModes} />
+  );
+  const modelPicker = renderModelPicker && (!isHidden || controls?.dock) && (
+    <ComposerSnapshot.Provider value={composerSnapshot}>
+      {isComposerActiveRun && <span className="text-xs text-zinc-400"
+        title="The current turn keeps its original model.">Next turn</span>}
+      {renderModelPicker(() => {
+        if (!isComposerActiveRun) showSwitchWarning(IDLE_SWITCH_WARNING);
+      })}
+    </ComposerSnapshot.Provider>
+  );
+
   return (
     <>
       {switchWarningMessage ? (
@@ -929,16 +943,10 @@ function ChatInputBarView({
                 <Paperclip size={16} aria-hidden="true" />
               </button>
             }
-            modelPicker={renderModelPicker && (
-              <ComposerSnapshot.Provider value={composerSnapshot}>
-                {renderModelPicker(() => showSwitchWarning(IDLE_SWITCH_WARNING))}
-              </ComposerSnapshot.Provider>
-            )}
-            permissionControl={controls?.owner ? (() => {
-              const live = <LivePermissionControl key={JSON.stringify(controls.owner.scope)}
-                owner={controls.owner} availableModes={availablePermissionModes} />;
-              return controls.dock ? createPortal(live, controls.dock) : live;
-            })() : (
+            modelPicker={controls?.dock && modelPicker ? createPortal(modelPicker, controls.dock) : modelPicker}
+            permissionControl={livePermission ? (
+              controls?.dock ? createPortal(livePermission, controls.dock) : livePermission
+            ) : (
               <ChatComposerPermissionControl
                 key={sessionId}
                 value={permissionMode}
