@@ -61,7 +61,7 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
                   "underline decoration-dotted underline-offset-2 transition-colors",
                   isUser
                     ? "text-zinc-100 hover:text-white"
-                    : "text-emerald-300 hover:text-emerald-200",
+                    : "text-blue-300 hover:text-blue-200",
                   className,
                 )}
               />
