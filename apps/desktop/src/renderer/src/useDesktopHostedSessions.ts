@@ -455,25 +455,29 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
   const unreadTurn = selectedSession?.lastTerminalTurnId !== selectedSession?.lastAcknowledgedTerminalTurnId
     ? selectedSession?.lastTerminalTurnId : null;
   const selectedId = selectedSession?.id;
+  const markRead = useCallback(async (id: string) => {
+    if (!connection || !current(connection)) throw new Error("Cloud account unavailable");
+    const session = state.current.sessions.find(item => item.id === id);
+    const turn = session?.lastTerminalTurnId;
+    if (!turn || turn === session?.lastAcknowledgedTerminalTurnId) return;
+    const receipt = await connection.client.acknowledgeSessionReadReceipt(id, turn);
+    if (!current(connection) || receipt.sessionId !== id || receipt.lastAcknowledgedTerminalTurnId !== turn) return;
+    publish(connection, { sessions: state.current.sessions.map(item =>
+      item.id === id && item.lastTerminalTurnId === turn ? { ...item, lastAcknowledgedTerminalTurnId: turn } : item) });
+  }, [connection, current, publish]);
   useEffect(() => {
     if (!active || !connection || !selectedId || !unreadTurn) return;
     const acknowledge = () => {
       if (document.hidden || !current(connection)) return;
       document.removeEventListener("visibilitychange", acknowledge);
-      void connection.client.acknowledgeSessionReadReceipt(selectedId, unreadTurn).then(receipt => {
-        if (!current(connection) || receipt.sessionId !== selectedId ||
-            receipt.lastAcknowledgedTerminalTurnId !== unreadTurn) return;
-        publish(connection, { sessions: state.current.sessions.map(session =>
-          session.id === selectedId && session.lastTerminalTurnId === unreadTurn
-            ? { ...session, lastAcknowledgedTerminalTurnId: unreadTurn } : session) });
-      }).catch(() => {
+      void markRead(selectedId).catch(() => {
         if (current(connection)) console.warn("Could not sync Cloud chat read status.");
       });
     };
     document.addEventListener("visibilitychange", acknowledge);
     acknowledge();
     return () => document.removeEventListener("visibilitychange", acknowledge);
-  }, [active, connection, current, publish, selectedId, unreadTurn]);
+  }, [active, connection, current, markRead, selectedId, unreadTurn]);
   const savedRun = selectedSession?.activeRunId ?? selectedSession?.latestRunId ?? null;
   const runId = savedRun && RunIdSchema.safeParse(savedRun).success ? savedRun : null;
   const [context, setContext] = useState<{
@@ -511,7 +515,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     error: visible.error ?? visible.navigationError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
     contextLoading: visibleContext?.loading ?? false, contextError: visibleContext?.error ?? null,
     reload, selectNewChat, selectSession, selectWorkspace, createSession, retryPendingCreation,
-    renameSession, pinSession, unpinSession, archiveSession, unarchiveSession, setActivityReview,
+    markRead, renameSession, pinSession, unpinSession, archiveSession, unarchiveSession, setActivityReview,
   };
 }
 
