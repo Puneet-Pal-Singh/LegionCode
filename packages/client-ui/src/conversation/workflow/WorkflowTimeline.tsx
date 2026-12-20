@@ -363,7 +363,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
     item.kind !== "reasoning" &&
     item.kind !== "assistant_message" &&
     item.kind !== "user_message";
-  const edited = item.toolFamily === "edit" && item.status === "completed";
+  const edited = item.toolFamily === "edit" && item.status === "completed" && Boolean(item.filePath);
   const file = item.filePath && (edited || (item.toolFamily === "read" && item.status === "completed" && item.toolName !== "list_files"))
     ? fileName(item.filePath) : null;
   const label = reasoning
@@ -522,6 +522,9 @@ function resolveItemLabel(item: WorkflowItem): string {
     const action = item.toolFamily === "mcp" ? item.inputSummary?.split(" / ")[1]?.replaceAll("_", " ") : item.safeSummary;
     return `${integration} · ${action || "Integration"}${item.status === "failed" ? " failed" : ""}`;
   }
+  if (item.status === "declined" || item.status === "interrupted") {
+    return item.toolFamily === "edit" && target ? `Edit ${target}` : item.command || item.safeSummary || "Tool call";
+  }
   if (item.toolName === "list_files") {
     const directory = target && target !== "." ? ` in ${target}` : "";
     return item.status === "failed" ? `Listing failed${directory}` :
@@ -540,16 +543,16 @@ function resolveItemLabel(item: WorkflowItem): string {
     if (item.editChange === "created") {
       return `${item.status === "active" ? "Creating" : "Created"} ${target}`;
     }
-    return `${item.status === "active" ? "Editing" : item.status === "completed" ? "Edited" : "Edit"} ${target}`;
+    return `${item.status === "active" ? "Editing" : "Edited"} ${target}`;
   }
   if (item.toolFamily === "shell") {
     const command = item.command?.trim() || item.inputSummary;
     if (item.status === "failed") return command ? `Command failed (${command})` : "Command failed";
-    if (item.status === "declined" || item.status === "interrupted") return command || "Command";
     return `${item.status === "active" ? "Running" : "Ran"} ${command || "command"}`;
   }
   if (item.toolFamily === "search" && item.inputSummary) {
-    return `${item.status === "active" ? "Searching" : "Searched"} for ${item.inputSummary}`;
+    const directory = target && target !== "." && item.filePath && item.inputSummary !== item.filePath ? ` in ${target}` : "";
+    return `${item.status === "active" ? "Searching" : "Searched"} for ${item.inputSummary}${directory}`;
   }
   if (item.toolFamily === "web" && item.inputSummary) {
     return `${item.status === "active" ? "Searching" : "Searched"} the web for ${item.inputSummary}`;

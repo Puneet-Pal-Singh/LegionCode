@@ -204,8 +204,9 @@ function getItemFamilyLabel(item: WorkflowItem): string {
     default:
       break;
   }
-  const integration = toolIntegrationName(item);
-  if (integration) return "integration";
+  if (isToolItem(item) && item.status !== "completed" && item.status !== "active") return item.status;
+  if (item.toolName === "multi_edit") return "multi_edit";
+  if (toolIntegrationName(item)) return "integration";
   if (item.toolName === "list_files") return "list";
   return item.toolFamily ?? "tool calls";
 }
@@ -233,13 +234,27 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
   }
   const counts = new Map<string, number>();
   const integrations = new Set<string>();
+  const files = { read: new Set<string>(), edit: new Set<string>() };
   for (const child of segment.children) {
     const label = getItemFamilyLabel(child);
     counts.set(label, (counts.get(label) ?? 0) + 1);
-    const integration = toolIntegrationName(child);
-    if (integration) integrations.add(integration);
+    if (label === "integration") {
+      const integration = toolIntegrationName(child);
+      if (integration) integrations.add(integration);
+    } else if (label === "read" || label === "edit") {
+      files[label].add(child.filePath ?? child.itemId);
+    }
   }
-  return labels.map(label => toActivityPhrase(label, counts.get(label) ?? 1, [...integrations])).join(", ");
+  return labels.map(label => {
+    const count = counts.get(label) ?? 1;
+    if (label === "read" || label === "edit") {
+      const unique = files[label].size;
+      const verb = label === "read" ? "read" : "edited";
+      const total = unique === 1 ? "a file" : `${unique} files`;
+      return `${verb} ${total}${count > unique ? ` (${count} ${label}s)` : ""}`;
+    }
+    return toActivityPhrase(label, count, [...integrations]);
+  }).join(", ");
 }
 
 export function buildActiveWorkflowTrace(
@@ -493,14 +508,16 @@ function toActivityPhrase(label: string, count: number, integrations: readonly s
   switch (label.toLowerCase()) {
     case "integration":
       return `used ${integrations.join(" and ")} integration${integrations.length > 1 ? "s" : ""}`;
-    case "read":
-      return count === 1 ? "read a file" : `read ${count} files`;
+    case "failed":
+    case "declined":
+    case "interrupted":
+      return `${count} tool ${count === 1 ? "call" : "calls"} ${label}`;
     case "list":
       return count === 1 ? "listed files" : `listed files ${count} times`;
     case "search":
       return count === 1 ? "searched files" : `searched files ${count} times`;
-    case "edit":
-      return count === 1 ? "edited a file" : `edited ${count} files`;
+    case "multi_edit":
+      return "edited files";
     case "shell":
       return count === 1 ? "ran a command" : `ran ${count} commands`;
     case "git":

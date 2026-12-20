@@ -636,6 +636,9 @@ function handleToolCallEvent(
     status,
     text: resultText || item.text,
     ...mergeToolDetails(item, details),
+    ...(status === "failed" ? {
+      outputSummary: readBoundedString(readRecord(payload.failure)?.message, 500) ?? item.outputSummary,
+    } : {}),
     ...(item.toolFamily === "web" && item.toolName === "web_search"
       ? projectWebSearch(payload, status)
       : {}),
