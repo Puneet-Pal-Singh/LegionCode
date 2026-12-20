@@ -1088,6 +1088,9 @@ function AppContent() {
                 runId={
                   activeSession.activeRunId ?? activeSession.latestRunId ?? ""
                 }
+                turnSignal={JSON.stringify([
+                  activeSession.status, activeSession.lastTerminalTurnId, activeSession.waitingForInputTurnId,
+                ])}
                 mode={activeSession.mode}
                 initialProductMode={setupDrafts[activeSessionId]?.productMode}
                 onInitialProductModeConsumed={(mode) => {

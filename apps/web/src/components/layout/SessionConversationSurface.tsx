@@ -32,6 +32,7 @@ export interface SessionSummaryContext {
 interface SessionConversationSurfaceProps {
   sessionId: string;
   runId?: string;
+  turnSignal?: string;
   mode?: RunMode;
   initialProductMode?: ProductMode;
   onInitialProductModeConsumed: (mode: ProductMode) => void;
@@ -48,6 +49,7 @@ interface SessionConversationSurfaceProps {
 export function SessionConversationSurface({
   sessionId,
   runId,
+  turnSignal,
   mode,
   initialProductMode,
   onInitialProductModeConsumed,
@@ -87,6 +89,7 @@ export function SessionConversationSurface({
     isSessionPersistenceReady,
     onRunIdChange,
     workspaceContext,
+    turnSignal,
   );
   const savedSources = useMemo(
     () =>

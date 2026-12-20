@@ -133,6 +133,7 @@ export function useChatCore(
   onServerProjectionAvailable?: () => void,
   onRunIdChange?: (runId: string) => void,
   workspaceContext?: HostedSessionWorkspaceContext | null,
+  turnSignal?: string,
 ): UseChatCoreResult {
   const isWorkspaceExecutionAllowed = Boolean(
     workspaceContext?.sessionId === sessionId &&
@@ -284,6 +285,7 @@ export function useChatCore(
           );
           return;
         }
+        if (!manual && sameConversationScope(activeConversationScopeRef.current, scope)) return;
         activeScopeKeyRef.current = conversationScopeKey(scope);
         activeConversationScopeRef.current = scope;
         setConversationScope(scope);
@@ -341,20 +343,19 @@ export function useChatCore(
       return;
     }
     const controller = new AbortController();
-    // Transcript hydration runs independently. A remount during admission
-    // must read the new scope once it exists, not resume the previous turn.
+    // Other clients can admit another turn under this same run ID. Session
+    // activity invalidates the read, but only the server can select the turn.
+    // Wait for any in-flight local submission to finish before reconciling.
     const resume = () => {
       if (!controller.signal.aborted) void refreshConversationScope(false, controller.signal);
     };
-    const unsubscribe = activeSubmissionAttemptRef.current
-      ? undefined
-      : watchPendingSubmission(sessionId, resume);
+    const unsubscribe = watchPendingSubmission(sessionId, resume);
     if (!unsubscribe) resume();
     return () => {
       controller.abort();
       unsubscribe?.();
     };
-  }, [externalRunId, refreshConversationScope, runScopeKey, sessionId]);
+  }, [externalRunId, refreshConversationScope, runScopeKey, sessionId, turnSignal]);
 
   const retryScopeRead = useCallback(
     () => refreshConversationScope(true),
