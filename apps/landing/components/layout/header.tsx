@@ -8,6 +8,7 @@ import { site } from "@/lib/site";
 import LegionCodeMark from "@/components/logo/legioncode-mark";
 
 const navigation = [
+  ["Desktop", "/#workspace"],
   ["Cloud", "/#cloud"],
   ["Harnesses", "/#integrations"],
   ["Providers", "/#byok"],
@@ -32,7 +33,7 @@ export default function Header() {
         <nav
           id="primary-nav"
           aria-label="Primary"
-          className={`${mobileMenuOpen ? "flex" : "hidden"} absolute inset-x-0 top-full flex-col gap-5 border-b border-white/15 bg-black p-6 text-sm text-zinc-300 lg:static lg:flex lg:flex-row lg:items-center lg:gap-5 xl:gap-8 lg:border-0 lg:p-0`}
+          className={`${mobileMenuOpen ? "flex" : "hidden"} absolute inset-x-0 top-full flex-col gap-5 border-b border-white/15 bg-black p-6 text-sm text-zinc-300 lg:static lg:flex lg:flex-row lg:items-center lg:gap-4 xl:gap-7 lg:border-0 lg:p-0`}
         >
           {navigation.map(([name, href]) => (
             <a

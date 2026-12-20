@@ -45,7 +45,7 @@ export default function WorkspacePlayground() {
     <section
       id="workspace"
       aria-label="Interactive LegionCode Desktop demo"
-      className="mx-auto max-w-[1760px] px-2 sm:px-5 2xl:px-7"
+      className="mx-auto max-w-[1760px] scroll-mt-20 px-2 sm:px-5 2xl:px-7"
     >
       <div className="overflow-hidden rounded-2xl border border-white/20 bg-[#0c0c0e] text-[13px] text-zinc-200 [&_button:enabled]:cursor-pointer [&_summary]:list-none [&_summary::-webkit-details-marker]:hidden">
         <div className="flex justify-center gap-1 border-b border-white/10 py-2 lg:hidden">

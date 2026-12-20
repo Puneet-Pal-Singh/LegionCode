@@ -8,28 +8,28 @@ import WorkflowSteps from "./workflow-steps";
 
 const questions = [
   [
-    "Is LegionCode free?",
-    "LegionCode is MIT licensed. You can run it locally for free and pay your model provider directly for usage. Access to LegionCode Cloud is by invitation.",
+    "What does LegionCode cost?",
+    "LegionCode Desktop is free and open source under the MIT license. If you use an API key, your provider bills you for model usage. Cloud compute is separate.",
   ],
   [
-    "Can I use my existing agent subscription?",
-    "We’re working on sign-in for Codex, Claude Code, Antigravity, and OpenCode. For now, connect a provider API key. A chat subscription may not include API usage.",
+    "Can I use my existing subscription?",
+    "If your harness offers account sign-in, use it to connect your existing plan. For direct model access, use an API key. Some subscriptions bill API usage separately.",
+  ],
+  [
+    "Can two agents work on the same repository?",
+    "Yes. Start two Cloud tasks from the same branch and each gets its own checkout. You can compare approaches or work on two features at once. Review overlapping changes before you merge.",
   ],
   [
     "What happens when I close my laptop?",
-    "Cloud tasks keep running until they finish, need approval, or reach a limit. Open the same chat in your browser to pick up where you left off. Local tasks need your Mac to stay awake.",
-  ],
-  [
-    "Can I reuse the same setup across Cloud tasks?",
-    "We’re building reusable environments for up to eight repositories. You’ll be able to install dependencies once, verify the setup in a fresh sandbox, and start agents from that snapshot.",
+    "Cloud tasks keep running until they finish, need approval or reach a limit. Reopen the chat from any browser to pick up where you left off. Local tasks need your Mac to stay awake.",
   ],
   [
     "Does my code leave my computer?",
-    "Local commands run on your Mac. The model provider receives the context needed for your request, which can include source code. Cloud tasks also check out your repository in a remote sandbox.",
+    "Local commands run on your Mac. Your model provider receives context for each request, which can include source code. Cloud tasks also check out your repository in a remote sandbox.",
   ],
   [
-    "Does LegionCode run on Windows or Linux?",
-    "You can use Cloud from a browser on Windows, Linux, or macOS. The downloadable Desktop preview is for Apple silicon Macs. It’s unsigned and supports first-time installations only.",
+    "Where can I run LegionCode?",
+    "Install Desktop on an Apple silicon Mac, or use Cloud in a browser on Windows, Linux or macOS. Check the installation notes on GitHub before you download Desktop.",
   ],
 ];
 

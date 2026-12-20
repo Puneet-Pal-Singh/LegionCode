@@ -105,18 +105,19 @@ export default function CloudSection() {
           LegionCode Cloud
         </h2>
         <p className="mt-6 max-w-lg text-lg leading-relaxed text-zinc-300">
-          Every agent gets its own cloud computer. Run builds, fix bugs, and
-          test changes in parallel, even with your laptop closed.
+          Give each agent its own sandbox. Run a database migration in one,
+          build the dashboard in another and keep both running when you close
+          your laptop.
         </p>
         <p className="mt-4 max-w-lg leading-relaxed text-zinc-400">
-          Start from any branch on GitHub. Pick up the conversation in your
-          browser to approve a command, steer the agent, or review a patch.
+          Start from a GitHub branch. Open the same chat in your browser to
+          approve a command, change direction or review the patch.
         </p>
         <a
           href="/cloud/"
           className="mt-7 inline-flex items-center gap-2 rounded-full bg-white px-5 py-3 text-sm font-medium text-black hover:bg-zinc-200"
         >
-          Request Cloud access <ArrowRight size={15} />
+          Get started with Cloud <ArrowRight size={15} />
         </a>
       </div>
       <CloudWindow />

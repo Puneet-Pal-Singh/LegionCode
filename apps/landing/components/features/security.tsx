@@ -125,7 +125,7 @@ export default function Security() {
           href={site.githubUrl}
           className="mt-5 inline-flex items-center gap-2 text-sm text-white hover:underline"
         >
-          Explore the open-source code <ArrowUpRight size={15} />
+          View source on GitHub <ArrowUpRight size={15} />
         </a>
       </div>
       <div className="relative mt-12 grid gap-x-8 gap-y-9 sm:grid-cols-2 md:mt-20 lg:grid-cols-4">

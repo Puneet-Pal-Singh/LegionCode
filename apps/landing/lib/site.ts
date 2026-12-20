@@ -4,8 +4,7 @@ export const site = {
   description:
     "Run coding agents on your Mac or in isolated cloud workspaces. Choose your model, inspect commands and review each diff in LegionCode.",
   githubUrl: "https://github.com/Puneet-Pal-Singh/LegionCode",
-  desktopPreview:
-    "https://github.com/Puneet-Pal-Singh/LegionCode/releases/tag/v0.1.0-preview.13",
+  desktopReleases: "https://github.com/Puneet-Pal-Singh/LegionCode/releases",
   agentsUrl: "https://legioncode.dev/agents/",
   docsUrl: "https://legioncode.dev/docs/",
   ogImage: "/assets/legioncode-og-final.png",
@@ -39,7 +38,7 @@ export const productStructuredData = {
   url: site.url,
   description: site.description,
   applicationCategory: "DeveloperApplication",
-  operatingSystem: "Web, macOS (Apple silicon preview)",
+  operatingSystem: "Web, macOS (Apple silicon)",
   codeRepository: site.githubUrl,
   license: "https://opensource.org/license/mit",
   featureList: [
