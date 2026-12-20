@@ -20,8 +20,8 @@ interface AgentSidebarProps {
   hydrationStatus?: SessionHydrationStatus;
   onSelect: (id: string) => void;
   onCreate: (repo?: string) => Promise<string | undefined>;
-  onPin?: (id: string) => void | Promise<void>;
-  onUnpin?: (id: string) => void | Promise<void>;
+  onPin?: (id: string, source?: "drop") => void | Promise<void>;
+  onUnpin?: (id: string, source?: "drop") => void | Promise<void>;
   onMarkRead: (id: string) => Promise<void>;
   onArchive: (id: string) => void | Promise<void>;
   onUnarchive?: (id: string) => void | Promise<void>;

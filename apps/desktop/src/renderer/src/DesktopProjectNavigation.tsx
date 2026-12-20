@@ -79,14 +79,17 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
 
   // Session commands publish their own account-scoped error. Row buttons are
   // fire-and-forget, while rename and review must propagate failures to dialogs.
-  const update = async (operation: Promise<unknown>) => {
-    try { await operation; } catch { /* Displayed from sessions.error below. */ }
+  const update = async (operation: Promise<unknown>, source?: "drop") => {
+    try { await operation; } catch (error) {
+      // A failed drop also needs to roll back its saved sidebar placement.
+      if (source === "drop") throw error;
+    }
   };
   const cloudActions: Actions = {
     onMarkRead: sessions.markRead,
     onSelect: sessions.selectSession,
-    onPin: id => update(sessions.pinSession(id)),
-    onUnpin: id => update(sessions.unpinSession(id)),
+    onPin: (id, source) => update(sessions.pinSession(id), source),
+    onUnpin: (id, source) => update(sessions.unpinSession(id), source),
     onArchive: id => update(sessions.archiveSession(id)),
     onUnarchive: id => update(sessions.unarchiveSession(id)),
     onRenameSession: async (id, title) => { await sessions.renameSession(id, title); },
@@ -120,7 +123,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     readProjectLocation={id => window.desktop.projectDisplayPath(WorkspaceIdSchema.parse(id))}
     revealProject={id => window.desktop.openWorkspaceFile({ workspaceId: WorkspaceIdSchema.parse(id), path: ".", target: "finder" })}
     onMarkRead={id => owner(id)?.onMarkRead?.(id)}
-    onPin={id => owner(id)?.onPin?.(id)} onUnpin={id => owner(id)?.onUnpin?.(id)}
+    onPin={(id, source) => owner(id)?.onPin?.(id, source)} onUnpin={(id, source) => owner(id)?.onUnpin?.(id, source)}
     onArchive={id => owner(id)?.onArchive?.(id)} onUnarchive={id => owner(id)?.onUnarchive?.(id)}
     onRenameSession={async (id, title) => { await owner(id)?.onRenameSession?.(id, title); }}
     onActivityReview={async (id, turn, settled) => { await owner(id)?.onActivityReview?.(id, turn, settled); }}

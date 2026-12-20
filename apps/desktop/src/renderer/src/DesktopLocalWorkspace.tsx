@@ -675,13 +675,14 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   async function organizeThread(
     threadId: string,
     command: "pinThread" | "unpinThread" | "archiveThread" | "unarchiveThread",
+    source?: "drop",
   ): Promise<void> {
     const thread = sidebarThreads.find((item) => item.id === threadId);
     const reason = threadMutationUnavailableReason(threadId, "organize");
     if (reason || !thread || !appServerClient) {
       const message = reason ?? "The local task is unavailable.";
       setThreadError(message);
-      if (command === "unarchiveThread") throw new Error(message);
+      if (command === "unarchiveThread" || source === "drop") throw new Error(message);
       return;
     }
     const scope = threadScope.current;
@@ -704,7 +705,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     } catch {
       const message = "The local task could not be updated. Try again.";
       if (scope === threadScope.current) setThreadError(message);
-      if (command === "unarchiveThread") throw new Error(message);
+      if (command === "unarchiveThread" || source === "drop") throw new Error(message);
     }
   }
 
@@ -1124,8 +1125,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               }
               onRenameSession={renameThread}
               threadMutationUnavailableReason={threadMutationUnavailableReason}
-              onPin={(threadId) => organizeThread(threadId, "pinThread")}
-              onUnpin={(threadId) => organizeThread(threadId, "unpinThread")}
+              onPin={(threadId, source) => organizeThread(threadId, "pinThread", source)}
+              onUnpin={(threadId, source) => organizeThread(threadId, "unpinThread", source)}
               onArchive={(id) => organizeThread(id, "archiveThread")}
               onActivityReview={setThreadActivityReview}
               onUnarchive={(id) => organizeThread(id, "unarchiveThread").catch(() => {})}

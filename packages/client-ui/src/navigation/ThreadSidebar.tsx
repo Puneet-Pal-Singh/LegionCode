@@ -67,8 +67,8 @@ export interface ThreadSidebarProps {
   onRenameWorkspace?: (workspaceSelectionId: WorkspaceSelectionId, newLabel: string) => void | Promise<void>;
   onRemoveWorkspace?: (workspaceSelectionId: WorkspaceSelectionId) => void | Promise<void>;
   canManageWorkspace?: (workspaceSelectionId: WorkspaceSelectionId) => boolean;
-  onPin?: (selectionId: string) => void | Promise<void>;
-  onUnpin?: (selectionId: string) => void | Promise<void>;
+  onPin?: (selectionId: string, source?: "drop") => void | Promise<void>;
+  onUnpin?: (selectionId: string, source?: "drop") => void | Promise<void>;
   onArchive?: (selectionId: string) => void | Promise<void>;
   onUnarchive?: (selectionId: string) => void | Promise<void>;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
@@ -302,7 +302,7 @@ export function ThreadSidebar({
     const index = target.chat ? neighbor + Number(target.edge === "after") : 0;
     rows.splice(index, 0, item);
     if (rows.every((row, i) => row === dest.rows[i])) return false;
-    const pinChange = dest.pinned === item.isPinned ? undefined : () => (dest.pinned ? onPin : onUnpin)?.(source.id);
+    const pinChange = dest.pinned === item.isPinned ? undefined : () => (dest.pinned ? onPin : onUnpin)?.(source.id, "drop");
     if (!await layout.moveChat(item, dest.section, rows, dest.pinned, pinChange)) return false;
     if (target.section === "pinned") setIsPinnedOpen(true);
     if (dest.group) {
