@@ -121,6 +121,8 @@ Use **Git & worktrees** to connect or disconnect GitHub repository access separa
 
 Local development is being stabilized. See the [local development guide](https://legioncode.dev/docs/local-development/) for prerequisites, environment variables, Cloudflare bindings, and verification steps.
 
+To use the development account and Cloud services, run `LEGIONCODE_DESKTOP_HOSTED_TARGET=development corepack pnpm --filter @legioncode/desktop dev`. For a workspace build, set the same variable when running `corepack pnpm build`. Desktop selects its account storage and endpoints at build time. The default is production. Changing the variable when launching an already compiled app has no effect.
+
 ### Desktop integrations
 
 In **Settings → MCP servers**, use **Discover** to start from a recommended server, **Import** to review a JSON, JSONC or TOML configuration, or **Installed** to copy a server found in a local agent. Copies leave the original files unchanged. Choose the target project and review variable references such as `${TOKEN}`. Re-enter omitted values and sign in separately when needed.
