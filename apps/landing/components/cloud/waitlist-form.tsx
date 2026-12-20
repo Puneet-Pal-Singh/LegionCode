@@ -44,9 +44,9 @@ export default function WaitlistForm() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="w-full" noValidate>
+    <form onSubmit={handleSubmit} className="w-full">
       <label htmlFor="waitlist-email" className="sr-only">
-        Work email
+        GitHub email
       </label>
       <input
         id="waitlist-company"
@@ -57,28 +57,32 @@ export default function WaitlistForm() {
         aria-hidden="true"
         className="absolute left-[-10000px] h-px w-px overflow-hidden"
       />
-      <div className="flex flex-col gap-2 rounded-lg border border-white/10 bg-black/80 p-1.5 sm:flex-row">
+      <div className="flex flex-col gap-2 rounded-lg border border-white/10 bg-black p-1.5 focus-within:border-white/50 sm:flex-row">
         <input
           id="waitlist-email"
           name="email"
           type="email"
           required
           autoComplete="email"
-          placeholder="you@company.com"
-          className="min-h-11 min-w-0 flex-1 bg-transparent px-4 font-mono text-xs text-white outline-none placeholder:text-zinc-600"
+          placeholder="you@example.com"
+          className="min-h-11 min-w-0 flex-1 bg-transparent px-4 text-base text-white outline-none placeholder:text-zinc-500"
         />
         <button
           type="submit"
           disabled={state.status === "submitting" || state.status === "success"}
-          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-white px-5 font-mono text-xs font-semibold text-black transition-colors hover:bg-zinc-200 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
+          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-white px-5 text-sm font-medium text-black transition-colors hover:bg-zinc-200 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
         >
-          {state.status === "submitting" ? "Requesting access" : "Request access"}
+          {state.status === "submitting"
+            ? "Requesting access"
+            : state.status === "success"
+              ? "Request received"
+              : "Request access"}
           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
       <p
-        className={`mt-3 min-h-5 px-2 text-center font-mono text-[11px] ${
-          state.status === "error" ? "text-red-400" : "text-zinc-500"
+        className={`mt-3 min-h-5 px-2 text-sm ${
+          state.status === "error" ? "text-red-400" : "text-zinc-400"
         }`}
         role="status"
         aria-live="polite"
@@ -87,7 +91,7 @@ export default function WaitlistForm() {
           ? state.message
           : state.status === "error"
             ? state.message
-            : "Access is approved in limited batches."}
+            : "We’ll email you when your invitation is ready."}
       </p>
     </form>
   );

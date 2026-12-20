@@ -8,8 +8,9 @@ import { site } from "@/lib/site";
 import LegionCodeMark from "@/components/logo/legioncode-mark";
 
 const navigation = [
-  ["Integrations", "/#integrations"],
   ["Cloud", "/#cloud"],
+  ["Integrations", "/#integrations"],
+  ["Providers", "/#byok"],
   ["Security", "/#security"],
   ["Docs", "/docs/"],
   ["Changelog", "/docs/changelog/"],
@@ -52,10 +53,11 @@ export default function Header() {
         </nav>
         <div className="flex items-center gap-3">
           <Link
-            href="/cloud/"
+            href="https://app.legioncode.dev/login"
+            prefetch={false}
             className="inline-flex items-center gap-1 rounded-lg bg-white px-3 py-2 text-xs font-medium text-black hover:bg-zinc-200 max-[365px]:hidden"
           >
-            Cloud access <ArrowUpRight size={14} />
+            Sign in <ArrowUpRight size={14} />
           </Link>
           <button
             type="button"

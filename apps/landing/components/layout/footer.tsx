@@ -1,54 +1,28 @@
-"use client";
-
-import React from "react";
 import { site } from "@/lib/site";
+import LegionCodeMark from "@/components/logo/legioncode-mark";
+
+const links = [
+  ["GitHub", site.githubUrl],
+  ["Docs", "/docs/"],
+  ["Changelog", "/docs/changelog/"],
+  ["Privacy", "/privacy/"],
+  ["Terms", "/terms/"],
+];
 
 export default function Footer() {
   return (
-    <footer className="bg-black pt-0 pb-12 relative mt-auto select-none overflow-hidden">
-
-      <div className="max-w-7xl mx-auto px-6 relative">
-        {/* Legal status footer bar */}
-        <div className="pt-8 border-t border-white/[0.05] flex flex-col md:flex-row items-center justify-between text-zinc-500 text-[10px] font-mono gap-4">
-          <div className="flex items-center gap-3">
-            <span className="text-zinc-650">
-              © 2026 LegionCode. MIT License.
-            </span>
-          </div>
-          <div className="flex items-center gap-4">
-            <a
-              href="/terms/"
-              className="py-1 hover:text-white transition-colors"
-            >
-              Terms
+    <footer className="mx-auto w-full max-w-[1248px] px-5 pb-10 sm:px-8">
+      <div className="flex flex-wrap items-center justify-between gap-6 border-t border-white/10 pt-8 text-sm text-zinc-400">
+        <a href="/" className="inline-flex items-center gap-2 hover:text-white">
+          <LegionCodeMark className="size-5" />© 2026 LegionCode
+        </a>
+        <nav aria-label="Footer" className="flex flex-wrap gap-x-5 gap-y-3">
+          {links.map(([name, href]) => (
+            <a key={name} className="hover:text-white" href={href}>
+              {name}
             </a>
-            <a
-              href="/privacy/"
-              className="py-1 hover:text-white transition-colors"
-            >
-              Privacy
-            </a>
-            <a
-              href={site.githubUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-white transition-colors relative group py-1"
-            >
-              <span>GitHub</span>
-              <span className="absolute bottom-0 left-0 w-full h-[1px] bg-white scale-x-0 group-hover:scale-x-100 transition-transform origin-left duration-200" />
-            </a>
-            <span className="text-zinc-800 select-none">·</span>
-            <a
-              href={site.docsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="hover:text-white transition-colors relative group py-1"
-            >
-              <span>Docs</span>
-              <span className="absolute bottom-0 left-0 w-full h-[1px] bg-white scale-x-0 group-hover:scale-x-100 transition-transform origin-left duration-200" />
-            </a>
-          </div>
-        </div>
+          ))}
+        </nav>
       </div>
     </footer>
   );
