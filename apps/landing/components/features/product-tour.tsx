@@ -1,197 +1,194 @@
 import {
   ArrowUpRight,
-  Cloud,
-  Laptop,
-  KeyRound,
-  ShieldCheck,
   Box,
+  FileKey,
+  GitBranch,
+  ShieldCheck,
+  Plus,
 } from "lucide-react";
 import { providerPaths } from "@legioncode/client-ui/provider-paths";
 import { SiClaudecode, SiOpencode } from "react-icons/si";
-import CloudWorkflow from "./cloud-workflow";
+import { GetStarted } from "../hero/landing-hero";
 import { site } from "@/lib/site";
+import CloudSection from "./cloud-section";
+import ByokSection from "./byok-section";
+import WorkflowSteps from "./workflow-steps";
+
+const security = [
+  {
+    Icon: Box,
+    title: "Sandbox isolation",
+    copy: "Each Cloud task runs in a separate sandbox with its own copy of your repository.",
+    slug: "execution",
+  },
+  {
+    Icon: GitBranch,
+    title: "Repository access",
+    copy: "Grant the GitHub app access to selected repositories. Revoke access from GitHub at any time.",
+    slug: "repositories",
+  },
+  {
+    Icon: ShieldCheck,
+    title: "Command and edit approvals",
+    copy: "Use Supervised mode to review proposed commands and file changes before the agent proceeds.",
+    slug: "permissions",
+  },
+  {
+    Icon: FileKey,
+    title: "Credential storage",
+    copy: "Cloud encrypts provider keys at rest. Desktop stores local keys in a database protected by OS file permissions.",
+    slug: "credentials",
+  },
+];
 
 const questions = [
   [
-    "Which models can I use?",
-    "Connect a provider such as Anthropic, OpenAI or Google in Settings. OpenRouter also offers open-weight models such as DeepSeek and Kimi. The model picker shows what your connection supports.",
-    "providers",
-    "Compare provider options",
+    "Is LegionCode free?",
+    "LegionCode is MIT licensed. You can run it locally for free and pay your model provider directly for usage. Access to LegionCode Cloud is by invitation.",
   ],
   [
-    "Who pays for the model?",
-    "You bring your own API key. Your provider bills usage to that account, including work you run in parallel. Check your spending limits before starting several tasks.",
-    "credentials",
-    "Connect a key",
+    "Can I use my existing agent subscription?",
+    "We’re working on sign-in for Codex, Claude Code, Antigravity, and OpenCode. For now, connect a provider API key. A chat subscription may not include API usage.",
   ],
   [
-    "Can I approve commands first?",
-    "Choose Supervised in Cloud to inspect proposed commands and file edits. Check the working directory and arguments before you allow a command. You can decline it and suggest a narrower change.",
-    "permissions",
-    "Choose permissions",
+    "What happens when I close my laptop?",
+    "Cloud tasks keep running until they finish, need approval, or reach a limit. Open the same chat in your browser to pick up where you left off. Local tasks need your Mac to stay awake.",
   ],
   [
-    "Does finishing a task publish my changes?",
-    "A completed response leaves you a diff to review. Check which files changed and what the agent ran. Ask for a revision in the same chat before you commit, push or open a pull request.",
-    "review",
-    "Review a change",
+    "Can I reuse the same setup across Cloud tasks?",
+    "We’re building reusable environments for up to eight repositories. You’ll be able to install dependencies once, verify the setup in a fresh sandbox, and start agents from that snapshot.",
+  ],
+  [
+    "Does my code leave my computer?",
+    "Local commands run on your Mac. The model provider receives the context needed for your request, which can include source code. Cloud tasks also check out your repository in a remote sandbox.",
+  ],
+  [
+    "Does LegionCode run on Windows or Linux?",
+    "You can use Cloud from a browser on Windows, Linux, or macOS. The downloadable Desktop preview is for Apple silicon Macs. It’s unsigned and supports first-time installations only.",
   ],
 ];
 
+function Integrations() {
+  return (
+    <section
+      id="integrations"
+      className="scroll-mt-12 py-16 text-center lg:py-24"
+    >
+      <h2 className="text-lg font-normal tracking-tight text-zinc-400">
+        Coding agents coming to LegionCode
+      </h2>
+      <ul className="mx-auto mt-8 grid max-w-5xl grid-cols-2 items-center gap-x-3 gap-y-7 md:grid-cols-4">
+        {[
+          ["codex", "Codex"],
+          ["claude", "Claude Code"],
+          ["antigravity", "Antigravity"],
+          ["opencode", "OpenCode"],
+        ].map(([id, name]) => (
+          <li
+            key={id}
+            className="flex items-center justify-center gap-2 text-sm font-semibold tracking-tight text-white sm:text-xl lg:text-2xl"
+          >
+            {id === "claude" ? (
+              <SiClaudecode
+                className="size-6 text-[#da825f] sm:size-8"
+                aria-hidden
+              />
+            ) : id === "opencode" ? (
+              <SiOpencode className="size-6 sm:size-8" aria-hidden />
+            ) : (
+              <svg
+                aria-hidden
+                className="size-6 sm:size-8"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                fillRule="evenodd"
+              >
+                {providerPaths.get(id)?.map((d) => (
+                  <path key={d} d={d} />
+                ))}
+              </svg>
+            )}
+            {name}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export default function ProductTour() {
   return (
-    <div className="mx-auto max-w-6xl px-6 text-zinc-300">
-      <section id="integrations" className="scroll-mt-16 py-16 sm:py-24">
-        <p className="text-sm text-[#aec5ff]">
-          Agent integrations · In development
-        </p>
-        <h2 className="mt-4 font-display text-4xl tracking-tight text-white sm:text-5xl">
-          Bring the agents you already use.
-        </h2>
-        <p className="mt-5 max-w-2xl leading-7">
-          We’re building a shared place to follow commands, approve edits and
-          compare patches across four coding agents.
-        </p>
-        <dl className="mt-10 grid gap-7 sm:grid-cols-2 lg:grid-cols-4">
-          {[
-            ["codex", "Codex", "ChatGPT or OpenAI key"],
-            ["claude", "Claude Code", "CLI sign-in or Anthropic key"],
-            ["antigravity", "Antigravity", "Google sign-in or Gemini key"],
-            ["opencode", "OpenCode", "Your CLI’s provider catalog"],
-          ].map(([id, agent, method]) => (
-            <div key={id} className="border-t border-white/15 pt-5">
-              <dt className="flex items-center gap-3 text-xl font-medium text-white">
-                {id === "claude" ? (
-                  <SiClaudecode aria-hidden size={28} />
-                ) : id === "opencode" ? (
-                  <SiOpencode aria-hidden size={28} />
-                ) : (
-                  <svg
-                    aria-hidden
-                    viewBox="0 0 24 24"
-                    className="size-7"
-                    fill="currentColor"
-                    fillRule="evenodd"
-                  >
-                    {providerPaths.get(id)?.map((d) => (
-                      <path key={d} d={d} />
-                    ))}
-                  </svg>
-                )}
-                {agent}
-              </dt>
-              <dd className="mt-3 text-sm text-zinc-400">{method}</dd>
-            </div>
-          ))}
-        </dl>
-        <a
-          className="mt-9 inline-flex items-center gap-1 text-[#aec5ff] hover:underline"
-          href="/docs/providers/"
-        >
-          Use a model provider today <ArrowUpRight size={16} />
-        </a>
-      </section>
-      <CloudWorkflow />
-      <section className="grid gap-10 border-y border-white/15 py-16 sm:grid-cols-2 sm:gap-20">
-        {[
-          {
-            Icon: Laptop,
-            title: "Work on your Mac",
-            copy: "Open a project folder and run commands against your local files. The unsigned Apple silicon preview is for first-time installs only. Read the setup limits before installing.",
-            url: site.desktopPreview,
-            label: "Read the Mac preview notes",
-          },
-          {
-            Icon: Cloud,
-            title: "Work in the browser",
-            copy: "Choose a GitHub repository and starting branch. Commands run in a Cloud workspace, so you can try a change without touching unfinished work on your laptop. Access is by invitation.",
-            url: "/cloud/",
-            label: "Request Cloud access",
-          },
-        ].map(({ Icon, title, copy, url, label }) => (
-          <div key={title}>
-            <Icon className="text-[#aec5ff]" size={30} />
-            <h2 className="mt-5 font-display text-3xl tracking-tight text-white">
-              {title}
-            </h2>
-            <p className="my-4 leading-7">{copy}</p>
-            <a
-              href={url}
-              className="inline-flex items-center gap-1 text-[#aec5ff] hover:underline"
-            >
-              {label}
-              <ArrowUpRight size={16} />
-            </a>
-          </div>
-        ))}
-      </section>
+    <div className="mx-auto max-w-[1248px] px-5 sm:px-8">
+      <Integrations />
+      <CloudSection />
+      <ByokSection />
+      <WorkflowSteps />
       <section
         id="security"
-        className="scroll-mt-16 border-b border-white/15 py-20"
+        className="grid scroll-mt-16 gap-10 border-y border-white/10 py-16 lg:grid-cols-[1fr_2fr] lg:gap-14 lg:py-28"
       >
-        <p className="text-sm text-[#aec5ff]">Security</p>
-        <h2 className="mt-4 font-display text-4xl tracking-tight text-white sm:text-5xl">
-          Decide what an agent can touch.
-        </h2>
-        <div className="mt-10 grid gap-10 md:grid-cols-3">
-          {[
-            {
-              Icon: Box,
-              title: "Separate checkouts",
-              copy: "Each Cloud task gets its own writable checkout. Two agents can start from the same branch without overwriting each other’s uncommitted work.",
-              slug: "execution",
-              label: "Cloud isolation",
-            },
-            {
-              Icon: ShieldCheck,
-              title: "Command approval",
-              copy: "Choose Supervised in Cloud to inspect commands and file edits before they run. Check the path and arguments, then approve or decline the request.",
-              slug: "permissions",
-              label: "Permission modes",
-            },
-            {
-              Icon: KeyRound,
-              title: "Provider keys",
-              copy: "Cloud stores keys encrypted on the server and uses them to call your provider. The Desktop development build relies on OS file permissions for its unencrypted local key database.",
-              slug: "credentials",
-              label: "Storage and rotation",
-            },
-          ].map(({ Icon, title, copy, slug, label }) => (
-            <div key={slug} className="flex flex-col items-start">
-              <Icon size={25} className="text-[#aec5ff]" />
-              <h3 className="mt-4 text-xl text-white">{title}</h3>
-              <p className="mt-3 mb-5 leading-7">{copy}</p>
-              <a
-                href={`/docs/${slug}/`}
-                className="mt-auto inline-flex items-center gap-1 text-[#aec5ff] hover:underline"
-              >
-                {label}
-                <ArrowUpRight size={16} />
-              </a>
-            </div>
+        <div>
+          <h2 className="text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
+            Security
+          </h2>
+          <p className="mt-5 max-w-sm leading-relaxed text-zinc-400">
+            Inspect how LegionCode handles your code, credentials, and agent
+            permissions. The source is public under the MIT license.
+          </p>
+          <a
+            href={site.githubUrl}
+            className="mt-5 inline-flex items-center gap-1 text-sm text-white hover:underline"
+          >
+            View source on GitHub <ArrowUpRight size={15} />
+          </a>
+        </div>
+        <div className="grid gap-9 sm:grid-cols-2">
+          {security.map(({ Icon, title, copy, slug }) => (
+            <a key={slug} className="group" href={`/docs/${slug}/`}>
+              <Icon size={22} strokeWidth={1.5} className="text-zinc-300" />
+              <h3 className="mt-4 flex items-center gap-1 text-base font-medium text-white">
+                {title}
+                <ArrowUpRight
+                  size={14}
+                  className="text-zinc-500 group-hover:text-white"
+                />
+              </h3>
+              <p className="mt-2 text-[15px] leading-relaxed text-zinc-400">
+                {copy}
+              </p>
+            </a>
           ))}
         </div>
       </section>
-      <section className="grid gap-8 py-20 md:grid-cols-[2fr_3fr]">
-        <h2 className="font-display text-4xl tracking-tight text-white">
-          Before your first run
+      <section className="grid gap-10 py-16 lg:grid-cols-[1fr_2fr] lg:gap-14 lg:py-28">
+        <h2 className="text-4xl font-medium leading-[1.05] tracking-[-0.05em] text-white sm:text-5xl">
+          Frequently asked questions
         </h2>
         <div>
-          {questions.map(([title, copy, slug, label]) => (
-            <details key={slug} className="border-b border-white/15 pb-5 mb-5">
-              <summary className="cursor-pointer text-lg text-white marker:text-[#aec5ff]">
+          {questions.map(([title, copy]) => (
+            <details
+              key={title}
+              className="group border-b border-white/15 py-5 first:pt-1"
+            >
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-lg font-medium tracking-tight text-white [&::-webkit-details-marker]:hidden">
                 {title}
+                <Plus
+                  size={18}
+                  className="shrink-0 text-zinc-400 group-open:rotate-45"
+                />
               </summary>
-              <p className="my-4 leading-7">{copy}</p>
-              <a
-                className="text-[#aec5ff] hover:underline"
-                href={`/docs/${slug}/`}
-              >
-                {label} →
-              </a>
+              <p className="mt-3 max-w-2xl leading-relaxed text-zinc-400">
+                {copy}
+              </p>
             </details>
           ))}
         </div>
+      </section>
+      <section className="border-t border-white/10 py-20 text-center lg:py-28">
+        <h2 className="text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
+          Get started with LegionCode
+        </h2>
+        <GetStarted />
       </section>
     </div>
   );
