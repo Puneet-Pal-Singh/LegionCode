@@ -5,6 +5,7 @@ import { chatKey, orderSidebarChats, positionChats, sidebarSectionOrder } from "
 
 export { chatKey };
 type Change = (layout: SidebarPreferences) => SidebarPreferences;
+type PinChange = () => void | Promise<void>;
 
 const refreshError = "Couldn’t refresh sidebar sections.";
 const empty: SidebarPreferences = { sections: [], placements: [] };
@@ -82,11 +83,12 @@ export function useSidebarSections(visible: boolean) {
   const items = new Map([...view.device.placements, ...view.cloud.placements].map(item => [item.key, item]));
   const get = (id: string) => items.get(id);
 
-  async function persist(cloud?: Change, device?: Change, retryKey?: string) {
+  async function persist(cloud?: Change, device?: Change, retryKey?: string, onPinChange?: PinChange) {
     if (saving.current) { setError("A sidebar change is still saving. Try again."); return false; }
     if (client.current?.user.id !== owner) return false;
     saving.current = true;
     setError("");
+    let rollback: (() => Promise<void>) | undefined;
     try {
       if (cloud) {
         if (!online || !client.current || !owner) throw new Error();
@@ -100,12 +102,32 @@ export function useSidebarSections(visible: boolean) {
             update: { revision: base.revision, preferences: cloud(base.preferences) } });
           if (client.current?.user.id !== owner) return false;
           accept(result);
-          if (!result.conflict) break;
+          if (!result.conflict) {
+            // Pinning is owned by the native session service. If that request
+            // fails, undo only our revision, preserving concurrent edits.
+            if (onPinChange) rollback = async () => {
+              const restored = await api.sidebarPreferences({ owner,
+                update: { revision: result.revision, preferences: base.preferences } });
+              accept(restored);
+              if (restored.conflict) throw new Error();
+            };
+            break;
+          }
           // A reorder depends on multiple placements. Never overwrite a newer layout.
           if (!retryKey || attempt || JSON.stringify(result.preferences.placements.find(item => item.key === retryKey)) !==
             JSON.stringify(base.preferences.placements.find(item => item.key === retryKey))) throw new Error();
           base = result;
         }
+      }
+      if (onPinChange) {
+        try { await onPinChange(); }
+        catch {
+          if (client.current?.user.id !== owner) return false;
+          await rollback?.();
+          setError("Couldn’t change this chat’s pin. Try again.");
+          return false;
+        }
+        if (client.current?.user.id !== owner) return false;
       }
       if (device) {
         const layout = device(deviceLayout(key));
@@ -144,7 +166,7 @@ export function useSidebarSections(visible: boolean) {
   }
 
   async function moveChat(item: ThreadSidebarItem, section: string | null,
-    orderedItems: readonly ThreadSidebarItem[], pinned = false) {
+    orderedItems: readonly ThreadSidebarItem[], pinned = false, onPinChange?: PinChange) {
     const id = chatKey(item);
     if ((section && !sections.includes(section)) || !orderedItems.some(row => chatKey(row) === id)) return false;
     const hosted = item.placement === "hosted";
@@ -153,6 +175,7 @@ export function useSidebarSections(visible: boolean) {
     const saved = await persist(
       cloud ? layout => positionChats(layout, hosted ? orderedItems : [], id, section, pinned, "cloud") : undefined,
       device ? layout => positionChats(layout, orderedItems, id, section, pinned, sync ? "device" : "both") : undefined,
+      undefined, onPinChange,
     );
     if (saved && section) setCollapsed(current => { const next = new Set(current); next.delete(section); return next; });
     return saved;

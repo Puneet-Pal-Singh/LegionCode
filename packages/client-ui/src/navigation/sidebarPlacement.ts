@@ -61,7 +61,9 @@ export function positionChats(
     const key = chatKey(item);
     const position = hosted ? hostedPosition++ : index;
     const old = entries.get(key);
-    if (key === moved) entries.set(key, { key, section, position, pinned });
+    // Pinned rows are rendered separately. Keep their home section so the
+    // existing unpin action can return them there.
+    if (key === moved) entries.set(key, { key, section: pinned ? old?.section ?? null : section, position, pinned });
     else if (old?.position !== undefined || (!hosted && mixed)) {
       entries.set(key, { key, section: old?.section ?? null, position, pinned });
     }
