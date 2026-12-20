@@ -1,3 +1,4 @@
+import { editExcerpt } from "./edit-excerpt.js";
 import {
   ContextBudgetSnapshotSchema,
   ResumeWorkspaceSnapshotRefSchema,
@@ -78,6 +79,7 @@ export interface WorkflowItem {
   readonly command: string | null;
   readonly outputContent: string | null;
   readonly webSearchResults?: readonly WebSearchResult[];
+  readonly editExcerpt?: ReturnType<typeof editExcerpt>;
   readonly diffPreview: string | null;
   readonly additions: number | null;
   readonly deletions: number | null;
@@ -594,6 +596,7 @@ function handleToolCallEvent(
     return updateItem(projection, itemId, (item) => ({
       ...item,
       inputSummary: appendBounded(item.inputSummary, readTextPayload(payload)),
+      editExcerpt: item.toolName === "edit_file" ? editExcerpt(readRecord(payload.input) ?? {}) : undefined,
       ...mergeToolDetails(item, details),
     }));
   }
@@ -829,15 +832,14 @@ function readToolDetails(
   const metadata = readRecord(result?.metadata);
   const activity = readRecord(metadata?.activity) ?? metadata;
   return {
-    toolName: readBoundedString(display?.namespace, 120),
+    toolName: readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160),
     filePath:
       readBoundedString(input?.path, 500) ??
       readBoundedString(activity?.filePath, 500),
     command: readBoundedString(input?.command, 4_000),
-    outputContent: readBoundedString(
-      result?.content,
-      MAX_TOOL_OUTPUT_CONTENT_LENGTH,
-    ),
+    outputContent: typeof result?.content === "string" && result.content.length > 0
+      ? result.content.slice(0, MAX_TOOL_OUTPUT_CONTENT_LENGTH)
+      : readBoundedString(result?.output, MAX_TOOL_OUTPUT_CONTENT_LENGTH),
     diffPreview: readBoundedString(activity?.diffPreview, 16_000),
     additions: readFiniteNumber(activity?.additions),
     deletions: readFiniteNumber(activity?.deletions),

@@ -138,20 +138,27 @@ function enrichEditFromCanonicalTurnDiff(
   if (
     item.toolFamily !== "edit" ||
     !item.filePath ||
-    !turnDiff ||
-    item.diffPreview
+    item.status !== "completed"
   ) {
     return item;
   }
-  const index = editIndex(turnDiff);
-  const changedFile = index.byPath.get(item.filePath);
-  if (!changedFile) return item;
+  const index = turnDiff && editIndex(turnDiff);
+  const changedFile = index?.byPath.get(item.filePath);
+  if (!index || !changedFile) {
+    const excerpt = item.editExcerpt;
+    return !item.diffPreview && excerpt ? {
+      ...item,
+      diffPreview: excerpt.text,
+      additions: excerpt.replaceAll ? null : excerpt.additions,
+      deletions: excerpt.replaceAll ? null : excerpt.deletions,
+    } : item;
+  }
 
   return {
     ...item,
-    diffPreview: extractFilePatch(index, changedFile.path),
-    additions: item.additions ?? changedFile.additions,
-    deletions: item.deletions ?? changedFile.deletions,
+    diffPreview: extractFilePatch(index, changedFile.path) ?? item.diffPreview,
+    additions: changedFile.additions,
+    deletions: changedFile.deletions,
   };
 }
 
