@@ -234,6 +234,7 @@ export { harnessLabels, useCloudHarnessConnectionLoader } from "./harness/Harnes
 export { ControlledReasoningEffortPicker } from "./provider/ControlledReasoningEffortPicker.js";
 
 export { Welcome, CloudPending, BrowserSignIn } from "./account/Welcome.js";
+export { useCloudReviewSources } from "./workspace/CloudInspection.js";
 export { WorkspaceToolsPanel, type WorkspaceToolsPanelProps, type WorkspaceToolTab } from "./workspace/WorkspaceToolsPanel.js";
 export { createLauncherTab, changesTab, openWorkspaceTool, closeWorkspaceTool } from "./workspace/toolTabs.js";
 

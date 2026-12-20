@@ -1,10 +1,12 @@
 import { useCallback, useState } from "react";
+import { useCloudReviewSources } from "@legioncode/client-ui";
 import { DesktopReviewPresentation } from "@legioncode/client-ui/review";
 import { useGitReview } from "../../git/useGitReview";
 
 // Use Web's scoped review data and keep the full-screen commit flow separate.
 export function SidebarChanges({ open, toggle }: { open: boolean; toggle: () => void }) {
   const review = useGitReview();
+  const repositories = useCloudReviewSources(true);
   const { reviewSource: source, reviewFiles: files, selectedFile, selectFile, readTurnFile } = review;
   const live = source.kind === "live_git";
   const [collapsed, setCollapsed] = useState<string | null>(null);
@@ -27,6 +29,7 @@ export function SidebarChanges({ open, toggle }: { open: boolean; toggle: () => 
     <DesktopReviewPresentation
       controls={{ isReviewVisible: true, isChangesOpen: open, onToggleChanges: toggle }}
       scopeControls={{
+        repositories,
         value: live ? "git-changes" : "latest-turn",
         availableScopes: ["latest-turn", "git-changes"],
         onChange: scope => {
@@ -51,7 +54,7 @@ export function SidebarChanges({ open, toggle }: { open: boolean; toggle: () => 
       onRefresh={live ? refresh : undefined}
       onRetry={(live && error) || (review.diffError && selectedFile) ? refresh : undefined}
       missingDiffLabel={review.diffError || (review.diffLoading ? "Loading changes…" : "Diff unavailable")}
-      emptyLabel={live ? "No uncommitted changes." : "No saved changes in this reply."}
+      emptyLabel={live ? "No uncommitted changes." : repositories?.emptyLabel ?? "No saved changes in this reply."}
     />
   </div>;
 }

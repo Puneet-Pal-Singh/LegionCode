@@ -1,6 +1,6 @@
 import { DesktopCheckoutFiles, type HostedCheckout } from "./DesktopCheckoutFiles";
 import { createDiffContentReader } from "@repo/shared-types";
-import { useEnvironmentTab, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
+import { useCloudReviewSources, useEnvironmentTab, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
@@ -36,6 +36,7 @@ export function DesktopHostedRightPanel({
 }: DesktopHostedRightPanelProps) {
   const { tabs, activeId, selectTab, closeTab, addTab, openTool, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } = useDesktopSidebarTabs(Boolean(review));
   const environment = useEnvironmentTab(openTool);
+  const repositories = useCloudReviewSources(visible && activeId === "changes");
   const openFiles = checkout ? () => openTool({ id: "files", kind: "files", title: "Files" }) : undefined;
   const [changesOpen, setChangesOpen] = useState(true);
   const [selection, setSelection] = useState<{ review: DesktopHostedReviewTurn; path: string } | null>(null);
@@ -81,7 +82,7 @@ export function DesktopHostedRightPanel({
   const readError = result?.status === "error";
 
   const message = !review ? "Select a settled reply to review its saved changes."
-    : review.error ?? (review.files.length === 0 ? "No saved changes in this reply." : undefined);
+    : review.error ?? (review.files.length === 0 ? repositories?.emptyLabel ?? "No saved changes in this reply." : undefined);
   const selectPath = (path: string | null) => {
     if (path === null) { setSelection(null); return; }
     const source = current.current;
@@ -99,12 +100,13 @@ export function DesktopHostedRightPanel({
     onToggleFiles: () => setChangesOpen((open) => !open),
   };
   const content = (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
     {savedCommit}
     <DesktopReviewPresentation
       key={review?.turnId}
       controls={controls}
       scopeControls={{
+        repositories,
         value: selectedTurn ? "turn-diff" : "latest-turn",
         availableScopes: selectedTurn ? ["latest-turn", "turn-diff"] : ["latest-turn"],
         onChange: (scope) => { if (scope === "latest-turn") onLatestTurn(); },

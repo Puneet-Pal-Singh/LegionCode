@@ -18,6 +18,7 @@ export interface DesktopReviewScopeControls {
   value: DesktopReviewSource;
   onChange: (scope: DesktopReviewSource) => void;
   availableScopes: readonly DesktopReviewSource[];
+  repositories?: { names: readonly string[]; open: (index: number) => void };
   labels?: Partial<Record<DesktopReviewSource, string>>;
 }
 
@@ -89,11 +90,19 @@ export function DesktopChangesToolbar({
   return (
     <div className="desktop-changes-toolbar">
       <div className="desktop-changes-source">
-        {scope.availableScopes.length > 1 ? (
+        {scope.availableScopes.length > 1 || scope.repositories ? (
           <label>
             <select aria-label="Changes source" value={scope.value}
-              onChange={(event) => scope.onChange(event.target.value as DesktopReviewSource)}>
+              onChange={(event) => {
+                const value = event.target.value;
+                const source = scope.availableScopes.find(key => key === value);
+                if (source) scope.onChange(source);
+                else scope.repositories?.open(Number(value));
+              }}>
               {scope.availableScopes.map((key) => <option key={key} value={key}>{scope.labels?.[key] ?? sourceLabels[key]}</option>)}
+              {scope.repositories && <optgroup label="Cloud repositories">
+                {scope.repositories.names.map((name, index) => <option key={name} value={index}>{name}</option>)}
+              </optgroup>}
             </select>
             <ChevronDown size={13} aria-hidden="true" />
           </label>
