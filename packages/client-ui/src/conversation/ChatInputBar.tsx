@@ -203,9 +203,11 @@ function ChatInputBarView({
   const [hasSelection, setHasSelection] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const followUpRequest = useRef<symbol | null>(null);
+  const [unconfirmedFollowUp, setUnconfirmedFollowUp] = useState(false);
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   useLayoutEffect(() => {
     followUpRequest.current = null;
+    setUnconfirmedFollowUp(false);
     setSendingFollowUp(false);
   }, [sessionId]);
   const unavailableDescriptionId = useId();
@@ -417,9 +419,8 @@ function ChatInputBarView({
         onCompact?.();
         return;
       }
-      if (isComposerActiveRun && (!onFollowUpSubmit || hasReviewComments))
-        return;
       e.preventDefault();
+      if (isComposerActiveRun && (!onFollowUpSubmit || hasReviewComments)) return;
       if (
         !isComposerActiveRun &&
         input.trim() === "/compact" &&
@@ -445,6 +446,7 @@ function ChatInputBarView({
     }
     // Hold the send slot through acknowledgement, including image-only
     // submissions where detaching the preview immediately empties the draft.
+    setUnconfirmedFollowUp(false);
     const request = delivery ? Symbol() : null;
     if (request) {
       followUpRequest.current = request;
@@ -461,6 +463,9 @@ function ChatInputBarView({
       const submitted = delivery
         ? await onFollowUpSubmit?.(attachments, delivery)
         : await onSubmit(attachments);
+      if (request && followUpRequest.current === request && submitted === false) {
+        setUnconfirmedFollowUp(true);
+      }
       if (detachedImages.length > 0) {
         imageDraft.settleDetached(detachedImages, submitted !== false);
       }
@@ -830,6 +835,7 @@ function ChatInputBarView({
               // A native dialog can restore focus during React cleanup without delivering onFocus.
               setIsFocused(e.currentTarget === document.activeElement);
               setHasSelection(e.currentTarget.selectionStart !== e.currentTarget.selectionEnd);
+              setUnconfirmedFollowUp(false);
               onChange(e.target.value);
               setCursorPosition(
                 e.target.selectionStart ?? e.target.value.length,
@@ -879,6 +885,15 @@ function ChatInputBarView({
             </div>
           ) : null}
 
+          {unconfirmedFollowUp && (hasInput || hasImageAttachments) ? (
+            <p role="alert" className="mt-2 text-xs text-amber-200">
+              Follow-up delivery unconfirmed. Check the chat and queue before sending again.
+            </p>
+          ) : sendingFollowUp ? (
+            <p role="status" className="mt-2 text-xs text-zinc-400">Sending follow-up…</p>
+          ) : isComposerActiveRun && !onFollowUpSubmit && canSubmit && !visibleUnavailableReason && !hasReviewComments ? (
+            <p role="status" className="mt-2 text-xs text-zinc-400">Waiting for task status. Your draft hasn’t been sent.</p>
+          ) : null}
           {imageDraft.isReading && (
             <p role="status" className="mt-2 text-xs text-zinc-400">Preparing images…</p>
           )}

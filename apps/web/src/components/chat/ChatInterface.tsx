@@ -225,15 +225,18 @@ export function ChatInterface({
     activeTurn.isActive ||
     activeTurn.isTransportPending ||
     awaitingCanonicalLifecycle;
+  // A reservation can be stopped before it has a runtime to accept follow-ups.
+  const acceptingFollowUps = activeRunLoading && activeTurn.hasReplay && !activeTurn.isTerminal &&
+    lifecycleProjection?.turnId === conversationScope?.turnId;
   const activeQueueTarget = useMemo(
     () =>
-      activeRunLoading && conversationScope
+      acceptingFollowUps && conversationScope
         ? {
             turnId: conversationScope.turnId,
             runAttemptId: conversationScope.runAttemptId,
           }
         : null,
-    [activeRunLoading, conversationScope],
+    [acceptingFollowUps, conversationScope],
   );
   const queue = useThreadInputQueue(
     conversationScope ?? null,
@@ -580,7 +583,7 @@ export function ChatInterface({
           : submitComposer(attachments, delivery)
       }
       onFollowUpSubmit={
-        conversationScope && !mutationUnavailableReason
+        acceptingFollowUps && conversationScope && !mutationUnavailableReason
           ? (attachments, delivery) => submitFollowUp(attachments, delivery)
           : undefined
       }
