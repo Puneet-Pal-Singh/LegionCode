@@ -10,13 +10,11 @@ import { constants } from "node:fs";
 import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import { basename, isAbsolute } from "node:path";
 
-import {
-  GIT_IDENTITY_CHANGED,
-  isLegacyGitMismatch,
-  type LocalPersistence,
-  type LocalFilesystemWorkspaceIdentity,
-  type LocalFolderAnchor,
-  type StoredLocalWorkspaceGrant,
+import type {
+  LocalPersistence,
+  LocalFilesystemWorkspaceIdentity,
+  LocalFolderAnchor,
+  StoredLocalWorkspaceGrant,
 } from "@repo/event-store/local";
 import {
   GrantLocalWorkspaceRequestSchema,
@@ -163,7 +161,7 @@ export class LocalWorkspaceService {
     if (!this.profileAnchor) return retained;
     let refresh = false;
     for (const stored of retained) {
-      if (!isLegacyGitMismatch(stored)) continue;
+      if (!this.workspaceGrants.isLegacyGitMismatch(stored)) continue;
       const id = stored.grant.workspaceId;
       const generation = this.generationFor(id);
       if (generation.checkedLegacyMismatch && !generation.remount) continue;
@@ -572,7 +570,8 @@ export class LocalWorkspaceService {
   private async readRemountedGrant(workspaceId: WorkspaceId, generation: WorkspaceGeneration) {
     const stored = await this.workspaceGrants.read(workspaceId);
     if (!stored || stored.version === 1 || !this.profileAnchor) return stored;
-    let expected = await remountCandidate(stored, this.profileAnchor);
+    const legacyMismatch = this.workspaceGrants.isLegacyGitMismatch(stored);
+    let expected = await remountCandidate(stored, this.profileAnchor, legacyMismatch);
     if (!expected) return stored;
     if (stored.version === 2 && !stored.profileAnchor &&
         await this.workspaceGrants.findKnownWorkspaceId(stored.gitMetadataIdentity) !== workspaceId) return stored;
@@ -585,7 +584,7 @@ export class LocalWorkspaceService {
         if (expected.version === 2) {
           const identity = parseNativeGitMetadataIdentity(expected.gitMetadataIdentity);
           await this.assertIdentity(pin, identity);
-          if (isLegacyGitMismatch(stored)) {
+          if (legacyMismatch) {
             const { repoRoot, probe } = await this.readRepository(path, generation, signal, pin);
             if (repoRoot !== path) return stored;
             await this.assertIdentity(pin, identity);
@@ -748,7 +747,7 @@ export class LocalWorkspaceService {
     expected: NativeGitMetadataIdentity,
   ): Promise<void> {
     if ((await this.inspectIdentity(pin)) !== expected)
-      throw new WorkspaceIdentityChanged(GIT_IDENTITY_CHANGED);
+      throw new WorkspaceIdentityChanged(this.workspaceGrants.gitIdentityChangedReason);
   }
 
   private async requireRegrant(
