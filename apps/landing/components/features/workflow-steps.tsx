@@ -4,24 +4,29 @@ import {
   ChevronDown,
   GitPullRequest,
   Paperclip,
-  Plus,
+  ShieldCheck,
 } from "lucide-react";
 
 const steps = [
   {
-    title: "Start with a task",
-    copy: "Pick a branch, attach the files that matter, and tell the agent what to build.",
-    slug: "quickstart",
+    title: "Give the agent context",
+    copy: "Start from a branch and attach a trace, a screenshot or the files behind a bug.",
+    slug: "parallel-tasks",
     visual: (
       <div className="w-full rounded-2xl border border-white/15 bg-[#101011] p-4">
         <div className="mb-3 flex items-center gap-2 text-xs text-zinc-400">
           <Paperclip size={13} />
-          export.ts
+          payments.ts
         </div>
-        <p>Fix CSV exports for names that contain commas.</p>
+        <p>
+          A retry after a timeout charged this order twice. Trace both
+          deliveries and fix the worker.
+        </p>
         <div className="mt-4 flex items-center gap-2 text-xs text-zinc-300">
-          <Plus size={15} /> GPT-5 <ChevronDown size={13} />
-          <span className="ml-auto">Supervised</span>
+          <ShieldCheck size={15} /> Approve for me
+          <span className="ml-auto flex items-center gap-1">
+            GPT-6.3 Astra <ChevronDown size={13} />
+          </span>
         </div>
       </div>
     ),
@@ -34,14 +39,14 @@ const steps = [
       <div className="w-full space-y-3">
         <p className="flex items-center gap-2 text-zinc-400">
           <Check size={14} /> Edited{" "}
-          <span className="text-white">export.ts</span>
+          <span className="text-white">payments.ts</span>
         </p>
         <p className="flex items-center gap-2 text-zinc-400">
           <Check size={14} /> Ran{" "}
-          <code className="text-xs text-white">pnpm lint</code>
+          <code className="text-xs text-white">pnpm replay:payment</code>
         </p>
         <div className="rounded-xl border border-white/10 bg-[#101011] px-3 py-2.5">
-          <p>Handle double quotes, too.</p>
+          <p>Replay the retry on a second worker after a restart.</p>
           <div className="mt-2 flex justify-end gap-2 text-xs">
             <span className="px-2 py-1 text-zinc-400">Queue</span>
             <span className="rounded-md bg-white px-2 py-1 text-black">
@@ -60,14 +65,14 @@ const steps = [
       <div className="w-full overflow-hidden rounded-xl border border-white/15 bg-[#101011]">
         <div className="flex gap-2 p-3 text-xs">
           <ChevronDown size={14} />
-          export.ts <span className="ml-auto text-emerald-400">+1</span>
+          payments.ts <span className="ml-auto text-emerald-400">+1</span>
           <span className="text-red-400">−1</span>
         </div>
-        <p className="bg-red-400/10 px-3 py-1 font-mono text-xs text-rose-300">
-          − row.join(&quot;,&quot;)
+        <p className="bg-red-400/10 px-3 py-1 break-words font-mono text-xs text-rose-300">
+          − await charge(amount)
         </p>
-        <p className="bg-emerald-400/10 px-3 py-1 font-mono text-xs text-emerald-300">
-          + row.map(quote).join(&quot;,&quot;)
+        <p className="bg-emerald-400/10 px-3 py-1 break-words font-mono text-xs text-emerald-300">
+          + await charge(amount, &#123; idempotencyKey &#125;)
         </p>
         <div className="flex items-center gap-2 p-3 text-xs">
           <GitPullRequest size={14} />
@@ -81,7 +86,7 @@ const steps = [
 export default function WorkflowSteps() {
   return (
     <section id="workflow" className="border-t border-white/10 py-16 lg:py-28">
-      <h2 className="text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
+      <h2 className="text-balance text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
         From prompt to pull request
       </h2>
       <div className="mt-10 grid gap-10 lg:grid-cols-3 lg:gap-5">
@@ -89,7 +94,7 @@ export default function WorkflowSteps() {
           <a key={slug} href={`/docs/${slug}/`} className="group">
             <div
               aria-hidden
-              className="flex h-56 items-center justify-center rounded-2xl border border-white/10 bg-zinc-950 p-6 text-sm text-zinc-200 transition-colors group-hover:border-white/30 sm:p-9 lg:p-6 xl:p-9"
+              className="flex min-h-64 items-center justify-center rounded-2xl border border-white/10 bg-zinc-950 p-6 text-sm text-zinc-200 transition-colors group-hover:border-white/30 sm:p-9 lg:p-5 xl:p-7"
             >
               {visual}
             </div>

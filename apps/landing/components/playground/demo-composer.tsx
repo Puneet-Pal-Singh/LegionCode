@@ -169,6 +169,7 @@ export default function DemoComposer({
             setShowExamples(false);
           }}
           onKeyDown={(event) => {
+            if (event.key === "Escape") setShowFiles(false);
             if (
               event.key === "Enter" &&
               !event.shiftKey &&
