@@ -1,6 +1,6 @@
 import {
   parseNativeProviderBindingForAdmission,
-  type CredentialConnectionStore,
+  type PostgresCredentialStore,
   type NativeProviderBinding,
   type NativeProviderBindingScope,
 } from "@repo/persistence";
@@ -29,12 +29,12 @@ interface NativeProviderRuntimeCredential {
 /** Acquire only the admitted payer and material version, never current defaults. */
 export class NativeProviderCredentialResolver {
   private readonly binding: NativeProviderBinding;
-  private readonly credentials: Pick<CredentialConnectionStore, "acquireConnection">;
+  private readonly credentials: Pick<PostgresCredentialStore, "acquireConnection" | "ownsActiveWorkspacePair">;
   private readonly env: Env;
 
   constructor(options: {
     readonly context: NativeProviderCredentialContext;
-    readonly credentials: Pick<CredentialConnectionStore, "acquireConnection">;
+    readonly credentials: Pick<PostgresCredentialStore, "acquireConnection" | "ownsActiveWorkspacePair">;
     readonly env: Env;
   }) {
     const binding = parseNativeProviderBindingForAdmission(options.context.binding, options.context.scope);
@@ -59,11 +59,16 @@ export class NativeProviderCredentialResolver {
       const material = await acquireNativeAxisMaterial(this.env, binding.materialFingerprint);
       return { apiKey: material.apiKey };
     }
+    const origin = binding.accountDefaultOrigin;
+    if (origin !== undefined && !await this.credentials.ownsActiveWorkspacePair(origin))
+      throw unavailable();
     const acquired = await this.credentials.acquireConnection(binding.credential);
     if (!acquired) throw unavailable();
     const { record } = acquired;
     const expected = binding.credential;
-    if (record.userId !== binding.scope.userId || record.workspaceId !== binding.scope.workspaceId ||
+    if (origin !== undefined && (!record.isDefault || record.connectionConfig))
+      throw unavailable();
+    if (record.userId !== binding.scope.userId || record.workspaceId !== (origin ?? binding.scope.workspaceId) ||
         record.providerId !== binding.providerId || record.credentialId !== expected.connectionId ||
         record.authOwnerGeneration !== expected.ownerGeneration || record.tokenMaterialVersion !== expected.tokenMaterialVersion ||
         record.status !== "connected" || record.deletedAt !== null || record.refreshClaimId !== null ||
