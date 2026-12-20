@@ -1,6 +1,7 @@
 import { DesktopFileView } from "@legioncode/client-ui/files";
 import type { ArtifactOpenHandler } from "@legioncode/client-ui";
 import { createContext, useContext, useState, useMemo, createRef, type ReactNode, type RefObject } from "react";
+import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
 
 export type SavedRead = {
   kind: "file";
@@ -44,6 +45,7 @@ export const useDesktopSavedRead = () => useContext(ReadContext);
 export function SavedReadView({ file, openFiles }: { file: SavedRead; openFiles?: () => void }) {
   const [filesOpen, setFilesOpen] = useState(false);
   return <DesktopFileView
+    primaryFileActions={<DesktopFileOpenActions key={file.path} preview={file} />}
     selectedFile={{ path: file.path, content: file.content, startingLineNumber: file.start }}
     isLoading={false} filesOpen={filesOpen}
     onToggleFiles={openFiles ?? (() => setFilesOpen(value => !value))}

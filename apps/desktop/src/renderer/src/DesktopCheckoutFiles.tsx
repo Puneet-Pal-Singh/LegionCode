@@ -2,6 +2,7 @@ import { DesktopFileView, DesktopVirtualFileTree } from "@legioncode/client-ui/f
 import type { FileExplorerReadPort } from "@legioncode/client-ui";
 import { AppServerClientError, parseReadFileOutput, type AppServerClient, type ConversationScope } from "@legioncode/sdk";
 import { useCallback, useEffect, useState } from "react";
+import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
 
 export type HostedCheckout = { client: AppServerClient; scope: ConversationScope };
 type FileRead = { path: string; content: string; startingLineNumber: number; isBinary: boolean } | { path: string; error: string };
@@ -52,6 +53,7 @@ export function DesktopCheckoutFiles({ client, scope }: HostedCheckout) {
   const current = file?.path === path ? file : null;
   const ready = current && "content" in current ? current : null;
   return <DesktopFileView selectedFile={ready && !ready.isBinary ? ready : null}
+    primaryFileActions={ready && !ready.isBinary ? <DesktopFileOpenActions key={ready.path} preview={ready} /> : undefined}
     pathOverride={path ?? undefined} isLoading={Boolean(path && !current)}
     isBinary={ready?.isBinary} error={current && "error" in current ? current.error : null}
     filesOpen={open} onToggleFiles={() => setOpen(value => !value)}
