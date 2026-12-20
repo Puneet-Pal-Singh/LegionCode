@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import {
   buildActiveWorkflowTrace,
+  checkoutGitCommand,
   toolIntegrationName,
   buildSegmentTitle,
   type ToolActivitySegment,
@@ -534,6 +535,12 @@ function InlineShellOutput({ item }: { item: WorkflowItem }) {
 }
 
 function resolveItemLabel(item: WorkflowItem): string {
+  const git = checkoutGitCommand(item);
+  if (git) {
+    if (item.status === "active") return `Running ${git}`;
+    if (item.status === "completed") return `Ran ${git}`;
+    return `${git} · ${item.status}`;
+  }
   const target = item.filePath && item.status === "completed" ? fileName(item.filePath) : item.filePath ?? item.inputSummary;
   const integration = toolIntegrationName(item);
   if (integration) {
@@ -591,6 +598,7 @@ function WorkflowStatusIcon({ item }: { item: WorkflowItem }) {
 
 function toolIcon(item?: WorkflowItem): LucideIcon {
   if (item?.toolName === "list_files") return Folder;
+  if (item && checkoutGitCommand(item)) return SquareTerminal;
   const integration = item && toolIntegrationName(item);
   if (integration === "GitHub") return Github;
   if (integration === "Cloud Environment") return Cloud;

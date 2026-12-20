@@ -203,6 +203,15 @@ function deriveFamilyLabels(children: readonly WorkflowItem[]): readonly string[
   return [...labels];
 }
 
+// These native reads use Git in the checkout. Keep their structured results
+// and permission model, but count them alongside other commands in the timeline.
+export function checkoutGitCommand(item: WorkflowItem): string | null {
+  if (item.toolFamily !== "git") return null;
+  if (item.toolName === "git_status") return "git status";
+  if (item.toolName === "git_diff") return "git diff";
+  return null;
+}
+
 function getItemFamilyLabel(item: WorkflowItem): string {
   switch (item.kind) {
     case "context_compaction":
@@ -215,6 +224,7 @@ function getItemFamilyLabel(item: WorkflowItem): string {
   if (isToolItem(item) && item.status !== "completed" && item.status !== "active") return item.status;
   if (item.toolName === "multi_edit") return "multi_edit";
   if (toolIntegrationName(item)) return "integration";
+  if (checkoutGitCommand(item)) return "shell";
   if (item.toolName === "list_files") return "list";
   return item.toolFamily ?? "tool calls";
 }
