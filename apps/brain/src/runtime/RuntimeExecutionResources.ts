@@ -350,6 +350,7 @@ async function prepareOwnedRuntimeResources(
         },
         approvalGrants: new BrainApprovalGrantReader(env),
         gitSnapshots: snapshots,
+        ownsNativeCommands: native,
         createTurnArtifactPort: ({ run, turnId, runAttemptId }) => {
           if (
             run.id !== runId ||

@@ -5,7 +5,7 @@ import { webSearchDefinition } from "./WebSearchTool.js";
 
 // Per-turn only. Keep the provider and authorization views in sync while the
 // capability manifest retains the fixed upper bound for this Build.
-export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[]) {
+export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[], ownsNativeCommands = false) {
   const capabilities = [
     ...webSearchDefinition.requiredBackendCapabilities,
     ...discoveryDefinition.requiredBackendCapabilities,
@@ -16,6 +16,7 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>, reque
   for (const [id, tool] of Object.entries(eligible)) {
     const definition = getCodingToolDefinition(id);
     if (!definition || definition.permission.mode === "deny") continue;
+    if (definition.sandboxClass === "shell" && !ownsNativeCommands) continue;
     if (definition.sandboxClass === "network" ||
         (definition.sandboxClass === "git" && definition.permission.mode === "approval_required")) {
       // Hosted runs may start with an empty provider record before tool selection.

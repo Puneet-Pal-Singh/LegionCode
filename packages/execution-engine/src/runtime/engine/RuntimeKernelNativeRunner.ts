@@ -321,7 +321,7 @@ export class RuntimeKernelNativeRunner {
     }
     const requested = input.tools && Object.keys(input.tools);
     const buildTools = input.workspace && !planMode
-      ? selectHostedBuildTools(input.input.metadata, requested)
+      ? selectHostedBuildTools(input.input.metadata, requested, this.dependencies.ownsNativeCommands === true)
       : undefined;
     const runtimeTools = repositoryPlan ? planTools() : buildTools?.tools ?? {};
     const availableToolIds = buildTools?.available ?? new Set(Object.keys(runtimeTools));
