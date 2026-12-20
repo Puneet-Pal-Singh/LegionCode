@@ -75,6 +75,7 @@ export { PendingWorkflowSurface } from "./conversation/workflow/PendingWorkflowS
 export { QuestionDock, hasPendingQuestion } from "./conversation/approval/QuestionDock.js";
 export { ApprovalDock } from "./conversation/approval/ApprovalDock.js";
 export { getDisplayedApprovalDecisions } from "./conversation/approval/approvalDecisions.js";
+export { TurnControls } from "./conversation/TurnControls.js";
 export { ChatInputBar, type ChatInputBarProps } from "./conversation/ChatInputBar.js";
 export { useHostedNativeConversation } from "./conversation/hosted/useHostedNativeConversation.js";
 export { captureHostedNativeDraft, HostedFirstTurnRepositoryMismatchError } from "./conversation/hosted/hostedNativeConversation.js";

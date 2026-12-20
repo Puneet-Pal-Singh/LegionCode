@@ -1,3 +1,5 @@
+import { LivePermissionControl, useTurnControls } from "./TurnControls.js";
+import { createPortal } from "react-dom";
 import { useSummaryComposer } from "../workspace/SummaryContent.js";
 import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
 import { ComposerSuggestions } from "./ComposerSuggestions.js";
@@ -249,6 +251,7 @@ function ChatInputBarView({
     (attachmentsAvailable || !hasImageAttachments);
   const canSubmit = submissionAvailable && (hasInput || hasReviewComments || hasImageAttachments || hasDraftContent);
   const shouldShowStop = canStop && onStop !== undefined;
+  const controls = useTurnControls();
   const isComposerActiveRun = isLoading || canStop || shouldShowStop;
   const canSendMessage = canSubmit && !isComposerActiveRun;
   const modifierShortcutLabel =
@@ -931,7 +934,11 @@ function ChatInputBarView({
                 {renderModelPicker(() => showSwitchWarning(IDLE_SWITCH_WARNING))}
               </ComposerSnapshot.Provider>
             )}
-            permissionControl={
+            permissionControl={controls?.owner ? (() => {
+              const live = <LivePermissionControl key={JSON.stringify(controls.owner.scope)}
+                owner={controls.owner} availableModes={availablePermissionModes} />;
+              return controls.dock ? createPortal(live, controls.dock) : live;
+            })() : (
               <ChatComposerPermissionControl
                 key={sessionId}
                 value={permissionMode}
@@ -940,7 +947,7 @@ function ChatInputBarView({
                 onChange={onPermissionModeChange}
                 disabled={isComposerActiveRun || isHidden}
               />
-            }
+            )}
             planControl={isPlanMode ? (
               <button
                 type="button"

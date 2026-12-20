@@ -1,3 +1,4 @@
+import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
 import {
   ApprovalDock,
@@ -452,7 +453,9 @@ export function DesktopHostedConversation({
     } : null}
     continuation={continuation}
     canStopPendingTurn={active && controller.canStop}
-    renderComposer={(layout) => <>
+    renderComposer={(layout) => <TurnControls client={client} scope={active && mutationsAllowed &&
+      session.mode !== "plan" && !controller.recoveryRequired && projection && !projection.terminal &&
+      projection.turnId === controller.scope?.turnId ? controller.scope : null}>
       {controller.recoveryRequired ? <ChatErrorNotice
         message="The Cloud worker disconnected. This task was not restarted."
         remediation="Use Stop to cancel this attempt. Refresh checks its status without repeating work."
@@ -488,7 +491,7 @@ export function DesktopHostedConversation({
       <div hidden={composerHidden}>
         {renderComposer({ layout, controller, composerHidden, ...queue })}
       </div>
-    </>}
+    </TurnControls>}
     debugPanel={<>{controller.historicalReplayError ? <ChatErrorNotice
       message={controller.historicalReplayError}
       remediation="An earlier saved workflow could not be loaded."
