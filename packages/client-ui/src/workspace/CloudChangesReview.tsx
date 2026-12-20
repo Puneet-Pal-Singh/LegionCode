@@ -37,9 +37,10 @@ function reviewFiles(result?: Changes) {
   return { files, patches };
 }
 
-export default function CloudChangesReview({ name, result, error, base, changeBase, refresh }: {
+export default function CloudChangesReview({ name, result, saved, error, base, changeBase, refresh }: {
   name: string;
   result?: Changes;
+  saved: boolean;
   error: string;
   base: Base;
   changeBase: (base: Base) => void;
@@ -58,7 +59,12 @@ export default function CloudChangesReview({ name, result, error, base, changeBa
   return <div className="min-h-0 flex-1">
     <DesktopReviewPresentation
       controls={{ isChangesOpen: tree, onToggleChanges: () => setTree(value => !value), isReviewVisible: true }}
-      scopeControls={{
+      scopeControls={saved ? {
+        value: "branch-changes",
+        availableScopes: ["branch-changes"],
+        labels: { "branch-changes": "Saved draft" },
+        onChange: () => {},
+      } : {
         value: base === "head" ? "git-changes" : "branch-changes",
         availableScopes: ["branch-changes", "git-changes"],
         labels: { "branch-changes": "Since checkout" },
@@ -70,7 +76,7 @@ export default function CloudChangesReview({ name, result, error, base, changeBa
       files={files} selectedFile={selected} onSelectFile={file => select(file?.path ?? null)}
       diff={selected ? patches.get(selected.path) : null}
       getSearchPatches={search}
-      onRefresh={refresh}
+      onRefresh={saved ? undefined : refresh}
       truncated={result?.truncated}
       message={message} error={Boolean(error)} onRetry={error ? refresh : undefined}
       emptyLabel={result?.truncated ? "Diff incomplete" : "No file changes yet"}

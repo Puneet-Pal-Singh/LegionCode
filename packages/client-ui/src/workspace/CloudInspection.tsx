@@ -171,6 +171,7 @@ function Review({inspect, index, name, remember, live}: {
   const [base, setBase] = useState<"start" | "head">("start");
   const [revision, refresh] = useState(0);
   const [result, show] = useState<Changes>();
+  const [saved, showSaved] = useState<Changes>();
   const [error, fail] = useState("");
   useEffect(() => {
     let active = true;
@@ -184,8 +185,10 @@ function Review({inspect, index, name, remember, live}: {
     return () => { active = false; };
   }, [inspect, index, base, revision, remember]);
   return <Suspense fallback={<p role="status" className="m-auto text-sm text-zinc-400">Loading review…</p>}>
-    {live && <PrivateReview inspect={inspect} index={index} changes={base === "start" ? result : undefined} />}
-    <ChangesReview name={name} result={result} error={error} base={base}
+    {live && <PrivateReview inspect={inspect} index={index} changes={base === "start" ? result : undefined}
+      showingSaved={Boolean(saved)} onShowSaved={showSaved} />}
+    <ChangesReview key={saved ? "saved" : base} name={name} result={saved ?? result}
+      saved={Boolean(saved)} error={saved ? "" : error} base={base}
       changeBase={setBase} refresh={() => refresh(value => value + 1)} />
   </Suspense>;
 }

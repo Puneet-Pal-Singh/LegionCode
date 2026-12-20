@@ -8,8 +8,10 @@ type Changes = Extract<CloudInspectionResult, { kind: "changes" }>;
 type Draft = Extract<CloudInspectionResult, { kind: "review" }>["draft"];
 const field = "mt-1 w-full rounded-xl border border-white/10 bg-black/20 p-3 focus:border-blue-400";
 
-export function PrivateReview({ inspect, index, changes }: {
+export function PrivateReview({ inspect, index, changes, showingSaved, onShowSaved }: {
   inspect: Inspect; index: number; changes?: Changes;
+  showingSaved: boolean;
+  onShowSaved: (changes?: Changes) => void;
 }) {
   const [draft, setDraft] = useState<Draft>();
   const [open, show] = useState(false);
@@ -50,6 +52,10 @@ export function PrivateReview({ inspect, index, changes }: {
   return <div className="flex items-center gap-3 border-b border-white/10 px-4 py-2 text-xs">
     <GitPullRequestDraft size={16} />
     <span className="flex-1 truncate">{draft?.title ?? "Private to this chat"}</span>
+    {draft && <button type="button" className="hover:underline" aria-pressed={showingSaved}
+      onClick={() => onShowSaved(showingSaved ? undefined : draft.changes)}>
+      {showingSaved ? "Back to checkout" : "Show saved diff"}
+    </button>}
     <button type="button" className="rounded-full bg-white/10 px-3 py-2 hover:bg-white/20"
       onClick={() => show(true)}>{draft ? "View private draft" : "Draft PR"}</button>
     {open && <EnvironmentDialog title={draft ? "Private PR draft" : "Draft a private PR"} width={800}
