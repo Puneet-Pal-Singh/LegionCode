@@ -8,7 +8,7 @@ import {
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
 import { DesktopProjectSidebar } from "./DesktopProjectNavigation";
-import { RunIdSchema } from "@legioncode/sdk";
+import { RunIdSchema, sameConversationScope, type ConversationScope } from "@legioncode/sdk";
 import type { HostedSessionPullRequestsResponse } from "@repo/platform-protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BYOKResolution } from "@repo/shared-types";
@@ -21,7 +21,7 @@ import {
   DesktopHostedConversation, useDesktopHostedSavedReviewCustody, type DesktopHostedReviewTurn,
 } from "./DesktopHostedConversation";
 import { DesktopHostedRightPanel } from "./DesktopHostedRightPanel";
-import { useDesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
+import { boundScope, useDesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
 import { DesktopHostedSettingsDialog } from "./DesktopHostedSettingsDialog";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopHostedComposerHandoff } from "./useDesktopHostedComposerHandoff";
@@ -305,7 +305,13 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const manageModels = () => setSettings("models");
   const metadataReads = useRef<{ owner: string | null; seen: Set<string> }>({ owner: accountKey, seen: new Set() });
   if (metadataReads.current.owner !== accountKey) metadataReads.current = { owner: accountKey, seen: new Set() };
+  const [checkout, setCheckout] = useState<{ view: object; scope: ConversationScope } | null>(null);
   const observe = useCallback((controller: Parameters<typeof handoff.observe>[0] | null) => {
+    const scope = actualSession && !actualSession.archivedAt ? boundScope(controller, actualSession) : null;
+    setCheckout(previous => scope && scope.runId === runId
+      ? previous?.view === reviewView && sameConversationScope(previous.scope, scope)
+        ? previous : { view: reviewView, scope }
+      : null);
     if (!controller || !actualSession) return;
     handoff.observe(controller, actualSession);
     const projection = controller.activeProjection;
@@ -314,7 +320,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     if (metadataReads.current.owner !== accountKey || metadataReads.current.seen.has(key)) return;
     metadataReads.current.seen.add(key);
     void sessions.reload();
-  }, [handoff.observe, actualSession, accountKey, sessions.reload]);
+  }, [handoff.observe, actualSession, accountKey, sessions.reload, reviewView, runId]);
   const cloudError = sessions.error ?? (sidebarOpen ? null : actionError);
 
   return <>
@@ -361,6 +367,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           {!rightOpen ? <WorkspaceReviewControls onToggleRightSidebar={() => setRightOpen(true)} /> : null}
         </>} />}
         rightPanel={active ? <DesktopHostedRightPanel browserDraft={browserDrafts.draft} browserImageDraft={binding ? imageDraft : undefined} review={summaryReview} selectedTurn={selectedReview !== null}
+          checkout={workspaceClient && checkout?.view === reviewView ? { client: workspaceClient, scope: checkout.scope } : null}
           onLatestTurn={() => setReview(null)} visible={rightOpen}
           onClose={() => setRightOpen(false)}
           onShow={() => setRightOpen(true)}

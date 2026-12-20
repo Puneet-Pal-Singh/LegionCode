@@ -73,7 +73,7 @@ export interface DesktopHostedInputQueueControls {
   readonly onFollowUpSubmit: (draft: HostedNativeDraft, selection: BYOKResolution, delivery: Delivery) => Promise<boolean>;
 }
 
-function boundScope(controller: DesktopHostedConversationController | null, session: HostedSession): ConversationScope | null {
+export function boundScope(controller: DesktopHostedConversationController | null, session: HostedSession): ConversationScope | null {
   const scope = controller?.scope;
   const context = controller?.workspaceContext;
   if (!scope || !context || scope.sessionId !== session.id || context.sessionId !== session.id ||

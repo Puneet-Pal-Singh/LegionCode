@@ -13,7 +13,7 @@ export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, search
   listFiles: FileExplorerReadPort;
   query: string;
   onQueryChange: (query: string) => void;
-  searchResults: ReactNode;
+  searchResults?: ReactNode;
   onFileClick: (path: string) => void;
 }) {
   const entries = useRef(new Map<string, FileExplorerEntry>());
@@ -42,6 +42,12 @@ export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, search
       return left.basename.localeCompare(right.basename, undefined, { numeric: true });
     },
   });
+  // Local workspaces provide full-text search. Cloud can filter only the
+  // entries already listed under the selected checkout lease.
+  const filterLoaded = searchResults === undefined;
+  useEffect(() => {
+    if (filterLoaded) model.setSearch(query.trim() || null);
+  }, [filterLoaded, model, query]);
   const [loadedDirectories, setLoadedDirectories] = useState<string[]>([]);
   const [rootState, setRootState] = useState<"loading" | "empty" | "ready">("loading");
   const [error, setError] = useState<{ path: string; message: string; retry: () => void } | null>(null);
@@ -140,11 +146,11 @@ export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, search
   return (
     <>
       <div className="desktop-file-tree-toolbar">
-        <TreeFilter value={query} onChange={onQueryChange} placeholder="Search files" />
+        <TreeFilter value={query} onChange={onQueryChange} placeholder={filterLoaded ? "Filter loaded files" : "Search files"} />
         <DesktopTreeExpansionButton model={model} directories={loadedDirectories} disabled={Boolean(query.trim())} />
       </div>
       {query.trim() ? searchResults : null}
-      <div className="desktop-file-tree-body" hidden={Boolean(query.trim())}>
+      <div className="desktop-file-tree-body" hidden={!filterLoaded && Boolean(query.trim())}>
         {error ? (
           <div role="alert" className="desktop-file-tree-status">
             <p>{error.message}</p>
