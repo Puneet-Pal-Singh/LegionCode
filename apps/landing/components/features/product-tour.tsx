@@ -1,44 +1,10 @@
-import {
-  ArrowUpRight,
-  Box,
-  FileKey,
-  GitBranch,
-  ShieldCheck,
-  Plus,
-} from "lucide-react";
+import { Plus } from "lucide-react";
+import Security from "./security";
 import Harnesses from "./harnesses";
 import { GetStarted } from "../hero/landing-hero";
-import { site } from "@/lib/site";
 import CloudSection from "./cloud-section";
 import ByokSection from "./byok-section";
 import WorkflowSteps from "./workflow-steps";
-
-const security = [
-  {
-    Icon: Box,
-    title: "Sandbox isolation",
-    copy: "Each Cloud task runs in a separate sandbox with its own copy of your repository.",
-    slug: "execution",
-  },
-  {
-    Icon: GitBranch,
-    title: "Repository access",
-    copy: "Grant the GitHub app access to selected repositories. Revoke access from GitHub at any time.",
-    slug: "repositories",
-  },
-  {
-    Icon: ShieldCheck,
-    title: "Command and edit approvals",
-    copy: "Use Supervised mode to review proposed commands and file changes before the agent proceeds.",
-    slug: "permissions",
-  },
-  {
-    Icon: FileKey,
-    title: "Credential storage",
-    copy: "Cloud encrypts provider keys at rest. Desktop stores local keys in a database protected by OS file permissions.",
-    slug: "credentials",
-  },
-];
 
 const questions = [
   [
@@ -74,43 +40,7 @@ export default function ProductTour() {
       <CloudSection />
       <ByokSection />
       <WorkflowSteps />
-      <section
-        id="security"
-        className="grid scroll-mt-16 gap-10 border-y border-white/10 py-16 lg:grid-cols-[1fr_2fr] lg:gap-14 lg:py-28"
-      >
-        <div>
-          <h2 className="text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
-            Security
-          </h2>
-          <p className="mt-5 max-w-sm leading-relaxed text-zinc-400">
-            Inspect how LegionCode handles your code, credentials, and agent
-            permissions. The source is public under the MIT license.
-          </p>
-          <a
-            href={site.githubUrl}
-            className="mt-5 inline-flex items-center gap-1 text-sm text-white hover:underline"
-          >
-            View source on GitHub <ArrowUpRight size={15} />
-          </a>
-        </div>
-        <div className="grid gap-9 sm:grid-cols-2">
-          {security.map(({ Icon, title, copy, slug }) => (
-            <a key={slug} className="group" href={`/docs/${slug}/`}>
-              <Icon size={22} strokeWidth={1.5} className="text-zinc-300" />
-              <h3 className="mt-4 flex items-center gap-1 text-base font-medium text-white">
-                {title}
-                <ArrowUpRight
-                  size={14}
-                  className="text-zinc-500 group-hover:text-white"
-                />
-              </h3>
-              <p className="mt-2 text-[15px] leading-relaxed text-zinc-400">
-                {copy}
-              </p>
-            </a>
-          ))}
-        </div>
-      </section>
+      <Security />
       <section className="grid gap-10 py-16 lg:grid-cols-[1fr_2fr] lg:gap-14 lg:py-28">
         <h2 className="text-4xl font-medium leading-[1.05] tracking-[-0.05em] text-white sm:text-5xl">
           Frequently asked questions
