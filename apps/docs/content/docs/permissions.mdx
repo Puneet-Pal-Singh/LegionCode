@@ -11,27 +11,22 @@ toc:
     text: Choosing a mode
 ---
 
-Permission mode controls when an agent may execute commands or write files without another prompt. Select the least-permissive mode that still lets the task finish.
+Use the permission menu beside the paperclip in the composer to choose when the agent pauses for your approval. The available options depend on the workspace and build.
 
 ## Permission modes
 
-| UI label          | Behavior                                                |
-| ----------------- | ------------------------------------------------------- |
-| Supervised        | Ask before commands and file changes                    |
-| Auto-accept edits | Automatically approve edits, ask before risky actions   |
-| Auto same repo    | Automatically run safe actions inside the selected repo |
-| Full access       | Allow commands and edits without prompts                |
+| Mode | What happens |
+| --- | --- |
+| Ask for approval | The agent asks before running a command or editing a file. Earlier builds call this **Supervised**. |
+| Approve for me | The agent can apply small, exact edits. It asks before running commands. |
+| Full access | The agent can run commands and edit files without waiting for approval. |
 
-Permission modes affect runtime policy; they do not change repository, user, workspace, or task ownership.
+Some builds offer **Auto-accept edits** or **Auto same repo**. The first allows edits and asks before risky actions. The second allows safe actions inside the selected repository.
 
 ## Decisions and audit
 
-Permission requests and decisions are recorded with the turn. This makes it clear what was requested, what was approved, and which task received the approval.
-
-An approval should apply to the concrete action shown to the user. It should not silently become a reusable approval for unrelated commands.
+Check the proposed command or patch in the chat. For example, if you asked for a migration script and the agent asks to apply it, decline the command and ask for a dry run. Your decision stays with that turn.
 
 ## Choosing a mode
 
-Use **Supervised** for unfamiliar repositories, migrations, deployment work, credential-sensitive code, or any task where commands need close inspection.
-
-Use automatic modes only when the repository is disposable or well understood and the task has a narrow boundary. **Full access** removes approval prompts; it does not remove the need to review the resulting diff.
+Start with **Ask for approval** for unfamiliar repositories, migrations and deployments. Before allowing automatic edits, check the working directory and branch. [Review the diff](/docs/review/) before publishing in any mode.

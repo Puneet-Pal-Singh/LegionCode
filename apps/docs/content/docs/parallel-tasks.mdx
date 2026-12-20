@@ -41,9 +41,7 @@ In a sandbox with a payment simulator, interrupt the first response and retry th
 
 ## Prepare a handoff
 
-<Callout variant="info" title="In development">
-  These controls are under development and may be absent from your build.
-</Callout>
+These steps use Desktop’s **Create environment** command. If your build lacks it, start separate Cloud chats from the same branch as described above.
 
 1. On Desktop, choose **Cloud → Create environment**. Select the primary repository first and up to seven others. Look for additional checkouts under `cloud-repos/owner/name`.
 2. Review the install script and allowed hosts. Keep credentials out of scripts. **Build & verify** checks the snapshot in a fresh sandbox. **Publish** makes it available privately.
