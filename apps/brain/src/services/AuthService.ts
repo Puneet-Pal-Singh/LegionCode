@@ -163,12 +163,16 @@ export async function getAuthenticatedUserSession(
     return null;
   }
 
-  const cloudAccess = await hasCloudAccess(request, env, (logins) =>
+  const cloudAccess = await hasUserCloudAccess(request, env, session.userId);
+  return { userId: session.userId, session, cloudAccess };
+}
+
+export async function hasUserCloudAccess(request: Request, env: Env, userId: string): Promise<boolean> {
+  return hasCloudAccess(request, env, (logins) =>
     withIdentitySessionRepository(env, async (repository) =>
-      await repository.hasCloudInvitation?.(session.userId, logins) ?? false,
+      await repository.hasCloudInvitation?.(userId, logins) ?? false,
     ),
   );
-  return { userId: session.userId, session, cloudAccess };
 }
 
 export async function getUserSessionByUserId(
