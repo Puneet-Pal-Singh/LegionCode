@@ -6,9 +6,6 @@ import { site } from "@/lib/site";
 export default function Footer() {
   return (
     <footer className="bg-black pt-0 pb-12 relative mt-auto select-none overflow-hidden">
-      {/* Ambient background glows for seamless blending */}
-      <div className="absolute -top-16 left-1/2 -translate-x-1/2 w-[400px] h-[200px] bg-blue-500/[0.03] blur-[100px] rounded-full pointer-events-none" />
-      <div className="absolute bottom-0 left-1/4 w-[300px] h-[150px] bg-zinc-800/[0.04] blur-[80px] rounded-full pointer-events-none" />
 
       <div className="max-w-7xl mx-auto px-6 relative">
         {/* Legal status footer bar */}

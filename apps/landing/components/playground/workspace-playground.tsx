@@ -302,8 +302,6 @@ export default function WorkspacePlayground() {
 
       {/* Desktop-Only Standalone Interactive Workspace */}
       <div className="hidden md:block relative">
-        {/* Ambient background glow behind individual app window */}
-        <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[800px] h-[450px] bg-white/[0.025] rounded-full blur-[140px] pointer-events-none" />
 
         {/* Standalone Application Window */}
         <div className="relative z-10 bg-[#0c0c0c] border border-white/15 rounded-xl lg:rounded-2xl overflow-hidden shadow-[0_30px_90px_-20px_rgba(0,0,0,0.95)] flex flex-col h-[650px] md:h-[700px] text-zinc-300 font-sans text-xs">

@@ -20,17 +20,15 @@ export default function Page() {
       <ProductJsonLd />
       <Header />
       <main>
-        <div className="bg-[radial-gradient(ellipse_at_50%_36%,#192850,transparent_65%)]">
-          <LandingHero />
-          <p className="mb-3 text-center text-xs text-zinc-300">
-            Workspace demo{" "}
-            <span className="hidden lg:inline">
-              {" "}
-              · Select a task or file to explore the diff
-            </span>
-          </p>
-          <WorkspacePlayground />
-        </div>
+        <LandingHero />
+        <p className="mb-3 text-center text-xs text-zinc-300">
+          Workspace demo{" "}
+          <span className="hidden lg:inline">
+            {" "}
+            · Select a task or file to explore the diff
+          </span>
+        </p>
+        <WorkspacePlayground />
         <ProductTour />
       </main>
       <Footer />

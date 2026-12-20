@@ -27,19 +27,8 @@ export default function MobileHeroShowcase() {
   return (
     <div className="w-full max-w-lg mx-auto px-0 pb-12 pt-1 select-none overflow-hidden relative">
       
-      {/* Outer Container with right-side peek / tablet merge */}
-      <div className="relative pl-3 sm:pl-5 pr-0 w-full">
-        
-        {/* Ambient Glow */}
-        <div className="absolute top-1/3 right-0 w-80 h-80 bg-blue-500/10 blur-[110px] pointer-events-none" />
-
-        {/* Tablet-Sized Window Merged into Right Side (Smooth bottom fade with clear diff & visible buttons) */}
-        <div className="relative bg-[#0d0e12] text-zinc-300 rounded-tl-2xl sm:rounded-tl-3xl rounded-tr-none rounded-b-none p-4 sm:p-5 shadow-[0_30px_70px_-15px_rgba(0,0,0,0.95)] border-t border-l border-b-0 border-r-0 border-white/10 w-[114%] sm:w-[120%] font-sans overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,rgba(0,0,0,0.85)_90%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_75%,rgba(0,0,0,0.85)_90%,transparent_100%)]">
-          
-          {/* Subtle top reflection line */}
-          <div className="absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-white/20 via-white/10 to-transparent" />
-
-          {/* Window Header */}
+      <div className="relative px-2 w-full">
+        <div className="relative overflow-hidden rounded-xl border border-white/15 bg-zinc-950 p-4 text-zinc-300">
           <div className="flex items-center justify-between pb-3 border-b border-white/5 mb-3.5 relative z-10">
             <div className="flex items-center gap-2">
               <span className="text-zinc-300 font-medium text-xs tracking-tight">
@@ -159,8 +148,6 @@ export default function MobileHeroShowcase() {
             </button>
           </div>
 
-          {/* Subtle Bottom Gradient Fadeout (Below buttons) */}
-          <div className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black via-black/40 to-transparent pointer-events-none z-10" />
 
         </div>
 

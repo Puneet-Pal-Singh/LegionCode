@@ -3,28 +3,21 @@ import { ArrowUpRight } from "lucide-react";
 
 import Header from "@/components/layout/header";
 import Footer from "@/components/layout/footer";
-import CloudBackground from "@/components/cloud/cloud-background";
+
 import LogoAscii from "@/components/logo/logo-ascii";
 import WaitlistForm from "@/components/cloud/waitlist-form";
 
 export default function CloudPage() {
   return (
     <div className="min-h-screen bg-black font-sans text-zinc-100 flex flex-col selection:bg-white selection:text-black antialiased overflow-hidden relative">
-      {/* BACKGROUND ASCII DEBRIS & TEXTURE WALL */}
-      <CloudBackground />
-
-      {/* HEADER SECTION - Minimal monochrome layout */}
       <Header />
 
-      {/* CLOUD CENTRAL HERO (Perfect visual reproduction of the screenshot) */}
       <main className="flex-1 flex flex-col items-center justify-center px-4 py-12 sm:px-6 sm:py-20 relative z-10">
         <div className="max-w-4xl w-full mx-auto flex flex-col items-center text-center">
-          {/* EARLY ACCESS badge (in a subtle grey box) */}
           <div className="px-3 py-1 rounded border border-white/15 bg-zinc-900/60 text-zinc-400 font-mono text-[10px] tracking-[0.2em] uppercase mb-8 select-none">
             Private alpha
           </div>
 
-          {/* Large Brand Lockup using custom high-fidelity responsive layout */}
           <LogoAscii badge="Cloud" />
 
           <h1 className="mt-4 max-w-lg text-3xl font-display tracking-tight">
@@ -36,7 +29,6 @@ export default function CloudPage() {
             browser.
           </p>
 
-          {/* Private-alpha registration */}
           <div className="w-full max-w-md px-2 sm:px-0">
             <WaitlistForm />
 
@@ -59,7 +51,6 @@ export default function CloudPage() {
         </div>
       </main>
 
-      {/* MIT LOWER BAR FOOTER */}
       <Footer />
     </div>
   );
