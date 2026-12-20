@@ -1,4 +1,4 @@
-import { DesktopFileView } from "./DesktopWorkspaceFiles";
+import { DesktopFileView } from "@legioncode/client-ui/files";
 import type { ArtifactOpenHandler } from "@legioncode/client-ui";
 import { createContext, useContext, useState, useMemo, createRef, type ReactNode, type RefObject } from "react";
 

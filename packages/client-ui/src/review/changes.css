@@ -1,8 +1,37 @@
-.desktop-sidebar-panel, .lc-review-presentation {
+.desktop-sidebar-panel, .desktop-sidebar-files, .lc-review-presentation {
   --desktop-tool-font-size: 13px;
   --desktop-editor-bg: #111112;
   --desktop-diff-bg: #070708;
 }
+
+.desktop-sidebar-files {
+  --lc-workspace-file-bar-height: 42px;
+}
+
+.desktop-sidebar-files aside {
+  min-width: min(136px, 45%);
+  max-width: 53%;
+  border-color: var(--lc-color-border);
+  background: var(--lc-color-surface);
+}
+
+.desktop-file-tree-body { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.desktop-file-tree-body[hidden] { display: none; }
+
+.desktop-files-toolbar { padding-inline: 10px; }
+.desktop-files-toolbar > div:first-child { font-size: var(--desktop-tool-font-size); }
+.desktop-files-toolbar svg { stroke-width: 1.65; }
+.desktop-files-toolbar > div:last-child,
+.desktop-files-inline-actions { display: flex; gap: 4px; }
+.desktop-files-toolbar button[aria-pressed="true"] { background: var(--lc-color-surface-elevated); }
+.desktop-files-toolbar button[aria-label="Toggle files sidebar"] {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  padding: 0;
+}
+.desktop-files-toolbar button[aria-label="Toggle files sidebar"] > svg { width: 16px; height: 16px; }
 
 .desktop-sidebar-files aside > div,
 .desktop-sidebar-file-tree > div { background: inherit; }

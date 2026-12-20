@@ -1,8 +1,7 @@
-import { DesktopFileView } from "./DesktopWorkspaceFiles";
+import { DesktopFileView, DesktopVirtualFileTree } from "@legioncode/client-ui/files";
 import type { FileExplorerReadPort } from "@legioncode/client-ui";
 import { AppServerClientError, parseReadFileOutput, type AppServerClient, type ConversationScope } from "@legioncode/sdk";
 import { useCallback, useEffect, useState } from "react";
-import { DesktopVirtualFileTree } from "./DesktopVirtualFileTree";
 
 export type HostedCheckout = { client: AppServerClient; scope: ConversationScope };
 type FileRead = { path: string; content: string; startingLineNumber: number; isBinary: boolean } | { path: string; error: string };

@@ -1,6 +1,6 @@
-import { TreeFilter } from "@legioncode/client-ui";
-import { DesktopTreeExpansionButton } from "@legioncode/client-ui/review";
-import type { FileExplorerCursor, FileExplorerEntry, FileExplorerReadPort } from "@legioncode/client-ui";
+import { TreeFilter } from "../review/TreeFilter.js";
+import { DesktopTreeExpansionButton } from "../review/DesktopTreeExpansionButton.js";
+import type { FileExplorerCursor, FileExplorerEntry, FileExplorerReadPort } from "./FileExplorer.js";
 import type { FileTreeBatchOperation } from "@pierre/trees";
 import { FileTree, useFileTree } from "@pierre/trees/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
