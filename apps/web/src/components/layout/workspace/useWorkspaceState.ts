@@ -10,6 +10,7 @@ export interface SelectedFile {
   path: string;
   content: string;
   startingLineNumber?: number;
+  source?: "checkout" | "repository";
 }
 
 export interface SelectedDiff {

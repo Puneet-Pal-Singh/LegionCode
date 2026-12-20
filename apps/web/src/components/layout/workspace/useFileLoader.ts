@@ -63,7 +63,7 @@ export function useFileLoader({ sessionId, runId, checkoutTurn, setIsLoadingCont
       }
       if (!isCurrent()) return;
       rememberFileView(scope, { source, path });
-      onOpen(file);
+      onOpen({ ...file, source });
     } catch (error) {
       if (isCurrent()) setContentError(error instanceof Error ? error.message : "The file could not be opened.");
     } finally {

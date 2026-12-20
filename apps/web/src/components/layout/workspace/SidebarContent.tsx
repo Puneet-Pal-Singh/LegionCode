@@ -5,7 +5,9 @@ import type { SavedChatSourcesProjection } from "../../../lib/saved-chat-sources
 import type { useWorkspaceState } from "./useWorkspaceState";
 import { WorkspaceFilesTree, type WorkspaceFilesTreeProps } from "./WorkspaceFilesTree";
 import { WorkspaceSurfaceBody } from "./WorkspaceSurfaceBody";
+import type { FileSourceChoice } from "./SidebarFiles";
 
+const SidebarFiles = lazy(async () => ({ default: (await import("./SidebarFiles")).SidebarFiles }));
 const SidebarChanges = lazy(async () => ({ default: (await import("./SidebarChanges")).SidebarChanges }));
 
 export interface WebPanelHost {
@@ -25,6 +27,7 @@ interface SidebarContentProps {
 /** Keep session and Git providers in scope while using the same frame slot as Desktop. */
 export function SidebarContent({ host, state, files, savedSources }: SidebarContentProps) {
   const [changesOpen, setChangesOpen] = useState(true);
+  const [choice, setChoice] = useState<FileSourceChoice>();
   const [filesOpen, setFilesOpen] = useState(true);
   const environment = useEnvironmentTab(state.openTool);
   if (!host.target) return null;
@@ -64,11 +67,20 @@ export function SidebarContent({ host, state, files, savedSources }: SidebarCont
             </p>
           );
         }
+        if (content.kind === "empty" || content.kind === "file") {
+          return <Suspense fallback={<p role="status" className="p-3 text-sm">Loading files…</p>}>
+            <SidebarFiles files={files} selected={content.kind === "file" ? content : null}
+              query={state.fileQuery} onQueryChange={state.setFileQuery}
+              loading={state.isLoadingContent} error={state.contentError}
+              open={filesOpen} toggle={() => setFilesOpen(open => !open)}
+              choice={choice} onChoose={next => { setChoice(next); openFiles(); }} />
+          </Suspense>;
+        }
         return (
           <WorkspaceSurfaceBody
             reviewActive={false}
             reviewContent={null}
-            selectedFile={content.kind === "file" ? content : null}
+            selectedFile={null}
             selectedDiff={content.kind === "diff" ? content : null}
             selectedContext={content.kind === "context" ? content : null}
             selectedSources={content.kind === "sources"}
