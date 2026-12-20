@@ -112,7 +112,8 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
     {open && createPortal(
       <div id={menuId} ref={panel} role={isMenu ? "menu" : "dialog"} aria-label="Chat actions"
         className="ui-surface-popover fixed z-[100] overflow-y-auto p-[6px]"
-        style={style}
+        // Backdrop filters make the menu a containing block for its fixed submenu.
+        style={actions.sections ? { ...style, backdropFilter: "none" } : style}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
           if (event.key === "Escape" || (event.key === "ArrowLeft" && page === "copy")) {
