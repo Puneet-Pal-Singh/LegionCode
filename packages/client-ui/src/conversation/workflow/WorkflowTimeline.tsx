@@ -5,7 +5,10 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Check,
-  FilePenLine,
+  Pencil,
+  Folder,
+  Github,
+  Cloud,
   GitBranch,
   Globe,
   Images,
@@ -15,7 +18,6 @@ import {
   SquareTerminal,
   ListCollapse,
   Wrench,
-  ChevronDown,
   ChevronRight,
   Hand,
   ListChecks,
@@ -23,7 +25,7 @@ import {
 } from "lucide-react";
 import {
   buildActiveWorkflowTrace,
-  buildDiffContentFromTurnDiff,
+  toolIntegrationName,
   buildSegmentTitle,
   type ToolActivitySegment,
   type WorkflowItem,
@@ -34,12 +36,9 @@ import { itemDisplayText } from "./workflowPresentation.js";
 import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { parseReadFileOutput } from "@legioncode/sdk";
-import { DiffViewer } from "../../review/DiffViewer.js";
+import { EditCounts, fileName, InlineEditPreview, ToolResult } from "./WorkflowToolDetails.js";
 
-// Parent tool rows and nested calls share one compact cadence so opening a
-// group does not add a larger gap before its first child.
-const WORKFLOW_PARENT_CADENCE = "min-h-7 py-1 text-[length:var(--lc-text-body)] font-normal leading-[1.5]";
-const WORKFLOW_CHILD_CADENCE = "min-h-7 py-1 text-[length:var(--lc-text-body)] font-normal leading-[1.5]";
+const WORKFLOW_CADENCE = "min-h-8 py-1 text-[length:var(--lc-text-body)] font-normal leading-6";
 
 interface WorkflowTimelineProps {
   segments: readonly ToolActivitySegment[];
@@ -61,7 +60,7 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
     ? new Set(activeTrace.consumedSegmentKeys)
     : null;
   return (
-    <div className="space-y-4" data-testid="workflow-tool-viewport">
+    <div className="min-w-0" data-testid="workflow-tool-viewport">
       {segments.map((segment) =>
         consumed?.has(segment.key) ? null : (
           <WorkflowSegment
@@ -102,7 +101,7 @@ function ActiveWorkflowTrace({
   const running = children.find(item => item.status === "active" &&
     (item.kind === "tool_call" || item.kind === "command_execution" || item.kind === "file_change"));
   if (state === "thinking" && !children.length) {
-    return <div role="status" className={WORKFLOW_PARENT_CADENCE}>
+    return <div role="status" className={WORKFLOW_CADENCE}>
       <span data-testid="active-workflow-title" className="turn-lifecycle-shimmer">{title}</span>
     </div>;
   }
@@ -173,7 +172,7 @@ function WorkflowSegment({
   const item = segment.children[0];
   if (item?.kind === "context_compaction") {
     return (
-      <div role="status" className={cn(WORKFLOW_PARENT_CADENCE, "flex items-center gap-2",
+      <div role="status" className={cn(WORKFLOW_CADENCE, "flex items-center gap-2",
         item.status === "failed" ? "text-red-400" : "text-zinc-400")}>
         <ListCollapse size={16} aria-hidden="true" className="shrink-0" />
         <span className="min-w-0 break-words">
@@ -186,12 +185,12 @@ function WorkflowSegment({
 
   if (request)
     return (
-      <WorkflowRequestRow item={request} className={WORKFLOW_PARENT_CADENCE} />
+      <WorkflowRequestRow item={request} className={WORKFLOW_CADENCE} />
     );
 
   if (commentary) {
     return (
-      <div className="py-1 text-[length:var(--lc-text-body)] leading-7 text-zinc-100">
+      <div className="py-2.5 text-[length:var(--lc-text-body)] leading-7 text-zinc-100">
         <MarkdownMessageContent content={itemDisplayText(commentary) ?? ""} isReply />
       </div>
     );
@@ -199,7 +198,7 @@ function WorkflowSegment({
 
   if (reasoning) {
     return (
-      <div className="py-1 text-[length:var(--lc-text-body)] leading-7 text-zinc-100">
+      <div className="py-2.5 text-[length:var(--lc-text-body)] leading-7 text-zinc-100">
         <div
           className={
             reasoning.status === "active" ? "turn-lifecycle-shimmer" : undefined
@@ -242,7 +241,7 @@ function WorkflowSegment({
                       viewport.clientHeight <
                     24;
                 }}
-                className="max-h-[60dvh] overflow-y-auto pr-2"
+                className="max-h-[60dvh] overflow-y-auto px-1"
               >
                 {segment.children.map((item) => (
                   <WorkflowItemRow
@@ -302,7 +301,7 @@ function ActivityDisclosure({
         }}
         className={cn(
           "group flex max-w-full items-center gap-2.5 text-left text-zinc-400 transition hover:text-zinc-100",
-          WORKFLOW_PARENT_CADENCE,
+          WORKFLOW_CADENCE,
         )}
       >
         {Icon ? <Icon className="h-4 w-4 shrink-0" aria-hidden="true" /> : null}
@@ -329,7 +328,7 @@ function ActivityDisclosure({
         ) : null}
       </button>
       {hasChildren && expanded ? (
-        <div className="ml-2 mt-2 min-w-0 border-l border-zinc-800 pl-4">{children()}</div>
+        <div className="ml-2 min-w-0 border-l border-zinc-800 pl-4">{children()}</div>
       ) : null}
     </div>
   );
@@ -354,7 +353,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
     return (
       <WorkflowRequestRow
         item={item}
-        className={nested ? WORKFLOW_CHILD_CADENCE : WORKFLOW_PARENT_CADENCE}
+        className={WORKFLOW_CADENCE}
       />
     );
   }
@@ -364,9 +363,12 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
     item.kind !== "reasoning" &&
     item.kind !== "assistant_message" &&
     item.kind !== "user_message";
+  const edited = item.toolFamily === "edit" && item.status === "completed";
+  const file = item.filePath && (edited || (item.toolFamily === "read" && item.status === "completed" && item.toolName !== "list_files"))
+    ? fileName(item.filePath) : null;
   const label = reasoning
     ? (item.safeSummary ?? "Thinking")
-    : resolveItemLabel(item, nested);
+    : resolveItemLabel(item);
   const isWebSearch = item.toolFamily === "web" && item.toolName === "web_search";
   const sourceCount = item.webSearchResults?.length;
   const sourcesLabel = sourceCount === undefined
@@ -383,18 +385,15 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
       value !== label &&
       values.indexOf(value) === index,
   );
-  const opensFile = item.toolFamily === "read" && item.status === "completed" &&
-    Boolean(item.filePath && onArtifactOpen);
+  const opensFile = Boolean(file && !edited && onArtifactOpen);
   const command = item.toolFamily === "shell";
+  const result = item.outputContent || detailLines.join("\n") || "No recorded output.";
 
   return (
     <div
       data-item-id={item.itemId}
       data-item-status={item.status}
-      className={cn(
-        "group",
-        nested ? WORKFLOW_CHILD_CADENCE : WORKFLOW_PARENT_CADENCE,
-      )}
+      className={WORKFLOW_CADENCE}
     >
       <div className="grid grid-cols-[16px_minmax(0,1fr)] items-center gap-2.5 text-zinc-400">
         <WorkflowStatusIcon item={item} />
@@ -405,7 +404,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
             aria-label={
               isWebSearch
                 ? [label, item.status, sourcesLabel].filter(Boolean).join(", ")
-                : `View details for ${label}`
+                : opensFile ? `Open ${item.filePath}` : `View details for ${label}`
             }
             onClick={() => {
               if (
@@ -428,22 +427,17 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
               }
               setExpanded((current) => !current);
             }}
-            className="flex min-w-0 items-center text-left transition-colors hover:text-zinc-100"
+            className="group/call flex min-w-0 items-center text-left transition-colors hover:text-zinc-100 focus-visible:text-zinc-100"
           >
-            <span title={label} className={cn(
+            <span title={file ? item.filePath ?? undefined : label} className={cn(
               "truncate",
-              opensFile && "underline decoration-dotted underline-offset-4",
               item.status === "active" && "turn-lifecycle-shimmer",
             )}>
-              {label}
+              {edited && expanded ? item.editChange === "created" ? "Created file" : "Edited file"
+                : file ? <>{label.slice(0, -file.length)}<span className="underline decoration-dotted decoration-zinc-600 underline-offset-4 group-hover/call:decoration-current">{file}</span></>
+                : label}
             </span>
-            {item.toolFamily === "edit" &&
-            (item.additions != null || item.deletions != null) ? (
-              <span className="ml-2 inline-flex gap-1.5 font-mono text-[length:var(--lc-text-meta)] font-normal">
-                <span className="text-emerald-400">+{item.additions ?? 0}</span>
-                <span className="text-red-400">-{item.deletions ?? 0}</span>
-              </span>
-            ) : null}
+            {edited && !expanded && <EditCounts item={item} />}
             {item.status === "declined" ||
             item.status === "interrupted" ? (
               <span className="ml-2 shrink-0">{item.status}</span>
@@ -453,11 +447,11 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
                 {sourcesLabel}
               </span>
             )}
-            {!opensFile && <ChevronDown
+            {!opensFile && <ChevronRight
               className={cn(
                 "ml-1 h-3.5 w-3.5 shrink-0 transition",
-                nested && !expanded && "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100",
-                expanded && "rotate-180",
+                nested && !expanded && "opacity-0 group-hover/call:opacity-100 group-focus-visible/call:opacity-100",
+                expanded && "rotate-90",
               )}
               aria-hidden="true"
             />}
@@ -474,7 +468,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
           </div>
         )}
       </div>
-      {expanded && item.toolFamily === "edit" && item.diffPreview ? (
+      {expanded && edited ? (
         <InlineEditPreview item={item} turnDiff={turnDiff} />
       ) : null}
       {expanded && item.webSearchResults && (
@@ -484,19 +478,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
       command ? (
         <InlineShellOutput item={item} />
       ) : null}
-      {expanded &&
-      detailLines.length > 0 &&
-      !item.webSearchResults &&
-      !item.diffPreview &&
-      !command ? (
-        <div className="ml-6 mt-1 max-h-40 overflow-auto rounded-md border border-zinc-800 bg-zinc-950/70 px-3 py-2 font-mono text-[length:var(--lc-text-meta)] leading-5 text-zinc-400">
-          {detailLines.map((line) => (
-            <div key={line} className="whitespace-pre-wrap break-words">
-              {line}
-            </div>
-          ))}
-        </div>
-      ) : null}
+      {expanded && !item.webSearchResults && !edited && !command && <ToolResult content={result} />}
       {item.kind === "plan" && item.planSteps.length > 0 ? (
         <div className="ml-6 text-zinc-500">
           {item.planSteps.filter((step) => step.status === "completed").length}/
@@ -507,66 +489,6 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
   );
 });
 
-function InlineEditPreview({
-  item,
-  turnDiff,
-}: {
-  item: WorkflowItem;
-  turnDiff: TurnDiffPayload | null;
-}) {
-  const diff =
-    turnDiff && item.filePath
-      ? buildDiffContentFromTurnDiff(turnDiff, item.filePath)
-      : null;
-
-  if (diff) {
-    return (
-      <div className="mt-2 min-w-0 overflow-hidden rounded-xl border border-zinc-800 bg-black">
-        <DiffViewer
-          diff={diff}
-          className="max-h-80 min-w-0"
-          layout="stacked"
-          wordWrap={false}
-          showHeader={false}
-          showFileSummary
-          fileSummaryLayout="inline"
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div className="mt-2 overflow-hidden rounded-lg border border-zinc-800 bg-[#0c0c0e]">
-      <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2 text-[length:var(--lc-text-meta)]">
-        <span className="truncate font-mono text-zinc-300">
-          {item.filePath ?? "Edited file"}
-        </span>
-        <span className="shrink-0 font-mono">
-          <span className="text-emerald-400">+{item.additions ?? 0}</span>
-          <span className="ml-2 text-red-400">-{item.deletions ?? 0}</span>
-        </span>
-      </div>
-      <div className="max-h-64 overflow-auto font-mono text-[length:var(--lc-text-meta)] leading-5">
-        {item.diffPreview?.split("\n").map((line, index) => (
-          <div
-            key={`${index}:${line}`}
-            className={cn(
-              "whitespace-pre-wrap break-words px-3",
-              line.startsWith("+")
-                ? "bg-emerald-950/35 text-emerald-300"
-                : line.startsWith("-")
-                  ? "bg-red-950/35 text-red-300"
-                  : "text-zinc-400",
-            )}
-          >
-            {line}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function InlineShellOutput({ item }: { item: WorkflowItem }) {
   const output = item.outputContent || item.outputSummary || item.detail || item.text;
 
@@ -576,7 +498,7 @@ function InlineShellOutput({ item }: { item: WorkflowItem }) {
       aria-label="Command details"
       className="mt-2 overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-[length:var(--lc-text-meta)] leading-relaxed text-zinc-400"
     >
-      <div className="mb-2">Shell</div>
+      <div className="mb-2">{item.toolName === "bash" ? "bash" : item.toolName === "run_executable" ? "Executable" : "Shell"}</div>
       <div tabIndex={0} className="max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono">
         {item.command && (
           <div className="text-zinc-200">
@@ -593,8 +515,18 @@ function InlineShellOutput({ item }: { item: WorkflowItem }) {
   );
 }
 
-function resolveItemLabel(item: WorkflowItem, nested = false): string {
-  const target = item.filePath ?? item.inputSummary;
+function resolveItemLabel(item: WorkflowItem): string {
+  const target = item.filePath && item.status === "completed" ? fileName(item.filePath) : item.filePath ?? item.inputSummary;
+  const integration = toolIntegrationName(item);
+  if (integration) {
+    const action = item.toolFamily === "mcp" ? item.inputSummary?.split(" / ")[1]?.replaceAll("_", " ") : item.safeSummary;
+    return `${integration} · ${action || "Integration"}${item.status === "failed" ? " failed" : ""}`;
+  }
+  if (item.toolName === "list_files") {
+    const directory = target && target !== "." ? ` in ${target}` : "";
+    return item.status === "failed" ? `Listing failed${directory}` :
+      `${item.status === "active" ? "Listing" : "Listed"} files${directory}`;
+  }
   if (item.status === "failed" && item.toolFamily !== "shell") {
     const action = item.toolFamily === "read" ? "Read" : item.toolFamily === "edit" ? "Edit"
       : item.toolFamily === "search" ? "Search" : "Tool";
@@ -608,13 +540,10 @@ function resolveItemLabel(item: WorkflowItem, nested = false): string {
     if (item.editChange === "created") {
       return `${item.status === "active" ? "Creating" : "Created"} ${target}`;
     }
-    return `${item.status === "active" ? "Editing" : "Edited"} ${target}`;
+    return `${item.status === "active" ? "Editing" : item.status === "completed" ? "Edited" : "Edit"} ${target}`;
   }
   if (item.toolFamily === "shell") {
-    if (!nested && item.status === "completed" && (item.toolName === "git_status" || item.toolName === "git_diff")) {
-      return "Ran command";
-    }
-    const command = item.command?.trim();
+    const command = item.command?.trim() || item.inputSummary;
     if (item.status === "failed") return command ? `Command failed (${command})` : "Command failed";
     if (item.status === "declined" || item.status === "interrupted") return command || "Command";
     return `${item.status === "active" ? "Running" : "Ran"} ${command || "command"}`;
@@ -640,13 +569,17 @@ function WorkflowStatusIcon({ item }: { item: WorkflowItem }) {
 }
 
 function toolIcon(item?: WorkflowItem): LucideIcon {
+  if (item?.toolName === "list_files") return Folder;
+  const integration = item && toolIntegrationName(item);
+  if (integration === "GitHub") return Github;
+  if (integration === "Cloud Environment") return Cloud;
   switch (item?.toolFamily) {
     case "read":
       return BookOpen;
     case "search":
       return Search;
     case "edit":
-      return FilePenLine;
+      return Pencil;
     case "shell":
       return SquareTerminal;
     case "git":
