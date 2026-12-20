@@ -27,6 +27,7 @@ import {
   TurnScopeBootstrapRequestSchema,
   TurnScopeBootstrapSchema,
   TurnIdSchema,
+  TurnPermissionsParamsSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
   SubmitUserInputResponseRequestSchema,
@@ -228,6 +229,7 @@ export class RunEngineRequestHandler {
   private readonly interruptRegistry: RunInterruptRegistry;
   private readonly approvalResolutionRegistry: RunApprovalResolutionRegistry;
   private readonly userInputResponses = new UserInputResponses();
+  private readonly permissionOwners = new Map<TurnId, RuntimeKernelNativeRunner>();
   private readonly contextCompactionRegistry: RunContextCompactionRegistry;
   private readonly threadInputRegistry: RunThreadInputRegistry;
   private turnToRunMapLoaded = false;
@@ -635,6 +637,26 @@ export class RunEngineRequestHandler {
       targetRunAttemptId: payload.runAttemptId,
       acceptedSequence,
     });
+  }
+
+  async handleTurnPermissionsRequest(request: Request): Promise<Response> {
+    let payload: z.infer<typeof TurnPermissionsParamsSchema>;
+    try {
+      payload = TurnPermissionsParamsSchema.parse(await parseRequestBody(request, "turn-permissions"));
+    } catch {
+      return runEngineErrorResponse(request, this.env, "Invalid turn permissions request", 400);
+    }
+    await this.ensureTurnToRunMapLoaded();
+    const identity = this.turnRuntimeIdentities.get(payload.turnId);
+    if (!identity || !payload.sessionId || !sameTurnRuntimeIdentity(
+      { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
+      { ...payload, sessionId: payload.sessionId },
+    )) {
+      return runEngineErrorResponse(request, this.env, "Turn identity mismatch", 409);
+    }
+    const state = this.permissionOwners.get(payload.turnId)?.turnPermissions(payload.turnId, payload.change);
+    return state ? runEngineJsonResponse(request, this.env, state)
+      : runEngineErrorResponse(request, this.env, "Refresh the current turn permissions.", 409);
   }
 
   async handleContextCompactionRequest(request: Request): Promise<Response> {
@@ -1578,6 +1600,7 @@ export class RunEngineRequestHandler {
               );
             },
           );
+          this.permissionOwners.set(turnId, runtimeRunner);
           this.contextCompactionRegistry.register(turnId, async () => {
             await runtimeRunner.compact(turnId);
           });
@@ -1759,6 +1782,7 @@ export class RunEngineRequestHandler {
             this.interruptRegistry.unregister(turnId);
             this.approvalResolutionRegistry.unregister(turnId);
             this.userInputResponses.unregister(turnId);
+            this.permissionOwners.delete(turnId);
             this.contextCompactionRegistry.unregister(turnId);
             this.threadInputRegistry.unregister(turnId);
           }

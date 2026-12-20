@@ -202,6 +202,7 @@ export function createLocalNativeRuntime(
       const resolvePolicy = () => permissionPolicy ??= readPolicy(liveMode);
       const availableToolIds = new Set<string>();
       const toolAuthorization = new RegistryToolAuthorization({
+        canUseProfileGrants: () => liveMode === configuration.productMode,
         async resolve(profileId) {
           if (profileId !== selectedProfileId) throw new Error("Unknown native permission profile");
           return resolvePolicy();
@@ -215,8 +216,6 @@ export function createLocalNativeRuntime(
           if (query.threadId !== run.threadId || query.workspaceId !== run.workspaceId ||
               query.workspaceId !== binding.workspace.workspaceId || selectedProfileId !== run.permissionProfileId)
             throw new Error("Local approval scope does not match the active admission");
-          // An approval granted under the admitted profile cannot cross a mode change.
-          if (liveMode !== configuration.productMode) return false;
           const granted = await options.persistence.turnAdmissions.hasMatchingInChatGrant({
             ...query,
             userId: run.userId,

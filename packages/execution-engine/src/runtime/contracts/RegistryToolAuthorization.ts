@@ -37,6 +37,8 @@ import { WEB_SEARCH_ENDPOINT } from "../tools/WebSearchTool.js";
 const READ_ONLY_RUN_MODES = new Set<RunMode>(["ask", "review", "plan"]);
 
 export interface PermissionPolicyResolver {
+  /** A live override must not consume or issue grants under the original profile. */
+  canUseProfileGrants?(): boolean;
   resolve(permissionProfileId: PermissionProfileId): Promise<PermissionPolicy>;
 }
 
@@ -121,7 +123,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       this.authenticatedOwnerUserId,
     );
     const toolId = resolved.definition.id;
-    const grants = !singleUse && this.grants && this.grants.supportsTool?.(toolId) !== false &&
+    const grants = !singleUse && this.policies.canUseProfileGrants?.() !== false && this.grants && this.grants.supportsTool?.(toolId) !== false &&
       (!isGitHubPrReadTool(toolId) || hasAuthenticatedGrantIdentity(input.run, this.authenticatedOwnerUserId))
       ? this.grants : undefined;
     if (

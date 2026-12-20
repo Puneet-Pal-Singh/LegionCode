@@ -98,6 +98,7 @@ import {
 import { recordInitialTurnActivity } from "./RunInitialActivityPolicy.js";
 import { capturePlanCompletion, type CapturedPlanCompletion } from "./CanonicalPlanCompletion.js";
 import { PermissionApprovalStore } from "./PermissionApprovalStore.js";
+import type { ProductMode } from "@repo/shared-types";
 import { NativePermissionPolicyResolver } from "./NativePermissionPolicyResolver.js";
 import { describeWorkspaceBootstrapSummary } from "./RunWorkspaceBootstrapSummaryPolicy.js";
 import {
@@ -168,6 +169,7 @@ export interface RuntimeKernelNativeRunnerInput {
 
 export class RuntimeKernelNativeRunner {
   private activeTurn: {
+    permissions?: { mode: ProductMode; revision: number };
     readonly turnId: Turn["id"];
     readonly abortController: AbortController;
     interruptReason: string | null;
@@ -408,6 +410,11 @@ export class RuntimeKernelNativeRunner {
             : failed("policy_denied", "Plan requires a selected workspace and a read-only tool.", false, "recoverable"),
         }
       : repositoryWorker ?? { executeTool: async (): Promise<WorkerToolResult> => failed("policy_denied", "Select a project before using repository tools.", false, "recoverable"), awaitQuiescence: async () => true };
+    const admittedMode = requirePersistedPermissionContext(run).state.productMode;
+    const permissions = { mode: admittedMode, revision: 0 };
+    if (!planMode && input.workspace && this.activeTurn?.turnId === protocol.turn.id) {
+      this.activeTurn.permissions = permissions;
+    }
     const kernel = new RuntimeKernel({
       lifecycleEvents: input.lifecycleEvents,
       workspaceManifests: protocol.manifest ? createWorkspaceManifestRepository(protocol.manifest) : undefined,
@@ -427,9 +434,10 @@ export class RuntimeKernelNativeRunner {
       provider,
       worker,
       toolAuthorization: new RegistryToolAuthorization(
-        new NativePermissionPolicyResolver(
-          requirePersistedPermissionContext(run).state.productMode,
-        ),
+        {
+          resolve: () => new NativePermissionPolicyResolver(permissions.mode).resolve(),
+          canUseProfileGrants: () => permissions.mode === admittedMode,
+        },
         this.dependencies.approvalGrants,
         this.options.userId
           ? toProtocolId("usr", this.options.userId)
@@ -538,6 +546,18 @@ export class RuntimeKernelNativeRunner {
       clientInputId: input.clientInputId,
       transcriptMessageId: input.transcriptMessageId,
     });
+  }
+
+  turnPermissions(turnId: Turn["id"], change?: { mode: ProductMode; expectedRevision: number }) {
+    const active = this.activeTurn;
+    if (!active?.kernel || active.turnId !== turnId || active.abortController.signal.aborted ||
+        !active.permissions || !active.kernel.isTurnReady(turnId)) return null;
+    if (change) {
+      if (change.expectedRevision !== active.permissions.revision) return null;
+      active.permissions.mode = change.mode;
+      active.permissions.revision++;
+    }
+    return { ...active.permissions };
   }
 
   async compact(turnId: Turn["id"]): Promise<void> {
