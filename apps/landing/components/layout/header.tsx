@@ -4,14 +4,13 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { motion, AnimatePresence } from "motion/react";
 import { Github, Menu, X, ArrowUpRight } from "lucide-react";
-import { site } from "@/lib/site";
 import LegionCodeMark from "@/components/logo/legioncode-mark";
 
 export default function Header() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   return (
-    <header className="sticky top-0 z-50 bg-black/85 backdrop-blur-xl border-b border-white/10 px-6 py-4 transition-all duration-300">
+    <header className="sticky top-0 z-50 bg-black/30 backdrop-blur-xl border-b border-white/10 px-6 py-4 transition-all duration-300">
       <div className="max-w-7xl mx-auto flex items-center justify-between">
         {/* Logo */}
         <Link href="/" className="flex items-center gap-2 select-none group">
@@ -26,7 +25,7 @@ export default function Header() {
           {/* Desktop Navigation Links */}
           <nav
             aria-label="Primary"
-            className="hidden md:flex items-center gap-8 text-zinc-300 text-sm"
+            className="hidden md:flex items-center gap-8 text-zinc-400 text-xs font-mono"
           >
             <Link
               href="/cloud"
@@ -42,14 +41,7 @@ export default function Header() {
               Docs
             </Link>
             <a
-              href="/docs/changelog/"
-              className="hover:text-white"
-              onClick={() => setMobileMenuOpen(false)}
-            >
-              Changelog
-            </a>
-            <a
-              href={site.githubUrl}
+              href="https://github.com/Puneet-Pal-Singh/LegionCode"
               target="_blank"
               rel="noopener noreferrer"
               className="text-zinc-400 hover:text-white transition-colors flex items-center gap-1.5"
@@ -64,7 +56,7 @@ export default function Header() {
               href="/cloud"
               className="hidden sm:flex items-center gap-1.5 bg-white hover:bg-neutral-100 text-black px-4 py-2 rounded-lg text-xs font-medium transition-all duration-200"
             >
-              <span>Cloud access</span>
+              <span>Request Access</span>
               <ArrowUpRight className="w-3.5 h-3.5 text-black stroke-[2.5]" />
             </Link>
 
@@ -116,14 +108,7 @@ export default function Header() {
               Docs
             </Link>
             <a
-              href="/docs/changelog/"
-              className="hover:text-white"
-              onClick={() => setMobileMenuOpen(false)}
-            >
-              Changelog
-            </a>
-            <a
-              href={site.githubUrl}
+              href="https://github.com/Puneet-Pal-Singh/LegionCode"
               target="_blank"
               rel="noopener noreferrer"
               onClick={() => setMobileMenuOpen(false)}
@@ -137,7 +122,7 @@ export default function Header() {
               onClick={() => setMobileMenuOpen(false)}
               className="flex items-center justify-center gap-1.5 bg-white text-black py-2.5 rounded-lg text-xs font-semibold hover:bg-neutral-100 transition-colors font-mono"
             >
-              <span>Cloud access</span>
+              <span>Request Access</span>
               <ArrowUpRight className="w-3.5 h-3.5 text-black stroke-[2.5]" />
             </Link>
           </motion.div>

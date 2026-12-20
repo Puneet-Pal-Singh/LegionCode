@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
-
+import AnnouncementBanner from "@/components/layout/announcement-banner";
 import Header from "@/components/layout/header";
 import Footer from "@/components/layout/footer";
 import CloudBackground from "@/components/cloud/cloud-background";
@@ -13,6 +13,9 @@ export default function CloudPage() {
       {/* BACKGROUND ASCII DEBRIS & TEXTURE WALL */}
       <CloudBackground />
 
+      {/* Top Announcement Banner */}
+      <AnnouncementBanner />
+
       {/* HEADER SECTION - Minimal monochrome layout */}
       <Header />
 
@@ -21,20 +24,20 @@ export default function CloudPage() {
         <div className="max-w-4xl w-full mx-auto flex flex-col items-center text-center">
           {/* EARLY ACCESS badge (in a subtle grey box) */}
           <div className="px-3 py-1 rounded border border-white/15 bg-zinc-900/60 text-zinc-400 font-mono text-[10px] tracking-[0.2em] uppercase mb-8 select-none">
-            Private alpha
+            Early Access
           </div>
 
           {/* Large Brand Lockup using custom high-fidelity responsive layout */}
           <LogoAscii badge="Cloud" />
 
-          <h1 className="mt-4 max-w-lg text-3xl font-display tracking-tight">
-            Give each task a clean checkout.
+          {/* Hero Headline */}
+          <h1 className="font-sans text-[13px] min-[360px]:text-[14px] min-[400px]:text-base sm:text-lg md:text-xl lg:text-[22px] text-zinc-100 tracking-tight font-medium mb-10 px-2 sm:px-0 whitespace-nowrap">
+            Run a team of coding agents in the{" "}
+            <span className="underline underline-offset-4 decoration-zinc-650">
+              cloud
+            </span>{" "}
+            ☁️
           </h1>
-          <p className="mt-4 mb-8 max-w-md text-zinc-300">
-            Connect a GitHub repository, choose a branch and bring a model
-            provider key. Run tasks side by side and review each diff in your
-            browser.
-          </p>
 
           {/* Private-alpha registration */}
           <div className="w-full max-w-md px-2 sm:px-0">
