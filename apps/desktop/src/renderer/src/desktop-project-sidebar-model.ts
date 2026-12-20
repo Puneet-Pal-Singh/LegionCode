@@ -104,8 +104,15 @@ export function desktopProjectSidebar(
     return { ...group, threads: [...group.threads, ...other.threads].sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt) || a.selectionId.localeCompare(b.selectionId)) };
   });
+  // Pinned chats live outside workspaceGroups. Count them under the same
+  // unambiguous local folder as their unpinned Cloud neighbours.
+  const pinned = model.pinned.map(item => {
+    const cloudId = cloudTargets.get(item.workspaceSelectionId);
+    const localId = cloudId && cloudToLocal.get(cloudId);
+    return localId ? { ...item, workspaceSelectionId: localId } : item;
+  });
   return {
-    model: { ...model, workspaceGroups }, localToCloud, cloudToLocal, cloudSessions, cloudTargets,
+    model: { ...model, workspaceGroups, pinned }, localToCloud, cloudToLocal, cloudSessions, cloudTargets,
     selectedLocal: local?.selectedWorkspace ?? null,
     selectedCloud: hosted.selectedSession ? hosted.selectedSession.workspaceId : hosted.workspaceSelection?.workspaceId ?? null,
   };
