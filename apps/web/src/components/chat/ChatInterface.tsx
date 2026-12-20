@@ -698,7 +698,6 @@ export function ChatInterface({
       canStopPendingTurn={
         !mutationUnavailableReason && Boolean(conversationScope) && activeRunLoading && !activeTurn.isTerminal
       }
-      onStopPendingTurn={() => { if (isMutationAllowed()) stop(); }}
       renderComposer={renderComposerControls}
       debugPanel={
         showDebugPanel ? <ChatDebugPanel events={debugEvents} /> : null

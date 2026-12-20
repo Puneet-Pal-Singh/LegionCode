@@ -398,7 +398,6 @@ export function DesktopHostedConversation({
     } : null}
     continuation={continuation}
     canStopPendingTurn={active && mutationsAllowed && controller.canStop}
-    onStopPendingTurn={active && mutationsAllowed ? stopPendingTurn : undefined}
     renderComposer={(layout) => <>
       {controller.recoveryRequired ? <ChatErrorNotice
         message="This task needs recovery review. Work was not restarted."

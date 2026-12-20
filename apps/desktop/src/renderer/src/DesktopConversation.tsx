@@ -356,7 +356,6 @@ function SelectedConversation({
           : null
       }
       canStopPendingTurn={conversation.canStop}
-      onStopPendingTurn={conversation.stop}
       renderComposer={(layout) => (
         <>
           {showProjectChangeNotice && projectChangeReason ? (

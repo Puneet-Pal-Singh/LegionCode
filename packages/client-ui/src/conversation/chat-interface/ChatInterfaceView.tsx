@@ -78,7 +78,6 @@ export interface ChatInterfaceViewProps {
     onRetry: () => void;
   } | null;
   canStopPendingTurn?: boolean;
-  onStopPendingTurn?: () => void;
   renderComposer: (layout: "docked" | "hero") => ReactNode;
   debugPanel?: ReactNode;
   resolveHydratedImageSource: ChatMessageProps["resolveHydratedImageSource"];
@@ -192,15 +191,6 @@ export const ChatInterfaceView = forwardRef<
                     >
                       Retry updates
                     </button>
-                    {props.canStopPendingTurn && props.onStopPendingTurn ? (
-                      <button
-                        type="button"
-                        onClick={props.onStopPendingTurn}
-                        className="text-zinc-200 underline underline-offset-2 hover:text-white"
-                      >
-                        Stop
-                      </button>
-                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -239,7 +229,7 @@ export const ChatInterfaceView = forwardRef<
           </div>
         )}
       </div>
-      {props.showHeroComposer || props.showSessionPlaceholder ? null : (
+      {props.showHeroComposer ? null : (
         <div className="shrink-0 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 sm:pb-4">
           <div className="mx-auto lc-chat-width">
             <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("docked")}</HandoffHistory.Provider>

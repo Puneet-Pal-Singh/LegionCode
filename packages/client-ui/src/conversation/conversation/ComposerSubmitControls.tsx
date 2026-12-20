@@ -43,27 +43,41 @@ export function ComposerSubmitControls({
   const [resumePending, setResumePending] = useState(false);
   if (isActive) {
     const send = sendingFollowUp || (followUpAvailable && canSubmit);
-    if (!send && (!canStop || !onStop)) return null;
     const { steer, queue } = followUpShortcuts(preferences);
     const label = preferences.followUpBehavior === "queue" ? "Queue follow-up message" : "Steer active task";
+    const buttonClass = "flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--lc-color-text-primary)] text-[var(--lc-color-background)] transition-opacity hover:opacity-90 disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-[var(--lc-color-focus)]";
+    const stop = canStop && onStop;
     return (
-      <motion.button
-        key={send ? "follow-up" : "stop"}
-        type="button"
-        disabled={sendingFollowUp}
-        aria-busy={sendingFollowUp}
-        onClick={(event) => {
-          if (send) onFollowUp(preferences.followUpBehavior);
-          else if (event.detail < 2) onStop?.();
-        }}
-        aria-label={send ? label : "Stop generation"}
-        title={send ? `Steer · ${steer.join("+")}  /  Queue · ${queue.join("+")}` : "Stop generation"}
-        whileHover={{ scale: 1.05 }}
-        whileTap={{ scale: 0.95 }}
-        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--lc-color-text-primary)] text-[var(--lc-color-background)] transition-opacity hover:opacity-90 disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-[var(--lc-color-focus)]"
-      >
-        {send ? <ArrowUp size={16} /> : <Square size={13} fill="currentColor" />}
-      </motion.button>
+      <>
+        {stop && (
+          <motion.button
+            key="stop"
+            type="button"
+            onClick={(event) => { if (event.detail < 2) stop(); }}
+            aria-label="Stop generation"
+            title="Stop generation"
+            whileHover={{ scale: 1.05 }}
+            whileTap={{ scale: 0.95 }}
+            className={buttonClass}
+          >
+            <Square size={13} fill="currentColor" />
+          </motion.button>
+        )}
+        {(send || !stop) && (
+          <motion.button
+            key="follow-up"
+            type="button"
+            disabled={!send || sendingFollowUp}
+            aria-busy={sendingFollowUp}
+            onClick={() => onFollowUp(preferences.followUpBehavior)}
+            aria-label={send ? label : "Send message"}
+            title={send ? `Steer · ${steer.join("+")}  /  Queue · ${queue.join("+")}` : unavailableReason ?? "Waiting for task status"}
+            className={buttonClass}
+          >
+            <ArrowUp size={16} />
+          </motion.button>
+        )}
+      </>
     );
   }
 
