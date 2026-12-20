@@ -17,7 +17,7 @@ export const sidebarStructure: DocsNavigationCategory[] = [
     pages: [
       { title: "Start here", slug: "overview" },
       { title: "Your first Cloud change", slug: "quickstart" },
-      { title: "Private alpha", slug: "private-alpha", status: "Alpha" },
+      { title: "Cloud access", slug: "private-alpha" },
     ],
   },
   {
@@ -34,7 +34,7 @@ export const sidebarStructure: DocsNavigationCategory[] = [
     id: "configuration",
     title: "Configuration",
     pages: [
-      { title: "Agents and models", slug: "providers" },
+      { title: "Harnesses and models", slug: "providers" },
       { title: "Provider credentials", slug: "credentials" },
       { title: "Permissions", slug: "permissions" },
     ],

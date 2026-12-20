@@ -8,8 +8,8 @@ An open-source workspace for coding agents on your Mac and in the cloud. Run ind
 
 | Where you want to work | Start here |
 | --- | --- |
-| **Cloud** · Private alpha | [Request access](https://legioncode.dev/cloud/), connect a GitHub repository and [review your first change](https://legioncode.dev/docs/quickstart/). Each task gets a separate checkout. |
-| **Desktop** · Apple silicon preview | [Read the installation notes](https://github.com/Puneet-Pal-Singh/LegionCode/releases/tag/v0.1.0-preview.13). This unsigned preview is for first-time installs. Local execution uses Node.js and npm. |
+| **LegionCode Cloud** | [Open Cloud](https://legioncode.dev/agents/) or [request an invitation](https://legioncode.dev/cloud/). Connect a GitHub repository and [review your first change](https://legioncode.dev/docs/quickstart/). Each task gets a separate checkout. |
+| **LegionCode Desktop** | [Download for macOS](https://github.com/Puneet-Pal-Singh/LegionCode/releases). Use an Apple silicon Mac with Node.js and npm. Read the installation and upgrade notes for your release. |
 | **From source** | Follow the [local development guide](https://legioncode.dev/docs/local-development/) for dependencies, service configuration and startup commands. |
 
 Bring a [provider key](https://legioncode.dev/docs/providers/) and choose a model for the task. Local work is free. Model usage can still incur charges from your provider.
@@ -26,22 +26,24 @@ https://github.com/user-attachments/assets/63b74e6a-b3c3-48ca-aae9-7ad1ac99cce8
 - **Manage a running task.** [Steer the current request](https://legioncode.dev/docs/runs/) or queue the next one. Choose [permissions](https://legioncode.dev/docs/permissions/) before the agent edits files or runs commands.
 - **Review a specific turn.** Open its [saved diff](https://legioncode.dev/docs/review/) even after the working tree changes. Ask for revisions in the same chat.
 
-## In development
+## Coding harnesses and models
 
-We’re integrating **Codex, Claude Code, Antigravity and OpenCode** into the same workspace. We’re also working on reusable Cloud environments for multiple repositories and handoffs from local chats to Cloud agents. Availability varies by build.
+A harness reads the project, runs commands and applies edits. The model provider supplies the model and bills your account. In **Settings**, open **Coding agents** for harness connections or **Providers** for API keys.
+
+The [interactive demo](https://legioncode.dev/#integrations) shows tasks for Codex, Claude Code, Antigravity, OpenCode, Pi, Cursor and Amp. See [connection options](https://legioncode.dev/docs/providers/) for the harnesses available in your build.
 
 <details>
-<summary>Development build reference — sign-in, settings, credentials and integrations</summary>
+<summary>Account, workspace and integration settings</summary>
 
 ### Sign in
 
-Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. Desktop can reopen your local profile offline when your operating system supports protected storage.
+Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. Desktop can reopen your local profile offline when your operating system supports protected storage.
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
 ### Cloud
 
-[Request access](https://legioncode.dev/cloud/) to the private alpha. If your invitation is tied to GitHub and you signed in with Google, link the invited GitHub account in **Settings → Account**. Use **Cloud & usage → Refresh status** to check your invitation.
+[Request a Cloud invitation](https://legioncode.dev/cloud/) with your GitHub email. If your invitation is tied to GitHub and you signed in with Google, link the invited GitHub account in **Settings → Account**. Use **Cloud & usage → Refresh status** to check your invitation.
 
 Once approved, follow [Your first task](https://legioncode.dev/docs/quickstart/) to connect a repository and provider, make a small edit, and review it.
 
@@ -55,7 +57,7 @@ To permanently delete your LegionCode account, stop any active Cloud tasks. In *
 
 Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. In a cloud workspace, select a saved account and choose **Connect to workspace**.
 
-**Agent integrations are in development.** In builds that include them, open **Coding agents** on Desktop. If a CLI is missing, follow its installation guide or choose an existing executable, then refresh. Open a local project to use interactive CLI sign-in.
+Select a harness in **Coding agents** on Desktop. If a CLI is missing, follow its installation guide or choose an existing executable, then refresh. Open a local project to use interactive CLI sign-in.
 
 - **Codex** supports ChatGPT, CLI sign-in and a saved OpenAI key. ChatGPT and CLI share a local profile. Choose **Connect to project** to use the ChatGPT account for the current project.
 - **Claude Code** supports CLI sign-in and a saved Anthropic key. Chrome integration is optional and requires the browser extension.
@@ -68,7 +70,7 @@ Use **Git & worktrees** to connect or disconnect GitHub repository access separa
 
 ### Run from source
 
-Local development is being stabilized. See the [local development guide](https://legioncode.dev/docs/local-development/) for prerequisites, environment variables, Cloudflare bindings, and verification steps.
+See the [local development guide](https://legioncode.dev/docs/local-development/) for prerequisites, environment variables, Cloudflare bindings, and verification steps.
 
 ### Desktop integrations
 

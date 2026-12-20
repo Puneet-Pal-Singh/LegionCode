@@ -264,8 +264,8 @@ export function ChangelogView() {
             Changelog
           </h1>
           <p className="text-sm leading-relaxed text-zinc-400">
-            Mac previews and Cloud updates, with installation notes and links to
-            the changes on GitHub.
+            Desktop releases and Cloud updates, with downloads, installation
+            notes and source changes on GitHub.
           </p>
         </header>
         <CategoryFilters active={activeCategory} onChange={setActiveCategory} />
