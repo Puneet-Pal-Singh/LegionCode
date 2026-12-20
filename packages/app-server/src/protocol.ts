@@ -95,6 +95,8 @@ import {
   PromptArtifactReviewSourceSchema,
 } from "@repo/shared-types";
 import { z } from "zod";
+import { ReviewedHandoffRequest, ReviewedHandoffResponse } from "./reviewed-handoffs.js";
+export { ReviewedHandoffResponse, reviewedHandoffMessagesSchema, type ReviewedHandoffSnapshot, type ReviewedHandoffResult } from "./reviewed-handoffs.js";
 
 
 const SectionName = z.string().trim().min(1).max(64).regex(/^[^\x00-\x1f\x7f]+$/u);
@@ -717,6 +719,7 @@ export const AppServerMethodSchema = z.enum([
   "session/create",
   "session/rename",
   "sidebar/preferences",
+  "handoff/reviewed",
   "session/pin",
   "session/unpin",
   "session/archive",
@@ -847,6 +850,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("session/create"), params: HostedSessionCreateRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/rename"), params: HostedSessionRenameRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("sidebar/preferences"), params: SidebarRequest }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("handoff/reviewed"), params: ReviewedHandoffRequest }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/pin"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/unpin"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/archive"), params: HostedSessionParamsSchema }).strict(),
@@ -972,6 +976,7 @@ export const AppServerResultSchemas = {
   "session/create": HostedSessionResponseSchema,
   "session/rename": HostedSessionResponseSchema,
   "sidebar/preferences": SidebarResponse,
+  "handoff/reviewed": ReviewedHandoffResponse,
   "session/pin": HostedSessionResponseSchema,
   "session/unpin": HostedSessionResponseSchema,
   "session/archive": HostedSessionResponseSchema,
@@ -1092,6 +1097,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("session/create", AppServerResultSchemas["session/create"]),
   success("session/rename", AppServerResultSchemas["session/rename"]),
   success("sidebar/preferences", AppServerResultSchemas["sidebar/preferences"]),
+  success("handoff/reviewed", AppServerResultSchemas["handoff/reviewed"]),
   success("session/pin", AppServerResultSchemas["session/pin"]),
   success("session/unpin", AppServerResultSchemas["session/unpin"]),
   success("session/archive", AppServerResultSchemas["session/archive"]),
