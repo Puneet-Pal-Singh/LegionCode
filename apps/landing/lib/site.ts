@@ -2,8 +2,10 @@ export const site = {
   name: "LegionCode",
   url: "https://legioncode.dev",
   description:
-    "Open-source workspace for running coding-agent tasks in isolated cloud sandboxes and reviewing every changed file.",
+    "Run coding agents on your Mac or in isolated cloud workspaces. Choose your model, inspect commands and review each diff in LegionCode.",
   githubUrl: "https://github.com/Puneet-Pal-Singh/LegionCode",
+  desktopPreview:
+    "https://github.com/Puneet-Pal-Singh/LegionCode/releases/tag/v0.1.0-preview.13",
   docsUrl: "https://legioncode.dev/docs/",
   ogImage: "/assets/legioncode-og-final.png",
 } as const;
@@ -36,7 +38,7 @@ export const productStructuredData = {
   url: site.url,
   description: site.description,
   applicationCategory: "DeveloperApplication",
-  operatingSystem: "Web",
+  operatingSystem: "Web, macOS (Apple silicon preview)",
   codeRepository: site.githubUrl,
   license: "https://opensource.org/license/mit",
   featureList: [
