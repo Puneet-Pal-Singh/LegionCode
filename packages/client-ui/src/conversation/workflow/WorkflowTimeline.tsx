@@ -1,7 +1,7 @@
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { WorkflowRequestRow } from "./WorkflowRequestRow.js";
 import { WebSearchSources } from "./WebSearchSources.js";
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Check,
@@ -30,6 +30,8 @@ import {
   type ToolActivitySegment,
   type WorkflowItem,
 } from "@legioncode/sdk";
+import { createPortal } from "react-dom";
+import { useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
 import { cn } from "../../classnames.js";
 import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
 import { itemDisplayText } from "./workflowPresentation.js";
@@ -38,7 +40,22 @@ import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { parseReadFileOutput } from "@legioncode/sdk";
 import { EditCounts, fileName, InlineEditPreview, ToolResult } from "./WorkflowToolDetails.js";
 
-const WORKFLOW_CADENCE = "min-h-8 py-1 text-[length:var(--lc-text-body)] font-normal leading-6";
+const WORKFLOW_CADENCE = "min-h-10 py-2 text-[length:var(--lc-text-body)] font-normal leading-6";
+
+function FilePathHint({ anchor, id, path }: {
+  anchor: React.RefObject<HTMLSpanElement | null>;
+  id: string;
+  path: string;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  const style = useViewportPopoverPosition(true, anchor, panel, { placement: "above", align: "auto", gap: 6 });
+  return createPortal(
+    <div ref={panel} id={id} role="tooltip" style={style}
+      className="pointer-events-none fixed z-50 w-max max-w-xs whitespace-normal rounded-xl bg-zinc-800 px-3 py-1.5 text-center font-mono text-xs font-medium leading-4 text-zinc-100 shadow-lg [overflow-wrap:anywhere]">
+      {path}
+    </div>, document.body,
+  );
+}
 
 interface WorkflowTimelineProps {
   segments: readonly ToolActivitySegment[];
@@ -60,7 +77,7 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
     ? new Set(activeTrace.consumedSegmentKeys)
     : null;
   return (
-    <div className="min-w-0" data-testid="workflow-tool-viewport">
+    <div className="min-w-0 space-y-2" data-testid="workflow-tool-viewport">
       {segments.map((segment) =>
         consumed?.has(segment.key) ? null : (
           <WorkflowSegment
@@ -348,6 +365,9 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
   nested?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [showPath, setShowPath] = useState(false);
+  const pathId = useId();
+  const filename = useRef<HTMLSpanElement>(null);
   const text = itemDisplayText(item);
   if (item.kind === "approval_request" || item.kind === "user_input_request") {
     return (
@@ -400,6 +420,13 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
         {isInspectable ? (
           <button
             type="button"
+            aria-describedby={file && showPath ? pathId : undefined}
+            onFocus={file ? event => setShowPath(event.currentTarget.matches(":focus-visible")) : undefined}
+            onBlur={() => setShowPath(false)}
+            onKeyDown={event => { if (event.key === "Escape" && showPath) {
+              event.preventDefault();
+              setShowPath(false);
+            } }}
             aria-expanded={opensFile ? undefined : expanded}
             aria-label={
               isWebSearch
@@ -407,6 +434,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
                 : opensFile ? `Open ${item.filePath}` : `View details for ${label}`
             }
             onClick={() => {
+              setShowPath(false);
               if (
                 opensFile &&
                 item.filePath &&
@@ -429,12 +457,19 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
             }}
             className="group/call flex min-w-0 items-center text-left transition-colors hover:text-zinc-100 focus-visible:text-zinc-100"
           >
-            <span title={file ? item.filePath ?? undefined : label} className={cn(
+            <span title={file ? undefined : label} className={cn(
               "truncate",
               item.status === "active" && "turn-lifecycle-shimmer",
             )}>
               {edited && expanded ? item.editChange === "created" ? "Created file" : "Edited file"
-                : file ? <>{label.slice(0, -file.length)}<span className="underline decoration-dotted decoration-zinc-600 underline-offset-4 group-hover/call:decoration-current">{file}</span></>
+                : file ? <>
+                  {label.slice(0, -file.length)}
+                  <span ref={filename} onMouseEnter={() => setShowPath(true)} onMouseLeave={() => setShowPath(false)}
+                    className="underline decoration-1 decoration-dotted decoration-zinc-500/60 underline-offset-2 hover:decoration-zinc-400">
+                    {file}
+                  </span>
+                  {showPath && item.filePath && <FilePathHint anchor={filename} id={pathId} path={item.filePath} />}
+                </>
                 : label}
             </span>
             {edited && !expanded && <EditCounts item={item} />}
