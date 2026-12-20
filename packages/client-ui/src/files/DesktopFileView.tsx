@@ -45,3 +45,11 @@ export function DesktopFileView({ onRefresh, isBinary, ...props }: FileViewProps
     </div>
   );
 }
+
+export function VSCodeIcon() {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" className="desktop-vscode-icon text-[#24a7ed]" aria-hidden="true">
+      <path d="M11.2 1 5.3 6.4 2.5 4.3 1 5.6 3.7 8 1 10.4l1.5 1.3 2.8-2.1 5.9 5.4 3.8-1.7V2.7L11.2 1zm0 4.1v5.8L7.2 8l4-2.9z" />
+    </svg>
+  );
+}
