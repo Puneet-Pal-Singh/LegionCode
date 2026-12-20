@@ -43,6 +43,7 @@ interface Capture {
   readonly creationInput: Readonly<HostedSessionCreationInput>;
   readonly navigation: number;
   companion?: Capture;
+  placeInSection?: (id: string) => void;
   session: HostedSession | null;
   runId: string | null;
   phase: HostedComposerCapturePhase;
@@ -220,6 +221,8 @@ export function useDesktopHostedComposerHandoff(options: Options) {
       capture.runId = saved.runId;
       capture.phase = "waiting";
       owner.sessions.set(saved.session.id, capture);
+      capture.placeInSection?.(saved.session.id);
+      capture.placeInSection = undefined;
       publish();
       if (capture.automatic && capture.navigation === owner.navigation) {
         try { latest.current.onSessionReady?.(saved.session); }
@@ -254,7 +257,8 @@ export function useDesktopHostedComposerHandoff(options: Options) {
         (saved.activeRunId ?? saved.latestRunId) === capture.runId &&
         (!capture.session?.threadId || capture.session.threadId === saved.threadId));
     },
-    submitWelcome: (draft: HostedNativeDraft, selection: BYOKResolution, project: HostedWorkspaceSelection, companion?: string): Promise<boolean> => {
+    submitWelcome: (draft: HostedNativeDraft, selection: BYOKResolution, project: HostedWorkspaceSelection,
+      companion?: string, placeInSection?: (id: string) => void): Promise<boolean> => {
       requireCurrent();
       const { workspaceId, repoId, repository, selectedBranch } = project;
       if (repoId !== repository.id) return Promise.reject(new Error("Confirm the selected repository before sending."));
@@ -269,6 +273,7 @@ export function useDesktopHostedComposerHandoff(options: Options) {
         return existing.creation ?? Promise.resolve(false);
       }
       const capture = makeCapture(outgoing, selection, workspaceId, project);
+      capture.placeInSection = placeInSection;
       if (companion) {
         const second = { ...outgoing, id: crypto.randomUUID(), prompt: companion, imageAttachments: [] };
         capture.companion = makeCapture(second, selection, workspaceId, project);
