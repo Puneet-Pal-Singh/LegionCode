@@ -3,7 +3,8 @@ import {
   ClipboardCopy,
   Copy,
   Ellipsis,
-  Image,
+  BookOpen,
+  CodeXml,
   WrapText,
   type LucideIcon,
 } from "lucide-react";
@@ -46,17 +47,16 @@ export function FileOptionsMenu({
     }
   }
 
-  const options: FileAction[] = [
-    { label: "Copy path", icon: copied === path ? Check : ClipboardCopy, onClick: () => void copy(path, true) },
-  ];
+  const options: FileAction[] = [];
+  if (onRichPreviewChange) options.push({
+    label: richPreview ? "Show Markdown source" : "Show Markdown preview",
+    icon: richPreview ? CodeXml : BookOpen, onClick: () => onRichPreviewChange(!richPreview),
+  });
   if (content !== undefined) options.push({
     label: "Copy file contents", icon: Copy, onClick: () => void copy(content),
   });
-  if (onRichPreviewChange) options.push({
-    label: richPreview ? "Disable rich preview" : "Enable rich preview",
-    icon: Image, pressed: richPreview, onClick: () => onRichPreviewChange(!richPreview),
-  });
-  options.push({
+  options.push({ label: "Copy path", icon: copied === path ? Check : ClipboardCopy, onClick: () => void copy(path, true) });
+  if (!richPreview) options.push({
     label: wordWrap ? "Disable word wrap" : "Enable word wrap",
     icon: WrapText, pressed: wordWrap, onClick: () => onWordWrapChange(!wordWrap),
   });
