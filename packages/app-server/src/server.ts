@@ -59,6 +59,7 @@ import {
   AppServerRequestSchema,
   AppServerResponseSchema,
   type AppServerMethod,
+  type SidebarResult,
   type AppServerRequest,
   type AppServerResponse,
 } from "./protocol.js";
@@ -144,6 +145,7 @@ export type AppServerComposition = {
   };
   providerConfiguration?: ProviderConfiguration;
   sessionMetadataService?: {
+    sidebar(params: Extract<AppServerRequest, { method: "sidebar/preferences" }>["params"]): Promise<SidebarResult>;
     list(params?: { includeActivity?: boolean }): Promise<HostedSessionsResponse>;
     listArchived(): Promise<{ sessions: HostedSession[] }>;
     readReceipt(params: { sessionId: string; terminalTurnId: TurnId }): Promise<HostedSessionReadReceipt>;
@@ -697,6 +699,10 @@ async function dispatch(
     case "session/rename": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
       return composition.sessionMetadataService.rename(request.params);
+    }
+    case "sidebar/preferences": {
+      if (!composition.sessionMetadataService) throw new Error("unsupported");
+      return composition.sessionMetadataService.sidebar(request.params);
     }
     case "session/pin": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");

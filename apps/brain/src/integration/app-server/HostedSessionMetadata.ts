@@ -1,5 +1,7 @@
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
-import { SessionReadReceiptError, type SessionRecord } from "@repo/persistence";
+import { SidebarPreferencesSchema } from "@legioncode/app-server/protocol";
+import { withSharedPersistenceClient } from "../../services/sessions/TranscriptPersistenceFactory";
+import { PostgresSidebarPreferences, SessionReadReceiptError, type SessionRecord } from "@repo/persistence";
 import type { HostedSessionWorkspaceContextRequest } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
 import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
@@ -23,6 +25,18 @@ export function composeHostedSessionMetadata(
     return { session: await withReadState(session) };
   };
   return {
+    sidebar: ({ owner, update }) => unavailableOnFailure(async () => {
+      if (owner !== userId) throw new AppServerOperationError(403, "forbidden", "Account changed. Refresh the page.");
+      return withSharedPersistenceClient(env, async client => {
+        const store = new PostgresSidebarPreferences(client);
+        if (update && await store.save(userId, update.revision, update.preferences)) {
+          return { conflict: false, revision: update.revision + 1, preferences: update.preferences };
+        }
+        const saved = await store.read(userId);
+        return { conflict: !!update, revision: saved?.revision ?? 0,
+          preferences: saved ? SidebarPreferencesSchema.parse(saved.preferences) : { sections: [], placements: [] } };
+      });
+    }),
     list: (params) => unavailableOnFailure(async () => {
       const listed = await withTranscriptRepository(env, (repository) => repository.listSessions(userId));
       return { ...listed, sessions: await attachReadStates(env, userId, listed.sessions, params?.includeActivity) };
