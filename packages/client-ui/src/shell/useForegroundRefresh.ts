@@ -3,7 +3,7 @@ import { useEffect, useRef } from "react";
 /** An idle client still needs to discover chats started on the other device. */
 export function cloudSessionPollMs(sessions: readonly { status?: string | null }[]): number {
   const working = sessions.some(({ status }) => status === "running" || status === "waiting_for_approval");
-  return working ? 2_000 : 30_000;
+  return working ? 2_000 : 5_000;
 }
 
 interface ForegroundRefreshOptions {
@@ -19,6 +19,8 @@ export function useForegroundRefresh({
   enabled, active = true, pollMs, refresh,
 }: ForegroundRefreshOptions): void {
   const wasActive = useRef(active);
+  const latestRefresh = useRef(refresh);
+  useEffect(() => { latestRefresh.current = refresh; }, [refresh]);
   useEffect(() => {
     const resumed = active && !wasActive.current;
     wasActive.current = active;
@@ -37,7 +39,7 @@ export function useForegroundRefresh({
       if (disposed || document.hidden || reading) return;
       reading = true;
       try {
-        await refresh(reason);
+        await latestRefresh.current(reason);
       } finally {
         reading = false;
         schedule();
@@ -56,5 +58,5 @@ export function useForegroundRefresh({
       window.removeEventListener("online", resume);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [enabled, active, pollMs, refresh]);
+  }, [enabled, active, pollMs]);
 }
