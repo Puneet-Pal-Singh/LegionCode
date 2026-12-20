@@ -1,44 +1,28 @@
 ---
-title: Tasks and turns
-description: Learn how to scope tasks, follow turn state, and keep agent work reviewable.
+title: Steer or queue a request
+description: Decide whether a follow-up should change the work in progress or wait until the agent finishes.
 category: Core workflow
 toc:
-  - id: task-identity
-    text: Task identity
-  - id: turn-lifecycle
-    text: Turn lifecycle
-  - id: writing-effective-tasks
-    text: Writing effective tasks
+  - id: steer-the-current-task
+    text: Steer the current task
+  - id: queue-the-next-step
+    text: Queue the next step
+  - id: stop-and-recover
+    text: Stop and recover
 ---
 
-A **task** is a durable conversation connected to one repository context and workspace. Each request inside the task is a **turn**.
+## Steer the current task
 
-## Task identity
+Suppose the agent is changing a checkout form and starts editing the payments API. Choose **Steer** and send “Keep the existing API. Limit changes to the form.” This gives the agent new instructions while it works. Check the diff for edits it already made.
 
-A task keeps its own identifier, transcript, workspace, and review history. Each turn records the user request, agent response, tool activity, and outcome.
+## Queue the next step
 
-If a turn must be retried, LegionCode creates another **run attempt** for that turn. The retry does not replace the task or its earlier history.
+Choose **Queue** for a follow-up that needs the current result, such as “Check the new form with keyboard navigation and report any issues.” The message waits in the same chat and survives a reload.
 
-You normally do not need internal identifiers. Include sanitized task, turn, or run-attempt identifiers only when reporting a problem.
+For independent work that can start immediately, [open another Cloud task](/docs/parallel-tasks/). Its checkout won’t include the first agent’s uncommitted edits.
 
-## Turn lifecycle
+## Stop and recover
 
-A typical turn moves through these stages:
+**Stop** requests cancellation. Wait for the chat to show the outcome and inspect any changes already made. If a command failed midway, check its output and the files it touched before trying again.
 
-1. **Context:** resolve the workspace, provider, model, permissions, and relevant history.
-2. **Execution:** stream the agent response and approved tool activity.
-3. **Artifact:** finalize changed files and the turn diff.
-4. **Outcome:** complete, fail, cancel, interrupt, or time out with a recorded terminal state.
-5. **Review:** inspect the final response and artifact before taking a Git action.
-
-If a turn fails, keep the task open long enough to read the error and inspect any recorded artifacts. Retry deliberately instead of assuming the previous attempt made no changes.
-
-## Writing effective tasks
-
-State the outcome, scope, and verification together:
-
-```text
-Fix the empty-state copy in the repository picker. Reuse the existing component styles, do not change authentication behavior, and run its focused test.
-```
-
-Avoid combining unrelated refactors, deployment changes, and product work in one task. Smaller scopes produce clearer diffs and make recovery easier.
+After a stop or error, the queue pauses. Review pending messages and choose **Start** when you’re ready to continue.

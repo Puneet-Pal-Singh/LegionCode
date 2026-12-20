@@ -1,8 +1,10 @@
 ---
 title: Providers and models
-description: Connect your own provider credentials, choose models for tasks, and understand how provider availability works.
+description: Use an existing coding agent or connect a model provider directly.
 category: Configuration
 toc:
+  - id: connect-a-coding-agent
+    text: Connect a coding agent
   - id: supported-providers
     text: Supported providers
   - id: model-catalogs
@@ -11,9 +13,22 @@ toc:
     text: Choosing a model
 ---
 
-Provider configuration is explicit. Choose the provider and model for each task. LegionCode does not resell model access.
+## Connect a coding agent
+
+In the Desktop development build, open **Settings → Coding agents**. If LegionCode can’t find the CLI, select its executable or follow the installation link. Open a local project before starting interactive sign-in.
+
+| Agent | How to connect |
+| --- | --- |
+| Codex | Sign in with ChatGPT or the CLI, or link an OpenAI key. Choose **Connect to project** for ChatGPT. |
+| Claude Code | Use CLI sign-in or link an Anthropic key. |
+| OpenCode | Choose **Add provider** and select a provider offered by the installed CLI. |
+| Antigravity | Sign in with Google through the CLI or use a Gemini key in a separate profile. |
+
+Check the executable before linking a key. The CLI and its tools can use that credential. In a supported Cloud workspace, select a saved account and choose **Connect to workspace**.
 
 ## Supported providers
+
+For direct model access, open **Settings → Providers**, select a provider and save its key. Choose a model in the composer. Your provider bills your account for usage.
 
 | Provider      | Status    | Notes                                             |
 | ------------- | --------- | ------------------------------------------------- |

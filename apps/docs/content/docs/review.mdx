@@ -1,40 +1,37 @@
 ---
 title: Review and Git
-description: Inspect turn artifacts, request revisions, restore files, and take Git actions intentionally.
+description: Compare the agent’s patch with your request, ask for a revision and check the branch before publishing.
 category: Core workflow
 toc:
-  - id: review-surface
-    text: Review surface
-  - id: review-checklist
-    text: Review checklist
-  - id: git-actions
-    text: Git actions
+  - id: read-the-diff
+    text: Read the diff
+  - id: request-a-revision
+    text: Request a revision
+  - id: publish-the-change
+    text: Publish the change
 ---
 
-Agent output explains intent. The changed files and diff show what actually happened. Review the diff before accepting any result.
+## Read the diff
 
-## Review surface
+Open **Review** on the response you want to check. Use the unified view to read edits in order or the split view to compare old and new code side by side.
 
-The workspace can show changed-file summaries and unified or split diffs. Use the review panel to inspect the finalized artifact for the selected turn.
+An older response shows the patch saved for that turn. Later edits can change the working tree. Check the current Git diff separately before you commit.
 
-If a change is wrong, continue the same task with a precise correction. If a file should be discarded, use the available restore workflow instead of asking the model to approximate the previous contents.
+## Request a revision
 
-## Review checklist
+If a README fix also changed the lockfile, ask in the same chat:
 
-- Match every changed path to the task.
-- Read additions and deletions, including configuration and lockfiles.
-- Confirm commands were appropriate for the repository.
-- Check error output and skipped tests.
-- Look for secrets, generated credentials, or private data.
-- Verify the final state locally or in CI before merging.
+```text
+Explain why the lockfile changed. Remove only your lockfile edits,
+preserve my existing work and show the remaining diff.
+```
 
-<Callout variant="warning" title="Agent completion is not approval">
-  A turn can complete successfully while still producing an incorrect or unsafe
-  change. Approval belongs to the reviewer.
-</Callout>
+Open the new response’s diff and check the file list again. Read command output to confirm which checks ran and which were skipped.
 
-## Git actions
+## Publish the change
 
-Branch creation, commits, pushes, and pull requests should remain explicit user actions with visible targets.
+1. Check the current branch, changed paths and staged files. Look for credentials, generated output and unrelated changes.
+2. Verify the behavior in the app or run the repository’s checks.
+3. Review the commit and push destination. Before opening a pull request, confirm the base branch and read the complete comparison.
 
-LegionCode does not require generated changes to be merged. You can revise the task, restore files, or abandon it without changing the upstream branch.
+If the patch still needs work, leave it in the chat. You can return to the saved review later.
