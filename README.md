@@ -54,7 +54,9 @@ If a folder fails to open, Desktop shows one notification. Use **Choose folder**
 
 Connect a local repository once. Desktop checks saved folders on startup. If macOS renumbers the system volume, Desktop can restore older connections in your home directory when the original folder and Git metadata still match. If the folder is unavailable or Desktop cannot verify it, use **Choose folder** to select the original project. You can pin or archive a saved local chat from the sidebar without reopening its folder. To restore a chat, go to **Settings → Archived chats** and choose **Unarchive**.
 
-Use the pencil beside a section name to start a chat in that section, even when it is collapsed. Open **… → Move to section** on a chat or project to choose a section or create one. Choose **Remove from section** to return it to its original group. Section names, Cloud chat placements and linked repository placements and pins sync between Web and Desktop. Local chat and unlinked folder placements stay on this device.
+Use the pencil beside a section name to start a chat in that section, even when it is collapsed. Open **… → Move to section** on a chat or project to choose a section or create one. Choose **Remove from section** to return it to its original group. Drag a section heading or chat to the blue line to move it. Moving a chat keeps its original project. For keyboard control, focus the heading or chat, press **Option+Space** or **Alt+Space**, then use the up and down arrows. Press **Enter** to drop or **Escape** to cancel.
+
+Section names and order, Cloud chat placements and linked repository placements and pins sync between Web and Desktop. Local chat and unlinked folder placements stay on this device.
 
 In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Hover over a chat to see its age, location and pull requests. Open Search in the sidebar header with **⌘K** or **Ctrl+K**. Web starts with Chats and Desktop starts with All. Search chat titles and project names, open settings or run an action. Use the arrow keys and Enter to select a result, or Escape to close.
 
