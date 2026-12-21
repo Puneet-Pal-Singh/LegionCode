@@ -8,10 +8,14 @@ const STRUCTURED_SCHEMA_MISMATCH_SENTINEL =
 const PLANNING_TIMEOUT_MS = 12_000;
 
 export interface IPlannerService {
-  plan(run: Run, prompt: string, memoryContext?: MemoryContext): Promise<Plan>;
+  plan(run: Run, prompt: string, memoryContext?: MemoryContext, options?: PlanRequestOptions): Promise<Plan>;
 }
 
-export interface PlanContext {
+export interface PlanRequestOptions {
+  signal?: AbortSignal;
+}
+
+export interface PlanContext extends PlanRequestOptions {
   run: Run;
   prompt: string;
   history?: string;
@@ -25,17 +29,19 @@ export class PlannerService implements IPlannerService {
     run: Run,
     prompt: string,
     memoryContext?: MemoryContext,
+    options?: PlanRequestOptions,
   ): Promise<Plan> {
-    return generateProposal(this.llmGateway, { run, prompt, memoryContext }, PLANNING_TIMEOUT_MS);
+    return generateProposal(this.llmGateway, { ...options, run, prompt, memoryContext }, PLANNING_TIMEOUT_MS);
   }
 }
 
 /** Coding, review and fallback share the same provider contract and validation. */
 export async function generateProposal(
   gateway: ILLMGateway,
-  { run, prompt, memoryContext }: PlanContext,
+  { run, prompt, memoryContext, signal }: PlanContext,
   timeoutMs?: number,
 ): Promise<Plan> {
+  signal?.throwIfAborted();
   const system = [
     "Plan is read-only. Answer the request directly in intent. For explanations leave unrelated lists empty.",
     "For proposed changes, give ordered steps, affected workspace-relative paths and observable completion conditions.",
@@ -64,11 +70,14 @@ export async function generateProposal(
       providerEndpoint: run.input.providerEndpoint,
       temperature: 0.2,
       timeoutMs,
+      signal,
     });
+    signal?.throwIfAborted();
     const proposal = PlanSchema.safeParse(result.object);
     if (!proposal.success) throw new PlannerError("Invalid proposal.", "PLAN_SCHEMA_MISMATCH");
     return proposal.data;
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof PlannerError) throw error;
     if (isPlanningTimeoutError(error)) {
       throw new PlannerError("The proposal timed out.", "PLAN_GENERATION_TIMEOUT");

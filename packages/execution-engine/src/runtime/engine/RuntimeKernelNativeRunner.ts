@@ -670,8 +670,6 @@ export class RuntimeKernelNativeRunner {
     run: Run, input: RunInput, history: string, findings: string, updates: string, signal?: AbortSignal,
   ): Promise<CapturedPlanCompletion> {
     await assertNativeRunNotCancelled(this.isRunCancelled.bind(this));
-    // The planner has no abort contract. Keep its exposed request owned until
-    // it returns, then reject late output before persisting a plan after Stop.
     assertSignalNotAborted(signal);
     const prompt = [
       history && `Relevant conversation (background only):\n${history}`,
@@ -680,8 +678,8 @@ export class RuntimeKernelNativeRunner {
       updates && `Subsequent user instructions for this request, in order:\n${updates}`,
     ].filter(Boolean).join("\n\n");
     const plan = this.agent
-      ? await this.agent.plan({ run, prompt, history })
-      : await this.planner.plan(run, prompt);
+      ? await this.agent.plan({ run, prompt, history, signal })
+      : await this.planner.plan(run, prompt, undefined, { signal });
     assertSignalNotAborted(signal);
     await assertNativeRunNotCancelled(this.isRunCancelled.bind(this));
     assertSignalNotAborted(signal);
