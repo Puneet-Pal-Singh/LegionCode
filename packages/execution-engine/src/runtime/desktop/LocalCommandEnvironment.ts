@@ -83,11 +83,12 @@ export function commandReadiness(hasBroker: boolean): string {
     (tool) => directories.some((directory) => executableIssue(join(directory, tool)) === null),
   );
   return [
-    `Executable files detected on this tool's PATH: ${tools.join(", ") || "none"}.`,
+    `Single-process run_executable PATH contains ${tools.join(", ") || "no recognized tools"}.`,
     "Use /usr/bin/which with tool names in one call for exact paths. Avoid guessing paths or scanning the host.",
     "HOME and temporary files are isolated per command. Versions, project dependencies and authentication are unverified.",
-    hasBroker ? "Use bash for process trees. Its environment is separate." :
-      "No process-tree shell is available. Builds, dev servers, browser automation and Git transports requiring child processes cannot run here.",
+    hasBroker
+      ? "Use bash for project scripts and child processes. It has separate approved Node and npm installations, an isolated home, workspace access, no network and read-only Git metadata. Verify dependencies first. Do not assume host pnpm or browser access."
+      : "No process-tree shell is available. Tasks requiring children cannot use run_executable. For builds, the installed macOS app supports File → Set Up Local Execution. Continue independent work and report the gap.",
   ].join(" ");
 }
 

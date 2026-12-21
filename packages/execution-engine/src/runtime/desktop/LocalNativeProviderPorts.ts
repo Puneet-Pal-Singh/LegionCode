@@ -70,11 +70,11 @@ export function createLocalNativeProviderPorts(options: {
   const tools: Record<string, CoreTool> = options.execution
     ? { ...selectLocalCapturedTools(options.execution) }
     : {};
-  const executable = tools.run_executable;
-  if (executable && executable.type !== "provider-defined") {
-    tools.run_executable = {
-      ...executable,
-      description: [executable.description, commandReadiness(Boolean(tools.bash))].join(" "),
+  const shell = tools.bash;
+  if (shell && shell.type !== "provider-defined") {
+    tools.bash = {
+      ...shell,
+      description: "Run a bounded Bash command with child processes in the approved workspace sandbox. Prefer this for Node and npm scripts. Use a relative cwd and at most 500 UTF-8 bytes per command.",
     };
   }
   const reads = options.execution ? tools : planTools();
@@ -110,6 +110,7 @@ export function createLocalNativeProviderPorts(options: {
     messages: options.messages,
     settledCallIds: options.settledCallIds,
     tools,
+    ...(tools.run_executable ? { workspaceReadiness: commandReadiness(Boolean(shell)) } : {}),
     llmGateway: gateway,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
