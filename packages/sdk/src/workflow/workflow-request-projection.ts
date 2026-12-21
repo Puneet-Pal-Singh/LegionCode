@@ -210,6 +210,7 @@ function approvalDecisionLabel(
   grantScope: string | null,
 ): string {
   if (state === "approved") {
+    if (grantScope === "workspace_edits_in_chat") return "Accepted small workspace edits in this chat";
     return grantScope === "matching_in_chat"
       ? "Accepted for matching actions in this chat"
       : "Accepted";

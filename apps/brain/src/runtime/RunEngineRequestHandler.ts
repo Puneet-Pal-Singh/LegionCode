@@ -16,6 +16,8 @@ import {
 } from "@repo/shared-types";
 import {
   ApprovalDecisionSchema,
+  ApprovalGrantScopeSchema,
+  type ApprovalGrantScope,
   ApprovalIdSchema,
   createRunAttemptId,
   EventSequenceSchema,
@@ -129,7 +131,7 @@ const LifecycleApprovalDecisionRequestSchema = z
     turnId: TurnIdSchema,
     approvalId: ApprovalIdSchema,
     decision: ApprovalDecisionSchema,
-    grantScope: z.enum(["once", "matching_in_chat"]).optional(),
+    grantScope: ApprovalGrantScopeSchema.or(z.literal("once")).optional(),
     decidedBy: z.string().nullable().optional(),
     reason: z.string().nullable().optional(),
   })
@@ -923,14 +925,13 @@ export class RunEngineRequestHandler {
       payload.turnId,
       payload.approvalId,
     );
+    const grantScope = payload.grantScope === "once" ? undefined : payload.grantScope;
     if (lifecycleApproval.decided) {
       if (
         !isMatchingLifecycleApprovalDecision(
           lifecycleApproval.decided,
           payload.decision,
-          payload.grantScope === "matching_in_chat"
-            ? "matching_in_chat"
-            : undefined,
+          grantScope,
         )
       ) {
         return runEngineErrorResponse(
@@ -955,13 +956,14 @@ export class RunEngineRequestHandler {
     if (payload.decidedBy != null && payload.decidedBy !== decidedBy) {
       return runEngineErrorResponse(request, this.env, "Approval owner changed.", 409);
     }
-    if (payload.grantScope === "matching_in_chat") {
+    if (grantScope) {
       if (
         !lifecycleApproval.requested ||
         !identity || !decidedBy ||
         identity.threadId !== lifecycleApproval.requested.threadId ||
         identity.runAttemptId !== lifecycleApproval.requested.runAttemptId ||
         !isMatchingInChatGrantRequest(
+          grantScope,
           lifecycleApproval.requested,
           workspaceIdFromExternalId(identity.workspaceId),
         )
@@ -969,7 +971,7 @@ export class RunEngineRequestHandler {
         return runEngineErrorResponse(
           request,
           this.env,
-          "This approval request does not allow a matching-in-chat grant.",
+          "This approval request does not allow that scope.",
           409,
         );
       }
@@ -1002,10 +1004,7 @@ export class RunEngineRequestHandler {
         payload.approvalId,
         {
           decision: payload.decision,
-          grantScope:
-            payload.grantScope === "matching_in_chat"
-              ? "matching_in_chat"
-              : undefined,
+          grantScope,
           decidedBy,
           reason: payload.reason ?? null,
         },
@@ -2264,6 +2263,7 @@ async function findLifecycleApprovalEvents(
 }
 
 function isMatchingInChatGrantRequest(
+  grantScope: ApprovalGrantScope,
   event: Extract<LifecycleEvent, { type: "approval.requested" }>,
   workspaceId: string,
 ): boolean {
@@ -2275,7 +2275,7 @@ function isMatchingInChatGrantRequest(
         typeof option === "object" &&
         option !== null &&
         "id" in option &&
-        option.id === "allow_matching_in_chat",
+        option.id === `allow_${grantScope}`,
     )
   ) {
     return false;
@@ -2298,7 +2298,7 @@ function isMatchingInChatGrantRequest(
 function isMatchingLifecycleApprovalDecision(
   event: LifecycleEvent,
   decision: z.infer<typeof ApprovalDecisionSchema>,
-  grantScope?: "matching_in_chat",
+  grantScope?: ApprovalGrantScope,
 ): boolean {
   return (
     event.type === "approval.decided" &&
