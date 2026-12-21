@@ -3,7 +3,7 @@ import {
   realpathSync, rmSync, statSync,
 } from "node:fs";
 import { userInfo } from "node:os";
-import { isAbsolute, join, relative } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 
 export const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -44,7 +44,7 @@ function nodeBin(): string | undefined {
     .find((path) => trustedBin(path) && executableIssue(join(path, "node")) === null);
 }
 
-export function executableIssue(path: string): "executable_missing" | "executable_unavailable" | null {
+function executableIssue(path: string): "executable_missing" | "executable_unavailable" | null {
   try {
     if (!statSync(path).isFile()) return "executable_unavailable";
     accessSync(path, constants.X_OK);
@@ -52,6 +52,20 @@ export function executableIssue(path: string): "executable_missing" | "executabl
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return code === "ENOENT" || code === "ENOTDIR" ? "executable_missing" : "executable_unavailable";
+  }
+}
+
+// Do not turn an arbitrary model path into a host-side stat outside Seatbelt.
+// Only inspect direct entries in the same trusted directories as readiness.
+export function installedExecutableIssue(path: string) {
+  if (!commandPath().includes(dirname(path))) return null;
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+  return executableIssue(path);
+}
+
+export class CommandScratchError extends Error {
+  constructor(readonly phase: "setup" | "cleanup", cause: unknown) {
+    super(`Command scratch ${phase} failed`, { cause });
   }
 }
 

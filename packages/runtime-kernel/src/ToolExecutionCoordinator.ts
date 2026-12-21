@@ -25,9 +25,13 @@ import { mapWorkerResultEvents } from "./WorkerResultEventMapper.js";
 function failedToolResult(
   toolCallId: ToolCallItemContent["toolCallId"],
   failure: ProtocolError,
+  commandOutput?: string,
 ): ToolResult {
   const { code, message, details, retryable } = failure;
-  return { toolCallId, output: { error: { code, message, details, retryable } }, failure };
+  return { toolCallId, output: {
+    error: { code, message, details, retryable },
+    ...(commandOutput ? { content: commandOutput } : {}),
+  }, failure };
 }
 
 export class ToolExecutionCoordinator {
@@ -145,7 +149,10 @@ export class ToolExecutionCoordinator {
         throw this.workerFailure(failure);
       }
       await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
-      return failedToolResult(toolCall.toolCallId, failure);
+      // Only the same call's persisted, bounded output can accompany the
+      // model result. Never relay untrusted error.details or provider prose.
+      const command = toolCall.toolName === "run_executable" || toolCall.toolName === "bash";
+      return failedToolResult(toolCall.toolCallId, failure, command ? liveOutput.persistedPrefix() : undefined);
     }
     if (signal?.aborted || this.lifecycle.isTerminal) {
       throw new LifecycleTransitionError(
