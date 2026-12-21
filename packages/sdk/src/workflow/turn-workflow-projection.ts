@@ -539,7 +539,7 @@ function updateItemFromPayload(
     detail: readDisplayDetail(payload) ?? item.detail,
     inputSummary: readString(payload, "inputSummary") ?? item.inputSummary,
     outputSummary: readString(payload, "outputSummary") ?? item.outputSummary,
-    ...mergeToolDetails(item, readToolDetails(payload)),
+    ...mergeToolDetails(item, readToolDetails(payload, item.toolName)),
     compactionPhase: readCompactionPhase(payload) ?? item.compactionPhase,
     planSteps: readPlanSteps(payload).length
       ? readPlanSteps(payload)
@@ -643,12 +643,11 @@ function handleToolCallEvent(
   const status = statusMap[eventType] ?? "completed";
   const resultText =
     eventType === "tool_call.completed" ? readTextPayload(payload) : "";
-  const details = readToolDetails(payload);
   return updateItem(projection, itemId, (item) => ({
     ...item,
     status,
     text: resultText || item.text,
-    ...mergeToolDetails(item, details),
+    ...mergeToolDetails(item, readToolDetails(payload, item.toolName)),
     ...(status === "failed" ? {
       outputSummary: readBoundedString(readRecord(payload.failure)?.message, 500) ?? item.outputSummary,
     } : {}),
@@ -852,7 +851,7 @@ function boundedCommandOutput(text: string): string {
   if (text.length <= MAX_TOOL_OUTPUT_CONTENT_LENGTH) return text;
   const gap = "\n[… output omitted …]\n";
   const prefix = MAX_TOOL_OUTPUT_CONTENT_LENGTH / 2;
-  const head = text.slice(0, prefix).replace(/[\uD800-\uDBFF]$/u, "");
+  const head = text.slice(0, prefix).replace(/[\uD800-\uDBFF]$/u, " ");
   const tail = text.slice(-(MAX_TOOL_OUTPUT_CONTENT_LENGTH - prefix - gap.length))
     .replace(/^[\uDC00-\uDFFF]/u, "");
   return head + gap + tail;
