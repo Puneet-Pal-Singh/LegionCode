@@ -1,0 +1,116 @@
+import {
+  accessSync, constants, lstatSync, mkdtempSync, opendirSync,
+  realpathSync, rmSync, statSync,
+} from "node:fs";
+import { userInfo } from "node:os";
+import { isAbsolute, join, relative } from "node:path";
+
+export const SYSTEM_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+function trustedBin(path: string): boolean {
+  try {
+    const directory = lstatSync(path);
+    return directory.isDirectory() && (directory.mode & 0o002) === 0 &&
+      (directory.uid === 0 || directory.uid === process.getuid?.()) &&
+      realpathSync(path) === path && !/[:\x00-\x1f\x7f]/u.test(path);
+  } catch {
+    return false;
+  }
+}
+
+/** Use only known installation roots. Never run login scripts, adopt the
+ * checkout's node_modules/.bin or copy the invoking process's environment. */
+function nodeBin(): string | undefined {
+  const versions = join(userInfo().homedir, ".nvm/versions/node");
+  if (!trustedBin(versions)) return;
+  const candidates: string[] = [];
+  const directory = opendirSync(versions);
+  try {
+    for (let i = 0; i < 256; i++) {
+      const entry = directory.readSync();
+      if (!entry) break;
+      if (entry.isDirectory() && /^v\d{1,4}\.\d{1,4}\.\d{1,4}$/u.test(entry.name)) {
+        candidates.push(join(versions, entry.name, "bin"));
+      }
+    }
+  } finally {
+    directory.closeSync();
+  }
+  // Prefer the active nvm release, including when launched from a terminal.
+  // Finder launches may have only the system PATH.
+  const inherited = (process.env.PATH ?? "").split(":");
+  candidates.sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  return [...inherited.filter((path) => candidates.includes(path)), ...candidates]
+    .find((path) => trustedBin(path) && executableIssue(join(path, "node")) === null);
+}
+
+export function executableIssue(path: string): "executable_missing" | "executable_unavailable" | null {
+  try {
+    if (!statSync(path).isFile()) return "executable_unavailable";
+    accessSync(path, constants.X_OK);
+    return null;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "executable_missing" : "executable_unavailable";
+  }
+}
+
+function commandPath(): string[] {
+  let node: string | undefined;
+  try { node = nodeBin(); } catch { /* Optional version manager unavailable. */ }
+  return [...SYSTEM_PATH.split(":"), ...(node ? [node] : []),
+    ...["/opt/homebrew/bin", "/usr/local/bin"].filter(trustedBin)];
+}
+
+/** Report names only. Host paths may identify the user. */
+export function commandReadiness(hasBroker: boolean): string {
+  const directories = commandPath();
+  const tools = ["git", "gh", "node", "npm", "pnpm", "yarn", "python3", "rg"].filter(
+    (tool) => directories.some((directory) => executableIssue(join(directory, tool)) === null),
+  );
+  return [
+    `Executable files detected on this tool's PATH: ${tools.join(", ") || "none"}.`,
+    "Use /usr/bin/which with tool names in one call for exact paths. Avoid guessing paths or scanning the host.",
+    "HOME and temporary files are isolated per command. Versions, project dependencies and authentication are unverified.",
+    hasBroker ? "Use bash for process trees. Its environment is separate." :
+      "No process-tree shell is available. Builds, dev servers, browser automation and Git transports requiring child processes cannot run here.",
+  ].join(" ");
+}
+
+/** Only for the ordinary no-fork tool. Private Git retains its own environment. */
+export function prepareCommandEnvironment(workspace: string) {
+  const parent = "/private/tmp";
+  const path = relative(workspace, parent);
+  if (!isAbsolute(workspace) || realpathSync(parent) !== parent ||
+      (path !== ".." && !path.startsWith("../"))) {
+    throw new Error("Command scratch directory must be outside the workspace");
+  }
+  const PATH = commandPath().join(":");
+  const corepack = join(userInfo().homedir, ".cache/node/corepack");
+  const installed = trustedBin(corepack);
+  const home = mkdtempSync(join(parent, "legion-command-"));
+  const created = lstatSync(home, { bigint: true });
+  return {
+    env: {
+      PATH, HOME: home, TMPDIR: home, XDG_CACHE_HOME: join(home, ".cache"),
+      ...(installed ? { COREPACK_HOME: corepack } : {}),
+      LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1", COREPACK_ENABLE_NETWORK: "0",
+      GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1",
+    },
+    // Permit installed Corepack shims to read their offline cache without
+    // making a host cache writable or letting the process move its home.
+    profile: [
+      `(deny file-write-unlink (literal ${JSON.stringify(home)}))`,
+      ...(installed ? [`(deny file-write* (subpath ${JSON.stringify(corepack)}))`] : []),
+    ].join("\n"),
+    dispose() {
+      const current = lstatSync(home, { bigint: true, throwIfNoEntry: false });
+      if (!current) return;
+      if (!current.isDirectory() || created.ino !== current.ino || created.dev !== current.dev ||
+          created.birthtimeNs !== current.birthtimeNs) {
+        throw new Error("Command scratch directory identity changed");
+      }
+      rmSync(home, { recursive: true });
+    },
+  };
+}

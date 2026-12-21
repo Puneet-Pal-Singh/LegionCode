@@ -10,6 +10,7 @@ import {
 } from "./SingleProcessMacSandbox.js";
 import type { SingleExecutableProcessInput } from "./SingleExecutableProcess.js";
 import { gitConfigurationHome } from "./GitConfigurationHome.js";
+import { prepareCommandEnvironment, SYSTEM_PATH } from "./LocalCommandEnvironment.js";
 import { parseNativeGitMetadataIdentity } from "./NativeFilesystemBridge.js";
 
 const OUTPUT_BYTES = 64 * 1024;
@@ -388,6 +389,7 @@ export class GuardianProcess {
       }
     }
     input.signal.throwIfAborted();
+    const scratch = privateGit ? undefined : prepareCommandEnvironment(input.sandbox.filesystemRoot);
     this.guardian = spawn(
       input.processHelperPath,
       [
@@ -413,17 +415,15 @@ export class GuardianProcess {
             ]
           : []),
         "--profile",
-        sandbox.profile,
+        scratch ? sandbox.profile + "\n" + scratch.profile : sandbox.profile,
         "--",
         input.executable,
         ...args,
       ],
       {
         detached: true,
-        env: {
-          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-          HOME: input.sandbox.filesystemRoot,
-          TMPDIR: input.sandbox.filesystemRoot,
+        env: scratch?.env ?? {
+          PATH: SYSTEM_PATH,
           LANG: "C.UTF-8",
           ...gitEnvironment,
         },
@@ -507,6 +507,13 @@ export class GuardianProcess {
           return;
         }
         settled = true;
+        // Never remove files while the process might still be running.
+        try {
+          scratch?.dispose();
+        } catch (error) {
+          reject(new SingleProcessMacCapabilityError("Command scratch cleanup failed", error));
+          return;
+        }
         if (inputFailure) {
           reject(
             new SingleProcessMacCapabilityError(

@@ -1,4 +1,5 @@
 import { selectLocalCapturedTools } from "./LocalCapturedExecution.js";
+import { commandReadiness } from "./LocalCommandEnvironment.js";
 import type { LocalCapturedExecutionPorts } from "./LocalTurnExecutionCapability.js";
 import { buildProviderContextMessages, summarizeConversationForCompaction } from "../engine/NativeProviderContextMessages.js";
 import type { CoreMessage, CoreTool } from "ai";
@@ -69,6 +70,13 @@ export function createLocalNativeProviderPorts(options: {
   const tools: Record<string, CoreTool> = options.execution
     ? { ...selectLocalCapturedTools(options.execution) }
     : {};
+  const executable = tools.run_executable;
+  if (executable && executable.type !== "provider-defined") {
+    tools.run_executable = {
+      ...executable,
+      description: [executable.description, commandReadiness(Boolean(tools.bash))].join(" "),
+    };
+  }
   if (!options.execution) {
     const registry = planTools();
     for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
