@@ -1,3 +1,4 @@
+import { hasDeliveredAnswer } from "../workflow/workflowPresentation.js";
 import { useSummaryConversation } from "../../workspace/SummaryContent.js";
 import { HandoffHistory, readHandoffHistory } from "../../harness/handoffHistory.js";
 import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
@@ -395,11 +396,6 @@ function TurnWorkflowEntry({
       }
       className="space-y-3"
     >
-      {entry.historyStatus === "revised" ? (
-        <span className="text-[10px] font-medium uppercase tracking-wide text-zinc-500">
-          Earlier workflow · revised
-        </span>
-      ) : null}
       {entry.workflowHistory?.length ? (
         <div
           aria-label={`Earlier workflow activity (${entry.workflowHistory.length} attempts)`}
@@ -542,9 +538,14 @@ function TerminalMessage(
   };
 
   if (terminal.state !== "completed") {
+    // Keep specific recovery information even when an answer was delivered.
+    const redundant = hasDeliveredAnswer(props.projection) && (
+      terminal.content.trim() === "The request could not be completed." ||
+      terminal.content.trim() === props.projection.assistantText.trim()
+    );
     return (
       <>
-        {terminal.state !== "interrupted" ? (
+        {terminal.state !== "interrupted" && !redundant ? (
           <ConversationTerminalMarker interrupted={false} content={terminal.content} />
         ) : null}
         {!props.projection.assistantText.trim() && props.hookAudits.length > 0 ? (
