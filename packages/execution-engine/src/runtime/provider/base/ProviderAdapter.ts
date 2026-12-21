@@ -89,9 +89,15 @@ export interface ProviderAdapter {
  * Error for provider-specific issues
  */
 export interface ProviderFailureMetadata {
+  readonly retryAtMs?: number;
   readonly statusCode?: number;
   readonly retryable?: boolean;
   readonly code?:
+    | "PROVIDER_QUOTA"
+    | "PROVIDER_COOLDOWN"
+    | "PROVIDER_OFFLINE"
+    | "PAYLOAD_TOO_LARGE"
+    | "context_length_exceeded"
     | "ABORTED"
     | "TIMEOUT"
     | "INVALID_RESPONSE_CONTRACT"
@@ -102,6 +108,7 @@ export interface ProviderFailureMetadata {
 }
 
 export class ProviderError extends Error {
+  readonly retryAtMs?: number;
   readonly statusCode?: number;
   readonly retryable?: boolean;
   readonly code?: ProviderFailureMetadata["code"];
@@ -113,6 +120,7 @@ export class ProviderError extends Error {
   ) {
     super(`[provider/${provider}] ${message}`);
     this.name = "ProviderError";
+    this.retryAtMs = metadata.retryAtMs;
     this.statusCode = metadata.statusCode;
     this.retryable = metadata.retryable;
     this.code = metadata.code;

@@ -9,6 +9,7 @@ import type {
   StreamChunk,
 } from "../base/ProviderAdapter.js";
 import { ProviderError } from "../base/ProviderAdapter.js";
+import { classifyProviderRejection, providerRetryDelay } from "../ProviderRequestPolicy.js";
 
 interface OpenAIResponsesConfig {
   apiKey: string;
@@ -198,20 +199,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
         }),
         signal: controller.signal,
       });
-      if (!response.ok) {
-        throw new ProviderError(
-          "openai-responses",
-          `Responses request failed with status ${response.status}`,
-          undefined,
-          {
-            statusCode: response.status,
-            retryable:
-              response.status === 408 ||
-              response.status === 429 ||
-              response.status >= 500,
-          },
-        );
-      }
+      if (!response.ok) throw await responseFailure(response);
       if (
         !response.body ||
         response.headers
@@ -325,7 +313,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
       throw new ProviderError(
         "openai-responses",
         "Responses stream failed",
-        undefined,
+        error,
         {
           code: interrupted
             ? "ABORTED"
@@ -558,20 +546,7 @@ async function requestResponsesCompletion(input: {
       body: JSON.stringify(input.body),
       signal: abortController.signal,
     });
-    if (!response.ok) {
-      throw new ProviderError(
-        "openai-responses",
-        `Responses request failed with status ${response.status}${await readErrorDetail(response)}`,
-        undefined,
-        {
-          statusCode: response.status,
-          retryable:
-            response.status === 408 ||
-            response.status === 429 ||
-            response.status >= 500,
-        },
-      );
-    }
+    if (!response.ok) throw await responseFailure(response);
     let payload: unknown;
     try {
       payload = await response.json();
@@ -597,7 +572,7 @@ async function requestResponsesCompletion(input: {
     const timedOut = abortController.signal.aborted && !interrupted;
     throw new ProviderError(
       "openai-responses",
-      `Responses request failed: ${toErrorMessage(error)}`,
+      "Responses request failed",
       error,
       {
         code: interrupted ? "ABORTED" : timedOut ? "TIMEOUT" : "NETWORK_ERROR",
@@ -950,20 +925,27 @@ function normalizeResponsesUsage(
   };
 }
 
-async function readErrorDetail(response: Response): Promise<string> {
-  try {
-    const payload = (await response.clone().json()) as {
-      error?: { message?: string };
-    };
-    return payload.error?.message ? ` - ${payload.error.message}` : "";
-  } catch {
-    return "";
-  }
-}
-
-function toErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return "unknown_error";
+async function responseFailure(response: Response): Promise<ProviderError> {
+  const statusCode = response.status;
+  // Retain only the classification and deadline, never the provider's
+  // raw diagnostic or any other response headers.
+  const headerDelay = providerRetryDelay(response.headers.get("retry-after"));
+  const body = await response.json().catch(() => null);
+  const parsed = z.object({
+    error: z.object({
+      code: z.string().nullish(),
+      type: z.string().nullish(),
+      message: z.string().nullish(),
+    }),
+  }).safeParse(body);
+  const detail = parsed.success ? parsed.data.error : undefined;
+  const message = detail?.message ?? "";
+  const code = classifyProviderRejection(statusCode, [detail?.code, detail?.type, message].join(" "));
+  const delay = headerDelay ?? providerRetryDelay(null, message);
+  return new ProviderError("openai-responses", `Responses request failed with status ${statusCode}`, undefined, {
+    statusCode,
+    code,
+    retryable: !code && (statusCode === 408 || statusCode === 429 || statusCode >= 500),
+    ...(delay == null ? {} : { retryAtMs: Date.now() + delay }),
+  });
 }
