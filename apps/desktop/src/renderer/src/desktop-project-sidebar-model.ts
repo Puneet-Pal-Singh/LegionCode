@@ -1,6 +1,6 @@
 import {
   projectSidebarTerminalTurn, projectThreadSidebar, type ProjectThreadSidebarInput,
-  type ThreadSidebarWorkspaceInput,
+  type ThreadSidebarWorkspaceInput, type ThreadSidebarWorkspaceGroup,
 } from "@legioncode/sdk";
 import { ThreadIdSchema } from "@repo/platform-protocol";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
@@ -21,9 +21,11 @@ export function desktopProjectSidebar(
 ) {
   const localToCloud = new Map<string, string>();
   const cloudToLocal = new Map<string, string>();
+  const repositoryByWorkspace = new Map<string, string>();
   const localRepositories = new Map<string, string | null>();
   for (const [id, repository] of local?.repositories ?? []) {
     const key = repository.toLowerCase();
+    repositoryByWorkspace.set(id, repository);
     localRepositories.set(key, localRepositories.has(key) ? null : id);
   }
   const cloudRepositories = new Map<string, string | null>();
@@ -43,6 +45,7 @@ export function desktopProjectSidebar(
     const groupId = "cloud:workspace:" + workspace.id;
     cloudTargets.set(groupId, workspace.id);
     if (repository.provider === "github" && key === repository.fullName.toLowerCase()) {
+      repositoryByWorkspace.set(groupId, repository.fullName);
       cloudRepositories.set(key, cloudRepositories.has(key) ? null : workspace.id);
     }
     workspaces.set(groupId, { workspaceSelectionId: groupId, workspaceId: null,
@@ -112,8 +115,45 @@ export function desktopProjectSidebar(
     return localId ? { ...item, workspaceSelectionId: localId } : item;
   });
   return {
+    checkouts: checkoutLabels(workspaceGroups, repositoryByWorkspace, localToCloud),
     model: { ...model, workspaceGroups, pinned }, localToCloud, cloudToLocal, cloudSessions, cloudTargets,
     selectedLocal: local?.selectedWorkspace ?? null,
     selectedCloud: hosted.selectedSession ? hosted.selectedSession.workspaceId : hosted.workspaceSelection?.workspaceId ?? null,
   };
+}
+
+// Presentation only. Multiple roots never gain a handoff, create target or
+// grant through this index. Only authenticated owner/name pairs share a heading.
+function checkoutLabels(
+  groups: readonly ThreadSidebarWorkspaceGroup[],
+  repositories: ReadonlyMap<string, string>,
+  linked: ReadonlyMap<string, string>,
+) {
+  const names = new Map<string, number>();
+  const byRepository = new Map<string, ThreadSidebarWorkspaceGroup[]>();
+  for (const group of groups) {
+    const name = group.label?.toLowerCase();
+    if (name) names.set(name, (names.get(name) ?? 0) + 1);
+    const repo = repositories.get(group.workspaceSelectionId)?.toLowerCase();
+    if (!repo || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/u.test(repo)) continue;
+    const bucket = byRepository.get(repo);
+    if (bucket) bucket.push(group);
+    else byRepository.set(repo, [group]);
+  }
+
+  const result = new Map<string, { repository: string; location: string }>();
+  for (const bucket of byRepository.values()) {
+    const first = bucket[0]!;
+    if (bucket.length === 1 && (names.get(first.label?.toLowerCase() ?? "") ?? 0) < 2) continue;
+    const repository = repositories.get(first.workspaceSelectionId)!;
+    // Stable across activity sorting, even when the newest chat switches roots.
+    for (const placement of ["local", "hosted"] as const) {
+      const ids = bucket.filter(g => g.placement === placement).map(g => g.workspaceSelectionId).sort();
+      ids.forEach((id, index) => {
+        const place = linked.has(id) ? "Local + Cloud" : placement === "local" ? "Local" : "Cloud";
+        result.set(id, { repository, location: ids.length === 1 ? place : place + " " + (index + 1) });
+      });
+    }
+  }
+  return result;
 }

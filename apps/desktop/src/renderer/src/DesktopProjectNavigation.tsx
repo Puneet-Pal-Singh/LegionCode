@@ -113,6 +113,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     else open(next, { kind: "project", id: target ?? workspaceId });
   };
   return <ThreadSidebar {...actions} onAddWorkspace={onNewProject ?? actions.onAddWorkspace} model={lists.model} collapsibleProjects retainWorkspaceGroups
+    projectCheckouts={lists.checkouts}
     recentWorkspaceSelectionId={desktopRecents}
     pullRequestsBySessionId={requests.pullRequestsBySessionId}
     onVisibleSelectionChange={requests.handleVisibleSessionChange}

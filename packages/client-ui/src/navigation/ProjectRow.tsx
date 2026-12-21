@@ -9,6 +9,7 @@ import { layoutRect, layoutViewport } from "../layoutGeometry.js";
 
 type ChatAction = (id: string) => void | Promise<void>;
 export interface ProjectActions {
+  name?: string;
   sections: SectionActions;
   chats: ThreadSidebarItem[];
   location?: string | null;
@@ -170,14 +171,14 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
       </> : <form className="space-y-3 p-2" onSubmit={event => {
         event.preventDefault();
         const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();
-        if (view === "settings" && name) { if (name === label) close(); else void run(() => project.onRename(name)); }
+        if (view === "settings" && name) { if (name === (project.name ?? label)) close(); else void run(() => project.onRename(name)); }
         if (view === "archive") void run(async () => {
           for (const chat of archivable) await onArchive?.(chat.selectionId);
         });
         if (view === "remove" && onRemove) void run(onRemove);
       }}>
         {view === "settings" ? <label className="block">Project name
-          <input name="name" required maxLength={80} defaultValue={label} pattern=".*\S.*" className="mt-2 block w-full rounded-lg border border-white/15 bg-black/20 p-2" />
+          <input name="name" required maxLength={80} defaultValue={project.name ?? label} pattern=".*\S.*" className="mt-2 block w-full rounded-lg border border-white/15 bg-black/20 p-2" />
         </label> : view === "remove" ? <p>Remove {label} from Projects?</p> :
           <p>Archive {archivable.length} chats in {label}? Pinned and active chats stay here.</p>}
         <div className="flex justify-end gap-2">

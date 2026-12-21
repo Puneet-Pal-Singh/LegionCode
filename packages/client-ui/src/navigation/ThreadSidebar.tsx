@@ -60,6 +60,8 @@ export interface ThreadSidebarProps {
   onCreate?: (workspaceSelectionId?: WorkspaceSelectionId) => void;
   onCreateInSection?: CreateSectionChat;
   onMarkRead?: (id: string) => void | Promise<void>;
+  /** Presentation metadata only. Every checkout keeps its physical action target. */
+  projectCheckouts?: ReadonlyMap<string, { repository: string; location: string }>;
   projectLocation?: (id: string) => string | undefined;
   readProjectLocation?: (id: string) => Promise<string>;
   revealProject?: (id: string) => Promise<void>;
@@ -99,7 +101,7 @@ export function ThreadSidebar({
   onSelect,
   onCreate,
   onCreateInSection,
-  onMarkRead, projectLocation, revealProject, readProjectLocation,
+  onMarkRead, projectCheckouts, projectLocation, revealProject, readProjectLocation,
   onAddWorkspace,
   onRenameWorkspace,
   onRemoveWorkspace,
@@ -206,7 +208,7 @@ export function ThreadSidebar({
     const recent = id === recentWorkspaceSelectionId;
     const ordered = layout.orderChats(group.threads.filter(item => !chatSection(item)));
     return {
-      ...group, projectKey: key, section: recent ? null : placement?.section,
+      ...group, checkout: projectCheckouts?.get(id), projectKey: key, section: recent ? null : placement?.section,
       label: recent ? "Recents" : preference?.alias || group.label,
       projectPinned: !recent && (placement?.pinned ?? preference?.pinned),
       allChats: [...group.threads, ...model.pinned.filter(item => item.workspaceSelectionId === id)],
@@ -255,7 +257,19 @@ export function ThreadSidebar({
   }).filter((section) => section.value === "settled" || section.items.length > 0);
   const groupSection = (group: (typeof groups)[number]) => group.workspaceSelectionId === recentWorkspaceSelectionId
     ? "recents" : group.projectPinned ? "pinned" : group.section ? "section:" + group.section : "projects";
-  const sectionGroups = (id: string) => visibleGroups.filter(group => groupSection(group) === id);
+  // Keep custom sections and pins intact. Keyboard order follows the same
+  // grouped sequence as the visual list, including when a root is collapsed.
+  const sections = new Map<string, Map<string, typeof visibleGroups>>();
+  for (const group of visibleGroups) {
+    const id = groupSection(group);
+    const projects = sections.get(id) ?? new Map<string, typeof visibleGroups>();
+    sections.set(id, projects);
+    const key = group.checkout ? "repo:" + group.checkout.repository : "workspace:" + group.workspaceSelectionId;
+    const bucket = projects.get(key);
+    if (bucket) bucket.push(group);
+    else projects.set(key, [group]);
+  }
+  const sectionGroups = (id: string) => [...(sections.get(id)?.values() ?? [])].flat();
   const entries: ThreadSidebarEntry[] = isActivity ? activitySections.flatMap((section) => section.visibleEntries) :
     layout.sectionOrder.flatMap(id => {
       if (id === "archived") return isArchivedOpen
@@ -469,7 +483,11 @@ export function ThreadSidebar({
       return next;
     });
     const isManageable = canManageWorkspace?.(group.workspaceSelectionId) ?? true;
-    const label = group.label ?? "Unknown workspace";
+    const name = group.label ?? "Unknown workspace";
+    const checkout = group.checkout;
+    const label = checkout
+      ? [checkout.location, name.toLowerCase() === checkout.repository.split("/")[1]?.toLowerCase() ? "" : name].filter(Boolean).join(" · ")
+      : name;
     const content = <ThreadSidebarGroup
         {...groupInteractions}
         key={group.workspaceSelectionId}
@@ -490,6 +508,7 @@ export function ThreadSidebar({
         onCreate={onCreate ? () => onCreate(group.workspaceSelectionId) : undefined}
         placement={group.placement}
         project={visible ? {
+          name,
           sections: layout.menu(group.projectKey, true, () => setIsProjectsOpen(true)),
           pinned: Boolean(group.projectPinned), chats: group.allChats,
           location: projectLocation?.(group.workspaceSelectionId) ?? (platform === "web" ? group.workspaceSelectionId : group.label),
@@ -522,6 +541,21 @@ export function ThreadSidebar({
     ) : content;
   }
 
+  function renderProjects(id: string) {
+    return [...(sections.get(id) ?? [])].map(([key, bucket]) => {
+      const first = bucket[0]!;
+      const checkout = first.checkout;
+      if (!checkout) return renderProject(first);
+      return (
+        <section role="group" aria-label={checkout.repository} key={key} className="mb-2">
+          <h3 className="truncate px-3 py-1.5 text-[length:var(--lc-text-meta)] font-medium text-zinc-300"
+            title={checkout.repository}>{checkout.repository}</h3>
+          <div className="ml-3 border-l border-zinc-800 pl-1">{bucket.map(renderProject)}</div>
+        </section>
+      );
+    });
+  }
+
   function renderSection(id: string) {
     if (id === "pinned") return pinned.length > 0 || pinnedProjects.length > 0 || (draggingChat && onPin) ? (
       <section key={id} data-sidebar-section={id} className="mb-5">
@@ -544,7 +578,7 @@ export function ThreadSidebar({
             ["\0pinned"]: Math.min((current["\0pinned"] ?? initialRows) + LOAD_MORE_ROWS, pinned.length),
           }))}
         />}
-        {sectionGroups(id).map(renderProject)}
+        {renderProjects(id)}
       </section>
     ) : null;
     if (id.startsWith("section:")) {
@@ -567,10 +601,10 @@ export function ThreadSidebar({
           onPin={onPin} onUnpin={onUnpin} onArchive={onArchive}
           hasMore={rows.length < items.length}
           onShowMore={() => setVisibleCounts(current => ({ ...current, [listKey]: rows.length + LOAD_MORE_ROWS }))} />}
-        {sectionGroups(id).map(renderProject)}
+        {renderProjects(id)}
       </section>;
     }
-    if (id === "recents") return sectionGroups(id).map(renderProject);
+    if (id === "recents") return renderProjects(id);
     if (id === "projects") return <section key={id} data-sidebar-section={id} className="mb-5">
       {collapsibleProjects ? (
         <ThreadSidebarSectionHeader label="Projects" expanded={isProjectsOpen} onToggle={() => setIsProjectsOpen((open) => !open)}>
@@ -586,7 +620,7 @@ export function ThreadSidebar({
         !groups.some((group) => group.workspaceSelectionId !== recentWorkspaceSelectionId) ? (
         <p className="px-2 py-3 text-xs italic text-zinc-600">No matching projects</p>
       ) : null}
-      {sectionGroups(id).map(renderProject)}
+      {renderProjects(id)}
     </section>;
     return id === "archived" && archived.length > 0 ? (
       <section key={id} data-sidebar-section={id} className="space-y-1">
@@ -664,7 +698,7 @@ export function ThreadSidebar({
         </div>
       </div>
       {visible && isSearchOpen && (
-        <ThreadSearchDialog model={model} platform={platform} recentWorkspaceSelectionId={recentWorkspaceSelectionId}
+        <ThreadSearchDialog projectCheckouts={projectCheckouts} model={model} platform={platform} recentWorkspaceSelectionId={recentWorkspaceSelectionId}
           onSelect={history.select} onProject={isActivity ? undefined : showProject}
           onCreate={onCreate} onAddWorkspace={onAddWorkspace} onOpenSettings={onOpenSettings}
           dismiss={() => { setIsSearchOpen(false); searchButtonRef.current?.focus(); }} />
