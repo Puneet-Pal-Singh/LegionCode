@@ -1,3 +1,4 @@
+import { NativeUserInput } from "./NativeUserInput.js";
 import { bootstrapDelegatedRecovery } from "./harness/DelegatedRecoveryBootstrap.js";
 import { HarnessSelectionSchema } from "@repo/platform-protocol";
 import { HarnessStartCommandSchema } from "@repo/worker-protocol";
@@ -84,6 +85,7 @@ interface PreparedTurn {
   readonly lifecycle: RuntimeLifecycleCoordinator;
   readonly artifacts: TurnArtifactSettlementCoordinator | null;
   readonly tools: ToolExecutionCoordinator | null;
+  readonly questions: NativeUserInput;
   readonly delegated: DelegatedTurnCoordinator | null;
   readonly executionSignal: AbortSignal;
   readonly hookTriggerEvents: {
@@ -380,6 +382,7 @@ export class RuntimeKernel {
       delegated,
       artifacts: artifactSettlement,
       tools,
+      questions: new NativeUserInput(lifecycle, executionController.signal),
       executionSignal: executionController.signal,
       hookTriggerEvents: lifecycleStart ? {
         sessionStart: lifecycleStart.turnStarted,
@@ -623,9 +626,12 @@ export class RuntimeKernel {
     readonly response: import("@repo/platform-protocol").JsonRecord;
     readonly respondedBy: import("@repo/platform-protocol").UserId | null;
   }): Promise<void> {
-    const delegated = this.preparedTurns.get(input.turnId)?.delegated;
-    if (!delegated) throw new RuntimeKernelError("turn_not_active", "No active delegated user input owner");
-    await delegated.respondUserInput(input.requestId, input.response, input.respondedBy);
+    const prepared = this.preparedTurns.get(input.turnId);
+    if (!prepared) throw new RuntimeKernelError("turn_not_active", "No active user input owner");
+    if (prepared.delegated) {
+      return prepared.delegated.respondUserInput(input.requestId, input.response, input.respondedBy);
+    }
+    await prepared.questions.respond(input.requestId, input.response, input.respondedBy);
   }
 
   async compactTurn(
@@ -846,6 +852,13 @@ export class RuntimeKernel {
           step.reasoning.text,
           step.reasoning.displaySafe,
         );
+      }
+      if (step.userInput) {
+        // A conversation request is never sent to a workspace executor.
+        const toolCallId = step.content.toolCallId;
+        const output = await prepared.questions.ask(step.itemId, toolCallId, step.userInput);
+        toolResults.push({ toolCallId, output });
+        continue;
       }
       const toolScope = workspace ?? prepared.folderReadScope;
       if (!toolScope) {

@@ -1,5 +1,6 @@
 import {
   ApprovalDock,
+  QuestionDock,
   ChatErrorNotice,
   ChatInterfaceView,
   ConversationContinuationNotice,
@@ -407,8 +408,9 @@ export function DesktopHostedConversation({
       {continuation ? <ConversationContinuationNotice status={continuation.status}
         error={controller.continuationError} onRetry={controller.reload} /> : null}
       {approvalVisible && approval && approvalKey ? <ApprovalDock
+        key={approvalKey}
         question={approval.question}
-        categoryLabel="Cloud action"
+        categoryLabel={presentation?.available ? presentation.execution.kind === "files" ? "File change" : "Terminal" : "Cloud action"}
         title={presentation?.title}
         command={presentation?.command}
         matchingInChatOption={approval.options.find((option) => option.id === "allow_matching_in_chat") ?? null}
@@ -420,6 +422,10 @@ export function DesktopHostedConversation({
         onStop={stopFromApproval}
         canStop={mutationsAllowed && controller.canStop}
       /> : null}
+      {active && mutationsAllowed && controller.historyReady && !controller.loading &&
+        <QuestionDock client={client} projection={projection}
+          canRespond={() => current.current.active && current.current.scopeKey === scopeKey &&
+            current.current.controller.isMutationAllowed()} />}
       {renderComposer({ layout, controller, approvalVisible, ...queue })}
     </>}
     debugPanel={<>{controller.historicalReplayError ? <ChatErrorNotice

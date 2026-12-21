@@ -2,7 +2,7 @@ import type { AppServerRequest, ConversationScope } from "@legioncode/sdk";
 import { sameConversationScope, workspaceIdFromExternalId } from "@legioncode/sdk";
 
 const MUTATIONS = new Set<AppServerRequest["method"]>([
-  "turn/interrupt", "turn/approval", "turn/compact", "turn/steer", "turn/resume",
+  "turn/interrupt", "turn/approval", "turn/userInput", "turn/compact", "turn/steer", "turn/resume",
   "thread/input/enqueue", "thread/input/update", "thread/input/remove", "thread/input/steer", "thread/input/start",
 ]);
 type Selection = Readonly<{ ownerKey: string; scope: ConversationScope | null }>;

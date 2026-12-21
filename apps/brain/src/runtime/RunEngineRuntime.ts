@@ -168,6 +168,10 @@ export class RunEngineRuntime extends DurableObject {
       return requestHandler.handleLifecycleApprovalRequest(request);
     }
 
+    if (url.pathname === "/lifecycle-user-input" && request.method === "POST") {
+      return requestHandler.handleUserInputResponse(request);
+    }
+
     if (url.pathname === "/debug/runtime" && request.method === "GET") {
       return requestHandler.handleRuntimeDebugRequest(request);
     }

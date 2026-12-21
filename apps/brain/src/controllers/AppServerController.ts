@@ -35,6 +35,8 @@ import { getCorsHeaders } from "../lib/cors";
 import type { Env } from "../types/ai";
 
 const MAX_REQUEST_BYTES = 32 * 1024;
+// A 64 KiB protocol response plus the App Server envelope and request identity.
+const MAX_USER_INPUT_BYTES = 68 * 1024;
 const MAX_TOTAL_CHAT_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_CHAT_SUBMISSION_BYTES =
   MAX_REQUEST_BYTES + 4 * Math.ceil(MAX_TOTAL_CHAT_IMAGE_BYTES / 3) + 4 * 256;
@@ -53,8 +55,9 @@ export const AppServerController = {
     const preferenceUpdate = methodHint === "provider/preferences/update";
     const largeThreadInput = methodHint !== null && LARGE_THREAD_INPUT_METHODS.has(methodHint);
     const chatSubmission = methodHint === "turn/submit";
+    const userInput = methodHint === "turn/userInput";
     const agentDraft = methodHint === "harness/generate";
-    const authenticatedLargeBody = agentDraft || preferenceUpdate || largeThreadInput || chatSubmission;
+    const authenticatedLargeBody = agentDraft || preferenceUpdate || largeThreadInput || chatSubmission || userInput;
     let earlyAuth: Awaited<ReturnType<typeof getAuthenticatedUserSession>> | undefined;
     if (authenticatedLargeBody) {
       try {
@@ -67,7 +70,7 @@ export const AppServerController = {
             code: "unauthorized",
             message: "Unauthorized",
             ...(largeThreadInput ? { statusCode: 401, operationCode: "AUTH_FAILED", retryable: false } : {}),
-            ...(chatSubmission ? turnAuthFailureDetails("turn/submit", 401) : {}),
+            ...(chatSubmission || userInput ? turnAuthFailureDetails(methodHint, 401) : {}),
           },
         });
       } catch (error) {
@@ -80,7 +83,7 @@ export const AppServerController = {
             code: "server_unavailable",
             message: largeThreadInput ? "Thread input operation failed" : "Authentication is unavailable",
             ...(largeThreadInput ? { statusCode, operationCode: "THREAD_INPUT_FAILED", retryable: true } : {}),
-            ...(chatSubmission ? turnAuthFailureDetails("turn/submit", statusCode) : {}),
+            ...(chatSubmission || userInput ? turnAuthFailureDetails(methodHint, statusCode) : {}),
           },
         });
       }
@@ -88,7 +91,8 @@ export const AppServerController = {
     const body = await readBoundedBody(
       request,
       // Allow the bounded 32k character prompt even with JSON escapes.
-      agentDraft ? 200 * 1024 : chatSubmission ? MAX_CHAT_SUBMISSION_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
+      agentDraft ? 200 * 1024 : chatSubmission ? MAX_CHAT_SUBMISSION_BYTES :
+        userInput ? MAX_USER_INPUT_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
     );
     if (body.oversized) {
       return json(env, request, 413, {
@@ -291,7 +295,7 @@ function turnAuthFailureDetails(method: string, statusCode: number) {
       retryable: statusCode >= 500 || statusCode === 408 || statusCode === 429,
     };
   }
-  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/approval" || method === "turn/compact" || method === "turn/interrupt") {
+  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/approval" || method === "turn/userInput" || method === "turn/compact" || method === "turn/interrupt") {
     return {
       statusCode,
       operationCode: "API_ERROR",

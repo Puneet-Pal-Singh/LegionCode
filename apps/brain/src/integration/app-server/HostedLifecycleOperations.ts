@@ -11,6 +11,7 @@ import type {
   ReplayLifecycleEventsRequest,
   ReplayLifecycleEventsResponse,
   SubmitLifecycleApprovalRequest,
+  SubmitUserInputResponseRequest,
 } from "@repo/platform-protocol";
 import {
   CompactTurnResponseSchema,
@@ -43,6 +44,7 @@ export function composeHostedLifecycleOperations(
     replayLifecycleEvents: (params) => replay(request, env, userId, params),
     getTurnDiff: (params) => getDiff(request, env, userId, params),
     submitLifecycleApproval: (params) => submitApproval(request, env, userId, params),
+    submitUserInputResponse: (params) => submitUserInputResponse(request, env, userId, params),
     compactTurn: (params) => compact(request, env, userId, params),
   };
 }
@@ -141,6 +143,42 @@ async function submitApproval(
       signal: request.signal,
     });
     return await readRuntimeResponse(response, LifecycleEventSchema);
+  } catch (error) {
+    throw mapLifecycleFailure(error);
+  }
+}
+
+async function submitUserInputResponse(
+  request: Request,
+  env: Env,
+  userId: string,
+  params: SubmitUserInputResponseRequest,
+): Promise<LifecycleEvent> {
+  const respondedBy = userIdFromExternalId(userId);
+  if (params.respondedBy !== null && params.respondedBy !== respondedBy) {
+    throw new AppServerOperationError(403, "forbidden", "Account changed. Refresh the page.", "API_ERROR", false);
+  }
+  let runId: string;
+  try {
+    runId = runIdFromTurnId(params.turnId);
+  } catch {
+    throw notFound("Turn not found");
+  }
+  try {
+    if (!(await verifyRunOwnership(env, runId, userId))) throw notFound("Run not found");
+    const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+      method: "POST",
+      path: "/lifecycle-user-input",
+      body: JSON.stringify({ ...params, respondedBy }),
+      headers: { "Content-Type": "application/json" },
+      signal: request.signal,
+    });
+    const event = await readRuntimeResponse(response, LifecycleEventSchema);
+    if (event.type !== "user_input.responded" || event.turnId !== params.turnId ||
+        event.requestId !== params.requestId || event.payload.respondedBy !== respondedBy) {
+      throw new AppServerOperationError(502, "server_unavailable", "Question response mismatch", "INVALID_RESPONSE_CONTRACT", false);
+    }
+    return event;
   } catch (error) {
     throw mapLifecycleFailure(error);
   }

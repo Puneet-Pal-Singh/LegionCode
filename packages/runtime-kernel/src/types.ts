@@ -14,6 +14,7 @@ import type {
   Turn,
   TurnId,
   UserId,
+  UserInputRequest,
   UsageCostSnapshot,
 } from "@repo/platform-protocol";
 import type { CoreMessage } from "ai";
@@ -69,6 +70,7 @@ export type ProviderStep =
       readonly kind: "tool_call";
       readonly itemId: ItemId;
       readonly content: ToolCallItemContent;
+      readonly userInput?: UserInputRequest;
       readonly callBatchId?: ToolCallBatchId;
       readonly commentary?: string;
       /** Provider-designated safe summary only; private reasoning must not be set here. */

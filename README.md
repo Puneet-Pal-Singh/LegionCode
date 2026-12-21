@@ -30,6 +30,10 @@ Local work is free. If Desktop finds an older profile, you can associate it with
 
 Use the location menu below the Desktop composer to switch between your computer and **Cloud**. Switching views keeps local chats and keys on your device. To see the same Cloud chats on Desktop and Web, sign in to the same account and select **Cloud** on Desktop. Open the same Cloud workspace on both clients to share provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
 
+In LegionCode Native, **Ask for approval** prompts before file edits and commands. **Approve for me** allows project edits and asks before commands. **Full access** allows both automatically, including commands that may access files outside the project on your Mac. All three let the agent read project files and inspect Git status and diffs without prompting. Dedicated web search and MCP calls still ask. Plan mode remains read-only.
+
+A failed read or invalid tool input appears in the workflow and the model can continue with another action. When the agent asks for a decision, choose an option, type a reply, or skip an optional question. Answering a question never grants tool permissions.
+
 ### Cloud
 
 [Request access](https://legioncode.dev/cloud/) to the private alpha. If your invitation is tied to GitHub and you signed in with Google, link the invited GitHub account in **Settings → Account**. Use **Cloud & usage → Refresh status** to check your invitation.

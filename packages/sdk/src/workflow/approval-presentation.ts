@@ -5,7 +5,7 @@ import {
 import type { WorkflowApproval } from "./turn-workflow-projection.js";
 
 export type WorkflowApprovalPresentation =
-  | { status: "available"; available: true; title: string; command: string; cwd: string; execution: ApprovalExecutionPresentation }
+  | { status: "available"; available: true; title: string; command: string; cwd?: string; execution: ApprovalExecutionPresentation }
   | { status: "unavailable"; available: false; title?: never; cwd?: never; command: string }
   | { status: "not_applicable"; available: false; title?: never; cwd?: never; command?: never };
 
@@ -26,6 +26,19 @@ export function projectApprovalPresentation(
     } : { status: "not_applicable", available: false };
   }
   const execution = parsed.data;
+  if (execution.kind === "files") {
+    return {
+      status: "available", available: true, title: execution.title, execution,
+      command: execution.paths.map(quoteLiteral).join("\n"),
+    };
+  }
+  if (execution.kind === "shell") {
+    return {
+      status: "available", available: true, title: execution.title, execution,
+      cwd: execution.cwd,
+      command: [quoteLiteral(execution.command), `Working directory: ${quoteLiteral(execution.cwd)}`].join("\n"),
+    };
+  }
   return {
     status: "available",
     available: true,

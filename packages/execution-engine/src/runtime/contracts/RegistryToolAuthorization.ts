@@ -22,9 +22,11 @@ import type {
 } from "@repo/runtime-kernel";
 import {
   codingToolRegistry,
+  MULTI_EDIT_TOOL_INPUT_SCHEMA,
   RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
   type ToolDefinition,
 } from "../tools/CodingToolRegistry.js";
+import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import { MCP_CALL_SIZE_HINT } from "../tools/McpCallTool.js";
@@ -38,6 +40,9 @@ export interface PermissionPolicyResolver {
 }
 
 export interface ApprovalGrantReader {
+  /** Local approvals expire with the specific physical workspace grant. */
+  readonly workspaceGrantedAt?: string;
+  supportsTool?(toolId: string): boolean;
   hasMatchingInChatGrant(input: {
     threadId: ThreadId;
     workspaceId: WorkspaceId;
@@ -108,16 +113,13 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       input.run,
       this.authenticatedOwnerUserId,
     );
+    const toolId = resolved.definition.id;
+    const grants = !singleUse && this.grants && this.grants.supportsTool?.(toolId) !== false &&
+      (!isGitHubPrReadTool(toolId) || hasAuthenticatedGrantIdentity(input.run, this.authenticatedOwnerUserId))
+      ? this.grants : undefined;
     if (
-      decision.effect === "ask" &&
-      !singleUse && this.grants &&
-      (isGitHubPrReadTool(resolved.definition.id)
-        ? hasAuthenticatedGrantIdentity(
-            input.run,
-            this.authenticatedOwnerUserId,
-          )
-        : true) &&
-      (await this.grants.hasMatchingInChatGrant({
+      grants &&
+      (await grants.hasMatchingInChatGrant({
         threadId: input.run.threadId,
         workspaceId: input.run.workspaceId,
         matcherKey,
@@ -130,12 +132,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       resolved,
       input,
       matcherKey,
-      !singleUse && this.grants !== undefined &&
-        (!isGitHubPrReadTool(resolved.definition.id) ||
-          hasAuthenticatedGrantIdentity(
-            input.run,
-            this.authenticatedOwnerUserId,
-          )),
+      grants,
     );
   }
 }
@@ -248,7 +245,7 @@ function mapAskDecision(
   resolved: RegisteredToolCall,
   input: AuthorizationInput,
   matcherKey: string,
-  canReuseGrant: boolean,
+  grants: ApprovalGrantReader | undefined,
 ): ToolAuthorizationResult {
   const { definition, toolCall } = resolved;
   const category = resolveApprovalCategory(definition);
@@ -266,7 +263,7 @@ function mapAskDecision(
           label: "Approve",
           description: "Allow this exact tool call",
         },
-        ...(canReuseGrant
+        ...(grants
           ? [
               {
                 id: "allow_matching_in_chat",
@@ -278,7 +275,9 @@ function mapAskDecision(
                     ? "Allow future commits in this chat and workspace"
                     : isGitHubPrReadTool(definition.id)
                       ? `Read PRs in ${readString(toolCall.input.owner) ?? "repository"}/${readString(toolCall.input.repo) ?? "repository"} in this chat`
-                      : "Reuse for calls with identical input in this chat and workspace",
+                      : definition.id === "bash" || definition.id === "run_executable"
+                        ? "Reuse for the same command, arguments and working directory in this chat"
+                        : "Reuse for calls with identical input in this chat and workspace",
               },
             ]
           : []),
@@ -293,6 +292,7 @@ function mapAskDecision(
         permissionProfileId: input.run.permissionProfileId,
         grantMatcherKey: matcherKey,
         grantWorkspaceId: input.run.workspaceId,
+        ...(grants?.workspaceGrantedAt ? { grantWorkspaceGrantedAt: grants.workspaceGrantedAt } : {}),
       },
     },
   };
@@ -333,6 +333,26 @@ function buildApprovalExecutionPresentation(
   definition: ToolDefinition,
   input: Record<string, unknown>,
 ) {
+  if (definition.id === "bash" && typeof input.command === "string") {
+    return ApprovalExecutionPresentationSchema.parse({
+      kind: "shell",
+      title: definition.title,
+      command: sanitizeRuntimeEventText(input.command),
+      cwd: sanitizeRuntimeEventText(readString(input.cwd) ?? "."),
+    });
+  }
+  if (definition.sandboxClass === "write") {
+    const paths = definition.id === "multi_edit"
+      ? MULTI_EDIT_TOOL_INPUT_SCHEMA.parse(input).edits.map((edit) => edit.path)
+      : typeof input.path === "string" ? [input.path] : [];
+    if (paths.length) {
+      return ApprovalExecutionPresentationSchema.parse({
+        kind: "files",
+        title: definition.title,
+        paths: paths.map(sanitizeRuntimeEventText),
+      });
+    }
+  }
   if (definition.id !== "run_executable") return null;
   const parsed = RUN_EXECUTABLE_TOOL_INPUT_SCHEMA.parse(input);
   return ApprovalExecutionPresentationSchema.parse({
@@ -364,7 +384,10 @@ export async function createGrantMatcherKey(
       return `grant:v2:github_pr_read:user=${run.userId}:thread=${run.threadId}:workspace=${run.workspaceId}:repo=${owner}/${repo}`;
     }
   }
-  const normalized = stableJson(input);
+  // The model's explanation is not executed. Keep all other fields byte-exact.
+  const matchingInput = { ...input };
+  if (toolId === "bash" || toolId === "run_executable") delete matchingInput.description;
+  const normalized = stableJson(matchingInput);
   const bytes = new TextEncoder().encode(normalized);
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   const hex = Array.from(new Uint8Array(digest), (byte) =>

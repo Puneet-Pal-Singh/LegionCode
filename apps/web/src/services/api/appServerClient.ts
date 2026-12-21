@@ -29,7 +29,7 @@ export function initializeHostedAppServer() {
 
 /** Cookie authorization and cancellation are host transport bindings. */
 export function createHostedAppServerClient(
-  options: Pick<AppServerHttpTransportOptions, "signal" | "timeoutMs" | "maxResponseBytes" | "requestHeaders"> = {},
+  options: Pick<AppServerHttpTransportOptions, "signal" | "timeoutMs" | "maxResponseBytes" | "requestHeaders" | "prepareRequest"> = {},
 ) {
   return createAppServerClient({
     clientId: "legioncode-web",

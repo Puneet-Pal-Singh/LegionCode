@@ -104,6 +104,7 @@ import {
   type ReadTurnArtifactCommitRequest,
   type ReadTurnArtifactCommitResponse,
   type SubmitLifecycleApprovalRequest,
+  type SubmitUserInputResponseRequest,
   type CompactTurnRequest,
   type CompactTurnResponse,
   type LifecycleEvent,
@@ -274,6 +275,7 @@ export type AppServerClient = {
   startQueuedThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.start" }>): Promise<ThreadInputReceipt>;
   replayLifecycleEvents(params: ReplayLifecycleEventsRequest, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
+  submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
   compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
   getLatestEditArtifactReviewSource(params: { runId: string; sessionId?: string; identity: EditArtifactIdentity }): Promise<ArtifactReviewLookupResult>;
@@ -609,6 +611,9 @@ export function createAppServerClient(
     getTurnDiff: async (params) => request(options, {
       method: "turn/diff", params,
     }, AppServerResultSchemas["turn/diff"]),
+    submitUserInputResponse: async (params) => request(options, {
+      method: "turn/userInput", params,
+    }, AppServerResultSchemas["turn/userInput"]),
     submitLifecycleApproval: async (params) => request(options, {
       method: "turn/approval", params,
     }, AppServerResultSchemas["turn/approval"]),

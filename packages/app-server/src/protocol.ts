@@ -61,9 +61,11 @@ import {
   ReadTurnArtifactCommitRequestSchema,
   ReadTurnArtifactCommitResponseSchema,
   SubmitLifecycleApprovalRequestSchema,
+  SubmitUserInputResponseRequestSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
   LifecycleEventSchema,
+  type LifecycleEvent,
   InterruptTurnRequestSchema,
   InterruptTurnResponseSchema,
   EnqueueThreadInputCommandSchema,
@@ -715,6 +717,7 @@ export const AppServerMethodSchema = z.enum([
   "turn/lifecycleEventChunk",
   "turn/diff",
   "turn/approval",
+  "turn/userInput",
   "turn/compact",
   "artifact/reviewLatest",
   "artifact/reviewByMessage",
@@ -842,6 +845,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("turn/lifecycleEventChunk"), params: ReadLifecycleEventChunkRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/diff"), params: GetTurnDiffRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/approval"), params: SubmitLifecycleApprovalRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("turn/userInput"), params: SubmitUserInputResponseRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/compact"), params: CompactTurnRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/reviewLatest"), params: ArtifactReviewLatestParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/reviewByMessage"), params: ArtifactReviewByMessageParamsSchema }).strict(),
@@ -910,6 +914,11 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
 export type AppServerRequest = z.infer<typeof AppServerRequestSchema>;
 export type AppServerMethod = z.infer<typeof AppServerMethodSchema>;
 
+const UserInputReceiptSchema: z.ZodType<LifecycleEvent, z.ZodTypeDef, unknown> = LifecycleEventSchema.refine(
+  (event) => event.type === "user_input.responded",
+  "Expected a recorded user input response",
+);
+
 export const AppServerResultSchemas = {
   "harness/connections/list": HarnessConnectionsListResponseSchema,
   "harness/opencode-go/quota": HarnessOpenCodeGoQuotaResponseSchema,
@@ -959,6 +968,7 @@ export const AppServerResultSchemas = {
   "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/diff": GetTurnDiffResponseSchema,
   "turn/approval": LifecycleEventSchema,
+  "turn/userInput": UserInputReceiptSchema,
   "turn/compact": CompactTurnResponseSchema,
   "artifact/reviewLatest": ArtifactReviewLookupResultSchema,
   "artifact/reviewByMessage": ArtifactReviewLookupResultSchema,
@@ -1076,6 +1086,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("turn/lifecycleEventChunk", AppServerResultSchemas["turn/lifecycleEventChunk"]),
   success("turn/diff", AppServerResultSchemas["turn/diff"]),
   success("turn/approval", AppServerResultSchemas["turn/approval"]),
+  success("turn/userInput", AppServerResultSchemas["turn/userInput"]),
   success("turn/compact", AppServerResultSchemas["turn/compact"]),
   success("artifact/reviewLatest", AppServerResultSchemas["artifact/reviewLatest"]),
   success("artifact/reviewByMessage", AppServerResultSchemas["artifact/reviewByMessage"]),

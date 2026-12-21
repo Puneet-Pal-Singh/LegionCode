@@ -46,7 +46,7 @@ export function DesktopApproval({ client, admission, projection, canStop, onStop
 
   return <ApprovalDock
     question={question}
-    categoryLabel={isMcp ? "MCP tool" : "Local action"}
+    categoryLabel={presentation?.available ? presentation.execution.kind === "files" ? "File change" : "Terminal" : isMcp ? "MCP tool" : "Local action"}
     title={isMcp ? "Approve once to send these arguments to the tool." : presentation.title}
     command={details}
     matchingInChatOption={matching}

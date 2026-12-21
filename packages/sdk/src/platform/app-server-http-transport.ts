@@ -91,7 +91,7 @@ export function createAppServerHttpTransport(
           if (normalizedName === "accept" || normalizedName === "content-type" || normalizedName === "authorization") continue;
           headers.set(name, value);
         }
-        if (envelope.method === "harness/generate") headers.set("X-LegionCode-AppServer-Method", envelope.method);
+        if (envelope.method === "harness/generate" || envelope.method === "turn/userInput") headers.set("X-LegionCode-AppServer-Method", envelope.method);
         headers.set("Accept", "application/json");
         headers.set("Content-Type", "application/json");
         if (options.credential) headers.set("Authorization", `Bearer ${options.credential}`);
