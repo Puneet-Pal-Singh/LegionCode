@@ -2,7 +2,7 @@ import { InspectionContext, InspectionMenu } from "./CloudInspection.js";
 import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
 import { useSummaryContent } from "./SummaryContent.js";
 import { SummaryFiles } from "./SummaryFiles.js";
-import { SectionHeading, SummaryLoading, summaryRowClass, summaryActionClass, summaryIconClass } from "./SummaryRows.js";
+import { SectionHeading, SummaryLoading, summaryRowClass, summaryActionClass, summaryIconClass, summarySectionsClass } from "./SummaryRows.js";
 import {
   useCallback,
   useContext,
@@ -122,7 +122,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     target.appendChild(mount);
     return () => mount.remove();
   }, [visible, target, mount]);
-  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 12, keepTriggerVisible: true });
+  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 6, preferredWidth: 288, minWidth: 230, keepTriggerVisible: true });
   const branchPanelPosition = useViewportPopoverPosition(
     isBranchOpen, branchTriggerRef, branchPanelRef,
   );
@@ -301,7 +301,7 @@ function EnvironmentPanel({
       tabIndex={inline ? undefined : -1}
       aria-label="Environment summary"
       className={cn(
-        "lc-summary-card min-w-0 overflow-y-auto overscroll-contain",
+        "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain p-[6px]",
         inline ? "w-full" : "fixed left-0 top-0 z-[120]",
       )}
       style={panelPosition}
@@ -370,10 +370,10 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
   }
   const Icon = local ? Laptop : Cloud;
   return (
-    <div className="divide-y divide-white/[0.08] [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
+    <div className={summarySectionsClass}>
       <section aria-label={local ? "Computer" : "Cloud environment"}>
         {!local && <SectionHeading>Cloud environment</SectionHeading>}
-        {local && location.actions ? location.actions : <div className={summaryRowClass}>
+        {local && location.actions ? <div className="px-2">{location.actions}</div> : <div className={summaryRowClass}>
           <Icon className={summaryIconClass} aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate" title={location.name}>{location.name}</span>
         </div>}
@@ -603,7 +603,7 @@ function SummaryButton({
       </span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {detail ? (
-        <span className="shrink-0 text-sm tabular-nums text-neutral-400">{detail}</span>
+        <span className="shrink-0 text-[12px] tabular-nums text-zinc-400">{detail}</span>
       ) : null}
       {chevron ? (
         <ChevronDown

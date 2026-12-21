@@ -93,7 +93,9 @@ export function DesktopHostedComposer({
   }, [scopeKey, active, isHidden]);
   const hidden = !active || isHidden;
   const locked = configurationLocked || busy || preparing;
-  const { openCloudProviders, providerDialog } = useCloudProviders(controls.provider, !hidden, onConnectProvider);
+  const { openCloudProvider, openCloudProviders, providerDialog } = useCloudProviders(controls.provider, !hidden, {
+    providers: onConnectProvider, agents: onManageAgents, models: onManageModels,
+  });
   const setupRequest = allowSetup && draft.setupLaunch?.matches(draft.input);
   const changeInput = (input: string) => { if (!hidden) { draft.setupLaunch?.cancel(); onDraftChange({ input }); setError(null); } };
   const handoff = useDesktopHandoff("cloud", workspaceId, scopeKey, !locked && !hidden,
@@ -231,6 +233,7 @@ export function DesktopHostedComposer({
             if (changed && capturedLifetime === lifetime.current) onModelSwitchWarning();
           } }}
           disabled={locked}
+          onConnectProviderById={openCloudProvider}
           onConnectProvider={openCloudProviders}
           onManageAgents={onManageAgents}
           onManageModels={onManageModels}
