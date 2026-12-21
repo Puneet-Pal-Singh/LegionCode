@@ -4,6 +4,7 @@ import {
   isPlanInspectionTool,
 } from "@repo/runtime-kernel/ports";
 import type { ProviderPort } from "@repo/runtime-kernel";
+import type { PlanRequestOptions } from "./PlannerService.js";
 import type { KernelAgenticProvider } from "../engine/KernelAgenticProvider.js";
 import { getCodingCoreToolRegistry } from "../tools/CodingToolRegistry.js";
 
@@ -54,7 +55,7 @@ export function structuredPlanProvider(
   inspector: KernelAgenticProvider,
   complete: (
     findings: string,
-    signal?: AbortSignal,
+    options: PlanRequestOptions,
   ) => Promise<{
     itemId: import("@repo/platform-protocol").ItemId;
     output: string;
@@ -91,8 +92,18 @@ export function structuredPlanProvider(
         .slice(-6)
         .map((result) => String(result.output.content).slice(0, 1500));
       const findings = [step.output, ...evidence].join("\n\n");
-      const answer = await complete(findings, input.signal);
-      return { kind: "complete", ...answer, usage: step.usage };
+      // Inspection and proposal generation are separate billed requests.
+      // Keep their measurements distinct even when Stop interrupts synthesis.
+      if (step.usage) await input.onIntermediateUsage?.(step.usage);
+      input.signal?.throwIfAborted();
+      let usage = input.onIntermediateUsage ? undefined : step.usage;
+      const answer = await complete(findings, {
+        signal: input.signal,
+        turnId: input.turn.id,
+        onUsage: receipt => { usage = inspector.recordUsage(input, receipt); },
+      });
+      input.signal?.throwIfAborted();
+      return { kind: "complete", ...answer, usage };
     },
   };
 }

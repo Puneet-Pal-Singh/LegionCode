@@ -505,11 +505,7 @@ export class KernelAgenticProvider implements ProviderPort {
         ...(responseReasoningSummary
           ? { reasoning: responseReasoningSummary }
           : {}),
-        usage: toUsageSnapshot(
-          responseUsage,
-          input,
-          this.addUsage(responseUsage),
-        ),
+        usage: this.recordUsage(input, responseUsage),
       };
     }
     await this.checkCost();
@@ -548,11 +544,7 @@ export class KernelAgenticProvider implements ProviderPort {
     );
     this.pendingCommentary = commentary;
     this.pendingReasoningSummary = responseReasoningSummary;
-    this.pendingUsage = toUsageSnapshot(
-      responseUsage,
-      input,
-      this.addUsage(responseUsage),
-    );
+    this.pendingUsage = this.recordUsage(input, responseUsage);
     return this.shiftQueuedToolCallOrThrow();
   }
 
@@ -828,6 +820,10 @@ export class KernelAgenticProvider implements ProviderPort {
       ...(reasoning ? { reasoning } : {}),
       ...(usage ? { usage } : {}),
     };
+  }
+
+  recordUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): UsageCostSnapshot {
+    return toUsageSnapshot(usage, input, this.addUsage(usage));
   }
 
   private addUsage(usage: LLMTextResponse["usage"]): {

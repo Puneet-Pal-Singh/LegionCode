@@ -1,3 +1,4 @@
+import type { LLMUsage } from "../cost/types.js";
 import type { Run } from "../run/index.js";
 import { PlanSchema, type Plan } from "./PlanSchema.js";
 import type { ILLMGateway } from "../llm/index.js";
@@ -13,6 +14,8 @@ export interface IPlannerService {
 
 export interface PlanRequestOptions {
   signal?: AbortSignal;
+  turnId?: string;
+  onUsage?: (usage: LLMUsage) => void;
 }
 
 export interface PlanContext extends PlanRequestOptions {
@@ -38,7 +41,7 @@ export class PlannerService implements IPlannerService {
 /** Coding, review and fallback share the same provider contract and validation. */
 export async function generateProposal(
   gateway: ILLMGateway,
-  { run, prompt, memoryContext, signal }: PlanContext,
+  { run, prompt, memoryContext, signal, turnId, onUsage }: PlanContext,
   timeoutMs?: number,
 ): Promise<Plan> {
   signal?.throwIfAborted();
@@ -55,7 +58,7 @@ export async function generateProposal(
   try {
     const result = await gateway.generateStructured({
       context: {
-        runId: run.id, sessionId: run.sessionId,
+        runId: run.id, sessionId: run.sessionId, turnId,
         agentType: run.agentType, phase: "planning",
       },
       messages: [
@@ -75,6 +78,7 @@ export async function generateProposal(
     signal?.throwIfAborted();
     const proposal = PlanSchema.safeParse(result.object);
     if (!proposal.success) throw new PlannerError("Invalid proposal.", "PLAN_SCHEMA_MISMATCH");
+    onUsage?.(result.usage);
     return proposal.data;
   } catch (error) {
     signal?.throwIfAborted();
