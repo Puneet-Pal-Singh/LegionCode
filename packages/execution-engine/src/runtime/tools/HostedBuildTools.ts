@@ -17,6 +17,11 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>, reque
     const definition = getCodingToolDefinition(id);
     if (!definition || definition.permission.mode === "deny") continue;
     if (definition.sandboxClass === "shell" && !ownsNativeCommands) continue;
+    // Signed task dispatch requires a closure receipt for this exact command.
+    // These plugins use the legacy Git runner or a separate network transport,
+    // neither of which can produce that receipt. Dispatch would fence the lease.
+    // Reviewed artifact Git and original-checkout snapshots have separate owners.
+    if (ownsNativeCommands && ["git", "github", "github_cli"].includes(definition.route.plugin)) continue;
     if (definition.sandboxClass === "network" ||
         (definition.sandboxClass === "git" && definition.permission.mode === "approval_required")) {
       // Hosted runs may start with an empty provider record before tool selection.
