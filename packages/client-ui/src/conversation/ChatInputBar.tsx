@@ -82,6 +82,7 @@ export interface ChatInputBarProps extends ComposerSources {
   providerDialog?: ReactNode;
   showContextWindowUsage?: boolean;
   input: string;
+  inputReadOnly?: boolean;
   onChange: (value: string) => void;
   onSubmit: (
     attachments?: ChatSubmitAttachments,
@@ -152,6 +153,7 @@ function ChatInputBarView({
   providerDialog,
   showContextWindowUsage = true,
   input,
+  inputReadOnly = false,
   onChange,
   onSubmit,
   onFollowUpSubmit,
@@ -810,6 +812,7 @@ function ChatInputBarView({
           <textarea
             spellCheck={spellcheck}
             ref={textareaRef}
+            readOnly={inputReadOnly}
             value={input}
             onChange={(e) => {
               // A native dialog can restore focus during React cleanup without delivering onFocus.

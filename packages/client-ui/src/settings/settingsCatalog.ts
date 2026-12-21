@@ -139,7 +139,7 @@ export const groups: PreferenceGroup[] = [
       options: { recent: "Recently updated", oldest: "Oldest update", name: "Name" } },
     { id: "groupSize", label: "Chats per group", description: "How many chats to show before “Show more”.",
       options: { "3": "3", "5": "5", "10": "10", "20": "20" } },
-    { id: "compactRows", label: "Compact rows", description: "Fit each chat on one line in the sidebar." },
+    { id: "compactRows", label: "Compact activity rows", description: "Use one line in Activity too. Projects always uses one line." },
   ] },
   { section: "general", title: "Confirmations", rows: [
     { id: "confirmArchive", label: "Confirm before archiving", description: "Ask before moving a chat to Archived chats." },

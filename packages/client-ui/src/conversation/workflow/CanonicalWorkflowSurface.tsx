@@ -30,10 +30,14 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const expanded = override ?? expandWorkflow;
   const now = useWorkflowClock(Boolean(terminal));
   const showActivity = !terminal || expanded;
-  const segments = useMemo(
-    () => showActivity ? groupToolActivity(projection.items, projection.turnDiff, activityStart) : [],
-    [showActivity, projection.items, projection.turnDiff, activityStart],
-  );
+  const segments = useMemo(() => {
+    if (showActivity) return groupToolActivity(projection.items, projection.turnDiff, activityStart);
+    // A reply is part of the conversation even when the work is collapsed.
+    // Earlier activity is already rendered before its steering message.
+    return groupToolActivity(projection.items.filter((item, index) =>
+      index >= activityStart && item.kind === "user_input_request" && item.request?.state === "answered",
+    ));
+  }, [showActivity, projection.items, projection.turnDiff, activityStart]);
   const duration = formatTurnDuration(
     projection.startedAt,
     projection.settledAt,
@@ -56,7 +60,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         collapsible={Boolean(terminal)}
         onToggle={() => setOverride(!expanded)}
       />
-      {showActivity ? (
+      {showActivity || segments.length > 0 ? (
         <WorkflowDisclosure
           projection={projection}
           segments={segments}

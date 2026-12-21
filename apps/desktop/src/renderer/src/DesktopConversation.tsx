@@ -2,6 +2,7 @@ import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
   QuestionDock,
+  hasPendingQuestion,
   ConversationContinuationNotice,
   ChatInterfaceView,
   useCompletedTurnReview,
@@ -216,6 +217,9 @@ function SelectedConversation({
   const isApprovalVisible = Boolean(
     active && execution.available && admission && projection && pendingApproval,
   );
+  const questionVisible = active && execution.available && !conversation.loading &&
+    !conversation.hasNewerPages && hasPendingQuestion(projection);
+  const composerHidden = isApprovalVisible || questionVisible;
   const unavailableReason =
     projectChangeUnavailableReason ?? (thread.status === "archived"
       ? "Unarchive this task before sending a message."
@@ -228,7 +232,7 @@ function SelectedConversation({
   const inputs = useDesktopThreadInputs({
     client, thread, conversation, openSideChat,
     enabled: threadInputsAvailable && showAgentSelection,
-    editable: active && !isApprovalVisible && !unavailableReason && !conversation.interrupting &&
+    editable: active && !composerHidden && !unavailableReason && !conversation.interrupting &&
       !conversation.pendingConfiguration && !conversation.activeProjection?.recovery,
   });
 
@@ -303,13 +307,14 @@ function SelectedConversation({
   [conversationTurns, conversation.projections, conversation.activeProjection?.turnId, bounds]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastEntry = entries.at(-1);
+  const [sendError, setSendError] = useState<string | null>(null);
   useChatAutoScroll({ activeRun: conversation.executionActive,
-    latestMessageKey: lastEntry ? lastEntry.kind === "message" ? lastEntry.message.id : lastEntry.key : null,
+    latestMessageKey: conversation.outgoing ? conversation.outgoing.clientRequestId : lastEntry ? lastEntry.kind === "message" ? lastEntry.message.id : lastEntry.key : null,
     lifecycleSequence: conversation.activeProjection?.lastSequence ?? 0,
     placeholderVisible: conversation.loading,
     scopeKey: `${thread.workspaceId}:${workspaceGrantAt}:${thread.id}`,
     scrollRef, historyNavigation: conversation.historyNavigation });
-  const showHeroComposer = !conversation.initialLoading &&
+  const showHeroComposer = !conversation.outgoing && !conversation.initialLoading &&
     !conversation.hasNewerPages && !conversation.firstPage && entries.length === 0;
   const recovery = conversation.historyError || conversation.deliveryError ? {
     label: conversation.deliveryError ? "Check message delivery" : "Retry loading chat",
@@ -328,6 +333,7 @@ function SelectedConversation({
       projectName={projectName}
       showProjectChip={false}
       onProjectClick={onProjectClick ? chooseProject : undefined}
+      outgoingMessage={conversation.outgoing ? { ...conversation.outgoing, pending: conversation.deliveryPending } : undefined}
       showHeroComposer={showHeroComposer}
       showSessionPlaceholder={conversation.initialLoading}
       placeholderError={
@@ -357,14 +363,8 @@ function SelectedConversation({
               actionLabel=""
             />
           ) : null}
-          {conversation.outgoing !== null ? (
-            <div className="mb-3 flex flex-col items-end gap-1" role="status">
-              <div className="max-h-[30vh] max-w-full overflow-auto whitespace-pre-wrap rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 text-sm [overflow-wrap:anywhere]">
-                {conversation.outgoing || "Image attachment"}
-              </div>
-              <span className="text-xs text-zinc-400">{conversation.deliveryPending ? "Sending…" : "Sent"}</span>
-            </div>
-          ) : conversation.loading ? <span className="sr-only" role="status">Reading saved conversation</span> : null}
+          {conversation.loading && !conversation.outgoing ? <span className="sr-only" role="status">Reading saved conversation</span> : null}
+          {sendError && <ChatErrorNotice message={sendError} remediation="Your draft has been kept." actionLabel="" />}
           {!showHeroComposer && conversation.deliveryError ? (
             <ChatErrorNotice
               message="Message delivery could not be confirmed."
@@ -391,10 +391,11 @@ function SelectedConversation({
               refresh={conversation.retry}
             />
           ) : null}
-          {active && execution.available && !conversation.loading && !conversation.hasNewerPages &&
+          {questionVisible &&
             <QuestionDock client={client} projection={projection}
+              onStop={conversation.canStop ? conversation.stop : undefined}
               canRespond={() => active && !conversation.interrupting && !conversation.hasNewerPages} />}
-          <div hidden={isApprovalVisible}>
+          <div hidden={composerHidden}>
             {showAgentSelection && (selectedHarness || agent.state === "unavailable" || agent.changeError) ? (
               <section aria-label="Agent for the next run" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                 <span role="status">
@@ -433,9 +434,10 @@ function SelectedConversation({
                 />
               ) : undefined}
               layout={layout}
-              isHidden={!active || isApprovalVisible}
+              isHidden={!active || composerHidden}
               viewActive={active}
               showNativeRoute={agent.state === "ready" && !selectedHarness}
+              deliveryPending={conversation.deliveryPending}
               recoveredPrompt={conversation.recoveredPrompt}
               client={client}
               workspaceId={thread.workspaceId}
@@ -451,15 +453,20 @@ function SelectedConversation({
               onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
                 if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
+                setSendError(null);
                 sideMove?.setMoving(true);
                 return conversation.submit(prompt, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
                   selection: agent.selection.selection,
-                }, images, sideMove?.source, draftImageIds).finally(() => sideMove?.setMoving(false));
+                }, images, sideMove?.source, draftImageIds).catch((error: unknown) => {
+                  // The welcome composer unmounts on send. Keep a rejection with its thread.
+                  setSendError(error instanceof Error ? error.message : "Could not send the message.");
+                  return false;
+                }).finally(() => sideMove?.setMoving(false));
               }}
               onStop={
-                !isApprovalVisible && conversation.canStop
+                !composerHidden && conversation.canStop
                   ? conversation.stop
                   : undefined
               }

@@ -1,6 +1,7 @@
 import {
   ApprovalDock,
   QuestionDock,
+  hasPendingQuestion,
   ChatErrorNotice,
   ChatInterfaceView,
   ConversationContinuationNotice,
@@ -89,7 +90,7 @@ export function useDesktopHostedSavedReviewCustody(accountKey: string | null) {
 export interface DesktopHostedComposerContext extends DesktopHostedInputQueueControls {
   readonly layout: "hero" | "docked";
   readonly controller: DesktopHostedConversationController;
-  readonly approvalVisible: boolean;
+  readonly composerHidden: boolean;
 }
 export interface DesktopHostedConversationProps {
   readonly client: AppServerClient;
@@ -142,6 +143,9 @@ export function DesktopHostedConversation({
   const mutationsAllowed = controller.isMutationAllowed();
   const approval = projection?.terminal || controller.recoveryRequired ? null : projection?.pendingApproval ?? null;
   const approvalVisible = Boolean(active && mutationsAllowed && controller.historyReady && !controller.loading && approval);
+  const questionVisible = active && mutationsAllowed && controller.historyReady && !controller.loading &&
+    !controller.recoveryRequired && hasPendingQuestion(projection);
+  const composerHidden = approvalVisible || questionVisible;
   const approvalKey = approval && controller.scope
     ? JSON.stringify([scopeKey, controller.scope.turnId, controller.scope.runAttemptId, approval.approvalId]) : null;
   const reviewScope = useMemo(() => ({ active, enabled, client, scopeKey, savedReviewCustody }),
@@ -422,11 +426,14 @@ export function DesktopHostedConversation({
         onStop={stopFromApproval}
         canStop={mutationsAllowed && controller.canStop}
       /> : null}
-      {active && mutationsAllowed && controller.historyReady && !controller.loading &&
+      {questionVisible &&
         <QuestionDock client={client} projection={projection}
+          onStop={controller.canStop ? stopPendingTurn : undefined}
           canRespond={() => current.current.active && current.current.scopeKey === scopeKey &&
             current.current.controller.isMutationAllowed()} />}
-      {renderComposer({ layout, controller, approvalVisible, ...queue })}
+      <div hidden={composerHidden}>
+        {renderComposer({ layout, controller, composerHidden, ...queue })}
+      </div>
     </>}
     debugPanel={<>{controller.historicalReplayError ? <ChatErrorNotice
       message={controller.historicalReplayError}

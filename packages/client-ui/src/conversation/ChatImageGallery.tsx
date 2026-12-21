@@ -21,6 +21,7 @@ interface ChatImageGalleryProps {
   emptyPreviewLabel?: string;
   className?: string;
   compact?: boolean;
+  viewed?: boolean;
 }
 
 /**
@@ -34,6 +35,7 @@ export function ChatImageGallery({
   emptyPreviewLabel = "Preview unavailable",
   className,
   compact = false,
+  viewed = false,
 }: ChatImageGalleryProps) {
   const [openId, setOpenId] = useState<string | null>(null);
   if (!images.length) return null;
@@ -45,7 +47,7 @@ export function ChatImageGallery({
       <div
         className={cn("flex max-w-full items-start", compact ? "max-w-[34%] flex-wrap gap-1" : "flex-wrap gap-2.5", className)}
         role="group"
-        aria-label="Attached images"
+        aria-label={viewed ? "Viewed images" : "Attached images"}
       >
         {images.map((image, position) => {
           const hasPreview = available.includes(image);
@@ -57,7 +59,7 @@ export function ChatImageGallery({
               data-chat-image-source={image.sourceId ?? image.id}
               data-chat-image-pinned={index >= 0 ? "true" : undefined}
               title={label}
-              className={cn("relative min-w-0 max-w-full", compact ? "size-7" : onRemove
+              className={cn("relative min-w-0 max-w-full", viewed ? "w-80" : compact ? "size-7" : onRemove
                 ? "w-[clamp(64px,calc((100%_-_30px)/4),96px)]"
                 : images.length === 1 ? "w-56" : "w-32")}
             >
@@ -70,11 +72,11 @@ export function ChatImageGallery({
                 onClick={() => setOpenId(image.id)}
                 className={cn(
                   "flex w-full items-center justify-center overflow-hidden border border-white/10 bg-black/20 enabled:cursor-zoom-in enabled:hover:border-white/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-300",
-                  compact ? "h-full rounded-md" : "aspect-[4/3] rounded-xl",
+                  viewed ? "rounded-xl" : compact ? "h-full rounded-md" : "aspect-[4/3] rounded-xl",
                 )}
               >
                 {hasPreview ? (
-                  <img src={image.src} alt={image.name} className="size-full object-contain" decoding="async" />
+                  <img src={image.src} alt={image.name} className={viewed ? "h-auto max-h-80 w-full object-contain" : "size-full object-contain"} decoding="async" />
                 ) : (
                   <span className="flex min-w-0 flex-col items-center gap-1 px-1 text-zinc-400">
                     <ImageIcon size={16} aria-hidden="true" />

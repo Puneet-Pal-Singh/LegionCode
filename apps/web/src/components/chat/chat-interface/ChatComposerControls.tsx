@@ -24,6 +24,7 @@ import { buildApprovalCategoryLabel } from "./approvalLabels";
 export type ComposerLayout = "docked" | "hero";
 
 interface ChatComposerControlsProps {
+  questionVisible: boolean;
   layout: ComposerLayout;
   workspaceBar?: ReactNode;
   error?: ChatErrorNoticeProps | null;
@@ -79,6 +80,7 @@ interface ChatComposerControlsProps {
 }
 
 export function ChatComposerControls(props: ChatComposerControlsProps) {
+  const composerHidden = props.questionVisible || Boolean(props.approval.pending);
   const hasAuxiliaryContent = Boolean(
     props.error ||
     props.continuation ||
@@ -124,11 +126,11 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
           />
         </div>
       ) : null}
-      <div hidden={Boolean(props.approval.pending)}>
+      <div hidden={composerHidden}>
         {props.layout === "docked" ? props.queuePanel : null}
         <ChatInputBar
           workspaceBar={props.workspaceBar}
-          isHidden={Boolean(props.approval.pending)}
+          isHidden={composerHidden}
           input={props.input}
           onChange={props.onInputChange}
           onSubmit={props.onSubmit}
@@ -138,7 +140,7 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
           reviewComments={props.reviewComments}
           onRemoveReviewComment={props.onRemoveReviewComment}
           reviewCommentError={props.reviewCommentError}
-          onStop={props.approval.pending ? undefined : props.onStop}
+          onStop={composerHidden ? undefined : props.onStop}
           canStop={props.canStop}
           isLoading={props.isLoading}
           sessionId={props.sessionId}

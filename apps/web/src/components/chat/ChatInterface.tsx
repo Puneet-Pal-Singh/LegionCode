@@ -43,7 +43,7 @@ import {
   type ComposerLayout,
 } from "./chat-interface/ChatComposerControls";
 import { createHostedAppServerClient } from "../../services/api/appServerClient";
-import { ChatInterfaceView, QuestionDock } from "@legioncode/client-ui";
+import { ChatInterfaceView, QuestionDock, hasPendingQuestion } from "@legioncode/client-ui";
 import { createWebPlatformClient } from "../../services/api/platformClient";
 import { useChatPresentation } from "@legioncode/client-ui";
 import type { InitialPromptSubmission } from "../../lib/initial-prompt-submission";
@@ -527,11 +527,14 @@ export function ChatInterface({
   // This conversation's draft/image owner has no cross-project handoff. Keep
   // its persisted project fixed; AgentSetup owns the draft-preserving picker.
   const projectUnavailableReason = "Start a new task to change projects.";
+  const questionVisible = !mutationUnavailableReason && !pendingApproval && hasPendingQuestion(lifecycleProjection);
   const renderComposerControls = (layout: ComposerLayout) => (
     <>
-    {!mutationUnavailableReason && <QuestionDock client={questionClient}
+    {questionVisible && <QuestionDock client={questionClient}
+      onStop={activeRunLoading ? () => { if (isMutationAllowed()) stop(); } : undefined}
       projection={lifecycleProjection} canRespond={isMutationAllowed} />}
     <ChatComposerControls
+      questionVisible={questionVisible}
       layout={layout}
       workspaceBar={layout === "hero" ? (
         <WebComposerWorkspaceBar

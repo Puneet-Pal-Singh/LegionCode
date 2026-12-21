@@ -596,7 +596,7 @@ function ThreadSidebarRow({
   const ActivityActionIcon = onSettle ? Check : RotateCcw;
   const activityActionLabel = onSettle ? "Settle" : "Move to Done";
   const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(onArchive));
-  const compact = compactRows || activitySection === "settled";
+  const compact = !activitySection || compactRows;
   const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
   const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-0.5";
   const placementLabel = item.placement === "hosted" ? "Cloud" : item.placement === "local" ? "Local" : null;
@@ -653,7 +653,6 @@ function ThreadSidebarRow({
           onKeyDown(event, index, item);
         }}
         onClick={() => onSelect(item.selectionId)}
-        style={compact ? { paddingRight: actionGutter + 8 } : undefined}
         className={`relative flex w-full ${compact ? "min-h-9 items-center gap-2" : "min-h-11 flex-col justify-center gap-0.5"} rounded-md py-1.5 pr-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500 ${showWorkspaceLabel ? "pl-2" : "pl-8"} ${item.isSelected ? "bg-zinc-800/55 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100"}`}
       >
         <span
@@ -676,7 +675,11 @@ function ThreadSidebarRow({
           </span>
         </span>
         {compact ? (
-          <span aria-hidden="true" className="flex shrink-0 items-center gap-1 text-xs tabular-nums text-zinc-500">
+          <span
+            aria-hidden="true"
+            style={{ minWidth: actionGutter, paddingRight: indicatorSlots * 20 + (activityAction ? 26 : 0) }}
+            className={`flex shrink-0 items-center justify-end gap-1 text-xs tabular-nums text-zinc-500 transition-opacity ${confirming ? "invisible" : actionSlots > 0 ? "group-hover:opacity-0 group-focus-within:opacity-0" : ""}`}
+          >
             {status !== "completed" ? <StatusIndicator status={status} activity={Boolean(activitySection)} /> : null}
             {relativeTime}
           </span>
@@ -882,6 +885,7 @@ function ThreadSidebarRow({
               <div className="mt-2 flex min-w-0 items-center gap-2 text-xs text-zinc-400">
                 <FolderOpen size={14} className="shrink-0" aria-hidden="true" />
                 <span className="truncate">{workspaceLabel}</span>
+                {placementLabel && <span className="shrink-0">· {placementLabel}</span>}
               </div>
               {pullRequestUnavailableReason !== undefined ? (
                 <p className="mt-3 border-t border-zinc-800 pt-2 text-xs text-zinc-500">{pullRequestUnavailableReason}</p>
