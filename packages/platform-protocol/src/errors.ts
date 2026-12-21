@@ -92,6 +92,37 @@ const PublicErrorDetailsSchema = z.object({
     "provider_timeout", "provider_invalid_response", "provider_stream_interrupted", "provider_after_tools"]).optional(),
 });
 
+// Never relay arbitrary stderr, host paths or command strings through public
+// errors. Only closed classifications and bounded process facts survive replay.
+const CommandDetails = z.object({
+  reason: z.enum(["git_output_too_large", "git_read_failed", "executable_missing",
+    "executable_unavailable", "command_setup_failed", "command_cleanup_failed",
+    "no_matches", "subprocess_unavailable", "command_exited", "command_signalled",
+    "command_deadline"]).optional(),
+  exitCode: z.number().int().min(0).max(255).nullable().optional(),
+  signal: z.string().regex(/^(?:SIG(?:HUP|INT|QUIT|ILL|TRAP|ABRT|BUS|FPE|KILL|USR1|SEGV|USR2|PIPE|ALRM|TERM|CHLD|CONT|STOP|TSTP|TTIN|TTOU|URG|XCPU|XFSZ|VTALRM|PROF|WINCH|IO|SYS|EMT|INFO)|[1-9]|[1-5]\d|6[0-4])$/).nullable().optional(),
+  timedOut: z.boolean().optional(),
+  truncated: z.boolean().optional(),
+  stdoutBytes: z.number().int().nonnegative().safe().optional(),
+  stderrBytes: z.number().int().nonnegative().safe().optional(),
+});
+
+function commandFailureMessage(details: NonNullable<ProtocolError["details"]>): string {
+  switch (details.reason) {
+    case "git_output_too_large": return "Git output exceeded the read limit. Request git_diff for a single changed path or read smaller file ranges.";
+    case "git_read_failed": return "Git could not complete this read. Check the workspace and requested path.";
+    case "executable_missing": return "Executable not found. Check its absolute path with /usr/bin/which.";
+    case "executable_unavailable": return "The selected path is inaccessible or not executable.";
+    case "command_setup_failed": return "The command could not start. Verify the working directory and runtime setup.";
+    case "command_cleanup_failed": return "The command stopped but its temporary files could not be cleaned up. Check saved changes before continuing.";
+    case "no_matches": return "The search returned no matches (exit code 1).";
+    case "subprocess_unavailable": return "This executable attempted to launch a subprocess. Use a command backend with process-tree support.";
+  }
+  if (details.signal) return `The command stopped with signal ${details.signal}.`;
+  if (typeof details.exitCode === "number") return `The command exited with status ${details.exitCode}.`;
+  return PUBLIC_ERROR_MESSAGES.command_failed;
+}
+
 function providerFailureMessage(details: NonNullable<ProtocolError["details"]>): string {
   if (details.providerStatusCode === 401 || details.providerStatusCode === 403)
     return "The provider denied access. Check the Cloud connection and model permissions before continuing.";
@@ -144,9 +175,18 @@ export function toPublicProtocolError(
       if (details.data.reason !== undefined)
         publicDetails.reason = details.data.reason;
     }
+    if (code === "command_failed" || code === "command_timed_out") {
+      const fields = Object.keys(CommandDetails.shape).flatMap((key) => {
+        const value = readErrorData(upstreamDetails, key);
+        return value === undefined ? [] : [[key, value]];
+      });
+      const command = CommandDetails.safeParse(Object.fromEntries(fields));
+      if (command.success) Object.assign(publicDetails, command.data);
+    }
     return {
       code,
-      message: code === "provider_unavailable" ? providerFailureMessage(publicDetails)
+      message: code === "command_failed" ? commandFailureMessage(publicDetails)
+        : code === "provider_unavailable" ? providerFailureMessage(publicDetails)
         : code === "worker_unavailable" && publicDetails.reason === "mcp_catalog_unavailable"
         ? "Could not load MCP tools. Check the MCP server in Settings and retry in a new turn."
         : code === "policy_denied" && publicDetails.reason === "mcp_selection_stale"

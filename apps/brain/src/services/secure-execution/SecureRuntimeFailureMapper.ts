@@ -31,6 +31,7 @@ export class SecureRuntimeFailureMapper {
       correlationId: outcome.correlationId,
       details: {
         ...buildFailureDetails(outcome, httpStatus, context),
+        ...(mapping.exitCode === undefined ? {} : { reason: "command_exited", exitCode: mapping.exitCode }),
         ...mapping.rejection,
       },
     };
@@ -64,6 +65,7 @@ function mapSecureStatus(
   context?: SecureExecutionFailureContext,
 ): {
   code: ProtocolError["code"];
+  exitCode?: number;
   rejection?: z.infer<typeof EmptyCommandRejection>;
 } {
   switch (outcome.status) {
@@ -87,8 +89,9 @@ function mapSecureStatus(
           (context.action === "read_file" || context.action === "list_files")) {
         return { code: "file_not_found" };
       }
-      if (error?.code === "TOOL_COMMAND_EXITED" && bash && CommandExit.safeParse(error.details).success) {
-        return { code: "command_failed" };
+      if (error?.code === "TOOL_COMMAND_EXITED" && bash) {
+        const command = CommandExit.safeParse(error.details);
+        if (command.success) return { code: "command_failed", exitCode: command.data.exitCode };
       }
       if (error?.code === "TOOL_INPUT_INVALID" && (filesystem || bash)) {
         if (error.details === undefined) return { code: "validation_failed" };
