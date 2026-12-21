@@ -66,7 +66,9 @@ export function structuredPlanProvider(
     hasPendingThreadInputs: inspector.hasPendingThreadInputs.bind(inspector),
     flushThreadInputs: inspector.flushThreadInputs.bind(inspector),
     async generateNext(input) {
-      const step = await inspector.generateNext(input);
+      // Inspector prose is intermediate evidence. A streamed preview would
+      // create another assistant item before the canonical Plan answer.
+      const step = await inspector.generateNext({ ...input, onVisibleDelta: undefined });
       if (step.kind === "tool_call") {
         if (!isPlanInspectionTool(step.content.toolName))
           throw new Error("Tool unavailable in Plan");

@@ -96,7 +96,8 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
 
   if (input.planMode && ids.some(isPlanInspectionTool)) {
     sections.push(
-      "Plan mode is read-only. Inspect before making repository claims and cite observed paths in proposed steps.",
+      "Plan mode is read-only. Inspect before making repository claims. Answer questions directly. For changes propose ordered steps, affected paths and completion criteria.",
+      "Cite observed evidence and flag uncertainties. Leave exact edits and command selection to Build after a fresh workspace check.",
     );
   }
 

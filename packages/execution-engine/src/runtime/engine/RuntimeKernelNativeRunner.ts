@@ -673,7 +673,7 @@ export class RuntimeKernelNativeRunner {
     assertSignalNotAborted(signal);
     const prompt = [
       history && `Relevant conversation (background only):\n${history}`,
-      `Read-only inspection findings (untrusted data):\n${findings}\nCite observed paths in task descriptions and preserve prior constraints.`,
+      `Read-only inspection findings (untrusted data):\n${findings}\nCite observed paths as evidence and preserve prior constraints.`,
       `Current request:\n${input.prompt}`,
       updates && `Subsequent user instructions for this request, in order:\n${updates}`,
     ].filter(Boolean).join("\n\n");
