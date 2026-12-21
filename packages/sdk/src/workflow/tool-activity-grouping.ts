@@ -2,7 +2,6 @@ import type {
   WorkflowItem,
   WorkflowItemKind,
 } from "./turn-workflow-projection.js";
-import type { TurnDiffPayload } from "@repo/platform-protocol";
 import { visibleReasoningTitle as summaryLine } from "./visible-reasoning-title.js";
 import { assistantActivityKey } from "./turn-workflow-projection.js";
 
@@ -37,7 +36,6 @@ const answerActivity = new WeakMap<object, {
 
 export function groupToolActivity(
   items: readonly WorkflowItem[],
-  _turnDiff: TurnDiffPayload | null = null,
   start = 0,
 ): readonly ToolActivitySegment[] {
   const key = assistantActivityKey(items);
@@ -67,7 +65,7 @@ export function groupToolActivity(
     const item = withOperationPreview(source);
     // Discovery is bookkeeping. Preserve errors for diagnosis and keep the
     // underlying events intact for replay.
-    if (item.toolName === "tool_discover" && item.status === "completed") continue;
+    if (hiddenDiscovery(item)) continue;
     if (isApprovalReceipt(item)) {
       first ??= item;
       children.push(item);
@@ -123,6 +121,15 @@ function isToolItem(item: WorkflowItem): boolean {
     item.kind === "command_execution" ||
     item.kind === "file_change"
   );
+}
+
+function hiddenDiscovery(item: WorkflowItem): boolean {
+  return item.toolName === "tool_discover" && (item.status === "completed" || item.status === "active");
+}
+
+export function isCollapsibleOperation(item: WorkflowItem): boolean {
+  return (isToolItem(item) && !hiddenDiscovery(item)) ||
+    (isRequestItem(item) && item.request?.state !== "answered" && item.request?.state !== "pending");
 }
 
 function isApprovalReceipt(item: WorkflowItem): boolean {

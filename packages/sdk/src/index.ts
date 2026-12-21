@@ -348,6 +348,7 @@ export {
 } from "./workflow/approval-presentation.js";
 export {
   groupToolActivity,
+  isCollapsibleOperation,
   checkoutGitCommand,
   toolIntegrationName,
   buildSegmentTitle,

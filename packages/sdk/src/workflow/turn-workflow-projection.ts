@@ -29,7 +29,8 @@ import {
 } from "./workflow-request-projection.js";
 import { updateItem, upsertItem } from "./workflow-item-operations.js";
 
-const MAX_TOOL_OUTPUT_CONTENT_LENGTH = 16_000;
+// Keep both ends of the local worker’s 16 KiB excerpt, including trailing stderr.
+const MAX_TOOL_OUTPUT_CONTENT_LENGTH = 16 * 1024;
 
 export type WorkflowTerminalState = "completed" | "failed" | "interrupted";
 
@@ -616,6 +617,8 @@ function handleToolCallEvent(
       if (item.toolFamily === "shell" && typeof payload.output === "string") {
         return {
           ...item,
+          outputTruncated: item.outputTruncated ||
+            (item.outputContent?.length ?? 0) + payload.output.length > MAX_TOOL_OUTPUT_CONTENT_LENGTH,
           outputContent: appendBounded(
             item.outputContent,
             payload.output,
@@ -852,6 +855,7 @@ function readToolDetails(
   const input = readRecord(payload.input);
   const result = readRecord(payload.result);
   const metadata = readRecord(result?.metadata);
+  const command = metadata ?? readRecord(readRecord(payload.failure)?.details);
   const activity = readRecord(metadata?.activity) ?? metadata;
   const toolName = name ?? readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160);
   const repo = toolName?.startsWith("github_") && typeof input?.owner === "string" && typeof input.repo === "string"
@@ -866,8 +870,8 @@ function readToolDetails(
       readBoundedString(activity?.filePath, 500),
     command: readBoundedString(input?.command, 4_000),
     ...(toolName === "run_executable" ? executablePresentation(input, readDisplayInput(payload)) : {}),
-    exitCode: typeof metadata?.exitCode === "number" && Number.isSafeInteger(metadata.exitCode) ? metadata.exitCode : undefined,
-    outputTruncated: metadata?.truncated === true ||
+    exitCode: typeof command?.exitCode === "number" && Number.isSafeInteger(command.exitCode) ? command.exitCode : undefined,
+    outputTruncated: command?.truncated === true ||
       (typeof result?.content === "string" && result.content.length > MAX_TOOL_OUTPUT_CONTENT_LENGTH),
     outputContent: typeof result?.content === "string" && result.content.length > 0
       ? result.content.slice(0, MAX_TOOL_OUTPUT_CONTENT_LENGTH)

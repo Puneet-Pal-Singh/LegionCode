@@ -1,6 +1,7 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
 import {
   groupToolActivity,
+  isCollapsibleOperation,
   type TurnWorkflowProjection,
 } from "@legioncode/sdk";
 import { useDevicePreference } from "../../settings/devicePreferences.js";
@@ -42,11 +43,8 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const [override, setOverride] = useState<boolean>();
   const expanded = turnDisclosure?.expanded ?? override ?? expandWorkflow;
   const items = precedingActivity ?? projection.items;
-  const activity = useMemo(() => groupToolActivity(items, null, activityStart), [items, activityStart]);
-  const hasTools = Boolean(terminal) && projection.items.some(item =>
-    (item.kind === "tool_call" && !(item.toolName === "tool_discover" && item.status === "completed")) ||
-    item.kind === "command_execution" || item.kind === "file_change" || item.kind === "approval_request" ||
-    (item.kind === "user_input_request" && item.request?.state !== "answered"));
+  const activity = useMemo(() => groupToolActivity(items, activityStart), [items, activityStart]);
+  const hasTools = Boolean(terminal) && projection.items.some(isCollapsibleOperation);
   const collapsible = Boolean(terminal && (hasTools || terminal.state !== "completed"));
   const showSummary = collapsible && (!turnDisclosure || turnDisclosure.first);
   // Preserve the discussion when work is folded, including the assistant
