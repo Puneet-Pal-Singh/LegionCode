@@ -19,13 +19,13 @@ export function WorkflowImageRow({
   if (images.length === 0) return null;
 
   return (
-    <div className="min-w-0">
+    <div className="mt-3 min-w-0 pb-1">
       <button
         type="button"
         aria-expanded={expanded}
         aria-controls={panelId}
         onClick={() => setExpanded((value) => !value)}
-        className="flex items-center gap-2 rounded text-sm text-zinc-400 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2"
+        className="flex items-center gap-2 rounded text-[length:var(--lc-text-body)] text-zinc-400 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2"
       >
         <Images className="size-4" aria-hidden="true" />
         {images.length === 1 ? "Viewed an image" : `Viewed ${images.length} images`}

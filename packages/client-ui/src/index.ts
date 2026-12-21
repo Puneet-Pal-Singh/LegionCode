@@ -12,6 +12,7 @@ export { Github as GitHubIcon, RotateCw as RetryIcon } from "lucide-react";
 export { WorkspaceFrame, type WorkspaceFrameProps } from "./workspace/WorkspaceFrame.js";
 export { WorkspaceSummaryLayout } from "./workspace/WorkspaceSummaryLayout.js";
 export { WorkspaceTopBar, type WorkspaceTopBarProps } from "./workspace/WorkspaceTopBar.js";
+export { useSessionPullRequests } from "./navigation/useSessionPullRequests.js";
 export { ThreadSidebar, SidebarSettingsButton, type ThreadSidebarProps } from "./navigation/ThreadSidebar.js";
 export {
   ConnectProviderChooser,
@@ -27,6 +28,8 @@ export {
   type ModelPickerPopoverProps,
   type ModelPickerReasoning,
 } from "./provider/ModelPickerPopover.js";
+export { HandoffHistory } from "./harness/handoffHistory.js";
+export { HandoffPreview, useHandoffPreview } from "./harness/HandoffPreview.js";
 export { LocalAgentButton } from "./harness/LocalAgentHandoff.js";
 export { CloudAgentProvider } from "./harness/CloudAgentProvider.js";
 export { harnessCatalog } from "./harness/providerConnectionCatalog.js";

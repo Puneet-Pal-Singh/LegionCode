@@ -1,5 +1,6 @@
-import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ThreadSidebar, type ThreadSidebarProps } from "@legioncode/client-ui";
+import type { ReviewedHandoff } from "./useDesktopHandoff";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ThreadSidebar, useSessionPullRequests, type ThreadSidebarProps } from "@legioncode/client-ui";
 import { desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
@@ -10,6 +11,8 @@ type Actions = Omit<ThreadSidebarProps, "model">;
 export function useDesktopProjectNavigationShell(
   cloud: DesktopCloudProjects, location: Location, change: (location: Location) => void,
 ) {
+  const [transfer, setTransfer] = useState<ReviewedHandoff | null>(null);
+  useLayoutEffect(() => { setTransfer(null); }, [cloud.accountKey]);
   const [local, setLocal] = useState<LocalProjects | null>(null);
   const localActions = useRef<Actions | null>(null);
   const { sessions } = cloud;
@@ -32,7 +35,7 @@ export function useDesktopProjectNavigationShell(
       open(next, { kind: "picker" });
     } else open(next);
   };
-  return { cloud, lists, setLocal, localActions, location, pending, open, switchLocation };
+  return { cloud, lists, transfer, setTransfer, setLocal, localActions, location, pending, open, switchLocation };
 }
 
 export const DesktopNavigation = createContext<ReturnType<typeof useDesktopProjectNavigationShell> | null>(null);
@@ -62,6 +65,14 @@ export function DesktopProjectSidebar({ location, ...actions }: Actions & { loca
     else if (destination.kind === "picker") actions.onAddWorkspace?.();
     else actions.onCreate?.(destination.id);
   });
+  const boundSessions = useMemo(() => sessions.sessions.filter(session => session.workspaceId), [sessions.sessions]);
+  const metadata = cloud.metadataClient;
+  const readPullRequests = useCallback(async (id: string, signal: AbortSignal) => {
+    if (!metadata) throw new Error("Cloud account unavailable");
+    return metadata.getSessionPullRequests(id, signal);
+  }, [metadata]);
+  const requests = useSessionPullRequests(boundSessions,
+    active === location && actions.visible !== false && metadata ? cloud.accountKey : null, readPullRequests);
   if (location !== active) return null;
 
   // Session commands publish their own account-scoped error. Row buttons are
@@ -96,6 +107,9 @@ export function DesktopProjectSidebar({ location, ...actions }: Actions & { loca
     else open(next, { kind: "project", id: target ?? workspaceId });
   };
   return <ThreadSidebar {...actions} model={lists.model} collapsibleProjects retainWorkspaceGroups
+    pullRequestsBySessionId={requests.pullRequestsBySessionId}
+    onVisibleSelectionChange={requests.handleVisibleSessionChange}
+    onPreviewSelectionChange={requests.prioritizeSession}
     mutationError={actions.mutationError ?? (location === "local" ? sessions.error : null)}
     onSelect={select} onCreate={create}
     onPin={id => owner(id)?.onPin?.(id)} onUnpin={id => owner(id)?.onUnpin?.(id)}

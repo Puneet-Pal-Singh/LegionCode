@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import {
   groupToolActivity,
   type TurnWorkflowProjection,
@@ -16,12 +16,14 @@ import type { ArtifactOpenHandler } from "../artifactOpen.js";
 interface CanonicalWorkflowSurfaceProps {
   projection: TurnWorkflowProjection;
   activityStart?: number;
+  imageActivity?: ReactNode;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
 export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   projection,
   activityStart = 0,
+  imageActivity,
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
@@ -60,6 +62,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         collapsible={Boolean(terminal)}
         onToggle={() => setOverride(!expanded)}
       />
+      {imageActivity}
       {showActivity || segments.length > 0 ? (
         <WorkflowDisclosure
           projection={projection}

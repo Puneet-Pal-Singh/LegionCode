@@ -291,12 +291,6 @@ function Transcript(props: ChatInterfaceViewProps) {
               onEdit={resolveUserMessageEdit(props, entry)}
               historyStatus={entry.historyStatus}
             />
-            {entry.processedAttachmentInput && (
-              <WorkflowImageRow
-                message={entry.message}
-                resolveHydratedImageSource={props.resolveHydratedImageSource}
-              />
-            )}
           </Fragment>
         );
       })}
@@ -418,6 +412,12 @@ function TurnWorkflowEntry({
       ) : null}
       <CanonicalWorkflowSurface
         activityStart={entry.activityStart}
+        imageActivity={entry.processedAttachmentInput && (
+          <WorkflowImageRow
+            message={entry.processedAttachmentInput}
+            resolveHydratedImageSource={props.resolveHydratedImageSource}
+          />
+        )}
         projection={entry.projection}
         onArtifactOpen={props.onArtifactOpen}
       />

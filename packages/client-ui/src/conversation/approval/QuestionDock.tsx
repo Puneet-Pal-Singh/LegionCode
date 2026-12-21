@@ -147,7 +147,7 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
   if (delivery === "sent") return <div role="status" className={REQUEST_PANEL}>Reply sent</div>;
   return (
     <section ref={panel} aria-label="Question" className={REQUEST_PANEL} aria-busy={busy}>
-      <header className="flex shrink-0 items-center gap-2 text-xs font-medium text-zinc-400">
+      <header className="flex shrink-0 items-center gap-2 text-[length:var(--lc-text-meta)] text-zinc-400">
         <MessageCircleQuestion size={16} aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{summary || "Question"}</span>
         {form.questions.length > 1 && <>
@@ -170,7 +170,7 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
         {form.prompt && form.prompt !== question.question &&
           <p className="mb-1.5 whitespace-pre-wrap text-zinc-400">{form.prompt}</p>}
         <p id={label} aria-live="polite" className="whitespace-pre-wrap leading-relaxed">{question.question}</p>
-        {question.multiple && <p className="mt-1 text-xs text-zinc-400">Select all that apply</p>}
+        {question.multiple && <p className="mt-1 text-[length:var(--lc-text-meta)] text-zinc-400">Select all that apply</p>}
         {question.options.length > 0 && <div className="mt-2 grid gap-0.5">
           {question.options.map((option, i) => {
             const selected = draft.selected.includes(option.id);
@@ -180,11 +180,11 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
                   selected && "bg-white/10 hover:bg-white/10")}
                 data-choice={i + 1} aria-keyshortcuts={i < 9 ? "Alt+" + (i + 1) : undefined}
                 title={i < 9 ? optionKey + (i + 1) : undefined} onClick={() => toggle(option.id)}>
-                <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-md border border-white/10 bg-white/5 text-xs text-zinc-300">
+                <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-md border border-white/10 bg-white/5 text-[length:var(--lc-text-meta)] text-zinc-300">
                   {selected ? <Check size={13} /> : i + 1}
                 </span>
                 <span className="min-w-0 flex-1">{option.label}
-                  {option.description && <span className="block text-xs text-zinc-400">{option.description}</span>}
+                  {option.description && <span className="block text-[length:var(--lc-text-meta)] text-zinc-400">{option.description}</span>}
                 </span>
                 <ArrowRight aria-hidden="true" size={15} className="shrink-0 text-zinc-400 opacity-0 group-hover:opacity-100" />
               </button>
@@ -192,7 +192,7 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
           })}
         </div>}
       </div>
-      {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
+      {error && <p role="alert" className="text-[length:var(--lc-text-meta)] text-red-300">{error}</p>}
       <div className={cn("flex shrink-0 flex-wrap items-end justify-end gap-2", question.options.length && "items-center")}>
         {question.allowCustom && (
           <label className={cn("flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 focus-within:border-zinc-600",

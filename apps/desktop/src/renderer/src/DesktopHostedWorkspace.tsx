@@ -259,7 +259,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     <ClientShell>
       <WorkspaceFrame className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
-        sidebar={<DesktopProjectSidebar location="cloud" visible={active && sidebarOpen} width={320}
+        sidebar={<DesktopProjectSidebar location="cloud" localMachineName={build.machineName} visible={active && sidebarOpen} width={320}
           mutationError={actionError === sessions.error ? undefined : actionError ?? undefined}
           onSelect={(id) => navigate(() => sessions.selectSession(id))}
           onCreate={binding ? createNewChat : undefined}
@@ -321,7 +321,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
                   remediation="Retry only the unchanged message, or reload its saved status."
                   actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
-                <DesktopHostedComposer draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
+                <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
                   workspaceBar={layout === "hero" ? renderWorkspaceBar() : undefined}
                   configurationLocked={Boolean(captured?.locked || controller.pendingDraft || pendingDelivery)}
@@ -341,7 +341,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   }} />
               </>} /> : <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
               <ConversationHero projectName={projectName} showProjectChip={false} onProjectClick={openPicker}>
-                <DesktopHostedComposer draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
+                <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
                   configurationLocked={sessions.pendingCreation} busy={sessions.mutating} canStop={false}
                   onConnectProvider={connectProvider} onManageAgents={manageAgents} onManageModels={manageModels}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HostedSessionPullRequestsResponse } from "@legioncode/sdk";
-import type { AgentSession } from "./useSessionManager";
-import { getSessionPullRequests } from "../services/api/sessionMetadata";
+
+type Session = { id: string; updatedAt: string };
 
 const CACHE_TTL_MS = 30_000;
 const REQUEST_CONCURRENCY = 2;
@@ -12,16 +12,29 @@ type AccountScope = { readonly accountId: string | null };
 type SessionPriority = { readonly scope: AccountScope; readonly sessionId: string | null };
 const MAX_CACHE_ENTRIES = 300;
 
-function resultKey(accountId: string, session: AgentSession): string {
+function resultKey(accountId: string, session: Session): string {
   return `${accountId}\0${session.id}\0${session.updatedAt}`;
 }
 
 /** Loads verified PR metadata only for rows the sidebar has made visible. */
 export function useSessionPullRequests(
-  sessions: readonly AgentSession[],
-  visibleSessionIds: ReadonlySet<string>,
+  sessions: readonly Session[],
   accountId: string | null,
+  getSessionPullRequests: (id: string, signal: AbortSignal) => Promise<PullRequestResult>,
+  activeSessionId?: string | null,
 ) {
+  const [visibleRows, setVisibleRows] = useState<ReadonlySet<string>>(() => new Set());
+  const handleVisibleSessionChange = useCallback((id: string, visible: boolean) => {
+    setVisibleRows(current => {
+      if (current.has(id) === visible) return current;
+      const next = new Set(current);
+      if (visible) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const visibleSessionIds = useMemo(() => activeSessionId
+    ? new Set(visibleRows).add(activeSessionId) : visibleRows, [visibleRows, activeSessionId]);
   const accountScope = useMemo<AccountScope>(() => ({ accountId }), [accountId]);
   const currentAccount = useRef<AccountScope | null>(null);
   const [priority, setPriority] = useState<SessionPriority | null>(null);
@@ -102,7 +115,7 @@ export function useSessionPullRequests(
       generationCurrent = false;
       controller.abort();
     };
-  }, [accountId, accountScope, priority, saveResult, sessionsById, visibleKey]);
+  }, [accountId, accountScope, priority, saveResult, sessionsById, visibleKey, getSessionPullRequests]);
 
   const prioritizeSession = useCallback((sessionId: string | null, refresh = false) => {
     if (!accountScope.accountId || currentAccount.current !== accountScope) return;
@@ -126,5 +139,5 @@ export function useSessionPullRequests(
     return results;
   }, [accountId, cacheRevision, sessionsById, visibleSessionIds]);
 
-  return { pullRequestsBySessionId, prioritizeSession };
+  return { pullRequestsBySessionId, prioritizeSession, handleVisibleSessionChange };
 }

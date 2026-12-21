@@ -537,7 +537,7 @@ export function ModelPickerPopover({
         type="button"
         disabled={disabled}
         onClick={togglePopover}
-        className="lc-composer-model-trigger inline-flex h-8 min-w-0 max-w-[min(18rem,100%,calc(100vw-6rem))] items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-zinc-300 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-white/80 disabled:opacity-50"
+        className="lc-composer-model-trigger inline-flex h-8 min-w-0 max-w-[min(18rem,100%,calc(100vw-6rem))] items-center gap-1.5 rounded-lg px-2 text-sm text-zinc-300 hover:bg-white/10 hover:text-white focus-visible:outline-2 focus-visible:outline-white/80 disabled:opacity-50"
         aria-label="Open model picker" aria-description={tooltipLabel}
         aria-haspopup="dialog"
         aria-expanded={isOpen && !disabled}

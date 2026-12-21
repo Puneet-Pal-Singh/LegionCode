@@ -6,6 +6,10 @@ import {
   Check,
   CircleCheck,
   CircleStop,
+  SquareDashed,
+  Cloud,
+  Laptop,
+  GitPullRequestClosed,
   Edit2,
   Folder,
   FolderOpen,
@@ -44,6 +48,7 @@ export interface ThreadSidebarGroupProps {
   onToggle?: () => void;
   placement?: "local" | "hosted" | null;
   showWorkspaceLabel?: boolean;
+  localMachineName?: string;
   activitySection?: SidebarActivitySection;
   activityReviewPendingId?: string | null;
   entries: ThreadSidebarEntry[];
@@ -106,6 +111,12 @@ function getRelativeTime(updatedAt: string): string {
   if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h`;
   if (seconds < 604_800) return `${Math.floor(seconds / 86_400)}d`;
   return `${Math.floor(seconds / 604_800)}w`;
+}
+
+function PullRequestMark({ state }: { state: "open" | "merged" | "closed" }) {
+  const Icon = state === "merged" ? GitMerge : state === "closed" ? GitPullRequestClosed : GitPullRequest;
+  const color = state === "merged" ? "text-violet-400" : state === "closed" ? "text-red-400" : "text-emerald-400";
+  return <Icon size={14} className={`shrink-0 ${color}`} aria-label={`${state} pull request`} />;
 }
 
 function StatusIndicator({ status, activity }: { status: RowStatus; activity: boolean }): React.ReactElement | null {
@@ -212,7 +223,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
             aria-label={`Toggle ${props.label}`}
           >
             <span className="flex size-8 items-center justify-center"><FolderIcon size={16} aria-hidden="true" /></span>
-            <span className="min-w-0 flex-1 truncate text-sm font-medium text-zinc-200">{props.label}</span>
+            <span className="min-w-0 flex-1 truncate text-[length:var(--lc-text-body)] font-normal text-zinc-200">{props.label}</span>
           </button>
         )}
 
@@ -276,6 +287,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       workspaceLabel={workspaceLabel}
                       relativeTime={getRelativeTime(activityTime ?? item.updatedAt)}
                       showWorkspaceLabel={props.showWorkspaceLabel ?? !workspaceSelectionId}
+                      localMachineName={props.localMachineName}
                       activitySection={props.activitySection}
                       activityReviewInProgress={Boolean(props.activityReviewPendingId)}
                       activityReviewPending={props.activityReviewPendingId === item.selectionId}
@@ -298,7 +310,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       onRenameSession={props.onRenameSession}
                       mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId)}
                       pullRequestResult={props.pullRequestsBySessionId?.get(item.selectionId)}
-                      pullRequestUnavailableReason={props.pullRequestUnavailableReason}
+                      pullRequestUnavailableReason={props.pullRequestsBySessionId?.has(item.selectionId) ? undefined : props.pullRequestUnavailableReason}
                       onVisibleSelectionChange={props.onVisibleSelectionChange}
                       archived={props.archived}
                       compactRows={props.compactRows}
@@ -312,7 +324,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                 <button
                   type="button"
                   onClick={props.onShowMore}
-                  className="flex h-7 items-center gap-1.5 pl-8 pr-2 text-xs font-medium text-zinc-500 transition-colors hover:text-zinc-300"
+                  className="flex h-7 items-center gap-1.5 pl-8 pr-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:text-zinc-200"
                 >
                   <span>Show more</span>
                   <ChevronDown size={13} aria-hidden="true" />
@@ -331,6 +343,7 @@ interface ThreadSidebarRowProps {
   workspaceLabel: string;
   relativeTime: string;
   showWorkspaceLabel: boolean;
+  localMachineName?: string;
   activitySection?: SidebarActivitySection;
   activityReviewInProgress: boolean;
   activityReviewPending: boolean;
@@ -366,6 +379,7 @@ function ThreadSidebarRow({
   workspaceLabel,
   relativeTime,
   showWorkspaceLabel,
+  localMachineName,
   activitySection,
   activityReviewInProgress,
   activityReviewPending,
@@ -414,7 +428,7 @@ function ThreadSidebarRow({
   const detailsId = `thread-details-${item.selectionId}`;
   const metadataId = `thread-row-metadata-${item.selectionId}`;
   const pullRequestStates = pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available"
-    ? Array.from(new Set(pullRequestResult.pullRequests.map((pullRequest) => pullRequest.state))).filter((state) => state !== "closed")
+    ? Array.from(new Set(pullRequestResult.pullRequests.map((pullRequest) => pullRequest.state)))
     : [];
   const indicatorSlots = Number(item.isUnread) + pullRequestStates.length;
 
@@ -558,15 +572,19 @@ function ThreadSidebarRow({
     const updatePosition = (): void => {
       const rect = rowRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const width = Math.min(360, window.innerWidth - 16);
-      const height = detailsRef.current?.getBoundingClientRect().height ?? 72;
-      const left = rect.right + 8 + width <= window.innerWidth - 8
-        ? rect.right + 8
-        : Math.max(8, rect.left - width - 8);
-      const top = Math.max(8, Math.min(rect.top, window.innerHeight - height - 8));
-      setDetailsPosition({ left, top });
+      const bounds = detailsRef.current?.getBoundingClientRect();
+      if (!bounds) return;
+      const beside = rect.right + 4 + bounds.width <= window.innerWidth - 8;
+      const left = beside ? rect.right + 4 : Math.max(8, window.innerWidth - bounds.width - 8);
+      const anchor = beside ? rect.top : rect.bottom + 4 + bounds.height <= window.innerHeight - 8
+        ? rect.bottom + 4 : rect.top - bounds.height - 4;
+      const top = Math.max(8, Math.min(anchor, window.innerHeight - bounds.height - 8));
+      setDetailsPosition(previous => previous?.left === left && previous.top === top ? previous : { left, top });
     };
     updatePosition();
+    const observer = new ResizeObserver(updatePosition);
+    if (detailsRef.current) observer.observe(detailsRef.current);
+    if (rowRef.current) observer.observe(rowRef.current);
     window.addEventListener("resize", updatePosition);
     window.addEventListener("scroll", updatePosition, true);
     const closeOnEscape = (event: globalThis.KeyboardEvent): void => {
@@ -583,6 +601,7 @@ function ThreadSidebarRow({
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => {
+      observer.disconnect();
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
       document.removeEventListener("keydown", closeOnEscape);
@@ -598,8 +617,10 @@ function ThreadSidebarRow({
   const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(onArchive));
   const compact = !activitySection || compactRows;
   const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
-  const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-0.5";
-  const placementLabel = item.placement === "hosted" ? "Cloud" : item.placement === "local" ? "Local" : null;
+  const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-2.5";
+  const placementLabel = item.placement === "hosted" ? "Cloud" : item.placement === "local" ? localMachineName || "Local" : null;
+  const ProjectIcon = workspaceLabel === "No project" ? SquareDashed : Folder;
+  const passiveVisibility = confirming ? "invisible" : actionSlots > 0 || activityAction ? "group-hover:opacity-0 group-focus-within:opacity-0" : "";
   const terminalOutcome = activitySection === "done" || activitySection === "settled" ? item.activityRun?.outcome : undefined;
   const status = terminalOutcome ?? (item.activityRun?.needsInput ? "needs_input" : item.displayStatus);
   const accessibleStatus = status === "waiting_for_approval" ? "awaiting approval"
@@ -653,39 +674,38 @@ function ThreadSidebarRow({
           onKeyDown(event, index, item);
         }}
         onClick={() => onSelect(item.selectionId)}
-        className={`relative flex w-full ${compact ? "min-h-9 items-center gap-2" : "min-h-11 flex-col justify-center gap-0.5"} rounded-md py-1.5 pr-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500 ${showWorkspaceLabel ? "pl-2" : "pl-8"} ${item.isSelected ? "bg-zinc-800/55 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100"}`}
+        className={`relative flex w-full ${compact ? "min-h-10 items-center gap-2 py-1.5" : "flex-col gap-1 py-3"} rounded-lg pr-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500 ${showWorkspaceLabel ? "pl-2" : "pl-8"} ${item.isSelected ? "bg-zinc-800/55 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100"}`}
       >
-        <span
-          className={`truncate text-sm leading-4 ${compact ? "min-w-0 flex-1" : "w-full font-medium"}`}
-          style={compact ? undefined : { paddingRight: actionGutter }}
-        >
+        {!compact && (
+          <span className="flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400">
+            <ProjectIcon size={14} aria-hidden="true" className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{workspaceLabel}</span>
+            <span style={{ minWidth: actionGutter, paddingRight: indicatorSlots * 20 }}
+              className={`shrink-0 text-right tabular-nums transition-opacity ${passiveVisibility}`}>{relativeTime}</span>
+          </span>
+        )}
+        <span className={`truncate text-[length:var(--lc-text-body)] font-normal leading-6 ${compact ? "min-w-0 flex-1" : "w-full"}`}>
           {item.title}
         </span>
-        <span id={metadataId} className={compact ? "sr-only" : "flex w-full min-w-0 items-center gap-1.5 text-[11px] leading-4 text-zinc-400"}>
-          {showWorkspaceLabel ? <span className="truncate">{workspaceLabel}</span> : null}
-          {placementLabel ? (
-            <>
-              {showWorkspaceLabel ? <span aria-hidden="true">·</span> : null}
-              <span className="shrink-0">{placementLabel}</span>
-            </>
-          ) : null}
-          <span className="flex flex-1 justify-end gap-1.5 tabular-nums">
-            {status !== "completed" || activitySection === "done" ? <StatusIndicator status={status} activity={Boolean(activitySection)} /> : null}
-            <span className="shrink-0">{relativeTime}</span>
-          </span>
+        <span id={metadataId} className={compact ? "sr-only" : "flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400"}>
+          {compact && showWorkspaceLabel && <span>{workspaceLabel}</span>}
+          {item.placement === "local" && !compact && <Laptop size={13} className="shrink-0" aria-hidden="true" />}
+          <span className="min-w-0 flex-1 truncate">{placementLabel}</span>
+          {status !== "completed" && <StatusIndicator status={status} activity={Boolean(activitySection)} />}
+          {compact && <span>{relativeTime}</span>}
         </span>
         {compact ? (
           <span
             aria-hidden="true"
-            style={{ minWidth: actionGutter, paddingRight: indicatorSlots * 20 + (activityAction ? 26 : 0) }}
-            className={`flex shrink-0 items-center justify-end gap-1 text-xs tabular-nums text-zinc-500 transition-opacity ${confirming ? "invisible" : actionSlots > 0 ? "group-hover:opacity-0 group-focus-within:opacity-0" : ""}`}
+            style={{ minWidth: actionGutter, paddingRight: indicatorSlots * 20 }}
+            className={`flex shrink-0 items-center justify-end gap-1 text-[length:var(--lc-text-meta)] tabular-nums text-zinc-400 transition-opacity ${passiveVisibility}`}
           >
             {status !== "completed" ? <StatusIndicator status={status} activity={Boolean(activitySection)} /> : null}
             {relativeTime}
           </span>
         ) : null}
         <div
-          className={`absolute ${compact ? overlayPosition : "top-1.5"} flex items-center justify-end gap-1 transition-opacity ${activityAction ? "right-8" : "right-2"} ${confirming ? "invisible" : actionSlots > 0 ? "group-hover:opacity-0 group-focus-within:opacity-0" : ""}`}
+          className={`absolute ${compact ? overlayPosition : "top-3.5"} flex items-center justify-end gap-1 transition-opacity right-2 ${passiveVisibility}`}
         >
             {item.isUnread ? (
               <span className="inline-flex size-4 items-center justify-center" aria-label="Unread activity" title="Unread activity">
@@ -694,9 +714,7 @@ function ThreadSidebarRow({
             ) : null}
             {pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available" ? (
               pullRequestStates.map((state) => (
-                <span key={state} className={`inline-flex size-4 items-center justify-center ${state === "merged" ? "text-violet-400" : "text-emerald-400"}`} aria-label={state === "merged" ? "Merged pull request" : "Open pull request"} title={state === "merged" ? "Merged pull request" : "Open pull request"}>
-                  {state === "merged" ? <GitMerge size={14} aria-hidden="true" /> : <GitPullRequest size={14} aria-hidden="true" />}
-                </span>
+                <PullRequestMark key={state} state={state} />
               ))
             ) : null}
         </div>
@@ -756,7 +774,7 @@ function ThreadSidebarRow({
           aria-busy={activityReviewPending}
           aria-describedby={mutationReasonId}
           onClick={() => activityAction(item)}
-          className={`absolute right-1 ${overlayPosition} grid size-6 place-items-center rounded text-zinc-400 transition hover:bg-zinc-700/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:opacity-50`}
+          className={`absolute right-1 ${overlayPosition} grid size-6 place-items-center rounded text-zinc-400 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-zinc-700/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:cursor-wait`}
         >
           <ActivityActionIcon size={14} aria-hidden="true" />
         </button>
@@ -799,7 +817,7 @@ function ThreadSidebarRow({
               role="dialog"
               aria-label={`${item.title} details`}
               tabIndex={-1}
-              className="ui-surface-popover fixed z-[120] w-[360px] max-w-[calc(100vw-16px)] p-3 shadow-2xl shadow-black/50 outline-none focus:outline-none"
+              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-96 max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[#242424] p-2.5 text-zinc-200 shadow-xl shadow-black/30 outline-none"
               onMouseEnter={keepPreviewOpen}
               onMouseLeave={handlePreviewMouseLeave}
               onFocusCapture={keepPreviewOpen}
@@ -858,8 +876,9 @@ function ThreadSidebarRow({
                     ) : null}
                   </form>
                 ) : (
-                  <div className="min-w-0 flex-1 whitespace-normal break-words text-sm font-medium text-zinc-100">
-                    {item.title}
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-[length:var(--lc-text-body)] font-normal" title={item.title}>{item.title}</span>
+                    {item.placement === "local" && <Laptop size={15} className="shrink-0 text-zinc-400" aria-label="Local" />}
                   </div>
                 )}
                 <div className="flex shrink-0 items-center gap-1">
@@ -872,33 +891,29 @@ function ThreadSidebarRow({
                       disabled={Boolean(mutationUnavailableReason)}
                       aria-describedby={mutationReasonId}
                       onClick={beginRename}
-                      className="rounded p-1 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
+                      className="rounded p-1 text-zinc-400 opacity-0 transition-opacity hover:bg-white/10 hover:text-zinc-100 group-hover/details:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
                     >
                       <Pencil size={13} aria-hidden="true" />
                     </button>
                   ) : null}
-                  <span className="shrink-0 text-xs text-zinc-400">
-                    {relativeTime === "now" ? "just now" : `${relativeTime} ago`}
-                  </span>
+                  <span className="shrink-0 text-xs tabular-nums text-zinc-400">{relativeTime}</span>
+                  {item.isUnread && <span className="size-2 rounded-full bg-sky-500" aria-label="Unread" />}
                 </div>
               </div>
-              <div className="mt-2 flex min-w-0 items-center gap-2 text-xs text-zinc-400">
-                <FolderOpen size={14} className="shrink-0" aria-hidden="true" />
+              <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[13px] text-zinc-300">
+                {item.placement === "hosted"
+                  ? <Cloud size={16} className="shrink-0 text-zinc-400" aria-label="Cloud" />
+                  : <Folder size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />}
                 <span className="truncate">{workspaceLabel}</span>
-                {placementLabel && <span className="shrink-0">· {placementLabel}</span>}
               </div>
-              {pullRequestUnavailableReason !== undefined ? (
-                <p className="mt-3 border-t border-zinc-800 pt-2 text-xs text-zinc-500">{pullRequestUnavailableReason}</p>
-              ) : pullRequestResult?.status === "available" && pullRequestResult.pullRequests.length > 0 ? (
-                <div className="mt-3 space-y-1 border-t border-zinc-800 pt-2">
+              {pullRequestUnavailableReason !== undefined ? null : pullRequestResult?.status === "available" && pullRequestResult.pullRequests.length > 0 ? (
+                <div className="-mx-1 mt-2 space-y-1">
                   {pullRequestResult.pullRequests.map((pullRequest) => (
-                    <a key={`${pullRequest.url}`} href={pullRequest.url} target="_blank" rel="noreferrer" className="flex min-w-0 items-center gap-2 rounded-md px-1 py-1 text-xs text-zinc-300 hover:bg-zinc-800/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500">
-                      {pullRequest.state === "merged" ? <GitMerge size={14} className="shrink-0 text-violet-400" aria-hidden="true" /> : <GitPullRequest size={14} className={`shrink-0 ${pullRequest.state === "open" ? "text-emerald-400" : "text-zinc-500"}`} aria-hidden="true" />}
-                      <span className="min-w-0 flex-1 truncate">{pullRequest.title}</span>
-                      <span className="shrink-0 text-zinc-500">#{pullRequest.number}</span>
-                      <span className={`shrink-0 ${pullRequest.state === "merged" ? "text-violet-400" : pullRequest.state === "open" ? "text-emerald-400" : "text-zinc-500"}`}>
-                        {pullRequest.state === "merged" ? "Merged" : pullRequest.state === "closed" ? "Closed" : pullRequest.draft ? "Draft" : "Open"}
-                      </span>
+                    <a key={`${pullRequest.url}`} href={pullRequest.url} target="_blank" rel="noreferrer" title={`#${pullRequest.number} · ${pullRequest.title}`}
+                      className="flex min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-[13px] text-zinc-300 hover:bg-white/10 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-zinc-500">
+                      <PullRequestMark state={pullRequest.state} />
+                      <span className="truncate">{pullRequest.title}</span>
+                      <span className="sr-only">#{pullRequest.number}{pullRequest.draft ? " Draft" : ""}</span>
                     </a>
                   ))}
                 </div>
