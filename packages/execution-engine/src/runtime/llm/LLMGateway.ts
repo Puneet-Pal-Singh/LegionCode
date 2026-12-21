@@ -117,9 +117,11 @@ export class LLMGateway implements ILLMGateway {
   }
 
   async generateText(req: LLMTextRequest): Promise<LLMTextResponse> {
+    req.signal?.throwIfAborted();
     this.assertProviderCapabilities(req);
     const estimatedUsage = this.estimateUsage(req);
     await this.preflight(req, estimatedUsage);
+    req.signal?.throwIfAborted();
     this.assertPricingAllowed(req.context, estimatedUsage);
     const requestWithIdempotency = this.withIdempotencyKey(
       req,
@@ -147,35 +149,45 @@ export class LLMGateway implements ILLMGateway {
       this.deps.providerCapabilityResolver?.getCapabilities(req.providerId)?.streaming !== false &&
       this.transcriptPartNormalizer instanceof LegacyProviderTranscriptPartNormalizer
         ? req.onVisibleDelta : undefined;
-    const stream = publish ? new AbortController() : undefined;
-    const signal = stream && req.signal ? AbortSignal.any([stream.signal, req.signal])
-      : stream?.signal ?? req.signal;
     try {
-      result = await this.withTimeout(
-        this.deps.aiService.generateText({
-          ...(publish ? { onVisibleDelta: publish } : {}),
-          messages: req.messages,
-          model: req.model,
-          providerId: req.providerId,
-          runtimeModelId: req.runtimeModelId,
-          providerTransport: req.providerTransport,
-          providerEndpoint: req.providerEndpoint,
-          temperature: req.temperature,
-          maxOutputTokens: req.maxOutputTokens,
-          reasoningEffort: req.reasoningEffort,
-          system: req.system,
-          tools: req.tools,
-          signal,
-        }),
-        {
-          timeoutMs,
-          phase: req.context.phase,
-          operation: "text",
+      result = await observeProviderRequest({
+        owner: this.deps.requestOwner,
+        signal: req.signal,
+        timeoutMs,
+        timeoutError: () => new LLMTimeoutError({ timeoutMs, phase: req.context.phase, operation: "text" }),
+        perform: async (signal, received) => {
+          let response: Awaited<ReturnType<LLMRuntimeAIService["generateText"]>>;
+          try {
+            response = await this.deps.aiService.generateText({
+              ...(publish ? { onVisibleDelta: async (delta: string) => {
+                signal.throwIfAborted();
+                await publish(delta);
+              } } : {}),
+              messages: req.messages,
+              model: req.model,
+              providerId: req.providerId,
+              runtimeModelId: req.runtimeModelId,
+              providerTransport: req.providerTransport,
+              providerEndpoint: req.providerEndpoint,
+              temperature: req.temperature,
+              maxOutputTokens: req.maxOutputTokens,
+              reasoningEffort: req.reasoningEffort,
+              system: req.system,
+              tools: req.tools,
+              signal,
+            });
+          } catch (error) {
+            received();
+            const unusable = this.normalizeUnusableResponseError(error, req, estimatedUsage);
+            await this.recordFailureReceipt(requestWithIdempotency, estimatedUsage, unusable?.usage);
+            throw unusable ?? error;
+          }
+          received();
+          const usage = await this.recordResponseUsage(requestWithIdempotency, estimatedUsage, response.usage, signal);
+          return { ...response, usage };
         },
-      );
+      });
     } catch (error) {
-      // Do not let a timed-out stream publish into the next attempt.
-      stream?.abort();
       const failure = describeLLMFailure(error);
       console.error(
         formatRuntimeDiagnosticLogLine("llm/gateway", "text-failed", {
@@ -204,27 +216,8 @@ export class LLMGateway implements ILLMGateway {
           }),
         );
       }
-      const unusableResponse = this.normalizeUnusableResponseError(
-        error,
-        req,
-        estimatedUsage,
-      );
-      if (unusableResponse) {
-        await this.persistCostEvent(
-          requestWithIdempotency,
-          this.normalizeUsage(
-            unusableResponse.usage ?? estimatedUsage,
-            estimatedUsage,
-          ),
-        );
-        throw unusableResponse;
-      }
       throw error;
     }
-
-    const usage = this.normalizeUsage(result.usage, estimatedUsage);
-    const pricing = await this.persistCostEvent(requestWithIdempotency, usage);
-    const measuredUsage = withResolvedCost(usage, pricing);
 
     console.log(
       formatRuntimeDiagnosticLogLine("llm/gateway", "text-completed", {
@@ -241,7 +234,7 @@ export class LLMGateway implements ILLMGateway {
     );
 
     return normalizeProviderTextResponse({
-      result: { ...result, usage: measuredUsage },
+      result,
       runId: req.context.runId,
       turnId: req.context.turnId ?? req.context.runId,
       providerId: req.providerId ?? "unknown",
@@ -267,7 +260,7 @@ export class LLMGateway implements ILLMGateway {
       signal: req.signal,
       timeoutMs,
       timeoutError: () => new LLMTimeoutError({ timeoutMs, phase: req.context.phase, operation: "structured" }),
-      perform: async abortSignal => {
+      perform: async (abortSignal, received) => {
         let receipt: LLMUsage | undefined;
         let result: { object: T; usage: LLMUsage };
         try {
@@ -284,49 +277,15 @@ export class LLMGateway implements ILLMGateway {
             onUsage: usage => { receipt = usage; },
           });
         } catch (error) {
-          // A timeout alone tells us nothing about tokens consumed. Only a
-          // provider receipt justifies a charge for an unsuccessful request.
-          if (receipt) {
-            const usage = this.normalizeUsage(receipt, estimate);
-            if (usage.measurementSource === "provider" || usage.reportedSide) {
-              await this.persistCostEvent(request, usage);
-            }
-          }
+          received();
+          await this.recordFailureReceipt(request, estimate, receipt);
           throw error;
         }
-        const usage = this.normalizeUsage(result.usage, estimate);
-        if (usage.measurementSource !== "provider" && !usage.reportedSide) abortSignal.throwIfAborted();
-        const pricing = await this.persistCostEvent(request, usage);
-        return { object: result.object, usage: withResolvedCost(usage, pricing) };
+        received();
+        const usage = await this.recordResponseUsage(request, estimate, result.usage, abortSignal);
+        return { object: result.object, usage };
       },
     });
-  }
-
-  private async withTimeout<T>(
-    promise: Promise<T>,
-    input: {
-      timeoutMs: number;
-      phase: LLMCallContext["phase"];
-      operation: "structured" | "text";
-    },
-  ): Promise<T> {
-    const { timeoutMs, phase, operation } = input;
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<T>((_, reject) => {
-          timeoutId = setTimeout(() => {
-            reject(new LLMTimeoutError({ timeoutMs, phase, operation }));
-          }, timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
-    }
   }
 
   async generateStream(
@@ -474,8 +433,32 @@ export class LLMGateway implements ILLMGateway {
       anomalyCode: error.anomalyCode,
       finishReason: error.finishReason,
       statusCode: error.statusCode,
-      usage: error.usage ?? fallbackUsage,
+      usage: error.usage,
     });
+  }
+
+  private async recordFailureReceipt(
+    request: LLMTextRequest | LLMStructuredRequest<unknown>,
+    estimate: ReturnType<LLMGateway["estimateUsage"]>,
+    receipt?: LLMUsage,
+  ): Promise<void> {
+    // A timeout or invalid response alone tells us nothing about tokens consumed.
+    if (!receipt) return;
+    const usage = this.normalizeUsage(receipt, estimate);
+    if (usage.measurementSource === "provider" || usage.reportedSide) {
+      await this.persistCostEvent(request, usage);
+    }
+  }
+
+  private async recordResponseUsage(
+    request: LLMTextRequest | LLMStructuredRequest<unknown>,
+    estimate: ReturnType<LLMGateway["estimateUsage"]>,
+    receipt: LLMUsage,
+    signal: AbortSignal,
+  ): Promise<LLMUsage> {
+    const usage = this.normalizeUsage(receipt, estimate);
+    if (usage.measurementSource !== "provider" && !usage.reportedSide) signal.throwIfAborted();
+    return withResolvedCost(usage, await this.persistCostEvent(request, usage));
   }
 
   private async persistCostEvent(

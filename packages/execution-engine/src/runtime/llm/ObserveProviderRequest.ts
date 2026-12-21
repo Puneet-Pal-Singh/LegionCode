@@ -9,7 +9,8 @@ export async function observeProviderRequest<T>(options: {
   signal?: AbortSignal;
   timeoutMs: number;
   timeoutError: () => Error;
-  perform: (signal: AbortSignal) => Promise<T>;
+  /** Stop the transport deadline before ledger I/O, which must never trigger inference retries. */
+  perform: (signal: AbortSignal, received: () => void) => Promise<T>;
 }): Promise<T> {
   options.signal?.throwIfAborted();
   const deadline = new AbortController();
@@ -24,7 +25,7 @@ export async function observeProviderRequest<T>(options: {
   });
   const operation = async () => {
     signal.throwIfAborted();
-    return options.perform(signal);
+    return options.perform(signal, () => clearTimeout(timer));
   };
   try {
     const original = options.owner ? options.owner.track(operation) : operation();
