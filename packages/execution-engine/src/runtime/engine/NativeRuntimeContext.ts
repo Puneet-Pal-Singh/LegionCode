@@ -26,7 +26,7 @@ export function createNativeContextPorts(
   input: RunInput,
   provider: Pick<
     KernelAgenticProvider,
-    "readContextMessages" | "readTaskContextProjection"
+    "readContextMessages" | "readTaskContextProjection" | "outputBudget"
   >,
   tools: Readonly<Record<string, CoreTool>>,
   {
@@ -67,10 +67,7 @@ export function createNativeContextPorts(
     estimate: ReturnType<typeof estimateRequest>,
     contextWindowLimit: number,
   ) {
-    const reservedOutputTokens = Math.min(
-      8_192,
-      Math.floor(contextWindowLimit * 0.1),
-    );
+    const reservedOutputTokens = provider.outputBudget.maxOutputTokens;
     const safetyReserveTokens = Math.min(
       4_096,
       Math.floor(contextWindowLimit * 0.05),
@@ -112,9 +109,7 @@ export function createNativeContextPorts(
       const transcript = await provider.readContextMessages(toolResults);
       const previous = previousContext?.metadata.compactedContext;
       const compactedContext = typeof previous === "string" ? previous : null;
-      const contextWindowLimit = readPositiveInteger(
-        input.metadata?.contextWindowTokens,
-      );
+      const contextWindowLimit = provider.outputBudget.contextWindow;
       const metadata = JsonRecordSchema.parse({
         repositoryContext: input.repositoryContext ?? {},
         ...(compactedContext ? { compactedContext } : {}),
@@ -192,10 +187,4 @@ export function createNativeContextPorts(
     },
   };
   return { contextAssembly, contextCompaction };
-}
-
-function readPositiveInteger(value: unknown): number | null {
-  return typeof value === "number" && Number.isInteger(value) && value > 0
-    ? value
-    : null;
 }

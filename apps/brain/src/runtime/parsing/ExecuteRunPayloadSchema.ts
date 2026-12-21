@@ -106,6 +106,7 @@ export const ExecuteRunPayloadSchema = z.object({
       authMode: AuthModeSchema,
       metadata: z
         .object({
+          maxOutputTokens: z.number().int().safe().positive().optional(),
           contextWindowTokens: z.number().int().safe().positive().optional(),
           pricing: BYOKModelPricingSchema.optional(),
           modelCapabilities: BYOKModelCapabilitySchema.optional(),

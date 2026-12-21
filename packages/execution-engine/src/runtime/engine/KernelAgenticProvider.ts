@@ -46,6 +46,7 @@ import { buildNativeProviderMessages } from "./NativeProviderFinalRecoveryMessag
 import {
   ExecutionBudgetTracker,
   reachedModelOutputLimit,
+  resolveNativeOutputBudget,
 } from "./NativeProviderStepBudget.js";
 import { generateNativeProviderFinalRecovery } from "./NativeProviderFinalRecovery.js";
 import { buildAgenticLoopWorkspaceContext } from "./RunContinuationContext.js";
@@ -126,6 +127,7 @@ export interface NativeModelStepProgress {
 }
 
 export class KernelAgenticProvider implements ProviderPort {
+  readonly outputBudget: ReturnType<typeof resolveNativeOutputBudget>;
   private readonly messages: CoreMessage[];
   private readonly activeTaskStartIndex: number;
   private readonly threadInputBuffer = new NativeTurnInputBuffer();
@@ -219,6 +221,7 @@ export class KernelAgenticProvider implements ProviderPort {
       }
     }
     this.execution = new ExecutionBudgetTracker(options, settled);
+    this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
     this.requiresMutation = false;
@@ -368,6 +371,7 @@ export class KernelAgenticProvider implements ProviderPort {
               this.options.llmGateway,
               {
                 context: attemptContext,
+                maxOutputTokens: this.outputBudget.maxOutputTokens,
                 onVisibleDelta,
                 messages,
                 system: buildAgenticLoopSystemPrompt({
@@ -399,6 +403,7 @@ export class KernelAgenticProvider implements ProviderPort {
           async (attemptContext) => {
             return this.options.llmGateway.generateText({
               context: attemptContext,
+              maxOutputTokens: this.outputBudget.maxOutputTokens,
               onVisibleDelta,
               messages,
               system: buildAgenticLoopSystemPrompt({
@@ -443,8 +448,10 @@ export class KernelAgenticProvider implements ProviderPort {
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
       assertSignalNotAborted(input.signal);
       this.stepsExecuted += 1;
-      await this.recordModelStepCompleted(input);
+      await this.recordModelStepCompleted(input, finishReason, responseUsage);
       if (reachedModelOutputLimit(finishReason)) {
+        this.addUsage(responseUsage);
+        await input.discardPreview?.();
         this.stopAtLimit("model_output_limit_exceeded");
       }
       if (finalRecovery && toolCalls.length) {
@@ -662,6 +669,8 @@ export class KernelAgenticProvider implements ProviderPort {
 
   private async recordModelStepCompleted(
     input: ProviderCallInput,
+    finishReason: string | undefined,
+    usage: LLMTextResponse["usage"],
   ): Promise<void> {
     await this.options.modelStepObserver?.completed({
       turnId: input.turn.id,
@@ -673,6 +682,11 @@ export class KernelAgenticProvider implements ProviderPort {
         "runtime-kernel/native",
         "model-step-completed",
         {
+          maxOutputTokens: this.outputBudget.maxOutputTokens,
+          completionTokens: usage.completionTokens,
+          reasoningTokens: usage.reasoningTokens,
+          finishReason: finishReason && /^(?:length|max_tokens|max_output_tokens|completed|stop|tool-calls|tool_use|end_turn|content-filter|other|error)$/u.test(finishReason)
+            ? finishReason : "unknown",
           runId: this.options.runId,
           sessionId: this.options.conversationId,
           step: this.stepsExecuted,

@@ -32,6 +32,7 @@ export interface LLMCallContext {
 
 export interface LLMTextRequest {
   onVisibleDelta?: VisibleDeltaSink;
+  maxOutputTokens?: number;
   context: LLMCallContext;
   model?: string;
   providerId?: string;
@@ -120,6 +121,7 @@ export interface LLMRuntimeAIService {
   getDefaultModel(): string;
   generateText(input: {
     onVisibleDelta?: VisibleDeltaSink;
+    maxOutputTokens?: number;
     messages: CoreMessage[];
     model?: string;
     providerId?: string;

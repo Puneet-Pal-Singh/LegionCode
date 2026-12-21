@@ -158,6 +158,7 @@ export class LLMGateway implements ILLMGateway {
           providerTransport: req.providerTransport,
           providerEndpoint: req.providerEndpoint,
           temperature: req.temperature,
+          maxOutputTokens: req.maxOutputTokens,
           reasoningEffort: req.reasoningEffort,
           system: req.system,
           tools: req.tools,
