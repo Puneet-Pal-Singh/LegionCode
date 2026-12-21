@@ -7,6 +7,7 @@ import { createNativeContextPorts } from "./NativeRuntimeContext.js";
 import {
   isExecutionLimitCode,
   toPublicProtocolError,
+  GitObjectIdSchema,
   JsonRecordSchema,
   ItemIdSchema,
   PermissionProfileIdSchema,
@@ -161,7 +162,7 @@ export interface RuntimeKernelNativeRunnerInput {
   workspace: {
     filesystemRoot: string;
     workingBranch: string;
-    startTreeId: string;
+    authorizedCommitId: string;
     artifactNamespace: string;
   } | null;
   now?: () => string;
@@ -371,6 +372,16 @@ export class RuntimeKernelNativeRunner {
     const agenticProvider = new KernelAgenticProvider({
       runId: run.id, conversationId: run.sessionId, agentType: run.agentType,
       workspaceHints: run.metadata,
+      ...(buildTools && protocol.manifest ? {
+        workspaceReadiness: [
+          `Private Cloud checkout. Authorized base commit ${protocol.manifest.baseSha}.`,
+          "The task branch is isolated. Verify the current branch and HEAD with git_status before changing files.",
+          buildTools.available.has("bash")
+            ? "This checkout has a bounded Bash worker. Check the project runtime and dependencies before relying on a build."
+            : "No Bash worker is available for this checkout. Shell commands require a signed command-capable Cloud checkout. Continue permitted file work and flag unavailable checks.",
+          "Tool discovery covers only available integrations. Do not retry discovery for missing shell access.",
+        ].join(" "),
+      } : {}),
       input: input.input,
       messages: input.workspace ? input.messages : [{ role: "system", content: "This conversation has no project or repository. You can answer questions and help plan work. You have no filesystem, terminal, Git, or repository tools. If the user asks you to inspect or change repository files, ask them to select a project. Never claim to have inspected or edited files." }, ...input.messages],
       tools: runtimeTools,
@@ -1420,8 +1431,8 @@ function buildProtocolEnvelope(input: {
     repoUrl: buildRepoUrl(input.input.repositoryContext),
     baseBranch: input.input.repositoryContext?.branch ?? "dev",
     workingBranch: input.workspace.workingBranch,
-    baseSha: input.workspace.startTreeId,
-    headSha: input.workspace.startTreeId,
+    baseSha: GitObjectIdSchema.parse(input.workspace.authorizedCommitId),
+    headSha: GitObjectIdSchema.parse(input.workspace.authorizedCommitId),
     executionLocation: "cloud_sandbox",
     workerId,
     filesystemRoot: input.workspace.filesystemRoot,

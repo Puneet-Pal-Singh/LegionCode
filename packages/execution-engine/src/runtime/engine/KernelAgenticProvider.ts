@@ -183,6 +183,8 @@ export class KernelAgenticProvider implements ProviderPort {
         | "metadata"
       >;
       messages: CoreMessage[];
+      /** Host-derived capability facts, never model or repository input. */
+      workspaceReadiness?: string;
       tools: Record<string, CoreTool>;
       llmGateway: Pick<ILLMGateway, "generateText">;
       budget?: Pick<IBudgetManager, "isOverBudget"> &
@@ -400,7 +402,7 @@ export class KernelAgenticProvider implements ProviderPort {
               onVisibleDelta,
               messages,
               system: buildAgenticLoopSystemPrompt({
-                workspaceContext: buildAgenticLoopWorkspaceContext({
+                workspaceContext: [this.options.workspaceReadiness, buildAgenticLoopWorkspaceContext({
                   repositoryContext:
                     readContextRecord(
                       providerContext.metadata,
@@ -410,7 +412,7 @@ export class KernelAgenticProvider implements ProviderPort {
                   continuation: this.options.workspaceHints?.continuation,
                   workspaceBootstrap:
                     this.options.workspaceHints?.workspaceBootstrap,
-                }),
+                })].filter(Boolean).join("\n"),
                 finalSynthesisOnly: false,
                 planMode: this.options.input.mode === "plan",
                 tools,

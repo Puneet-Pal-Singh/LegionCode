@@ -379,7 +379,7 @@ async function prepareOwnedRuntimeResources(
       workspace: {
         filesystemRoot: checkout.filesystemRoot,
         workingBranch: checkout.workingBranch,
-        startTreeId: checkout.startTreeId,
+        authorizedCommitId: issued.authorizedCommitId,
         artifactNamespace: `task-checkouts/${checkout.checkoutId}`,
       },
       artifacts,
