@@ -32,6 +32,7 @@ const GitHubPayloadSchema = z.object({
   mergedLimit: z.number().int().min(1).max(20).optional(),
   page: z.number().int().min(1).max(PULL_REQUEST_MAX_PAGES).optional(),
   perPage: z.number().int().min(1).max(100).optional(),
+  bodyOffset: z.number().int().min(0).max(1_000_000).optional(),
   fileOffset: z.number().int().min(0).max(299).optional(),
   fileLimit: z.number().int().min(1).max(100).optional(),
   fileName: z.string().min(1).max(1_000).optional(),
@@ -410,12 +411,14 @@ export class GitHubPlugin implements IPlugin {
       };
     }
 
+    const page = payload.page ?? 1;
+    const perPage = 20;
     const checks = await this.requestGitHub<{
       total_count?: unknown;
       check_runs?: unknown;
     }>(
       token,
-      `/repos/${payload.owner}/${payload.repo}/commits/${headSha}/check-runs`,
+      `/repos/${payload.owner}/${payload.repo}/commits/${headSha}/check-runs?per_page=${perPage}&page=${page}`,
     );
 
     const checkRuns = Array.isArray(checks.check_runs)
@@ -433,11 +436,20 @@ export class GitHubPlugin implements IPlugin {
           }))
       : [];
 
+    const hasMore = typeof checks.total_count === "number"
+      ? page * perPage < checks.total_count
+      : checkRuns.length === perPage;
     return {
       success: true,
       output: JSON.stringify({
         pullRequestNumber: number,
         headSha,
+        baseSha: readString(toRecord(pr.base)?.sha),
+        page,
+        nextPage: hasMore && page < 20 ? page + 1 : null,
+        truncated: hasMore,
+        coverage: "Check runs only. Required status contexts and review decisions are separate.",
+
         totalCount:
           typeof checks.total_count === "number"
             ? checks.total_count
@@ -529,6 +541,10 @@ export class GitHubPlugin implements IPlugin {
       output: JSON.stringify({
         number: readNumber(issue.number),
         title: readString(issue.title),
+        ...issueBodyPage(issue.body, payload.bodyOffset ?? 0),
+        stateReason: readString(issue.state_reason),
+        closedAt: readString(issue.closed_at),
+        commentCount: readNumber(issue.comments),
         state: readString(issue.state),
         htmlUrl: readString(issue.html_url),
         author: readString((toRecord(issue.user) ?? {}).login),
@@ -725,6 +741,27 @@ export class GitHubPlugin implements IPlugin {
   }
 }
 
+// Preserve whitespace and never split a Unicode code point. Count JSON
+// escaping as part of the gateway budget, leaving room for issue metadata.
+function issueBodyPage(value: unknown, bodyOffset: number) {
+  const text = typeof value === "string" ? value : "";
+  if (bodyOffset > text.length || /[\uDC00-\uDFFF]/u.test(text.charAt(bodyOffset))) {
+    throw new Error("Invalid issue body offset. Read the issue from the beginning.");
+  }
+  let end = bodyOffset;
+  let remaining = 12_000;
+  for (const character of text.slice(bodyOffset)) {
+    remaining -= Buffer.byteLength(JSON.stringify(character)) - 2;
+    if (remaining < 0) break;
+    end += character.length;
+  }
+  return {
+    body: text.slice(bodyOffset, end),
+    bodyOffset,
+    nextBodyOffset: end < text.length ? end : null,
+  };
+}
+
 function validateRepositorySegments(owner: string, repo: string): void {
   if (!SAFE_SEGMENT_REGEX.test(owner)) {
     throw new Error("GitHub owner contains unsupported characters.");
@@ -790,6 +827,7 @@ function mapPullRequestMetadata(pr: Record<string, unknown>) {
     headSha: readString(head.sha),
     headRepository: readString((toRecord(head.repo) ?? {}).full_name),
     baseRef: readString(base.ref),
+    baseSha: readString(base.sha),
     baseRepository: readString((toRecord(base.repo) ?? {}).full_name),
     author: readString((toRecord(pr.user) ?? {}).login),
     body: readString(pr.body),

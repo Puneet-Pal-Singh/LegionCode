@@ -871,6 +871,9 @@ async function executeGitHubPullRequestListTool(
     repo: validatedInput.repo.trim(),
     state: validatedInput.state,
     head: validatedInput.head?.trim(),
+    page: validatedInput.page,
+    perPage: validatedInput.perPage,
+    mergedLimit: validatedInput.mergedLimit,
   });
 }
 
@@ -888,6 +891,7 @@ async function executeGitHubPullRequestChecksGetTool(
     taskId,
     "github_pr_checks_get",
     {
+      page: validatedInput.page,
       owner: validatedInput.owner.trim(),
       repo: validatedInput.repo.trim(),
       number: validatedInput.number,
@@ -923,6 +927,7 @@ async function executeGitHubIssueGetTool(
 ): Promise<TaskResult> {
   const validatedInput = validateCodingToolInput("github_issue_get", taskInput);
   return executeGitHubReadTool(executionService, taskId, "github_issue_get", {
+    bodyOffset: validatedInput.bodyOffset,
     owner: validatedInput.owner.trim(),
     repo: validatedInput.repo.trim(),
     number: validatedInput.number,

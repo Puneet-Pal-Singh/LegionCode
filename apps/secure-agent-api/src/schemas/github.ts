@@ -88,6 +88,7 @@ export const GitHubTools: ToolDefinition[] = [
     parameters: {
       type: "object",
       properties: {
+        page: { type: "number", description: "Resume at nextPage" },
         owner: { type: "string", description: "Repository owner" },
         repo: { type: "string", description: "Repository name" },
         number: { type: "number", description: "Pull request number" },
@@ -110,13 +111,14 @@ export const GitHubTools: ToolDefinition[] = [
   },
   {
     name: "github_issue_get",
-    description: "Get remote metadata for a GitHub issue.",
+    description: "Read GitHub issue metadata and a page of the issue body.",
     parameters: {
       type: "object",
       properties: {
         owner: { type: "string", description: "Repository owner" },
         repo: { type: "string", description: "Repository name" },
         number: { type: "number", description: "Issue number" },
+        bodyOffset: { type: "number", description: "Resume at nextBodyOffset" },
       },
       required: ["owner", "repo", "number"],
     },

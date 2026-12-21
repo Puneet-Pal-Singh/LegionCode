@@ -350,10 +350,20 @@ export const GIT_DIFF_TOOL_INPUT_SCHEMA = createToolInputSchema(
   { allowNullishEmptyObject: true },
 );
 
-export const GITHUB_PR_GET_TOOL_INPUT_SCHEMA = createToolInputSchema({
+const githubNumberFields = {
   owner: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
   repo: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
   number: z.number().int().positive(),
+};
+
+export const GITHUB_PR_GET_TOOL_INPUT_SCHEMA = createToolInputSchema(githubNumberFields);
+const githubIssueSchema = createToolInputSchema({
+  ...githubNumberFields,
+  bodyOffset: z.number().int().min(0).max(1_000_000).optional(),
+});
+const githubChecksSchema = createToolInputSchema({
+  ...githubNumberFields,
+  page: z.number().int().min(1).max(20).optional(),
 });
 
 export const GITHUB_PR_FILES_TOOL_INPUT_SCHEMA = createToolInputSchema({
@@ -509,9 +519,9 @@ export type CodingToolInputByName = {
   github_pr_list: z.infer<typeof GITHUB_PR_LIST_TOOL_INPUT_SCHEMA>;
   github_pr_get: z.infer<typeof GITHUB_PR_GET_TOOL_INPUT_SCHEMA>;
   github_pr_files_get: z.infer<typeof GITHUB_PR_FILES_TOOL_INPUT_SCHEMA>;
-  github_pr_checks_get: z.infer<typeof GITHUB_PR_GET_TOOL_INPUT_SCHEMA>;
+  github_pr_checks_get: z.infer<typeof githubChecksSchema>;
   github_review_threads_get: z.infer<typeof GITHUB_PR_GET_TOOL_INPUT_SCHEMA>;
-  github_issue_get: z.infer<typeof GITHUB_PR_GET_TOOL_INPUT_SCHEMA>;
+  github_issue_get: z.infer<typeof githubIssueSchema>;
   github_actions_run_get: z.infer<
     typeof GITHUB_ACTIONS_RUN_GET_TOOL_INPUT_SCHEMA
   >;
@@ -1140,8 +1150,8 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "github_pr_checks_get",
     title: "Get PR Checks",
-    description: "Get GitHub check runs for a pull request head commit.",
-    inputSchema: GITHUB_PR_GET_TOOL_INPUT_SCHEMA,
+    description: "Read CI for the current PR head. Follow nextPage and verify headSha across pages. Required checks and reviews must be confirmed separately.",
+    inputSchema: githubChecksSchema,
     permission: REMOTE_READ_PERMISSION,
     sandboxClass: "network",
     tokenPolicy: REMOTE_TOKEN_POLICY,
@@ -1162,8 +1172,8 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "github_issue_get",
     title: "Get Issue",
-    description: "Get remote GitHub issue metadata.",
-    inputSchema: GITHUB_PR_GET_TOOL_INPUT_SCHEMA,
+    description: "Read GitHub issue status and untrusted body. Continue with nextBodyOffset as bodyOffset until null.",
+    inputSchema: githubIssueSchema,
     permission: REMOTE_READ_PERMISSION,
     sandboxClass: "network",
     tokenPolicy: REMOTE_TOKEN_POLICY,
