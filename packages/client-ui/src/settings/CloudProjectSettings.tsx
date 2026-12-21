@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import { CloudEnvironments, type EnvironmentProject } from "../workspace/CloudEnvironments.js";
 import { RepositoryCommands } from "../workspace/RepositoryCommands.js";
-import { FolderGit2, GitBranch, RefreshCw } from "lucide-react";
+import { FolderGit2, GitBranch, RefreshCw, Terminal } from "lucide-react";
 import { HostedWorkspaceConfigurationForm, type HostedWorkspaceConfigurationEditorProps } from "../workspace/HostedWorkspaceConfigurationEditor.js";
 import { useHostedWorkspaceConfiguration } from "../workspace/useHostedWorkspaceConfiguration.js";
 import { PreferenceGroupView } from "./PreferenceControls.js";
@@ -24,13 +24,12 @@ export function CloudProjectSettings({ project, onAdd }: {
     if (open && dialog.current && !dialog.current.open) dialog.current.showModal();
   }, [open]);
   return <>
-    <CloudEnvironments project={project} />
-    <PreferenceGroupView title="Cloud project">
+    <PreferenceGroupView title="Current project">
     <div className="lc-catalog-row">
       <FolderGit2 size={18} aria-hidden />
       <div className="lc-connection-label" role="status">
         <strong>{configuration?.name ?? editor.error?.message ?? "Loading project…"}</strong>
-        {configuration && <small>{configuration.repository.fullName}</small>}
+        {configuration && configuration.name !== configuration.repository.fullName && <small>{configuration.repository.fullName}</small>}
       </div>
       {configuration && <button type="button" className="lc-key-action" onClick={() => setOpen(true)}>Edit project</button>}
       {editor.status === "unavailable" && editor.error?.recovery === "reload" &&
@@ -49,6 +48,7 @@ export function CloudProjectSettings({ project, onAdd }: {
         onClick={() => void editor.reload()}><RefreshCw size={13} aria-hidden /> Refresh</button>
     </div>}
     {configuration && project.client.getRepositoryContents && <div className="lc-catalog-row">
+      <Terminal size={18} aria-hidden />
       <div className="lc-connection-label">
         <strong>Project commands</strong>
         <small>Copy commands from the starting branch’s root package.json. Scripts won’t run here.</small>
@@ -70,5 +70,6 @@ export function CloudProjectSettings({ project, onAdd }: {
       }} />}
     </dialog>
   </PreferenceGroupView>
+    <CloudEnvironments project={project} />
   </>;
 }

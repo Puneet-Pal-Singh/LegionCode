@@ -280,6 +280,7 @@ export function ModelPickerPopover({
   const popoverRef = useRef<HTMLDivElement>(null);
   const popoverContentRef = useRef<HTMLDivElement>(null);
   const triggerButtonRef = useRef<HTMLButtonElement>(null);
+  const sourcesRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const modelListRef = useRef<HTMLDivElement>(null);
   const reasoningRef = useRef<HTMLElement>(null);
@@ -412,7 +413,7 @@ export function ModelPickerPopover({
   useEffect(() => {
     if (isOpen && popoverVisible && !isLoading) {
       if (modelListRef.current) modelListRef.current.scrollTop = 0;
-      searchInputRef.current?.focus({ preventScroll: true });
+      if (!sourcesRef.current?.contains(document.activeElement)) searchInputRef.current?.focus({ preventScroll: true });
     }
   }, [browsedHarnessId, providerFilter, isLoading, isOpen, popoverVisible]);
 
@@ -549,15 +550,18 @@ export function ModelPickerPopover({
               style={{ maxHeight: `min(30rem, ${popoverPosition.maxHeight ?? 384}px)` }}
             >
               <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto @[30rem]:grid-cols-[3.25rem_minmax(0,1fr)_11.5rem] @[30rem]:overflow-hidden">
-                <nav aria-label="Model sources" className="flex gap-1 overflow-auto border-b ui-muted-divider p-1 @[30rem]:flex-col @[30rem]:border-b-0 @[30rem]:border-r">
+                <nav ref={sourcesRef} aria-label="Model sources" className="flex items-center gap-1 overflow-auto overscroll-contain border-b ui-muted-divider p-1 @[30rem]:flex-col @[30rem]:border-b-0 @[30rem]:border-r">
                   <button type="button" className={railButton} aria-label="Favorites only" title="Favorites only"
                     aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}>
                     <Star size={18} fill={favoritesOnly ? "currentColor" : "none"} />
                   </button>
                   <LegionCodeSources sources={sources} active={!browsedHarness}
                     selected={selectedSource?.providerId} buttonClass={railButton} disabled={selecting}
-                    onBrowse={provider => browse(null, provider)}
-                    onConnect={() => openSettings(onConnectProvider)} />
+                    onBrowse={provider => {
+                      if (browsedHarness) return browse(null, provider);
+                      setSelectionError(null);
+                      setProviderFilter(provider);
+                    }} />
                   {openCloudDraft && <button type="button" disabled={selecting} aria-haspopup="dialog" className={railButton}
                     title="Cloud agents" aria-label="Cloud agents" onClick={() => openSettings(() => openCloudDraft(snapshot(), history(), onManageAgents))}>
                     <Cloud size={18} />
@@ -569,7 +573,7 @@ export function ModelPickerPopover({
                       <ProviderIcon providerId={harness.icon} className="size-5!" />
                     </button>
                   ))}
-                  <button type="button" className={railButton + " ml-auto @[30rem]:mt-auto"} disabled={selecting}
+                  <button type="button" className={railButton + " ml-auto @[30rem]:ml-0 @[30rem]:mt-auto"} disabled={selecting}
                     onClick={() => openSettings(onConnectProvider)} aria-label="Open provider settings"
                     title={hasSavedProviders ? "Manage saved providers" : "Connect provider"}><Plus size={18} /></button>
                 </nav>

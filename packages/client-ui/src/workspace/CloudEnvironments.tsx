@@ -149,7 +149,15 @@ function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
     if (catalog) labelRef.current?.(catalog.environments.find(item => item.id === selected)?.published?.name ?? "Default environment");
   }, [catalog, selected]);
   const create = () => current && openEditor({ name: "", repositories: [], installScript: "", startInstructions: "" });
-  const select = (id: string | null) => catalog && void save({ action: "select", id, revision: catalog.revision });
+  const select = (id: string | null) => {
+    if (!catalog) return;
+    // Entering Cloud with the existing default is navigation, so it needs no write.
+    if (menu && id === (selected ?? null)) {
+      menu(catalog.environments.find(item => item.id === id)?.published?.name ?? "Default environment");
+      return;
+    }
+    void save({ action: "select", id, revision: catalog.revision });
+  };
   const status = <>
     {notice && <p role="status" className="mb-3 rounded-xl bg-emerald-400/10 p-3 text-emerald-200">{notice}</p>}
     {error && <p role="alert" className="my-2 text-rose-300">{error} <button type="button" className="underline" onClick={() => {
@@ -157,13 +165,14 @@ function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
     }}>Reload</button></p>}
     {!catalog && !error && <p role="status" className="p-3 text-zinc-400">Loading environments…</p>}
   </>;
-  const list = <section className="space-y-4 text-sm text-zinc-100">
+  const inSettings = !menu && !composer;
+  const list = <section className={inSettings ? "space-y-3 lc-settings-environments" : "space-y-4 text-sm text-zinc-100"}>
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="mr-auto font-medium">Environments</h3>
       <input className={field + " max-w-44"} type="search" value={query} placeholder="Search" aria-label="Search environments" onChange={e => setQuery(e.target.value)} />
       <button type="button" className={primary + " flex items-center gap-1"} disabled={!current || saving} onClick={create}><Plus size={16} />Create environment</button>
     </div>
-    <div className="divide-y divide-white/10">
+    <div className={inSettings ? "lc-preference-rows divide-y divide-white/10" : "divide-y divide-white/10"}>
       <div className="flex justify-between pb-2 pr-10 text-xs text-zinc-400"><span>Environment</span><span>Sharing</span></div>
       {filtered?.map(item => {
         const repos = item.draft.repositories;
@@ -209,7 +218,7 @@ function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
         setEditor({ id: setup.id, initial: setup.draft, draft });
       }} /> : composer ? <button type="button" onClick={() => setManage(true)} disabled={composer.disabled}
       className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-zinc-400 hover:bg-white/5" title="Manage cloud environments"><Cloud size={15} />Environments</button>
-      : <div className="mb-6">{!modal && status}{list}</div>}
+      : <div>{!modal && status}{list}</div>}
     {modal && createPortal(<dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
       aria-label="Cloud environments" className={sidebar
         ? "fixed inset-y-0 left-auto right-0 m-0 flex h-dvh max-h-dvh max-w-full flex-col border-l border-white/10 bg-zinc-950 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/25"

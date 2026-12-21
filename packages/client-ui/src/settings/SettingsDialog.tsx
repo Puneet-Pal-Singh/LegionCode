@@ -2,10 +2,11 @@ import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
-import { CloudEnvironmentDetails } from "./CloudEnvironmentDetails.js";
+import { CloudComputerSettings } from "./CloudEnvironmentDetails.js";
 import { EnvironmentSettings, type SettingsEnvironment } from "./EnvironmentSettings.js";
 import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountPanel } from "../account/AccountPanels.js";
+import { LocalExecutionDetails } from "../environment/LocalExecutionDetails.js";
 import { SettingsFrame } from "./SettingsFrame.js";
 import { ProviderSettings } from "./ProviderSettings.js";
 import { ModelSettings } from "./ModelSettings.js";
@@ -78,7 +79,6 @@ function OpenSettings({
 
   const available = (section: SettingsSection): boolean => {
     switch (section) {
-      case "environment": return environment?.kind === "local";
       case "computer":
       case "cloud": return Boolean(environment || account);
       case "privacy":
@@ -95,10 +95,8 @@ function OpenSettings({
       default: return true;
     }
   };
-  // Preserve links to the old environment page in hosted workspaces.
   const chooseRepository = environment?.kind === "cloud" ? environment.chooseProject : environment?.chooseRepository;
-  const requested = activeSection === "environment" && environment?.kind === "cloud" ? "cloud" : activeSection;
-  const section = available(requested) ? requested : "general";
+  const section = available(activeSection) ? activeSection : "general";
 
   return createPortal(
     <SettingsFrame active={section} available={available} view={selected ?? section}
@@ -106,39 +104,24 @@ function OpenSettings({
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
       {account && ["account", "privacy", "cloud", "git"].includes(section) && <AccountPanel section={section}
         onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
-      {section === "computer" && <>
-        <p className="mb-6 text-sm text-zinc-400">Each Cloud run starts in an isolated Linux workspace. Published environments restore the files you prepared there.</p>
-        {environment?.kind === "cloud" && environment.project?.client.initialize
-          ? <CloudEnvironmentDetails check={environment.project.client.initialize} initial={environment.status} />
-          : <div className="lc-catalog-row">Open a Cloud project to check the connection.</div>}
-        <div className="lc-catalog-row"><div className="lc-connection-label">
-          <strong>Included development tools</strong>
-          <small>Node.js 22, npm, TypeScript, Python 3, pip, GCC, Git, GitHub CLI, ripgrep and jq</small>
-        </div></div>
-        <div className="lc-catalog-row"><div className="lc-connection-label">
-          <strong>Workspace storage</strong>
-          <small>Install dependencies inside the checkout. System packages, home directories and running processes are outside the snapshot.</small>
-        </div><button type="button" className="lc-key-action" onClick={() => handleSectionSelect("cloud")}>Manage environments</button></div>
-      </>}
+      {section === "computer" && <CloudComputerSettings environment={environment}
+        onProjects={() => handleSectionSelect("cloud")} />}
       {section === "cloud" && <>
-        {environment?.kind === "cloud" ? <EnvironmentSettings environment={environment}
-          onSelect={handleSectionSelect} onClose={onClose} /> : <div className="lc-catalog-row">
-          <div className="lc-connection-label"><strong>Cloud workspace</strong>
-            <small>Open Cloud to manage a project, its starting branch and its coding agents. Device keys stay local unless you choose to copy one.</small>
-          </div>
-          {environment?.openCloud && <button type="button" className="lc-key-action"
-            onClick={() => { onClose(); environment.openCloud?.(); }}>Open Cloud</button>}
-        </div>}
+        {environment && <EnvironmentSettings environment={environment}
+          onSelect={handleSectionSelect} onClose={onClose} />}
         <Preferences section="cloud" desktop={Boolean(browserContent)} />
       </>}
-      {section === "environment" && environment && <EnvironmentSettings environment={environment}
-        onSelect={handleSectionSelect} onClose={onClose} />}
+      {section === "terminal" && environment?.kind === "local" && environment.commandExecution &&
+        <details className="lc-preference-group">
+          <summary className="cursor-pointer text-sm font-medium text-zinc-200">Local command access</summary>
+          <LocalExecutionDetails commandExecution={environment.commandExecution} />
+        </details>}
       {section === "browser" && browserContent}
       {section === "shortcuts" && <Shortcuts skills={available("skills")} openChat={() => handleSectionSelect("chat")} />}
       {(section === "chat" || section === "handoffs" || section === "files" || section === "git" || section === "terminal" ||
         section === "appearance" || section === "notifications") &&
         <Preferences section={section} desktop={Boolean(browserContent)} composer={composerSettings} />}
-      {section === "git" && terminalAvailable && <div className="lc-connection-heading">
+      {section === "git" && environment?.kind === "local" && <div className="lc-connection-heading">
         <p className="lc-settings-note">{onBrowseWorktrees ? "Open another worktree with saved access." : "Open a local Git project to browse linked worktrees."}</p>
         <button type="button" className="lc-key-action" disabled={!onBrowseWorktrees}
           onClick={() => { onClose(); onBrowseWorktrees?.(); }}>Browse worktrees</button>
@@ -153,8 +136,6 @@ function OpenSettings({
           chooseRepository();
         } : undefined}
         isVisible={isProviderVisible} selected={selected} onSelect={setSelected}
-        onOpenCloud={environment?.kind === "local" && environment.openCloud
-          ? () => { onClose(); environment.openCloud?.(); } : undefined}
         onAgents={agentSetupAvailable && agentConnections ? () => handleSectionSelect("agents") : undefined}
         onModels={id => handleSectionSelect("models", id)} />}
       {(section === "agents" || section === "models") && provider.status === "idle" &&

@@ -1,11 +1,58 @@
 import { useEffect, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
-import { EnvironmentStatus } from "../environment/EnvironmentStatus.js";
+import { HardDrive, Monitor, Terminal } from "lucide-react";
+import { PreferenceGroupView } from "./PreferenceControls.js";
+import type { SettingsEnvironment } from "./EnvironmentSettings.js";
 
 type Check = AppServerClient["initialize"];
 
-export function CloudEnvironmentDetails({ check, initial }: {
+export function CloudComputerSettings({ environment, onProjects }: {
+  environment?: SettingsEnvironment;
+  onProjects: () => void;
+}) {
+  const hosted = environment?.kind === "cloud" ? environment : undefined;
+  const check = hosted?.project?.client.initialize;
+  return <>
+    <PreferenceGroupView title="Connection">
+      {check ? <CloudEnvironmentDetails check={check} initial={hosted?.status} /> :
+        <div className="lc-catalog-row">
+          <Monitor size={18} aria-hidden />
+          <div className="lc-connection-label">
+            <strong>No Cloud project open</strong>
+            <small>Open a project to check its connection.</small>
+          </div>
+          <button type="button" className="lc-key-action" onClick={onProjects}>Cloud projects</button>
+        </div>}
+    </PreferenceGroupView>
+    <PreferenceGroupView title="Workspace">
+      <div className="lc-catalog-row">
+        <Monitor size={18} aria-hidden />
+        <div className="lc-connection-label">
+          <strong>Linux</strong>
+          <small>Each run starts in an isolated workspace.</small>
+        </div>
+      </div>
+      <div className="lc-catalog-row">
+        <Terminal size={18} aria-hidden />
+        <div className="lc-connection-label">
+          <strong>Included tools</strong>
+          <small>Node.js 22, npm, TypeScript, Python 3, pip, GCC, Git, GitHub CLI, ripgrep and jq</small>
+        </div>
+      </div>
+      <div className="lc-catalog-row">
+        <HardDrive size={18} aria-hidden />
+        <div className="lc-connection-label">
+          <strong>Environment storage</strong>
+          <small>Install dependencies inside the checkout. Snapshots exclude system packages, home directories and running processes.</small>
+        </div>
+        {hosted?.project && <button type="button" className="lc-key-action" onClick={onProjects}>Manage environments</button>}
+      </div>
+    </PreferenceGroupView>
+  </>;
+}
+
+function CloudEnvironmentDetails({ check, initial }: {
   check: Check;
   initial?: AppServerEnvironmentSnapshot;
 }) {
@@ -36,18 +83,21 @@ export function CloudEnvironmentDetails({ check, initial }: {
   }, [attempt, check, reuse]);
 
   return <div className="lc-catalog-row">
+    <Monitor size={18} aria-hidden />
     <div className="lc-connection-label">
       {status ? <>
-        <EnvironmentStatus snapshot={status} />
+        <strong role="status" className="inline-flex items-center gap-2">
+          <i aria-hidden className="size-2 rounded-full bg-emerald-400" />Connected
+        </strong>
         <details className="mt-2 text-sm">
-          <summary className="cursor-pointer">Environment details</summary>
+          <summary className="cursor-pointer">Connection details</summary>
           <small>Server {status.serverVersion} · Protocol {status.protocolVersion}</small>
           {status.unavailableCapabilities.map(({ capability, reason }) =>
             <small key={capability}>{capability} unavailable · {reason}</small>)}
           {status.capabilities.length > 0 && <small>Available · {status.capabilities.join(", ")}</small>}
         </details>
-      </> : status === null ? <strong role="alert">Couldn’t reach the cloud environment.</strong>
-        : <strong role="status">Checking the cloud environment…</strong>}
+      </> : status === null ? <strong role="alert">Couldn’t connect to Cloud.</strong>
+        : <strong role="status">Checking connection…</strong>}
     </div>
     <button type="button" className="lc-key-action" disabled={status === undefined}
       onClick={() => setAttempt(attempt + 1)}>{status === null ? "Retry" : "Check connection"}</button>

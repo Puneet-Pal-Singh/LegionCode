@@ -1,6 +1,6 @@
 import { DesktopMcpSettings } from "./DesktopMcpSettings";
 import { DesktopSkillsSettings } from "./DesktopSkillsSettings";
-import type { AppServerEnvironmentSnapshot, LocalTurnConfigurationOptions, LocalWorkspaceGrant } from "@repo/platform-protocol";
+import type { LocalTurnConfigurationOptions, LocalWorkspaceGrant } from "@repo/platform-protocol";
 import { DesktopEntireSettings } from "./DesktopEntireSettings";
 import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
 import { restoreBrowserPreferences } from "./browserPreferences";
@@ -34,7 +34,6 @@ interface Props {
   onClose: () => void;
   client: AppServerClient | null;
   ready: boolean;
-  environment?: AppServerEnvironmentSnapshot;
   commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
   skillsWorkspace: LocalWorkspaceGrant | null;
   harnessScope:
@@ -59,7 +58,7 @@ export function DesktopSettingsDialog({
   onClose,
   client,
   ready,
-  skillsWorkspace, environment, commandExecution,
+  skillsWorkspace, commandExecution,
   harnessScope,
   initialSection = "general",
   onUnarchiveThread,
@@ -167,8 +166,8 @@ export function DesktopSettingsDialog({
         provider={provider}
         agentConnections={<div ref={mountHarnessSettings} />}
         generalScopeDescription="Model visibility is saved for this workspace, or on this device when no workspace is open."
-        environment={{ kind: "local", name: skillsWorkspace?.displayName, status: environment,
-          commandExecution, chooseRepository: onChooseRepository, chooseProject: onChooseWorkspace, openCloud: onOpenCloud }}
+        environment={{ kind: "local",
+          commandExecution, chooseRepository: onChooseRepository, openCloud: onOpenCloud }}
         onBrowseWorktrees={onBrowseWorktrees}
         gitAvailable
         terminalAvailable

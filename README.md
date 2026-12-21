@@ -30,13 +30,19 @@ Local work is free. If Desktop finds an older profile, you can associate it with
 
 Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Desktop groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
 
+During a local server restart, saved chats stay visible. Wait for Desktop to reconnect before opening or changing local chats. If Cloud refresh fails, choose **Retry** in the notification to refresh the list without reloading Desktop.
+
 If a folder fails to open, Desktop shows one notification. Use **Choose folder** to try again or dismiss it to stay in your chat. Desktop checks that it can still access the original project before resuming commands.
 
 If Desktop asks you to reconnect a saved chat, select **Choose folder** and open the original project folder. After a Mac volume remount, Desktop can restore the association when the folder and Git metadata still match. You can pin or archive a saved local chat from the sidebar without reopening its folder. To restore a chat, go to **Settings → Archived chats** and choose **Unarchive**.
 
 In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Hover over a chat to see its age, location and pull requests. Open Search in the sidebar header with **⌘K** or **Ctrl+K**. Web starts with Chats and Desktop starts with All. Search chat titles and project names, open settings or run an action. Use the arrow keys and Enter to select a result, or Escape to close.
 
-To reuse project setup, open the location menu below the new chat composer. On Desktop choose **This computer** for local work or open **Cloud**. Web offers Cloud only. Choose **Cloud → Create environment**, select up to eight GitHub repositories, then choose **Get started**. The first repository becomes the primary checkout, even if you started in another project. Other repositories appear under `cloud-repos/owner/name`.
+For local command permissions, select **This computer** and open **Settings → Terminal → Local command access**. Open **Settings → Cloud projects** to manage repositories, starting branches and environments. Use **Settings → Cloud computer** to check the connection and see which tools and files are available during a run.
+
+To reuse project setup, open **Cloud** in the location menu below the new chat composer. On Desktop, check the project name above the environments. If the local folder has no unique match, Desktop uses the last selected Cloud project or asks you to choose one.
+
+Choose **Cloud → Create environment**, select up to eight GitHub repositories, then choose **Get started**. The first repository becomes the primary checkout, even if you started in another project. Other repositories appear under `cloud-repos/owner/name`.
 
 For an existing environment, open **Manage environments**, choose the environment and click **Set up in new chat**. Look for the setup chat in **Recents** on Web and Desktop. It keeps its project connection and gets a clean checkout. The setup request starts automatically when a connected model is ready and approval mode is set to Ask. Otherwise, choose a model and send the request. After a reload, **Resume setup** restores the request for manual submission. Review the description and commands the agent proposes in chat. **Finish review** opens the editor with unsaved changes. You can also edit the install script and startup instructions manually. Installers have network access. Keep credentials out of the scripts and workspace.
 
@@ -46,9 +52,9 @@ Open the environment summary and select a repository under **Changes** to compar
 
 To continue a Desktop chat in the other location, type `/handoff` and review the selected history. Open the matching project, insert the text into an empty draft and add your next request. This moves conversation context only. Check the branch and working tree separately.
 
-Open the model picker and choose the **LegionCode** icon below Favorites to filter models by connected provider. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
+In the model picker, expand **LegionCode** below Favorites to see connected providers. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
 
-On Web and Desktop, choose **Connect provider** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
+On Web and Desktop, choose **+** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
 
 To reuse a device key, open the Cloud project on Desktop, choose **Use in Cloud** in **Settings → Providers**, and confirm the workspace. This saves an encrypted copy for Cloud agents and keeps the original on your device. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
 

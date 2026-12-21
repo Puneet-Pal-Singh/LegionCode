@@ -130,15 +130,15 @@ export function AccountPanel({ section, onChooseRepository }: { section: Setting
         })}
       </Row>}
     </>}
-    {section === "cloud" && <>
-      <Row title="Cloud access" detail={offline ? "Offline · Reconnect to check access." : user.cloudAccess
-        ? "Invited" : <>Invitation required · <a href={user.waitlistUrl} target="_blank" rel="noreferrer">Join the waitlist</a></>}>
-        {action("Refresh status", account.refresh, false)}
-      </Row>
-      <Row title="Purchase owner" detail={user.email ? label + " · " + user.email : label} />
-      <Row title="Plan and machine hours" detail="Plan, balance and top-ups are unavailable." />
-      <Row title="Usage history" detail="Machine usage is unavailable. Your agent provider tracks its own quota separately." />
-    </>}
+    {section === "cloud" && <section className="lc-preference-group">
+      <h3>Cloud access</h3>
+      <div className="lc-preference-rows">
+        <Row title={label} detail={offline ? "Offline. Reconnect to check access." : user.cloudAccess
+          ? "Access granted" : <>Invitation required · <a href={user.waitlistUrl} target="_blank" rel="noreferrer">Join the waitlist</a></>}>
+          {action("Refresh status", account.refresh, false)}
+        </Row>
+      </div>
+    </section>}
     {offline && section !== "cloud" && <p className="lc-settings-note">Offline · Account details may be out of date.</p>}
     {(failure || account.error) && <p className="lc-settings-note" role="alert">
       {failure || account.error}

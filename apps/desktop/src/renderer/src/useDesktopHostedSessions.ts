@@ -10,7 +10,8 @@ import {
   type HostedWorkspaceSelectRequest,
 } from "@legioncode/sdk";
 import { HostedSessionParamsSchema } from "@repo/platform-protocol";
-import { shouldRetainCurrentTitleProjection, useForegroundRefresh, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
+import { createSetupLaunch, type SetupChat, shouldRetainCurrentTitleProjection, useForegroundRefresh, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
+import type { DesktopHostedComposerDraft } from "./DesktopHostedComposer";
 import type { HostedAccountSnapshot } from "../../shared/hosted-account";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
 
@@ -73,6 +74,8 @@ const emptySnapshot: Snapshot = {
   mutating: false, pendingCreation: false, error: null, navigationError: null,
 };
 
+const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: "ask_always" };
+
 /** Hosted metadata only. Session UUIDs never stand in for canonical Thread IDs. */
 export function useDesktopCloudProjects(account: HostedAccountSnapshot | null, version: string | undefined, active: boolean, visited: boolean) {
   const accountId = account?.state === "signed_in" && account.account?.cloudAccess ? account.account.id : null;
@@ -88,7 +91,22 @@ export function useDesktopCloudProjects(account: HostedAccountSnapshot | null, v
   const sessions = useDesktopHostedSessions({
     account, client: metadataClient, enabled: Boolean(metadataClient), active, readContext: visited,
   });
-  return { accountId, accountKey, binding, metadataClient, sessions };
+  // A setup chat can start from This computer before the Cloud view mounts.
+  // Its one-use launch belongs to the new hosted session, never the local draft.
+  const [drafts, setDrafts] = useState<Record<string, DesktopHostedComposerDraft>>({});
+  const draftKeyFor = (sessionId: string | null, workspaceId: string | null) =>
+    JSON.stringify([accountKey, sessionId ?? "welcome", sessionId ? null : workspaceId]);
+  const startSetup = async ({ sessionId, title, prompt, repository, workspaceId }: SetupChat) => {
+    if (!workspaceId) throw new Error("Choose a Cloud project first.");
+    const created = await sessions.createSession({ setupSessionId: sessionId, title,
+      workspace: { workspaceId, repositoryFullName: repository } });
+    const key = draftKeyFor(created.id, workspaceId);
+    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt, setupLaunch: createSetupLaunch(prompt, repository) } }));
+  };
+  const projectItems = useMemo(() => sessions.workspaces
+    .filter(({ workspace, repository }) => workspace.status === "active" && workspace.repoId === repository.id)
+    .map(({ workspace, repository }) => ({ id: workspace.id, label: repository.fullName })), [sessions.workspaces]);
+  return { accountId, accountKey, binding, metadataClient, sessions, projectItems, startSetup, drafts, setDrafts, draftKeyFor, emptyDraft };
 }
 
 export type DesktopCloudProjects = ReturnType<typeof useDesktopCloudProjects>;
@@ -377,7 +395,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
       // user's selected workspace, current draft, or pending creation receipt.
       const [sessions, projects] = await Promise.all([
         owner.client.listSessions({ includeActivity: true }),
-        reason === "resume" ? owner.client.listHostedWorkspaces() : undefined,
+        reason === "resume" || state.current.refreshError ? owner.client.listHostedWorkspaces() : undefined,
       ]);
       if (!isCurrent()) return;
       if (sessions.some((session) => session.userId !== owner.accountId) ||
@@ -387,7 +405,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
       publish(owner, { sessions, refreshError: null, ...(projects ? { workspaces: projects.workspaces } : {}) });
     } catch {
       if (isCurrent() && reason === "resume") {
-        publish(owner, { refreshError: "Cloud tasks could not be refreshed. Reload to try again." });
+        publish(owner, { refreshError: "Couldn’t refresh Cloud chats. Showing the last synced list." });
       }
     }
   }, [connection, current, publish, reload]);
@@ -485,7 +503,12 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     sessions: visible.sessions, workspaces: visible.workspaces, workspaceSelection: visible.workspaceSelection,
     selectedSession, runId, workspaceContext: visibleContext?.value ?? null,
     loading: visible.loading, mutating: visible.mutating, pendingCreation: visible.pendingCreation,
-    error: visible.error ?? visible.navigationError ?? visible.refreshError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
+    refreshWarning: visible.refreshError && connection ? {
+      message: visible.refreshError,
+      dismiss: () => publish(connection, { refreshError: null }),
+      retry: () => refreshSessions("resume"),
+    } : null,
+    error: visible.error ?? visible.navigationError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
     contextLoading: visibleContext?.loading ?? false, contextError: visibleContext?.error ?? null,
     reload, selectNewChat, selectSession, selectWorkspace, createSession, retryPendingCreation,
     renameSession, pinSession, unpinSession, archiveSession, unarchiveSession, setActivityReview,

@@ -15,6 +15,7 @@ import {
   WorkspaceSummaryLayout,
   WorkspaceTopBar,
   type SettingsSection,
+  type SetupChat,
   useChatImageAttachmentDraft,
 } from "@legioncode/client-ui";
 import { AppServerClientError, createAppServerClient, type AppServerClient } from "@legioncode/sdk";
@@ -312,6 +313,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     enabled: sdkReady && (workspaceBootstrapState.status === "ready" || workspaceBootstrapState.status === "error"),
     revision: workspace?.grantedAt ?? null,
   });
+  const reconnecting = !sdkReady || workspaceBootstrapState.status === "loading" ||
+    workspaceBootstrapState.status === "connecting" || projects.status === "loading";
   const sidebarThreads = useMemo(() => {
     const metadata = new Map((projects.navigation?.threads ?? []).map((thread) => [thread.id, thread]));
     for (const thread of threads) {
@@ -537,6 +540,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   }
 
   function startNewTask(workspaceSelectionId?: string): void {
+    if (workspaceSelectionId && reconnecting) {
+      setNotice({ message: "Wait for Desktop to reconnect before opening a project." });
+      return;
+    }
     closeCompactSidebar();
     if (workspaceCommand.current || workspacePickerActive.current || creatingThread.current) return;
     if (workspaceUnconfirmed && !workspaceSelectionId && workspace) workspaceSelectionId = workspace.workspaceId;
@@ -611,6 +618,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
 
   function threadMutationUnavailableReason(threadId: string, action: "organize" | "edit" = "edit"): string | undefined {
     const thread = sidebarThreads.find((item) => item.id === threadId);
+    if (reconnecting) return "Wait for Desktop to reconnect.";
     if (!thread) return "The local task is unavailable.";
     if (!sdkReady || workspaceBusy || workspaceCommand.current || workspacePickerActive.current) {
       return "Task actions are unavailable while project access is changing.";
@@ -908,17 +916,29 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   useEffect(() => {
     if (!canBrowseWorktrees) setWorktreePickerScope(null);
   }, [canBrowseWorktrees]);
-  // A local grant never authorizes Cloud. Bind only the unique hosted
-  // repository match that switching location would actually open.
-  const cloudBinding = navigation.cloud.binding;
-  const cloudWorkspace = active && navigation.lists.selectedLocal
-    ? navigation.lists.localToCloud.get(navigation.lists.selectedLocal) : undefined;
-  const environments = useMemo(() => cloudBinding && cloudWorkspace && build ? {
+  // Use only the signed-in account's active Cloud projects. An unmatched
+  // folder keeps the last Cloud project visible by name in the submenu.
+  const { cloud, lists } = navigation;
+  const linkedProject = !projectless && lists.selectedLocal ? lists.localToCloud.get(lists.selectedLocal) : undefined;
+  const targetId = linkedProject ?? lists.selectedCloud ?? cloud.sessions.workspaceSelection?.workspaceId;
+  const cloudWorkspace = active && cloud.projectItems.find(item => item.id === targetId)?.id;
+  const cloudBinding = cloud.binding;
+  const cloudClient = useMemo(() => cloudBinding && cloudWorkspace && build
+    ? createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version })
+    : null, [cloudBinding, cloudWorkspace, build]);
+  const environments = cloudClient && cloudWorkspace ? {
     project: {
-      workspaceId: cloudWorkspace, scopeKey: JSON.stringify([cloudBinding, cloudWorkspace]),
-      client: createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version }),
+      client: cloudClient, workspaceId: cloudWorkspace, scopeKey: JSON.stringify([cloud.accountKey, cloudWorkspace]),
+      openSetup: async (chat: SetupChat) => {
+        await cloud.startSetup(chat);
+        navigation.open("cloud");
+      },
     },
-  } : undefined, [cloudBinding, cloudWorkspace, build]);
+  } : undefined;
+  const cloudProjects = cloudBinding ? {
+    items: cloud.projectItems, loading: cloud.sessions.loading,
+    onOpen: (id?: string) => navigation.open("cloud", id ? { kind: "project", id } : { kind: "picker" }),
+  } : undefined;
   const bootstrapError = workspaceBootstrapState.status === "error" ? workspaceBootstrapState.message : null;
   useEffect(() => {
     if (bootstrapError) setNotice({ message: bootstrapError, action: "bootstrap" });
@@ -970,7 +990,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     },
   } : undefined;
   const projectChoices = {
-    environments,
+    environments, cloudProjects,
     branchPicker,
     onNoProject: () => {
       if (!active || projectChangeUnavailableReason || creatingThread.current || workspaceCommand.current) return;
@@ -1061,6 +1081,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               localMachineName={localMachine.name}
               width={320}
               workspace={workspace}
+              reconnecting={reconnecting}
               projects={projects.navigation?.projects}
               threads={sidebarThreads}
               selectedThreadId={selectedThread?.id ?? null}
@@ -1073,6 +1094,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               }}
               visible={active && sidebarOpen}
               onSelect={(threadId) => {
+                if (reconnecting) {
+                  setNotice({ message: "Wait for Desktop to reconnect before opening a chat." });
+                  return;
+                }
                 closeCompactSidebar();
                 if (workspaceCommand.current || workspacePickerActive.current) return;
                 projects.clear();
@@ -1410,7 +1435,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           }}
           client={appServerClient}
           ready={sdkReady}
-          environment={environment ?? undefined}
           commandExecution={commandExecution}
           skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
           harnessScope={harnessScope}

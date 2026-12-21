@@ -3,6 +3,7 @@ import { ComposerWorkspaceBar, ProjectChooser, RetryIcon, type ComposerWorkspace
 
 export interface LocalProjectChoices {
   environments?: ComposerWorkspaceBarProps["environments"];
+  cloudProjects?: ComposerWorkspaceBarProps["cloudProjects"];
   onNoProject?: () => void;
   onClone?: () => void;
   onOpenFolder?: () => void;
@@ -54,6 +55,7 @@ export function DesktopComposerWorkspaceBar({
       branchControl={active && !projectUnavailableReason && !disabledReason && choices?.branchPicker &&
         <DesktopBranchPicker key={scopeKey} {...choices.branchPicker} />}
       environments={active && onPlacementChange ? choices?.environments : undefined}
+      cloudProjects={active && onPlacementChange ? choices?.cloudProjects : undefined}
       placement="local"
       onPlacementChange={onPlacementChange}
       placementOptions={[

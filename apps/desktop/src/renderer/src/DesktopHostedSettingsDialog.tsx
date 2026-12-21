@@ -126,6 +126,8 @@ export function DesktopHostedSettingsDialog({ openSetup, open, active, onClose, 
     environment={{ kind: "cloud", chooseProject: onAddProject,
       project: target ? { client: target.client, workspaceId: target.workspaceId,
         scopeKey: target.accountKey, openSetup, onSaved: onSessionsChanged } : undefined }}
+    gitAvailable
+    terminalAvailable
     browserContent={<DesktopBrowserSettings />}
     onRestoreBrowser={restoreBrowserPreferences}
     composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}

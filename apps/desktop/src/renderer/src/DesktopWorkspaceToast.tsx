@@ -7,9 +7,9 @@ export interface WorkspaceNotice {
 }
 
 /** Dismissal affects presentation only. Workspace authority stays with the server. */
-export function DesktopWorkspaceToast({ notice, onAction, onDismiss }: {
-  notice: WorkspaceNotice;
-  onAction: (action: NonNullable<WorkspaceNotice["action"]>) => void;
+export function DesktopWorkspaceToast<Action extends string = NonNullable<WorkspaceNotice["action"]>>({ notice, onAction, onDismiss }: {
+  notice: { message: string; action?: Action };
+  onAction: (action: Action) => void;
   onDismiss: () => void;
 }) {
   const [paused, setPaused] = useState(false);

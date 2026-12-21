@@ -1,6 +1,6 @@
 import {
   ShieldCheck, Anchor, Archive, ArrowRightLeft, Bell, BookOpenText, Bot, CircleUserRound, Cloud, Cpu,
-  Monitor, Server, Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
+  Monitor, Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
 import type { ComposerPreferences } from "../conversation/composerPreferences.js";
@@ -13,9 +13,8 @@ export const sections = {
   notifications: { title: "Notifications", icon: Bell, terms: "alerts toast" },
   shortcuts: { title: "Shortcuts", icon: Keyboard, terms: "keyboard keybindings hotkeys" },
   files: { title: "Files & diffs", icon: Files, terms: "review changes preview source code" },
-  environment: { title: "Environments", icon: Server, terms: "cloud local execution project name starting branch workspace repository configuration sandbox" },
   git: { title: "Git & worktrees", icon: GitBranch, terms: "repository source control branch commits checkout linked worktree pull request" },
-  terminal: { title: "Terminal", icon: Terminal, terms: "shell console" },
+  terminal: { title: "Terminal", icon: Terminal, terms: "shell console local command execution permissions plan build" },
   browser: { title: "Browser", icon: Globe, terms: "search provider engine viewport zoom" },
   mcp: { title: "MCP servers", icon: PlugZap, terms: "model context protocol tools import stdio http server connections environment variables headers" },
   skills: { title: "Skills", icon: BookOpenText, terms: "agent skill.md instructions $ mention alias project personal installed plugins import slash commands /skill:" },
@@ -29,8 +28,8 @@ export const sections = {
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections executable binary path config.toml sign in CODEX_HOME environment variables launch arguments" },
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
-  computer: { title: "Cloud computer", icon: Monitor, terms: "hosted sandbox tools software capabilities connection status" },
-  cloud: { title: "LegionCode Cloud", icon: Cloud, terms: "cloud environments workspace project name configuration sandbox repository starting branch startup agents server connection status available capabilities protocol github package.json scripts project commands" },
+  computer: { title: "Cloud computer", icon: Monitor, terms: "hosted sandbox tools software capabilities connection status server protocol storage linux" },
+  cloud: { title: "Cloud projects", icon: Cloud, terms: "legioncode cloud access environments workspace project name configuration repository starting branch startup agents github package.json scripts project commands" },
   account: { title: "Account", icon: CircleUserRound, terms: "profile name email avatar link unlink sign-in methods sign in sign out log out logout github google" },
   privacy: { title: "Privacy", icon: ShieldCheck, terms: "telemetry analytics data sharing" },
 };
@@ -38,7 +37,7 @@ export const sections = {
 export type SettingsSection = keyof typeof sections;
 export const navigation: { title: string; items: SettingsSection[] }[] = [
   { title: "Preferences", items: ["general", "account", "privacy", "appearance", "chat", "notifications", "shortcuts"] },
-  { title: "Workspace", items: ["environment", "cloud", "computer", "files", "git", "terminal", "browser", "archived"] },
+  { title: "Workspace", items: ["cloud", "computer", "files", "git", "terminal", "browser", "archived"] },
   { title: "Connections", items: ["connect", "models", "agents", "handoffs", "mcp", "skills", "hooks"] },
 ];
 
@@ -111,7 +110,7 @@ export const groups: PreferenceGroup[] = [
     { id: "showDetachedWorktrees", desktop: true, label: "Show detached worktrees", description: "Include worktrees checked out at a commit without a branch." },
     { id: "confirmWorktreeSwitch", desktop: true, label: "Confirm worktree switch", description: "Review the folder and branch before switching from the worktree picker." },
   ] },
-  { section: "cloud", title: "Repository defaults on this device", rows: [
+  { section: "cloud", title: "Repository defaults", rows: [
     { id: "cloudPackageManager", label: "Package manager", description: "Format project commands for copying or inserting in drafts. Auto uses packageManager in package.json or npm when unspecified.",
       options: { auto: "Auto", npm: "npm", pnpm: "pnpm", yarn: "Yarn", bun: "Bun" } },
     { id: "repositoryScope", label: "Repository filter", description: "Choose which GitHub repositories appear in the project and cloud draft pickers.",
@@ -120,7 +119,7 @@ export const groups: PreferenceGroup[] = [
       options: { updated: "Last updated", pushed: "Last push", created: "Newest first", full_name: "Name" } },
     { id: "requireBranchChoice", label: "Choose a starting branch", description: "Require a branch when adding a project or a branch or commit when inserting a file. Otherwise use the repository default." },
   ] },
-  { section: "cloud", title: "Cloud agent drafts on this device", rows: [
+  { section: "cloud", title: "Cloud drafts", rows: [
     { id: "cloudDraftHistory", label: "Starting context", description: "Choose how much chat history to include when opening a cloud draft. You can change it before sending.",
       options: { inherit: "Use handoff settings", none: "New request only", recent: "Last four entries", history: "First request and recent history" } },
     { id: "reviewCloudDraft", label: "Review before sending", description: "Show the model, request, inserted code and included history before you send a cloud draft." },
