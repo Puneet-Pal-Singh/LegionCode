@@ -1,3 +1,4 @@
+import { executablePresentation } from "./command-presentation.js";
 import { editExcerpt } from "./edit-excerpt.js";
 import {
   ContextBudgetSnapshotSchema,
@@ -77,6 +78,12 @@ export interface WorkflowItem {
   readonly toolName: string | null;
   readonly filePath: string | null;
   readonly command: string | null;
+  readonly commandLabel?: string;
+  readonly workingDirectory?: string;
+  readonly exitCode?: number;
+  readonly outputTruncated?: boolean;
+  readonly staged?: boolean;
+  readonly integrationTarget?: string;
   readonly outputContent: string | null;
   readonly webSearchResults?: readonly WebSearchResult[];
   readonly editExcerpt?: ReturnType<typeof editExcerpt>;
@@ -597,12 +604,11 @@ function handleToolCallEvent(
     };
   }
   if (eventType === "tool_call.input_delta") {
-    const details = readToolDetails(payload);
     return updateItem(projection, itemId, (item) => ({
       ...item,
       inputSummary: appendBounded(item.inputSummary, readTextPayload(payload)),
       editExcerpt: item.toolName === "edit_file" ? editExcerpt(readRecord(payload.input) ?? {}) : undefined,
-      ...mergeToolDetails(item, details),
+      ...mergeToolDetails(item, readToolDetails(payload, item.toolName)),
     }));
   }
   if (eventType === "tool_call.output_delta") {
@@ -825,6 +831,12 @@ type WorkflowToolDetails = Pick<
   | "toolName"
   | "filePath"
   | "command"
+  | "commandLabel"
+  | "workingDirectory"
+  | "exitCode"
+  | "outputTruncated"
+  | "staged"
+  | "integrationTarget"
   | "outputContent"
   | "diffPreview"
   | "additions"
@@ -834,18 +846,29 @@ type WorkflowToolDetails = Pick<
 
 function readToolDetails(
   payload: Record<string, unknown>,
+  name?: string | null,
 ): WorkflowToolDetails {
   const display = readRecord(payload.display);
   const input = readRecord(payload.input);
   const result = readRecord(payload.result);
   const metadata = readRecord(result?.metadata);
   const activity = readRecord(metadata?.activity) ?? metadata;
+  const toolName = name ?? readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160);
+  const repo = toolName?.startsWith("github_") && typeof input?.owner === "string" && typeof input.repo === "string"
+    ? [input.owner, input.repo].filter(part => /^[a-z0-9_.-]{1,100}$/iu.test(part)) : [];
+  const issue = input?.issueNumber ?? input?.pullNumber ?? input?.number;
   return {
-    toolName: readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160),
+    toolName,
+    integrationTarget: repo.length === 2 ? repo.join("/") + (Number.isSafeInteger(issue) ? "#" + String(issue) : "") : undefined,
+    staged: toolName === "git_diff" && typeof input?.staged === "boolean" ? input.staged : undefined,
     filePath:
       readBoundedString(input?.path, 500) ??
       readBoundedString(activity?.filePath, 500),
     command: readBoundedString(input?.command, 4_000),
+    ...(toolName === "run_executable" ? executablePresentation(input, readDisplayInput(payload)) : {}),
+    exitCode: typeof metadata?.exitCode === "number" && Number.isSafeInteger(metadata.exitCode) ? metadata.exitCode : undefined,
+    outputTruncated: metadata?.truncated === true ||
+      (typeof result?.content === "string" && result.content.length > MAX_TOOL_OUTPUT_CONTENT_LENGTH),
     outputContent: typeof result?.content === "string" && result.content.length > 0
       ? result.content.slice(0, MAX_TOOL_OUTPUT_CONTENT_LENGTH)
       : readBoundedString(result?.output, MAX_TOOL_OUTPUT_CONTENT_LENGTH),
@@ -864,6 +887,12 @@ function mergeToolDetails(
     toolName: next.toolName ?? current.toolName,
     filePath: next.filePath ?? current.filePath,
     command: next.command ?? current.command,
+    commandLabel: next.commandLabel ?? current.commandLabel,
+    workingDirectory: next.workingDirectory ?? current.workingDirectory,
+    exitCode: next.exitCode ?? current.exitCode,
+    outputTruncated: next.outputTruncated || current.outputTruncated,
+    staged: next.staged ?? current.staged,
+    integrationTarget: next.integrationTarget ?? current.integrationTarget,
     outputContent: next.outputContent ?? current.outputContent,
     diffPreview: next.diffPreview ?? current.diffPreview,
     additions: next.additions ?? current.additions,

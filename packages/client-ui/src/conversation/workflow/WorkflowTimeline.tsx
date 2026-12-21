@@ -1,3 +1,4 @@
+import { CheckoutGitResult } from "./CheckoutGitResult.js";
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { activityRows } from "./activityRows.js";
 import { WorkflowRequestRow } from "./WorkflowRequestRow.js";
@@ -424,6 +425,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
   );
   const opensFile = Boolean(file && !edited && !grouped && onArtifactOpen);
   const command = item.toolFamily === "shell";
+  const checkoutRead = item.status === "completed" && checkoutGitCommand(item);
   const result = item.outputContent || detailLines.join("\n") || "No recorded output.";
 
   return (
@@ -518,7 +520,8 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
       command ? (
         <InlineShellOutput item={item} />
       ) : null}
-      {expanded && !grouped && !item.webSearchResults && !edited && !command && <ToolResult content={result} />}
+      {expanded && checkoutRead && <CheckoutGitResult item={item} />}
+      {expanded && !checkoutRead && !grouped && !item.webSearchResults && !edited && !command && <ToolResult content={result} />}
       {item.kind === "plan" && item.planSteps.length > 0 ? (
         <div className="ml-6 text-zinc-500">
           {item.planSteps.filter((step) => step.status === "completed").length}/
@@ -530,7 +533,8 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
 });
 
 function InlineShellOutput({ item }: { item: WorkflowItem }) {
-  const output = item.outputContent || item.outputSummary || item.detail || item.text;
+  const output = item.outputContent || item.outputSummary || item.text;
+  const error = item.status === "failed" && item.outputSummary !== output ? item.outputSummary : null;
 
   return (
     <div
@@ -538,17 +542,20 @@ function InlineShellOutput({ item }: { item: WorkflowItem }) {
       aria-label="Command details"
       className="mt-2 overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-[length:var(--lc-text-meta)] leading-relaxed text-zinc-400"
     >
-      <div className="mb-2">{item.toolName === "bash" ? "bash" : item.toolName === "run_executable" ? "Executable" : "Shell"}</div>
+      {item.workingDirectory && <div className="mb-2">Working directory · <code>{item.workingDirectory}</code></div>}
       <div tabIndex={0} className="max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono">
-        {item.command && (
+        {item.command ? (
           <div className="text-zinc-200">
             <span className="mr-2 text-zinc-400">$</span>
             {item.command}
           </div>
-        )}
+        ) : <div>Command unavailable</div>}
         {output && <pre className="mt-1 whitespace-pre-wrap break-words">{output}</pre>}
+        {error && <pre className="mt-1 whitespace-pre-wrap break-words text-red-300">{error}</pre>}
+        {item.outputTruncated && <div>Output truncated</div>}
       </div>
       <div className="mt-2 flex items-center justify-end gap-1 capitalize">
+        {item.exitCode !== undefined && <span className="mr-auto normal-case">Exit code {item.exitCode}</span>}
         {item.status === "completed" ? <><Check aria-hidden="true" className="size-4" />Success</> : item.status}
       </div>
     </div>
@@ -558,15 +565,18 @@ function InlineShellOutput({ item }: { item: WorkflowItem }) {
 function resolveItemLabel(item: WorkflowItem): string {
   const git = checkoutGitCommand(item);
   if (git) {
-    if (item.status === "active") return `Running ${git}`;
-    if (item.status === "completed") return `Ran ${git}`;
-    return `${git} · ${item.status}`;
+    const scope = item.staged === undefined ? "" : item.staged ? "staged " : "unstaged ";
+    const action = git === "git status" ? "Git status" : `${scope}changes${item.filePath ? " in " + item.filePath : ""}`;
+    if (item.status === "active") return `Checking ${action}`;
+    if (item.status === "completed") return `Checked ${action}`;
+    return `Check ${action}${item.status === "failed" ? " · failed" : ""}`;
   }
   const target = item.filePath && item.status === "completed" ? fileName(item.filePath) : item.filePath ?? item.inputSummary;
   const integration = toolIntegrationName(item);
   if (integration) {
     const action = item.toolFamily === "mcp" ? item.inputSummary?.split(" / ")[1]?.replaceAll("_", " ") : item.safeSummary;
-    return `${integration} · ${action || "Integration"}${item.status === "failed" ? " failed" : ""}`;
+    const subject = item.integrationTarget ? " " + item.integrationTarget : "";
+    return `${integration} · ${action || "Integration"}${subject}${item.status === "failed" ? " failed" : ""}`;
   }
   if (item.status === "declined" || item.status === "interrupted") {
     return item.toolFamily === "edit" && target ? `Edit ${target}` : item.command || item.safeSummary || "Tool call";
@@ -592,7 +602,8 @@ function resolveItemLabel(item: WorkflowItem): string {
     return `${item.status === "active" ? "Editing" : "Edited"} ${target}`;
   }
   if (item.toolFamily === "shell") {
-    const command = item.command?.trim() || item.inputSummary;
+    const command = item.commandLabel || item.command?.trim() ||
+      (item.toolName === "run_executable" ? null : item.inputSummary);
     if (item.status === "failed") return command ? `Command failed (${command})` : "Command failed";
     return `${item.status === "active" ? "Running" : "Ran"} ${command || "command"}`;
   }
@@ -619,7 +630,6 @@ function WorkflowStatusIcon({ item }: { item: WorkflowItem }) {
 
 function toolIcon(item?: WorkflowItem): LucideIcon {
   if (item?.toolName === "list_files") return Folder;
-  if (item && checkoutGitCommand(item)) return SquareTerminal;
   const integration = item && toolIntegrationName(item);
   if (integration === "GitHub") return Github;
   if (integration === "Cloud Environment") return Cloud;
