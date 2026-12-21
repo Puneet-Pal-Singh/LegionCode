@@ -7,6 +7,8 @@
 
 #include "legioncode-host-record.h"
 
+#define LC_HOST_OUTPUT_TAIL 16384U
+
 typedef struct {
   bool used, sealed, released, owner_disconnected, retirement_unknown, launch_closed, stdout_closed, stderr_closed, access_ready, access_epoch_active, codex_probe_forced;
   lc_host_scope_record record;
@@ -18,6 +20,7 @@ typedef struct {
   uint64_t deadline, next_signal;
   unsigned char stdout_bytes[LC_HOST_MAX_OUTPUT], stderr_bytes[LC_HOST_MAX_OUTPUT];
   size_t stdout_size, stderr_size;
+  uint64_t stdout_total, stderr_total;
   lc_host_bootstrap bootstrap;
   lc_host_access access;
   lc_host_metadata_pins metadata_pins;
@@ -222,6 +225,7 @@ static inline lc_host_command_preparation lc_host_prepare_command_internal(int s
   scope->record.phase = LC_HOST_PREPARED;
   scope->child = 0; scope->reaped = false; scope->stdout_closed = scope->stderr_closed = true;
   scope->stdout_size = scope->stderr_size = 0; scope->timed_out = scope->truncated = false;
+  scope->stdout_total = scope->stderr_total = 0;
   if (!lc_host_scope_save(state, scope)) { lc_host_scope_unknown(state, scope); return LC_HOST_COMMAND_REJECTED; }
   scope->access_ready = false;
   if (!lc_host_access_prepare(&scope->access, scope->root, scope->record.root_path, scope->record.command_count, hash)) {
@@ -348,7 +352,7 @@ static inline bool lc_host_release_command(int state, const lc_host_approval *ap
   return lc_host_release_command_internal(state, approval, scope, LC_HOST_RESOURCE_NATIVE);
 }
 
-static inline bool lc_host_drain(int *fd, unsigned char *bytes, size_t *size, bool *closed, bool *truncated) {
+static inline bool lc_host_drain(int *fd, unsigned char *bytes, size_t *size, uint64_t *total, bool *closed, bool *truncated) {
   if (*fd < 0) return *closed;
   int flags = fcntl(*fd, F_GETFL);
   if (flags < 0 || !(flags & O_NONBLOCK)) return false;
@@ -372,9 +376,20 @@ static inline bool lc_host_drain(int *fd, unsigned char *bytes, size_t *size, bo
       if (close(original)) return false;
       *closed = true; return true;
     }
+    *total += (uint64_t)n;
     size_t keep = (size_t)n < LC_HOST_MAX_OUTPUT - *size ? (size_t)n : LC_HOST_MAX_OUTPUT - *size;
     if (keep) { memcpy(bytes + *size, chunk, keep); *size += keep; }
-    if (keep != (size_t)n) *truncated = true;
+    if (keep != (size_t)n) {
+      /* Preserve the immutable prefix seen by live polling. The final tail
+       * lives entirely beyond that prefix and travels only after closure. */
+      _Static_assert(sizeof(chunk) <= LC_HOST_OUTPUT_TAIL &&
+        LC_HOST_OUTPUT_TAIL + 32768 <= LC_HOST_MAX_OUTPUT, "invalid command output bounds");
+      size_t extra = (size_t)n - keep;
+      unsigned char *tail = bytes + LC_HOST_MAX_OUTPUT - LC_HOST_OUTPUT_TAIL;
+      memmove(tail, tail + extra, LC_HOST_OUTPUT_TAIL - extra);
+      memcpy(tail + LC_HOST_OUTPUT_TAIL - extra, chunk + keep, extra);
+      *truncated = true;
+    }
   }
   return true;
 }
@@ -401,8 +416,8 @@ static inline void lc_host_scope_tick(int state, lc_host_scope *scope) {
     if (done == scope->signaler) scope->signaler = 0;
     else if (done < 0 && errno != EINTR) { scope->signaler_identity_lost = true; lc_host_scope_unknown(state, scope); return; }
   }
-  if ((scope->stdout_fd >= 0 && !lc_host_drain(&scope->stdout_fd, scope->stdout_bytes, &scope->stdout_size, &scope->stdout_closed, &scope->truncated)) ||
-      (scope->stderr_fd >= 0 && !lc_host_drain(&scope->stderr_fd, scope->stderr_bytes, &scope->stderr_size, &scope->stderr_closed, &scope->truncated))) lc_host_scope_unknown(state, scope);
+  if ((scope->stdout_fd >= 0 && !lc_host_drain(&scope->stdout_fd, scope->stdout_bytes, &scope->stdout_size, &scope->stdout_total, &scope->stdout_closed, &scope->truncated)) ||
+      (scope->stderr_fd >= 0 && !lc_host_drain(&scope->stderr_fd, scope->stderr_bytes, &scope->stderr_size, &scope->stderr_total, &scope->stderr_closed, &scope->truncated))) lc_host_scope_unknown(state, scope);
   if (scope->record.phase == LC_HOST_RUNNING && !scope->access.cleanup_started && now >= scope->deadline) { scope->timed_out = true; (void)lc_host_scope_seal(state, scope); }
   bool cleanup = scope->sealed || (scope->child && scope->reaped);
   if (!cleanup) return;

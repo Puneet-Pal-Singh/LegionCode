@@ -57,11 +57,11 @@ function displayStream(bytes: Buffer, limit: number): string {
 }
 
 /** Fit one live output admission. A noisy stdout cannot displace stderr. */
-export function presentCommandOutput(result: LocalProcessOutput) {
+export function presentCommandOutput(result: LocalProcessOutput, hideHome = false) {
   const failed = result.exitCode !== 0 || result.signal !== null || result.timedOut;
   const clean = (text: string) => {
     const redacted = redactCommandText(text);
-    return Buffer.from(failed ? redacted.replace(/\/(?:Users|home)\/[^/\s]+/gu, "~") : redacted);
+    return Buffer.from(failed || hideHome ? redacted.replace(/\/(?:Users|home)\/[^/\s]+/gu, "~") : redacted);
   };
   const stdout = clean(result.stdout);
   const stderr = clean(result.stderr);
