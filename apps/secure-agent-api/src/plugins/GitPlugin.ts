@@ -117,7 +117,7 @@ export class GitPlugin implements IPlugin {
 
       switch (parsed.action) {
         case "git_status":
-          return await this.getStatus(sandbox, worktree, toolboxContext, runId);
+          return await this.getStatus(sandbox, worktree, toolboxContext, runId, parsed.baseCommitSha);
         case "git_patch_capture":
           return await this.capturePatch(
             sandbox,
@@ -375,6 +375,7 @@ export class GitPlugin implements IPlugin {
     worktree: string,
     toolboxContext: ReturnType<typeof readToolboxCommandContext>,
     runId: string,
+    baseCommitSha?: string,
   ): Promise<PluginResult> {
     const gitService = this.createGitService(
       sandbox,
@@ -399,6 +400,17 @@ export class GitPlugin implements IPlugin {
       commitIdentity,
       { excludePath: (path) => this.isInternalStatusEntry(path) },
     );
+
+    // The checkout bootstrapper alone supplies a pinned base. It needs proof
+    // that a resumed private branch still contains the authorized commit.
+    if (baseCommitSha) {
+      const containsBase = parsed.headSha && await gitService.containsCommit(
+        { runId, filesystemRoot: worktree }, parsed.headSha, baseCommitSha,
+      );
+      return { success: true, output: JSON.stringify({
+        ...parsed, verifiedBaseSha: containsBase ? baseCommitSha : null,
+      }) };
+    }
 
     if (parsed.files.length > 0) {
       const lineCounts = await this.loadFileChangeLineCounts(
