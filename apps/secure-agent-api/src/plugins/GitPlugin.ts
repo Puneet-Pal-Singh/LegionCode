@@ -68,6 +68,7 @@ const GitPayloadSchema = z.object({
   files: z.array(z.string()).optional(),
   remote: z.string().optional(),
   staged: z.boolean().optional(),
+  compact: z.boolean().optional(),
   patch: z.string().optional(),
   baselineTree: z.string().optional(),
   startTree: z.string().optional(),
@@ -166,6 +167,7 @@ export class GitPlugin implements IPlugin {
             worktree,
             parsed.path,
             parsed.staged,
+            parsed.compact === true,
             toolboxContext,
             runId,
           );
@@ -486,6 +488,7 @@ export class GitPlugin implements IPlugin {
     worktree: string,
     filePath: string | undefined,
     staged: boolean | undefined,
+    compact: boolean,
     toolboxContext: ReturnType<typeof readToolboxCommandContext>,
     runId: string,
   ): Promise<PluginResult> {
@@ -501,6 +504,7 @@ export class GitPlugin implements IPlugin {
       workspace: { runId, filesystemRoot: worktree },
       paths: safeFilePath ? [safeFilePath] : [],
       staged: staged === true,
+      ...(compact ? { context: "compact" as const } : {}),
     });
 
     if (safeFilePath && !staged && diffResult.patch.trim().length === 0) {
@@ -516,6 +520,14 @@ export class GitPlugin implements IPlugin {
       }
     }
 
+    // The sidebar consumes full structured file diffs. Agent calls need a
+    // unified patch across paths without the entire unchanged file content.
+    if (compact) {
+      return {
+        success: true,
+        output: diffResult.patch || (staged ? "No staged changes." : "No unstaged tracked changes. Check git_status for untracked files."),
+      };
+    }
     const parsedDiff = this.parseDiff(diffResult.patch, filePath);
     return { success: true, output: JSON.stringify(parsedDiff) };
   }

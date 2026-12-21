@@ -292,12 +292,9 @@ export const BASH_TOOL_INPUT_SCHEMA = createToolInputSchema({
   description: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).optional(),
 });
 
-export const GIT_STAGE_TOOL_INPUT_SCHEMA = createToolInputSchema(
-  {
-    files: z.array(z.string().min(1).max(MAX_TOOL_PATH_LENGTH)).optional(),
-  },
-  { allowNullishEmptyObject: true },
-);
+const explicitGitFiles = z.array(z.string().min(1).max(MAX_TOOL_PATH_LENGTH)
+  .refine(path => path !== "." && path !== "*" && !path.startsWith(":"), "Use explicit relative file paths")).min(1);
+export const GIT_STAGE_TOOL_INPUT_SCHEMA = createToolInputSchema({ files: explicitGitFiles });
 
 export const GIT_COMMIT_TOOL_INPUT_SCHEMA = createToolInputSchema({
   message: z
@@ -307,7 +304,7 @@ export const GIT_COMMIT_TOOL_INPUT_SCHEMA = createToolInputSchema({
     .refine((value) => !/[\r\n\0]/.test(value), {
       message: "Commit message must be a single-line subject",
     }),
-  files: z.array(z.string().min(1).max(MAX_TOOL_PATH_LENGTH)).optional(),
+  files: explicitGitFiles,
   authorName: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).optional(),
   authorEmail: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).optional(),
 });
@@ -624,7 +621,7 @@ function createRoutedToolDefinition(input: {
       const result = await context.execute(
         route.plugin,
         route.action,
-        toolInput,
+        input.id === "git_diff" ? { ...toolInput, compact: true } : toolInput,
       );
       return adaptPluginResult(input.title, result);
     },
@@ -1016,7 +1013,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "git_stage",
     title: "Git Stage",
-    description: "Stage workspace files with the dedicated git tool.",
+    description: "Stage only explicit workspace files. Review the staged paths and patch before commit.",
     inputSchema: GIT_STAGE_TOOL_INPUT_SCHEMA,
     permission: REPOSITORY_APPROVAL_PERMISSION,
     sandboxClass: "git",
@@ -1027,7 +1024,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "git_commit",
     title: "Git Commit",
-    description: "Create a git commit with a conventional commit subject.",
+    description: "Commit a single coherent change. Supply the reviewed paths and a single-line subject.",
     inputSchema: GIT_COMMIT_TOOL_INPUT_SCHEMA,
     permission: REPOSITORY_APPROVAL_PERMISSION,
     sandboxClass: "git",

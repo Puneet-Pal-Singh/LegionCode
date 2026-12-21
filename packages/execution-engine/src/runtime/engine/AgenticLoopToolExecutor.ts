@@ -839,7 +839,7 @@ async function executeGitDiffTool(
   const result = await executeGatewayPlugin(
     executionService,
     "git_diff",
-    payload,
+    { ...payload, compact: true },
   );
   const failure = extractExecutionFailure(result);
   if (failure) {
