@@ -27,7 +27,7 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>, reque
   }
   if (!deferred.size) delete tools[discoveryDefinition.id];
   const available = new Set(Object.keys(tools));
-  let selected: string | undefined;
+
   return {
     tools,
     available,
@@ -42,13 +42,9 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>, reque
       const tool = deferred.get(request.tool);
       if (!tool || request.server)
         throw new DiscoveryError("Integration unavailable for this Build.");
-      // Supply exactly one additional canonical schema on the next provider
-      // step. Never dispatch here or wrap the typed tool in a generic call.
-      if (selected) {
-        delete tools[selected];
-        available.delete(selected);
-      }
-      selected = request.tool;
+      // Parallel discoveries must not invalidate another tool while it
+      // awaits approval. Only this turn's eligible schemas can be activated.
+      const selected = request.tool;
       tools[selected] = tool;
       available.add(selected);
       return discoveryResult({ enabled: selected, instruction: "Call this tool directly using its registered schema." });
