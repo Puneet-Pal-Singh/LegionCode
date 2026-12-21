@@ -174,7 +174,11 @@ async function scan(
         continue;
       }
       if (state.fileDigest && state.fileDigest !== digest(content)) return stale();
-      bytes += Buffer.byteLength(content);
+      // A growing file can invalidate both the directory receipt and the
+      // remaining scan budget between listing and opening the descriptor.
+      const actual = Buffer.byteLength(content);
+      if (actual !== entry.bytes) return stale();
+      bytes += actual;
       if (content.includes("\0")) {
         state.skipped++;
         continue;
