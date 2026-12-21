@@ -86,6 +86,8 @@ export function commandReadiness(hasBroker: boolean): string {
     `Single-process run_executable PATH contains ${tools.join(", ") || "no recognized tools"}.`,
     "Use /usr/bin/which with tool names in one call for exact paths. Avoid guessing paths or scanning the host.",
     "HOME and temporary files are isolated per command. Versions, project dependencies and authentication are unverified.",
+    "run_executable cannot fork. Avoid Git push transports, install scripts and browser launches requiring child processes. The gh executable alone does not establish authentication. Stop on a failed prerequisite and never look for credentials.",
+    "For requested GitHub publication prefer an authorized integration. Desktop can offer Publish draft pull request for eligible reviewed saved commits. Keep private drafts in chat and never report an unconfirmed push or PR as successful.",
     hasBroker
       ? "Use bash for project scripts and child processes. It has separate approved Node and npm installations, an isolated home, workspace access, no network and read-only Git metadata. Verify dependencies first. Do not assume host pnpm or browser access."
       : "No process-tree shell is available. Tasks requiring children cannot use run_executable. For builds, the installed macOS app supports File → Set Up Local Execution. Continue independent work and report the gap.",
