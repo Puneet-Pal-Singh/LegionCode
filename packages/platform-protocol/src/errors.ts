@@ -89,6 +89,7 @@ const PublicClassificationSchema = z.object({
 const PublicErrorDetailsSchema = z.object({
   providerStatusCode: z.number().int().min(100).max(599).optional(),
   reason: z.enum(["steering_received", "observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale", "github_repository_access_required",
+    "provider_cooldown", "provider_quota", "provider_connection", "provider_payload_too_large", "provider_context_limit",
     "provider_timeout", "provider_invalid_response", "provider_stream_interrupted", "provider_after_tools"]).optional(),
 });
 
@@ -125,8 +126,20 @@ function commandFailureMessage(details: NonNullable<ProtocolError["details"]>): 
 
 function providerFailureMessage(details: NonNullable<ProtocolError["details"]>): string {
   if (details.providerStatusCode === 401 || details.providerStatusCode === 403)
-    return "The provider denied access. Check the Cloud connection and model permissions before continuing.";
+    return "The provider denied access. Check your provider connection and model permissions before continuing.";
   switch (details.reason) {
+    case "provider_cooldown":
+      return typeof details.retryAtMs === "number"
+        ? `The provider asked us to wait. Review completed work and resume after ${new Date(Math.ceil(details.retryAtMs / 1000) * 1000).toUTCString()}.`
+        : "The provider asked us to wait. Review completed work before continuing later.";
+    case "provider_quota":
+      return "The provider quota is exhausted. Check billing or available credits before continuing.";
+    case "provider_connection":
+      return "Could not reach the model provider. Check your connection and review saved edits before continuing.";
+    case "provider_payload_too_large":
+      return "The request exceeds the provider’s size limit. Reduce large attachments or send less data.";
+    case "provider_context_limit":
+      return "The request exceeds the model’s context window. Shorten the conversation or choose a larger context window.";
     case "provider_timeout":
       return "The model request timed out. Review any saved edits before continuing.";
     case "provider_invalid_response":
@@ -174,6 +187,11 @@ export function toPublicProtocolError(
         publicDetails.providerStatusCode = details.data.providerStatusCode;
       if (details.data.reason !== undefined)
         publicDetails.reason = details.data.reason;
+      if (details.data.reason === "provider_cooldown" && (code === "provider_unavailable" || code === "rate_limited")) {
+        const retryAtMs = readErrorData(upstreamDetails, "retryAtMs");
+        if (typeof retryAtMs === "number" && Number.isSafeInteger(retryAtMs) && retryAtMs > 0 && retryAtMs <= 8.64e15)
+          publicDetails.retryAtMs = retryAtMs;
+      }
     }
     if (code === "command_failed" || code === "command_timed_out") {
       const fields = Object.keys(CommandDetails.shape).flatMap((key) => {
@@ -188,7 +206,8 @@ export function toPublicProtocolError(
       message: code === "command_cancelled" && publicDetails.reason === "steering_received"
         ? "Skipped before execution because the user updated the request."
         : code === "command_failed" ? commandFailureMessage(publicDetails)
-        : code === "provider_unavailable" ? providerFailureMessage(publicDetails)
+        : code === "provider_unavailable" || (code === "rate_limited" && publicDetails.reason === "provider_cooldown")
+        ? providerFailureMessage(publicDetails)
         : code === "worker_unavailable" && publicDetails.reason === "mcp_catalog_unavailable"
         ? "Could not load MCP tools. Check the MCP server in Settings and retry in a new turn."
         : code === "policy_denied" && publicDetails.reason === "mcp_selection_stale"
