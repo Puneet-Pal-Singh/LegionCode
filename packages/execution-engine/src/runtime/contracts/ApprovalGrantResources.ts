@@ -79,6 +79,10 @@ export function grantResource(tool: string, input: Record<string, unknown>, exac
 export async function grantKeys(resource: Resource, run: Run, workspaceGrantedAt: string | undefined, revision: number) {
   const scope = [run.userId, run.threadId, run.workspaceId, run.permissionProfileId,
     workspaceGrantedAt ?? run.id, revision ? run.id : null, revision, resource.kind];
-  return Promise.all(resource.targets.map(async target =>
-    `grant:v3:${await digest(JSON.stringify([...scope, target]))}`));
+  const key = async (target: string | null) => `grant:v3:${await digest(JSON.stringify([...scope, target]))}`;
+  // Null cannot alias a file target. Only reviewed replacements are eligible
+  // for this distinct decision, even after a workspace-wide grant is saved.
+  const keys = await Promise.all(resource.targets.map(key));
+  const workspaceEditKey = resource.kind === "replace" ? await key(null) : undefined;
+  return { keys, workspaceEditKey };
 }

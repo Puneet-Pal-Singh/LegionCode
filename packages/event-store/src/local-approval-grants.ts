@@ -12,6 +12,7 @@ export type LocalApprovalGrantQuery = LocalThreadRuntimeScope & {
   permissionProfileId: PermissionProfileId;
   workspaceGrantedAt: string;
   matcherKey: string;
+  workspaceEditKey?: string;
   validAfter: string;
 };
 
@@ -33,16 +34,20 @@ export function hasLocalApprovalGrant(database: Database.Database, scope: LocalA
       AND json_extract(d.event_json, '$.approvalId') = json_extract(r.event_json, '$.approvalId')
     WHERE a.thread_id = ? AND a.workspace_id = ?
       AND json_extract(r.event_json, '$.type') = 'approval.requested'
-      AND EXISTS (SELECT 1 FROM json_each(r.event_json, '$.payload.metadata.grantResourceKeys') WHERE value = ?)
+      AND (
+        (json_extract(d.event_json, '$.payload.grantScope') = 'matching_in_chat'
+          AND EXISTS (SELECT 1 FROM json_each(r.event_json, '$.payload.metadata.grantResourceKeys') WHERE value = ?))
+        OR (json_extract(d.event_json, '$.payload.grantScope') = 'workspace_edits_in_chat'
+          AND json_extract(r.event_json, '$.payload.metadata.grantWorkspaceEditKey') = ?)
+      )
       AND json_extract(r.event_json, '$.payload.metadata.grantWorkspaceGrantedAt') = ?
       AND json_extract(r.event_json, '$.payload.metadata.permissionProfileId') = ?
       AND json_extract(d.event_json, '$.type') = 'approval.decided'
       AND json_extract(d.event_json, '$.payload.status') = 'approved'
-      AND json_extract(d.event_json, '$.payload.grantScope') = 'matching_in_chat'
       AND json_extract(d.event_json, '$.payload.decidedBy') = ?
       AND julianday(json_extract(d.event_json, '$.createdAt')) BETWEEN julianday(?) AND julianday('now')
     ORDER BY d.sequence DESC LIMIT 1
-  `).get(scope.threadId, scope.workspaceId, scope.matcherKey, scope.workspaceGrantedAt,
+  `).get(scope.threadId, scope.workspaceId, scope.matcherKey, scope.workspaceEditKey ?? null, scope.workspaceGrantedAt,
     scope.permissionProfileId, scope.userId, scope.validAfter) as {
       run_id: string; turn_id: string; run_attempt_id: string; admission: string; request: string; decision: string;
     } | undefined;
@@ -59,13 +64,17 @@ export function hasLocalApprovalGrant(database: Database.Database, scope: LocalA
       [request, decision].some(event => event.turnId !== row.turn_id || event.threadId !== run.threadId ||
         event.runAttemptId !== row.run_attempt_id || event.producer.id !== run.workerId)) return false;
   const { metadata, options } = request.payload;
+  const choice = decision.payload.grantScope;
   return Boolean(metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
     metadata.grantWorkspaceId === scope.workspaceId && metadata.grantWorkspaceGrantedAt === scope.workspaceGrantedAt &&
     metadata.permissionProfileId === scope.permissionProfileId && /^grant:v3:[a-f0-9]{64}$/.test(scope.matcherKey) &&
-    Array.isArray(metadata.grantResourceKeys) && metadata.grantResourceKeys.includes(scope.matcherKey) &&
+    ((choice === "matching_in_chat" && Array.isArray(metadata.grantResourceKeys) &&
+      metadata.grantResourceKeys.includes(scope.matcherKey)) ||
+      (choice === "workspace_edits_in_chat" && scope.workspaceEditKey &&
+        metadata.grantWorkspaceEditKey === scope.workspaceEditKey)) &&
     Array.isArray(options) && options.some(option => option && typeof option === "object" &&
-      !Array.isArray(option) && option.id === "allow_matching_in_chat") &&
+      !Array.isArray(option) && option.id === `allow_${choice}`) &&
     decision.itemId === request.itemId && decision.approvalId === request.approvalId &&
     decision.sequence > request.sequence && decision.payload.status === "approved" &&
-    decision.payload.grantScope === "matching_in_chat" && decision.payload.decidedBy === scope.userId);
+    decision.payload.decidedBy === scope.userId);
 }

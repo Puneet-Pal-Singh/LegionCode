@@ -5,6 +5,7 @@ export interface MatchingInChatApprovalGrantQuery {
   readonly threadId: ThreadId;
   readonly workspaceId: WorkspaceId;
   readonly matcherKey: string;
+  readonly workspaceEditKey?: string;
   readonly userId: string;
   readonly validAfter: string;
 }
@@ -22,7 +23,7 @@ export class PostgresLifecycleApprovalGrantReader {
   ): Promise<boolean> {
     const result = await this.client.query<GrantResultRow>(
       HAS_MATCHING_IN_CHAT_GRANT_SQL,
-      [input.threadId, input.workspaceId, input.matcherKey, input.userId, input.validAfter],
+      [input.threadId, input.workspaceId, input.matcherKey, input.userId, input.validAfter, input.workspaceEditKey ?? null],
     );
     return result.rows[0]?.granted === true;
   }
@@ -43,12 +44,17 @@ export const HAS_MATCHING_IN_CHAT_GRANT_SQL = `
     WHERE requested.thread_id = $1
       AND requested.event_type = 'approval.requested'
       AND decided.event_type = 'approval.decided'
-      AND requested.event_json #> '{payload,options}' @> '[{"id":"allow_matching_in_chat"}]'::jsonb
-      AND requested.event_json #> '{payload,metadata,grantResourceKeys}' @> jsonb_build_array($3::text)
+      AND (
+        (decided.event_json #>> '{payload,grantScope}' = 'matching_in_chat'
+          AND requested.event_json #> '{payload,options}' @> '[{"id":"allow_matching_in_chat"}]'::jsonb
+          AND requested.event_json #> '{payload,metadata,grantResourceKeys}' @> jsonb_build_array($3::text))
+        OR (decided.event_json #>> '{payload,grantScope}' = 'workspace_edits_in_chat'
+          AND requested.event_json #> '{payload,options}' @> '[{"id":"allow_workspace_edits_in_chat"}]'::jsonb
+          AND requested.event_json #>> '{payload,metadata,grantWorkspaceEditKey}' = $6)
+      )
       AND decided.event_json #>> '{payload,decidedBy}' = $4
       AND decided.created_at BETWEEN $5::timestamptz AND CURRENT_TIMESTAMP
       AND requested.event_json #>> '{payload,metadata,grantWorkspaceId}' = $2
       AND decided.event_json #>> '{payload,status}' = 'approved'
-      AND decided.event_json #>> '{payload,grantScope}' = 'matching_in_chat'
   ) AS granted
 `;
