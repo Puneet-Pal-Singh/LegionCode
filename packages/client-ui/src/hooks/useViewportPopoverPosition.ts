@@ -1,3 +1,4 @@
+import { layoutRect, layoutScale } from "../layoutGeometry.js";
 import {
   useLayoutEffect,
   useState,
@@ -7,13 +8,13 @@ import {
 
 type PopoverPosition = Omit<CSSProperties, "maxHeight"> & { maxHeight?: number };
 
-/** Visible CSS-pixel bounds in the layout coordinates used by fixed popovers. */
-export function getVisibleViewportBounds() {
+/** Use unscaled bounds for clipping checks, layout bounds for CSS positioning. */
+export function getVisibleViewportBounds(scale = 1) {
   const viewport = window.visualViewport;
-  const left = viewport?.offsetLeft ?? 0;
-  const top = viewport?.offsetTop ?? 0;
-  const width = viewport?.width ?? window.innerWidth;
-  const height = viewport?.height ?? window.innerHeight;
+  const left = (viewport?.offsetLeft ?? 0) / scale;
+  const top = (viewport?.offsetTop ?? 0) / scale;
+  const width = (viewport?.width ?? window.innerWidth) / scale;
+  const height = (viewport?.height ?? window.innerHeight) / scale;
   return { left, top, width, height, right: left + width, bottom: top + height };
 }
 
@@ -54,11 +55,10 @@ export function useViewportPopoverPosition(
     if (!isOpen) return;
     const visualViewport = window.visualViewport;
     const updatePosition = () => {
-      const trigger = triggerRef.current?.getBoundingClientRect();
-      const panel = panelRef.current?.getBoundingClientRect();
-      if (!trigger || !panel) return;
+      if (!triggerRef.current || !panelRef.current) return;
+      const trigger = layoutRect(triggerRef.current);
+      const panel = layoutRect(panelRef.current);
 
-      // VisualViewport dimensions are already CSS pixels, including pinch zoom.
       const {
         left: viewportLeft,
         top: viewportTop,
@@ -66,7 +66,7 @@ export function useViewportPopoverPosition(
         height: viewportHeight,
         right: viewportRight,
         bottom: viewportBottom,
-      } = getVisibleViewportBounds();
+      } = getVisibleViewportBounds(layoutScale());
       const availableWidth = Math.max(0, viewportWidth - viewportPadding * 2);
       const spaceRight = viewportRight - trigger.left - viewportPadding;
       const spaceLeft = trigger.right - viewportLeft - viewportPadding;

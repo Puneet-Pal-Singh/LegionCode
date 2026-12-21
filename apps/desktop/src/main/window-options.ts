@@ -1,4 +1,5 @@
 import type { BrowserWindowConstructorOptions } from "electron";
+import { windowZoomFactor } from "../shared/window-zoom";
 
 export function createWindowOptions(
   preloadPath: string,
@@ -12,6 +13,7 @@ export function createWindowOptions(
     backgroundColor: "#000000",
     webPreferences: {
       preload: preloadPath,
+      zoomFactor: windowZoomFactor(100),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,

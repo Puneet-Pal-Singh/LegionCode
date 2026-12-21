@@ -204,7 +204,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
           {links.slice(0, allSources ? undefined : Math.max(0, limit - images.length)).map(([url, title]) => (
             <SourceLink key={url} url={url} title={title} />
           ))}
-          {error && <p role="status" className="px-2.5 py-1 text-[12px] text-zinc-400">{error}</p>}
+          {error && <p role="status" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">{error}</p>}
           {openAll ? <ShowAll toggle={openAll} /> : count > limit ? (
             <ShowAll expanded={allSources} toggle={() => setAllSources(!allSources)} />
           ) : firstPreview && previews.length === count ? (

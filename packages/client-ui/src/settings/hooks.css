@@ -9,7 +9,7 @@
   gap: .8rem;
 }
 .lc-hooks > header { justify-content: space-between; }
-.lc-hooks > header h3 { font-size: 1.35rem; font-weight: 600; letter-spacing: -.02em; }
+.lc-hooks > header h3 { font-size: var(--lc-text-heading); font-weight: 600; letter-spacing: -.02em; }
 .lc-hooks > header button {
   padding: .5rem;
   border-radius: .5rem;
@@ -28,12 +28,12 @@
   overflow-wrap: anywhere;
 }
 .lc-hook-source > svg, .lc-hook-row summary svg { flex: none; color: var(--lc-color-text-secondary); }
-.lc-hook-source strong, .lc-hook-groups strong { font-size: 1rem; font-weight: 500; }
+.lc-hook-source strong, .lc-hook-groups strong { font-size: var(--lc-text-body); font-weight: 500; }
 .lc-hook-source small, .lc-hook-groups small {
   display: block;
   margin-top: .15rem;
   color: var(--lc-color-text-secondary);
-  font-size: .875rem;
+  font-size: var(--lc-text-meta);
 }
 .lc-hook-source:hover, .lc-hook-row summary:hover, .lc-hooks > header button:hover {
   background: rgb(255 255 255 / 4%);
@@ -59,7 +59,7 @@
   max-width: 40%;
   overflow-wrap: anywhere;
   color: var(--lc-color-text-secondary);
-  font-size: .875rem;
+  font-size: var(--lc-text-meta);
 }
 .lc-hook-row details[open] summary svg:last-child { transform: rotate(90deg); }
 .lc-hook-properties { padding: 1rem; border-top: 1px solid var(--lc-color-border-subtle); }
@@ -67,7 +67,7 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: .5rem 1.25rem;
-  font-size: .875rem;
+  font-size: var(--lc-text-meta);
 }
 .lc-hook-properties dt { color: var(--lc-color-text-secondary); }
 .lc-hook-properties dd { overflow-wrap: anywhere; }

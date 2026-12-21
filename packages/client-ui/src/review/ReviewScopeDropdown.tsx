@@ -116,7 +116,7 @@ export function ReviewScopeDropdown({
                 >
                   <span>{option.label}</span>
                   {option.disabled ? (
-                    <span className="text-[10px] uppercase tracking-wide text-zinc-600">
+                    <span className="text-xs uppercase tracking-wide text-zinc-600">
                       Coming soon
                     </span>
                   ) : isSelected ? (

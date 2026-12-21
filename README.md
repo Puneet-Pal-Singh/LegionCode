@@ -30,6 +30,8 @@ Local work is free. If Desktop finds an older profile, you can associate it with
 
 Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Desktop groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
 
+Web uses the browser’s default scale at 100% zoom. Desktop uses a more compact layout at 100%. On Desktop, press **⌘+** or **⌘−** to zoom in or out. Use **⌘0** or choose **Reset** in the top-right zoom controls to return to 100%. Choose **110%** for the previous Desktop size. On Windows and Linux, use **Ctrl** in place of **⌘**.
+
 During a local server restart, saved chats stay visible. Wait for Desktop to reconnect before opening or changing local chats. If Cloud refresh fails, choose **Retry** in the notification to refresh the list without reloading Desktop.
 
 If a folder fails to open, Desktop shows one notification. Use **Choose folder** to try again or dismiss it to stay in your chat. Desktop checks that it can still access the original project before resuming commands.
@@ -52,7 +54,7 @@ Open the environment summary and select a repository under **Changes** to compar
 
 To continue a Desktop chat in the other location, type `/handoff` and review the selected history. Open the matching project, insert the text into an empty draft and add your next request. This moves conversation context only. Check the branch and working tree separately.
 
-In the model picker, expand **LegionCode** below Favorites to see connected providers. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
+When you open the model picker, connected providers appear under **LegionCode** below Favorites. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
 
 On Web and Desktop, choose **+** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
 

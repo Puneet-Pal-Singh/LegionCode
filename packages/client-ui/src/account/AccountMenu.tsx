@@ -1,3 +1,4 @@
+import { layoutRect, layoutViewport } from "../layoutGeometry.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, BookOpen, ChevronRight, ChevronUp, LifeBuoy, LogOut, MessageSquare, Settings, ShieldCheck } from "lucide-react";
@@ -22,10 +23,11 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
   }
   useLayoutEffect(() => {
     if (!open || !trigger.current) return;
-    const rect = trigger.current.getBoundingClientRect();
-    const width = Math.min(rect.width, window.innerWidth - 24);
-    setPosition({ width, left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)),
-      bottom: Math.max(12, Math.min(window.innerHeight - rect.top + 14, window.innerHeight - 240)) });
+    const rect = layoutRect(trigger.current);
+    const viewport = layoutViewport();
+    const width = Math.min(rect.width, viewport.width - 24);
+    setPosition({ width, left: Math.max(12, Math.min(rect.left, viewport.width - width - 12)),
+      bottom: Math.max(12, Math.min(viewport.height - rect.top + 14, viewport.height - 240)) });
     panel.current?.querySelector("button")?.focus();
   }, [open]);
   useEffect(() => {
@@ -50,7 +52,8 @@ export function AccountMenu({ openSettings }: { openSettings(section: SettingsSe
   const name = profileName(user) || "Account";
   const avatar = <AccountAvatar name={name} />;
   const choose = (section: SettingsSection) => { dismiss(); openSettings(section); };
-  const inline = position.left + position.width + supportWidth + 12 > window.innerWidth || window.innerHeight <= 460;
+  const viewport = open ? layoutViewport() : null;
+  const inline = viewport && (position.left + position.width + supportWidth + 12 > viewport.width || viewport.height <= 460);
   return <>
     <button ref={trigger} type="button" className="lc-account-trigger" aria-expanded={open} aria-haspopup="menu"
       onClick={() => open ? dismiss() : setOpen(true)}>

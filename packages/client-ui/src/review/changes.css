@@ -273,7 +273,7 @@
   justify-content: space-between;
   padding: 4px 13px;
   border-bottom: 1px solid var(--lc-color-border);
-  font-size: 11px;
+  font-size: var(--lc-text-meta);
 }
 .desktop-comparison-results { max-height: min(310px, 48vh); overflow: auto; padding: 4px; }
 .desktop-comparison-results button {

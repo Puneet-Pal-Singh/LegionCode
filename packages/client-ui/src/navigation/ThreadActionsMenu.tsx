@@ -109,7 +109,7 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
     </button>
     {open && createPortal(
       <div id={menuId} ref={panel} role={isMenu ? "menu" : "dialog"} aria-label="Chat actions"
-        className="ui-surface-popover fixed z-[100] overflow-y-auto p-[6px] text-[13px] leading-5"
+        className="ui-surface-popover fixed z-[100] overflow-y-auto p-[6px]"
         style={style}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
@@ -142,10 +142,10 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
             {entry.icon === Archive && web && <hr className="mx-2 my-1 border-zinc-800" />}
             <button type="button" role="menuitem" aria-haspopup={entry.next === "copy" ? "menu" : undefined}
               disabled={busy || Boolean(unavailable && entry.shortcut)} onClick={() => choose(entry)}
-              className="ui-popover-item min-h-[32px]! gap-2 rounded-[6px]! px-2! py-1! text-[13px]! focus-visible:bg-zinc-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-600 disabled:opacity-40">
+              className="ui-popover-item min-h-[32px]! gap-2 rounded-[6px]! px-2! py-1! focus-visible:bg-zinc-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-600 disabled:opacity-40">
               <entry.icon size={15} className="shrink-0 text-zinc-400" aria-hidden />
               <span className="flex-1">{entry.label}</span>
-              {entry.shortcut && <kbd className="font-sans text-[12px] text-zinc-400">{entry.shortcut}</kbd>}
+              {entry.shortcut && <kbd className="font-sans text-xs text-zinc-400">{entry.shortcut}</kbd>}
               {entry.next === "copy" && <ChevronRight size={14} className="text-zinc-400" aria-hidden />}
             </button>
           </div>
@@ -162,7 +162,7 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
             {page === "rename" ? "Rename chat" : page === "share" ? "Share private link" : page === "archive" ? "Archive this chat?" : "Unpin this chat?"}
           </p>
           {page === "rename" && <input aria-label="Chat title" className="ui-input h-[32px] w-full rounded-[6px] px-2" disabled={busy} value={draft} maxLength={80} onChange={event => setDraft(event.target.value)} />}
-          {page === "share" && <p className="text-[12px] leading-4 text-zinc-400">Only someone already signed in to this account can open the link.</p>}
+          {page === "share" && <p className="text-xs leading-snug text-zinc-400">Only someone already signed in to this account can open the link.</p>}
           <div className="flex justify-end gap-1.5 pt-0.5">
             <button type="button" className="min-h-[30px] rounded-[6px] px-2.5 text-zinc-300 hover:bg-zinc-800/70" onClick={() => { close(); trigger.current?.focus(); }}>Cancel</button>
             <button type="submit" className="inline-flex min-h-[30px] items-center gap-1.5 rounded-[6px] bg-zinc-100 px-2.5 font-medium text-zinc-900 hover:bg-white disabled:opacity-40"
@@ -172,7 +172,7 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
             </button>
           </div>
         </form>}
-        {(error || unavailable) && <p className="px-2 py-1.5 text-[12px] leading-4 text-zinc-300 [overflow-wrap:anywhere]" role="alert">{error || unavailable}</p>}
+        {(error || unavailable) && <p className="px-2 py-1.5 text-xs leading-snug text-zinc-300 [overflow-wrap:anywhere]" role="alert">{error || unavailable}</p>}
       </div>, document.body)}
   </>;
 }

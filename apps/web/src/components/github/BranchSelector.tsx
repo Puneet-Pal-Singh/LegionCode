@@ -2,7 +2,7 @@ import { useCallback, useMemo, useRef, useState, type CSSProperties, type RefObj
 import { createPortal } from "react-dom";
 import { ChevronDown, GitBranch } from "lucide-react";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss";
-import { WorkspacePickerPanel, cn, composerWorkspaceChipClass, useViewportPopoverPosition } from "@legioncode/client-ui";
+import { WorkspacePickerPanel, workspacePickerPosition, cn, composerWorkspaceChipClass, useViewportPopoverPosition } from "@legioncode/client-ui";
 
 export interface BranchSelectorBranch {
   name: string;
@@ -36,9 +36,7 @@ export function BranchSelector({
   const inside = useMemo(() => [panel], []);
   const close = useCallback(() => setIsOpen(false), []);
   useOutsideDismiss(trigger, isOpen, close, { additionalRefs: inside, escapeFocusRef: trigger });
-  const style = useViewportPopoverPosition(isOpen, trigger, panel, {
-    placement, align: "auto", preferredWidth: 320, minWidth: 252, gap: 5, keepTriggerVisible: true, minSpaceBelow: 200,
-  });
+  const style = useViewportPopoverPosition(isOpen, trigger, panel, { ...workspacePickerPosition, placement });
   return (
     <>
       <button
@@ -57,6 +55,7 @@ export function BranchSelector({
       </button>
       {isOpen && createPortal(
         <BranchSelectorPanel
+          className="lc-composer-picker"
           panelRef={panel}
           style={style}
           currentBranch={currentBranch}

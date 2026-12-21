@@ -7,6 +7,7 @@ import {
   ClientShellLoading,
   ChatErrorNotice,
   WorkspaceFrame,
+  layoutViewport,
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
   type AppServerEnvironmentSnapshot, createSetupLaunch, type SetupChat,
 } from "@legioncode/client-ui";
@@ -90,7 +91,7 @@ const HOSTED_ENVIRONMENT: AppServerEnvironmentSnapshot = {
 };
 
 function getInitialRightSidebarWidth(): number {
-  return getInitialSharedRightSidebarWidth(window.innerWidth);
+  return getInitialSharedRightSidebarWidth(layoutViewport().width);
 }
 
 /**
@@ -103,7 +104,7 @@ function RedirectToAgents({ target }: { target: string }) {
   }, [target]);
 
   return (
-    <div className="flex h-screen w-screen items-center justify-center bg-black text-sm text-zinc-500">
+    <div className="flex h-full w-full items-center justify-center bg-black text-sm text-zinc-500">
       Opening LegionCode agents...
     </div>
   );
@@ -947,7 +948,6 @@ function AppContent() {
       environment={environment.status === "ready" ? undefined : environment}
     >
       <WorkspaceFrame
-        className="web-workspace-frame"
         inspector={hostedContext && activeSession?.repository && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
           client: hostedContext.client, account: hostedContext.userId, sessionId: activeSession.id,
           repository: activeSession.repository,

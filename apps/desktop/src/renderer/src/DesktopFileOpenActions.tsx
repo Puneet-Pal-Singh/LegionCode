@@ -43,7 +43,7 @@ export function DesktopFileOpenActions({ file, computer }: { file: Omit<DesktopO
   if (computer) {
     const action = "flex min-h-9 items-center gap-3 rounded-lg px-2 hover:bg-white/[0.07] disabled:opacity-50";
     return (
-      <div ref={menu} className="-mx-2 text-[length:var(--lc-text-meta)] text-neutral-200"
+      <div ref={menu} className="-mx-2 text-[length:var(--lc-text-body)] text-neutral-200"
         onKeyDown={event => {
           if (open && event.key === "Escape") {
             event.preventDefault();
