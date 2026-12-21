@@ -49,7 +49,7 @@ import {
 } from "./changedFiles.js";
 import type { ChatInterfaceEntry } from "./chatEntries.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
-import { ChevronDown, Folder } from "lucide-react";
+import { ChevronDown, Cloud, Folder } from "lucide-react";
 
 export interface ChatInterfaceViewProps {
   summaryActive?: boolean;
@@ -67,6 +67,7 @@ export interface ChatInterfaceViewProps {
   };
   onNoProject?: () => void;
   showProjectChip?: boolean;
+  cloudSetup?: boolean;
   projectName?: string;
   onProjectClick?: () => void;
   projectUnavailableReason?: string;
@@ -161,6 +162,7 @@ export const ChatInterfaceView = forwardRef<
       >
         {props.showHeroComposer ? (
           <HeroComposer
+            cloudSetup={props.cloudSetup}
             projectName={props.projectName}
             onNoProject={props.onNoProject}
             onProjectClick={props.onProjectClick}
@@ -604,6 +606,7 @@ function TerminalMessage(
 
 export function HeroComposer({
   children,
+  cloudSetup,
   projectName,
   renderProjectTrigger,
   onProjectClick,
@@ -612,6 +615,7 @@ export function HeroComposer({
   showProjectChip = true,
 }: {
   children: ReactNode;
+  cloudSetup?: boolean;
   projectName?: string;
   renderProjectTrigger?: ComposerWorkspaceBarProps["renderProjectTrigger"];
   onProjectClick?: () => void;
@@ -635,11 +639,15 @@ export function HeroComposer({
   return (
     <div className="lc-composer-hero mx-auto flex min-h-full min-w-0 w-full lc-chat-width justify-center">
       <div className="min-w-0 w-full">
-        <h1 className="lc-composer-hero-heading text-center">
+        {cloudSetup ? <div className="mb-6 text-center">
+          <Cloud className="mx-auto mb-4 rounded-2xl bg-sky-500/15 p-3 text-sky-400" size={64} strokeWidth={1.4} />
+          <h1 className="text-2xl font-medium tracking-tight">Cloud environment setup</h1>
+          <p className="mx-auto mt-2 max-w-md text-sm text-zinc-400">Review and send the request to inspect the checkout and propose a reusable install script.</p>
+        </div> : <h1 className="lc-composer-hero-heading text-center">
           What should we build{projectName ? " in " : "?"}
           {renderProjectTrigger && projectTrigger ? renderProjectTrigger(projectTrigger) : projectTrigger}
-        </h1>
-        {projectName && onNoProject && <div className="-mt-2 mb-4 text-center text-sm text-zinc-400">
+        </h1>}
+        {!cloudSetup && projectName && onNoProject && <div className="-mt-2 mb-4 text-center text-sm text-zinc-400">
           or <button type="button" className="hover:text-zinc-100" onClick={onNoProject}>start without a project</button>
         </div>}
         {projectName && showProjectChip ? (

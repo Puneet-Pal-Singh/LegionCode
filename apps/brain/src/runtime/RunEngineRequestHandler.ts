@@ -1556,7 +1556,9 @@ export class RunEngineRequestHandler {
           // this attempt's checkout and execution ownership until that body drains.
           const executionResponse = await runtimeRunner.execute({
             input: effectivePayload.input,
-            messages: effectivePayload.messages as CoreMessage[],
+            messages: resources.cloudContext
+              ? [{ role: "user", content: resources.cloudContext }, ...effectivePayload.messages as CoreMessage[]]
+              : effectivePayload.messages as CoreMessage[],
             tools: effectivePayload.tools,
             lifecycleEvents: this.lifecycleStore,
             hookOrchestration,

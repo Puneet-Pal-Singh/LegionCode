@@ -37,6 +37,7 @@ interface RuntimeExecutionResources {
   readonly artifacts?: ReturnType<typeof createEditArtifactCoordinator>;
   readonly checkoutLifecycle?: TaskCheckoutRunLifecycle;
   readonly checkoutId?: string;
+  readonly cloudContext?: string;
   readonly hooks?: ProductionHookOrchestrator;
 }
 
@@ -300,10 +301,11 @@ async function prepareOwnedRuntimeResources(
     }, attemptSignal);
     return {
       agent: dependencies.agent,
+      cloudContext: prepared?.context,
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
         ...dependencies.runEngineDeps,
-        workspaceBootstrapper: !native ? prepared ?? dependencies.runEngineDeps.workspaceBootstrapper : {
+        workspaceBootstrapper: !native ? prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper : {
           async bootstrap({ runId: requestedRunId, repositoryContext }) {
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||
               repositoryContext.repo?.toLowerCase() !== repoName || repositoryContext.branch !== selected.branch ||

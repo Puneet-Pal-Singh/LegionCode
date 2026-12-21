@@ -528,23 +528,23 @@ export function ChatInterface({
   // its persisted project fixed; AgentSetup owns the draft-preserving picker.
   const projectUnavailableReason = "Start a new task to change projects.";
   const questionVisible = !mutationUnavailableReason && !pendingApproval && hasPendingQuestion(lifecycleProjection);
-  const environmentControl = conversationScope?.workspaceId && !questionVisible ? (
-    <CloudEnvironments project={{ client: questionClient, workspaceId: conversationScope.workspaceId,
-      scopeKey: JSON.stringify([sessionId, runId, conversationScope.threadId]) }}
-      composer={{ input, messages, onChange: handleInputChangeWrapper, disabled: Boolean(workspaceControlsDisabledReason) }} />
-  ) : null;
+  const environments = conversationScope?.workspaceId && !questionVisible ? {
+    project: { client: questionClient, workspaceId: conversationScope.workspaceId,
+      scopeKey: JSON.stringify([sessionId, runId, conversationScope.threadId]) },
+    composer: { input, messages, onChange: handleInputChangeWrapper, disabled: Boolean(workspaceControlsDisabledReason) },
+  } : undefined;
   const renderComposerControls = (layout: ComposerLayout) => (
     <>
     {questionVisible && <QuestionDock client={questionClient}
       onStop={activeRunLoading ? () => { if (isMutationAllowed()) stop(); } : undefined}
       projection={lifecycleProjection} canRespond={isMutationAllowed} />}
-    {layout !== "hero" && environmentControl}
+    {layout !== "hero" && environments && <CloudEnvironments {...environments} />}
     <ChatComposerControls
       questionVisible={questionVisible}
       layout={layout}
       workspaceBar={layout === "hero" ? (
         <WebComposerWorkspaceBar
-          branchControl={environmentControl}
+          environments={environments}
           scopeKey={JSON.stringify([
             sessionId,
             runId,

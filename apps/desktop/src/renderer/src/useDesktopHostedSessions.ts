@@ -43,6 +43,7 @@ interface Snapshot {
   readonly navigationError: string | null;
 }
 export interface HostedSessionCreationInput {
+  readonly setupSessionId?: string;
   readonly title?: string;
   readonly mode?: string;
   readonly workspace?: { readonly workspaceId: string; readonly repositoryFullName: string };
@@ -300,13 +301,13 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     if (!workspace) return Promise.reject(new Error("Choose a hosted repository before creating a cloud task."));
     const title = input.title?.trim() || "New task";
     const mode = input.mode?.trim() ?? "build";
-    if (existing && (existing.request.title !== title || existing.request.mode !== mode ||
+    if (existing && ((input.setupSessionId && input.setupSessionId !== existing.request.sessionId) || existing.request.title !== title || existing.request.mode !== mode ||
         existing.request.workspaceId !== workspace.workspaceId || existing.request.repository !== workspace.repositoryFullName)) {
       return Promise.reject(new Error("Reload or retry the unchanged pending cloud task before creating another."));
     }
     return sendCreation(existing ?? {
       owner, navigation: navigation.current,
-      request: Object.freeze({ sessionId: crypto.randomUUID(), runId: `run_${crypto.randomUUID().replaceAll("-", "")}`,
+      request: Object.freeze({ sessionId: input.setupSessionId ?? crypto.randomUUID(), runId: `run_${crypto.randomUUID().replaceAll("-", "")}`,
         workspaceId: workspace.workspaceId, repository: workspace.repositoryFullName, title, mode }),
       promise: null,
     });

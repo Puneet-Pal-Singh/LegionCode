@@ -15,9 +15,8 @@ import { useGitHubTree } from "../layout/workspace/useGitHubTree";
 import { useFileLoader } from "../layout/workspace/useFileLoader";
 import type { FileExplorerHandle } from "../FileExplorer";
 import {
-  CloudEnvironments,
   type EnvironmentProject,
-  ConversationHero,
+  CloudEnvironments, ConversationHero,
   useChatImageAttachmentDraft,
   type ChatSubmitAttachments,
   ProjectChooser,
@@ -80,6 +79,7 @@ export function AgentSetup({
   const mode = sessionMode ?? setupMode;
   const starting = useRef(false);
   const [task, setTask] = useState(initialDraft?.task ?? "");
+  const cloudSetup = task.startsWith("Cloud environment setup · ");
   const imageDraft = useChatImageAttachmentDraft(
     true,
     initialDraft?.imageAttachments,
@@ -145,10 +145,10 @@ export function AgentSetup({
           <ProjectChooser
             key={projectScope}
             currentProject={projects.includes(repo?.full_name ?? "") ? repo?.full_name : repo?.name}
-            projects={projects.map(id => ({ id, label: id.split("/").at(-1) || id }))}
+            projects={projects.map(id => ({ id, label: id.split("/").at(-1) || id, detail: id.includes("/") ? id.split("/")[0] : undefined }))}
             onSelect={(project) => onProjectSelect?.(project, currentDraft())}
             onNewProject={() => onRepoClick?.(currentDraft())}
-            onNoProject={() => onNoProject?.(currentDraft())}
+            onNoProject={onNoProject && (() => onNoProject(currentDraft()))}
           >
             {trigger}
           </ProjectChooser>
@@ -171,12 +171,13 @@ export function AgentSetup({
         transition={{ duration: 0.3 }}
       >
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
-          <ConversationHero
+          <ConversationHero cloudSetup={cloudSetup}
             projectName={repo?.name}
             onNoProject={onNoProject && (() => onNoProject(currentDraft()))}
             showProjectChip={false}
             renderProjectTrigger={renderProjectTrigger}
           >
+            {cloudSetup && environmentProject && <CloudEnvironments project={environmentProject} composer={{ input: task, onChange: setTask }} />}
             <WebChatInputBar
               layout="hero"
               requireProvider
@@ -199,13 +200,8 @@ export function AgentSetup({
                   scopeKey={projectScope}
                   projectName={repo?.name}
                   renderProjectTrigger={renderProjectTrigger}
-                  branchControl={hasRepositoryContext ? (
-                    <>
-                      <ChatBranchSelector onBranchSelect={onBranchSelect} />
-                      {environmentProject && <CloudEnvironments project={environmentProject}
-                        composer={{ input: task, onChange: setTask }} />}
-                    </>
-                  ) : null}
+                  environments={environmentProject ? { project: environmentProject, composer: { input: task, onChange: setTask } } : undefined}
+                  branchControl={hasRepositoryContext ? <ChatBranchSelector onBranchSelect={onBranchSelect} /> : null}
                 />
               }
             />

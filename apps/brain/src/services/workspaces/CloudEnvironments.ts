@@ -26,6 +26,10 @@ async function readCatalog(env: Env, userId: string) {
   return { bucket, key, etag: object?.etag, catalog };
 }
 
+export function chatSnapshotKey(userId: string, sessionId: string) {
+  return "cloud-environments/" + encodeURIComponent(userId) + "/chats/" + encodeURIComponent(sessionId) + ".json";
+}
+
 export async function readCloudEnvironments(env: Env, userId: string) {
   return (await readCatalog(env, userId)).catalog;
 }
@@ -66,12 +70,25 @@ export async function changeCloudEnvironment(
     }
     if (existing) {
       if (change.action === "publish") throw conflict("Reload before building a filesystem snapshot.");
+      if (change.action === "setup") {
+        if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before setup.");
+        // Pin a clean checkout for this setup chat alone. Never run a proposed installer here.
+        const snapshot = await buildEnvironment(env, userId, { ...draft, installScript: "", startInstructions: "" }, branch);
+        const sameRevision = (await bucket.head(key))?.etag === etag;
+        const written = sameRevision && await bucket.put(chatSnapshotKey(userId, change.sessionId), JSON.stringify(snapshot),
+          { onlyIf: { etagDoesNotMatch: "*" } });
+        if (!written) {
+          await bucket.delete(archivePrefix(userId) + snapshot.id + ".tar.zst");
+          throw conflict("The draft changed or that chat already has a checkout. Reload to create a new setup chat.");
+        }
+        return catalog;
+      }
       if (change.action === "build") {
         if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before building.");
         const snapshot = await buildEnvironment(env, userId, draft, branch);
         candidate = archivePrefix(userId) + snapshot.id + ".tar.zst";
         existing.published = draft;
-        existing.snapshot = snapshot;
+        existing.snapshot = { ...snapshot, startInstructions: draft.startInstructions };
         for (const [repo, id] of Object.entries(defaults)) if (id === existing.id && repo !== primaryId) delete defaults[repo];
       } else existing.draft = draft;
     } else {

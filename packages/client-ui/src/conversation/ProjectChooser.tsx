@@ -11,13 +11,13 @@ import {
   type RefAttributes,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, Folder, Box, FolderOpen, FolderPlus, Github, Link, Search } from "lucide-react";
+import { Check, Folder, X, FolderOpen, Plus, Github, Link, Search } from "lucide-react";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 
 interface ProjectChooserProps {
   currentProject?: string;
-  projects: readonly { id: string; label: string }[];
+  projects: readonly { id: string; label: string; detail?: string }[];
   onSelect: (project: string) => void;
   onNewProject: () => void;
   onClone?: () => void;
@@ -45,7 +45,7 @@ export function ProjectChooser({
   const close = useCallback(() => setIsOpen(false), []);
   const insideRefs = useMemo(() => [panelRef], []);
   const panelStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
-    align: "auto", placement: "auto", preferredWidth: 288,
+    align: "auto", placement: "above", preferredWidth: 312, minWidth: 252, gap: 5, keepTriggerVisible: true,
   });
   // The shared dismissal owner also guards Escape during IME composition and
   // restores the trigger without reclaiming focus after an outside click.
@@ -59,12 +59,13 @@ export function ProjectChooser({
       panelRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
     (firstControl ?? panelRef.current)?.focus({ preventScroll: true });
   }, [isOpen, panelStyle.visibility]);
+  const row = "flex min-h-[32px] w-full items-center gap-[9px] rounded-full px-[11px] text-left text-[1rem] text-zinc-200 hover:bg-white/[0.08] focus-visible:bg-white/10 focus-visible:outline-none";
   const visibleProjects = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     return projects
-      .filter((project) => project.label.toLowerCase().includes(normalizedQuery))
-      .sort((left, right) => left.label.localeCompare(right.label));
-  }, [projects, query]);
+      .filter((project) => project.label.toLowerCase().includes(normalizedQuery) || project.detail?.toLowerCase().includes(normalizedQuery))
+      .sort((left, right) => Number(right.id === currentProject) - Number(left.id === currentProject));
+  }, [projects, query, currentProject]);
 
 
   const choose = (action: () => void) => {
@@ -100,26 +101,33 @@ export function ProjectChooser({
           role="dialog"
           aria-label="Choose project"
           tabIndex={-1}
-          className="ui-surface-popover fixed z-50 overflow-y-auto p-2"
+          className="fixed z-[80] flex flex-col overflow-y-auto rounded-[20px] border border-white/10 bg-[#222]/95 p-[7px] shadow-2xl backdrop-blur-xl"
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return;
+            const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+            if (event.key === "Enter" && event.target === searchRef.current && visibleProjects[0]) {
+              event.preventDefault();
+              buttons[0]?.click();
+            } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+              const next = event.key === "ArrowDown" ? index + 1 : index === -1 ? buttons.length - 1 : index - 1;
+              (buttons[next] ?? searchRef.current)?.focus();
+            }
+          }}
           style={panelStyle}
         >
-            <label className="flex h-10 items-center gap-2 border-b border-zinc-800 px-2 text-zinc-400">
+            <label className="mx-[10px] flex h-[36px] shrink-0 items-center gap-[9px] border-b border-white/10 pb-1 text-zinc-400">
               <Search size={16} aria-hidden="true" />
               <input
                 ref={searchRef}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search projects"
-                className="min-w-0 flex-1 bg-transparent text-sm text-zinc-100 outline-none placeholder:text-zinc-500"
+                aria-label="Search projects" placeholder="Search projects"
+                className="min-w-0 flex-1 bg-transparent text-[1rem] text-zinc-100 outline-none placeholder:text-zinc-400"
               />
             </label>
-          <div className="max-h-64 overflow-y-auto py-1">
-            {onNoProject && !query.trim() && <button type="button" onClick={() => choose(onNoProject)}
-              className="ui-popover-item gap-2" aria-pressed={!currentProject}>
-              <Box size={16} /> No project
-              <span className="ml-auto text-xs text-zinc-400">Session</span>
-              {!currentProject && <Check size={16} />}
-            </button>}
+          <div className="my-1 max-h-[224px] min-h-[34px] overflow-y-auto overscroll-contain">
             {visibleProjects.length === 0 ? (
               <p className="px-2 py-3 text-xs text-zinc-400">
                 {projects.length === 0
@@ -132,29 +140,37 @@ export function ProjectChooser({
                 key={project.id}
                 type="button"
                 onClick={() => choose(() => onSelect(project.id))}
-                className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-zinc-200 hover:bg-zinc-800/70"
+                className={row}
+                aria-pressed={project.id === currentProject}
               >
                 <Folder size={16} className="shrink-0 text-zinc-400" />
                 <span className="min-w-0 flex-1 truncate">
                   {project.label}
                 </span>
+                {project.detail && (
+                  <span className="max-w-[42%] truncate text-zinc-400">{project.detail}</span>
+                )}
                 {project.id === currentProject ? (
                   <Check size={16} aria-label="Selected" />
                 ) : null}
               </button>
             ))}
           </div>
-          <div className="border-t border-zinc-800 pt-1">
+          <div className="shrink-0 before:mx-[10px] before:mb-1 before:block before:border-t before:border-white/10">
             {([
-              [FolderPlus, "Create new project", onNewProject],
+              [Plus, "New project", onNewProject],
               [Github, "GitHub repository", onGitHub],
               [Link, "Clone from URL", onClone],
               [FolderOpen, "Open from folder", onOpenFolder],
             ] as const).map(([Icon, label, action]) => action && (
-              <button key={label} type="button" onClick={() => choose(action)} className="ui-popover-item gap-2">
+              <button key={label} type="button" onClick={() => choose(action)} className={row}>
                 <Icon size={16} className="text-zinc-400" /> {label}
               </button>
             ))}
+            {onNoProject && <button type="button" className={row} onClick={() => choose(onNoProject)} aria-pressed={!currentProject}>
+              <X size={16} aria-hidden /> Don’t work in a project
+              {!currentProject && <Check size={16} className="ml-auto" aria-label="Selected" />}
+            </button>}
           </div>
         </div>, document.body,
       ) : null}

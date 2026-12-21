@@ -1,7 +1,7 @@
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
-  ConversationHero, EnvironmentSummaryMenu, PickerModal,
+  type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
@@ -222,11 +222,22 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
   const openSources = () => setSourcesOpen("new-project");
   useEffect(() => setSourcesOpen(false), [active, accountKey]);
+  const openSetup = async ({ sessionId, title, prompt, repository }: SetupChat) => {
+    if (!workspaceId) throw new Error("Choose a Cloud project first.");
+    const created = await sessions.createSession({ setupSessionId: sessionId, title,
+      workspace: { workspaceId, repositoryFullName: repository } });
+    const key = draftKeyFor(created.id, workspaceId);
+    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt } }));
+    closeSettings();
+  };
   const renderEnvironment = (locked = false, messages?: readonly { role: string; content: string }[]) => active && workspaceClient && workspaceId &&
     <CloudEnvironments project={{ client: workspaceClient, workspaceId, scopeKey: viewKey }}
       composer={{ input: draft.input, messages, onChange: input => changeDraft({ input }),
         disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) }} />;
   const renderWorkspaceBar = (locked = false) => <ComposerWorkspaceBar scopeKey={viewKey}
+    environments={active && workspaceClient && workspaceId ? { project: { client: workspaceClient, workspaceId, scopeKey: viewKey, openSetup },
+      composer: { input: draft.input, onChange: input => changeDraft({ input }),
+        disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) } } : undefined}
     branchControl={<>{active && project && metadataClient && !sessions.pendingCreation && !sessions.mutating &&
       <DesktopBranchPicker key={welcomeComposerKey} branch={project.selectedBranch}
         load={async () => {
@@ -235,7 +246,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         }}
         onSelect={selectedBranch => navigate(() => void perform(() => sessions.selectWorkspace({
           repository: { owner: project.repository.owner, name: project.repository.name }, selectedBranch,
-        })))} />}{renderEnvironment(locked)}</>}
+        })))} />}</>}
     renderProjectTrigger={trigger => (
       <ProjectChooser key={viewKey} currentProject={workspaceId ?? undefined}
         projects={sessions.workspaces.filter(item => item.workspace.status === "active")
@@ -300,7 +311,18 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           pullRequestUnavailableReason="Open the task to see its pull requests."
           onOpenSettings={(section = "general") => { closeCompactSidebar(); setSettings(section); }}
           onClose={() => setSidebarOpen(false)} />}
-        topBar={<WorkspaceTopBar projectName={workspaceId ? projectName ?? null : null} title={session?.title ?? "New thread"} actions={<>
+        topBar={<WorkspaceTopBar projectName={workspaceId ? projectName ?? null : null} title={session?.title ?? "New thread"}
+          threadActions={active && actualSession ? {
+            id: actualSession.id, platform: "desktop", pinned: Boolean(actualSession.pinnedAt),
+            unavailable: sessions.mutating ? "Wait for the current cloud change to finish." : undefined,
+            rename: async title => { await sessions.renameSession(actualSession.id, title); },
+            togglePin: async () => {
+              if (actualSession.pinnedAt) await sessions.unpinSession(actualSession.id);
+              else await sessions.pinSession(actualSession.id);
+            },
+            archive: async () => { await sessions.archiveSession(actualSession.id); },
+          } : undefined}
+          actions={<>
           {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
             location={{ kind: "cloud", name: sessions.workspaces.find(entry => entry.workspace.id === workspaceId)?.workspace.name.trim()
               || session.repository || "Cloud" }}
@@ -341,7 +363,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
               client={workspaceClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
               savedReviewCustody={savedReviewCustody}
-              active={active} projectName={projectName} onControllerReady={observe}
+              cloudSetup={draft.input.startsWith("Cloud environment setup · ")} active={active} projectName={projectName} onControllerReady={observe}
               onAcceptedDraft={(outgoing) => {
                 if (current.current.accountKey !== accountKey) return;
                 settleAcceptedDraft(outgoing);
@@ -356,7 +378,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   ? "Your kept message is ready to send." : "The last message's delivery is not confirmed."}
                   remediation="Retry only the unchanged message, or reload its saved status."
                   actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
-                {layout !== "hero" && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop), controller.canonicalMessages)}
+                {(layout !== "hero" || draft.input.startsWith("Cloud environment setup · ")) && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop), controller.canonicalMessages)}
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
                   workspaceBar={layout === "hero" ? renderWorkspaceBar(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop)) : undefined}
@@ -418,7 +440,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           await sessions.reload();
         }} />
     </PickerModal> : null}
-    <DesktopHostedSettingsDialog open={active && settings !== null} active={active}
+    <DesktopHostedSettingsDialog openSetup={openSetup} open={active && settings !== null} active={active}
       onClose={closeSettings} provider={provider.provider} hostedAccount={account}
       client={metadataClient} workspaceClient={workspaceClient} workspaceId={workspaceId}
       initialSection={settings ?? "general"}

@@ -16,6 +16,8 @@ import {
   GitMerge,
   GitPullRequest,
   Activity,
+  LoaderCircle,
+  MessageCircle,
   MoreHorizontal,
   Pencil,
   Pause,
@@ -30,6 +32,7 @@ import {
 import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem } from "@legioncode/sdk";
+import { ThreadActionsMenu } from "./ThreadActionsMenu.js";
 import type { SidebarActivitySection } from "./useThreadSidebarActivity.js";
 
 export interface ThreadSidebarEntry {
@@ -43,11 +46,14 @@ type SidebarAction = "archive" | "unpin";
 
 export interface ThreadSidebarGroupProps {
   label: string;
+  chatLinks?: ReadonlyMap<string, string | undefined>;
+  projectButtonRef?: (element: HTMLButtonElement | null) => void;
   workspaceSelectionId?: WorkspaceSelectionId;
   expanded?: boolean;
   onToggle?: () => void;
   placement?: "local" | "hosted" | null;
   showWorkspaceLabel?: boolean;
+  pinnedGroup?: boolean;
   localMachineName?: string;
   activitySection?: SidebarActivitySection;
   activityReviewPendingId?: string | null;
@@ -187,7 +193,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
   return (
     <section role="group" className="space-y-0.5" aria-label={props.label}>
       {workspaceSelectionId && props.onToggle ? (
-      <div className="group/project grid h-9 grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg transition hover:bg-zinc-800/35">
+      <div className="group/project grid h-11 grid-cols-[minmax(0,1fr)_auto] items-center rounded-lg transition hover:bg-zinc-800/35">
         {isRenaming && workspaceSelectionId && props.onRenameWorkspace ? (
           <input
             autoFocus
@@ -217,13 +223,14 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
         ) : (
           <button
             type="button"
+            ref={props.projectButtonRef}
             onClick={props.onToggle}
-            className="grid h-9 min-w-0 grid-cols-[2rem_minmax(0,1fr)] items-center rounded-lg text-left text-zinc-500 transition hover:text-zinc-200"
+            className="grid h-11 min-w-0 grid-cols-[2.75rem_minmax(0,1fr)] items-center rounded-xl text-left text-zinc-300 transition hover:text-zinc-200"
             aria-expanded={props.expanded}
             aria-label={`Toggle ${props.label}`}
           >
-            <span className="flex size-8 items-center justify-center"><FolderIcon size={16} aria-hidden="true" /></span>
-            <span className="min-w-0 flex-1 truncate text-[length:var(--lc-text-body)] font-normal text-zinc-200">{props.label}</span>
+            <span className="flex items-center justify-center"><FolderIcon size={18} strokeWidth={1.7} aria-hidden="true" /></span>
+            <span className="min-w-0 flex-1 truncate text-[length:var(--lc-text-body)] font-normal text-zinc-300">{props.label}</span>
           </button>
         )}
 
@@ -284,6 +291,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                     <ThreadSidebarRow
                       key={item.selectionId}
                       item={item}
+                      pinnedGroup={props.pinnedGroup}
                       workspaceLabel={workspaceLabel}
                       relativeTime={getRelativeTime(activityTime ?? item.updatedAt)}
                       showWorkspaceLabel={props.showWorkspaceLabel ?? !workspaceSelectionId}
@@ -296,6 +304,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       confirming={confirming}
                       onFocus={props.onFocus}
                       onKeyDown={props.onKeyDown}
+                      chatLinks={props.chatLinks}
                       onSelect={props.onSelect}
                       previewSelectionId={props.previewSelectionId}
                       onPreviewOpen={props.onPreviewOpen}
@@ -324,7 +333,9 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                 <button
                   type="button"
                   onClick={props.onShowMore}
-                  className={`mt-0.5 flex min-h-10 items-center gap-1.5 ${(props.showWorkspaceLabel ?? !workspaceSelectionId) ? "pl-2" : "pl-8"} pr-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:text-zinc-200`}
+                  className={`mt-0.5 flex items-center gap-1.5 pr-2 font-normal text-zinc-400 transition-colors hover:text-zinc-200 ${props.activitySection || props.archived
+                    ? "min-h-10 pl-2 text-[length:var(--lc-text-meta)]"
+                    : "min-h-11 pl-11 text-[length:var(--lc-text-body)]"}`}
                 >
                   <span>Show more</span>
                   <ChevronDown size={13} aria-hidden="true" />
@@ -339,10 +350,12 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
 }
 
 interface ThreadSidebarRowProps {
+  chatLinks?: ThreadSidebarGroupProps["chatLinks"];
   item: ThreadSidebarItem;
   workspaceLabel: string;
   relativeTime: string;
   showWorkspaceLabel: boolean;
+  pinnedGroup?: boolean;
   localMachineName?: string;
   activitySection?: SidebarActivitySection;
   activityReviewInProgress: boolean;
@@ -375,10 +388,12 @@ interface ThreadSidebarRowProps {
 }
 
 function ThreadSidebarRow({
+  chatLinks,
   item,
   workspaceLabel,
   relativeTime,
   showWorkspaceLabel,
+  pinnedGroup,
   localMachineName,
   activitySection,
   activityReviewInProgress,
@@ -423,7 +438,8 @@ function ThreadSidebarRow({
   const [renameDraft, setRenameDraft] = useState(item.title);
   const [isRenamePending, setIsRenamePending] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
-  const isDetailsOpen = previewSelectionId === item.selectionId;
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const isDetailsOpen = !actionsOpen && previewSelectionId === item.selectionId;
   const [detailsPosition, setDetailsPosition] = useState<{ left: number; top: number } | null>(null);
   const detailsId = `thread-details-${item.selectionId}`;
   const metadataId = `thread-row-metadata-${item.selectionId}`;
@@ -615,7 +631,8 @@ function ThreadSidebarRow({
   const activityAction = item.activityRun?.id ? onSettle ?? onRestore : undefined;
   const ActivityActionIcon = onSettle ? Check : RotateCcw;
   const activityActionLabel = onSettle ? "Settle" : "Move to Done";
-  const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(onArchive));
+  const moreActions = chatLinks && !archived && !activitySection;
+  const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(moreActions || onArchive));
   const compact = !activitySection || compactRows;
   const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
   const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-2.5";
@@ -627,6 +644,16 @@ function ThreadSidebarRow({
   // Opening a failed turn clears the notification, never the underlying result.
   const datedFailure = outcome === "failed" && (item.activityRun?.outcome === "failed" || item.activityRun?.isTerminal);
   const status = datedFailure && (!item.isUnread || item.isSelected) ? "idle" : outcome;
+  const projectRow = !activitySection && !archived;
+  const visual = STATUS_VISUALS[status];
+  const StatusGlyph = status === "running" ? LoaderCircle : visual?.icon;
+  const showGlyph = projectRow && status !== "completed" && Boolean(StatusGlyph);
+  const layout = projectRow ? "min-h-11 items-center rounded-xl" : compact
+    ? "min-h-10 items-center gap-2 rounded-lg py-1.5" : "flex-col gap-1 rounded-lg py-3";
+  const indent = pinnedGroup ? "pl-0" : showWorkspaceLabel ? "pl-2" : projectRow ? "pl-11" : "pl-8";
+  const appearance = item.isSelected
+    ? projectRow ? "bg-white/[0.09] text-zinc-50" : "bg-zinc-800/55 text-zinc-100"
+    : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100";
   const accessibleStatus = status === "waiting_for_approval" ? "awaiting approval"
     : status === "needs_input" ? "awaiting your answer"
     : status === "failed" ? "failed"
@@ -635,7 +662,7 @@ function ThreadSidebarRow({
   return (
     <li
       ref={rowRef}
-      className="group relative"
+      className={actionsOpen ? "group relative rounded-xl bg-white/10" : "group relative"}
       onMouseEnter={keepPreviewOpen}
       onMouseLeave={handlePreviewMouseLeave}
       onFocusCapture={() => {
@@ -678,7 +705,7 @@ function ThreadSidebarRow({
           onKeyDown(event, index, item);
         }}
         onClick={() => onSelect(item.selectionId)}
-        className={`relative flex w-full ${compact ? "min-h-10 items-center gap-2 py-1.5" : "flex-col gap-1 py-3"} rounded-lg pr-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500 ${showWorkspaceLabel ? "pl-2" : "pl-8"} ${item.isSelected ? "bg-zinc-800/55 text-zinc-100" : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100"}`}
+        className={`relative flex w-full pr-2 text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500 ${layout} ${indent} ${appearance}`}
       >
         {!compact && (
           <span className="flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400">
@@ -688,6 +715,7 @@ function ThreadSidebarRow({
               className={`shrink-0 text-right tabular-nums transition-opacity ${passiveVisibility}`}>{relativeTime}</span>
           </span>
         )}
+        {pinnedGroup && <span className="grid w-11 shrink-0 place-items-center"><MessageCircle size={17} aria-hidden /></span>}
         <span className={`truncate text-[length:var(--lc-text-body)] font-normal leading-6 ${compact ? "min-w-0 flex-1" : "w-full"}`}>
           {item.title}
         </span>
@@ -698,7 +726,10 @@ function ThreadSidebarRow({
           {status !== "completed" && <StatusIndicator status={status} activity={Boolean(activitySection)} />}
           {compact && <span>{relativeTime}</span>}
         </span>
-        {compact ? (
+        {projectRow ? (
+          <span aria-hidden className={confirming ? "w-32 shrink-0" : actionSlots ? "shrink-0 group-hover:min-w-16 group-focus-within:min-w-16" : "shrink-0"}
+            style={confirming ? undefined : { width: (indicatorSlots + Number(showGlyph)) * 20 }} />
+        ) : compact ? (
           <span
             aria-hidden="true"
             style={{ minWidth: actionGutter, paddingRight: indicatorSlots * 20 }}
@@ -711,6 +742,9 @@ function ThreadSidebarRow({
         <div
           className={`absolute ${compact ? overlayPosition : "top-3.5"} flex items-center justify-end gap-1 transition-opacity right-2 ${passiveVisibility}`}
         >
+            {showGlyph && StatusGlyph && <span title={visual?.label} aria-hidden>
+              <StatusGlyph size={15} className={status === "running" ? "animate-spin text-zinc-300 motion-reduce:animate-none" : visual?.className} />
+            </span>}
             {unread && !datedFailure ? (
               <span className="inline-flex size-4 items-center justify-center" aria-label="Unread activity" title="Unread activity">
                 <span className="size-2 rounded-full bg-sky-400" />
@@ -725,7 +759,7 @@ function ThreadSidebarRow({
       </button>
 
       {!confirming && actionSlots > 0 ? (
-        <div className={`absolute ${overlayPosition} flex items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 ${activityAction ? "right-7" : "right-1"}`}>
+        <div className={`absolute ${overlayPosition} flex items-center gap-0.5 ${actionsOpen ? "opacity-100" : "opacity-0"} transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 ${activityAction ? "right-7" : "right-1"}`}>
           {!archived && pinAction ? (
             <button
               type="button"
@@ -739,7 +773,15 @@ function ThreadSidebarRow({
               <PinActionIcon size={14} aria-hidden="true" />
             </button>
           ) : null}
-          {archived && onUnarchive ? (
+          {moreActions ? (
+            <ThreadActionsMenu sidebar title={item.title} onToggle={setActionsOpen} actions={{
+              id: item.selectionId, platform: "web", pinned: item.isPinned,
+              unavailable: mutationUnavailableReason, link: chatLinks.get(item.selectionId),
+              rename: onRenameSession ? title => onRenameSession(item.selectionId, title) : undefined,
+              togglePin: pinAction ? () => pinAction(item.selectionId) : undefined,
+              archive: onArchive ? () => onArchive(item.selectionId) : undefined,
+            }} />
+          ) : archived && onUnarchive ? (
             <button
               type="button"
               data-testid="task-archive-action"

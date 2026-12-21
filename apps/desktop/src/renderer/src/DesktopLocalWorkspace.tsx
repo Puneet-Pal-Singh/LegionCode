@@ -28,6 +28,7 @@ import type {
   WorkspaceSelection,
 } from "../../shared/desktop-api";
 import { DesktopLocalPublicationReplySchema, type DesktopLocalPublicationScope } from "../../shared/local-publication";
+import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { DesktopSidebar } from "./DesktopSidebar";
 import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
@@ -927,6 +928,17 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   useEffect(() => {
     if (!canBrowseWorktrees) setWorktreePickerScope(null);
   }, [canBrowseWorktrees]);
+  // A local grant never authorizes Cloud. Bind only the unique hosted
+  // repository match that switching location would actually open.
+  const cloudBinding = navigation.cloud.binding;
+  const cloudWorkspace = active && navigation.lists.selectedLocal
+    ? navigation.lists.localToCloud.get(navigation.lists.selectedLocal) : undefined;
+  const environments = useMemo(() => cloudBinding && cloudWorkspace && build ? {
+    project: {
+      workspaceId: cloudWorkspace, scopeKey: JSON.stringify([cloudBinding, cloudWorkspace]),
+      client: createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version }),
+    },
+  } : undefined, [cloudBinding, cloudWorkspace, build]);
   if (!build || !environment) {
     return <ClientShellLoading label="Loading Desktop" />;
   }
@@ -954,6 +966,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     },
   } : undefined;
   const projectChoices = {
+    environments,
     branchPicker,
     onNoProject: () => {
       if (!active || projectChangeUnavailableReason || creatingThread.current || workspaceCommand.current) return;
@@ -1076,6 +1089,13 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           topBar={
             <WorkspaceTopBar
               title={selectedThread?.activeLeafItemId || selectedThread?.activeRunId || selectedThread?.lastTerminalTurnId ? selectedThread.title : "New thread"}
+              threadActions={active && selectedThread && (selectedThread.activeLeafItemId || selectedThread.activeRunId || selectedThread.lastTerminalTurnId) ? {
+                id: selectedThread.id, platform: "desktop", pinned: Boolean(selectedThread.pinnedAt),
+                unavailable: threadMutationUnavailableReason(selectedThread.id),
+                rename: title => renameThread(selectedThread.id, title),
+                togglePin: selectedThread.archivedAt ? undefined : () => setThreadPinned(selectedThread.id, !selectedThread.pinnedAt),
+                archive: selectedThread.archivedAt ? undefined : () => archiveThread(selectedThread.id),
+              } : undefined}
               projectName={!projectless && !projects.intent ? workspace?.displayName ?? null : null}
               actions={<>
                 {environmentSummary(() => {

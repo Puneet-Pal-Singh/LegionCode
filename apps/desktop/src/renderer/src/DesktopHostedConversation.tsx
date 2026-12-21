@@ -102,6 +102,7 @@ export interface DesktopHostedConversationProps {
   readonly canFinishSubmission?: (sessionId: string, draftId: string) => boolean;
   readonly active: boolean;
   readonly projectName?: string;
+  readonly cloudSetup?: boolean;
   readonly renderComposer: (context: DesktopHostedComposerContext) => ReactNode;
   readonly onReviewTurn?: (turn: DesktopHostedReviewTurn) => void;
   readonly onLatestSavedReview?: (turn: DesktopHostedReviewTurn | null) => void;
@@ -116,7 +117,7 @@ export interface DesktopHostedConversationProps {
 
 /** Hosted transport/controller bindings only; shared components own the presentation. */
 export function DesktopHostedConversation({
-  client, binding, session, runId, enabled = true, active, projectName, canFinishSubmission,
+  client, binding, session, runId, enabled = true, active, projectName, cloudSetup, canFinishSubmission,
   renderComposer, onReviewTurn, onLatestSavedReview, onControllerReady, onAcceptedDraft, onSessionRefresh, onPullRequestPublished, inputQueueCustody, savedReviewCustody,
 }: DesktopHostedConversationProps) {
   const controller = useHostedNativeConversation({ client, binding, session, runId, enabled, canFinishSubmission });
@@ -389,7 +390,7 @@ export function DesktopHostedConversation({
     runAttemptId={controller.scope?.runAttemptId ?? null}
     showHeroComposer={showHeroComposer}
     showProjectChip={false}
-    projectName={projectName}
+    cloudSetup={cloudSetup} projectName={projectName}
     showSessionPlaceholder={controller.loading && !controller.historyReady}
     placeholderError={controller.historyError ? {
       message: controller.historyError, remediation: "Read this cloud task's saved history before continuing.",

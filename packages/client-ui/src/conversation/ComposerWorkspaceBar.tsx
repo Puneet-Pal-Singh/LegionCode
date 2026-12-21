@@ -1,4 +1,5 @@
-import { Check, ChevronDown, Cloud, Folder, Folders, LaptopMinimal, type LucideIcon } from "lucide-react";
+import { CloudEnvironments, type EnvironmentControls } from "../workspace/CloudEnvironments.js";
+import { Check, ChevronDown, ChevronRight, Search, Cloud, Folder, Folders, LaptopMinimal, type LucideIcon } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactElement, type ReactNode } from "react";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
@@ -22,21 +23,21 @@ export interface ComposerWorkspaceBarProps {
   placement: Placement;
   placementOptions: readonly { value: Placement; unavailableReason?: string }[];
   onPlacementChange?: (placement: Placement) => void | Promise<void>;
-  cloudEnvironment?: WorkspaceChip;
+  environments?: EnvironmentControls;
   onWorktrees?: () => void;
   branchControl?: ReactNode;
   disabledReason?: string;
 }
 
 const PLACEMENT_LABELS: Record<Placement, string> = {
-  local: "This device",
+  local: "This computer",
   cloud: "Cloud",
 };
 export const composerWorkspaceChipClass = "inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-lg px-2 text-base text-zinc-400 transition hover:bg-white/5 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:cursor-not-allowed disabled:opacity-50";
 
 /** Shared presentation only. Hosts own selection, command delivery and error notices. */
 export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JSX.Element {
-  const { scopeKey, project, placement, placementOptions, cloudEnvironment, disabledReason } = props;
+  const { scopeKey, project, placement, placementOptions, disabledReason } = props;
   const latest = useRef(props);
   latest.current = props;
   const [openScope, setOpenScope] = useState<string | null>(null);
@@ -46,10 +47,32 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const menuId = useId();
   const placementReasonId = useId();
   const isOpen = openScope === scopeKey && !disabledReason;
-  const closeMenu = useCallback(() => setOpenScope(null), []);
+  const [choice, setChoice] = useState<{ scope: string; name: string }>();
+  const [search, setSearch] = useState("");
+  const [submenu, setSubmenu] = useState(false);
+  const environments = props.environments;
+  const showCloud = () => {
+    setSubmenu(true);
+    requestAnimationFrame(() => panelRef.current?.querySelector<HTMLButtonElement>('[aria-label="Cloud environments"] button')?.focus());
+  };
+  const projectClient = environments?.project.client;
+  const workspaceId = environments?.project.workspaceId;
+  useEffect(() => {
+    if (!projectClient || !workspaceId || isOpen) return;
+    let active = true;
+    void projectClient.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true }).then(({ catalog, repository }) => {
+      if (!active || !repository.providerRepoId) return;
+      const id = catalog?.defaults?.[repository.providerRepoId];
+      const name = catalog?.environments.find(item => item.id === id)?.published?.name;
+      setChoice(name ? { scope: scopeKey, name } : undefined);
+    }, () => { if (active) setChoice(undefined); });
+    return () => { active = false; };
+  }, [scopeKey, projectClient, workspaceId, isOpen]);
+  const label = choice?.scope === scopeKey ? choice.name : undefined;
+  const closeMenu = useCallback(() => { setOpenScope(null); setSearch(""); setSubmenu(false); }, []);
   const insideRefs = useMemo(() => [panelRef], []);
   const menuStyle = useViewportPopoverPosition(isOpen, triggerRef, panelRef, {
-    align: "auto", placement: "auto", preferredWidth: 264,
+    align: "auto", placement: "above", keepTriggerVisible: true, preferredWidth: environments && submenu ? 608 : 280,
   });
   useOutsideDismiss(rootRef, isOpen, closeMenu, {
     additionalRefs: insideRefs,
@@ -70,9 +93,9 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
     if (latest.current.scopeKey === scopeKey && !triggerRef.current?.disabled)
       triggerRef.current?.focus({ preventScroll: true });
   };
-  const openChip = (kind: "project" | "cloudEnvironment") => {
+  const openProject = () => {
     const current = latest.current;
-    const chip = current[kind];
+    const chip = current.project;
     if (current.scopeKey !== scopeKey || current.disabledReason || chip?.unavailableReason || !chip?.onOpen) return;
     closeMenu();
     void chip.onOpen();
@@ -87,6 +110,17 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   };
   const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (shouldIgnoreGlobalKeyDown(event.nativeEvent)) return;
+    if (environments && event.key === "ArrowRight" && !submenu) {
+      event.preventDefault();
+      showCloud();
+      return;
+    }
+    if (event.key === "ArrowLeft" && submenu) {
+      event.preventDefault();
+      setSubmenu(false);
+      panelRef.current?.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')?.focus();
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -97,7 +131,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       closeAndRestoreFocus();
       return;
     }
-    const items = Array.from(panelRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+    const items = Array.from(panelRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []).filter(item => !item.closest('[hidden]'));
     if (items.length === 0) return;
     const index = items.findIndex((item) => item === document.activeElement);
     const next = event.key === "ArrowDown" ? (index + 1) % items.length
@@ -110,8 +144,6 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   };
   const projectReason = disabledReason ?? project.unavailableReason ??
     (!project.onOpen && !props.renderProjectTrigger ? "Project selection is unavailable in this session." : undefined);
-  const cloudReason = disabledReason ?? cloudEnvironment?.unavailableReason ??
-    (!cloudEnvironment?.onOpen ? "Cloud environment selection is unavailable in this session." : undefined);
   const placementReason = disabledReason ??
     (placementOptions.length === 0 ? "Execution locations are unavailable in this session." : undefined);
   const PlacementIcon = placement === "local" ? LaptopMinimal : Cloud;
@@ -119,14 +151,11 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
 
   return (
     <div ref={rootRef} role="group" className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5" aria-label="Workspace and execution location">
-      <WorkspaceChipButton icon={Folder} label={project.label} actionLabel="Choose project" reason={projectReason}
-        renderTrigger={props.renderProjectTrigger}
-        onClick={props.renderProjectTrigger ? closeMenu : () => openChip("project")} />
       {placementReason ? <span id={placementReasonId} className="sr-only">{placementReason}</span> : null}
       <button
         ref={triggerRef}
         type="button"
-        className={composerWorkspaceChipClass}
+        className={composerWorkspaceChipClass + " aria-expanded:bg-white/10 aria-expanded:text-zinc-100"}
         disabled={Boolean(placementReason)}
         title={placementReason ?? `Work in ${labelFor(placement)}`}
         aria-label={`Work in ${labelFor(placement)}`}
@@ -144,17 +173,22 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
         }}
       >
         <PlacementIcon size={14} className="shrink-0" aria-hidden="true" />
-        <span className="min-w-0 max-w-64 truncate">{labelFor(placement)}</span>
+        <span className="min-w-0 max-w-64 truncate">{placement === "cloud" && label ? label : labelFor(placement)}</span>
         <ChevronDown size={13} className="shrink-0 text-zinc-500" aria-hidden="true" />
       </button>
-      {placement === "cloud" && cloudEnvironment ? (
-        <WorkspaceChipButton icon={Cloud} label={cloudEnvironment.label} actionLabel="Choose cloud environment" reason={cloudReason} onClick={() => openChip("cloudEnvironment")} />
-      ) : null}
+      <WorkspaceChipButton icon={Folder} label={project.label} actionLabel="Choose project" reason={projectReason}
+        renderTrigger={props.renderProjectTrigger}
+        onClick={props.renderProjectTrigger ? closeMenu : openProject} />
       {props.branchControl}
       {isOpen && typeof document !== "undefined" ? createPortal(
         <div ref={panelRef} id={menuId} role="menu" aria-label="Work in" tabIndex={-1}
-          className="ui-surface-popover fixed z-50 overflow-y-auto p-1.5" style={menuStyle} onKeyDown={handleMenuKeyDown}>
-          {placementOptions.map((option) => {
+          className="fixed z-50 grid items-end gap-1 overflow-y-auto sm:grid-flow-col sm:auto-cols-fr" style={menuStyle} onKeyDown={handleMenuKeyDown}>
+          <div className="ui-surface-popover min-w-0 p-1.5">
+          <label className="mx-2 mb-1 flex items-center gap-2 border-b border-white/10 py-2 text-zinc-400">
+            <Search size={15} /><input type="search" className="min-w-0 flex-1 bg-transparent text-sm outline-none" placeholder="Work in" aria-label="Search locations"
+              value={search} onChange={e => setSearch(e.target.value)} />
+          </label>
+          {placementOptions.filter(option => labelFor(option.value).toLowerCase().includes(search.trim().toLowerCase())).map((option) => {
             const selected = option.value === placement;
             const reason = option.unavailableReason ??
               (!selected && !props.onPlacementChange ? "This location is unavailable in this session." : undefined);
@@ -162,11 +196,19 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
             return (
               <button key={option.value} type="button" role="menuitemradio" aria-checked={selected}
                 disabled={Boolean(reason)} title={reason ?? (option.value === "local" ? props.localMachine?.name : undefined)}
-                onClick={() => selectPlacement(option.value)}
-                className="ui-popover-item min-h-10 gap-2 disabled:cursor-not-allowed disabled:opacity-50">
+                aria-haspopup={option.value === "cloud" && environments ? "menu" : undefined}
+                aria-expanded={option.value === "cloud" && environments ? submenu : undefined}
+                onPointerEnter={() => setSubmenu(option.value === "cloud" && !reason && Boolean(environments))}
+                onClick={() => {
+                  if (option.value === "cloud" && environments) showCloud();
+                  else selectPlacement(option.value);
+                }}
+                className="ui-popover-item min-h-10 gap-2 aria-expanded:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50">
                 <Icon size={15} className="shrink-0 text-zinc-400" aria-hidden="true" />
-                <span className="min-w-0 flex-1 truncate text-left">{option.value === "local" ? "Local device" : "Cloud"}</span>
-                {selected ? <Check size={15} className="shrink-0 text-zinc-300" aria-hidden="true" /> : null}
+                <span className="min-w-0 flex-1 truncate text-left">{labelFor(option.value)}
+                  {option.value === "cloud" && environments && <span className="ml-1 text-zinc-400">{label ?? "Default environment"}</span>}</span>
+                {option.value === "cloud" && environments && <ChevronRight size={15} />}
+                {selected && !(environments && option.value === "cloud") ? <Check size={15} className="shrink-0 text-zinc-300" aria-hidden="true" /> : null}
               </button>
             );
           })}
@@ -179,6 +221,16 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
             <button type="button" role="menuitemradio" aria-checked="true" className="ui-popover-item gap-2"
               onClick={closeMenu}><Folder size={15} /> Current checkout <Check size={15} className="ml-auto" /></button>
           </>}
+          </div>
+          {environments && <div hidden={!submenu} style={{ display: submenu ? undefined : "none" }} className="ui-surface-popover min-w-0 p-1.5">
+            <CloudEnvironments {...environments} onLabel={name => setChoice({ scope: scopeKey, name })} menu={name => {
+              if (name) {
+                setChoice({ scope: scopeKey, name });
+                if (placement === "local") return selectPlacement("cloud");
+              }
+              closeAndRestoreFocus();
+            }} />
+          </div>}
         </div>, document.body,
       ) : null}
     </div>
@@ -195,7 +247,7 @@ function WorkspaceChipButton({ icon: Icon, label, actionLabel, reason, onClick, 
 }): React.JSX.Element {
   const reasonId = useId();
   const trigger = (
-    <button type="button" className={composerWorkspaceChipClass} disabled={Boolean(reason)} title={reason ?? label}
+    <button type="button" className={composerWorkspaceChipClass + " aria-expanded:rounded-full aria-expanded:bg-white/10 aria-expanded:text-zinc-100"} disabled={Boolean(reason)} title={reason ?? label}
       aria-label={`${actionLabel}: ${label}`} aria-describedby={reason ? reasonId : undefined} onClick={onClick}>
       <Icon size={14} className="shrink-0 text-zinc-400" aria-hidden="true" />
       <span className="min-w-0 max-w-64 truncate">{label}</span>

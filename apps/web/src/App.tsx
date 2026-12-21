@@ -7,7 +7,7 @@ import {
   ChatErrorNotice,
   WorkspaceFrame,
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
-  type AppServerEnvironmentSnapshot,
+  type AppServerEnvironmentSnapshot, type SetupChat,
 } from "@legioncode/client-ui";
 import { SessionSubmissionContext } from "./hooks/chat/SessionSubmissionContext";
 import { useSessionManager } from "./hooks/useSessionManager";
@@ -333,6 +333,7 @@ function AppContent() {
     null,
   );
   const [panelTarget, setPanelTarget] = useState<HTMLDivElement | null>(null);
+  const summaryRequestId = useRef(0);
   const [summaryActionRequest, setSummaryActionRequest] = useState<{
     sessionId: string;
     id: number;
@@ -423,7 +424,13 @@ function AppContent() {
   const settingsProject = hostedContext && handshake?.environmentId && workspaceSelectionIsResolved &&
     !workspaceSelectionError && harnessWorkspace.success && harnessWorkspace.data === providerScopeWorkspaceId
     ? { client: hostedContext.client, workspaceId: harnessWorkspace.data,
-        scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection }
+        scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection,
+        openSetup: async ({ sessionId, title, prompt, repository }: SetupChat) => {
+          inheritComposerSelection(sessionId);
+          setSetupDrafts(current => ({ ...current, [sessionId]: { task: prompt, imageAttachments: [] } }));
+          await createSession(title, repository, undefined, providerScopeWorkspaceId ?? undefined, sessionId);
+          setIsSettingsDialogOpen(false);
+        } }
     : undefined;
   const setupSession = useSetupPreferenceScope(
     isAuthenticated ? authenticatedUserId : undefined,
@@ -800,7 +807,7 @@ function AppContent() {
             ? () =>
                 setSummaryActionRequest({
                   sessionId: activeSession.id,
-                  id: Date.now(),
+                  id: ++summaryRequestId.current,
                   action: "sources",
                 })
             : undefined,
@@ -818,14 +825,14 @@ function AppContent() {
     setIsGitReviewOpen(false);
     setGitReviewSessionId(null);
     setIsRightSidebarOpen(true);
-    if (activeSession) setSummaryActionRequest({ sessionId: activeSession.id, id: Date.now(), action: "changes" });
+    if (activeSession) setSummaryActionRequest({ sessionId: activeSession.id, id: ++summaryRequestId.current, action: "changes" });
   };
 
   const handleToggleRightSidebar = () => {
     setIsRightSidebarOpen((previous) => !previous);
   };
 
-  const handleSelectSession = (sessionId: string) => {
+  const handleSelectSession = useCallback((sessionId: string) => {
     if (sessionId !== activeSessionId) {
       setIsGitReviewOpen(false);
       setGitReviewSessionId(null);
@@ -833,7 +840,23 @@ function AppContent() {
     setActiveSessionId(sessionId);
     void acknowledgeSession(sessionId);
     if (isCompact) setIsSidebarOpen(false);
-  };
+  }, [acknowledgeSession, activeSessionId, isCompact, setActiveSessionId, setIsGitReviewOpen, setGitReviewSessionId, setIsSidebarOpen]);
+
+  const [missingLinkedChat, setMissingLinkedChat] = useState(false);
+  useEffect(() => {
+    if (!verifiedUserId || sessionHydrationStatus !== "ready") return;
+    const openLink = () => {
+      if (!location.hash.startsWith("#chat=")) return;
+      const requested = new URLSearchParams(location.hash.slice(1)).get("chat");
+      const target = sessions.find(item => item.id === requested && !item.archivedAt && isSessionPersistenceReady(item.persistenceStatus));
+      history.replaceState(history.state, "", location.pathname + location.search);
+      setMissingLinkedChat(!target);
+      if (target) handleSelectSession(target.id);
+    };
+    openLink();
+    window.addEventListener("hashchange", openLink);
+    return () => window.removeEventListener("hashchange", openLink);
+  }, [verifiedUserId, sessions, sessionHydrationStatus, handleSelectSession]);
 
   /**
    * Handle repository selection from RepoPicker
@@ -1006,6 +1029,10 @@ function AppContent() {
                 </button>
               </div>
             ) : null}
+            {missingLinkedChat && <div className="lc-account-alert" role="alert">
+              This chat is unavailable in this account.
+              <button onClick={() => setMissingLinkedChat(false)}>Dismiss</button>
+            </div>}
             <TopNavBar
               isRightSidebarOpen={panel.visible}
               onToggleRightSidebar={handleToggleRightSidebar}
