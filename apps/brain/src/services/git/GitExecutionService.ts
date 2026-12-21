@@ -1,4 +1,4 @@
-import { decryptToken } from "@legioncode/github-bridge";
+import { decryptToken, PullRequestStateError } from "@legioncode/github-bridge";
 import type { AppServerRequest } from "@legioncode/app-server/protocol";
 import type {
   DiffContent,
@@ -583,8 +583,11 @@ function mapGitExecutionError(error: unknown, operation: GitOperationName): GitE
     }
   }
   if (operation === "createBranch") return new GitExecutionError(400, "BRANCH_CREATION_FAILED", "LegionCode could not create or switch to that branch. Try a different branch name or refresh the workspace.", false);
-  if (operation === "push") return new GitExecutionError(500, "PUSH_FAILED", "LegionCode could not push this branch to GitHub. Reconnect GitHub or retry the push.", false);
-  if (operation === "createPullRequest") return new GitExecutionError(500, "PR_CREATION_FAILED", "LegionCode could not create a pull request from this workspace state. Refresh the repo binding or retry after a successful push.", false);
+  if (operation === "push") return new GitExecutionError(500, "PUSH_FAILED", "Push was not confirmed. Compare the remote branch with the local commit before retrying.", false);
+  if (operation === "createPullRequest") {
+    if (error instanceof PullRequestStateError) return new GitExecutionError(409, "PR_CREATION_FAILED", error.message, false);
+    return new GitExecutionError(500, "PR_CREATION_FAILED", "PR creation could not be confirmed. Verify GitHub access, branch state and existing PRs.", false);
+  }
   if (isGitExecutionContractError(message)) return new GitExecutionError(502, "GIT_EXECUTION_CONTRACT_ERROR", "Brain and the secure runtime disagreed on the git execution contract. Refresh and retry.", true);
   if (isTransientGitServiceError(message)) return new GitExecutionError(503, "GIT_SERVICE_UNAVAILABLE", "Git service is temporarily unavailable. Please retry in a few seconds.", true);
   return new GitExecutionError(500, "GIT_OPERATION_FAILED", message, false);

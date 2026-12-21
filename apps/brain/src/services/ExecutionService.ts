@@ -1,5 +1,5 @@
 import { Env } from "../types/ai";
-import { decryptToken, GitHubAPIClient } from "@legioncode/github-bridge";
+import { decryptToken, GitHubAPIClient, PullRequestStateError } from "@legioncode/github-bridge";
 import {
   sanitizeLogPayload,
   sanitizeUnknownError,
@@ -699,9 +699,9 @@ export class ExecutionService {
       return {
         success: false,
         error:
-          error instanceof Error
+          error instanceof PullRequestStateError
             ? error.message
-            : "Failed to create pull request.",
+            : "PR creation could not be confirmed. Verify GitHub access, branch state and existing PRs.",
       };
     }
   }

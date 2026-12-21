@@ -22,6 +22,7 @@ export {
 export {
   GitHubAPIClient,
   GitHubAPIError,
+  PullRequestStateError,
   type GitHubEmail,
   type Repository,
   type Branch,
