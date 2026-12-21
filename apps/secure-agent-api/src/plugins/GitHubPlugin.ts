@@ -1,3 +1,4 @@
+import { pullRequestReadiness, readinessQuery } from "./PullRequestReadiness";
 import { z } from "zod";
 import type { Sandbox } from "../ports/Sandbox";
 import type { IPlugin, LogCallback, PluginResult } from "../interfaces/types";
@@ -46,10 +47,6 @@ const GitHubPayloadSchema = z.object({
 });
 
 type GitHubPayload = z.infer<typeof GitHubPayloadSchema>;
-
-interface GitHubRequestInit {
-  method?: "GET";
-}
 
 export class GitHubPlugin implements IPlugin {
   name = "github";
@@ -413,6 +410,15 @@ export class GitHubPlugin implements IPlugin {
 
     const page = payload.page ?? 1;
     const perPage = 20;
+    const readiness = page === 1
+      ? await this.requestGitHub<unknown>(token, "/graphql", {
+          query: readinessQuery,
+          variables: { owner: payload.owner, repo: payload.repo, number },
+        }).then(
+          (data) => pullRequestReadiness(data, headSha, readString(toRecord(pr.base)?.sha)),
+          () => ({ coverage: "Review and required context data unavailable. Verify separately." }),
+        )
+      : undefined;
     const checks = await this.requestGitHub<{
       total_count?: unknown;
       check_runs?: unknown;
@@ -448,7 +454,8 @@ export class GitHubPlugin implements IPlugin {
         page,
         nextPage: hasMore && page < 20 ? page + 1 : null,
         truncated: hasMore,
-        coverage: "Check runs only. Required status contexts and review decisions are separate.",
+        readiness,
+        coverage: "Check runs for this head. See page one for required contexts and review state. Missing required checks can still block merging.",
 
         totalCount:
           typeof checks.total_count === "number"
@@ -630,7 +637,7 @@ export class GitHubPlugin implements IPlugin {
   private async requestGitHub<T>(
     token: string,
     path: string,
-    init: GitHubRequestInit = {},
+    graph?: { query: typeof readinessQuery; variables: { owner: string; repo: string; number: number } },
   ): Promise<T> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
@@ -639,9 +646,12 @@ export class GitHubPlugin implements IPlugin {
     let response: Response;
     try {
       response = await fetch(`https://api.github.com${path}`, {
-        method: init.method ?? "GET",
+        method: graph ? "POST" : "GET",
+        redirect: "error",
+        ...(graph && { body: JSON.stringify(graph) }),
         signal: controller.signal,
         headers: {
+          ...(graph && { "Content-Type": "application/json" }),
           Authorization: `Bearer ${token}`,
           Accept: "application/vnd.github+json",
           "User-Agent": "LegionCode-GitHub-Connector/0.1.0",
@@ -679,7 +689,6 @@ export class GitHubPlugin implements IPlugin {
   private async requestGitHubText(
     token: string,
     path: string,
-    init: GitHubRequestInit = {},
   ): Promise<string> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
@@ -688,7 +697,7 @@ export class GitHubPlugin implements IPlugin {
     let response: Response;
     try {
       response = await fetch(`https://api.github.com${path}`, {
-        method: init.method ?? "GET",
+        method: "GET",
         signal: controller.signal,
         headers: {
           Authorization: `Bearer ${token}`,

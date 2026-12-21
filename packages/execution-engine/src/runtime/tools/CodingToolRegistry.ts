@@ -1151,7 +1151,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "github_pr_checks_get",
     title: "Get PR Checks",
-    description: "Read CI for the current PR head. Follow nextPage and verify headSha across pages. Required checks and reviews must be confirmed separately.",
+    description: "Read CI for the current PR head. Follow nextPage and verify headSha across pages. Page one also reports required contexts and review state when available. Never infer readiness from missing checks.",
     inputSchema: githubChecksSchema,
     permission: REMOTE_READ_PERMISSION,
     sandboxClass: "network",

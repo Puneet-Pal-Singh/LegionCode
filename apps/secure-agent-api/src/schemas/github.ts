@@ -84,7 +84,7 @@ export const GitHubTools: ToolDefinition[] = [
   },
   {
     name: "github_pr_checks_get",
-    description: "Get check runs for a pull request head commit.",
+    description: "Get PR head check runs and inspect required contexts and review state on page one.",
     parameters: {
       type: "object",
       properties: {
