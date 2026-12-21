@@ -12,6 +12,7 @@ import {
   LifecycleEventSchema,
   LifecycleTransitionError,
   type LifecycleEvent,
+  type UsageCostSnapshot,
   type Run,
   type Turn,
   type ResumeWorkspaceUnavailableReason,
@@ -695,6 +696,10 @@ export class RuntimeKernel {
       let dispatchedContext = queuedContext ?? await refreshContext();
       let previewId: ProviderStepItemId | undefined;
       const providerInput = {
+        onIntermediateUsage: async (usage: UsageCostSnapshot) => {
+          prepared.executionSignal.throwIfAborted();
+          await prepared.lifecycle.updateUsage(usage);
+        },
         onVisibleDelta: (delta: string) => {
           previewId ??= ItemIdSchema.parse(`itm_${turn.id.slice(4)}_preview_${++previewNumber}`);
           return prepared.lifecycle.appendPreview(previewId, delta, prepared.executionSignal);
