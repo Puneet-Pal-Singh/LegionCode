@@ -1151,6 +1151,7 @@ function AppContent() {
                         sessionId={activeSession.id}
                       >
                         <AgentSetup
+                          environmentProject={settingsProject}
                           draftRef={setupDraftReaderRef}
                           sessionId={activeSessionId}
                           productMode={productMode}
@@ -1207,6 +1208,7 @@ function AppContent() {
                   sessionId={setupSession.id}
                 >
                   <AgentSetup
+                    environmentProject={settingsProject}
                     draftRef={setupDraftReaderRef}
                     sessionId={setupSession.id}
                     productMode={setupProductMode}

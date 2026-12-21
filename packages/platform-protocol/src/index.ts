@@ -655,6 +655,10 @@ export {
 } from "./hosted-sessions.js";
 
 export {
+  CloudEnvironmentCatalogSchema,
+  type CloudEnvironmentDefinition,
+  type CloudEnvironmentCatalog,
+  type CloudEnvironmentChange,
   HostedWorkspaceConfigurationReadRequestSchema,
   HostedWorkspaceConfigurationUpdateRequestSchema,
   HostedWorkspaceConfigurationSchema,
