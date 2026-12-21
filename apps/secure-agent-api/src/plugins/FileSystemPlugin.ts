@@ -137,7 +137,7 @@ export class FileSystemPlugin implements IPlugin {
     const startedAt = Date.now();
     try {
       const toolboxContext = readToolboxCommandContext(payload, context);
-      if (!context?.borrowedLease && !toolboxContext.nativeCommands) throw new Error("Native workspace ownership is required");
+      if (!context?.borrowedLease && !toolboxContext.nativeCommands && !toolboxContext.cloudFiles) throw new Error("Native workspace ownership is required");
       const validation = FileSystemPayloadSchema.safeParse(payload);
       if (!validation.success) return {
         success: false, failure: { kind: "invalid_input" }, error: "Check the filesystem tool arguments.",
@@ -154,7 +154,11 @@ export class FileSystemPlugin implements IPlugin {
       if (toolboxContext.borrowedLease && parsedPayload.action !== "list_files" && parsedPayload.action !== "read_file") {
         throw new Error("Borrowed checkouts only permit file listing and reading");
       }
-      const prepared = toolboxContext.borrowedLease ? undefined : await runSafeCommand(
+      const files = toolboxContext.cloudFiles;
+      if (files && parsedPayload.action !== "edit_file" && parsedPayload.action !== "write_file" && parsedPayload.action !== "multi_edit") {
+        return await cloudFileOperation(files, parsedPayload);
+      }
+      const prepared = toolboxContext.borrowedLease || files ? undefined : await runSafeCommand(
         sandbox,
         withToolboxCommandContext(
           { command: "mkdir", args: ["-p", workspaceRoot], runId },
@@ -532,6 +536,38 @@ export class FileSystemPlugin implements IPlugin {
       error: result.exitCode === 0 ? undefined : result.stderr,
     };
   }
+}
+
+async function cloudFileOperation(
+  files: NonNullable<PluginExecutionContext["cloudFiles"]>,
+  input: Exclude<FileSystemPayload, { action: "write_file" | "edit_file" | "multi_edit" }>,
+): Promise<PluginResult> {
+  if (input.action === "format_file") return {
+    success: false, failure: { kind: "invalid_input" }, error: "Automatic formatting requires a signed command workspace.",
+  };
+  const path = input.path ?? ".";
+  const result = await files(input.action === "read_file" ? { action: "read", path }
+    : input.action === "make_dir" ? { action: "mkdir", path }
+    : input.action === "list_files" ? { action: "list", path, limit: input.limit, offset: input.offset }
+    : { action: "search", path, maxResults: input.maxResults, glob: input.action === "glob" ? input.pattern : input.glob,
+        ...(input.action === "grep" ? { pattern: input.pattern, caseSensitive: input.caseSensitive } : {}) });
+  if ("error" in result) return result.error === "missing"
+    ? { success: false, failure: { kind: "file_not_found" }, error: "The requested path does not exist." }
+    : { success: false, failure: { kind: "invalid_input" }, error: "Use a relative path to a regular workspace file or directory." };
+  if (input.action !== "read_file") return { success: true, output: capReadOutput(result.output).output };
+  const offset = input.offset ?? 0;
+  const limit = input.limit ?? DEFAULT_READ_LIMIT;
+  const lines = result.output.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const page = lines.slice(offset, offset + limit);
+  const more = offset + page.length < lines.length;
+  const formatted = formatReadFileOutput({
+    path, offset, limit, totalLines: lines.length, returnedLines: page.length, truncated: more,
+    nextOffset: more ? offset + page.length : null, content: page.map(line =>
+      line.length > MAX_READ_LINE_LENGTH ? line.slice(0, MAX_READ_LINE_LENGTH) + " [line truncated]" : line).join("\n"),
+  });
+  const capped = capReadOutput(formatted);
+  return { success: true, output: capped.output, truncated: more || capped.truncated };
 }
 
 const BINARY_MIME_PREFIXES = [

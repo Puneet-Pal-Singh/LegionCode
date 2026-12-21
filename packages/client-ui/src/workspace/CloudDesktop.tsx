@@ -12,7 +12,7 @@ const keys: Record<string, string> = {
   PageUp:"Page_Up", PageDown:"Page_Down", Tab:"Tab",
 };
 
-export function CloudDesktop({ inspect }: { inspect: Inspect }) {
+export function CloudDesktop({ inspect, terminal }: { inspect: Inspect; terminal?: boolean }) {
   const [frame, show] = useState<Frame>();
   const [error, fail] = useState("");
   const [revision, retry] = useState(0);
@@ -27,6 +27,7 @@ export function CloudDesktop({ inspect }: { inspect: Inspect }) {
     const events: Request["events"] = [];
     let command: Request["action"] = "open";
     let holding = false;
+    let launch = terminal;
     const send = (action: Request["action"], batch: Request["events"] = []) =>
       inspect({ kind:"desktop", action, viewer, events: batch });
     const update = async () => {
@@ -48,6 +49,10 @@ export function CloudDesktop({ inspect }: { inspect: Inspect }) {
           return;
         }
         if (!holding) events.length = 0;
+        if (launch && holding) {
+          events.push({ app: "terminal" });
+          launch = false;
+        }
         show(result);
         if (holding && action === "take") display.current?.focus();
         timer = setTimeout(update, command !== "watch" || events.length ? 0 : holding ? 500 : 1500);
@@ -81,7 +86,7 @@ export function CloudDesktop({ inspect }: { inspect: Inspect }) {
       clearTimeout(timer);
       if (holding && !pending) void send("release").catch(() => {});
     };
-  }, [inspect, revision]);
+  }, [inspect, revision, terminal]);
 
   function pointer(e: MouseEvent, button:"left"|"right"|"up"|"down") {
     if (!mine) return;
@@ -115,7 +120,7 @@ export function CloudDesktop({ inspect }: { inspect: Inspect }) {
         {([["browser", Globe], ["terminal", Terminal], ["files", Folder]] as const).map(([app,Icon]) =>
           <button type="button" key={app} aria-label={"Open "+app} className="rounded-lg p-2 hover:bg-white/10"
             onClick={() => { queue.current({app}); display.current?.focus(); }}><Icon size={16}/></button>)}
-      </> : frame.control === "busy" ? "Another viewer has control" : "Viewing desktop"}
+      </> : frame.control === "busy" ? "Another viewer has control" : terminal ? "Take over to open a terminal" : "Viewing desktop"}
       <button type="button" className="rounded-full bg-zinc-100 px-4 py-2 font-medium text-zinc-900 disabled:opacity-50"
         disabled={frame.control === "busy"} onClick={() => queue.current(mine ? "release" : "take")}>
         {mine ? "Return control" : "Take over"}

@@ -517,7 +517,14 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
           message: "Plugin run id does not match the active server-issued workspace scope",
         };
       }
+      const files = input.cloudFiles;
       const pluginContext: PluginExecutionContext = {
+        ...(files && mapping.pluginName === "filesystem" && !input.borrowedLease &&
+          input.lease.executionDomainDigest === undefined && input.lease.mutationMode === "serialized"
+          ? { cloudFiles: request => {
+              if (signal.aborted || !this.isActiveLease(input.lease)) throw new Error("Cloud task is no longer active");
+              return files(request);
+            } } : {}),
         workspaceScope: input.lease.workspaceScope,
         ...(input.borrowedLease ? { borrowedLease: true } : {}),
         ...(input.nativeCommands ? { nativeCommands: input.nativeCommands } : {}),

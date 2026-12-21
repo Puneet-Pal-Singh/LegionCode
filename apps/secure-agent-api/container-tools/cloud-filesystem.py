@@ -1,5 +1,6 @@
 """Prepare and merge a private Cloud workspace without replacing the task's Git metadata."""
 import filecmp
+import json
 import os
 from pathlib import Path
 import shutil
@@ -28,12 +29,14 @@ def install():
     home = Path("/tmp/legion-build-home")
     home.mkdir(mode=0o700)
     os.chown(home, UID, UID)
+    variables = Path("/opt/legioncode/variables.json")
+    values = json.loads(variables.read_text()) if variables.exists() else {}
     with open("/opt/legioncode/install.sh", "rb") as script:
         result = subprocess.run(
             ["/usr/bin/setpriv", "--no-new-privs", "--reuid", str(UID), "--regid", str(UID),
              "--clear-groups", "/bin/bash", "-eu", "-o", "pipefail", "-s"],
             stdin=script, cwd=WORK, timeout=240, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            env={"HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
+            env={**values, "HOME": str(home), "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
                  "CI": "true", "GIT_TERMINAL_PROMPT": "0"},
         )
     require(result.returncode == 0)

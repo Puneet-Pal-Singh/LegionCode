@@ -1,7 +1,9 @@
+import { PrivateReview } from "./PrivateReview.js";
+import { CloudConnections } from "./CloudConnections.js";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
-import type { AppServerClient } from "@legioncode/sdk";
+import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
 import type { CloudInspection, CloudInspectionResult } from "@repo/platform-protocol";
 import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass } from "./SummaryRows.js";
 import { CloudDesktop } from "./CloudDesktop.js";
@@ -20,6 +22,7 @@ type Changes = Extract<CloudInspectionResult, { kind: "changes" }>;
 type Panel = { name: string; index: number | null; scope: string };
 type Stats = Pick<Changes, "additions" | "deletions" | "branch" | "truncated">;
 type Controller = {
+  sessionId?: string;
   inspect: Inspect;
   repository: string;
   preview: boolean;
@@ -41,13 +44,21 @@ export function useCloudInspection(target?: CheckoutInspector) {
   }, [scope]);
   const inspect = useCallback<Inspect>(async operation => {
     if (!client || !sessionId) throw new Error("No Cloud session selected.");
-    return client.inspectCheckout({ sessionId, runId, operation });
+    try {
+      return await client.inspectCheckout({ sessionId, runId, operation });
+    } catch (error) {
+      // A hot-reloaded renderer may still have a pre-details IPC validator.
+      // Retry just this idempotent read. Never replay an input or a write.
+      if (operation.kind !== "describe" || !operation.details ||
+          !(error instanceof AppServerClientError) || error.code !== "transport") throw error;
+      return client.inspectCheckout({ sessionId, runId, operation: { kind: "describe" } });
+    }
   }, [client, sessionId, runId]);
   const remember = useCallback((index: number, { additions, deletions, truncated, branch }: Changes) => {
     setResults(last => ({ scope, stats: { ...(last?.scope === scope ? last.stats : {}), [index]: { additions, deletions, truncated, branch } } }));
   }, [scope]);
   const value = useMemo<Controller | null>(() => client && repository ? {
-    inspect, repository, preview: !runId, selected: panel?.index,
+    inspect, sessionId, repository, preview: !runId, selected: panel?.index,
     stats: results?.scope === scope ? results.stats : {},
     show: (index, name) => select({ index, name, scope }),
   } : null, [client, inspect, repository, runId, panel, results, scope]);
@@ -93,8 +104,11 @@ export function InspectionMenu({ close, children, branch }: {
       })}
     </section>}
     {failed && <p role="alert" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">Could not load environment repositories.</p>}
+    {data && data.repositories.length > 0 && !data.snapshotId &&
+      <p className="px-2.5 text-xs text-zinc-400">Limited snapshot details. Update the Desktop host to apply settings to this chat.</p>}
     {children}
-    <EnvironmentSummaryRow close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}>
+    <EnvironmentSummaryRow sessionId={controller.sessionId} close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}>
+      <CloudConnections key={controller.sessionId} data={data} inspect={controller.inspect} />
       {repos.length > 0 && <button type="button" className={row} onClick={() => { controller.show(null, "Desktop"); close(); }}>
         <Monitor className={summaryIconClass} />Desktop{controller.preview && <span className="truncate text-[length:var(--lc-text-meta)] text-zinc-400">Setup preview</span>}
       </button>}
@@ -112,7 +126,7 @@ function InspectorPanel({panel, inspect, preview, close, remember}: {
   const [expanded, expand] = useState(false);
   const desktop = panel.index === null;
   const Icon = desktop ? Monitor : FileDiff;
-  const title = desktop ? "Desktop" : "Changes";
+  const title = desktop ? panel.name : "Changes";
   return <aside aria-label={title} className={"flex min-h-0 flex-col border-l border-white/10 bg-[var(--lc-color-background)] text-zinc-100 " +
     (expanded ? "fixed inset-0 z-50" : "w-[min(46vw,760px)] shrink-0 max-lg:fixed max-lg:inset-0 max-lg:z-40")}>
     <header className="flex h-12 shrink-0 items-center gap-2 border-b border-white/10 px-4">
@@ -123,12 +137,13 @@ function InspectorPanel({panel, inspect, preview, close, remember}: {
       </button>
       <button type="button" className="rounded-lg p-2 hover:bg-white/10" aria-label={"Close " + title} onClick={close}><X size={16}/></button>
     </header>
-    {panel.index === null ? <CloudDesktop inspect={inspect}/> :
-      <Review inspect={inspect} index={panel.index} name={panel.name} remember={remember}/>}
+    {panel.index === null ? <CloudDesktop inspect={inspect} terminal={panel.name === "Terminal"}/> :
+      <Review live={!preview} inspect={inspect} index={panel.index} name={panel.name} remember={remember}/>}
   </aside>;
 }
 
-function Review({inspect, index, name, remember}: {
+function Review({inspect, index, name, remember, live}: {
+  live: boolean;
   inspect: Inspect; index: number; name: string; remember: (index:number, result:Changes) => void;
 }) {
   const [base, setBase] = useState<"start" | "head">("start");
@@ -147,6 +162,7 @@ function Review({inspect, index, name, remember}: {
     return () => { active = false; };
   }, [inspect, index, base, revision, remember]);
   return <Suspense fallback={<p role="status" className="m-auto text-sm text-zinc-400">Loading review…</p>}>
+    {live && <PrivateReview inspect={inspect} index={index} changes={base === "start" ? result : undefined} />}
     <ChangesReview name={name} result={result} error={error} base={base}
       changeBase={setBase} refresh={() => refresh(value => value + 1)} />
   </Suspense>;

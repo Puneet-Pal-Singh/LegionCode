@@ -1,3 +1,6 @@
+import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFactory";
+import { SecretVault, retainSecrets, sealSecrets, resolveSecrets } from "./CloudSecrets";
+import { CloudFilesystemSnapshotSchema, type CloudAccess, type CloudFilesystemSnapshot } from "@repo/platform-protocol";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
   CloudEnvironmentCatalogSchema,
@@ -13,6 +16,15 @@ function conflict(message = "Cloud environments changed. Reload before saving ag
   return new AppServerOperationError(409, "conflict", message);
 }
 
+// Saved reviews use repository positions, and live diffs resolve paths and base trees from the chat snapshot.
+function sameCheckouts(current: CloudFilesystemSnapshot, next: CloudFilesystemSnapshot) {
+  return current.repositories.length === next.repositories.length && current.repositories.every((repo, index) => {
+    const candidate = next.repositories[index];
+    return candidate?.id === repo.id && candidate.owner === repo.owner && candidate.name === repo.name &&
+      candidate.commit === repo.commit && candidate.tree === repo.tree;
+  });
+}
+
 // The authenticated account owns one catalog. Never derive a storage key from a
 // client-provided workspace, repository name, or environment ID.
 async function readCatalog(env: Env, userId: string) {
@@ -20,10 +32,9 @@ async function readCatalog(env: Env, userId: string) {
   if (!bucket) throw new AppServerOperationError(503, "server_unavailable", "Cloud environment storage is unavailable");
   const key = "cloud-environments/" + encodeURIComponent(userId) + "/catalog.json";
   const object = await bucket.get(key);
-  const catalog: CloudEnvironmentCatalog = object
-    ? CloudEnvironmentCatalogSchema.parse(await object.json())
-    : { revision: null, environments: [] };
-  return { bucket, key, etag: object?.etag, catalog };
+  const { sealed, ...data } = object ? await object.json<Record<string, unknown>>() : { revision: null, environments: [], sealed: undefined };
+  const catalog: CloudEnvironmentCatalog = CloudEnvironmentCatalogSchema.parse(data);
+  return { bucket, key, etag: object?.etag, catalog, vault: SecretVault.parse(sealed ?? {}) };
 }
 
 export function chatSnapshotKey(userId: string, sessionId: string) {
@@ -34,11 +45,19 @@ export async function readCloudEnvironments(env: Env, userId: string) {
   return (await readCatalog(env, userId)).catalog;
 }
 
+export async function cloudSecretValues(env: Env, user: string, id: string, access: CloudAccess) {
+  if (!access.secrets.length) return [];
+  const { vault, catalog } = await readCatalog(env, user);
+  const active = catalog.environments.find(item => item.id === id)?.published?.access;
+  if (!active || !access.secrets.every(s => active.secrets.some(current => current.ref === s.ref))) throw conflict("HTTP secrets changed. Apply the latest publication.");
+  return resolveSecrets(env, user, id, vault, access);
+}
+
 export async function changeCloudEnvironment(
   env: Env, userId: string, client: Pick<GitHubAPIClient, "getRepository" | "getBranchSha">,
   change: CloudEnvironmentChange, primaryId: string, branch: string,
 ) {
-  const { bucket, key, etag, catalog } = await readCatalog(env, userId);
+  const { bucket, key, etag, catalog, vault } = await readCatalog(env, userId);
   if (catalog.revision !== change.revision) throw conflict();
   const entries = catalog.environments;
   const existing = entries.find(entry => entry.id === change.id);
@@ -46,6 +65,28 @@ export async function changeCloudEnvironment(
   const defaults = catalog.defaults ??= {};
   const previousBuild = existing?.prepared?.id;
   let candidate: string | undefined;
+  if (change.action === "apply") {
+    const session = await withTranscriptRepository(env, store => store.findSessionScope(userId, { sessionId: change.sessionId }));
+    const next = existing?.snapshot;
+    if (!session || session.userId !== userId || session.id !== change.sessionId || !next || !existing?.published ||
+        next.repositories[0]?.id !== primaryId) throw conflict("Select a published environment for this chat.");
+    const chat = chatSnapshotKey(userId, session.id);
+    const object = await bucket.get(chat);
+    const old = object && CloudFilesystemSnapshotSchema.nullable().parse(await object.json());
+    if (!object || !old || old.id !== change.snapshotId)
+      throw conflict("The chat environment changed. Reload before applying updates.");
+    if (!sameCheckouts(old, next))
+      throw conflict("The repositories, their order or their revisions changed. Start a new chat to use this publication.");
+    for (const repo of next.repositories) {
+      const authorized = await client.getRepository(repo.owner, repo.name);
+      if (String(authorized.id) !== repo.id || authorized.owner.login !== repo.owner || authorized.name !== repo.name)
+        throw conflict("A selected GitHub repository changed. Select it again.");
+    }
+    if ((await bucket.head(key))?.etag !== etag || !await bucket.head(archivePrefix(userId) + next.id + ".tar.zst") ||
+        !await bucket.put(chat, JSON.stringify(next), { onlyIf: { etagMatches: object.etag },
+          customMetadata: { environmentId: existing.id, name: encodeURIComponent(existing.published.name) } })) throw conflict();
+    return catalog;
+  }
   if (change.action === "select") {
     if (!change.id) delete defaults[primaryId];
     else {
@@ -76,11 +117,14 @@ export async function changeCloudEnvironment(
           throw conflict("The checkout changed. Build and verify this draft again before publishing.");
       }
     }
+    if (existing?.draft.access && !draft.access) throw conflict("Reload this client before editing access settings.");
+    const id = existing?.id ?? crypto.randomUUID();
+    if (change.action === "save") await sealSecrets(env, userId, id, vault, change, existing?.draft.access);
     if (existing) {
       if (change.action === "setup") {
         if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before setup.");
         // Pin a clean checkout for this setup chat alone. Never run a proposed installer here.
-        const snapshot = await buildEnvironment(env, userId, { ...draft, installScript: "", startInstructions: "" }, branch);
+        const snapshot = await buildEnvironment(env, userId, { name: draft.name, repositories: draft.repositories, installScript: "", startInstructions: "" }, branch);
         const sameRevision = (await bucket.head(key))?.etag === etag;
         const written = sameRevision && await bucket.put(chatSnapshotKey(userId, change.sessionId), JSON.stringify(snapshot),
           { onlyIf: { etagDoesNotMatch: "*" }, customMetadata: { setupEnvironmentId: existing.id } });
@@ -92,9 +136,10 @@ export async function changeCloudEnvironment(
       }
       if (change.action === "build") {
         if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before building.");
+        if (draft.access?.ssh && !env.CLOUD_SSH_GATEWAY) throw conflict("SSH requires a configured gateway. Disable SSH before building on this host.");
         const snapshot = await buildEnvironment(env, userId, draft, branch);
         candidate = archivePrefix(userId) + snapshot.id + ".tar.zst";
-        existing.prepared = { ...snapshot, startInstructions: draft.startInstructions };
+        existing.prepared = { ...snapshot, access: draft.access, startInstructions: draft.startInstructions };
       } else if (change.action === "publish") {
         const prepared = existing.prepared;
         if (!prepared || draft.repositories[0]?.id !== primaryId || prepared.repositories.length !== draft.repositories.length)
@@ -110,11 +155,13 @@ export async function changeCloudEnvironment(
         existing.draft = draft;
       }
     } else {
-      entries.unshift({ id: crypto.randomUUID(), draft });
+      entries.unshift({ id, draft });
     }
   }
   catalog.revision = crypto.randomUUID();
-  const written = await bucket.put(key, JSON.stringify(catalog), {
+  retainSecrets(catalog, vault);
+  const stored = Object.keys(vault).length ? { ...catalog, sealed: vault } : catalog;
+  const written = await bucket.put(key, JSON.stringify(stored), {
     onlyIf: etag ? { etagMatches: etag } : { etagDoesNotMatch: "*" },
   });
   if (!written) {

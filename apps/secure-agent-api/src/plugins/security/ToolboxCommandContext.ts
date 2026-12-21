@@ -8,13 +8,14 @@ export interface ToolboxCommandContext {
   toolName?: string;
   borrowedLease?: boolean;
   nativeCommands?: NativeCommandCapability;
+  cloudFiles?: PluginExecutionContext["cloudFiles"];
 }
 
 export function readToolboxCommandContext(
   payload: unknown,
   execution?: PluginExecutionContext,
 ): ToolboxCommandContext {
-  const trusted = { borrowedLease: execution?.borrowedLease, nativeCommands: execution?.nativeCommands };
+  const trusted = { cloudFiles: execution?.cloudFiles, borrowedLease: execution?.borrowedLease, nativeCommands: execution?.nativeCommands };
   if (!payload || typeof payload !== "object") {
     return trusted;
   }

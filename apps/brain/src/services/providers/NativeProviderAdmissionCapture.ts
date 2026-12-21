@@ -9,6 +9,7 @@ import {
 } from "@repo/persistence";
 import { CredentialAcquisitionSchema, ProviderIdSchema } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
+import { ProviderNotConnectedError } from "../../domain/errors";
 import { captureNativeAxisMaterial } from "./NativeAxisCredentialMaterial";
 import { ProviderRegistryService } from "./ProviderRegistryService";
 import { getProviderEncryptionConfig } from "./stores/ProviderEncryptionConfig";
@@ -77,7 +78,8 @@ export function createNativeProviderAdmissionCapture(env: Env): NativeProviderAd
             encryption.masterKey, encryption.keyVersion, encryption.previousMasterKey);
           const connectionId = selected.providerId === provider ? selected.credentialId : undefined;
           const connection = await credentials.getConnectionForAdmission(provider, connectionId);
-          if (!connection || connection.userId !== scope.userId || connection.workspaceId !== scope.workspaceId ||
+          if (!connection) throw new ProviderNotConnectedError(provider);
+          if (connection.userId !== scope.userId || connection.workspaceId !== scope.workspaceId ||
               connection.providerId !== provider || (connectionId !== undefined && connection.credentialId !== connectionId) ||
               connection.status !== "connected" || connection.deletedAt !== null || connection.refreshClaimId !== null ||
               connection.credentialKind !== "api_key") throw unavailable();

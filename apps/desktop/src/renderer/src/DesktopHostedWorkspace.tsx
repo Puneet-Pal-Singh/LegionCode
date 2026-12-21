@@ -119,7 +119,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const imageDraft = useChatImageAttachmentDraft(active && Boolean(binding), [], {
     ownerKey: accountKey ?? "signed-out", scopeKey: imageScopeKey, viewActive: active,
   });
-  const initialSelection = captured?.selection ?? selections[draftKey];
+  // Every fresh composer inherits the current workspace preference. Only
+  // existing chats and in-flight submissions retain their own selection.
+  const initialSelection = captured?.selection ?? (session ? selections[draftKey] : undefined);
   const workspaceClient = useMemo(() => binding && workspaceId
     ? createHostedDesktopClient({ ...binding, expectedWorkspaceId: workspaceId }, { clientVersion: build.version }) : null,
   [binding, workspaceId, build.version]);
@@ -447,7 +449,6 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     if (!project || session || !current.current.active || current.current.welcomeComposerKey !== welcomeComposerKey ||
                       welcomeNavigation.current !== renderedWelcomeNavigation) throw new Error("The Cloud project changed before submission.");
                     rememberDraft(outgoing, annotationIds);
-                    setSelections((previous) => ({ ...previous, [draftKey]: selection }));
                     return handoff.submitWelcome(outgoing, selection, project, companion);
                   }} />
               </ConversationHero>

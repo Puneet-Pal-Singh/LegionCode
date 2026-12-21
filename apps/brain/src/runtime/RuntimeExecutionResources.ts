@@ -1,4 +1,4 @@
-import { prepareCloudCheckout } from "./task-workspaces/CloudCheckout";
+import { prepareCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
   IAgent,
@@ -41,7 +41,7 @@ interface RuntimeExecutionResources {
   readonly hooks?: ProductionHookOrchestrator;
 }
 
-type PreparationPhase = "checkout-issue" | "checkout-claim" | "dependencies" | "environment-restore" | "artifacts";
+type PreparationPhase = "checkout-issue" | "checkout-claim" | "dependencies" | CloudCheckoutPhase | "artifacts";
 
 /** Resource capability comes from the owned saved chat, never the mutable global repository. */
 export async function prepareRuntimeExecutionResources(
@@ -234,10 +234,9 @@ async function prepareOwnedRuntimeResources(
       issuedTaskCheckout: claimedCheckout,
       nativeProviderCredentials: nativeCredentials,
     });
-    onPhase?.("environment-restore");
     const prepared = await prepareCloudCheckout(env, {
       userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
-    }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native);
+    }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native, onPhase);
     assertCanStartCheckout?.();
     onPhase?.("artifacts");
     const repoOwner = selected.owner.toLowerCase();

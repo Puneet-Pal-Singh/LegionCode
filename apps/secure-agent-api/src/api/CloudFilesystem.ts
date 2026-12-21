@@ -6,7 +6,7 @@ import { runSafeCommand } from "../plugins/security/SafeCommand";
 import { authorizeSessionRequest } from "./SessionAPI";
 
 type Build = Extract<CloudFilesystemRequest, { action: "build" }>;
-type Snapshot = Extract<CloudFilesystemRequest, { action: "restore" }>["snapshot"];
+type Snapshot = Extract<CloudFilesystemRequest, { action: "restore" | "configure" }>["snapshot"];
 type Box = ReturnType<Env["Sandbox"]["getByName"]>;
 const source = "/opt/legioncode/build-source";
 const helper = "/opt/legioncode/cloud-filesystem.py";
@@ -54,7 +54,7 @@ type Inspection = Extract<CloudFilesystemRequest, { action: "inspect" }>;
 
 async function inspect(request: Request, env: Env, runtime: Record<string, unknown>, input: Inspection) {
   const { target, operation } = input;
-  if (operation.kind === "describe") return new Response(null, { status: 400 });
+  if (operation.kind === "describe" || operation.kind === "ssh") return new Response(null, { status: 400 });
   let box: Box;
   let root: string;
   if (target.kind === "checkout") {
@@ -77,9 +77,14 @@ async function inspect(request: Request, env: Env, runtime: Record<string, unkno
       if (claim === "busy") return Response.json({ stage: "starting" }, { status: 409 });
       if (claim === "start") {
         try {
+          if (target.snapshot.access) {
+            if (!target.access) throw new Error("Missing access policy");
+            await box.prepareNetwork(target.snapshot.access.unrestricted);
+          }
           await checkout(box, { action: "build", owner: input.owner, repositories: target.snapshot.repositories,
             gitToken: target.gitToken, installScript: "" }, true);
           await restore(box, input.owner, target.snapshot, root);
+          if (target.access) await box.activateNetwork(target.access);
         } catch (error) {
           await box.destroy();
           throw error;
@@ -88,6 +93,10 @@ async function inspect(request: Request, env: Env, runtime: Record<string, unkno
         }
       }
     }
+  }
+  if (operation.kind === "http") {
+    if (!target.snapshot?.access?.ports.includes(operation.port)) return new Response(null, { status: 403 });
+    return Response.json({ inspection: await box.previewHttp(operation.port) });
   }
   const args = operation.kind === "desktop"
     ? ["-I", "/opt/legioncode/cloud-desktop.py", root, JSON.stringify(operation)]
@@ -137,16 +146,27 @@ export async function handleCloudFilesystem(request: Request, env: Env, runtime:
       stage = input.target.kind === "preview" ? "preview restore" : "inspection";
       return await inspect(request, env, runtime, input);
     }
-    if (input.action === "restore") {
+    if (input.action === "restore" || input.action === "configure") {
       const auth = await authorizeSessionRequest(request, runtime, input.sessionId);
       if (!auth.ok) return auth.response;
       const { lease, workspaceScope, executionDomain, runId } = auth.session;
       if (executionDomain || lease.leaseId !== input.leaseId || lease.generation !== input.generation ||
           workspaceScope.root !== input.root || runId !== input.runId) return new Response(null, { status: 409 });
       stage = "restore";
-      await restore(env.Sandbox.getByName(lease.sandboxId), input.owner, input.snapshot, input.root);
+      if (auth.session.cleanupInProgress || lease.expiresAt <= Date.now() || lease.owner !== input.sessionId)
+        return new Response(null, { status: 409 });
+      const box = env.Sandbox.getByName(lease.sandboxId);
+      if (input.action === "configure") {
+        if (!input.snapshot.access) return new Response(null, { status: 400 });
+        await box.prepareNetwork(input.snapshot.access.unrestricted);
+        return Response.json({ configured: true });
+      }
+      if (Boolean(input.snapshot.access) !== Boolean(input.access)) throw new Error("Missing environment policy");
+      await restore(box, input.owner, input.snapshot, input.root);
+      if (input.access) await box.activateNetwork(input.access);
       return Response.json({ restored: input.snapshot.id });
     }
+    if (input.action !== "build") return new Response(null, { status: 400 });
     stage = "checkout";
     const builder = env.Sandbox.getByName("draft-" + crypto.randomUUID());
     let snapshot: Snapshot;
@@ -154,6 +174,8 @@ export async function handleCloudFilesystem(request: Request, env: Env, runtime:
       await checkout(builder, input);
       request.signal.throwIfAborted();
       stage = "installation";
+      if (input.variables?.length)
+        await builder.writeFile("/opt/legioncode/variables.json", JSON.stringify(Object.fromEntries(input.variables.map(v => [v.key, v.value]))));
       await builder.writeFile("/opt/legioncode/install.sh", input.installScript + "\n");
       await command(builder, "python3", ["-I", helper, "prepare", ...input.repositories.slice(1).map(path)]);
       request.signal.throwIfAborted();

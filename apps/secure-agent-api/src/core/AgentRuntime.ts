@@ -1080,9 +1080,23 @@ export class AgentRuntime extends DurableObject<Env> {
     }) : undefined;
     if (nativeCommands) this.nativeCommands.set(commandKey, nativeCommands);
     const expectedNativeScope = nativeCommands ? nativeCommandScope(sessionId, input.lease, input.taskId) : undefined;
+    // Only the original serialized dev workspace grants file operations.
+    // Never infer a grant from the tool payload or retry a marked checkout here.
+    const lease = input.lease;
+    const cloudFiles: TaskExecutionInput["cloudFiles"] = this.env.ENVIRONMENT === "development" &&
+      !nativeDomain && !input.borrowedLease && lease.mutationMode === "serialized" &&
+      sameSandboxExecutionLease(runtime.lease, lease)
+      ? async request => {
+          const current = await this.getExecutionSession(sessionId);
+          if (!current || hasExecutionDomain(current) || current.cleanupInProgress ||
+              current.expiresAt <= Date.now() || lease.expiresAt <= Date.now() ||
+              current.lease.owner !== sessionId || !sameSandboxExecutionLease(current.lease, lease))
+            throw new Error("Original Cloud workspace unavailable");
+          return this.env.Sandbox.getByName(lease.sandboxId).checkoutFile(lease.sandboxId, lease.workspaceScope.root, request);
+        } : undefined;
     const result = await runtime.composed.executionPort.executeTask(
       input.lease.leaseId,
-      { ...input, nativeCommands },
+      { ...input, nativeCommands, cloudFiles },
       hooks,
     );
     if (nativeCommands) {

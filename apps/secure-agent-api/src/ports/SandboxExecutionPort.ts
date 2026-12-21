@@ -15,6 +15,7 @@ export interface TaskExecutionInput {
   borrowedLease?: boolean;
   /** Internal server capability; never populated from an HTTP/tool payload. */
   nativeCommands?: NativeCommandCapability;
+  cloudFiles?: import("../ports/CloudFiles").CloudFiles;
 }
 
 export interface TaskExecutionError {

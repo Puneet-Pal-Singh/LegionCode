@@ -38,8 +38,9 @@ export function useEnvironmentTab(openTool: (tab: typeof environmentTab) => void
 }
 
 /** The chat snapshot takes precedence over the project's selection for new chats. */
-export function EnvironmentSummaryRow({ close, pinned, pending, failed, hasRun, children }: {
+export function EnvironmentSummaryRow({ close, sessionId, pinned, pending, failed, hasRun, children }: {
   close: () => void;
+  sessionId?: string;
   pinned?: Extract<CloudInspectionResult, { kind: "describe" }>;
   pending?: boolean;
   failed?: boolean;
@@ -61,7 +62,7 @@ export function EnvironmentSummaryRow({ close, pinned, pending, failed, hasRun, 
   const pinnedName = pinned?.name || setup?.draft.name || (pinned?.repositories.length ? "Saved environment" : undefined);
   const label = pinnedName || (failed ? "Environment unavailable" : hasRun || !controller ? "Default environment" : selected);
   const openSettings = () => {
-    if (controller?.open({ name: pinned?.name, setupId: pinned?.environmentId ?? pinned?.setupEnvironmentId ?? setup?.id,
+    if (controller?.open({ pin: sessionId && pinned?.snapshotId ? { sessionId, snapshotId: pinned.snapshotId } : undefined, name: pinned?.name, setupId: pinned?.environmentId ?? pinned?.setupEnvironmentId ?? setup?.id,
       useProjectDefault: !pinnedName && !hasRun })) close();
   };
   const collapse = () => {

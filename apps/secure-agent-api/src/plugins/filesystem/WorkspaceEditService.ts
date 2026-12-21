@@ -1,5 +1,5 @@
 import path from "node:path";
-import type { Sandbox } from "../../ports/Sandbox";
+import { resolveWorkspacePath } from "../security/PathGuard";
 import type { PluginResult } from "../../interfaces/types";
 import { runSafeCommand } from "../security/SafeCommand";
 import { withToolboxCommandContext } from "../security/ToolboxCommandContext";
@@ -47,12 +47,9 @@ export class WorkspaceEditService {
     input: WriteFileInput,
   ): Promise<PluginResult> {
     const targetPath = await this.resolveWritablePath(context, input.path);
-    await this.assertExpectedHash(
-      context.sandbox,
-      targetPath,
-      input.expectedSha256,
-    );
-    await this.atomicWrite(context, targetPath, input.content);
+    if (input.expectedSha256 && !context.toolboxContext.cloudFiles)
+      await assertHash(await context.sandbox.readFile(targetPath), input.expectedSha256);
+    await this.atomicWrite(context, targetPath, input.content, input.expectedSha256);
     return buildWriteResult(input.path, input.content);
   }
 
@@ -61,8 +58,7 @@ export class WorkspaceEditService {
     input: ExactEditInput,
   ): Promise<PluginResult> {
     const prepared = await this.prepareEdit(context, input);
-    await assertPreparedEditCurrent(context.sandbox, prepared);
-    await this.atomicWrite(context, prepared.targetPath, prepared.nextContent);
+    await this.commitEdit(context, prepared);
     return buildEditResult(prepared);
   }
 
@@ -86,7 +82,9 @@ export class WorkspaceEditService {
     input: ExactEditInput,
   ): Promise<PreparedEdit> {
     const targetPath = await this.resolveWritablePath(context, input.path);
-    const originalContent = await context.sandbox.readFile(targetPath);
+    const files = context.toolboxContext.cloudFiles;
+    const originalContent = files ? checkedText(await files({ action: "read", path: targetPath }))
+      : await context.sandbox.readFile(targetPath);
     await assertHash(originalContent, input.expectedSha256);
     const replacement = replaceExactText(originalContent, input);
     return {
@@ -105,8 +103,7 @@ export class WorkspaceEditService {
     const applied: PreparedEdit[] = [];
     try {
       for (const edit of edits) {
-        await assertPreparedEditCurrent(context.sandbox, edit);
-        await this.atomicWrite(context, edit.targetPath, edit.nextContent);
+        await this.commitEdit(context, edit);
         applied.push(edit);
       }
     } catch (error) {
@@ -120,7 +117,7 @@ export class WorkspaceEditService {
     edits: PreparedEdit[],
   ): Promise<void> {
     for (const edit of [...edits].reverse()) {
-      await this.atomicWrite(context, edit.targetPath, edit.originalContent);
+      await this.atomicWrite(context, edit.targetPath, edit.originalContent, await sha256(edit.nextContent));
     }
   }
 
@@ -128,6 +125,7 @@ export class WorkspaceEditService {
     context: WorkspaceEditContext,
     inputPath: string,
   ): Promise<string> {
+    if (context.toolboxContext.cloudFiles) return path.posix.relative(context.workspaceRoot, resolveWorkspacePath(context.workspaceRoot, inputPath));
     return this.pathResolver.resolve(
       context,
       inputPath,
@@ -135,23 +133,23 @@ export class WorkspaceEditService {
     );
   }
 
-  private async assertExpectedHash(
-    sandbox: Sandbox,
-    targetPath: string,
-    expectedSha256: string | undefined,
-  ): Promise<void> {
-    if (!expectedSha256) {
-      return;
-    }
-    const content = await sandbox.readFile(targetPath);
-    await assertHash(content, expectedSha256);
+  private async commitEdit(context: WorkspaceEditContext, edit: PreparedEdit) {
+    if (!context.toolboxContext.cloudFiles && await context.sandbox.readFile(edit.targetPath) !== edit.originalContent)
+      throw new EditInputError("The file changed before writing.");
+    await this.atomicWrite(context, edit.targetPath, edit.nextContent, await sha256(edit.originalContent));
   }
 
   private async atomicWrite(
     context: WorkspaceEditContext,
     targetPath: string,
     content: string,
+    expectedSha256?: string,
   ): Promise<void> {
+    const files = context.toolboxContext.cloudFiles;
+    if (files) {
+      checkedText(await files({ action: "write", path: targetPath, content, expectedSha256 }));
+      return;
+    }
     const parentDir = path.posix.dirname(targetPath);
     const nativeCommands = context.toolboxContext.nativeCommands;
     if (!nativeCommands?.writeFile) throw new Error("Native workspace writing is unavailable");
@@ -219,14 +217,10 @@ async function preserveExistingMode(
   }
 }
 
-async function assertPreparedEditCurrent(
-  sandbox: Sandbox,
-  edit: PreparedEdit,
-): Promise<void> {
-  const currentContent = await sandbox.readFile(edit.targetPath);
-  if (currentContent !== edit.originalContent) {
-    throw new Error(`Edit conflict: ${edit.path} changed before write`);
-  }
+function checkedText(result: { output: string } | { error: string }) {
+  if ("output" in result) return result.output;
+  throw new EditInputError(result.error === "conflict" ? "File changed. Read it again before editing."
+    : result.error === "missing" ? "File or parent directory missing." : "Choose a regular workspace text file under 200 KB.");
 }
 
 function replaceExactText(

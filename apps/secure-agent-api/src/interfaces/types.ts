@@ -39,6 +39,7 @@ export interface PluginExecutionContext {
   workspaceScope: WorkspaceScope;
   borrowedLease?: boolean;
   nativeCommands?: NativeCommandCapability;
+  cloudFiles?: import("../ports/CloudFiles").CloudFiles;
 }
 
 // OpenAI Tool Definition Schema

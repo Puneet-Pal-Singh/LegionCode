@@ -1,3 +1,4 @@
+export { EnvironmentOutbound } from "./runtime/EnvironmentOutbound";
 export { DirectoryBackupGateway } from "@cloudflare/sandbox";
 import { CLOUD_FILESYSTEM_PATH } from "@repo/worker-protocol/private/cloud-filesystem";
 import { handleCloudFilesystem } from "./api/CloudFilesystem";
