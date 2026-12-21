@@ -10,6 +10,9 @@ export interface SelectedFile {
   path: string;
   content: string;
   startingLineNumber?: number;
+  branchFile?: { repository: string; branch: string };
+  isBinary?: boolean;
+  source?: "checkout" | "repository";
 }
 
 export interface SelectedDiff {

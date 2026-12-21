@@ -1,24 +1,34 @@
 import { ChevronDown, FolderOpen, Laptop } from "lucide-react";
-import { useCallback, useRef, useState } from "react";
-import { useOutsideDismiss } from "@legioncode/client-ui";
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useOutsideDismiss, useViewportPopoverPosition } from "@legioncode/client-ui";
+import { VSCodeIcon } from "@legioncode/client-ui/files";
 import type { DesktopOpenWorkspaceFile } from "../../shared/desktop-api";
 
-function VSCodeIcon() {
-  return (
-    <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" className="desktop-vscode-icon" aria-hidden="true">
-      <path d="M11.2 1 5.3 6.4 2.5 4.3 1 5.6 3.7 8 1 10.4l1.5 1.3 2.8-2.1 5.9 5.4 3.8-1.7V2.7L11.2 1zm0 4.1v5.8L7.2 8l4-2.9z" />
-    </svg>
-  );
-}
+type FileOpenProps =
+  | { file: Omit<DesktopOpenWorkspaceFile, "target">; computer?: string; preview?: never }
+  | { preview: { path: string; content: string }; file?: never; computer?: never };
 
-export function DesktopFileOpenActions({ file, computer }: { file: Omit<DesktopOpenWorkspaceFile, "target">; computer?: string }) {
+export function DesktopFileOpenActions({ file, computer, preview }: FileOpenProps) {
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const close = useCallback(() => setOpen(false), []);
-  useOutsideDismiss(menu, open, close, { escapeFocusRef: trigger });
+  const panel = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  const inside = useMemo(() => [panel], []);
+  const focusLast = useRef(false);
+  const close = useCallback(() => { setOpen(false); setError(null); }, []);
+  const visible = !computer && (open || Boolean(error));
+  const position = useViewportPopoverPosition(visible, trigger, panel, {
+    placement: "auto", gap: 5, preferredWidth: error || preview ? 224 : 148,
+  });
+  useOutsideDismiss(menu, open || visible, close, { additionalRefs: inside, escapeFocusRef: trigger });
+  useLayoutEffect(() => {
+    if (!open || position.visibility !== "visible") return;
+    panel.current?.querySelector<HTMLButtonElement>(focusLast.current ? "button:last-child" : "button:first-child")?.focus();
+  }, [open, position.visibility]);
 
   async function openFile(target: DesktopOpenWorkspaceFile["target"]) {
     if (pending) return;
@@ -26,8 +36,23 @@ export function DesktopFileOpenActions({ file, computer }: { file: Omit<DesktopO
     setError(null);
     setPending(true);
     try {
+      if (preview) {
+        const name = preview.path.split(/[\\/]/u).at(-1)?.slice(-255) || "preview";
+        const result = await window.desktop.openFileCopy({ name, content: preview.content, target });
+        if (result === "exists") setError("That file already exists. Choose a new name to save a copy.");
+        if (result === "invalid-name") setError("Choose a local filename ending in .txt or .md.");
+        if (result === "save-failed") setError("Could not save the copy. Choose a writable folder.");
+        if (result === "open-failed") setError(target === "vscode"
+          ? "Copy saved. Check that VS Code is installed to open it."
+          : "Copy saved. Could not show it in Finder.");
+        return;
+      }
       await window.desktop.openWorkspaceFile({ ...file, target });
     } catch {
+      if (preview) {
+        setError("Could not export this preview. Only text up to 1 MiB can be saved.");
+        return;
+      }
       if (file.path === ".") {
         setError(target === "vscode" ? "Could not open project. Check that VS Code is installed." : "Could not open project in Finder.");
         return;
@@ -76,26 +101,59 @@ export function DesktopFileOpenActions({ file, computer }: { file: Omit<DesktopO
     );
   }
 
+  const primary = preview ? "Open a copy in VS Code" : "Open in VS Code";
+  const choose = preview ? "Open a copy with" : "Open file with";
   return (
     <div className="desktop-file-open" ref={menu}>
-      <div className="desktop-file-open-buttons">
-        <button type="button" className="desktop-sidebar-tab-action" title="Open in VS Code"
-          aria-label="Open in VS Code" disabled={pending} onClick={() => void openFile("vscode")}>
+      <div className="desktop-file-open-buttons" role="group" aria-label="Open file"
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || pending) return;
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            focusLast.current = event.key === "ArrowUp";
+            setError(null);
+            setOpen(true);
+          } else if (event.altKey && event.key === "Enter" && !event.repeat) {
+            event.preventDefault();
+            void openFile("vscode");
+          }
+        }}>
+        <button type="button" className="desktop-sidebar-tab-action" title={primary}
+          style={{ width: 26, height: 24 }} aria-keyshortcuts="Alt+Enter"
+          aria-label={primary} disabled={pending} onClick={() => void openFile("vscode")}>
           <VSCodeIcon />
         </button>
-        <button ref={trigger} type="button" className="desktop-sidebar-tab-action" title="Open file with"
-          aria-label="Open file with" aria-haspopup="menu" aria-expanded={open}
-          disabled={pending} onClick={() => { setError(null); setOpen((value) => !value); }}>
-          <ChevronDown size={15} aria-hidden="true" />
+        <button ref={trigger} type="button" className="desktop-sidebar-tab-action" title={choose}
+          aria-label={choose} aria-haspopup="menu" aria-expanded={open}
+          style={{ width: 18, height: 24 }} aria-controls={open ? menuId : undefined}
+          disabled={pending} onClick={() => { focusLast.current = false; setError(null); setOpen(!open); }}>
+          <ChevronDown size={13} aria-hidden="true" />
         </button>
       </div>
-      {open ? (
-        <div role="menu" className="desktop-file-open-menu" aria-label="Open file with">
-          <button type="button" role="menuitem" onClick={() => void openFile("vscode")}><VSCodeIcon /> VS Code</button>
-          <button type="button" role="menuitem" onClick={() => void openFile("finder")}><FolderOpen size={16} aria-hidden="true" /> Finder</button>
-        </div>
-      ) : null}
-      {error ? <p className="desktop-file-open-menu" role="alert">{error}</p> : null}
+      {visible && createPortal(
+        <div ref={panel} id={menuId} role={open ? "menu" : "alert"} className="desktop-file-open-menu"
+          aria-label={open ? choose : undefined} style={{ ...position, right: "auto" }}
+          onKeyDown={event => {
+            if (event.key === "Tab") {
+              close();
+              trigger.current?.focus();
+              return;
+            }
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const { firstElementChild: first, lastElementChild: last } = event.currentTarget;
+            const item = event.key === "Home" ? first : event.key === "End" || event.target === first ? last : first;
+            if (item instanceof HTMLButtonElement) item.focus();
+          }}>
+          {error ?? <>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => void openFile("vscode")}>
+              <VSCodeIcon /> {preview ? primary : "VS Code"}
+            </button>
+            <button type="button" role="menuitem" tabIndex={-1} onClick={() => void openFile("finder")}>
+              <FolderOpen size={16} aria-hidden="true" /> {preview ? "Show a copy in Finder" : "Finder"}
+            </button>
+          </>}
+        </div>, document.body)}
     </div>
   );
 }

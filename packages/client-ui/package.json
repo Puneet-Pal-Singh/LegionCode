@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./scale": "./src/scale.ts",
+    "./files": "./src/files/DesktopFileView.tsx",
     "./review": "./src/review/DesktopReviewPresentation.tsx",
     "./diff-surface": "./src/review/DesktopDiffSurface.tsx",
     "./styles.css": "./src/styles.css"

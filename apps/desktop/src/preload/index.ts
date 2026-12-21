@@ -46,6 +46,9 @@ import {
   DesktopCodexRuntimePreparationSchema,
   WORKSPACE_OPEN_FILE_CHANNEL,
   DesktopOpenWorkspaceFileSchema,
+  OPEN_FILE_COPY_CHANNEL,
+  DesktopOpenFileCopySchema,
+  DesktopOpenFileCopyResultSchema,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
@@ -98,6 +101,9 @@ const desktopApi: DesktopApi = {
   openWorkspaceFile: async (command) => {
     await ipcRenderer.invoke(WORKSPACE_OPEN_FILE_CHANNEL, DesktopOpenWorkspaceFileSchema.parse(command));
   },
+  openFileCopy: async command => DesktopOpenFileCopyResultSchema.parse(
+    await ipcRenderer.invoke(OPEN_FILE_COPY_CHANNEL, DesktopOpenFileCopySchema.parse(command)),
+  ),
   browser: async (command) => { await ipcRenderer.invoke(BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse(command)); },
   captureBrowser: async (id) => BrowserScreenshotSchema.parse(await ipcRenderer.invoke(
     BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "capture", id }),

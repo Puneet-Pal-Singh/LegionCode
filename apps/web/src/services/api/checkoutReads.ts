@@ -5,10 +5,12 @@ type ListParams = Parameters<ReturnType<typeof createHostedAppServerClient>["lis
 type ReadParams = Parameters<ReturnType<typeof createHostedAppServerClient>["readCheckoutFile"]>[0];
 export type CheckoutTurnIdentity = Pick<ReadParams, "turnId" | "runAttemptId">;
 
+export class CheckoutUnavailableError extends Error {}
+
 function explainCheckoutError(error: unknown): never {
   if (error instanceof AppServerClientError && error.serverError && "operationCode" in error.serverError &&
       error.serverError.operationCode === "CHECKOUT_UNAVAILABLE") {
-    throw new Error("The live task checkout is unavailable. Open Changes for saved edits, or choose Repository to browse the branch without task edits.");
+    throw new CheckoutUnavailableError("The live task checkout is unavailable. Open Changes for saved edits.");
   }
   throw error;
 }

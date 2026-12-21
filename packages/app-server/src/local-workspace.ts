@@ -12,6 +12,7 @@ import { basename, isAbsolute } from "node:path";
 
 import type {
   LocalPersistence,
+  LocalFilesystemWorkspaceIdentity,
   LocalFolderAnchor,
   StoredLocalWorkspaceGrant,
 } from "@repo/event-store/local";
@@ -30,9 +31,11 @@ import type { VerifiedMacGitOptions } from "./local-mac-git-execution.js";
 import { LocalWorkspaceRootPin, type WithCommonGitDirectory } from "./local-workspace-root-pin.js";
 import { isRemountedGitIdentity, LocalWorkspaceMetadataResolver } from "./local-workspace-metadata-resolver.js";
 import { assertFilesystemWorkspaceIdentity, buildFilesystemWorkspaceGrant, readFilesystemWorkspaceIdentity } from "./local-filesystem-workspace.js";
+import { onProfileVolume, remountCandidate } from "./local-workspace-remount.js";
 import { workspaceGrantFailure, type LocalWorkspaceGrantStage } from "./local-workspace-grant-error.js";
 
 export type LocalWorkspaceServiceOptions = {
+  profileAnchor?: LocalFilesystemWorkspaceIdentity;
   workspaceGrants: LocalPersistence["workspaceGrants"];
   /** Trusted host storage/app/helper locations; never workspace request fields. */
   protectedHostRoots?: readonly string[];
@@ -103,6 +106,7 @@ export class LocalWorkspaceService {
   private mutationSequence = 0;
   private readonly revokedAt = new Map<WorkspaceId, number>();
   private acquisition: WorkspaceGeneration = { value: 0, controller: new AbortController(), current: true };
+  private readonly profileAnchor?: LocalFilesystemWorkspaceIdentity;
   private readonly metadataResolver: LocalWorkspaceMetadataResolver;
   private readonly workspaceGrants: LocalWorkspaceServiceOptions["workspaceGrants"];
   private readonly gitService: LocalWorkspaceServiceOptions["gitService"];
@@ -118,6 +122,7 @@ export class LocalWorkspaceService {
 
   constructor(options: LocalWorkspaceServiceOptions) {
     this.workspaceGrants = options.workspaceGrants;
+    this.profileAnchor = options.profileAnchor;
     this.metadataResolver = new LocalWorkspaceMetadataResolver({
       protectedHostRoots: options.protectedHostRoots ?? [],
       createInspector: options.createMetadataInspector,
@@ -167,7 +172,7 @@ export class LocalWorkspaceService {
   private async getGrant(workspaceId: WorkspaceId, projection: "physical" | "git"): Promise<LocalWorkspaceGrant | null> {
     const generation = this.generationFor(workspaceId);
     const signal = generation.controller.signal;
-    const stored = await this.workspaceGrants.read(workspaceId);
+    const stored = await this.readForAccess(workspaceId, generation);
     if (!stored || !generation.current) return null;
     if (stored.grant.workspaceId !== workspaceId) throw new Error("Workspace grant scope changed");
     if (stored.version === 1 || stored.grant.readiness !== "ready") {
@@ -259,6 +264,8 @@ export class LocalWorkspaceService {
             WorkspaceIdSchema.parse(workspaceIdFromExternalId(`local-${randomUUID()}`));
           stored = { version: 2, path: repoRoot, grant: buildGrant(repoRoot, probe, workspaceId), gitMetadataIdentity };
         }
+        if (this.profileAnchor && onProfileVolume(stored, this.profileAnchor.device))
+          stored = { ...stored, profileAnchor: this.profileAnchor };
         const { grant } = stored, workspaceId = grant.workspaceId;
         stage = "persistence";
         this.assertGeneration(generation);
@@ -312,7 +319,7 @@ export class LocalWorkspaceService {
     this.assertProbingAvailable();
     const generation = this.generationFor(workspaceId);
     const signal = generation.controller.signal;
-    const stored = await this.workspaceGrants.read(workspaceId);
+    const stored = await this.readForAccess(workspaceId, generation);
     this.assertGeneration(generation);
     this.assertProbingAvailable();
     if (!stored) {
@@ -444,7 +451,7 @@ export class LocalWorkspaceService {
     this.assertProbingAvailable();
     workspaceId = WorkspaceIdSchema.parse(workspaceId);
     const generation = this.generationFor(workspaceId), signal = generation.controller.signal;
-    const stored = await this.workspaceGrants.read(workspaceId);
+    const stored = await this.readForAccess(workspaceId, generation);
     this.assertGeneration(generation);
     if (!stored || stored.grant.workspaceId !== workspaceId) throw new Error("Workspace is not granted for file browsing");
     if (stored.version !== 3) {
@@ -499,7 +506,7 @@ export class LocalWorkspaceService {
     workspaceId = WorkspaceIdSchema.parse(workspaceId);
     const generation = this.generationFor(workspaceId);
     const signal = generation.controller.signal;
-    const stored = await this.workspaceGrants.read(workspaceId);
+    const stored = await this.readForAccess(workspaceId, generation);
     this.assertGeneration(generation);
     if (stored?.version === 3) throw new Error("Git execution grants are unavailable for filesystem-only folders");
     if (
@@ -521,6 +528,39 @@ export class LocalWorkspaceService {
     } finally {
       await binding.close();
     }
+  }
+
+  private async readForAccess(workspaceId: WorkspaceId, generation: WorkspaceGeneration) {
+    const stored = await this.workspaceGrants.read(workspaceId);
+    if (!stored || stored.version === 1 || !this.profileAnchor) return stored;
+    const expected = remountCandidate(stored, this.profileAnchor);
+    if (!expected) return stored;
+    const signal = generation.controller.signal;
+    try {
+      const path = await this.validateStoredRoot(stored.path, generation, signal);
+      await this.assertOutsideProtectedRoots(path);
+      const pin = await this.openRootPin(path, generation, signal);
+      try {
+        if (expected.version === 2) {
+          await this.assertIdentity(pin, parseNativeGitMetadataIdentity(expected.gitMetadataIdentity));
+        } else {
+          const identity = await readFilesystemWorkspaceIdentity(pin);
+          if (identity.device !== expected.filesystemIdentity.device || identity.inode !== expected.filesystemIdentity.inode ||
+              identity.birthtimeNs !== expected.filesystemIdentity.birthtimeNs) return stored;
+        }
+      } finally {
+        if (!pin.quarantined) await pin.close();
+      }
+    } catch (error) {
+      // The ordinary grant check owns invalidation and its user-facing reason.
+      if (error instanceof WorkspaceIdentityChanged) return stored;
+      throw error;
+    }
+    this.assertGeneration(generation);
+    this.assertProbingAvailable();
+    signal.throwIfAborted();
+    await this.workspaceGrants.write(expected, false, stored);
+    return expected;
   }
 
   private async assertStoredGrantCurrent(

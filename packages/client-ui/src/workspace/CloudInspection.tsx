@@ -69,22 +69,44 @@ export function useCloudInspection(target?: CheckoutInspector) {
   };
 }
 
+type Description = Extract<CloudInspectionResult, { kind: "describe" }>;
+
+function useDescription(inspect?: Inspect) {
+  const [result, setResult] = useState<{ inspect: Inspect; data?: Description; failed: boolean }>();
+  useEffect(() => {
+    if (!inspect) return;
+    let active = true;
+    void inspect({ kind: "describe", details: true }).then(data => {
+      if (active && data.kind === "describe") setResult({ inspect, data, failed: false });
+    }).catch(() => { if (active) setResult({ inspect, failed: true }); });
+    return () => { active = false; };
+  }, [inspect]);
+  return result?.inspect === inspect ? result : undefined;
+}
+
+// Keep repository inspection separate from the immutable, primary turn diff.
+export function useCloudReviewSources(visible: boolean) {
+  const controller = useContext(InspectionContext);
+  const result = useDescription(visible && !controller?.preview ? controller?.inspect : undefined);
+  if (!controller || !result?.data) return undefined;
+  const names = result.data.repositories.length ? result.data.repositories : [controller.repository];
+  return {
+    names,
+    emptyLabel: names.length > 1
+      ? "No primary repository changes in this reply. Choose a repository in Changes source to review its checkout."
+      : undefined,
+    open(index: number) {
+      const name = names[index];
+      if (name) controller.show(index, name);
+    },
+  };
+}
+
 export function InspectionMenu({ close, children, branch }: {
   close: () => void; children: ReactNode; branch: string;
 }) {
   const controller = useContext(InspectionContext);
-  const inspect = controller?.inspect;
-  const [data, setData] = useState<Extract<CloudInspectionResult, { kind: "describe" }>>();
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let active = true;
-    setData(undefined);
-    setFailed(false);
-    if (inspect) void inspect({ kind: "describe", details: true }).then(result => {
-      if (active && result.kind === "describe") setData(result);
-    }).catch(() => { if (active) setFailed(true); });
-    return () => { active = false; };
-  }, [inspect]);
+  const { data, failed } = useDescription(controller?.inspect) ?? {};
   if (!controller) return null;
   const repos = data?.repositories.length ? data.repositories : controller.preview ? [] : [controller.repository];
   const row = summaryRowClass + " " + summaryActionClass;
@@ -149,6 +171,7 @@ function Review({inspect, index, name, remember, live}: {
   const [base, setBase] = useState<"start" | "head">("start");
   const [revision, refresh] = useState(0);
   const [result, show] = useState<Changes>();
+  const [saved, showSaved] = useState<Changes>();
   const [error, fail] = useState("");
   useEffect(() => {
     let active = true;
@@ -162,8 +185,10 @@ function Review({inspect, index, name, remember, live}: {
     return () => { active = false; };
   }, [inspect, index, base, revision, remember]);
   return <Suspense fallback={<p role="status" className="m-auto text-sm text-zinc-400">Loading review…</p>}>
-    {live && <PrivateReview inspect={inspect} index={index} changes={base === "start" ? result : undefined} />}
-    <ChangesReview name={name} result={result} error={error} base={base}
+    {live && <PrivateReview inspect={inspect} index={index} changes={base === "start" ? result : undefined}
+      showingSaved={Boolean(saved)} onShowSaved={showSaved} />}
+    <ChangesReview key={saved ? "saved" : base} name={name} result={saved ?? result}
+      saved={Boolean(saved)} error={saved ? "" : error} base={base}
       changeBase={setBase} refresh={() => refresh(value => value + 1)} />
   </Suspense>;
 }

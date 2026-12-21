@@ -87,7 +87,7 @@ import {
   InMemoryRunInterruptRegistry,
   type RunInterruptRegistry,
 } from "./RunInterruptRegistry";
-import { settleEmptyRuntimeLifecycle, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
+import { settleEmptyRuntimeLifecycle, settleFencedNativeStop, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
 import { acknowledgePersistedNativeStop } from "./PersistedNativeStop";
 import {
   InMemoryRunContextCompactionRegistry,
@@ -529,11 +529,11 @@ export class RunEngineRequestHandler {
           userId: current.userId, sessionId: current.sessionId, workspaceId: current.workspaceId!,
           runId: current.runId, threadId: current.threadId, turnId: current.turnId, runAttemptId: current.runAttemptId,
         })),
-      interruptUnstarted: async () => {
-        const result = await settleEmptyRuntimeLifecycle({
+      interruptFenced: async () => {
+        const result = await settleFencedNativeStop({
           store,
           identity: settlementIdentity(durableIdentity),
-          outcome: { type: "interrupted", reason: payload.reason },
+          reason: payload.reason,
         });
         return "terminalEvent" in result ? result.terminalEvent : undefined;
       },

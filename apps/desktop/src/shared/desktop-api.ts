@@ -12,6 +12,7 @@ import { BYOKConnectRequestSchema, ProviderIdSchema } from "@repo/shared-types";
 import { LocalWorkspaceReadFileParamsSchema, type AppServerRequest } from "@legioncode/app-server/protocol";
 import type { LocalAppServerMessage } from "@legioncode/app-server/local-process";
 import {
+  APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES,
   HarnessInstanceStatusSchema,
   HarnessStatusRequestSchema,
   ProtocolTimestampSchema,
@@ -36,6 +37,19 @@ export const DesktopOpenWorkspaceFileSchema = DesktopOpenWorkspacePathSchema.ext
   target: z.enum(["vscode", "finder"]),
 });
 export type DesktopOpenWorkspaceFile = z.infer<typeof DesktopOpenWorkspaceFileSchema>;
+export const OPEN_FILE_COPY_CHANNEL = "desktop:open-file-copy";
+// A preview has no local path authority. The main process owns the destination.
+export const DesktopOpenFileCopySchema = z.object({
+  target: DesktopOpenWorkspaceFileSchema.shape.target,
+  name: z.string().min(1).max(255).regex(/^[^/\\\0]+$/u),
+  content: z.string().max(APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES)
+    .refine(text => !text.includes("\0") && new TextEncoder().encode(text).length <= APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES),
+}).strict();
+export const DesktopOpenFileCopyResultSchema = z.enum([
+  "opened", "cancelled", "invalid-name", "exists", "save-failed", "open-failed",
+]);
+export type DesktopOpenFileCopy = z.infer<typeof DesktopOpenFileCopySchema>;
+export type DesktopOpenFileCopyResult = z.infer<typeof DesktopOpenFileCopyResultSchema>;
 export const WORKSPACE_PICK_CHANNEL = "desktop:pick-workspace";
 export const AGENT_INSTALL_GUIDE_CHANNEL = "desktop:agent-install-guide";
 export const GuideAgent = z.enum(["codex", "claude", "opencode", "antigravity"]);
@@ -185,6 +199,7 @@ export type DesktopApi = {
   restartEnvironment(): Promise<void>;
   onOpenWorkspaceRequested(listener: () => void): () => void;
   openWorkspaceFile(command: DesktopOpenWorkspaceFile): Promise<void>;
+  openFileCopy(command: DesktopOpenFileCopy): Promise<DesktopOpenFileCopyResult>;
   pickWorkspace(request?: WorkspacePickRequest): Promise<WorkspaceSelection | null>;
   localProviderProfile(kind: CatalogKind, command: ProfileCommand): Promise<ProfileSnapshot>;
   localProviderCatalog(kind: CatalogKind): Promise<z.infer<typeof CatalogResult>>;

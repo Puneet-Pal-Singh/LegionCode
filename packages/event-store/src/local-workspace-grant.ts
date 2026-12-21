@@ -23,12 +23,14 @@ export type StoredLocalWorkspaceGrant = {
   readonly version: 2;
   readonly path: string;
   readonly grant: LocalWorkspaceGrant;
+  readonly profileAnchor?: LocalFilesystemWorkspaceIdentity;
   /** Opaque native identity; interpreted only by the canonical grant/NativeFS owner. */
   readonly gitMetadataIdentity: string;
 } | {
   readonly version: 3;
   readonly path: string;
   readonly grant: LocalWorkspaceGrant;
+  readonly profileAnchor?: LocalFilesystemWorkspaceIdentity;
   /** Actual held directory identity, never a synthetic Git metadata identity. */
   readonly filesystemIdentity: LocalFilesystemWorkspaceIdentity;
 };
@@ -41,12 +43,14 @@ export function parseStoredGrant(value: unknown): StoredLocalWorkspaceGrant {
       version: z.literal(2),
       path: LocalWorkspaceGrantPathSchema,
       grant: LocalWorkspaceGrantSchema,
+      profileAnchor: LocalFilesystemWorkspaceIdentitySchema.optional(),
       gitMetadataIdentity: z.string().min(1).max(512),
     }).strict(),
     z.object({
       version: z.literal(3),
       path: LocalWorkspaceGrantPathSchema,
       grant: LocalWorkspaceGrantSchema,
+      profileAnchor: LocalFilesystemWorkspaceIdentitySchema.optional(),
       filesystemIdentity: LocalFilesystemWorkspaceIdentitySchema,
     }).strict().superRefine((record, context) => {
       if (record.grant.repositoryIdentity !== null || record.grant.branch !== null ||

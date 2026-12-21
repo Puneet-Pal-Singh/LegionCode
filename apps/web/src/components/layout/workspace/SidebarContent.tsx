@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { createPortal } from "react-dom";
 import { useEnvironmentTab, clampRightSidebarWidth, WorkspaceToolsPanel } from "@legioncode/client-ui";
-import { ChangesPanel } from "../../sidebar/ChangesPanel";
 import type { SavedChatSourcesProjection } from "../../../lib/saved-chat-sources";
 import type { useWorkspaceState } from "./useWorkspaceState";
 import { WorkspaceFilesTree, type WorkspaceFilesTreeProps } from "./WorkspaceFilesTree";
 import { WorkspaceSurfaceBody } from "./WorkspaceSurfaceBody";
+
+const SidebarFiles = lazy(async () => ({ default: (await import("./SidebarFiles")).SidebarFiles }));
+const SidebarChanges = lazy(async () => ({ default: (await import("./SidebarChanges")).SidebarChanges }));
 
 export interface WebPanelHost {
   target: HTMLDivElement | null;
@@ -50,8 +52,9 @@ export function SidebarContent({ host, state, files, savedSources }: SidebarCont
         if (tab.kind === "environment") return environment.content;
         if (!active || !host.visible) return null;
         if (tab.kind === "changes") {
-          return <ChangesPanel mode="modal" layout="stacked" changesRailPlacement="right" isChangesOpen={changesOpen}
-            onToggleChanges={() => setChangesOpen((open) => !open)} />;
+          return <Suspense fallback={<p role="status" className="p-3 text-sm">Loading changes…</p>}>
+            <SidebarChanges open={changesOpen} toggle={() => setChangesOpen(open => !open)} />
+          </Suspense>;
         }
         if (!("content" in tab)) return null;
         const { content } = tab;
@@ -62,11 +65,19 @@ export function SidebarContent({ host, state, files, savedSources }: SidebarCont
             </p>
           );
         }
+        if (content.kind === "empty" || content.kind === "file") {
+          return <Suspense fallback={<p role="status" className="p-3 text-sm">Loading files…</p>}>
+            <SidebarFiles files={files} selected={content.kind === "file" ? content : null}
+              query={state.fileQuery} onQueryChange={state.setFileQuery}
+              loading={state.isLoadingContent} error={state.contentError}
+              open={filesOpen} toggle={() => setFilesOpen(open => !open)} />
+          </Suspense>;
+        }
         return (
           <WorkspaceSurfaceBody
             reviewActive={false}
             reviewContent={null}
-            selectedFile={content.kind === "file" ? content : null}
+            selectedFile={null}
             selectedDiff={content.kind === "diff" ? content : null}
             selectedContext={content.kind === "context" ? content : null}
             selectedSources={content.kind === "sources"}

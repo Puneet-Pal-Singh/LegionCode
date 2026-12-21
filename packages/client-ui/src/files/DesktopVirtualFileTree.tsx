@@ -1,6 +1,6 @@
-import { TreeFilter } from "@legioncode/client-ui";
-import { DesktopTreeExpansionButton } from "@legioncode/client-ui/review";
-import type { FileExplorerCursor, FileExplorerEntry, FileExplorerReadPort } from "@legioncode/client-ui";
+import { TreeFilter } from "../review/TreeFilter.js";
+import { DesktopTreeExpansionButton } from "../review/DesktopTreeExpansionButton.js";
+import type { FileExplorerCursor, FileExplorerEntry, FileExplorerReadPort } from "./FileExplorer.js";
 import type { FileTreeBatchOperation } from "@pierre/trees";
 import { FileTree, useFileTree } from "@pierre/trees/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -13,7 +13,7 @@ export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, search
   listFiles: FileExplorerReadPort;
   query: string;
   onQueryChange: (query: string) => void;
-  searchResults: ReactNode;
+  searchResults?: ReactNode;
   onFileClick: (path: string) => void;
 }) {
   const entries = useRef(new Map<string, FileExplorerEntry>());
@@ -42,6 +42,12 @@ export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, search
       return left.basename.localeCompare(right.basename, undefined, { numeric: true });
     },
   });
+  // Local workspaces provide full-text search. Cloud can filter only the
+  // entries already listed under the selected checkout lease.
+  const filterLoaded = searchResults === undefined;
+  useEffect(() => {
+    if (filterLoaded) model.setSearch(query.trim() || null);
+  }, [filterLoaded, model, query]);
   const [loadedDirectories, setLoadedDirectories] = useState<string[]>([]);
   const [rootState, setRootState] = useState<"loading" | "empty" | "ready">("loading");
   const [error, setError] = useState<{ path: string; message: string; retry: () => void } | null>(null);
@@ -78,6 +84,9 @@ export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, search
         for (const entry of page.entries) {
           if (files.has(entry.path)) continue;
           files.set(entry.path, entry);
+          if (page.recursive && entry.type === "directory") {
+            directories.set(entry.path, { nextCursor: null, more: null });
+          }
           const treePath = entry.type === "directory" && !entry.unavailableReason ? `${entry.path}/` : entry.path;
           operations.push({ type: "add", path: treePath });
         }
@@ -92,7 +101,7 @@ export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, search
         directories.set(path, { nextCursor: page.nextCursor, more });
         if (operations.length) model.batch(operations);
         if (path === root) setRootState(files.size || more ? "ready" : "empty");
-        else if (!previous) {
+        if (page.recursive || (path !== root && !previous)) {
           setLoadedDirectories([...directories.keys()].filter((folder) => folder !== root).sort());
         }
       } catch (cause) {
@@ -140,11 +149,11 @@ export function DesktopVirtualFileTree({ listFiles, query, onQueryChange, search
   return (
     <>
       <div className="desktop-file-tree-toolbar">
-        <TreeFilter value={query} onChange={onQueryChange} placeholder="Search files" />
+        <TreeFilter value={query} onChange={onQueryChange} placeholder={filterLoaded ? "Filter loaded files" : "Search files"} />
         <DesktopTreeExpansionButton model={model} directories={loadedDirectories} disabled={Boolean(query.trim())} />
       </div>
       {query.trim() ? searchResults : null}
-      <div className="desktop-file-tree-body" hidden={Boolean(query.trim())}>
+      <div className="desktop-file-tree-body" hidden={!filterLoaded && Boolean(query.trim())}>
         {error ? (
           <div role="alert" className="desktop-file-tree-status">
             <p>{error.message}</p>

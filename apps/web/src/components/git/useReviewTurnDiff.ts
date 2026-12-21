@@ -28,6 +28,7 @@ export function useReviewTurnDiff({
   const [result, setResult] = useState<{
     selection: typeof selection;
     path: string;
+    readTurnFile?: (path: string) => DiffContent | null;
     diff: DiffContent | null;
     loading: boolean;
     error: string | null;
@@ -54,14 +55,15 @@ export function useReviewTurnDiff({
 
     try {
       let diff: DiffContent;
+      let readTurnFile: ((path: string) => DiffContent | null) | undefined;
       if (hostedKey === undefined) {
         diff = await source.loadFileDiff(file);
       } else {
         if (!hostedKey || !turnId) throw new Error("Saved review requires an active workspace and account.");
         const savedDiff = owner.savedDiff ??= readHostedSavedTurnFileDiff(turnId, owner.controller.signal);
         try {
-          const readFile = await savedDiff;
-          const savedFile = readFile(path);
+          readTurnFile = await savedDiff;
+          const savedFile = readTurnFile(path);
           if (!savedFile) throw new Error("Saved changes are unavailable for this file.");
           diff = savedFile;
         } catch (error) {
@@ -69,7 +71,7 @@ export function useReviewTurnDiff({
           throw error;
         }
       }
-      if (isCurrent()) setResult({ selection, path, diff, loading: false, error: null });
+      if (isCurrent()) setResult({ selection, path, diff, readTurnFile, loading: false, error: null });
     } catch {
       if (isCurrent()) setResult({
         selection, path, diff: null, loading: false, error: "Saved changes are unavailable. Select the file to try again.",

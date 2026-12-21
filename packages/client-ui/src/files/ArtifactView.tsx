@@ -33,7 +33,7 @@ export function ArtifactView({
             "[&_h1]:mb-4 [&_h1]:mt-2 [&_h1]:text-3xl [&_h1]:font-semibold [&_h1]:text-white",
             "[&_h2]:mb-3 [&_h2]:mt-7 [&_h2]:border-b [&_h2]:border-zinc-800 [&_h2]:pb-2 [&_h2]:text-2xl [&_h2]:font-semibold",
             "[&_h3]:mb-2 [&_h3]:mt-6 [&_h3]:text-xl [&_h3]:font-semibold",
-            "[&_p]:my-3 [&_a]:text-emerald-300 [&_a]:underline [&_a]:underline-offset-2",
+            "[&_p]:my-3",
             "[&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6",
             "[&_blockquote]:my-4 [&_blockquote]:border-l-2 [&_blockquote]:border-zinc-600 [&_blockquote]:pl-4 [&_blockquote]:italic",
             "[&_code]:rounded [&_code]:bg-zinc-900 [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.9em]",

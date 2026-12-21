@@ -37,6 +37,7 @@ export interface GitReviewContextValue {
   statusLoading: boolean;
   isGitWorkspaceRecovering: boolean;
   statusError: string | null;
+  readTurnFile?: (path: string) => DiffContent | null;
   diff: DiffContent | null;
   diffError: string | null;
   stageError: string | null;

@@ -4,17 +4,12 @@ import {
 } from "@legioncode/client-ui";
 import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
 import { DesktopWorkspaceFileSearch } from "./DesktopWorkspaceFileSearch";
-import { DesktopVirtualFileTree } from "./DesktopVirtualFileTree";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
 import type { ReactNode } from "react";
-import { RotateCw } from "lucide-react";
+import { DesktopFileView, DesktopVirtualFileTree } from "@legioncode/client-ui/files";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { LocalWorkspaceGrant, WorkspaceId } from "@repo/platform-protocol";
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
-
-const CodePreview = lazy(async () => ({
-  default: (await import("@legioncode/client-ui/diff-surface")).DesktopCodePreview,
-}));
+import { useCallback, useEffect, useState } from "react";
 
 const FILE_RAIL_MIN_WIDTH = 136;
 
@@ -224,43 +219,18 @@ function FilePreview({
     read.client === client && read.path === path ? read : null;
   const ready = currentRead?.status === "ready" ? currentRead : null;
   return (
-    <div className="desktop-sidebar-files h-full min-h-0">
-      <WorkspaceContentView
-        selectedFile={
-          path && ready && !ready.isBinary
-            ? { path, content: ready.output }
-            : null
-        }
-        selectedDiff={null}
-        pathOverride={path ?? undefined}
-        workspaceName={workspaceName}
-        primaryFileActions={path && ready ? <DesktopFileOpenActions key={path} file={{ workspaceId, path }} /> : undefined}
-        isLoading={
-          path !== null && (!currentRead || currentRead.status === "loading")
-        }
-        error={currentRead?.status === "error" ? currentRead.message : null}
-        filesOpen={filesOpen}
-        onToggleFiles={onToggleFiles}
-        railPlacement="inline"
-        inlineFileActions
-        keepFilesRailMounted
-        renderCodePreview={(file, wordWrap) => (
-          <Suspense fallback={<p role="status" className="p-4 text-sm text-zinc-400">Loading code…</p>}>
-            <CodePreview key={file.path} path={file.path} content={file.content} wordWrap={wordWrap} />
-          </Suspense>
-        )}
-        filesRailMinWidth={FILE_RAIL_MIN_WIDTH}
-        filesRail={tree}
-        openActions={<button type="button" className="desktop-sidebar-tab-action"
-          aria-label="Refresh files" title="Refresh files" onClick={onRefresh}><RotateCw size={16} /></button>}
-        contentOverride={
-          ready?.isBinary ? (
-            <p role="status" className="p-4 text-sm text-zinc-400">
-              Binary file content is not displayed.
-            </p>
-          ) : undefined
-        }
-      />
-    </div>
+    <DesktopFileView
+      selectedFile={path && ready && !ready.isBinary ? { path, content: ready.output } : null}
+      pathOverride={path ?? undefined}
+      workspaceName={workspaceName}
+      primaryFileActions={path && ready ? <DesktopFileOpenActions key={path} file={{ workspaceId, path }} /> : undefined}
+      isLoading={path !== null && (!currentRead || currentRead.status === "loading")}
+      error={currentRead?.status === "error" ? currentRead.message : null}
+      filesOpen={filesOpen}
+      onToggleFiles={onToggleFiles}
+      filesRail={tree}
+      onRefresh={onRefresh}
+      isBinary={ready?.isBinary}
+    />
   );
 }

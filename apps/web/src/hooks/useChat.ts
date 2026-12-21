@@ -76,6 +76,7 @@ export function useChat(
   isSessionPersistenceReady = true,
   onRunIdChange?: (runId: string) => void,
   workspaceContext?: HostedSessionWorkspaceContext | null,
+  turnSignal?: string,
 ): UseChatResult {
   const [transcriptState, setTranscriptState] = useState<{
     sessionId: string;
@@ -124,6 +125,7 @@ export function useChat(
     onServerProjectionAvailable,
     onRunIdChange,
     workspaceContext,
+    turnSignal,
   );
 
   const messages = useMemo(() => {

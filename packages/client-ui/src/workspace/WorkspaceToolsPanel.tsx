@@ -1,11 +1,8 @@
-import { useContext } from "react";
-import { MessageCirclePlus, Monitor } from "lucide-react";
-import { InspectionContext } from "./CloudInspection.js";
 import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
-import { OpenCloudDraft } from "../harness/CloudAgentProvider.js";
+import { InspectionContext } from "./CloudInspection.js";
 import { Resizer } from "./Resizer.js";
 import { Settings, FileDiff, FileText, FolderOpen, Images, Layers, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 const tools = [
   { id: "browser", title: "Browser", Icon: Globe2 },
   { id: "terminal", title: "Terminal", Icon: SquareTerminal },
@@ -47,7 +44,7 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
 }: WorkspaceToolsPanelProps<T>) {
   const environment = useContext(EnvironmentTabContext);
   const inspector = useContext(InspectionContext);
-  const chat = useContext(OpenCloudDraft);
+  const [opening, setOpening] = useState(false);
   const [launchError, setLaunchError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [dockHeight, setDockHeight] = useState(260);
@@ -57,24 +54,6 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
   const panel = panelRef ?? ownPanel;
   const tablist = useRef<HTMLDivElement>(null);
   const baseId = useId();
-  const latest = useRef(inspector);
-  latest.current = inspector;
-  async function openEnvironment() {
-    setLaunchError("");
-    if (!inspector?.sessionId) { environment?.open({ useProjectDefault: true }); return; }
-    try {
-      const data = await inspector.inspect({ kind: "describe", details: true });
-      if (latest.current?.inspect !== inspector.inspect || data.kind !== "describe") return;
-      environment?.open({ setupId: data.environmentId ?? data.setupEnvironmentId, name: data.name,
-        pin: data.snapshotId ? { sessionId: inspector.sessionId, snapshotId: data.snapshotId } : undefined,
-        useProjectDefault: !data.snapshotId && inspector.preview });
-    } catch {
-      if (latest.current?.inspect === inspector.inspect) {
-        setLaunchError("Could not read the chat snapshot. Showing your environment list.");
-        environment?.open({ useProjectDefault: false });
-      }
-    }
-  }
   const activeTabId = baseId + "-tab-" + activeId;
 
   useEffect(() => {
@@ -85,6 +64,37 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
     const active = document.getElementById(activeTabId);
     active?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [activeTabId, visible]);
+
+  const latest = useRef({ activeId, inspector, environment });
+  latest.current = { activeId, inspector, environment };
+  async function openEnvironment() {
+    const existing = tabs.find(tab => tab.kind === "environment");
+    if (existing) return onSelectTab(existing.id);
+    if (!environment) return;
+    setLaunchError("");
+    if (!inspector?.sessionId) {
+      environment.open({ useProjectDefault: true });
+      return;
+    }
+    const stillCurrent = () => latest.current.activeId === activeId &&
+      latest.current.inspector?.inspect === inspector.inspect &&
+      latest.current.environment?.project.scopeKey === environment.project.scopeKey;
+    setOpening(true);
+    try {
+      const data = await inspector.inspect({ kind: "describe", details: true });
+      if (!stillCurrent()) return;
+      if (data.kind !== "describe") throw new Error("Missing environment snapshot");
+      environment.open({
+        setupId: data.environmentId ?? data.setupEnvironmentId, name: data.name,
+        pin: data.snapshotId ? { sessionId: inspector.sessionId, snapshotId: data.snapshotId } : undefined,
+        useProjectDefault: !data.snapshotId && inspector.preview,
+      });
+    } catch {
+      if (stillCurrent()) setLaunchError("Could not read the chat environment. Try again.");
+    } finally {
+      setOpening(false);
+    }
+  }
 
   const onTabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const next = {
@@ -211,17 +221,8 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
                 {invalidAddressTab === tab.id ? <p role="alert" className="text-zinc-400">
                   Enter an HTTP or HTTPS address.
                 </p> : null}
-                {launchError && <p role="alert">{launchError}</p>}
-                {environment && <span className="text-sm text-zinc-400">Open</span>}
-                <div data-cloud={environment ? "true" : undefined} className="lc-sidebar-tools" aria-label="Open a workspace tool">
-                  {environment && <>
-                    <button type="button" disabled={!chat} title="Start a separate Cloud agent draft" onClick={() => chat?.(undefined, [])}>
-                      <MessageCirclePlus size={17}/>Side chat</button>
-                    <button type="button" disabled={!inspector} onClick={() => inspector?.show(null, "Terminal")}><SquareTerminal size={17}/>Terminal</button>
-                    <button type="button" disabled={!inspector} onClick={() => inspector?.show(null, "Desktop")}><Monitor size={17}/>Desktop</button>
-                    <button type="button" onClick={() => void openEnvironment()}><Settings size={17}/>Cloud environment</button>
-                  </>}
-                  {tools.filter(tool => !environment || (tool.id !== "terminal" && actions[tool.id])).map(({ id, title, Icon }) => (
+                <div className="lc-sidebar-tools" aria-label="Open a workspace tool">
+                  {tools.map(({ id, title, Icon }) => (
                     <button key={id} type="button" disabled={!actions[id]} onClick={() => {
                       const input = launcherSearch.current?.value.trim();
                       if (id === "browser" && browser && input) launchBrowser(input, tab.id);
@@ -232,7 +233,12 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
                       {title}
                     </button>
                   ))}
+                  {environment && <button className="lc-sidebar-environment" type="button" disabled={opening} onClick={() => void openEnvironment()}>
+                    <Settings size={17} strokeWidth={1.65} aria-hidden="true" />
+                    Cloud environment
+                  </button>}
                 </div>
+                {launchError && <p role="alert" className="text-zinc-400">{launchError}</p>}
                 {launcherFooter}
               </div>
             ) : children(tab, active)}

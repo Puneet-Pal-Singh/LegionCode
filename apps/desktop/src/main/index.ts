@@ -24,7 +24,8 @@ import { execFile } from "node:child_process";
 import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   ProviderIdSchema,
@@ -52,6 +53,9 @@ import {
   CODEX_RUNTIME_PREPARE_CHANNEL,
   WORKSPACE_OPEN_FILE_CHANNEL,
   DesktopOpenWorkspaceFileSchema,
+  OPEN_FILE_COPY_CHANNEL,
+  DesktopOpenFileCopySchema,
+  type DesktopOpenFileCopyResult,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopGitHubPullRequestUrlSchema,
@@ -360,6 +364,11 @@ handleNativeInvoke(ENVIRONMENT_RESTART_CHANNEL, async () => {
   if (nativeHostSetup?.running) throw new Error("Local execution setup is still running");
   await restartLocalRuntime();
 });
+async function openDesktopFile(path: string, target: "finder" | "vscode") {
+  if (target === "finder") shell.showItemInFolder(path);
+  else await shell.openExternal(`vscode://file${pathToFileURL(path).pathname}`);
+}
+
 handleNativeInvoke(WORKSPACE_OPEN_FILE_CHANNEL, async (event, value) => {
   const { target, ...file } = DesktopOpenWorkspaceFileSchema.parse(value);
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
@@ -368,8 +377,51 @@ handleNativeInvoke(WORKSPACE_OPEN_FILE_CHANNEL, async (event, value) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
   if (target === "finder" && file.path === ".") {
     if (await shell.openPath(path)) throw new Error("Could not open project folder");
-  } else if (target === "finder") shell.showItemInFolder(path);
-  else await shell.openExternal(`vscode://file${pathToFileURL(path).pathname}`);
+  } else await openDesktopFile(path, target);
+});
+
+handleNativeInvoke<DesktopOpenFileCopyResult>(OPEN_FILE_COPY_CHANNEL, async (event, value) => {
+  const { name, content, target } = DesktopOpenFileCopySchema.parse(value);
+  const parent = BrowserWindow.fromWebContents(event.sender);
+  const generation = environmentGeneration;
+  const assertCurrent = () => {
+    assertTrustedDesktopFrame(event);
+    if (!parent || parent.isDestroyed() || isQuitting || shutdownPromise ||
+        generation !== environmentGeneration || event.sender.id !== activeRenderer)
+      throw new Error("File export was interrupted");
+  };
+  if (!parent) throw new Error("Desktop window is unavailable");
+  assertCurrent();
+  const extension = /\.mdx?$/iu.test(name) ? "md" : "txt";
+  const stem = name.replace(/\.(?:mdx?|txt)$/iu, "").replace(/[^a-z0-9_-]+/giu, "-")
+    .replace(/^-+|-+$/gu, "").slice(0, 96) || "preview";
+  const result = await dialog.showSaveDialog(parent, {
+    title: "Save a copy of the displayed text",
+    defaultPath: join(app.getPath("documents"), `${stem}-copy.${extension}`),
+    buttonLabel: target === "vscode" ? "Save and Open in VS Code" : "Save and Show in Finder",
+    filters: [{ name: "Plain text or Markdown", extensions: [extension, extension === "md" ? "txt" : "md"] }],
+  });
+  if (result.canceled || !result.filePath) return "cancelled";
+  assertCurrent();
+  const path = result.filePath;
+  const filename = basename(path);
+  // Native filters are advisory. Reject executable extensions, hidden files,
+  // device names and alternate streams even after a manual rename.
+  if (!isAbsolute(path) || /^[\\/]{2}/u.test(path) ||
+      !/^[\p{L}\p{N}_-][\p{L}\p{M}\p{N} ._()-]*\.(?:md|txt)$/iu.test(filename) ||
+      /^(?:con|nul|aux|prn|com\p{N}|lpt\p{N}) *\./iu.test(filename)) return "invalid-name";
+  try {
+    await writeFile(path, content, { flag: "wx", mode: 0o600, encoding: "utf8" });
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EEXIST" ? "exists" : "save-failed";
+  }
+  assertCurrent();
+  try {
+    await openDesktopFile(path, target);
+    return "opened";
+  } catch {
+    return "open-failed";
+  }
 });
 handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {
   const request = WorkspacePickRequestSchema.default("open-folder").parse(value);
