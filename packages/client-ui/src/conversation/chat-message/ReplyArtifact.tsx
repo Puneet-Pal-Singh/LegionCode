@@ -73,6 +73,9 @@ export function replyBlock(open?: ArtifactOpenHandler): NonNullable<Components["
     const patch = kind === "diff" || kind === "patch";
     const extension = patch ? "patch" : kind === "artifact-md" ? "md" : "html";
     const name = (patch ? "Changes" : "Report") + "-" + (node?.position?.start.line ?? 1) + "." + extension;
+    // Preserve the exact source without launching model-supplied scripts
+    // outside the isolated preview when the download is opened.
+    const downloadName = extension === "html" ? name + ".txt" : name;
     return (
       <section className="overflow-hidden rounded-xl border border-[var(--lc-color-border-subtle)]">
         <div className="flex items-center gap-3 px-3 py-2 text-sm">
@@ -80,8 +83,8 @@ export function replyBlock(open?: ArtifactOpenHandler): NonNullable<Components["
             className="flex min-w-0 flex-1 items-center gap-2 text-left enabled:hover:underline">
             <FileText size={16} />{name}{open && " ↗"}
           </button>
-          <button type="button" aria-label={`Download ${name}`} title="Download"
-            onClick={() => download(name, source)}><Download size={16} /></button>
+          <button type="button" aria-label={`Download ${downloadName}`} title={`Download ${downloadName}`}
+            onClick={() => download(downloadName, source)}><Download size={16} /></button>
         </div>
         {kind === "html-preview" && <HtmlPreview content={source} title={name} />}
         {(!open || patch) && <details open={source.length < 800}>
