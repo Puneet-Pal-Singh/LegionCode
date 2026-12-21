@@ -290,6 +290,35 @@ export class NativeFilesystemBridge {
     return { ...result, content: decode(result.content) };
   }
 
+  async readWindow(input: {
+    readonly path: string;
+    readonly signal: AbortSignal;
+    readonly offset: number;
+    readonly limit: number;
+    readonly byteColumn: number;
+  }) {
+    const { offset, limit, byteColumn } = input;
+    if (![offset, byteColumn, limit].every((n) => Number.isSafeInteger(n) && n >= 0 && n <= MAX_FILE_BYTES) ||
+        limit === 0 || limit > 1000) throw new Error("Invalid native read window");
+    const result = await this.withHelper("W", input, async (reader, stdin) => {
+      await send(stdin, Buffer.concat([u32(offset), u32(limit), u32(byteColumn)]));
+      await reader.tag(87);
+      const exists = (await reader.read(1))[0];
+      const totalLines = await reader.length(MAX_FILE_BYTES);
+      const partial = (await reader.read(1))[0];
+      const content = decode(await reader.read(await reader.length(16384)));
+      await reader.end();
+      if ((exists !== 0 && exists !== 1) || (partial !== 0 && partial !== 1) ||
+          (!exists && (content || totalLines)) || (partial && !content)) {
+        throw new Error("Invalid native read window response");
+      }
+      return { exists, totalLines, partial: partial === 1, content };
+    });
+    input.signal.throwIfAborted();
+    if (!result.exists) throw new NativeFileNotFoundError();
+    return result;
+  }
+
   async listDirectory(input: {
     readonly path: string;
     readonly limit?: number;
@@ -518,7 +547,7 @@ export class NativeFilesystemBridge {
   }
 
   private async withHelper<T>(
-    operation: "R" | "M" | "D" | "T" | "I" | "G" | "K",
+    operation: "R" | "W" | "M" | "D" | "T" | "I" | "G" | "K",
     input: { path: string; signal: AbortSignal; commonGitFence?: CommonGitFence },
     run: (reader: FrameReader, stdin: Writable) => Promise<T>,
   ): Promise<T> {
