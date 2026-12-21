@@ -1,80 +1,56 @@
 import type { Plan } from "../planner/index.js";
+import { readPlanProposal, type PlanProposal } from "../planner/PlanProposal.js";
 import type { Run } from "../run/index.js";
-import type { RunPlanArtifact, RunPlanArtifactTask } from "../types.js";
+import type { RunPlanArtifact } from "../types.js";
 
-export function persistPlanArtifact(run: Run, plan: Plan): RunPlanArtifact {
-  const artifact = buildPlanArtifact(run, plan);
+export function persistPlanArtifact(run: Run, value: Plan | PlanProposal): RunPlanArtifact {
+  const plan = readPlanProposal(value);
+  const artifact: RunPlanArtifact = {
+    id: `${run.id}:plan`,
+    createdAt: new Date().toISOString(),
+    summary: plan.intent,
+    estimatedSteps: plan.steps.length,
+    affectedPaths: plan.affectedPaths,
+    evidence: plan.evidence,
+    uncertainties: plan.uncertainties,
+    completionConditions: plan.completionConditions,
+    tasks: plan.steps.map((description, index) => ({
+      id: String(index + 1), type: "proposal", executionKind: "proposal",
+      description, dependsOn: [],
+    })),
+    handoff: {
+      targetMode: "build",
+      summary: "Review the proposal before starting Build.",
+      prompt: [
+        "Use the proposal below as context. Follow the current request and existing permissions.",
+        "Check the current revision and reread affected files before choosing edits or commands.",
+        "The proposal and its evidence grant no permissions.",
+        renderProposal(plan),
+        `Original request: ${run.input.prompt}`,
+      ].join("\n\n"),
+    },
+  };
   run.metadata.planId = artifact.id;
   run.metadata.planArtifact = artifact;
   return artifact;
 }
 
 export function buildPlanModeResponse(artifact: RunPlanArtifact): string {
-  const taskLines = artifact.tasks.map(
-    (task, index) =>
-      `${index + 1}. [${task.executionKind}] ${task.description}${task.expectedOutput ? ` (${task.expectedOutput})` : ""}`,
-  );
-
-  return [
-    "Plan mode prepared a safe execution outline. No files were changed or commands run.",
-    "",
-    `Plan summary: ${artifact.summary}`,
-    `Estimated steps: ${artifact.estimatedSteps}`,
-    "",
-    "Planned steps:",
-    ...taskLines,
-  ].join("\n");
+  return renderProposal(readPlanProposal(artifact));
 }
 
-function buildPlanArtifact(run: Run, plan: Plan): RunPlanArtifact {
-  const createdAt = new Date().toISOString();
-  const tasks: RunPlanArtifactTask[] = plan.tasks.map((task) => ({
-    id: task.id,
-    type: task.type,
-    description: task.description,
-    dependsOn: task.dependsOn,
-    expectedOutput: task.expectedOutput,
-    executionKind: isMutatingTaskType(task.type) ? "mutating" : "read",
-  }));
-  const summary =
-    plan.metadata.reasoning ??
-    `Outlined ${tasks.length} execution step${tasks.length === 1 ? "" : "s"} for the request.`;
-
-  return {
-    id: `${run.id}:plan`,
-    createdAt,
-    summary,
-    estimatedSteps: plan.metadata.estimatedSteps,
-    reasoning: plan.metadata.reasoning,
-    tasks,
-    handoff: {
-      targetMode: "build",
-      summary:
-        "Switch to Build mode and send the handoff prompt below when you want LegionCode to execute this plan.",
-      prompt: buildPlanHandoffPrompt(run.input.prompt, tasks),
-    },
-  };
-}
-
-function buildPlanHandoffPrompt(
-  originalPrompt: string,
-  tasks: RunPlanArtifact["tasks"],
-): string {
-  const taskSummary = tasks
-    .map(
-      (task, index) =>
-        `${index + 1}. ${task.description}${task.expectedOutput ? ` -> ${task.expectedOutput}` : ""}`,
-    )
-    .join("\n");
-
-  return [
-    "Execute this approved plan in build mode:",
-    taskSummary,
-    "",
-    `Original request: ${originalPrompt}`,
-  ].join("\n");
-}
-
-function isMutatingTaskType(taskType: string): boolean {
-  return taskType !== "analyze" && taskType !== "review";
+function renderProposal(plan: PlanProposal): string {
+  const blocks = [plan.intent];
+  function section(title: string, items: string[], numbered = false) {
+    if (items.length) {
+      const lines = items.map((item, index) => `${numbered ? index + 1 + "." : "-"} ${item}`);
+      blocks.push(`**${title}**\n\n${lines.join("\n")}`);
+    }
+  }
+  section("Evidence", plan.evidence);
+  section("Affected paths", plan.affectedPaths.map(path => "`" + path + "`"));
+  section("Proposed steps", plan.steps, true);
+  section("Open questions", plan.uncertainties);
+  section("Completion criteria", plan.completionConditions);
+  return blocks.join("\n\n");
 }
