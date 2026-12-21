@@ -1,3 +1,4 @@
+import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -182,7 +183,7 @@ export function DesktopHostedComposer({
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
     {handoff.panel}
     <ChatInputBar
-      composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked && controls.provider.status === "ready" ? [
+      composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked ? [
         { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
       ] : [])]}
       imageDraft={imageDraft}
@@ -191,7 +192,9 @@ export function DesktopHostedComposer({
       draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
       reviewComments={browserDraft?.reviewComments}
       onRemoveReviewComment={(id) => browserDraft?.remove([id])}
-      workspaceBar={workspaceBar}
+      workspaceBar={workspaceBar ?? (handoff.command && !handoff.panel ? (
+          <DesktopHandoffMenu onReview={handoff.command.run} />
+        ) : null)}
       input={draft.input}
       onChange={changeInput}
       sessionId={`${scopeKey}:${inputDomId}`}

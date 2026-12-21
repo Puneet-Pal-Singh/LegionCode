@@ -1,3 +1,5 @@
+import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
+import { useSummaryContent } from "./SummaryContent.js";
 import { SummaryFiles } from "./SummaryFiles.js";
 import { SectionHeading, SummaryLoading, summaryRowClass, summaryActionClass, summaryIconClass } from "./SummaryRows.js";
 import {
@@ -54,7 +56,7 @@ export interface EnvironmentBranchPanelContext {
 export interface EnvironmentSummaryMenuProps {
   repo: Pick<RepositoryReadRepository, "default_branch"> | null;
   branch: string;
-  changedFileCount?: number;
+  reviewFiles?: readonly { additions: number | null; deletions: number | null }[];
   /** Desktop owns this chord; browsers may reserve it for the bookmarks bar. */
   enableKeyboardShortcut?: boolean;
   /** Show the supplied native branch without advertising an unavailable change command. */
@@ -324,16 +326,31 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
   const {
     repo,
     branch,
-    changedFileCount,
+    reviewFiles,
     pullRequestResult,
     onOpenBranch,
     onOpenChanges,
     onOpenCommit,
   } = props;
+  const { conversation } = useSummaryContent();
+  const latest = reviewFiles === undefined ? conversation?.completedTurnReview : undefined;
+  const review = latest?.turnId && !latest.error && latest.files.length ? latest : null;
+  const files = reviewFiles ?? review?.files ?? [];
+  const totals = files.reduce<{ additions: number; deletions: number }>((sum, file) => ({
+    additions: sum.additions + (file.additions ?? 0),
+    deletions: sum.deletions + (file.deletions ?? 0),
+  }), { additions: 0, deletions: 0 });
+  const showTotals = (totals.additions || totals.deletions) && files.every(f => f.additions != null && f.deletions != null);
+  const openReview = review && conversation ? () => {
+    if (!review.turnId) return;
+    conversation.selectCanonicalTurnReview({ ...review, turnId: review.turnId });
+    conversation.onReviewOpen?.();
+    props.onClose();
+  } : onOpenChanges;
   const branchEnabled = Boolean(props.onBranchChange && props.renderBranchPanel);
   const hasEnvironmentActions = Boolean(
-    onOpenChanges || (repo && (branchEnabled || props.readOnlyBranch)) ||
-    (changedFileCount && onOpenCommit),
+    openReview || (repo && (branchEnabled || props.readOnlyBranch)) ||
+    (files.length && onOpenCommit),
   );
   const { location } = props;
   const local = location.kind === "local";
@@ -342,11 +359,11 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
     <div className="divide-y divide-white/[0.08] [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
       <section aria-label={local ? "Computer" : "Cloud environment"}>
         {!local && <SectionHeading>Cloud environment</SectionHeading>}
-        <div className={summaryRowClass}>
+        {local && location.actions ? location.actions : <div className={summaryRowClass}>
           <Icon className={summaryIconClass} aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate" title={location.name}>{location.name}</span>
-        </div>
-        {local ? location.actions : props.onOpenEnvironment && (
+        </div>}
+        {!local && props.onOpenEnvironment && (
           <SummaryButton icon={<Cloud size={16} />} label="Environment settings" onClick={props.onOpenEnvironment} />
         )}
       </section>
@@ -362,12 +379,13 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
             readOnly={props.readOnlyBranch}
             triggerRef={props.branchTriggerRef}
           />
-          {onOpenChanges ? (
-            <ChangesAction count={changedFileCount} onClick={onOpenChanges} />
-          ) : null}
-          {onOpenCommit && changedFileCount !== undefined && changedFileCount > 0 ? (
+          {onOpenCommit && files.length > 0 && (
             <SummaryButton icon={<GitCommitHorizontal size={16} />} label="Commit or push" onClick={onOpenCommit} />
-          ) : null}
+          )}
+          {openReview && (
+            <SummaryButton icon={<FileDiff size={16} />} label="Review changes" onClick={openReview}
+              detail={showTotals ? <ChangeStats {...totals} /> : undefined} />
+          )}
         </section>
       ) : null}
       <PullRequestSection
@@ -377,23 +395,6 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
       />
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
     </div>
-  );
-}
-
-function ChangesAction({
-  count,
-  onClick,
-}: {
-  count?: number;
-  onClick: () => void;
-}) {
-  return (
-    <SummaryButton
-      icon={<FileDiff size={15} />}
-      label="Review changes"
-      detail={count === undefined ? undefined : `${count}`}
-      onClick={onClick}
-    />
   );
 }
 
@@ -567,7 +568,7 @@ function SummaryButton({
 }: {
   icon: ReactNode;
   label: string;
-  detail?: string;
+  detail?: ReactNode;
   chevron?: boolean;
   expanded?: boolean;
   onClick: () => void;

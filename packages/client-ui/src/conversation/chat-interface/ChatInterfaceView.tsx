@@ -65,6 +65,7 @@ export interface ChatInterfaceViewProps {
     images?: readonly { dataUrl: string; mediaType: string; name: string }[];
     stream: LifecycleProjection | null;
   };
+  onNoProject?: () => void;
   showProjectChip?: boolean;
   projectName?: string;
   onProjectClick?: () => void;
@@ -161,6 +162,7 @@ export const ChatInterfaceView = forwardRef<
         {props.showHeroComposer ? (
           <HeroComposer
             projectName={props.projectName}
+            onNoProject={props.onNoProject}
             onProjectClick={props.onProjectClick}
             projectUnavailableReason={props.projectUnavailableReason}
             showProjectChip={props.showProjectChip}
@@ -606,6 +608,7 @@ export function HeroComposer({
   renderProjectTrigger,
   onProjectClick,
   projectUnavailableReason,
+  onNoProject,
   showProjectChip = true,
 }: {
   children: ReactNode;
@@ -613,6 +616,7 @@ export function HeroComposer({
   renderProjectTrigger?: ComposerWorkspaceBarProps["renderProjectTrigger"];
   onProjectClick?: () => void;
   projectUnavailableReason?: string;
+  onNoProject?: () => void;
   showProjectChip?: boolean;
 }) {
   const projectTrigger = projectName ? (
@@ -635,6 +639,9 @@ export function HeroComposer({
           What should we build{projectName ? " in " : "?"}
           {renderProjectTrigger && projectTrigger ? renderProjectTrigger(projectTrigger) : projectTrigger}
         </h1>
+        {projectName && onNoProject && <div className="-mt-2 mb-4 text-center text-sm text-zinc-400">
+          or <button type="button" className="hover:text-zinc-100" onClick={onNoProject}>start without a project</button>
+        </div>}
         {projectName && showProjectChip ? (
           <div className="mb-4 flex justify-center">
             <button

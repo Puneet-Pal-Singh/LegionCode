@@ -1,3 +1,4 @@
+import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
 import { DesktopProjectSources } from "./DesktopProjectSources";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopBrowserDraft } from "./DesktopBrowserDraft";
@@ -22,6 +23,7 @@ import type { Thread } from "@repo/platform-protocol";
 
 import type {
   DesktopBuildInfo,
+  WorkspacePickRequest,
   WorkspaceSelection,
 } from "../../shared/desktop-api";
 import { DesktopLocalPublicationReplySchema, type DesktopLocalPublicationScope } from "../../shared/local-publication";
@@ -94,15 +96,15 @@ function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: st
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
 
-export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onPlacementChange, nativeOpenRequestId = 0 }: {
+export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onPlacementChange, nativeOpenRequest }: {
   build: DesktopBuildInfo | null;
   hostedAccount: DesktopHostedAccountControls;
   active?: boolean;
   onPlacementChange?: (placement: "local" | "cloud") => void;
-  nativeOpenRequestId?: number;
+  nativeOpenRequest?: { request: WorkspacePickRequest } | null;
 }): React.JSX.Element {
   const navigation = useProjectNavigation();
-  const lastNativeOpenRequest = useRef(0);
+  const lastNativeOpenRequest = useRef<typeof nativeOpenRequest>(null);
   const selectionRequest = useRef(0);
   const openingThread = useRef<AbortController | null>(null);
   useEffect(() => () => openingThread.current?.abort(), []);
@@ -253,6 +255,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const launchAgent = useCallback<OpenLocalAgent>((...args) => agentLauncher.current?.(...args) ?? false, []);
   const pickerHarnesses = useDesktopPickerHarnesses(harnessScope, active && sdkReady, providerRevision, launchAgent);
 
+  const [unboundGrant, setUnboundGrant] = useState<typeof workspace>(null);
+  const projectless = Boolean(unboundGrant && !selectedThread && unboundGrant.workspaceId === workspace?.workspaceId &&
+    unboundGrant.grantedAt === workspace.grantedAt);
+  useEffect(() => { if (!projectless) setUnboundGrant(null); }, [projectless]);
   const boundDraft = workspace?.readiness === "ready" && sdkReady && selectedThread;
   const draftScope = boundDraft ? `${boundDraft.workspaceId}:${workspace.grantedAt}:${boundDraft.id}` : "welcome";
   const reviewDraftScope = !boundDraft && workspace?.readiness === "ready"
@@ -370,7 +376,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       !active || !sdkReady ||
       workspace?.readiness !== "ready" ||
       threadLoadState !== "ready" ||
-      selectedThread ||
+      selectedThread || projectless ||
       threadError ||
       pendingThreadSelections > 0 ||
       projects.intent ||
@@ -402,7 +408,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     browserDrafts.draft.entries.length,
     imageDraft.attachments.length,
     imageDraft.isReading,
-    newDraftRequested,
+    newDraftRequested, projectless,
     pendingThreadSelections,
     projects.intent,
     workspacePickerOpen,
@@ -729,7 +735,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     await refreshThreads();
   }
 
-  const [projectSourcesOpen, setProjectSourcesOpen] = useState(false);
+  const [projectSourcesOpen, setProjectSourcesOpen] = useState<false | "new-project" | "git-url">(false);
   useEffect(() => {
     if (!active || !sdkReady) setProjectSourcesOpen(false);
   }, [active, sdkReady]);
@@ -898,10 +904,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   }
 
   useEffect(() => {
-    if (!active || !sdkReady || workspaceBusy || workspacePickerOpen || nativeOpenRequestId <= lastNativeOpenRequest.current) return;
-    lastNativeOpenRequest.current = nativeOpenRequestId;
-    void chooseWorkspace();
-  }, [active, sdkReady, workspaceBusy, workspacePickerOpen, nativeOpenRequestId, chooseWorkspace]);
+    if (!active || !sdkReady || workspaceBusy || workspacePickerOpen || !nativeOpenRequest || nativeOpenRequest === lastNativeOpenRequest.current) return;
+    lastNativeOpenRequest.current = nativeOpenRequest;
+    void chooseWorkspace(false, nativeOpenRequest.request);
+  }, [active, sdkReady, workspaceBusy, workspacePickerOpen, nativeOpenRequest, chooseWorkspace]);
 
   const commandExecution =
     sdkReady && initialization?.client === appServerClient &&
@@ -934,12 +940,38 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       ? "Wait for project access to finish before changing projects."
       : undefined;
 
+  const projectChoices = {
+    onNoProject: () => {
+      if (!active || projectChangeUnavailableReason || creatingThread.current || workspaceCommand.current) return;
+      selectionRequest.current += 1;
+      projects.clear();
+      setUnboundGrant(workspace);
+      setSelectedThread(null);
+      setRightPanelOpen(false);
+      setThreadError(null);
+    },
+    onClone: () => setProjectSourcesOpen("git-url"),
+    onOpenFolder: () => void chooseWorkspace(),
+    onWorktrees: !projectless && canBrowseWorktrees ? () => setWorktreePickerScope(threadScope.current) : undefined,
+    currentProject: projectless ? undefined : projects.intent?.workspaceId ?? workspace?.workspaceId,
+    projects: (projects.navigation?.projects ?? [])
+      .filter(item => item.association === "known")
+      .map(item => ({ id: item.workspaceId, label: item.displayName ?? "Local folder" })),
+    onSelect: (id: string) => {
+      if (active && !projectChangeUnavailableReason && (projects.intent || id !== workspace?.workspaceId || !selectedThread))
+        startNewTask(id);
+    },
+  };
   const openComposerProjectPicker = () => {
     if (!active || projectChangeUnavailableReason || workspaceCommand.current || workspacePickerActive.current) return;
-    if (canBrowseWorktrees && !projects.currentIntent.current && readDevicePreferences().projectPicker === "worktrees") {
+    setProjectSourcesOpen("new-project");
+  };
+
+  const openLocalFolder = () => {
+    if (canBrowseWorktrees && readDevicePreferences().projectPicker === "worktrees") {
       setWorktreePickerScope(threadScope.current);
     } else {
-      void chooseWorkspace(Boolean(projects.currentIntent.current));
+      void chooseWorkspace();
     }
   };
 
@@ -953,11 +985,13 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       <EnvironmentSummaryMenu
         key={reviewSourceKey}
         enableKeyboardShortcut
-        location={{ kind: "local", name: localMachine.name }}
+        location={{ kind: "local", name: localMachine.name, actions: (
+          <DesktopFileOpenActions key={workspace.workspaceId} computer={localMachine.name} file={{ workspaceId: workspace.workspaceId, path: "." }} />
+        ) }}
         repo={{ default_branch: workspace.branch ?? "" }}
         branch={workspace.branch ?? ""}
         readOnlyBranch={Boolean(workspace.branch)}
-        changedFileCount={savedScopeActive && savedReview.read.status === "ready" ? savedReview.read.diff?.files.length : undefined}
+        reviewFiles={savedScopeActive ? (savedReview.read.status === "ready" ? savedReview.read.diff?.files ?? [] : []) : undefined}
         onOpenChanges={(workspace.capabilities.includes("git") && savedReview.selection) || workspaceAvailability.gitReads ? onOpenChanges : undefined}
         onOpenCommit={
           savedScopeActive &&
@@ -1011,7 +1045,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               }}
               onCreate={startNewTask}
               onAddWorkspace={
-                sdkReady && !workspaceBusy && !workspacePickerOpen ? () => setProjectSourcesOpen(true) : undefined
+                sdkReady && !workspaceBusy && !workspacePickerOpen ? () => setProjectSourcesOpen("new-project") : undefined
               }
               onRenameSession={renameThread}
               threadMutationUnavailableReason={threadMutationUnavailableReason}
@@ -1025,8 +1059,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           }
           topBar={
             <WorkspaceTopBar
-              title={selectedThread?.title}
-              projectName={workspace && workspace.workspaceId === selectedThread?.workspaceId ? workspace.displayName : undefined}
+              title={selectedThread?.activeLeafItemId || selectedThread?.activeRunId || selectedThread?.lastTerminalTurnId ? selectedThread.title : "New thread"}
+              projectName={!projectless && !projects.intent ? workspace?.displayName ?? null : null}
               actions={<>
                 {environmentSummary(() => {
                   setRightPanelOpen(true);
@@ -1170,6 +1204,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               projectName={workspace.displayName}
               localMachine={localMachine}
               projectChangeUnavailableReason={projectChangeUnavailableReason}
+              projectChoices={projectChoices}
               onProjectClick={openComposerProjectPicker}
               execution={workspaceAvailability.execution}
               threadInputsAvailable={workspaceAvailability.threadInputs}
@@ -1205,12 +1240,12 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           ) : (
             <DesktopWorkspaceBootstrapHero
               showProjectChip={false}
-              workspace={workspace}
+              workspace={projectless ? null : workspace}
               state={workspaceBootstrapState}
               threadLoadState={threadLoadState}
               threadError={threadError}
               onRetryThreads={() => { if (sdkReady) void refreshThreads(); }}
-              onChoose={openComposerProjectPicker}
+              onChoose={projects.intent ? () => void chooseWorkspace(true) : openComposerProjectPicker}
               onRetry={retryWorkspaceRead}
               onRetryRetainedSelection={retryRetainedSelection}
               canRetry={environment.status === "ready" && !workspaceBusy && !workspacePickerOpen}
@@ -1222,7 +1257,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                     active={active}
                     onPlacementChange={onPlacementChange}
                     scopeKey={`unbound:${workspace?.workspaceId ?? "none"}:${workspace?.grantedAt ?? "none"}:${projects.intent?.workspaceId ?? "none"}`}
-                    projectName={!projects.intent ? workspace?.displayName : undefined}
+                    projectName={projectless ? "No project" : !projects.intent ? workspace?.displayName : undefined}
+                    choices={projectChoices}
                     onChooseProject={openComposerProjectPicker}
                     disabledReason={projectChangeUnavailableReason}
                   />
@@ -1230,8 +1266,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 client={appServerClient}
                 isHidden={!active}
                 viewActive={active}
-                workspaceId={!projects.intent && workspace?.readiness === "ready" ? workspace.workspaceId : null}
-                grantedAt={!projects.intent && workspace?.readiness === "ready" ? workspace.grantedAt : null}
+                workspaceId={!projectless && !projects.intent && workspace?.readiness === "ready" ? workspace.workspaceId : null}
+                grantedAt={!projectless && !projects.intent && workspace?.readiness === "ready" ? workspace.grantedAt : null}
                 threadId={null}
                 providerReady={sdkReady}
                 unboundDraft={drafts.unbound}
@@ -1240,7 +1276,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 fileAvailability={{ available: false, reason: "Restore project access to browse files." }}
                 busy={false}
                 layout="hero"
-                submissionUnavailableReason={workspace?.readiness === "ready"
+                submissionUnavailableReason={projectless ? "Choose a project to send your draft." : workspace?.readiness === "ready"
                   ? workspaceAvailability.execution.available
                     ? "Open or create a task to send your message."
                     : workspaceAvailability.execution.reason
@@ -1297,9 +1333,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         />
       ) : null}
       {active && sdkReady && projectSourcesOpen && (
-        <DesktopProjectSources
+        <DesktopProjectSources initialPage={projectSourcesOpen}
           onClose={() => setProjectSourcesOpen(false)}
-          onOpenFolder={() => void chooseWorkspace()}
+          onOpenFolder={openLocalFolder}
           onNewProject={name => void chooseWorkspace(false, { mode: "new-project", name })}
           onCloneUrl={url => void chooseWorkspace(false, { mode: "clone-url", url })}
           onOpenGitHub={() => navigation.open("cloud", { kind: "picker" })}
@@ -1307,6 +1343,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       )}
       {settingsTarget !== undefined && <Suspense fallback={null}>
         <DesktopSettingsDialog
+          onChooseRepository={() => navigation.open("cloud", { kind: "picker" })}
           localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
             project: workspace.displayName,
             open: launchAgent,

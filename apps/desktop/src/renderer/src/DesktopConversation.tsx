@@ -27,7 +27,7 @@ import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer, type DesktopComposerProps } from "./DesktopComposer";
 import { useQueueSideChat } from "./useQueueSideChat";
 import { useDesktopThreadInputs, type OpenSideChat } from "./useDesktopThreadInputs";
-import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
+import { DesktopComposerWorkspaceBar, type LocalProjectChoices } from "./DesktopComposerWorkspaceBar";
 import {
   useDesktopImagePreviews,
 } from "./useDesktopImagePreviews";
@@ -63,6 +63,7 @@ interface Props {
   fileAvailability: { available: true } | { available: false; reason: string };
   projectName?: string;
   localMachine: import("@legioncode/client-ui").ComposerWorkspaceBarProps["localMachine"];
+  projectChoices?: LocalProjectChoices;
   onProjectClick?: () => void;
   projectChangeUnavailableReason?: string;
   onReviewTurn?: (turn: DesktopSavedReviewTurn) => void;
@@ -164,6 +165,7 @@ function SelectedConversation({
   onAdmissionConfirmed,
   projectName,
   localMachine,
+  projectChoices,
   onProjectClick,
   projectChangeUnavailableReason,
   draftHandoff,
@@ -331,6 +333,7 @@ function SelectedConversation({
       threadId={thread.id}
       runAttemptId={admission?.runAttemptId ?? null}
       projectName={projectName}
+      onNoProject={projectChangeUnavailableReason ? undefined : projectChoices?.onNoProject}
       showProjectChip={false}
       onProjectClick={onProjectClick ? chooseProject : undefined}
       outgoingMessage={conversation.outgoing ?? undefined}
@@ -419,6 +422,7 @@ function SelectedConversation({
             ) : null}
             {inputs.panel}
             <DesktopComposer
+              machineName={localMachine?.name}
               canFollowUp={inputs.canFollowUp}
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar
@@ -427,6 +431,7 @@ function SelectedConversation({
                   onPlacementChange={onPlacementChange}
                   scopeKey={`${thread.workspaceId}:${workspaceGrantAt}:${thread.id}`}
                   projectName={projectName}
+                  choices={projectChoices}
                   onChooseProject={onProjectClick ? chooseProject : undefined}
                   projectUnavailableReason={projectChangeReason}
                   disabledReason={workspaceControlsReason}

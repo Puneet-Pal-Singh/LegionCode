@@ -94,6 +94,7 @@ function OpenSettings({
     }
   };
   // Preserve links to the old environment page in hosted workspaces.
+  const chooseRepository = environment?.kind === "cloud" ? environment.chooseProject : environment?.chooseRepository;
   const requested = activeSection === "environment" && environment?.kind === "cloud" ? "cloud" : activeSection;
   const section = available(requested) ? requested : "general";
 
@@ -101,7 +102,8 @@ function OpenSettings({
     <SettingsFrame active={section} available={available} view={selected ?? section}
       onSelect={handleSectionSelect} onClose={onClose} onRestoreBrowser={onRestoreBrowser}>
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
-      {account && ["account", "privacy", "cloud", "git"].includes(section) && <AccountPanel section={section} />}
+      {account && ["account", "privacy", "cloud", "git"].includes(section) && <AccountPanel section={section}
+        onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
       {section === "cloud" && <>
         {environment?.kind === "cloud" ? <EnvironmentSettings environment={environment}
           onSelect={handleSectionSelect} onClose={onClose} /> : <div className="lc-catalog-row">
@@ -130,11 +132,18 @@ function OpenSettings({
         <SavedProviderAccess access={provider.savedProviderAccess} />
       </>}
       {section === "connect" && <ProviderSettings key={provider.credentialStorage} provider={provider}
+        onChooseProject={environment?.kind === "cloud" && chooseRepository ? () => {
+          onClose();
+          chooseRepository();
+        } : undefined}
         isVisible={isProviderVisible} selected={selected} onSelect={setSelected}
         onOpenCloud={environment?.kind === "local" && environment.openCloud
           ? () => { onClose(); environment.openCloud?.(); } : undefined}
         onAgents={agentSetupAvailable && agentConnections ? () => handleSectionSelect("agents") : undefined}
         onModels={id => handleSectionSelect("models", id)} />}
+      {(section === "agents" || section === "models") && provider.status === "idle" &&
+        environment?.kind === "cloud" && chooseRepository && <button type="button" className="lc-key-action"
+          onClick={() => { onClose(); chooseRepository(); }}>Choose Cloud project</button>}
       {section === "models" && <ModelSettings key={modelSource ?? "all"} provider={provider}
         initialProvider={modelSource} isVisible={isProviderVisible} scope={generalScopeDescription}
         onProviders={() => handleSectionSelect("connect")} />}

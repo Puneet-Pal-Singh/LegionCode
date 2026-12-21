@@ -1,3 +1,4 @@
+import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { resolveImageInputSupport } from "@repo/shared-types";
 import { ComposerCommandDialog, type ComposerPanel } from "./ComposerCommandDialog";
@@ -53,6 +54,7 @@ export interface DesktopComposerProps {
   draft?: DesktopComposerDraftBinding;
   imageDraft?: ChatImageAttachmentDraftBinding;
   browserDraft?: BrowserDraftBinding;
+  machineName?: string;
   workspaceBar?: ReactNode;
   busy: boolean;
   deliveryPending?: boolean;
@@ -115,6 +117,7 @@ function ThreadComposer({
   draft,
   imageDraft,
   browserDraft,
+  machineName,
   workspaceBar,
   busy,
   deliveryPending = false,
@@ -452,7 +455,9 @@ function ThreadComposer({
         } : undefined}
         onOpenMcp={openPicker}
         onOpenToolSettings={localChoice ? undefined : onOpenToolSettings}
-        workspaceBar={workspaceBar}
+        workspaceBar={workspaceBar ?? (handoff.command && !handoff.panel ? (
+          <DesktopHandoffMenu machineName={machineName || "This device"} onReview={handoff.command.run} />
+        ) : null)}
         imageDraft={imageDraft}
         hasDraftContent={Boolean(hasBrowserChips || attached?.length)}
         draftContext={hasBrowserChips || selection || contextAction || goal ? <>

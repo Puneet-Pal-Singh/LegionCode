@@ -1,10 +1,22 @@
-import { ComposerWorkspaceBar, RetryIcon, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
+import { GitBranch } from "lucide-react";
+import { ComposerWorkspaceBar, composerWorkspaceChipClass, ProjectChooser, RetryIcon, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
+
+export interface LocalProjectChoices {
+  onNoProject?: () => void;
+  onClone?: () => void;
+  onOpenFolder?: () => void;
+  onWorktrees?: () => void;
+  currentProject?: string;
+  projects: { id: string; label: string }[];
+  onSelect: (id: string) => void;
+}
 
 /** Native selection stays with Main's existing picker/token/grant owner. */
 export function DesktopComposerWorkspaceBar({
   scopeKey,
   localMachine,
   projectName,
+  choices,
   onChooseProject,
   projectUnavailableReason,
   disabledReason,
@@ -16,6 +28,7 @@ export function DesktopComposerWorkspaceBar({
   localMachine: ComposerWorkspaceBarProps["localMachine"];
   projectName?: string;
   /** The existing host chooser reports command failures through its own notice. */
+  choices?: LocalProjectChoices;
   onChooseProject?: () => void;
   projectUnavailableReason?: string;
   disabledReason?: string;
@@ -27,11 +40,18 @@ export function DesktopComposerWorkspaceBar({
     <ComposerWorkspaceBar
       scopeKey={scopeKey}
       localMachine={localMachine}
+      renderProjectTrigger={choices && onChooseProject ? trigger => (
+        <ProjectChooser key={scopeKey} {...choices} onNewProject={onChooseProject}>{trigger}</ProjectChooser>
+      ) : undefined}
       project={{
         label: projectName ?? "Choose project",
         onOpen: onChooseProject,
         unavailableReason: projectUnavailableReason ?? disabledReason,
       }}
+      branchControl={choices?.onWorktrees && <button type="button" className={composerWorkspaceChipClass}
+        disabled={!active || Boolean(projectUnavailableReason ?? disabledReason)} onClick={choices.onWorktrees}>
+        <GitBranch size={14} /> Worktrees
+      </button>}
       placement="local"
       onPlacementChange={onPlacementChange}
       placementOptions={[

@@ -2,7 +2,7 @@ import { createContext, useContext, useLayoutEffect, useState, type ReactNode } 
 import type { ChatInterfaceViewProps } from "../conversation/chat-interface/ChatInterfaceView.js";
 
 type Conversation = Pick<ChatInterfaceViewProps,
-  "chatEntries" | "resolveHydratedImageSource" | "selectCanonicalTurnReview" | "onReviewOpen"
+  "completedTurnReview" | "chatEntries" | "resolveHydratedImageSource" | "selectCanonicalTurnReview" | "onReviewOpen"
 >;
 interface Composer {
   addSource?: () => void;

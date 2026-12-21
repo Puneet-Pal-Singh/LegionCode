@@ -33,8 +33,8 @@ export function TopNavBar(props: TopNavBarProps) {
       className="flex min-w-0 flex-1 items-center"
     >
       <WorkspaceTopBar
-        title={props.taskTitle ?? props.threadTitle}
-        projectName={props.activeSession ? props.activeSession.repository?.split("/").at(-1) ?? props.environmentSummary?.repo?.name ?? null : undefined}
+        title={props.activeSession ? props.taskTitle ?? props.threadTitle : "New thread"}
+        projectName={props.activeSession ? props.activeSession.repository?.split("/").at(-1) ?? props.environmentSummary?.repo?.name ?? null : props.environmentSummary?.repo?.name ?? null}
         leading={<TopNavSessionActions {...props} />}
         actions={<TopNavActions {...props} />}
       />

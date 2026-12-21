@@ -228,11 +228,12 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     }
   }, [current, publish, requireConnection]);
 
-  const selectNewChat = useCallback(() => {
+  const selectNewChat = useCallback(({ clearProject = false } = {}) => {
     const owner = requireConnection();
     navigation.current += 1;
     writeNavigationPreference(owner, "welcome");
-    publish(owner, { selectedSessionId: null, initialized: true, error: null, navigationError: null });
+    publish(owner, { selectedSessionId: null, initialized: true, error: null, navigationError: null,
+      ...(clearProject ? { workspaceSelection: null, explicitlySelectedWorkspace: true } : {}) });
   }, [publish, requireConnection]);
   const selectSession = useCallback((id: string) => {
     const owner = requireConnection();

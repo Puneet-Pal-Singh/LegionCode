@@ -11,15 +11,19 @@ import {
   type RefAttributes,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, Folder, MessageSquare, Plus, Search } from "lucide-react";
-import { useOutsideDismiss, useViewportPopoverPosition } from "@legioncode/client-ui";
+import { Check, Folder, Box, FolderOpen, FolderPlus, Github, Link, Search } from "lucide-react";
+import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
+import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 
 interface ProjectChooserProps {
   currentProject?: string;
-  projects: readonly string[];
+  projects: readonly { id: string; label: string }[];
   onSelect: (project: string) => void;
   onNewProject: () => void;
-  onNoProject: () => void;
+  onClone?: () => void;
+  onOpenFolder?: () => void;
+  onGitHub?: () => void;
+  onNoProject?: () => void;
   children: ReactElement<ButtonHTMLAttributes<HTMLButtonElement> & RefAttributes<HTMLButtonElement>>;
 }
 
@@ -28,7 +32,7 @@ export function ProjectChooser({
   projects,
   onSelect,
   onNewProject,
-  onNoProject,
+  onClone, onOpenFolder, onGitHub, onNoProject,
   children,
 }: ProjectChooserProps) {
   const [isOpen, setIsOpen] = useState(false);
@@ -58,10 +62,10 @@ export function ProjectChooser({
   const visibleProjects = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     return projects
-      .filter((project) => project.toLowerCase().includes(normalizedQuery))
-      .sort((left, right) => left.localeCompare(right));
+      .filter((project) => project.label.toLowerCase().includes(normalizedQuery))
+      .sort((left, right) => left.label.localeCompare(right.label));
   }, [projects, query]);
-  const currentProjectName = currentProject?.split("/").filter(Boolean).at(-1);
+
 
   const choose = (action: () => void) => {
     setQuery("");
@@ -99,7 +103,6 @@ export function ProjectChooser({
           className="ui-surface-popover fixed z-50 overflow-y-auto p-2"
           style={panelStyle}
         >
-          {projects.length > 0 ? (
             <label className="flex h-10 items-center gap-2 border-b border-zinc-800 px-2 text-zinc-400">
               <Search size={16} aria-hidden="true" />
               <input
@@ -110,49 +113,48 @@ export function ProjectChooser({
                 className="min-w-0 flex-1 bg-transparent text-sm text-zinc-100 outline-none placeholder:text-zinc-500"
               />
             </label>
-          ) : null}
           <div className="max-h-64 overflow-y-auto py-1">
+            {onNoProject && !query.trim() && <button type="button" onClick={() => choose(onNoProject)}
+              className="ui-popover-item gap-2" aria-pressed={!currentProject}>
+              <Box size={16} /> No project
+              <span className="ml-auto text-xs text-zinc-400">Session</span>
+              {!currentProject && <Check size={16} />}
+            </button>}
             {visibleProjects.length === 0 ? (
               <p className="px-2 py-3 text-xs text-zinc-400">
                 {projects.length === 0
-                  ? "No projects yet. Add one to work with a repository."
+                  ? onNoProject ? "No projects yet. Add one to work with a repository." : "No projects yet. Add a local folder to get started."
                   : "No matching projects"}
               </p>
             ) : null}
             {visibleProjects.map((project) => (
               <button
-                key={project}
+                key={project.id}
                 type="button"
-                onClick={() => choose(() => onSelect(project))}
-                className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-zinc-200 hover:bg-zinc-800/70"
+                onClick={() => choose(() => onSelect(project.id))}
+                className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm text-zinc-200 hover:bg-zinc-800/70"
               >
                 <Folder size={16} className="shrink-0 text-zinc-400" />
                 <span className="min-w-0 flex-1 truncate">
-                  {project.split("/").filter(Boolean).at(-1) ?? project}
+                  {project.label}
                 </span>
-                {project === currentProject ||
-                project === currentProjectName ? (
-                  <Check size={16} data-testid="project-chooser-current" />
+                {project.id === currentProject ? (
+                  <Check size={16} aria-label="Selected" />
                 ) : null}
               </button>
             ))}
           </div>
           <div className="border-t border-zinc-800 pt-1">
-            <button
-              type="button"
-              onClick={() => choose(onNewProject)}
-              className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-sm text-zinc-200 hover:bg-zinc-800/70"
-            >
-              <Plus size={16} /> New project
-            </button>
-            <button
-              type="button"
-              onClick={() => choose(onNoProject)}
-              className="flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-sm text-zinc-200 hover:bg-zinc-800/70"
-            >
-              <MessageSquare size={16} /> Don&apos;t work in a project
-              {!currentProject ? <Check size={16} className="ml-auto" /> : null}
-            </button>
+            {([
+              [FolderPlus, "Create new project", onNewProject],
+              [Github, "GitHub repository", onGitHub],
+              [Link, "Clone from URL", onClone],
+              [FolderOpen, "Open from folder", onOpenFolder],
+            ] as const).map(([Icon, label, action]) => action && (
+              <button key={label} type="button" onClick={() => choose(action)} className="ui-popover-item gap-2">
+                <Icon size={16} className="text-zinc-400" /> {label}
+              </button>
+            ))}
           </div>
         </div>, document.body,
       ) : null}

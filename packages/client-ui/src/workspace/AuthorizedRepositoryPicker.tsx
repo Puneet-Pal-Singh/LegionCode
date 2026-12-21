@@ -9,6 +9,7 @@ import {
   Lock,
   Search,
 } from "lucide-react";
+import { AppServerClientError, AppServerTransportError } from "@legioncode/sdk";
 import type { AppServerClient, RepositoryReadBranch as Branch, RepositoryReadRepository as Repository } from "@legioncode/sdk";
 import { readDevicePreferences } from "../settings/devicePreferences.js";
 import { WorkspaceBranchField } from "./WorkspaceBranchField.js";
@@ -24,6 +25,13 @@ export interface AuthorizedRepositoryPickerProps {
 }
 
 type LoadState = "loading" | "ready" | "error";
+
+function repositoryFailure(error: unknown): "error" | "denied" {
+  if (!(error instanceof AppServerClientError)) return "error";
+  if (error.serverCode === "unauthorized" || error.serverCode === "forbidden") return "denied";
+  const status = error.cause instanceof AppServerTransportError ? error.cause.statusCode : undefined;
+  return status === 401 || status === 403 ? "denied" : "error";
+}
 
 export function AuthorizedRepositoryPicker({
   accountId,
@@ -47,7 +55,7 @@ export function AuthorizedRepositoryPicker({
   const [selectedRepo, setSelectedRepo] = useState<Repository | null>(null);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [selectedBranch, setSelectedBranch] = useState("");
-  const [repoState, setRepoState] = useState<LoadState>("loading");
+  const [repoState, setRepoState] = useState<LoadState | "denied">("loading");
   const [branchState, setBranchState] = useState<LoadState>("ready");
   const [isOpening, setIsOpening] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
@@ -77,8 +85,8 @@ export function AuthorizedRepositoryPicker({
       setRepositoryScope({ accountId: currentAccountId, readPort });
       setRepos(nextRepos);
       setRepoState("ready");
-    } catch {
-      if (requestId === repositoryRequestRef.current) setRepoState("error");
+    } catch (error) {
+      if (requestId === repositoryRequestRef.current) setRepoState(repositoryFailure(error));
     }
   };
 
@@ -96,7 +104,7 @@ export function AuthorizedRepositoryPicker({
         setRepos(nextRepos);
         setRepoState("ready");
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (requestId !== repositoryRequestRef.current) return;
         setRepos([]);
         setSelectedRepo(null);
@@ -105,7 +113,7 @@ export function AuthorizedRepositoryPicker({
         setBranchState("ready");
         setOpenError(null);
         setRepositoryScope({ accountId: currentAccountId, readPort });
-        setRepoState("error");
+        setRepoState(repositoryFailure(error));
       });
     return () => {
       if (repositoryRequestRef.current === requestId) {
@@ -220,6 +228,13 @@ export function AuthorizedRepositoryPicker({
             <StatusRow
               label="Loading authorized repositories…"
             />
+          ) : visibleRepoState === "denied" ? (
+            <StatusRow
+              icon={<Github size={17} />}
+              label="Allow GitHub repository access to choose a project."
+              action="Manage GitHub access"
+              onAction={onManageGitHubAccess}
+            />
           ) : visibleRepoState === "error" ? (
             <StatusRow
               icon={<AlertCircle size={17} />}
@@ -308,7 +323,7 @@ export function AuthorizedRepositoryPicker({
             </p>
           ) : null}
           <div className="flex items-center justify-between text-sm">
-            {visibleRepoState === "ready" && visibleRepos.length > 0 ? (
+            {(visibleRepoState === "ready" && visibleRepos.length > 0) || visibleRepoState === "error" ? (
               <button
                 type="button"
                 onClick={onManageGitHubAccess}

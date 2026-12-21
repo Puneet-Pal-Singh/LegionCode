@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { AccountProvider, PendingMenu, BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
-import type { DesktopBuildInfo } from "../../shared/desktop-api";
+import type { DesktopBuildInfo, WorkspacePickRequest } from "../../shared/desktop-api";
 import { DesktopNavigation, useDesktopProjectNavigationShell } from "./DesktopProjectNavigation";
 import { DesktopLocalWorkspace } from "./DesktopLocalWorkspace";
 import { useDesktopCloudProjects } from "./useDesktopHostedSessions";
@@ -50,7 +50,13 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
   useEffect(() => {
     if (readDevicePreferences().lastPlacement !== placement) updateDevicePreferences({ lastPlacement: placement });
   }, [placement]);
-  const [nativeOpenRequestId, setNativeOpenRequestId] = useState(account.snapshot?.pendingOpen ? 1 : 0);
+  const [nativeOpenRequest, setNativeOpenRequest] = useState<{ request: WorkspacePickRequest } | null>(
+    account.snapshot?.pendingOpen ? { request: "open-folder" } : null,
+  );
+  const openLocal = (request: WorkspacePickRequest) => {
+    setPlacement("local");
+    setNativeOpenRequest({ request });
+  };
   const currentPlacement = useRef(placement);
   currentPlacement.current = placement;
   const choosePlacement = (next: "local" | "cloud") => {
@@ -68,8 +74,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
   }, [attempt]);
   useEffect(() => window.desktop.onOpenWorkspaceRequested(() => {
     if (currentPlacement.current !== "cloud") return;
-    setPlacement("local");
-    setNativeOpenRequestId((value) => value + 1);
+    openLocal("open-folder");
   }), []);
   if (!build && buildFailed) return (
     <main className="grid h-full place-content-center gap-3 text-center">
@@ -103,7 +108,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
   }}>
     <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
       <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={navigation.switchLocation}
-        nativeOpenRequestId={nativeOpenRequestId} />
+        nativeOpenRequest={nativeOpenRequest} />
     </div>
     {placement === "cloud" && !canUseCloud && <CloudPending offline={offline} waitlistUrl={profile.waitlistUrl}
       refresh={() => void account.refresh()} local={() => choosePlacement("local")}>
@@ -111,7 +116,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     </CloudPending>}
     {cloudVisited && canUseCloud && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
       <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
-        <DesktopHostedWorkspace active={placement === "cloud"} build={build} cloud={cloud}
+        <DesktopHostedWorkspace onOpenLocal={openLocal} active={placement === "cloud"} build={build} cloud={cloud}
           account={account} onPlacementChange={navigation.switchLocation} />
       </Suspense>
     </div> : null}

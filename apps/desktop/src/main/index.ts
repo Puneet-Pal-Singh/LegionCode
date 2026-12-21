@@ -344,7 +344,9 @@ handleNativeInvoke(WORKSPACE_OPEN_FILE_CHANNEL, async (event, value) => {
   const path = await localAppServer.resolveWorkspaceFile(file);
   assertTrustedDesktopFrame(event);
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
-  if (target === "finder") shell.showItemInFolder(path);
+  if (target === "finder" && file.path === ".") {
+    if (await shell.openPath(path)) throw new Error("Could not open project folder");
+  } else if (target === "finder") shell.showItemInFolder(path);
   else await shell.openExternal(`vscode://file${pathToFileURL(path).pathname}`);
 });
 handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {

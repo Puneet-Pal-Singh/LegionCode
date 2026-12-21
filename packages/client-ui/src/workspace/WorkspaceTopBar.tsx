@@ -1,4 +1,4 @@
-import { Folder, SquareDashed } from "lucide-react";
+import { SquareDashed } from "lucide-react";
 import type { ReactNode } from "react";
 
 export interface WorkspaceTopBarProps {
@@ -14,14 +14,15 @@ export function WorkspaceTopBar({
   leading,
   actions,
 }: WorkspaceTopBarProps): React.ReactElement {
-  const ProjectIcon = projectName ? Folder : SquareDashed;
   return (
     <header className="lc-workspace-topbar-content">
       {title ? (
         <div className="lc-workspace-topbar-title">
           {projectName !== undefined && (
             <span className="lc-workspace-project" title={projectName || "No project"}>
-              <ProjectIcon size={15} aria-hidden="true" className="shrink-0" />
+              {projectName ? <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center rounded bg-blue-400/10 text-[9px] font-medium uppercase text-blue-400">
+                {Array.from(projectName.split("/").at(-1) ?? projectName).slice(0, 2).join("")}
+              </span> : <SquareDashed size={15} aria-hidden="true" className="shrink-0" />}
               <bdi className="truncate">{projectName || "No project"}</bdi>
               <span aria-hidden="true" className="text-zinc-500">/</span>
             </span>
