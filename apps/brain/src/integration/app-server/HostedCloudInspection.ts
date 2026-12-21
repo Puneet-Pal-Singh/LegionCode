@@ -17,8 +17,10 @@ export function composeCloudInspection(request: Request, env: Env, owner: string
     const pinned = await env.EDIT_ARTIFACTS.get(chatSnapshotKey(owner, sessionId));
     const snapshot = pinned ? CloudFilesystemSnapshotSchema.nullable().parse(await pinned.json()) : null;
     if (operation.kind === "describe") {
-      const entry = snapshot && (await readCloudEnvironments(env, owner)).environments.find(item => item.snapshot?.id === snapshot.id);
-      return { kind: "describe", name: entry?.published?.name,
+      const entries = snapshot ? (await readCloudEnvironments(env, owner)).environments : [];
+      const publication = snapshot && entries.find(item => item.snapshot?.id === snapshot.id);
+      const setup = entries.find(item => item.id === pinned?.customMetadata?.setupEnvironmentId);
+      return { kind: "describe", name: setup?.draft.name ?? publication?.published?.name, setupEnvironmentId: setup?.id,
         repositories: snapshot?.repositories.map(repo => repo.owner + "/" + repo.name) ?? [] };
     }
     if (operation.kind === "changes" && operation.index && !snapshot?.repositories[operation.index])

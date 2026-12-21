@@ -164,6 +164,7 @@ export { WorkspaceReviewControls } from "./workspace/WorkspaceReviewControls.js"
 
 export { readComposerPreferences, updateComposerPreferences, useComposerPreferences, type ComposerPreferences } from "./conversation/composerPreferences.js";
 
+export { useCloudProviders } from "./provider/useCloudProviders.js";
 export type { ProviderSettingsPort, ProviderSettingsCredential, ProviderSettingsModel } from "./provider/ProviderSettingsPort.js";
 export { ConnectionGroup, ConnectionTabs, ConnectionSearch, connectionAction } from "./settings/ConnectionSettings.js";
 export { pullRequestDefaults } from "./settings/pullRequestDefaults.js";
@@ -233,4 +234,5 @@ export { Welcome, CloudPending, BrowserSignIn } from "./account/Welcome.js";
 export { WorkspaceToolsPanel, type WorkspaceToolsPanelProps, type WorkspaceToolTab } from "./workspace/WorkspaceToolsPanel.js";
 export { createLauncherTab, changesTab, openWorkspaceTool, closeWorkspaceTool } from "./workspace/toolTabs.js";
 
+export { ResumeCloudSetup } from "./workspace/ResumeCloudSetup.js";
 export { createSetupLaunch, type SetupChat, type SetupLaunch } from "./workspace/cloudEnvironmentSetup.js";

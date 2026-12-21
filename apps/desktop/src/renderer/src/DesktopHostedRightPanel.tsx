@@ -8,7 +8,7 @@ import { useDesktopSidebarTabs } from "./useDesktopSidebarTabs";
 import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { DesktopHostedReviewTurn } from "./DesktopHostedConversation";
 import type { DesktopRightPanelControls } from "./DesktopRightPanel";
-import { DesktopReviewPresentation } from "./DesktopReviewPresentation";
+import { DesktopReviewPresentation } from "@legioncode/client-ui/review";
 import { useDesktopHostedSavedCommit } from "./useDesktopHostedSavedCommit";
 
 export interface DesktopHostedRightPanelProps {

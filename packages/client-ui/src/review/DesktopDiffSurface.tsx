@@ -2,10 +2,10 @@ import { processFile, type AnnotationSide, type DiffLineAnnotation, type FileDif
 import { File, FileDiff, Virtualizer } from "@pierre/diffs/react";
 import type { DiffContent, DiffHunk, DiffLine } from "@repo/shared-types";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { foldUnchangedLines, hideWhitespaceOnlyChanges } from "./desktop-diff-display";
-import { DesktopDiffComment, type DiffCommentNote, type DiffCommentThread } from "./DesktopDiffComment";
-import type { DiffMatch } from "./DesktopDiffFind";
-import { clearDiffHighlight, revealDiffMatch } from "./desktop-diff-find-render";
+import { foldUnchangedLines, hideWhitespaceOnlyChanges } from "./desktop-diff-display.js";
+import { DesktopDiffComment, type DiffCommentNote, type DiffCommentThread } from "./DesktopDiffComment.js";
+import type { DiffMatch } from "./DesktopDiffFind.js";
+import { clearDiffHighlight, revealDiffMatch } from "./desktop-diff-find-render.js";
 
 const codeOptions = {
   theme: "pierre-dark",

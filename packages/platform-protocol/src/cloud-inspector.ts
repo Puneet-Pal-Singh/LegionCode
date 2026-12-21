@@ -23,6 +23,7 @@ const count = z.number().int().nonnegative();
 export const CloudInspectionResultSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("describe"),
+    setupEnvironmentId: z.string().uuid().optional(),
     name: z.string().max(80).optional(),
     repositories: z.array(z.string().max(256)).max(8),
   }).strict(),

@@ -1,3 +1,5 @@
+import type { ReviewDraftBinding } from "@legioncode/client-ui/review";
+export type { ReviewDraftBinding } from "@legioncode/client-ui/review";
 import { buildReviewCommentPrompt, validateReviewPromptBudget, type ReviewCommentContext } from "@legioncode/client-ui";
 import { MousePointerClick, X } from "lucide-react";
 import { useRef, useState } from "react";
@@ -17,12 +19,6 @@ export interface BrowserAnnotationDraft {
 type BrowserEntry = BrowserAnnotationDraft & { id: string; kind: "browser" };
 type ReviewEntry = ReviewCommentContext & { kind: "review" };
 type Entry = BrowserEntry | ReviewEntry;
-
-export interface ReviewDraftBinding {
-  reviewComments: readonly ReviewCommentContext[];
-  addReview(comments: readonly ReviewCommentContext[]): boolean;
-  remove(ids: readonly string[]): void;
-}
 
 export interface BrowserDraftBinding extends ReviewDraftBinding {
   scope: string;

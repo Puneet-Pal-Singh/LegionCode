@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { isProviderModelAvailable, useCloudProviders } from "@legioncode/client-ui";
+import { providerSettingsAdapter } from "../provider/providerSettingsAdapter.js";
 import type { ProviderId } from "@repo/shared-types";
 import {
   AXIS_PROVIDER_ID,
@@ -32,6 +34,10 @@ export function useWebComposerProviderControls({
   isComposerAvailable?: boolean;
 }) {
   const [openRequest, requestPicker] = useState(0);
+  const store = useProviderStore(runId, sessionId);
+  const { openCloudProviders, providerDialog } = useCloudProviders(
+    providerSettingsAdapter(store), isComposerAvailable, () => dispatchOpenSettingsDialog("connect"),
+  );
   const {
     catalog,
     credentials: savedKeys,
@@ -56,7 +62,7 @@ export function useWebComposerProviderControls({
     refreshProviderModels,
     setModelView,
     applySessionSelection,
-  } = useProviderStore(runId, sessionId);
+  } = store;
   const credentials = useMemo(() => savedKeys.filter(isConnectedCredential), [savedKeys]);
   const missingKey = Boolean(storedProviderId && selectedCredentialId && storedProviderId !== AXIS_PROVIDER_ID &&
     !credentials.some(key => key.providerId === storedProviderId && key.credentialId === selectedCredentialId));
@@ -108,8 +114,13 @@ export function useWebComposerProviderControls({
   }, [ensureProviderModelsFresh, selectedProviderId]);
 
   return {
+    openCloudProviders,
+    providerDialog,
+    loadingCloudProviders: status === "loading",
     hasProviderConnection: credentials.length > 0,
-    readyForSetup: status === "ready" && Boolean(selectedProviderId && selectedModelId && selectedModel)
+    readyForSetup: status === "ready" && Boolean(selectedProviderId && selectedModelId && selectedModel &&
+      isProviderModelAvailable(selectedModel) && visibleModelIds[selectedProviderId]?.has(selectedModelId) !== false &&
+      credentials.some(key => key.providerId === selectedProviderId && key.credentialId === selectedCredentialId))
       && !isModelPickerLoading && !isSelectedProviderModelHydrationPending,
     composerCommands: isComposerAvailable && !isComposerActiveRun ? [
       { name: "model", description: "Choose a model for this chat", run: () => requestPicker(n => n + 1) },
@@ -146,7 +157,7 @@ export function useWebComposerProviderControls({
               item.providerId === providerId && item.credentialId === selectedCredentialId
             ) ?? findCredentialByProviderId(credentials, providerId);
             if (!credential) {
-              dispatchOpenSettingsDialog("connect");
+              openCloudProviders();
               return "close";
             }
             if (hasMessages && !isComposerActiveRun) {
@@ -162,7 +173,7 @@ export function useWebComposerProviderControls({
           onLoadMoreSelectedProviderModels={loadMoreProviderModels}
           onEnsureSelectedProviderModels={ensureProviderModelsFresh}
           onRefreshSelectedProviderModels={refreshProviderModels}
-          onConnectProvider={() => dispatchOpenSettingsDialog("connect")}
+          onConnectProvider={openCloudProviders}
           onManageAgents={() => dispatchOpenSettingsDialog("agents")}
           onManageModels={() => dispatchOpenSettingsDialog("models")}
           isLoading={isModelPickerLoading}

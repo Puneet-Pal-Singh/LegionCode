@@ -1,10 +1,10 @@
-import { DesktopTreeExpansionButton } from "./DesktopTreeExpansionButton";
-import { TreeFilter } from "@legioncode/client-ui";
+import { DesktopTreeExpansionButton } from "./DesktopTreeExpansionButton.js";
+import { TreeFilter } from "./TreeFilter.js";
 import { prepareFileTreeInput, type FileTreeBatchOperation } from "@pierre/trees";
 import { FileTree, useFileTree } from "@pierre/trees/react";
 import { Search } from "lucide-react";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import type { DesktopReviewFile } from "./DesktopReviewPresentation";
+import type { DesktopReviewFile } from "./DesktopReviewPresentation.js";
 
 export function DesktopChangedFilesTree({ files, selectedPath, onSelect, emptyLabel, truncated = false, showCount = true }: {
   files: readonly DesktopReviewFile[];

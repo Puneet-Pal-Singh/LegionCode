@@ -9,7 +9,7 @@ import type {
   WorkspaceId,
 } from "@repo/platform-protocol";
 import { useCallback, useMemo, useState } from "react";
-import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "./DesktopReviewPresentation";
+import { DesktopReviewPresentation, type DesktopReviewScopeControls } from "@legioncode/client-ui/review";
 import type { DesktopSavedReviewRead } from "./useDesktopSavedReviewSelection";
 
 export interface DesktopReviewSelection {

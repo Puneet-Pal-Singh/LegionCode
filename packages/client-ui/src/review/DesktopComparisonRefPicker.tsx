@@ -1,6 +1,6 @@
 import { ArrowRight, Check, ChevronDown, Search } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
-import { useOutsideDismiss } from "@legioncode/client-ui";
+import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import type { AppServerClient } from "@legioncode/sdk";
 
 type RefList = Awaited<ReturnType<AppServerClient["listGitComparisonRefs"]>>;

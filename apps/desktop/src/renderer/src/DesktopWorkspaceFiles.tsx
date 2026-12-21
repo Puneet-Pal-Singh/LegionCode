@@ -13,7 +13,7 @@ import type { LocalWorkspaceGrant, WorkspaceId } from "@repo/platform-protocol";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 
 const CodePreview = lazy(async () => ({
-  default: (await import("./DesktopDiffSurface")).DesktopCodePreview,
+  default: (await import("@legioncode/client-ui/diff-surface")).DesktopCodePreview,
 }));
 
 const FILE_RAIL_MIN_WIDTH = 136;

@@ -44,7 +44,7 @@ import { useDesktopProjectNavigation, type DesktopProjectIntent } from "./useDes
 import { useDesktopComposerDraft } from "./useDesktopComposerDraft";
 import { useDesktopPendingTitleProjectionRefresh } from "./useDesktopPendingTitleProjectionRefresh";
 import { DesktopWorkspaceReview } from "./DesktopWorkspaceReview";
-import type { DesktopReviewSource } from "./DesktopReviewPresentation";
+import type { DesktopReviewSource } from "@legioncode/client-ui/review";
 import { DesktopSavedCommitDialog, type DesktopSavedPublication } from "./DesktopSavedCommitDialog";
 import { useDesktopSavedReviewSelection, type DesktopSavedReviewTurn } from "./useDesktopSavedReviewSelection";
 import { DesktopWorkspaceBootstrapHero, useDesktopWorkspaceBootstrap } from "./DesktopWorkspaceBootstrap";

@@ -96,6 +96,7 @@ export function AgentProviderDialog({
       className="lc-provider-dialog"
       aria-labelledby={title}
       ref={dialog}
+      onKeyDown={event => event.stopPropagation()}
       onCancel={(event) => {
         event.preventDefault();
         close();

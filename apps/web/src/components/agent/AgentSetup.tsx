@@ -16,7 +16,7 @@ import { useFileLoader } from "../layout/workspace/useFileLoader";
 import type { FileExplorerHandle } from "../FileExplorer";
 import {
   type EnvironmentProject,
-  CloudEnvironments, ConversationHero,
+  CloudEnvironments, ConversationHero, ResumeCloudSetup,
   useChatImageAttachmentDraft,
   type ChatSubmitAttachments,
   ProjectChooser,
@@ -31,6 +31,7 @@ import type { AgentSetupDraft, AgentSetupDraftReader } from "./setupDraft";
 
 interface AgentSetupProps {
   environmentProject?: EnvironmentProject;
+  sessionTitle?: string;
   initialDraft?: AgentSetupDraft;
   draftRef?: Ref<AgentSetupDraftReader>;
   sessionId: string;
@@ -60,6 +61,7 @@ export function AgentSetup({
   productMode,
   onProductModeChange,
   environmentProject,
+  sessionTitle,
   initialDraft,
   draftRef,
   panel,
@@ -79,7 +81,9 @@ export function AgentSetup({
   const mode = sessionMode ?? setupMode;
   const starting = useRef(false);
   const [task, setTask] = useState(initialDraft?.task ?? "");
-  const cloudSetup = task.startsWith("Cloud environment setup · ");
+  const [launch, setLaunch] = useState(initialDraft?.setupLaunch);
+  const recover = !task && sessionTitle?.startsWith("Set up ");
+  const cloudSetup = recover || task.startsWith("Cloud environment setup · ");
   const imageDraft = useChatImageAttachmentDraft(
     true,
     initialDraft?.imageAttachments,
@@ -121,7 +125,7 @@ export function AgentSetup({
 
   const submit = async (attachments?: ChatSubmitAttachments) => {
     if (starting.current || missingRepository) return false;
-    initialDraft?.setupLaunch?.cancel();
+    launch?.cancel();
     starting.current = true;
     try {
       await onStart({
@@ -178,15 +182,17 @@ export function AgentSetup({
             showProjectChip={false}
             renderProjectTrigger={renderProjectTrigger}
           >
-            {cloudSetup && environmentProject && <CloudEnvironments project={environmentProject} composer={{ input: task, onChange: setTask }} />}
+            {recover && sessionTitle && environmentProject && <ResumeCloudSetup project={environmentProject} title={sessionTitle} sessionId={sessionId}
+              restore={(prompt, request) => { setLaunch(request); setTask(prompt); }} />}
+            {cloudSetup && !recover && environmentProject && <CloudEnvironments project={environmentProject} composer={{ input: task, onChange: setTask }} />}
             <WebChatInputBar
               layout="hero"
-              setupLaunch={environmentProject && repo?.full_name === initialDraft?.setupLaunch?.repository &&
-                productMode === "ask_always" && !imageDraft.attachments.length ? initialDraft?.setupLaunch : undefined}
+              setupLaunch={environmentProject && repo?.full_name === launch?.repository &&
+                productMode === "ask_always" && !imageDraft.attachments.length ? launch : undefined}
               requireProvider
               sessionId={sessionId}
               input={task}
-              onChange={input => { initialDraft?.setupLaunch?.cancel(); setTask(input); }}
+              onChange={input => { launch?.cancel(); setTask(input); }}
               onSubmit={submit}
               submissionUnavailableReason={missingRepository ? "Connect a repository to start." : undefined}
               imageDraft={imageDraft}

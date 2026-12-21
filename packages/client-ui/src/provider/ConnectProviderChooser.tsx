@@ -254,6 +254,11 @@ export function ConnectProviderChooser({
         </div>
       )}
 
+      {error && !errorRecovery && (
+        <p role="alert" className="text-sm text-red-300">
+          Couldn’t confirm the key was saved. Check your saved keys in Providers before trying again.
+        </p>
+      )}
       {error && errorRecovery && (
         <div role="alert" className="rounded-lg border border-red-800 bg-red-950/30 p-3 space-y-1">
           <div className="flex items-start gap-2">
@@ -488,6 +493,12 @@ export function ConnectProviderChooser({
             />
           </div>
 
+          {savesToCloud && (
+            <p className="text-sm text-neutral-400">
+              LegionCode encrypts this key and saves it for this Cloud workspace on Web and Desktop.
+              You can disconnect it in Providers.
+            </p>
+          )}
           {credentialStorage === "device" && (
             <p className="text-sm text-neutral-400">
               Legion saves this key in an unencrypted local database for local runs. Your OS account controls file access.

@@ -112,7 +112,6 @@ RUN python3 -m pip install --no-cache-dir --only-binary=:all: --require-hashes \
 COPY --from=go-builder --chmod=0755 /app/redis-binary /usr/local/bin/my-redis-server
 RUN mkdir -p /data
 
-COPY container-tools/cloud-filesystem.py /opt/legioncode/cloud-filesystem.py
 COPY --from=agent-builder /out/run.mjs /opt/legioncode/agents/run.mjs
 COPY container-tools/agents/prepare.mjs /opt/legioncode/agents/prepare.mjs
 
@@ -139,8 +138,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb xauth xdotool xterm openbox fonts-dejavu-core xfonts-base python3-pil \
     pcmanfm netsurf-gtk dbus-x11 \
     && apt-get clean && rm -rf /var/cache/apt/* /var/lib/apt/lists/* \
-    && useradd --create-home --shell /bin/bash --uid 65531 viewer
-COPY container-tools/inspect-changes.py container-tools/cloud-desktop.py /opt/legioncode/
+    && groupadd --gid 65531 viewer \
+    && useradd --create-home --shell /bin/bash --uid 65531 --gid 65531 viewer
+# Keep changes to the workspace tools independent of the compiler and desktop layers.
+COPY container-tools/cloud-filesystem.py container-tools/inspect-changes.py container-tools/cloud-desktop.py /opt/legioncode/
 # Local Wrangler routing only. No public preview/exposePort is used for control.
 EXPOSE 3101
 

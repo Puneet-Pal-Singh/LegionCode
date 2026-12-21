@@ -9,7 +9,7 @@
   -webkit-app-region: no-drag;
 }
 
-.lc-settings {
+.lc-settings, .lc-provider-dialog {
   --pane: color-mix(in srgb, var(--lc-color-background) 64%, var(--lc-color-surface-elevated));
   --rail: color-mix(in srgb, var(--lc-color-background) 25%, var(--lc-color-surface-elevated));
   --panel: color-mix(in srgb, var(--pane) 63%, var(--lc-color-surface-elevated));
@@ -19,6 +19,9 @@
   --active: var(--lc-color-accent);
   accent-color: var(--active);
   --hover: rgb(255 255 255 / 5%);
+}
+
+.lc-settings {
   display: grid;
   grid-template-columns: clamp(212px, 20vw, 254px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);

@@ -194,7 +194,7 @@
 }
 .lc-provider-dialog[open] {
   display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   gap: .6rem;
 }
 .lc-provider-dialog::backdrop { background: rgb(0 0 0 / 56%); backdrop-filter: blur(5px); }
@@ -204,7 +204,7 @@
   gap: .6rem;
 }
 .lc-provider-dialog > header { justify-content: space-between; margin-bottom: .4rem; }
-.lc-settings .lc-provider-dialog > header h2 { font-size: 1.4rem; font-weight: 550; }
+.lc-provider-dialog > header h2 { font-size: 1.4rem; font-weight: 550; }
 .lc-provider-dialog > header button, .lc-provider-more { color: var(--muted); padding: .45rem; }
 .lc-provider-query { border: 1px solid var(--stroke); padding-inline: .7rem; border-radius: .45rem; color: var(--muted); }
 .lc-provider-query:focus-within { border-color: var(--active); }

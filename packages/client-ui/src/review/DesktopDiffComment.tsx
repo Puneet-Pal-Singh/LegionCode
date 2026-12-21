@@ -1,4 +1,4 @@
-import { InlineCommentComposer } from "@legioncode/client-ui";
+import { InlineCommentComposer } from "./InlineCommentComposer.js";
 import { UserRound } from "lucide-react";
 import { useState } from "react";
 import type { AnnotationSide } from "@pierre/diffs";

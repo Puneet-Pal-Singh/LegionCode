@@ -1,9 +1,8 @@
 import { useState } from "react";
 import { Bot, ChevronRight, Cloud, HardDrive, Search } from "lucide-react";
-import { getLaunchSupportedProviders } from "@repo/shared-types";
 import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
-import { isUsableCredential, providerCredentialKey, type ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
+import { apiKeyProviders, isUsableCredential, providerCredentialKey, type ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { PreferenceGroupView } from "./PreferenceControls.js";
 
 const popular = ["openai", "anthropic", "google", "openrouter"];
@@ -39,9 +38,8 @@ export function ProviderSettings({ provider, isVisible, onChooseProject, onAgent
   // The built-in registry is browse-only until the host supplies its own catalog.
   const browseOnly = status === "loading" || status === "idle" || !catalog.length;
   const chooseProject = cloud && status === "idle" ? onChooseProject : undefined;
-  const available = getLaunchSupportedProviders(catalog.length ? catalog : undefined).filter(entry =>
-    entry.providerId !== "axis" && isVisible(entry.providerId) && entry.authModes.includes("api_key") &&
-    !connected.has(entry.providerId));
+  const available = apiKeyProviders(catalog.length ? catalog : undefined).filter(entry =>
+    isVisible(entry.providerId) && !connected.has(entry.providerId));
   const find = (id: string) => matches(id, name(id));
   const keys = credentials.filter(c => isVisible(c.providerId) &&
     (find(c.providerId) || (c.label && matches(c.providerId, c.label))));

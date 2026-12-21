@@ -1,6 +1,6 @@
 import { VirtualizedFileDiff, type FileDiff } from "@pierre/diffs";
-import type { DiffCommentThread } from "./DesktopDiffComment";
-import type { DiffMatch } from "./DesktopDiffFind";
+import type { DiffCommentThread } from "./DesktopDiffComment.js";
+import type { DiffMatch } from "./DesktopDiffFind.js";
 
 const highlightName = "legion-diff-match";
 

@@ -54,7 +54,7 @@ function permissionOptions(
     {
       value: automatic,
       label: "Approve for me",
-      description: "Use rules to approve small, exact project edits.",
+      description: "Approve small, exact edits. Ask before commands.",
       Icon: ShieldCheck,
     },
     {
@@ -104,7 +104,7 @@ export function PermissionModeControl({
     menuRef,
     {
       align: "auto",
-      preferredWidth: 364,
+      preferredWidth: 348,
       minWidth: 260,
       placement: menuPlacement,
       viewportPadding: 16,
@@ -257,34 +257,35 @@ export function PermissionModeControl({
                 )
                   closeMenu();
               }}
-              className="lc-composer-permission-menu fixed z-50 overflow-y-auto rounded-2xl border border-white/10 bg-[#232323] p-1.5 shadow-2xl"
+              className="lc-composer-permission-menu ui-surface-popover fixed z-50 overflow-y-auto p-1.5"
               style={menuStyle}
               data-testid="permission-mode-menu"
             >
               <div
                 role="presentation"
-                className="flex items-center justify-between gap-2 px-2.5 py-2 text-xs text-zinc-400"
+                className="flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-zinc-400"
               >
-                How should actions be approved?
+                Permissions
                 <button
                   type="button"
                   role="menuitem"
                   aria-expanded={details}
-                  className="shrink-0 underline underline-offset-4 hover:text-white"
+                  className="shrink-0 rounded text-zinc-400 hover:text-white focus-visible:ring-1 focus-visible:ring-zinc-500"
                   onClick={() => setDetails(!details)}
                 >
                   {details ? "Show less" : "Learn more"}
                 </button>
               </div>
               {details && (
-                <p className="px-2.5 pb-2 text-xs leading-5 text-zinc-300">
+                <p className="px-3 pb-2 text-xs leading-5 text-zinc-300">
                   Native checks the file path, size and replacement text.
                   Commands, whole-file writes and flagged edits still ask. Rules
                   can miss risks. Existing chat approvals and provider
                   restrictions still apply.
                 </p>
               )}
-              <div role="presentation">
+              <div role="presentation" className="mx-2 mb-1 border-t border-zinc-800" />
+              <div role="presentation" className="space-y-0.5">
                 {options.map((option) => {
                   const full = option.value === PRODUCT_MODES.FULL_AGENT;
                   const isSelected = option.value === selectedOption.value;
@@ -326,31 +327,28 @@ export function PermissionModeControl({
                           : "Unavailable in this environment"
                       }
                       className={cn(
-                        "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-white/[0.07] focus-visible:bg-white/10 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40",
-                        full ? "text-orange-400" : "text-zinc-100",
+                        "ui-popover-item gap-3 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-600 disabled:cursor-not-allowed disabled:opacity-40",
+                        isSelected && "bg-zinc-800/70",
                       )}
                     >
                       <option.Icon
                         size={16}
-                        className="shrink-0"
+                        className={cn("shrink-0", full ? "text-orange-400" : "text-zinc-400")}
                         aria-hidden="true"
                       />
                       <span className="flex-1">
-                        <span className="block text-[13px] font-medium leading-5">
+                        <span className={cn("block text-[13px] font-medium leading-5", full ? "text-orange-400" : "text-zinc-100")}>
                           {option.label}
                         </span>
                         <span
-                          className={cn(
-                            "block text-xs leading-4",
-                            !full && "text-zinc-400",
-                          )}
+                          className="block text-xs leading-4 text-zinc-400"
                         >
                           {available
                             ? description(option)
                             : "Unavailable in this environment"}
                         </span>
                       </span>
-                      {isSelected && <Check size={16} aria-hidden="true" />}
+                      {isSelected && <Check size={15} className="shrink-0 text-zinc-200" aria-hidden="true" />}
                     </button>
                   );
                 })}
