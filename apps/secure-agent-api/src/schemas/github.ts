@@ -125,7 +125,7 @@ export const GitHubTools: ToolDefinition[] = [
   },
   {
     name: "github_actions_run_get",
-    description: "Get metadata for a GitHub Actions workflow run.",
+    description: "Get Actions metadata with bounded job and runner evidence for pending or unsuccessful runs.",
     parameters: {
       type: "object",
       properties: {

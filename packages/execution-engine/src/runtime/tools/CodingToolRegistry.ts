@@ -1184,7 +1184,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "github_actions_run_get",
     title: "Get Actions Run",
-    description: "Get a GitHub Actions workflow run summary.",
+    description: "Read the current Actions attempt and up to 25 jobs for pending or unsuccessful runs. Distinguish queueing from execution. Inspect failed job logs by id. Do not poll in a tight loop.",
     inputSchema: GITHUB_ACTIONS_RUN_GET_TOOL_INPUT_SCHEMA,
     permission: REMOTE_READ_PERMISSION,
     sandboxClass: "network",

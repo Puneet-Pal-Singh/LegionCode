@@ -576,6 +576,18 @@ export class GitHubPlugin implements IPlugin {
       token,
       `/repos/${payload.owner}/${payload.repo}/actions/runs/${actionsRunId}`,
     );
+    const attempt = readNumber(run.run_attempt);
+    // A retry can start between requests. Never combine evidence from
+    // different attempts, or expose names of private runners.
+    const inspectJobs = attempt && Number.isSafeInteger(attempt) && attempt > 0 &&
+      run.conclusion !== "success";
+    const jobs = inspectJobs
+      ? await this.requestGitHub<unknown>(
+          token,
+          `/repos/${payload.owner}/${payload.repo}/actions/runs/${actionsRunId}/attempts/${attempt}/jobs?per_page=25`,
+        ).then((data) => jobEvidence(data, actionsRunId, attempt, readString(run.head_sha)),
+          () => ({ coverage: "Job evidence unavailable. Runner assignment is unknown." }))
+      : undefined;
 
     return {
       success: true,
@@ -589,6 +601,8 @@ export class GitHubPlugin implements IPlugin {
         headBranch: readString(run.head_branch),
         headSha: readString(run.head_sha),
         runNumber: readNumber(run.run_number),
+        attempt,
+        jobs,
         createdAt: readString(run.created_at),
         updatedAt: readString(run.updated_at),
       }),
@@ -785,6 +799,33 @@ function requireNumber(value: number | undefined, label: string): number {
     throw new Error(`${label} must be a positive integer.`);
   }
   return value;
+}
+
+function jobEvidence(data: unknown, run: number, attempt: number, head?: string) {
+  const response = toRecord(data);
+  const entries = response?.jobs;
+  const count = readNumber(response?.total_count);
+  const unavailable = { coverage: "Incomplete job data. Runner assignment is unknown." };
+  if (!head || !Array.isArray(entries) || entries.length > 25 ||
+      count === undefined || count < entries.length) return unavailable;
+  const items = [];
+  for (const item of entries) {
+    const job = toRecord(item);
+    if (!job || job.run_id !== run || job.head_sha !== head ||
+        (job.run_attempt !== undefined && job.run_attempt !== attempt)) return unavailable;
+    const runner = readNumber(job.runner_id);
+    items.push({
+      id: readNumber(job.id),
+      name: readString(job.name)?.slice(0, 160),
+      status: readString(job.status),
+      conclusion: readString(job.conclusion),
+      runnerAssigned: runner && runner > 0 ? true : job.status === "queued" && job.runner_id === null ? false : null,
+      createdAt: readString(job.created_at),
+      startedAt: readString(job.started_at),
+      completedAt: readString(job.completed_at),
+    });
+  }
+  return { items, totalCount: count, truncated: count > items.length };
 }
 
 function toRecord(value: unknown): Record<string, unknown> | null {
