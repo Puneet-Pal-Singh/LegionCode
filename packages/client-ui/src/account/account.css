@@ -28,6 +28,40 @@
 .lc-welcome [role=alert] { color: #ffaba2; }
 .lc-welcome :focus-visible { outline: 2px solid #c5d6ff; outline-offset: 3px; }
 
+.lc-cloud-preview {
+  width: min(100%, 720px); margin: auto; overflow: hidden; border: 1px solid #313133;
+  border-radius: 16px; background: rgb(var(--lc-composer-rgb)); display: grid;
+  grid-template-columns: 210px minmax(0,1fr);
+}
+.lc-cloud-preview nav { padding: 18px 10px; text-align: left; border-right: 1px solid #303033; background: #171719; }
+.lc-cloud-preview h1 { padding: 4px 10px 16px; font-size: 17px; letter-spacing: -.02em; }
+.lc-cloud-preview nav button, .lc-cloud-actions :is(button,a) {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; color: #bdbdc2;
+}
+.lc-cloud-preview nav button { width: 100%; }
+.lc-cloud-preview button:hover, .lc-cloud-preview [aria-pressed=true] { background: #ffffff0d; color: white; }
+.lc-cloud-preview [aria-pressed=true] svg { color: #91baff; }
+.lc-cloud-art {
+  display: grid; place-items: center; min-height: 220px; color: #bad5ff;
+  background: radial-gradient(#94baff38 1px,transparent 1px) center / 6px 6px,
+    radial-gradient(ellipse at bottom left,#17346b,transparent 68%), #0c101a;
+}
+.lc-cloud-art > div {
+  display: grid; justify-items: center; gap: 12px; width: 185px; padding: 22px;
+  border-radius: 15px; border: 1px solid #ffffff24; background: #141821; box-shadow: 0 15px 40px #0006;
+}
+.lc-cloud-actions { grid-column: 1/-1; border-top: 1px solid #303033; display: flex; align-items: center; flex-wrap: wrap; padding: 12px; gap: 6px; }
+.lc-cloud-actions span { margin-left: auto; color: #a1a1aa; font-size: 12px; }
+.lc-cloud-actions a:last-child { background: #fafafa; color: #121212; }
+@media (max-width: 680px) {
+  .lc-cloud-preview { grid-template-columns: minmax(0,1fr); }
+  .lc-cloud-preview nav { display: flex; flex-wrap: wrap; border-right: 0; padding: 10px; }
+  .lc-cloud-preview h1 { width: 100%; }
+  .lc-cloud-preview nav button { width: auto; padding: 6px; gap: 4px; font-size: 12px; }
+  .lc-cloud-art { min-height: 154px; }
+  .lc-cloud-actions span { margin-left: 10px; }
+}
+
 .lc-pending-account { position: fixed; left: 14px; bottom: 14px; width: min(270px, 90vw); }
 .lc-account-menu, .lc-account-support, .lc-signout, .lc-account-trigger {
   font: 0.9375rem/1.4 var(--lc-font-sans, system-ui);

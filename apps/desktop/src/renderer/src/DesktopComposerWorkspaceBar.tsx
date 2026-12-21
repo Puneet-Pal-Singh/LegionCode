@@ -1,10 +1,11 @@
-import { GitBranch } from "lucide-react";
-import { ComposerWorkspaceBar, composerWorkspaceChipClass, ProjectChooser, RetryIcon, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
+import { DesktopBranchPicker } from "./DesktopBranchPicker";
+import { ComposerWorkspaceBar, ProjectChooser, RetryIcon, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
 
 export interface LocalProjectChoices {
   onNoProject?: () => void;
   onClone?: () => void;
   onOpenFolder?: () => void;
+  branchPicker?: React.ComponentProps<typeof DesktopBranchPicker>;
   onWorktrees?: () => void;
   currentProject?: string;
   projects: { id: string; label: string }[];
@@ -48,10 +49,9 @@ export function DesktopComposerWorkspaceBar({
         onOpen: onChooseProject,
         unavailableReason: projectUnavailableReason ?? disabledReason,
       }}
-      branchControl={choices?.onWorktrees && <button type="button" className={composerWorkspaceChipClass}
-        disabled={!active || Boolean(projectUnavailableReason ?? disabledReason)} onClick={choices.onWorktrees}>
-        <GitBranch size={14} /> Worktrees
-      </button>}
+      onWorktrees={!projectUnavailableReason && !disabledReason ? choices?.onWorktrees : undefined}
+      branchControl={active && !projectUnavailableReason && !disabledReason && choices?.branchPicker &&
+        <DesktopBranchPicker key={scopeKey} {...choices.branchPicker} />}
       placement="local"
       onPlacementChange={onPlacementChange}
       placementOptions={[

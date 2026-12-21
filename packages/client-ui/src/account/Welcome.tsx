@@ -1,5 +1,5 @@
-import { ArrowUpRight, Monitor, Cloud } from "lucide-react";
-import type { ReactNode } from "react";
+import { ArrowUpRight, Monitor, Cloud, GitPullRequest, Laptop } from "lucide-react";
+import { useState, type ReactNode } from "react";
 import type { SignInProvider } from "@repo/shared-types";
 import { CloudMotion } from "./CloudMotion.js";
 import { FcGoogle } from "react-icons/fc";
@@ -68,19 +68,55 @@ export function Welcome({ desktop, busy, error, retry, login }: {
 export function CloudPending({ local, offline, refresh, children, waitlistUrl }: {
   local?: () => void; offline?: boolean; refresh: () => void; children: ReactNode; waitlistUrl: string;
 }) {
-  return <main className="lc-welcome">
+  const [selected, select] = useState(0);
+  const features = [
+    { icon: Cloud, label: "Cloud runs", title: "Run while you’re away",
+      description: "Start a task in Cloud and close your laptop. Come back to the conversation when you’re ready." },
+    { icon: Laptop, label: "Chat handoff", title: "Continue on another device",
+      description: "Review the conversation you want to share, then continue in Cloud or a linked local folder." },
+    { icon: GitPullRequest, label: "Code review", title: "Review the changes",
+      description: "Inspect file changes and follow linked pull requests from your chat." },
+  ];
+  const feature = features[selected]!;
+  if (offline) return <main className="lc-welcome">
     <section>
       <Cloud size={34} strokeWidth={1.5} />
-      <h1>{offline ? "You’re offline" : "Cloud access is by invitation"}</h1>
-      <p>{offline ? "Keep working locally. Reconnect to check cloud access and usage."
-        : "You’re signed in. Join the waitlist or refresh your status if you’ve received an invitation."}</p>
+      <h1>You’re offline</h1>
+      <p>Keep working locally. Reconnect to check Cloud access.</p>
       <div className="lc-welcome-actions">
-        {local ? <button onClick={local}><Monitor size={17} />Work locally</button> : <Download />}
-        {!offline && <a href={waitlistUrl} target="_blank" rel="noreferrer">Join the waitlist <ArrowUpRight size={14} /></a>}
+        {local && <button onClick={local}><Monitor size={17} />Work locally</button>}
         <button onClick={refresh}>Refresh status</button>
       </div>
       {children}
     </section>
+  </main>;
+  return <main className="lc-welcome">
+    <div className="lc-cloud-preview">
+      <nav aria-label="Cloud features">
+        <h1>LegionCode Cloud</h1>
+        {features.map(({ label, icon: Icon }, index) => (
+          <button key={label} type="button" aria-pressed={selected === index} onClick={() => select(index)}>
+            <Icon size={17} />{label}
+          </button>
+        ))}
+      </nav>
+      <div aria-live="polite">
+        <div aria-hidden="true" className="lc-cloud-art">
+          <div><feature.icon size={44} strokeWidth={1.4} /><span>{feature.label}</span></div>
+        </div>
+        <div className="px-6 py-5">
+          <h2 className="text-lg font-medium">{feature.title}</h2>
+          <p>{feature.description}</p>
+        </div>
+      </div>
+      <div className="lc-cloud-actions">
+        {local ? <button onClick={local}>Work locally</button> : <Download />}
+        <button onClick={refresh}>Refresh status</button>
+        <span>By invitation</span>
+        <a href={waitlistUrl} target="_blank" rel="noreferrer">Join the waitlist <ArrowUpRight size={15} /></a>
+      </div>
+    </div>
+    {children}
   </main>;
 }
 

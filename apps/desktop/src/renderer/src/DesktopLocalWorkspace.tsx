@@ -1,3 +1,4 @@
+import { DesktopBranchPanel } from "./DesktopBranchPicker";
 import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
 import { DesktopProjectSources } from "./DesktopProjectSources";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
@@ -330,6 +331,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       selectedThread?.id,
     ],
   );
+  const [comparison, setComparison] = useState<{ key: string; ref?: string }>();
   const reviewSourceKey = JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id]);
   const [confirmedSummaryKey, setConfirmedSummaryKey] = useState<string | null>(null);
   const [latestReview, setLatestReview] = useState<{ key: string; turn: DesktopSavedReviewTurn | null } | null>(null);
@@ -940,7 +942,19 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       ? "Wait for project access to finish before changing projects."
       : undefined;
 
+  const branchPicker = workspace?.branch && workspaceAvailability.gitReads && appServerClient && !projects.intent && !projectless ? {
+    branch: workspace.branch,
+    compare: true,
+    load: () => appServerClient.listGitComparisonRefs({ workspaceId: workspace.workspaceId }),
+    onSelect: (ref: string) => {
+      setComparison({ key: reviewSourceKey, ref });
+      setReviewSource({ key: reviewSourceKey, value: "branch-changes" });
+      setRightPanelOpen(true);
+      setChangesRequestId(id => id + 1);
+    },
+  } : undefined;
   const projectChoices = {
+    branchPicker,
     onNoProject: () => {
       if (!active || projectChangeUnavailableReason || creatingThread.current || workspaceCommand.current) return;
       selectionRequest.current += 1;
@@ -991,6 +1005,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         repo={{ default_branch: workspace.branch ?? "" }}
         branch={workspace.branch ?? ""}
         readOnlyBranch={Boolean(workspace.branch)}
+        onBranchChange={branchPicker?.onSelect}
+        renderBranchPanel={branchPicker ? context => <DesktopBranchPanel {...context} {...branchPicker} /> : undefined}
         reviewFiles={savedScopeActive ? (savedReview.read.status === "ready" ? savedReview.read.diff?.files ?? [] : []) : undefined}
         onOpenChanges={(workspace.capabilities.includes("git") && savedReview.selection) || workspaceAvailability.gitReads ? onOpenChanges : undefined}
         onOpenCommit={
@@ -1100,6 +1116,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                         selection: savedReview.selection,
                         content: (controls) => (
                           <DesktopWorkspaceReview
+                            comparisonRef={comparison?.key === reviewSourceKey ? comparison.ref : undefined}
+                            setComparisonRef={ref => setComparison({ key: reviewSourceKey, ref })}
                             client={appServerClient}
                             workspaceId={workspace.workspaceId}
                             liveAvailable={workspaceAvailability.gitReads}

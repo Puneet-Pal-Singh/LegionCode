@@ -14,7 +14,9 @@ const REVIEW_POLL_MS = 10_000;
 const PATCH_REUSE_MS = 12_000;
 
 /** Live Git observations and saved Turn review keep their own read owners. */
-export function DesktopWorkspaceReview({ client, workspaceId, liveAvailable, saved, controls, scopeControls }: {
+export function DesktopWorkspaceReview({ client, workspaceId, liveAvailable, saved, controls, scopeControls, comparisonRef, setComparisonRef }: {
+  comparisonRef?: string;
+  setComparisonRef: (ref?: string) => void;
   client: GitReviewClient;
   workspaceId: WorkspaceId;
   liveAvailable: boolean;
@@ -22,7 +24,6 @@ export function DesktopWorkspaceReview({ client, workspaceId, liveAvailable, sav
   controls: DesktopReviewProps["controls"];
   scopeControls: DesktopReviewScopeControls;
 }) {
-  const [comparisonRef, setComparisonRef] = useState<string>();
   const source = scopeControls.value;
   if (source === "turn-diff" || source === "latest-turn")
     return <DesktopReview {...saved} controls={controls} scopeControls={scopeControls} />;
