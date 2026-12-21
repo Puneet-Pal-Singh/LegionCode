@@ -102,6 +102,9 @@ export interface WorkflowItem {
 export interface WorkflowRequest {
   readonly form?: UserInputRequest;
   readonly requestId: string;
+  /** Request boundaries can be narrower than the enclosing item's lifetime. */
+  readonly requestedAt?: string;
+  readonly settledAt?: string;
   readonly questions: readonly WorkflowRequestQuestion[];
   readonly answers: readonly WorkflowRequestAnswer[];
   readonly state:

@@ -37,6 +37,7 @@ export function requestApproval(
     completedAt: null,
     request: {
       requestId: approvalId,
+      requestedAt: event.createdAt,
       questions: [{ id: approvalId, question }],
       answers: [],
       state: "pending",
@@ -81,6 +82,8 @@ export function decideApproval(
     completedAt: event.createdAt,
     request: {
       requestId: approvalId,
+      requestedAt: request?.requestedAt,
+      settledAt: event.createdAt,
       questions: request?.questions ?? [],
       answers: request?.questions.map((question) => ({
         questionId: question.id,
@@ -121,6 +124,7 @@ export function requestUserInput(
     completedAt: null,
     request: {
       requestId,
+      requestedAt: event.createdAt,
       ...(form.success ? { form: form.data } : {}),
       questions:
         questions.length > 0
@@ -153,7 +157,7 @@ export function respondToUserInput(
       ...current,
       status: "completed",
       completedAt: event.createdAt,
-      request: { ...item.request!, answers, state: "answered" },
+      request: { ...item.request!, answers, state: "answered", settledAt: event.createdAt },
     })),
     phase: "working",
   };
@@ -184,7 +188,7 @@ export function resolveRequest(
       ...current,
       status: current.status === "active" ? "completed" : current.status,
       completedAt: current.completedAt ?? event.createdAt,
-      request: { ...item.request!, state },
+      request: { ...item.request!, state, settledAt: item.request!.settledAt ?? event.createdAt },
     })),
     phase: "working",
   };
@@ -200,7 +204,7 @@ export function cancelPendingRequests(
       ...item,
       status: "interrupted",
       completedAt: event.createdAt,
-      request: { ...item.request, state: "cancelled" },
+      request: { ...item.request, state: "cancelled", settledAt: event.createdAt },
     };
   });
 }
