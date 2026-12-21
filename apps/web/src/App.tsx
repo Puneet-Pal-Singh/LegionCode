@@ -334,6 +334,7 @@ function AppContent() {
     null,
   );
   const [panelTarget, setPanelTarget] = useState<HTMLDivElement | null>(null);
+  const summaryRequestId = useRef(0);
   const [summaryActionRequest, setSummaryActionRequest] = useState<{
     sessionId: string;
     id: number;
@@ -812,7 +813,7 @@ function AppContent() {
             ? () =>
                 setSummaryActionRequest({
                   sessionId: activeSession.id,
-                  id: Date.now(),
+                  id: ++summaryRequestId.current,
                   action: "sources",
                 })
             : undefined,
@@ -830,7 +831,7 @@ function AppContent() {
     setIsGitReviewOpen(false);
     setGitReviewSessionId(null);
     setIsRightSidebarOpen(true);
-    if (activeSession) setSummaryActionRequest({ sessionId: activeSession.id, id: Date.now(), action: "changes" });
+    if (activeSession) setSummaryActionRequest({ sessionId: activeSession.id, id: ++summaryRequestId.current, action: "changes" });
   };
 
   const handleToggleRightSidebar = () => {
@@ -845,7 +846,7 @@ function AppContent() {
     setActiveSessionId(sessionId);
     void acknowledgeSession(sessionId);
     if (isCompact) setIsSidebarOpen(false);
-  }, [acknowledgeSession, activeSessionId, isCompact, setActiveSessionId]);
+  }, [acknowledgeSession, activeSessionId, isCompact, setActiveSessionId, setIsGitReviewOpen, setGitReviewSessionId, setIsSidebarOpen]);
 
   const [missingLinkedChat, setMissingLinkedChat] = useState(false);
   useEffect(() => {
