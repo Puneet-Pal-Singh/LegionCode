@@ -1,7 +1,7 @@
 import type { WorkflowApprovalOption } from "@legioncode/sdk";
 import { ChevronDown, CornerDownLeft, LoaderCircle } from "lucide-react";
 import type { ApprovalDecisionKind } from "@repo/shared-types";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../classnames.js";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
@@ -23,32 +23,51 @@ export function ApprovalActions({
 }: ApprovalActionsProps) {
   const busy = busyDecision !== null;
   const hasOnce = decisions.includes("allow_once");
-  const grants = decisions.filter((id) => id === "allow_for_run" || id === "allow_persistent_rule");
+  const grants = decisions.filter((id) => id === "allow_for_run" ||
+    (id === "allow_persistent_rule" && matchingInChatOption !== null));
+  const focusLast = useRef(false);
+  const pending = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const popupId = useId();
   const [expanded, setExpanded] = useState(false);
   const open = expanded && !busy && hasOnce && grants.length > 0;
-  const position = useViewportPopoverPosition(open, trigger, panel, { placement: "above" });
+  const position = useViewportPopoverPosition(open, trigger, panel, {
+    placement: "above", keepTriggerVisible: true, preferredWidth: 336, minWidth: 240,
+  });
   useOutsideDismiss(trigger, open, () => setExpanded(false), {
     additionalRefs: [panel], escapeFocusRef: trigger,
   });
-  useEffect(() => {
-    if (open) panel.current?.querySelector("button")?.focus({ preventScroll: true });
-    else setExpanded(false);
-  }, [open]);
+  useLayoutEffect(() => {
+    if (!open) {
+      setExpanded(false);
+      return;
+    }
+    // A hidden portal cannot receive focus until the placement pass completes.
+    if (position.visibility === "visible") {
+      const items = panel.current?.querySelectorAll("button");
+      if (items?.length) items[focusLast.current ? items.length - 1 : 0]?.focus({ preventScroll: true });
+    }
+  }, [open, position.visibility]);
+
+  function closeMenu() {
+    setExpanded(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
 
   function resolve(decision: ApprovalDecisionKind) {
-    if (busy || !decisions.includes(decision)) return;
-    setExpanded(false);
-    void onResolve(decision);
+    if (pending.current || busy || !decisions.includes(decision)) return;
+    pending.current = true;
+    if (open) closeMenu();
+    void onResolve(decision).finally(() => { pending.current = false; });
   }
 
   const grantChoices = grants.map((id) => {
     const option = id === "allow_persistent_rule" ? matchingInChatOption : null;
     return (
-      <button key={id} type="button" disabled={busy} onClick={() => resolve(id)}
-        className="block w-full rounded-xl px-3 py-2 text-left text-sm text-zinc-100 hover:bg-white/10 focus-visible:bg-white/10 focus-visible:outline-zinc-300 disabled:opacity-50">
+      <button key={id} type="button" role={hasOnce ? "menuitem" : undefined} tabIndex={hasOnce ? -1 : undefined}
+        disabled={busy} onClick={() => resolve(id)}
+        className="block w-full rounded-xl px-3 py-2 text-left text-sm text-zinc-100 hover:bg-white/10 focus:bg-white/10 focus:outline-none disabled:opacity-50">
         {option?.label ?? formatApprovalDecisionLabel(id)}
         {option?.description ? <span className="mt-1 block text-xs text-zinc-400">{option.description}</span> : null}
       </button>
@@ -67,7 +86,14 @@ export function ApprovalActions({
         </button>
       )}
       {hasOnce ? (
-        <div className="inline-flex rounded-full bg-zinc-50">
+        <div className="inline-flex rounded-full bg-zinc-50"
+          onKeyDown={event => {
+            if (!grants.length || (event.key !== "ArrowDown" && event.key !== "ArrowUp")) return;
+            event.preventDefault();
+            event.stopPropagation();
+            focusLast.current = event.key === "ArrowUp";
+            setExpanded(true);
+          }}>
           <button type="button" disabled={busy} onClick={() => resolve("allow_once")}
             className={cn(PRIMARY_BUTTON, grants.length && "rounded-r-none pr-2")}>
             Allow once
@@ -75,23 +101,32 @@ export function ApprovalActions({
           </button>
           {grants.length > 0 && (
             <button type="button" ref={trigger} disabled={busy} aria-expanded={open} aria-controls={open ? popupId : undefined}
-              aria-label="More approval options" onClick={() => setExpanded(!open)}
-              className={cn(PRIMARY_BUTTON, "w-9 rounded-l-none border-l border-black/10 !px-0 [&>svg]:shrink-0")}>
+              aria-haspopup="menu" aria-label="More approval options"
+              onClick={() => { focusLast.current = false; setExpanded(!open); }}
+              className={cn(PRIMARY_BUTTON, "w-9 rounded-l-none border-l border-black/10 !px-0 focus-visible:ring-inset focus-visible:ring-zinc-500 focus-visible:ring-offset-0 [&>svg]:shrink-0")}>
               <ChevronDown size={16} aria-hidden="true" />
             </button>
           )}
         </div>
       ) : grantChoices}
       {open && createPortal(
-        <div ref={panel} id={popupId} role="group" aria-label="Approval scope" style={position}
+        <div ref={panel} id={popupId} role="menu" aria-label="Approval scope" style={position}
           onKeyDown={(event) => {
-            const current = event.target;
-            const edge = event.shiftKey ? event.currentTarget.firstElementChild : event.currentTarget.lastElementChild;
-            if (event.key === "Escape" || (event.key === "Tab" && current === edge)) {
+            if (event.nativeEvent.isComposing) return;
+            event.stopPropagation();
+            const items = Array.from(event.currentTarget.querySelectorAll("button"));
+            const current = items.indexOf(event.target as HTMLButtonElement);
+            if (event.key === "Escape" || event.key === "Tab") {
               event.preventDefault();
-              event.stopPropagation();
-              setExpanded(false);
-              trigger.current?.focus();
+              closeMenu();
+            } else if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              if (!event.repeat) items[current]?.click();
+            } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+              event.preventDefault();
+              const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+                : (current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+              items[next]?.focus();
             }
           }}
           className="ui-surface-popover fixed z-50 w-80 overflow-y-auto p-1.5">

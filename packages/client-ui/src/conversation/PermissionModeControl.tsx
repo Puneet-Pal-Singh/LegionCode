@@ -48,13 +48,13 @@ function permissionOptions(
     {
       value: PRODUCT_MODES.ASK_ALWAYS,
       label: "Ask for approval",
-      description: "Ask before commands and file changes.",
+      description: "Ask before commands and edits outside your approvals.",
       Icon: LockKeyhole,
     },
     {
       value: automatic,
       label: "Approve for me",
-      description: "Approve small, exact edits. Ask before commands.",
+      description: "Review small edits automatically. Ask before other changes and commands.",
       Icon: ShieldCheck,
     },
     {
@@ -279,9 +279,8 @@ export function PermissionModeControl({
               {details && (
                 <p className="px-3 pb-2 text-xs leading-5 text-zinc-300">
                   Native checks the file path, size and replacement text.
-                  Commands, whole-file writes and flagged edits still ask. Rules
-                  can miss risks. Existing chat approvals and provider
-                  restrictions still apply.
+                  Whole-file writes and sensitive edits need approval. Saved decisions cover
+                  only the actions shown. Tool and network restrictions still apply.
                 </p>
               )}
               <div role="presentation" className="mx-2 mb-1 border-t border-zinc-800" />

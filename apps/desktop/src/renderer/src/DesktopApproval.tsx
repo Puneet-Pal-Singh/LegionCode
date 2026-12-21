@@ -44,7 +44,7 @@ export function DesktopApproval({ client, admission, projection, canStop, onStop
       : command.delivery.decision === "denied" ? "deny" : "abort"
     : null;
 
-  return <ApprovalDock
+  return <ApprovalDock key={approval.approvalId}
     question={question}
     categoryLabel={presentation?.available ? presentation.execution.kind === "files" ? "File change" : "Terminal" : isMcp ? "MCP tool" : "Local action"}
     title={isMcp ? "Approve once to send these arguments to the tool." : presentation.title}
