@@ -1,5 +1,5 @@
 import { createDiffContentReader } from "@repo/shared-types";
-import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
+import { useEnvironmentTab, type ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopBrowserPanel } from "./DesktopBrowserPanel";
@@ -32,7 +32,8 @@ type TurnRead = {
 export function DesktopHostedRightPanel({
   review, selectedTurn, onLatestTurn, onClose, onShow, onResize, visible, browserDraft, browserImageDraft,
 }: DesktopHostedRightPanelProps) {
-  const { tabs, activeId, selectTab, closeTab, addTab, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } = useDesktopSidebarTabs(Boolean(review));
+  const { tabs, activeId, selectTab, closeTab, addTab, openTool, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } = useDesktopSidebarTabs(Boolean(review));
+  const environment = useEnvironmentTab(openTool);
   const [changesOpen, setChangesOpen] = useState(true);
   const [selection, setSelection] = useState<{ review: DesktopHostedReviewTurn; path: string } | null>(null);
   const selectedFile = review?.files.find((file) => selection?.review === review && file.path === selection.path)
@@ -124,10 +125,10 @@ export function DesktopHostedRightPanel({
   );
   return (
     <DesktopSidebarFrame tabs={tabs} activeId={activeId}
-      onSelectTab={selectTab} onCloseTab={closeTab} onAddTab={addTab}
+      onSelectTab={selectTab} onCloseTab={id => environment.close(id, closeTab)} onAddTab={addTab}
       onResize={onResize} onClose={onClose} onShow={onShow} visible={visible}
       onOpenBrowser={openBrowser} actions={{ browser: openBrowser, changes: openChanges }}>
-      {(tab, active) => tab.kind === "browser"
+      {(tab, active) => tab.kind === "environment" ? environment.content : tab.kind === "browser"
         ? <DesktopBrowserPanel id={tab.id} initialUrl={tab.initialUrl}
           active={active && visible} floating={floatingId === tab.id}
           onFloat={() => { floatBrowser(tab.id); onClose(); }}

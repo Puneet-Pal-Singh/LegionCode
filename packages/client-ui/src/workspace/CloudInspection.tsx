@@ -1,8 +1,9 @@
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Cloud, FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
+import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
+import { FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { CloudInspection, CloudInspectionResult } from "@repo/platform-protocol";
-import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, summarySectionsClass } from "./SummaryRows.js";
+import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass } from "./SummaryRows.js";
 import { CloudDesktop } from "./CloudDesktop.js";
 
 const ChangesReview = lazy(() => import("./CloudChangesReview.js"));
@@ -51,14 +52,14 @@ export function useCloudInspection(target?: CheckoutInspector) {
     show: (index, name) => select({ index, name, scope }),
   } : null, [client, inspect, repository, runId, panel, results, scope]);
   return {
-    value,
+    value, dismiss: () => select(undefined),
     view: panel && value ? <InspectorPanel key={scope + panel.index} panel={panel} inspect={inspect}
       preview={value.preview} close={() => select(undefined)} remember={remember} /> : null,
   };
 }
 
-export function InspectionMenu({ close, settings, children, branch, environment }: {
-  close: () => void; settings?: () => void; children: ReactNode; branch: string; environment: string;
+export function InspectionMenu({ close, children, branch }: {
+  close: () => void; children: ReactNode; branch: string;
 }) {
   const controller = useContext(InspectionContext);
   const inspect = controller?.inspect;
@@ -68,7 +69,7 @@ export function InspectionMenu({ close, settings, children, branch, environment 
     let active = true;
     setData(undefined);
     setFailed(false);
-    if (inspect) void inspect({ kind: "describe" }).then(result => {
+    if (inspect) void inspect({ kind: "describe", details: true }).then(result => {
       if (active && result.kind === "describe") setData(result);
     }).catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
@@ -76,13 +77,13 @@ export function InspectionMenu({ close, settings, children, branch, environment 
   if (!controller) return null;
   const repos = data?.repositories.length ? data.repositories : controller.preview ? [] : [controller.repository];
   const row = summaryRowClass + " " + summaryActionClass;
-  return <div className={summarySectionsClass}>
+  return <div className="space-y-4 p-2 [&_section>button]:min-h-9 [&_section>button]:gap-3">
     {repos.length > 0 && <section>
       <SectionHeading>Changes</SectionHeading>
       {repos.map((fullName, index) => {
         const stats = controller.stats[index];
         const name = fullName.split("/").pop() || fullName;
-        const ref = stats?.branch || (!index && !controller.preview ? branch : "");
+        const ref = stats?.branch || data?.revisions?.[index]?.slice(0, 8) || (!index && !controller.preview ? branch : "");
         return <button type="button" key={fullName} title={fullName}
           className={row + (controller.selected === index ? " bg-white/10" : "")}
           onClick={() => { controller.show(index, fullName); close(); }}>
@@ -93,15 +94,11 @@ export function InspectionMenu({ close, settings, children, branch, environment 
     </section>}
     {failed && <p role="alert" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">Could not load environment repositories.</p>}
     {children}
-    <section>
-      <SectionHeading>Environment</SectionHeading>
-      <button type="button" className={row} onClick={settings} disabled={!settings}>
-        <Cloud className={summaryIconClass} /><span className="truncate">{data?.name || (data?.repositories.length ? environment : "Default environment")}</span>
-      </button>
+    <EnvironmentSummaryRow close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}>
       {repos.length > 0 && <button type="button" className={row} onClick={() => { controller.show(null, "Desktop"); close(); }}>
         <Monitor className={summaryIconClass} />Desktop{controller.preview && <span className="truncate text-[length:var(--lc-text-meta)] text-zinc-400">Setup preview</span>}
       </button>}
-    </section>
+    </EnvironmentSummaryRow>
   </div>;
 }
 

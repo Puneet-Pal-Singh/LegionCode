@@ -294,6 +294,8 @@ function ThreadComposer({
   const handoff = useDesktopHandoff("local", workspaceId, threadId ?? inputDomId,
     viewActive && !isHidden && !localChoice && !configurationLocked && !submitting && !deliveryPending,
     layout === "hero", input, changeInput);
+  const cloudReview = !busy && !imageDraft?.attachments.length && !browserDraft?.entries.length &&
+    !attached?.length && !contextAction ? handoff.command?.reviewRequest : undefined;
   const commands: NonNullable<ChatInputBarProps["composerCommands"]>[number][] = [];
   if (handoff.command) commands.push(handoff.command);
   if (onSideChat && !submitting && !pendingConfiguration) {
@@ -529,7 +531,7 @@ function ThreadComposer({
         contextBudget={contextBudget}
         usage={usage}
         showContextWindowUsage={preferences.showContextWindowUsage}
-        submissionUnavailableReason={canReviewHandoff ? undefined : unavailable}
+        submissionUnavailableReason={canReviewHandoff || cloudReview ? undefined : unavailable}
         showSubmissionUnavailableNotice={false}
         attachmentsAvailable={!deliveryPending && attachmentsAvailable}
         attachmentsUnavailableReason={attachmentsUnavailableReason}
@@ -589,6 +591,10 @@ function ThreadComposer({
         isLoading={busy}
         canStop={busy && Boolean(onStop) && !stopping}
         onSubmit={(attachments) => {
+          if (cloudReview && !attachments?.imageAttachments.length) {
+            cloudReview();
+            return false;
+          }
           if (!localChoice) return submit(attachments);
           // Preview leaves native drafts and attachments in the composer.
           if (canReviewHandoff) reviewHandoff.current?.();

@@ -6,7 +6,7 @@ import { BROWSER_TAB_LIMIT } from "../../shared/desktop-browser";
 
 export type LocalAgentTab = { kind: HarnessKind; setup?: TerminalOpen["setup"]; model?: TerminalModel; draft?: string; append?: (proposal: string) => boolean };
 
-export type DesktopSidebarTabKind = "new" | "files" | "changes" | "terminal";
+export type DesktopSidebarTabKind = "new" | "files" | "changes" | "environment" | "terminal";
 export type DesktopSidebarTab = { id: string; title: string } & (
   | { kind: Exclude<DesktopSidebarTabKind, "terminal"> }
   | { kind: "terminal"; agent?: LocalAgentTab }

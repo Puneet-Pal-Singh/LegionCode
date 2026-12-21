@@ -30,7 +30,10 @@ async function pin(env: Env, scope: Scope) {
       primary.name.toLowerCase() === scope.project.repo.toLowerCase();
   });
   const snapshot = choice?.snapshot ?? null;
-  const saved = await bucket.put(key, JSON.stringify(snapshot), { onlyIf: { etagDoesNotMatch: "*" } });
+  const saved = await bucket.put(key, JSON.stringify(snapshot), {
+    onlyIf: { etagDoesNotMatch: "*" },
+    customMetadata: choice?.published ? { environmentId: choice.id, name: encodeURIComponent(choice.published.name) } : undefined,
+  });
   if (saved) return snapshot;
   const winner = await read();
   if (winner === undefined) throw new Error("No confirmed environment selection");

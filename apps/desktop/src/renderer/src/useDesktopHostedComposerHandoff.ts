@@ -27,6 +27,8 @@ interface Options {
   readonly createSession: (input: HostedSessionCreationInput) => Promise<HostedSession>;
   readonly retrySessionCreation: () => Promise<HostedSession>;
   readonly onAccepted: (capture: HostedComposerCapture) => void;
+  readonly canStartCompanion: (session: HostedSession, draft: HostedNativeDraft) => boolean;
+  readonly onCompanionSkipped: (prompt: string) => void;
   readonly onSessionReady?: (session: HostedSession) => void;
 }
 type Outcome = Awaited<ReturnType<DesktopHostedConversationController["submit"]>>;
@@ -40,6 +42,7 @@ interface Capture {
   readonly retryCreator: Options["retrySessionCreation"];
   readonly creationInput: Readonly<HostedSessionCreationInput>;
   readonly navigation: number;
+  companion?: Capture;
   session: HostedSession | null;
   runId: string | null;
   phase: HostedComposerCapturePhase;
@@ -129,7 +132,20 @@ export function useDesktopHostedComposerHandoff(options: Options) {
   const releaseAccepted = (capture: Capture) => {
     if (!isCurrent() || !capture.accepted || capture.original || capture.creation) return;
     if (capture.session && owner.sessions.get(capture.session.id) === capture) owner.sessions.delete(capture.session.id);
-    if (owner.welcome === capture) owner.welcome = null;
+    if (owner.welcome !== capture) return;
+    owner.welcome = null;
+    const next = capture.companion;
+    if (!next) return;
+    // Serialize admission, not execution. Only a confirmed first turn can
+    // release the second request, once and in the original account and view.
+    capture.companion = undefined;
+    if (!capture.session || capture.navigation !== owner.navigation ||
+        !latest.current.canStartCompanion(capture.session, next.draft)) {
+      latest.current.onCompanionSkipped(next.draft.prompt);
+      return;
+    }
+    owner.welcome = next;
+    void create(next);
     publish();
   };
   const sameTask = (capture: Capture, session: HostedSession) => Boolean(capture.session &&
@@ -238,7 +254,7 @@ export function useDesktopHostedComposerHandoff(options: Options) {
         (saved.activeRunId ?? saved.latestRunId) === capture.runId &&
         (!capture.session?.threadId || capture.session.threadId === saved.threadId));
     },
-    submitWelcome: (draft: HostedNativeDraft, selection: BYOKResolution, project: HostedWorkspaceSelection): Promise<boolean> => {
+    submitWelcome: (draft: HostedNativeDraft, selection: BYOKResolution, project: HostedWorkspaceSelection, companion?: string): Promise<boolean> => {
       requireCurrent();
       const { workspaceId, repoId, repository, selectedBranch } = project;
       if (repoId !== repository.id) return Promise.reject(new Error("Confirm the selected repository before sending."));
@@ -253,6 +269,10 @@ export function useDesktopHostedComposerHandoff(options: Options) {
         return existing.creation ?? Promise.resolve(false);
       }
       const capture = makeCapture(outgoing, selection, workspaceId, project);
+      if (companion) {
+        const second = { ...outgoing, id: crypto.randomUUID(), prompt: companion, imageAttachments: [] };
+        capture.companion = makeCapture(second, selection, workspaceId, project);
+      }
       owner.welcome = capture;
       publish();
       return create(capture);

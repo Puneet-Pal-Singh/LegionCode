@@ -80,6 +80,8 @@ export interface ModelPickerPopoverProps {
   onEnsureSelectedProviderModels?: (providerId: string) => Promise<unknown>;
   onRefreshSelectedProviderModels?: (providerId: string) => Promise<void>;
   hasSavedProviders?: boolean;
+  emptyProviderMessage?: string;
+  onRefreshProviders?: () => Promise<void>;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
   onManageModels: () => void;
@@ -258,6 +260,8 @@ export function ModelPickerPopover({
   onEnsureSelectedProviderModels,
   onRefreshSelectedProviderModels,
   hasSavedProviders,
+  emptyProviderMessage,
+  onRefreshProviders,
   onConnectProvider,
   onManageAgents,
   onManageModels,
@@ -419,6 +423,7 @@ export function ModelPickerPopover({
 
   function togglePopover() {
     if (!isOpen) {
+      if (needsProvider && !isLoading) void onRefreshProviders?.();
       setSearchQuery("");
       setBrowsedHarnessId(harnessChoice?.harnessId ?? null);
       setProviderFilter(harnessChoice ? null : activeProviderId);
@@ -683,7 +688,7 @@ export function ModelPickerPopover({
                             : needsProvider
                               ? hasSavedProviders
                                 ? "Open saved providers to reconnect and load models."
-                                : "Connect a provider to see its models."
+                                : emptyProviderMessage ?? "Connect a provider to see its models."
                               : "No visible models. Check model visibility in Settings."}
                           {!searchQuery && !favoritesOnly && <button type="button" data-model-choice className="mt-3 block rounded-lg bg-white/10 px-3 py-1.5 font-medium text-zinc-100 hover:bg-white/15"
                             onClick={() => openSettings(needsProvider ? onConnectProvider : onManageModels)}>

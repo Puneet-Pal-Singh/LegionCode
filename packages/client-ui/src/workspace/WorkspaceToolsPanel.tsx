@@ -1,5 +1,5 @@
 import { Resizer } from "./Resizer.js";
-import { FileDiff, FileText, FolderOpen, Images, Layers, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
+import { Settings, FileDiff, FileText, FolderOpen, Images, Layers, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 const tools = [
   { id: "browser", title: "Browser", Icon: Globe2 },
@@ -7,7 +7,7 @@ const tools = [
   { id: "files", title: "Files", Icon: FolderOpen },
   { id: "changes", title: "Changes", Icon: FileDiff },
 ] as const;
-const tabIcons = { file: FileText, diff: FileDiff, context: Layers, sources: Images, new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff, browser: Globe2 };
+const tabIcons = { environment: Settings, file: FileText, diff: FileDiff, context: Layers, sources: Images, new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff, browser: Globe2 };
 
 export type WorkspaceToolTab = { id: string; title: string; kind: keyof typeof tabIcons };
 
@@ -102,7 +102,7 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
             const active = tab.id === activeId;
             const tabId = baseId + "-tab-" + tab.id;
             return (
-              <div key={tab.id} className="lc-sidebar-tab" data-active={active}>
+              <div key={tab.id} className="lc-sidebar-tab" data-kind={tab.kind} data-active={active}>
                 <button type="button" role="tab" className="lc-sidebar-tab-label"
                   id={tabId} aria-controls={baseId + "-panel-" + tab.id} aria-selected={active}
                   tabIndex={active ? 0 : -1} title={tab.title} onClick={() => onSelectTab(tab.id)}

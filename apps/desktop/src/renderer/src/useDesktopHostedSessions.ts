@@ -266,20 +266,22 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     publish(owner, { selectedSessionId: session.id, initialized: true, error: null, navigationError: null });
   }, [publish, requireConnection]);
 
-  const selectWorkspace = useCallback((request: HostedWorkspaceSelectRequest) => perform(async (owner, lifetime) => {
+  const selectWorkspace = useCallback((request: HostedWorkspaceSelectRequest, expectedWorkspaceId?: string) => perform(async (owner, lifetime) => {
     if (creation.current?.owner === owner) throw new Error("Confirm the pending cloud task before changing repositories.");
     const selectedNavigation = navigation.current;
     const captured = { repository: { ...request.repository }, selectedBranch: request.selectedBranch };
     const selection = await owner.client.selectHostedWorkspace(captured);
     if (!current(owner, lifetime)) throw new Error("The hosted account changed during repository selection.");
-    if (selection.repository.owner !== captured.repository.owner || selection.repository.name !== captured.repository.name ||
+    if ((expectedWorkspaceId !== undefined && selection.workspaceId !== expectedWorkspaceId) ||
+        selection.repository.owner !== captured.repository.owner || selection.repository.name !== captured.repository.name ||
         selection.selectedBranch !== captured.selectedBranch) throw new Error("The hosted repository selection did not match the request.");
     const stillSelected = selectedNavigation === navigation.current;
     if (stillSelected) {
       navigation.current += 1;
       writeNavigationPreference(owner, "welcome");
     }
-    publish(owner, { workspaceSelection: selection, explicitlySelectedWorkspace: true, initialized: true,
+    const workspaces = state.current.workspaces.map(item => ({ ...item, selected: item.workspace.id === selection.workspaceId }));
+    publish(owner, { workspaces, workspaceSelection: selection, explicitlySelectedWorkspace: true, initialized: true,
       ...(stillSelected ? { selectedSessionId: null, navigationError: null } : {}) });
     return selection;
   }), [current, perform, publish]);

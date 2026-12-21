@@ -393,12 +393,12 @@ export function Workspace({
           retryHydration();
           void retryScopeRead();
         }
-        console.warn("[Workspace] Setup prompt was not confirmed:", message);
+        console.warn("[Workspace] Initial message was not confirmed:", message);
         onInitialPromptStatusChange(initialPromptSubmission.id, "failed");
         return;
       })
       .catch((error) => {
-        console.error("[Workspace] Failed to submit setup prompt:", error);
+        console.error("[Workspace] Failed to submit initial message:", error);
         onInitialPromptStatusChange(initialPromptSubmission.id, "failed");
       });
   }, [
@@ -542,7 +542,7 @@ export function Workspace({
                 className="flex items-center justify-between gap-3 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-sm text-amber-100"
               >
                 <span>
-                  The setup prompt could not be confirmed. It remains queued.
+                  Delivery is unconfirmed. Your message is saved in this tab.
                 </span>
                 <button
                   type="button"
@@ -551,7 +551,7 @@ export function Workspace({
                     onInitialPromptRetry(initialPromptSubmission.id)
                   }
                 >
-                  Retry setup prompt
+                  Retry message
                 </button>
               </div>
             ) : null}

@@ -61,6 +61,10 @@ export async function resolveSetupChat(
 ) {
   if (pin?.kind !== "describe" || !pin.repositories.length || (!pin.setupEnvironmentId && pin.name)) return;
   const config = await client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true });
+  return matchSetupChat(config, pin, title);
+}
+
+export function matchSetupChat(config: HostedWorkspaceConfiguration, pin: Extract<CloudInspectionResult, { kind: "describe" }>, title: string) {
   const entry = config.catalog?.environments.find(item => pin.setupEnvironmentId
     ? item.id === pin.setupEnvironmentId
     : "Set up " + item.draft.name === title);

@@ -81,7 +81,16 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     });
     submittedDrafts.current.delete(outgoing.id);
   };
+  const [skipped, setSkipped] = useState<{ owner: string | null; prompt: string }>();
   const handoff = useDesktopHostedComposerHandoff({
+    canStartCompanion: (first, next) => {
+      const selection = sessions.workspaceSelection;
+      const repo = next.firstTurnRepository;
+      return Boolean(active && sessions.selectedSession?.id === first.id && selection && repo &&
+        selection.workspaceId === repo.workspaceId && selection.repoId === repo.repositoryId &&
+        selection.repository.providerRepoId === repo.providerRepoId && selection.selectedBranch === repo.branch);
+    },
+    onCompanionSkipped: prompt => setSkipped({ owner: accountKey, prompt }),
     accountKey,
     accountId,
     sessions: sessions.sessions,
@@ -205,12 +214,23 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     try { await operation(); }
     catch { if (current.current.accountKey === owner) setActionError("The cloud task change could not be confirmed. Reload before retrying."); }
   };
+  // A foreground read preserves the local draft, even if Web selected a different
+  // workspace for setup. Only an explicit project choice can restore that selection.
+  const needsWorkspaceSelection = (id: string) => id !== project?.workspaceId ||
+    !sessions.workspaces.some(item => item.workspace.id === id && item.selected) ||
+    (!session && Boolean(provider.provider.error));
   const createNewChat = (selectedWorkspaceId?: string) => navigate(() => {
-    if (selectedWorkspaceId && selectedWorkspaceId !== sessions.workspaceSelection?.workspaceId) {
-      const item = sessions.workspaces.find((entry) => entry.workspace.id === selectedWorkspaceId);
-      if (item) void perform(() => sessions.selectWorkspace({ repository: {
-        owner: item.repository.owner, name: item.repository.name }, selectedBranch: item.workspace.lastSelectedBranch }));
-    } else sessions.selectNewChat();
+    if (!selectedWorkspaceId || !needsWorkspaceSelection(selectedWorkspaceId)) return sessions.selectNewChat();
+    void perform(async () => {
+      const item = sessions.workspaces.find(entry => entry.workspace.id === selectedWorkspaceId);
+      if (!item || item.workspace.status !== "active") throw new Error("Cloud workspace is unavailable.");
+      const { owner, name } = item.repository;
+      const selectedBranch = selectedWorkspaceId === project?.workspaceId
+        ? project.selectedBranch : item.workspace.lastSelectedBranch;
+      await sessions.selectWorkspace({ repository: { owner, name }, selectedBranch }, selectedWorkspaceId);
+      // A different project or session gets a fresh provider controller on navigation.
+      if (!session && selectedWorkspaceId === workspaceId) await provider.refresh("reselect");
+    });
   });
   const { pickerOpen, openPicker, closePicker, manageGitHubAccess, closeSettings } = useDesktopRepositoryPicker({
     active, account, canOpen: Boolean(binding && !sessions.pendingCreation && !sessions.mutating), settings, setSettings,
@@ -247,7 +267,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
       <ProjectChooser key={viewKey} currentProject={workspaceId ?? undefined}
         projects={sessions.workspaces.filter(item => item.workspace.status === "active")
           .map(({ workspace }) => ({ id: workspace.id, label: workspace.name }))}
-        onSelect={id => { if (id !== workspaceId) createNewChat(id); }}
+        onSelect={id => { if (id !== workspaceId || (!session && needsWorkspaceSelection(id))) createNewChat(id); }}
         onNewProject={openSources}
         onGitHub={openPicker}
         onClone={() => setSourcesOpen("git-url")}
@@ -297,7 +317,12 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   return <>
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
-      <WorkspaceFrame inspector={active && accountKey && workspaceClient && session?.repository ? {
+      <WorkspaceFrame
+        environmentProject={active && workspaceClient && workspaceId && session ? {
+          client: workspaceClient, workspaceId, scopeKey: JSON.stringify([accountKey, session.id]), sessionTitle: session.title, openSetup,
+        } : undefined}
+        onShowRightPanel={() => setRightOpen(true)}
+        inspector={active && accountKey && workspaceClient && session?.repository ? {
           client: workspaceClient, account: accountKey, sessionId: session.id, repository: session.repository,
           runId: session.threadId || session.lastTerminalTurnId ? runId ?? undefined : undefined,
         } : undefined} className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
@@ -325,7 +350,6 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           {active && session && (runId || session.repository) ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
             location={{ kind: "cloud", name: sessions.workspaces.find(entry => entry.workspace.id === workspaceId)?.workspace.name.trim()
               || session.repository || "Cloud" }}
-            onOpenEnvironment={() => setSettings("cloud")}
             branch={branch} readOnlyBranch reviewFiles={summaryReview?.files}
             onOpenChanges={summaryReview ? () => openSavedReview(summaryReview) : undefined}
             pullRequestResult={pullRequestResult}
@@ -341,6 +365,11 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         <WorkspaceSummaryLayout allowInline={false}>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="mx-auto max-h-[40%] w-full max-w-4xl shrink-0 space-y-2 overflow-y-auto px-3 pt-3 empty:hidden sm:px-6">
+              {skipped && skipped.owner === accountKey && <details className="m-2 rounded-xl border border-white/10 p-3 text-sm">
+                <summary>Second chat paused after navigation. Review the unsent request.</summary>
+                <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{skipped.prompt}</pre>
+                <button type="button" onClick={() => setSkipped(undefined)}>Dismiss</button>
+              </details>}
               {cloudError ? <ChatErrorNotice message={cloudError}
                 remediation="Your saved cloud tasks remain on the hosted service."
                 actionLabel="Reload cloud tasks" onOpen={() => { setActionError(null); void sessions.reload(); }} /> : null}
@@ -413,12 +442,13 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     : session ? "This saved task needs a valid hosted run. Choose another task or start a new chat."
                     : !workspaceId ? "Choose a hosted project before sending."
                       : sessions.pendingCreation ? "Confirm the pending cloud task before sending again." : undefined}
-                  onSubmit={(outgoing, selection, annotationIds) => {
+                  canStartPair={!session && Boolean(project)}
+                  onSubmit={(outgoing, selection, annotationIds, companion) => {
                     if (!project || session || !current.current.active || current.current.welcomeComposerKey !== welcomeComposerKey ||
-                        welcomeNavigation.current !== renderedWelcomeNavigation) return Promise.resolve(false);
+                      welcomeNavigation.current !== renderedWelcomeNavigation) throw new Error("The Cloud project changed before submission.");
                     rememberDraft(outgoing, annotationIds);
                     setSelections((previous) => ({ ...previous, [draftKey]: selection }));
-                    return handoff.submitWelcome(outgoing, selection, project);
+                    return handoff.submitWelcome(outgoing, selection, project, companion);
                   }} />
               </ConversationHero>
             </div>}
