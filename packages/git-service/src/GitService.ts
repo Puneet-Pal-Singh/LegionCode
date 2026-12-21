@@ -1,4 +1,4 @@
-import { RunIdSchema } from "@repo/platform-protocol";
+import { LocalWorkspaceGrantSchema, RunIdSchema } from "@repo/platform-protocol";
 
 import { listReviewRefs, readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
 import type { GitCommandExecutor } from "./executor.js";
@@ -297,6 +297,8 @@ export class DefaultGitService {
     return {
       repositoryRoot: repositoryRootResult.stdout.trim(),
       repositoryIdentity: remoteUrl ? normalizeRepoIdentity(remoteUrl) : null,
+      githubRepository: remoteUrl && configResult.stdout.split("\0").filter(Boolean).length === 1
+        ? githubRepositoryFromOrigin(remoteUrl) : null,
       branch: parsePorcelainV2Status(statusResult.stdout).branch.head,
       isDirty: parsePorcelainV2Status(statusResult.stdout).isDirty,
     };
@@ -913,6 +915,16 @@ function validateGitObjectId(value: string): string {
 
 function hasPatchContent(patch: string): boolean {
   return /\S/u.test(patch);
+}
+
+// The normalized identity below discards the scheme. Validate the original
+// transport first, rejecting file URLs, credentials, query strings and aliases.
+function githubRepositoryFromOrigin(remoteUrl: string): string | null {
+  const match = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)\/?$/i.exec(remoteUrl);
+  if (!match?.[1]) return null;
+  const repository = match[1].replace(/\.git$/i, "");
+  const parsed = LocalWorkspaceGrantSchema.shape.githubRepository.safeParse(repository);
+  return parsed.success ? parsed.data ?? null : null;
 }
 
 function normalizeRepoIdentity(remoteUrl: string): string | null {

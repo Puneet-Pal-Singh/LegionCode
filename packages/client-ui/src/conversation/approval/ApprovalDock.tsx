@@ -59,7 +59,7 @@ export function ApprovalDock({
         <p id={label} className="whitespace-pre-wrap leading-relaxed text-zinc-50">{question}</p>
         {title && title !== question ? <p className="mt-1 text-sm text-zinc-400">{title}</p> : null}
         {command ? (
-          <pre dir="ltr" className="mt-3 whitespace-pre-wrap rounded-xl bg-black/15 px-3 py-2.5 font-mono text-xs leading-relaxed text-zinc-300">
+          <pre dir="ltr" className="mt-2 whitespace-pre-wrap rounded-lg border border-white/5 bg-black/40 px-3 py-2.5 font-mono text-xs leading-relaxed text-zinc-300">
             <code>{command}</code>
           </pre>
         ) : null}

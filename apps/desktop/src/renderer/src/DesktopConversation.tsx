@@ -395,13 +395,11 @@ function SelectedConversation({
             <QuestionDock client={client} projection={projection}
               canRespond={() => active && !conversation.interrupting && !conversation.hasNewerPages} />}
           <div hidden={isApprovalVisible}>
-            {showAgentSelection ? (
+            {showAgentSelection && (selectedHarness || agent.state === "unavailable" || agent.changeError) ? (
               <section aria-label="Agent for the next run" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                 <span role="status">
-                  {agent.state === "ready"
-                    ? selectedHarness
-                      ? `${harnessLabels[selectedHarness.harness]} · ${selectedHarness.modelId}`
-                      : "LegionCode Native"
+                  {selectedHarness
+                    ? `${harnessLabels[selectedHarness.harness]} · ${selectedHarness.modelId}`
                     : routeUnavailable}
                 </span>
                 {agent.state === "ready" && selectedHarness ? (

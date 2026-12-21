@@ -1,3 +1,5 @@
+import { DEVICE_KEY_CLOUD_CHANNEL } from "../shared/device-key-cloud";
+import { useDeviceKeyInCloud } from "./device-key-cloud";
 import { provisionLocalGitProject } from "@legioncode/app-server/local-project-provision";
 import { publicInstructions } from "./public-instructions";
 import { discoverAgentServers } from "./mcp/discovery";
@@ -539,6 +541,26 @@ handleNativeInvoke(CODEX_RUNTIME_PREPARE_CHANNEL, async (event) => {
   const prepared = await codexPreparation.result;
   assertTrustedDesktopFrame(event);
   return prepared;
+});
+let deviceKeyCopyPending = false;
+handleNativeInvoke(DEVICE_KEY_CLOUD_CHANNEL, async (event, value) => {
+  const store = providerCredentialStore;
+  const server = hostedAppServer;
+  const parent = BrowserWindow.fromWebContents(event.sender);
+  if (!store || !server || !parent || deviceKeyCopyPending) throw new Error("Device key copy unavailable");
+  deviceKeyCopyPending = true;
+  try {
+    return await useDeviceKeyInCloud(value, parent, store, server, owner => {
+      assertTrustedDesktopFrame(event);
+      if (event.sender.id !== activeRenderer || isQuitting || shutdownPromise || store !== providerCredentialStore ||
+          server !== hostedAppServer || activeProfile?.owner !== owner) throw new Error("Profile changed");
+    });
+  } catch {
+    // Never send a validation error or a provider response containing key material across IPC.
+    throw new Error("Could not confirm the Cloud key. Refresh Providers before trying again.");
+  } finally {
+    deviceKeyCopyPending = false;
+  }
 });
 handleNativeInvoke(CREDENTIAL_COMMAND_CHANNEL, async (event, value) => {
   const parsedCommand = DesktopCredentialCommandSchema.safeParse(value);

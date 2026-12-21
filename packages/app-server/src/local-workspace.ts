@@ -773,6 +773,7 @@ function buildGrant(
     workspaceId,
     displayName: basename(repoRoot),
     repositoryIdentity: probe.repositoryIdentity,
+    githubRepository: probe.githubRepository ?? null,
     branch: probe.branch,
     readiness: LocalWorkspaceReadinessSchema.enum.ready,
     capabilities: ["filesystem", "git"],
@@ -788,6 +789,7 @@ function invalidGrant(grant: LocalWorkspaceGrant, reason: string): LocalWorkspac
     capabilities: [],
     branch: null,
     repositoryIdentity: null,
+    githubRepository: null,
     reason: reason.slice(0, 500),
   });
 }

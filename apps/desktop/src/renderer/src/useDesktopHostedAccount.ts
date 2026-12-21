@@ -1,3 +1,4 @@
+import { useForegroundRefresh } from "@legioncode/client-ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HostedAccountCommand, HostedAccountSnapshot } from "../../shared/hosted-account";
 
@@ -52,20 +53,20 @@ export function useDesktopHostedAccount(): DesktopHostedAccountControls {
     return original;
   }, [invoke]);
 
+  const revalidate = useCallback(async () => {
+    if (!command.current) await refresh();
+  }, [refresh]);
+  useForegroundRefresh({ enabled: true, pollMs: 120_000, refresh: revalidate });
+
   useEffect(() => {
     mounted.current = true;
     void refresh();
-    const revalidate = () => { if (!command.current) void refresh(); };
-    window.addEventListener("online", revalidate);
     window.addEventListener("offline", revalidate);
-    const timer = window.setInterval(revalidate, 120000);
     return () => {
       mounted.current = false;
       revision.current += 1;
-      window.removeEventListener("online", revalidate);
       window.removeEventListener("offline", revalidate);
-      window.clearInterval(timer);
     };
-  }, [refresh]);
+  }, [refresh, revalidate]);
   return { snapshot, busy, error, refresh, perform };
 }

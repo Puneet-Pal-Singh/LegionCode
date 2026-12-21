@@ -25,6 +25,7 @@ import type {
   WorkspaceSelection,
 } from "../../shared/desktop-api";
 import { DesktopLocalPublicationReplySchema, type DesktopLocalPublicationScope } from "../../shared/local-publication";
+import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { DesktopSidebar } from "./DesktopSidebar";
 import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
 import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from "./desktop-workspace-access";
@@ -100,6 +101,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   onPlacementChange?: (placement: "local" | "cloud") => void;
   nativeOpenRequestId?: number;
 }): React.JSX.Element {
+  const navigation = useProjectNavigation();
   const lastNativeOpenRequest = useRef(0);
   const selectionRequest = useRef(0);
   const openingThread = useRef<AbortController | null>(null);
@@ -989,7 +991,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
             <DesktopSidebar
               width={320}
               workspace={workspace}
-              projects={projects.navigation?.projects ?? []}
+              projects={projects.navigation?.projects}
               threads={sidebarThreads}
               selectedThreadId={selectedThread?.id ?? null}
               loadState={workspaceBootstrapState.status === "error" ? "error" : projects.status}
@@ -1299,7 +1301,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           onOpenFolder={() => void chooseWorkspace()}
           onNewProject={name => void chooseWorkspace(false, { mode: "new-project", name })}
           onCloneUrl={url => void chooseWorkspace(false, { mode: "clone-url", url })}
-          onOpenGitHub={onPlacementChange ? () => onPlacementChange("cloud") : undefined}
+          onOpenGitHub={() => navigation.open("cloud", { kind: "picker" })}
         />
       )}
       {settingsTarget !== undefined && <Suspense fallback={null}>

@@ -2,7 +2,9 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { AccountProvider, PendingMenu, BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
 import type { DesktopBuildInfo } from "../../shared/desktop-api";
+import { DesktopNavigation, useDesktopProjectNavigationShell } from "./DesktopProjectNavigation";
 import { DesktopLocalWorkspace } from "./DesktopLocalWorkspace";
+import { useDesktopCloudProjects } from "./useDesktopHostedSessions";
 import { useDesktopHostedAccount, type DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 
 const DesktopHostedWorkspace = lazy(async () => ({
@@ -44,6 +46,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     return startupPlacement === "last" ? lastPlacement : startupPlacement;
   });
   const [cloudVisited, setCloudVisited] = useState(placement === "cloud");
+  const cloud = useDesktopCloudProjects(account.snapshot, build?.version, placement === "cloud", cloudVisited);
   useEffect(() => {
     if (readDevicePreferences().lastPlacement !== placement) updateDevicePreferences({ lastPlacement: placement });
   }, [placement]);
@@ -54,6 +57,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     if (next === "cloud") setCloudVisited(true);
     setPlacement(next);
   };
+  const navigation = useDesktopProjectNavigationShell(cloud, placement, choosePlacement);
   useEffect(() => {
     let current = true;
     void window.desktop.getBuildInfo().then(
@@ -77,7 +81,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     </main>
   );
   if (!build && placement === "cloud") return <ClientShellLoading label="Loading Cloud" />;
-  return <AccountProvider actions={{
+  return <DesktopNavigation.Provider value={navigation}><AccountProvider actions={{
     user: profile, offline, busy: account.busy, error: account.error, refresh: account.refresh,
     link: provider => account.perform(provider === "github" ? "link-github" : "link-google"),
     remove: method => account.perform(method === "repositories" ? "remove-repositories" :
@@ -98,7 +102,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     }, { clientVersion: build?.version ?? "0.1.0" }),
   }}>
     <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
-      <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={choosePlacement}
+      <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={navigation.switchLocation}
         nativeOpenRequestId={nativeOpenRequestId} />
     </div>
     {placement === "cloud" && !canUseCloud && <CloudPending offline={offline} waitlistUrl={profile.waitlistUrl}
@@ -107,9 +111,9 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     </CloudPending>}
     {cloudVisited && canUseCloud && build ? <div hidden={placement !== "cloud"} inert={placement !== "cloud"} className="h-full min-h-0">
       <Suspense fallback={<ClientShellLoading label="Loading Cloud" />}>
-        <DesktopHostedWorkspace active={placement === "cloud"} build={build}
-          account={account} onPlacementChange={choosePlacement} />
+        <DesktopHostedWorkspace active={placement === "cloud"} build={build} cloud={cloud}
+          account={account} onPlacementChange={navigation.switchLocation} />
       </Suspense>
     </div> : null}
-  </AccountProvider>;
+  </AccountProvider></DesktopNavigation.Provider>;
 }

@@ -106,7 +106,7 @@ function OpenSettings({
         {environment?.kind === "cloud" ? <EnvironmentSettings environment={environment}
           onSelect={handleSectionSelect} onClose={onClose} /> : <div className="lc-catalog-row">
           <div className="lc-connection-label"><strong>Cloud workspace</strong>
-            <small>Open Cloud to manage a hosted project, its starting branch and its coding agents. Local credentials stay on this computer.</small>
+            <small>Open Cloud to manage a project, its starting branch and its coding agents. Device keys stay local unless you choose to copy one.</small>
           </div>
           {environment?.openCloud && <button type="button" className="lc-key-action"
             onClick={() => { onClose(); environment.openCloud?.(); }}>Open Cloud</button>}
@@ -131,6 +131,8 @@ function OpenSettings({
       </>}
       {section === "connect" && <ProviderSettings key={provider.credentialStorage} provider={provider}
         isVisible={isProviderVisible} selected={selected} onSelect={setSelected}
+        onOpenCloud={environment?.kind === "local" && environment.openCloud
+          ? () => { onClose(); environment.openCloud?.(); } : undefined}
         onAgents={agentSetupAvailable && agentConnections ? () => handleSectionSelect("agents") : undefined}
         onModels={id => handleSectionSelect("models", id)} />}
       {section === "models" && <ModelSettings key={modelSource ?? "all"} provider={provider}

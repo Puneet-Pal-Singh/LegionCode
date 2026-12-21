@@ -1,3 +1,4 @@
+import { DEVICE_KEY_CLOUD_CHANNEL, DeviceKeyCloudRequest, DeviceKeyCloudReceipt } from "../shared/device-key-cloud";
 import { agentDiscovery, MCP_DISCOVERY } from "../shared/mcpDiscovery";
 import { MCP_CONTENT, contentRequest, contentReply, MCP_PICKER, pickerRequest, pickerReply } from "../shared/mcp-content";
 import { WEB_MCP_LIST, webPages } from "../shared/web-mcp";
@@ -109,6 +110,9 @@ const desktopApi: DesktopApi = {
     ipcRenderer.on(TERMINAL_EVENT_CHANNEL, handler);
     return () => ipcRenderer.removeListener(TERMINAL_EVENT_CHANNEL, handler);
   },
+  useDeviceKeyInCloud: async (value) => DeviceKeyCloudReceipt.parse(
+    await ipcRenderer.invoke(DEVICE_KEY_CLOUD_CHANNEL, DeviceKeyCloudRequest.parse(value)),
+  ),
   hostedAccount: async (command) => HostedAccountSnapshotSchema.parse(
     await ipcRenderer.invoke(HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema.parse(command)),
   ),

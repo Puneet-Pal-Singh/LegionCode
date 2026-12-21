@@ -45,7 +45,7 @@ export interface DesktopHostedSettingsDialogProps {
   readonly onSessionsChanged?: () => void | Promise<void>;
 }
 
-/** Shared settings presentation over hosted commands; local keys are never consulted. */
+/** Hosted commands and a metadata-only offer to copy a device key through native confirmation. */
 export function DesktopHostedSettingsDialog({ open, active, onClose, provider, hostedAccount,
   client, workspaceClient = null, workspaceId = null, initialSection = "general", onAddProject, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
   const preferences = useComposerPreferences();
@@ -121,7 +121,7 @@ export function DesktopHostedSettingsDialog({ open, active, onClose, provider, h
     initialSection={initialSection}
     provider={provider}
     agentConnections={<div ref={mountAgents} />}
-    generalScopeDescription="Provider connections and model visibility belong to the selected hosted workspace. Keys saved on this computer are not uploaded to Cloud."
+    generalScopeDescription="Provider connections and model visibility apply to this Cloud workspace on Web and Desktop. Device keys stay local unless you choose to copy one."
     environment={{ kind: "cloud", chooseProject: onAddProject,
       project: target ? { client: target.client, workspaceId: target.workspaceId,
         scopeKey: target.accountKey, onSaved: onSessionsChanged } : undefined }}

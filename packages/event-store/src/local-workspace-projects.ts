@@ -65,6 +65,9 @@ export class LocalWorkspaceProjectRecords {
     const project = {
         association: "known", workspaceId: grant.workspaceId, displayName: grant.displayName,
         repositoryIdentity: null, lastOpenedAt: grant.grantedAt,
+        // Physical-only reads of older grants do not re-probe the remote.
+        githubRepository: grant.githubRepository === undefined && previous?.project.association === "known"
+          ? previous.project.githubRepository : grant.githubRepository,
     } as const;
     const next: RecordValue = typeof identity === "string" ? {
       version: 1, project, gitMetadataIdentity: identity,

@@ -126,12 +126,12 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond 
           <p className="mb-1.5 whitespace-pre-wrap text-zinc-400">{form.prompt}</p>}
         <p id={label} aria-live="polite" className="whitespace-pre-wrap leading-relaxed">{question.question}</p>
         {question.multiple && <p className="mt-1 text-xs text-zinc-400">Select all that apply</p>}
-        {question.options.length > 0 && <div className="mt-3 grid gap-1">
+        {question.options.length > 0 && <div className="mt-2 grid gap-0.5">
           {question.options.map((option, i) => {
             const selected = draft.selected.includes(option.id);
             return (
               <button key={option.id} type="button" aria-pressed={selected} disabled={busy}
-                className={cn("group flex min-h-10 items-center gap-3 rounded-xl px-2.5 py-2 text-left hover:bg-white/5 focus-visible:outline-offset-[-2px] focus-visible:outline-sky-400",
+                className={cn("group flex min-h-9 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-white/5 focus-visible:outline-offset-[-2px] focus-visible:outline-zinc-300",
                   selected && "bg-white/10 hover:bg-white/10")}
                 onClick={() => toggle(option.id)}>
                 <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center rounded-md border border-white/10 bg-white/5 text-xs text-zinc-300">
@@ -149,7 +149,7 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond 
       {error && <p role="alert" className="text-xs text-red-300">{error}</p>}
       <div className={cn("flex shrink-0 flex-wrap items-end justify-end gap-2", question.options.length && "items-center")}>
         {question.allowCustom && (
-          <label className={cn("flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 focus-within:border-sky-400",
+          <label className={cn("flex min-w-0 items-center gap-2 rounded-xl border px-3 py-2 focus-within:border-zinc-600",
             question.options.length ? "flex-[1_1_14rem] border-transparent" : "basis-full border-white/15")}>
             {question.options.length > 0 && <Pencil size={14} aria-hidden="true" className="shrink-0 text-zinc-400" />}
             <textarea aria-label="Reply" aria-describedby={label} key={question.id} disabled={busy}
