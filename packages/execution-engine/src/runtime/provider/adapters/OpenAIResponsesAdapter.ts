@@ -132,6 +132,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
   async generateStructured<T>(
     params: GenerationParams,
     schema: ZodSchema<T>,
+    onUsage?: (usage: LLMUsage) => void,
   ): Promise<{ object: T; usage: LLMUsage }> {
     try {
       if (Object.keys(params.tools ?? {}).length > 0) {
@@ -153,13 +154,16 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
         },
         signal: params.signal,
       });
+      const usage = normalizeResponsesUsage(payload.usage, this.provider, model);
+      // A received completion can be billable even if its object is rejected.
+      onUsage?.(usage);
       if (params.signal?.aborted) throw structuredResponsesAborted();
       const value: unknown = JSON.parse(readStructuredResponsesText(payload));
       if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidStructuredResponses();
       const validated = await schema.safeParseAsync(value);
       if (params.signal?.aborted) throw structuredResponsesAborted();
       if (!validated.success) throw invalidStructuredResponses();
-      return { object: validated.data, usage: normalizeResponsesUsage(payload.usage, this.provider, model) };
+      return { object: validated.data, usage };
     } catch (error) {
       // Neither provider bodies nor JSON/Zod failures may escape this boundary.
       const failure = error instanceof ProviderError ? error : undefined;
