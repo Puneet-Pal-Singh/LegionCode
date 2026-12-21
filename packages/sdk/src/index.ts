@@ -184,6 +184,7 @@ export {
   parseConversationHistoryPage,
   projectConversationHistoryMessages,
   readConversationHistory,
+  readConversationHistoryItems,
   type ConversationHistoryContentPart,
   type ConversationHistoryDisplayRecord,
   type ConversationHistoryPartKind,

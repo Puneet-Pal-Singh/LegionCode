@@ -6,6 +6,7 @@ import {
   type LocalTurnConfiguration,
   mergeLifecycleProjections,
   replayConversationLifecycleProjection,
+  readConversationHistoryItems,
   settledTurnCache,
   type AppServerClient,
   type LifecycleProjection,
@@ -218,28 +219,28 @@ export function useDesktopConversation(
         saved.runtimeAttempt?.threadId !== item.turn.threadId;
     }).reverse();
     setReplayError(null);
-    void (async () => {
-      for (let offset = 0; offset < history.length; offset += REPLAY_CONCURRENCY) {
-        if (controller.signal.aborted) return;
-        const batch: Record<string, LifecycleProjection> = {};
-        await Promise.all(history.slice(offset, offset + REPLAY_CONCURRENCY).map(async (admission) => {
-          try {
-            const projection = await replayConversationLifecycleProjection({
-              turnId: admission.turn.id, lifecycleClient, signal: controller.signal,
-            });
-            if (controller.signal.aborted || !projection) return;
-            completed.remember(projection);
-            batch[admission.turn.id] = projection;
-          } catch (error: unknown) {
-            if (controller.signal.aborted) return;
-            setReplayError(error instanceof Error ? error.message : "An earlier turn's lifecycle could not be loaded.");
-          }
-        }));
-        if (!controller.signal.aborted && Object.keys(batch).length) {
-          setProjections((current) => mergeLifecycleProjections(current, batch, null));
+    void readConversationHistoryItems(history, {
+      concurrency: REPLAY_CONCURRENCY,
+      signal: controller.signal,
+      read: (admission, signal) => replayConversationLifecycleProjection({
+        turnId: admission.turn.id, lifecycleClient, signal,
+      }),
+      publish: (admission, result) => {
+        if (result.status === "rejected") {
+          setReplayError(result.reason instanceof Error ? result.reason.message : "An earlier turn's lifecycle could not be loaded.");
+          return;
         }
-      }
-    })();
+        const projection = result.value;
+        if (!projection) return;
+        if (projection.runtimeAttempt && (projection.runtimeAttempt.threadId !== admission.turn.threadId ||
+            projection.runtimeAttempt.runAttemptId !== admission.runAttemptId)) {
+          setReplayError("Saved workflow belongs to a different attempt.");
+          return;
+        }
+        completed.remember(projection);
+        setProjections(current => mergeLifecycleProjections(current, { [admission.turn.id]: projection }, null));
+      },
+    });
     return () => controller.abort();
   }, [admissions, enabled, scopeMatches, followsLatest, latest?.turn.id, lifecycleClient, completed]);
 

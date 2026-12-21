@@ -4,6 +4,7 @@ import {
   ConversationScopeHttpError,
   projectConversationHistoryMessages,
   readConversationHistory,
+  readConversationHistoryItems,
   RunIdSchema,
   replayConversationLifecycleProjection,
   settledTurnCache,
@@ -141,27 +142,25 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
       setState({ identity, revision, messages, turns, context, scope, projections, ready: true, error: null, replayError: null, scopeRecoveryError: restored.error });
       // A single reader for the missing history, never a background live poller.
       const lifecycleClient = hostedLifecycleClient(identity.client, undefined, identity);
-      for (let offset = 0; offset < pending.length; offset += 4) {
-        if (!active()) return;
-        const batch: Record<string, LifecycleProjection> = {};
-        await Promise.all(pending.slice(offset, offset + 4).map(async (turnId) => {
-          try {
-            const projection = await replayConversationLifecycleProjection({
-              turnId, lifecycleClient, signal: controller.signal,
-            });
-            if (!active() || !projection) return;
-            completed.remember(projection);
-            batch[turnId] = projection;
-          } catch (error) {
-            if (!active()) return;
-            setState((previous) => previous?.identity === identity
-              ? { ...previous, replayError: error instanceof Error ? error.message : "Saved workflow could not be read." } : previous);
+      await readConversationHistoryItems(pending, {
+        concurrency: 4,
+        signal: controller.signal,
+        read: (turnId, signal) => replayConversationLifecycleProjection({ turnId, lifecycleClient, signal }),
+        publish: (turnId, result) => {
+          if (!active()) return;
+          const projection = result.status === "fulfilled" ? result.value : null;
+          if (result.status === "rejected" || (context.threadId && projection?.runtimeAttempt &&
+              projection.runtimeAttempt.threadId !== context.threadId)) {
+            setState(previous => previous?.identity === identity && previous.revision === revision
+              ? { ...previous, replayError: "Saved workflow could not be read for this chat." } : previous);
+            return;
           }
-        }));
-        if (!active()) return;
-        setState((previous) => previous?.identity === identity && previous.revision === revision
-          ? { ...previous, projections: { ...previous.projections, ...batch } } : previous);
-      }
+          if (!projection) return;
+          completed.remember(projection);
+          setState(previous => previous?.identity === identity && previous.revision === revision
+            ? { ...previous, projections: { ...previous.projections, [turnId]: projection } } : previous);
+        },
+      });
     })().catch((error: unknown) => {
       if (!active()) return;
       controller.abort();
