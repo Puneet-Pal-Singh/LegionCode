@@ -52,7 +52,7 @@ export const ChatMessage = memo(function ChatMessage({
     isUser,
     changedFilesSummary,
   );
-  const imagePreviews = isUser ? readMessageImagePreviews(message, resolveHydratedImageSource) : [];
+  const imagePreviews = readMessageImagePreviews(message, resolveHydratedImageSource);
   const visibleContent =
     isUser && imagePreviews.length > 0
       ? stripRedactedImageMarkers(displayContent)
@@ -118,10 +118,11 @@ export const ChatMessage = memo(function ChatMessage({
             {imagePreviews.length > 0 ? (
               <ChatImageGallery
                 images={imagePreviews}
-                className={visibleContent ? "mb-2 justify-end" : "justify-end"}
+                viewed={!isUser}
+                className={isUser ? "mb-2 justify-end" : "mb-2"}
               />
             ) : null}
-            <MessageContent content={visibleContent} isUser={isUser} />
+            <MessageContent content={visibleContent} isUser={isUser} onArtifactOpen={onArtifactOpen} />
           </>
         )}
         {!isUser && (

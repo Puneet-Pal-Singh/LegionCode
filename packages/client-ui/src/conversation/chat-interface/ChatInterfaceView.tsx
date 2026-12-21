@@ -288,7 +288,7 @@ function Transcript(props: ChatInterfaceViewProps) {
               loadArtifactContent={hasArtifacts ? props.loadArtifactContent : undefined}
               message={entry.message}
               metadata={props.messageMetadataById[entry.message.id]}
-              onArtifactOpen={hasArtifacts ? props.onArtifactOpen : undefined}
+              onArtifactOpen={entry.message.role === "assistant" ? props.onArtifactOpen : undefined}
               onReviewOpen={changes ? props.onReviewOpen : undefined}
               changedFilesSummary={changes}
               hookAudits={entry.projection?.hookAudits}
@@ -565,6 +565,7 @@ function TerminalMessage(
   return (
     <ChatMessage
       message={message}
+      onArtifactOpen={props.onArtifactOpen}
       changedFilesSummary={
         props.projection.workspaceSnapshotState === "unavailable"
           ? undefined
