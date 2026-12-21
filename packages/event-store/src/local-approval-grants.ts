@@ -12,6 +12,7 @@ export type LocalApprovalGrantQuery = LocalThreadRuntimeScope & {
   permissionProfileId: PermissionProfileId;
   workspaceGrantedAt: string;
   matcherKey: string;
+  validAfter: string;
 };
 
 /** Read only canonical approvals from the granted Thread. No separate permission cache. */
@@ -32,16 +33,17 @@ export function hasLocalApprovalGrant(database: Database.Database, scope: LocalA
       AND json_extract(d.event_json, '$.approvalId') = json_extract(r.event_json, '$.approvalId')
     WHERE a.thread_id = ? AND a.workspace_id = ?
       AND json_extract(r.event_json, '$.type') = 'approval.requested'
-      AND json_extract(r.event_json, '$.payload.metadata.grantMatcherKey') = ?
+      AND EXISTS (SELECT 1 FROM json_each(r.event_json, '$.payload.metadata.grantResourceKeys') WHERE value = ?)
       AND json_extract(r.event_json, '$.payload.metadata.grantWorkspaceGrantedAt') = ?
       AND json_extract(r.event_json, '$.payload.metadata.permissionProfileId') = ?
       AND json_extract(d.event_json, '$.type') = 'approval.decided'
       AND json_extract(d.event_json, '$.payload.status') = 'approved'
       AND json_extract(d.event_json, '$.payload.grantScope') = 'matching_in_chat'
       AND json_extract(d.event_json, '$.payload.decidedBy') = ?
-    LIMIT 1
+      AND julianday(json_extract(d.event_json, '$.createdAt')) BETWEEN julianday(?) AND julianday('now')
+    ORDER BY d.sequence DESC LIMIT 1
   `).get(scope.threadId, scope.workspaceId, scope.matcherKey, scope.workspaceGrantedAt,
-    scope.permissionProfileId, scope.userId) as {
+    scope.permissionProfileId, scope.userId, scope.validAfter) as {
       run_id: string; turn_id: string; run_attempt_id: string; admission: string; request: string; decision: string;
     } | undefined;
   if (!row) return false;
@@ -59,8 +61,8 @@ export function hasLocalApprovalGrant(database: Database.Database, scope: LocalA
   const { metadata, options } = request.payload;
   return Boolean(metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
     metadata.grantWorkspaceId === scope.workspaceId && metadata.grantWorkspaceGrantedAt === scope.workspaceGrantedAt &&
-    metadata.permissionProfileId === scope.permissionProfileId && metadata.grantMatcherKey === scope.matcherKey &&
-    typeof metadata.toolName === "string" && scope.matcherKey.startsWith(`input:${metadata.toolName}:sha256:`) &&
+    metadata.permissionProfileId === scope.permissionProfileId && /^grant:v3:[a-f0-9]{64}$/.test(scope.matcherKey) &&
+    Array.isArray(metadata.grantResourceKeys) && metadata.grantResourceKeys.includes(scope.matcherKey) &&
     Array.isArray(options) && options.some(option => option && typeof option === "object" &&
       !Array.isArray(option) && option.id === "allow_matching_in_chat") &&
     decision.itemId === request.itemId && decision.approvalId === request.approvalId &&

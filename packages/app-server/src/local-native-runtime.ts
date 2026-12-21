@@ -202,7 +202,7 @@ export function createLocalNativeRuntime(
       const resolvePolicy = () => permissionPolicy ??= readPolicy(liveMode);
       const availableToolIds = new Set<string>();
       const toolAuthorization = new RegistryToolAuthorization({
-        canUseProfileGrants: () => liveMode === configuration.productMode,
+        revision: () => revision,
         async resolve(profileId) {
           if (profileId !== selectedProfileId) throw new Error("Unknown native permission profile");
           return resolvePolicy();
@@ -213,7 +213,7 @@ export function createLocalNativeRuntime(
         async hasMatchingInChatGrant(query) {
           binding.assertCurrent();
           const { run } = preparedAdmission;
-          if (query.threadId !== run.threadId || query.workspaceId !== run.workspaceId ||
+          if (query.userId !== run.userId || query.threadId !== run.threadId || query.workspaceId !== run.workspaceId ||
               query.workspaceId !== binding.workspace.workspaceId || selectedProfileId !== run.permissionProfileId)
             throw new Error("Local approval scope does not match the active admission");
           const granted = await options.persistence.turnAdmissions.hasMatchingInChatGrant({
@@ -225,7 +225,7 @@ export function createLocalNativeRuntime(
           binding.assertCurrent();
           return granted;
         },
-      } : undefined, undefined, availableToolIds);
+      } : undefined, preparedAdmission.run.userId, availableToolIds);
       const filesystem = new NativeFilesystemBridge({
         helperPath,
         rootDirectory: binding.rootDirectory,

@@ -436,7 +436,7 @@ export class RuntimeKernelNativeRunner {
       toolAuthorization: new RegistryToolAuthorization(
         {
           resolve: () => new NativePermissionPolicyResolver(permissions.mode).resolve(),
-          canUseProfileGrants: () => permissions.mode === admittedMode,
+          revision: () => permissions.revision,
         },
         this.dependencies.approvalGrants,
         this.options.userId

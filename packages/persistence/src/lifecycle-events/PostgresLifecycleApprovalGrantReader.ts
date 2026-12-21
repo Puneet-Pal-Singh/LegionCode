@@ -5,6 +5,8 @@ export interface MatchingInChatApprovalGrantQuery {
   readonly threadId: ThreadId;
   readonly workspaceId: WorkspaceId;
   readonly matcherKey: string;
+  readonly userId: string;
+  readonly validAfter: string;
 }
 
 interface GrantResultRow extends SqlRow {
@@ -20,7 +22,7 @@ export class PostgresLifecycleApprovalGrantReader {
   ): Promise<boolean> {
     const result = await this.client.query<GrantResultRow>(
       HAS_MATCHING_IN_CHAT_GRANT_SQL,
-      [input.threadId, input.workspaceId, input.matcherKey],
+      [input.threadId, input.workspaceId, input.matcherKey, input.userId, input.validAfter],
     );
     return result.rows[0]?.granted === true;
   }
@@ -33,12 +35,18 @@ export const HAS_MATCHING_IN_CHAT_GRANT_SQL = `
     JOIN canonical_lifecycle_events AS decided
       ON decided.thread_id = requested.thread_id
       AND decided.turn_id = requested.turn_id
+      AND decided.run_attempt_id = requested.run_attempt_id
+      AND decided.sequence > requested.sequence
+      AND decided.event_json->>'itemId' = requested.event_json->>'itemId'
+      AND decided.event_json #>> '{producer,id}' = requested.event_json #>> '{producer,id}'
       AND decided.event_json->>'approvalId' = requested.event_json->>'approvalId'
     WHERE requested.thread_id = $1
       AND requested.event_type = 'approval.requested'
       AND decided.event_type = 'approval.decided'
       AND requested.event_json #> '{payload,options}' @> '[{"id":"allow_matching_in_chat"}]'::jsonb
-      AND requested.event_json #>> '{payload,metadata,grantMatcherKey}' = $3
+      AND requested.event_json #> '{payload,metadata,grantResourceKeys}' @> jsonb_build_array($3::text)
+      AND decided.event_json #>> '{payload,decidedBy}' = $4
+      AND decided.created_at BETWEEN $5::timestamptz AND CURRENT_TIMESTAMP
       AND requested.event_json #>> '{payload,metadata,grantWorkspaceId}' = $2
       AND decided.event_json #>> '{payload,status}' = 'approved'
       AND decided.event_json #>> '{payload,grantScope}' = 'matching_in_chat'
