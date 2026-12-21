@@ -388,7 +388,7 @@ export function ChatInterface({
   }, [conversationTurns, debugEvents, mode, modelLabel]);
   const {
     pendingApproval,
-    matchingInChatOption,
+    grantOptions,
     decisions: displayedApprovalDecisions,
     busyDecision: approvalBusyDecision,
     error: approvalError,
@@ -570,7 +570,7 @@ export function ChatInterface({
       continuation={continuationRecovery}
       approval={{
         pending: pendingApproval,
-        matchingInChatOption,
+        grantOptions,
         decisions: displayedApprovalDecisions,
         busyDecision: approvalBusyDecision,
         error: approvalError,

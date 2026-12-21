@@ -17,6 +17,7 @@ import type {
   LifecycleProjection,
   LifecycleProjectionApproval,
   PlatformClient,
+  SubmitLifecycleApprovalRequest,
 } from "@legioncode/sdk";
 import { getDisplayedApprovalDecisions } from "@legioncode/client-ui";
 import { CONVERSATION_RECOVERY_REASON } from "../../../hooks/chat/useConversationMutationAvailability";
@@ -72,14 +73,14 @@ export function useApprovalController(input: ApprovalControllerInput) {
   );
 
   const resolve = useCallback(
-    (decision: ApprovalDecisionKind) => {
+    (decision: ApprovalDecisionKind, grantScope?: SubmitLifecycleApprovalRequest["grantScope"]) => {
       if (!input.isMutationAllowed() || !current.current.isMutationAllowed() ||
           current.current.sessionId !== input.sessionId ||
           current.current.lifecycleProjection?.turnId !== pendingApprovalState?.turnId ||
           current.current.lifecycleProjection?.pendingApproval?.approvalId !== pendingApprovalState?.approval.approvalId)
         return Promise.resolve();
       return resolveDecision({
-        decision,
+        decision, grantScope,
         lifecycleClient,
         pendingApprovalState,
         submittingRef,
@@ -96,10 +97,7 @@ export function useApprovalController(input: ApprovalControllerInput) {
   return {
     pendingApproval,
     decisions: mutationAllowed ? getDisplayedApprovalDecisions(pendingApproval) : [],
-    matchingInChatOption:
-      pendingApprovalState?.approval.options.find(
-        (option) => option.id === "allow_matching_in_chat",
-      ) ?? null,
+    grantOptions: pendingApprovalState?.approval.options ?? [],
     busyDecision,
     error: mutationAllowed ? error : CONVERSATION_RECOVERY_REASON,
     resolve,
@@ -186,6 +184,7 @@ function useApprovalLifecycle(
 
 interface ResolveDecisionInput {
   readonly decision: ApprovalDecisionKind;
+  readonly grantScope?: SubmitLifecycleApprovalRequest["grantScope"];
   readonly lifecycleClient: Pick<PlatformClient, "submitLifecycleApproval">;
   readonly pendingApprovalState: PendingApprovalState | null;
   readonly submittingRef: MutableRefObject<boolean>;
@@ -206,8 +205,13 @@ async function resolveDecision(input: ResolveDecisionInput): Promise<void> {
   input.setError(null);
   try {
     if (input.pendingApprovalState.source === "lifecycle") {
-      const grantScope = mapApprovalGrantScope(input.decision);
       const { approval, turnId } = input.pendingApprovalState;
+      const grantScope = input.decision === "allow_once" ? "once"
+        : input.decision === "allow_persistent_rule" ? input.grantScope : undefined;
+      if (input.decision === "allow_persistent_rule" && (!grantScope || grantScope === "once" ||
+          !approval.options.some(option => option.id === `allow_${grantScope}`))) {
+        throw new Error("This request no longer offers the selected permission.");
+      }
       const receipt = await input.lifecycleClient.submitLifecycleApproval({
         turnId,
         approvalId: ApprovalIdSchema.parse(approval.approvalId),
@@ -219,7 +223,7 @@ async function resolveDecision(input: ResolveDecisionInput): Promise<void> {
       if (receipt.type !== "approval.decided" || receipt.turnId !== turnId ||
           receipt.approvalId !== approval.approvalId || receipt.itemId !== approval.itemId ||
           receipt.payload.status !== mapApprovalDecision(input.decision) ||
-          receipt.payload.grantScope !== (grantScope === "matching_in_chat" ? grantScope : undefined)) {
+          receipt.payload.grantScope !== (grantScope === "once" ? undefined : grantScope)) {
         throw new Error("Could not confirm this decision. Check the pending request and retry.");
       }
     }
@@ -235,19 +239,6 @@ async function resolveDecision(input: ResolveDecisionInput): Promise<void> {
   } finally {
     input.submittingRef.current = false;
     input.setBusyDecision(null);
-  }
-}
-
-function mapApprovalGrantScope(
-  decision: ApprovalDecisionKind,
-): "once" | "matching_in_chat" | undefined {
-  switch (decision) {
-    case "allow_once":
-      return "once";
-    case "allow_persistent_rule":
-      return "matching_in_chat";
-    default:
-      return undefined;
   }
 }
 

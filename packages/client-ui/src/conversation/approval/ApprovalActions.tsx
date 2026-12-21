@@ -1,3 +1,4 @@
+import type { ApprovalGrantScope } from "@repo/platform-protocol";
 import type { WorkflowApprovalOption } from "@legioncode/sdk";
 import { ChevronDown, CornerDownLeft, LoaderCircle } from "lucide-react";
 import type { ApprovalDecisionKind } from "@repo/shared-types";
@@ -12,19 +13,25 @@ import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./approvalStyles.js";
 interface ApprovalActionsProps {
   decisions: ApprovalDecisionKind[];
   busyDecision: ApprovalDecisionKind | null;
-  onResolve: (decision: ApprovalDecisionKind) => Promise<void>;
-  matchingInChatOption: WorkflowApprovalOption | null;
+  onResolve: (decision: ApprovalDecisionKind, scope?: ApprovalGrantScope) => Promise<void>;
+  grantOptions: readonly WorkflowApprovalOption[];
 }
 
 const KEY_CAP = "rounded-md bg-current/10 px-1.5 py-0.5 font-sans text-[11px] leading-4";
 
 export function ApprovalActions({
-  decisions, busyDecision, onResolve, matchingInChatOption,
+  decisions, busyDecision, onResolve, grantOptions,
 }: ApprovalActionsProps) {
   const busy = busyDecision !== null;
   const hasOnce = decisions.includes("allow_once");
-  const grants = decisions.filter((id) => id === "allow_for_run" ||
-    (id === "allow_persistent_rule" && matchingInChatOption !== null));
+  const grants: Array<{ id: ApprovalDecisionKind; scope?: ApprovalGrantScope; option?: WorkflowApprovalOption }> = [];
+  if (decisions.includes("allow_for_run")) grants.push({ id: "allow_for_run" });
+  if (decisions.includes("allow_persistent_rule")) {
+    for (const scope of ["matching_in_chat", "workspace_edits_in_chat"] as const) {
+      const option = grantOptions.find(item => item.id === `allow_${scope}`);
+      if (option) grants.push({ id: "allow_persistent_rule", scope, option });
+    }
+  }
   const focusLast = useRef(false);
   const pending = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -55,18 +62,17 @@ export function ApprovalActions({
     trigger.current?.focus({ preventScroll: true });
   }
 
-  function resolve(decision: ApprovalDecisionKind) {
+  function resolve(decision: ApprovalDecisionKind, scope?: ApprovalGrantScope) {
     if (pending.current || busy || !decisions.includes(decision)) return;
     pending.current = true;
     if (open) closeMenu();
-    void onResolve(decision).finally(() => { pending.current = false; });
+    void onResolve(decision, scope).finally(() => { pending.current = false; });
   }
 
-  const grantChoices = grants.map((id) => {
-    const option = id === "allow_persistent_rule" ? matchingInChatOption : null;
+  const grantChoices = grants.map(({ id, option, scope }) => {
     return (
-      <button key={id} type="button" role={hasOnce ? "menuitem" : undefined} tabIndex={hasOnce ? -1 : undefined}
-        disabled={busy} onClick={() => resolve(id)}
+      <button key={scope ?? id} type="button" role={hasOnce ? "menuitem" : undefined} tabIndex={hasOnce ? -1 : undefined}
+        disabled={busy} onClick={() => resolve(id, scope)}
         className="block w-full rounded-xl px-3 py-2 text-left text-sm text-zinc-100 hover:bg-white/10 focus:bg-white/10 focus:outline-none disabled:opacity-50">
         {option?.label ?? formatApprovalDecisionLabel(id)}
         {option?.description ? <span className="mt-1 block text-xs text-zinc-400">{option.description}</span> : null}
