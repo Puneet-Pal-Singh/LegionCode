@@ -5,15 +5,15 @@ import type {
 import { toPublicProtocolError } from "@repo/platform-protocol";
 import { WebSearchSchema } from "../tools/WebSearchTool.js";
 import type { WebSearchPort } from "../mcp/ExaWebSearch.js";
-import { assertLocalToolApproved } from "./LocalToolApproval.js";
+import { assertLocalToolAuthorized } from "./LocalToolApproval.js";
 
-type Approval = Parameters<typeof assertLocalToolApproved>[0];
+type Approval = Parameters<typeof assertLocalToolAuthorized>[0];
 export class LocalWebSearchWorker {
   private pending?: Promise<void>;
   private readonly dispatched = new Set<string>();
 
   constructor(
-    private readonly approval: Pick<Approval, "admission" | "lifecycleEvents">,
+    private readonly approval: Pick<Approval, "admission" | "lifecycleEvents" | "toolAuthorization">,
     private readonly assertReady: () => Promise<void>,
     private readonly active: AbortSignal,
     private readonly webSearch: WebSearchPort,
@@ -49,14 +49,10 @@ export class LocalWebSearchWorker {
       complete = resolve;
     });
     try {
-      if (
-        input.toolCall.toolName !== "web_search" ||
-        input.approval?.grantScope
-      )
-        throw new Error("Web search unavailable");
+      if (input.toolCall.toolName !== "web_search") throw new Error("Web search unavailable");
       const query = WebSearchSchema.parse(input.toolCall.input);
       await this.assertReady();
-      await assertLocalToolApproved({
+      await assertLocalToolAuthorized({
         ...this.approval,
         input: { ...input, toolCall: { ...input.toolCall, input: query } },
         schema: WebSearchSchema,

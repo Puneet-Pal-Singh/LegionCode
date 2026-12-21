@@ -82,7 +82,12 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     // Registration alone does not mean this turn has the integration.
     // Check before creating any approval or consulting stored grants.
     const internal = resolved.definition.route.plugin === "internal";
-    const singleUse = internal && resolved.definition.id !== "tool_discover";
+    const internalApproval = internal && resolved.definition.id !== "tool_discover";
+    // Cloud search requires a fresh gateway receipt. Local search can recheck
+    // an exact approved query against its canonical workspace before dispatch.
+    const localSearch = resolved.definition.id === "web_search" &&
+      Boolean(this.grants?.workspaceGrantedAt) && this.grants?.supportsTool?.("web_search") === true;
+    const singleUse = internalApproval && !localSearch;
     if (input.run.mode === "auto_edit" && this.availableToolIds.size > 0 && !this.availableToolIds.has(resolved.definition.id))
       return reject("tool_policy_denied", "Tool unavailable for this turn or not selected.");
     if (internal && (
@@ -111,7 +116,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (decision.effect === "deny") {
       return reject("tool_policy_denied", decision.reason);
     }
-    if (singleUse && decision.effect !== "ask") {
+    if (internalApproval && decision.effect !== "ask") {
       return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
     }
     if (decision.effect === "allow") {

@@ -306,7 +306,7 @@ export function createLocalCapturedExecutionCapability(
         ) : undefined;
         const discovery = lookup.kind !== "empty";
         const search = options.webSearch ? new LocalWebSearchWorker(
-          { admission, lifecycleEvents: options.persistence.lifecycleEvents },
+          { admission, toolAuthorization, lifecycleEvents: options.persistence.lifecycleEvents },
           () => assertMutationReady(attempt), activeSignal, options.webSearch,
         ) : undefined;
         const availableToolIds = [

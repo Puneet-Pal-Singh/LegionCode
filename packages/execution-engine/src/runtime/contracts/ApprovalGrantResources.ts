@@ -1,5 +1,6 @@
 import { isRoutineWorkspaceEdit } from "@repo/permission-policy";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
+import { WEB_SEARCH_ENDPOINT } from "../tools/WebSearchTool.js";
 import { MULTI_EDIT_TOOL_INPUT_SCHEMA } from "../tools/CodingToolRegistry.js";
 
 type Run = Parameters<ToolAuthorizationPort["authorize"]>[0]["run"];
@@ -47,6 +48,14 @@ export function grantResource(tool: string, input: Record<string, unknown>, exac
       kind: "replace", targets: [...new Set(targets)],
       label: "Allow edits to these files in this chat",
       description: "Small replacements in the listed files only.",
+    };
+  }
+  if (tool === "web_search") {
+    const host = new URL(WEB_SEARCH_ENDPOINT).hostname;
+    return {
+      kind: WEB_SEARCH_ENDPOINT, targets: [exactKey],
+      label: "Allow this search in this chat",
+      description: `Only this exact query to ${host}. New queries need approval.`,
     };
   }
   if (inspection(tool, input)) {
