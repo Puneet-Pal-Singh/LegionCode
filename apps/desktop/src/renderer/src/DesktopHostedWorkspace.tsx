@@ -46,7 +46,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const metadataClient = useMemo(() => binding
     ? createHostedDesktopClient(binding, { clientVersion: build.version }) : null,
   [binding, build.version]);
-  const sessions = useDesktopHostedSessions({ client: metadataClient, account: snapshot, enabled: Boolean(binding) });
+  const sessions = useDesktopHostedSessions({ client: metadataClient, account: snapshot, enabled: Boolean(binding), active });
   const [drafts, setDrafts] = useState<Record<string, DesktopHostedComposerDraft>>({});
   const [selections, setSelections] = useState<Record<string, BYOKResolution>>({});
   const draftRevisions = useRef(new Map<string, number>());
@@ -154,7 +154,7 @@ export function DesktopHostedWorkspace({ active, build, account, onPlacementChan
   const provider = useDesktopHostedProviderSettings({ client: workspaceClient,
     binding: binding && workspaceId ? { ...binding, workspaceId,
       ...(runId ? { runId } : {}), ...(session ? { sessionId: session.id } : {}) } : null,
-    enabled: Boolean(binding && workspaceId), initialSelection });
+    enabled: Boolean(binding && workspaceId), viewActive: active, initialSelection });
   const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia("(max-width: 1023px)").matches);
   const [rightOpen, setRightOpen] = useState(false);
   const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));

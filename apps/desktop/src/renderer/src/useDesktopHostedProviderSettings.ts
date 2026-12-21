@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   assertProviderModelDiscoveryAvailable,
   deriveSelectionSnapshot,
+  sameHostedProviderSettings,
   includeManagedPickerModels,
   loadCompletePickerInventory,
   loadManageProviderModelInventory,
@@ -13,6 +14,7 @@ import {
 import { HostedSessionParamsSchema, RunIdSchema } from "@repo/platform-protocol";
 import { CLOUD_PROVIDER_KEY_STORAGE_CONSENT, type BYOKCredential, type BYOKPreference, type BYOKResolution, type ProviderRegistryEntry } from "@repo/shared-types";
 import type { ProviderSettingsCredential, ProviderSettingsModel, ProviderSettingsPort } from "@legioncode/client-ui";
+import { useForegroundRefresh } from "@legioncode/client-ui";
 import { HostedRequestScopeSchema, type HostedRequestScope } from "../../shared/hosted-request";
 
 export type DesktopHostedProviderBinding = HostedRequestScope & {
@@ -85,10 +87,11 @@ function verifyOwner(scope: Scope, value: { userId: string; workspaceId: string 
 }
 
 /** A scope-tagged presentation projection over hosted provider SDK commands. */
-export function useDesktopHostedProviderSettings({ client, binding, enabled = true, initialSelection }: {
+export function useDesktopHostedProviderSettings({ client, binding, enabled = true, viewActive, initialSelection }: {
   client: AppServerClient | null;
   binding: DesktopHostedProviderBinding | null;
   enabled?: boolean;
+  viewActive: boolean;
   /** Exact prior selection supplied by the host's same-account welcome/session handoff. */
   initialSelection?: Pick<BYOKResolution, "providerId" | "credentialId" | "modelId"> | null;
 }) {
@@ -206,26 +209,39 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     return pending;
   }, [requireCurrent, publish, loadPage, pickerPage]);
 
-  const reload = useCallback(async (): Promise<void> => {
+  const reload = useCallback(async (foreground = false): Promise<void> => {
     const expected = requireCurrent();
-    const revision = ++expected.revision;
-    expected.reads.clear();
-    publish(expected, { status: "loading", error: null, resolution: null, loadingModels: {}, loadingManageModels: {} });
+    const resetInventory = () => {
+      expected.revision++;
+      expected.reads.clear();
+      publish(expected, { status: "loading", error: null, resolution: null, loadingModels: {}, loadingManageModels: {} });
+    };
+    if (!foreground) resetInventory();
+    const readRevision = expected.revision;
     const [catalog, credentials, preferences] = await Promise.all([
       expected.client.getProviderCatalog(expected.binding.runId),
       expected.client.listProviderCredentials(expected.binding.runId),
       expected.client.readProviderPreferences(expected.binding.runId),
     ]);
     requireCurrent(expected);
-    if (revision !== expected.revision) throw new DOMException("Hosted provider inventory changed.", "AbortError");
+    if (readRevision !== expected.revision) throw new DOMException("Hosted provider inventory changed.", "AbortError");
     verifyOwner(expected, preferences);
     for (const credential of credentials) verifyOwner(expected, credential);
     const savedKeys = credentials.filter(item => item.deletedAt === null);
+    if (foreground) {
+      const { snapshot } = expected;
+      if (snapshot.status === "ready" && !snapshot.error && sameHostedProviderSettings(
+        { credentials: snapshot.savedKeys, preferences: snapshot.preferences },
+        { credentials: savedKeys, preferences },
+      )) return;
+      resetInventory();
+    }
+    const revision = expected.revision;
     const connected = savedKeys.filter(item => item.status === "connected");
     // Selection chooses a provider from the verified catalog and credentials.
     // Only that provider's picker page is needed to resolve its actual model.
     const selectionInput = { catalog, credentials: connected, preferences,
-      visibleModelIds: visibleModels(preferences), ...expected.snapshot.selected,
+      visibleModelIds: visibleModels(preferences), ...(expected.explicitSelection ? expected.snapshot.selected : noSelection),
       hasExplicitSessionSelection: expected.explicitSelection };
     const preferred = deriveSelectionSnapshot({ ...selectionInput, providerModels: {} });
     const primary = preferred.selectedProviderId;
@@ -276,6 +292,19 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       throw error;
     });
   }, [requireCurrent, publish]);
+
+  // Serialize with credential and visibility writes so an old focus response
+  // cannot replace a newer choice or invalidate its in-flight resolution.
+  const refresh = useCallback(async () => {
+    if (!scope || active.current !== scope || scope.snapshot.status === "loading") return;
+    try {
+      await write(() => reload(true));
+    } catch (error) {
+      if (active.current === scope && !(error instanceof DOMException && error.name === "AbortError"))
+        publish(scope, { status: "error", error: "Hosted providers could not be refreshed. Retry provider setup.", resolution: null });
+    }
+  }, [scope, write, reload, publish]);
+  useForegroundRefresh({ enabled: Boolean(scope), active: viewActive, refresh });
 
   const applySessionSelection: ProviderSettingsPort["applySessionSelection"] = useCallback((request) => write(async (expected) => {
     if (!request.credentialId) throw new Error("Select the exact hosted provider credential.");

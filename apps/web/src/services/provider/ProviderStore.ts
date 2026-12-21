@@ -9,6 +9,7 @@ import {
   includeManagedPickerModels,
   shouldLoadCompletePickerInventory,
   deriveSelectionSnapshot,
+  sameHostedProviderSettings,
   resolveModelForResolvedProvider,
   resolveSelectedModelIdForProvider,
   type ProviderSelectionSnapshot,
@@ -425,7 +426,7 @@ export class ProviderStore {
   /**
    * Bootstrap store: fetch catalog, credentials, preferences
    */
-  async bootstrap(): Promise<void> {
+  async bootstrap(refreshAccountId?: string): Promise<void> {
     this.log("[bootstrap] Starting");
 
     if (this.bootstrapPromise) {
@@ -435,7 +436,7 @@ export class ProviderStore {
     }
 
     const epoch = this.workspaceEpoch;
-    const promise = this.executeBootstrap(epoch);
+    const promise = this.executeBootstrap(epoch, refreshAccountId);
     this.bootstrapPromise = promise;
     try {
       await promise;
@@ -446,8 +447,19 @@ export class ProviderStore {
     }
   }
 
-  private async executeBootstrap(epoch: number): Promise<void> {
-    this.setState({ status: "loading", error: null });
+  private async executeBootstrap(epoch: number, refreshAccountId?: string): Promise<void> {
+    if (refreshAccountId) {
+      // A foreground read must not abort the credential or preference reads
+      // belonging to an existing write on the shared provider transport.
+      await Promise.allSettled([...this.inflight.values()].map(({ promise }) => promise));
+      if (epoch !== this.workspaceEpoch || this.inflight.size) return;
+    } else {
+      this.setState({ status: "loading", error: null });
+    }
+    const prior = this.state;
+    const superseded = () => refreshAccountId && (this.inflight.size > 0 ||
+      prior.credentials !== this.state.credentials || prior.preferences !== this.state.preferences ||
+      prior.visibleModelIds !== this.state.visibleModelIds);
     try {
       const [rawCatalog, savedKeys, preferences] = await Promise.all([
         this.apiClient.getCatalog(),
@@ -458,23 +470,31 @@ export class ProviderStore {
       const catalog = rawCatalog.filter((entry) =>
         canShowProviderInPrimaryUi(WEB_PROVIDER_POLICY, entry.providerId),
       );
-      if (this.isWorkspaceEpochStale("bootstrap", epoch)) {
+      if (this.isWorkspaceEpochStale("bootstrap", epoch) || superseded()) {
         return;
       }
+      if (refreshAccountId) {
+        if ([preferences, ...savedKeys].some(item =>
+          item.userId !== refreshAccountId || item.workspaceId !== this.activeWorkspaceId))
+          throw new Error("Provider settings belong to another account or workspace.");
+        if (prior.status === "ready" && sameHostedProviderSettings(prior, { credentials, preferences })) return;
+      }
+      const inventory = refreshAccountId ? createInitialWorkspaceGlobalState() : this.state;
       const visibleModelIds = this.hydrateVisibleModelIds(preferences);
       const selection = deriveConnectedSelection({
         catalog,
         credentials,
         preferences,
-        providerModels: this.state.providerModels,
+        providerModels: inventory.providerModels,
         visibleModelIds,
-        selectedProviderId: this.state.selectedProviderId,
-        selectedCredentialId: this.state.selectedCredentialId,
-        selectedModelId: this.state.selectedModelId,
+        selectedProviderId: this.hasExplicitSessionSelection ? this.state.selectedProviderId : null,
+        selectedCredentialId: this.hasExplicitSessionSelection ? this.state.selectedCredentialId : null,
+        selectedModelId: this.hasExplicitSessionSelection ? this.state.selectedModelId : null,
         hasExplicitSessionSelection: this.hasExplicitSessionSelection,
       });
 
       this.setState({
+        ...(refreshAccountId ? inventory : {}),
         catalog,
         credentials,
         preferences,
@@ -483,6 +503,9 @@ export class ProviderStore {
         selectedCredentialId: selection.selectedCredentialId,
         selectedModelId: selection.selectedModelId,
         status: "ready",
+        error: selection.selectedProviderId && selection.selectedModelId &&
+          visibleModelIds[selection.selectedProviderId]?.has(selection.selectedModelId) === false
+          ? HIDDEN_SELECTION : null,
       });
 
       this.log("[bootstrap] Success", {
@@ -503,7 +526,7 @@ export class ProviderStore {
         isCurrent: () => epoch === this.workspaceEpoch,
       });
     } catch (error) {
-      if (this.isWorkspaceEpochStale("bootstrap", epoch)) {
+      if (this.isWorkspaceEpochStale("bootstrap", epoch) || superseded()) {
         return;
       }
       const message =

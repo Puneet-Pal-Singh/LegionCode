@@ -28,6 +28,8 @@ Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your 
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
+Use the location menu below the Desktop composer to switch between your computer and **Cloud**. Switching views keeps local chats and keys on your device. To see the same Cloud chats on Desktop and Web, sign in to the same account and select **Cloud** on Desktop. Open the same Cloud workspace on both clients to share provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
+
 ### Cloud
 
 [Request access](https://legioncode.dev/cloud/) to the private alpha. If your invitation is tied to GitHub and you signed in with Google, link the invited GitHub account in **Settings → Account**. Use **Cloud & usage → Refresh status** to check your invitation.

@@ -81,7 +81,9 @@ export function ProviderSettings({ provider, isVisible, onAgents, onModels, sele
   return <div className="lc-connections">
     <div className="lc-connection-heading">
       <div><h3>LegionCode API keys</h3>
-        <p>Use your provider’s models and pay the provider directly.</p></div>
+        <p>{cloud
+          ? "Connect a key to this workspace to use it on Web and Desktop in Cloud mode."
+          : "Keys saved here stay on this device. Switch to Cloud to connect a key for Web and Desktop."}</p></div>
       <span className="lc-source-tag">{cloud ? <Cloud size={14} /> : <HardDrive size={14} />}{cloud ? "Cloud workspace" : "This device"}</span>
     </div>
     {onAgents && <button type="button" className="lc-agent-link" onClick={onAgents}>
