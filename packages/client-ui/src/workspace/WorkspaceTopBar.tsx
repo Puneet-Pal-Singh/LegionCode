@@ -37,6 +37,9 @@ export function WorkspaceTopBar({
       ) : null}
       {leading ? <div className="lc-workspace-topbar-leading">{leading}</div> : null}
       <div className="lc-workspace-topbar-spacer" />
+      {threadActions?.platform === "web" && threadActions.link && title && (
+        <ThreadActionsMenu key={"share-" + threadActions.id} share actions={threadActions} title={title} />
+      )}
       {actions ? <div className="lc-workspace-topbar-actions shrink-0">{actions}</div> : null}
     </header>
   );

@@ -192,6 +192,8 @@ export type AppServerComposition = {
     reviewByMessage(params: Extract<AppServerRequest, { method: "artifact/reviewByMessage" }>["params"]): Promise<ArtifactReviewLookupResult>;
     diff(params: Extract<AppServerRequest, { method: "artifact/diff" }>["params"]): Promise<EditArtifactDiffResponse>;
   };
+  inspectCheckout?: (params: Extract<AppServerRequest, { method: "checkout/inspect" }>["params"]) =>
+    Promise<import("@repo/platform-protocol").CloudInspectionResult>;
   hostedCheckoutReadsService?: {
     listFiles(params: Extract<AppServerRequest, { method: "checkout/listFiles" }>["params"]): Promise<CheckoutListFilesResult>;
     readFile(params: Extract<AppServerRequest, { method: "checkout/readFile" }>["params"]): Promise<CheckoutReadFileResult>;
@@ -581,6 +583,10 @@ async function dispatch(
     case "artifact/diff": {
       if (!composition.hostedEditArtifactReadsService) throw new Error("unsupported");
       return composition.hostedEditArtifactReadsService.diff(request.params);
+    }
+    case "checkout/inspect": {
+      if (!composition.inspectCheckout) throw new Error("unsupported");
+      return composition.inspectCheckout(request.params);
     }
     case "checkout/listFiles": {
       if (!composition.hostedCheckoutReadsService) throw new Error("unsupported");

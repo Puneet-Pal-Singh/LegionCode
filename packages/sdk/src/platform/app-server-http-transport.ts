@@ -79,10 +79,13 @@ export function createAppServerHttpTransport(
       const agentRequest = envelope.method === "harness/models" || envelope.method === "harness/generate";
       const action = envelope.method === "workspace/configuration/update" && envelope.params.patch.environmentChange?.action;
       const building = action === "build" || action === "setup";
+      const inspection = envelope.method === "checkout/inspect" ? envelope.params.operation : undefined;
+      // Opening a pinned preview can clone and verify multiple repositories.
+      const inspecting = inspection?.kind === "changes" || (inspection?.kind === "desktop" && inspection.action === "open");
       const timeout = options.timeoutMs === null ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, options.timeoutMs ?? (building ? 900_000 : agentRequest ? 300_000 : 5_000));
+      }, options.timeoutMs ?? (building ? 900_000 : agentRequest || inspecting ? 300_000 : inspection ? 20_000 : 5_000));
 
       try {
         const assertPreparedRequest = options.prepareRequest?.(envelope);

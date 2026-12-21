@@ -8,28 +8,22 @@ export class NativePermissionPolicyResolver {
     const allowLow = ruleSet("allow", "low");
     const askHigh = ruleSet("ask", "high");
     const fullAccess = this.productMode === "full_agent";
-    const tools =
-      this.productMode === "ask_always"
-        ? ruleSet(
-            "allow",
-            "low",
-            [
-              "write_file",
-              "edit_file",
-              "multi_edit",
-              "apply_patch",
-              "format_file",
-            ].map((toolName) => ({
-              id: `supervised-${toolName}`,
-              pattern: toolName,
-              effect: "ask" as const,
-              riskLevel: "high" as const,
-              reason:
-                "Supervised mode requires confirmation for workspace changes.",
-              approvalPrompt: "Allow this workspace file change?",
-            })),
-          )
-        : allowLow;
+    const reviewEdits = this.productMode === "auto_for_safe" || this.productMode === "auto_for_same_repo";
+    const tools = fullAccess ? allowLow : ruleSet(
+      "allow",
+      "low",
+      ["write_file", "edit_file", "multi_edit", "apply_patch", "format_file"].map(toolName => ({
+        id: `workspace-change-${toolName}`,
+        pattern: toolName,
+        effect: "ask" as const,
+        riskLevel: "high" as const,
+        ...(reviewEdits ? { reviewer: "workspace_edit" as const } : {}),
+        reason: reviewEdits
+          ? "This change needs manual review under the automatic approval rules."
+          : "Ask for approval requires confirmation for workspace changes.",
+        approvalPrompt: "Allow this workspace file change?",
+      })),
+    );
 
     // Structured executables use the tool domain, independently of shell commands.
     const executableTools: RuleSetPolicy = {

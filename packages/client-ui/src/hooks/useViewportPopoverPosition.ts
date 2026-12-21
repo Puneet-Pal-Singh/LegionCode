@@ -27,6 +27,7 @@ export function useViewportPopoverPosition(
     placement = "below",
     viewportPadding = 8,
     keepTriggerVisible = false,
+    minSpaceBelow = Infinity,
     gap = 8,
     preferredWidth,
     minWidth = 0,
@@ -35,6 +36,8 @@ export function useViewportPopoverPosition(
     placement?: "above" | "below" | "auto";
     viewportPadding?: number;
     keepTriggerVisible?: boolean;
+    /** Prefer scrolling below the trigger when this much space remains. */
+    minSpaceBelow?: number;
     gap?: number;
     preferredWidth?: number;
     minWidth?: number;
@@ -100,7 +103,7 @@ export function useViewportPopoverPosition(
       const above =
         placement === "above"
           ? measuredHeight <= spaceAbove || spaceAbove > spaceBelow
-          : measuredHeight > spaceBelow && spaceAbove > spaceBelow;
+          : Math.min(measuredHeight, minSpaceBelow) > spaceBelow && spaceAbove > spaceBelow;
       const maxHeight = keepTriggerVisible
         ? Math.min(viewportLimit, Math.max(0, above ? spaceAbove : spaceBelow))
         : viewportLimit;
@@ -157,6 +160,7 @@ export function useViewportPopoverPosition(
     isOpen,
     keepTriggerVisible,
     minWidth,
+    minSpaceBelow,
     panelRef,
     placement,
     preferredWidth,

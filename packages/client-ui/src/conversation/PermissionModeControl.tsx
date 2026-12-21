@@ -2,7 +2,8 @@ import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   LockKeyhole,
-  PencilLine,
+  Check,
+  ShieldCheck,
   ShieldOff,
   type LucideIcon,
 } from "lucide-react";
@@ -46,16 +47,15 @@ function permissionOptions(
   return [
     {
       value: PRODUCT_MODES.ASK_ALWAYS,
-      label: "Supervised",
+      label: "Ask for approval",
       description: "Ask before commands and file changes.",
       Icon: LockKeyhole,
     },
     {
       value: automatic,
-      label: "Auto-accept edits",
-      description:
-        "Allow project edits. Ask before commands and external actions.",
-      Icon: PencilLine,
+      label: "Approve for me",
+      description: "Use rules to approve small, exact project edits.",
+      Icon: ShieldCheck,
     },
     {
       value: PRODUCT_MODES.FULL_AGENT,
@@ -87,12 +87,10 @@ export function PermissionModeControl({
   const options = permissionOptions(value, availableModes);
   const selectedOption = resolvePermissionModeOption(options, value);
   const SelectedIcon = selectedOption.Icon;
-  const [preview, setPreview] = useState<ProductMode | null>(null);
-  const highlighted =
-    options.find((option) => option.value === preview) ?? selectedOption;
+  const [details, setDetails] = useState(false);
   const description = (option: PermissionModeOption) =>
     option.value === PRODUCT_MODES.FULL_AGENT && environmentKind === "local"
-      ? "Allow edits and commands with your Mac’s file and network access."
+      ? "Allow edits and commands with your Mac’s access."
       : option.description;
   const isMenuOpen = isOpen && !disabled;
   const isFullAccess = selectedOption.value === PRODUCT_MODES.FULL_AGENT;
@@ -104,7 +102,13 @@ export function PermissionModeControl({
     isMenuOpen,
     controlButtonRef,
     menuRef,
-    { align: "start", placement: menuPlacement, viewportPadding: 16 },
+    {
+      align: "auto",
+      preferredWidth: 364,
+      minWidth: 260,
+      placement: menuPlacement,
+      viewportPadding: 16,
+    },
   );
   const closeMenu = useCallback(() => setIsOpen(false), []);
   const dismissRefs = useMemo(() => [menuRef], []);
@@ -138,7 +142,10 @@ export function PermissionModeControl({
       'button[aria-checked="true"]:enabled',
     );
     (
-      selected ?? menu?.querySelector<HTMLButtonElement>("button:enabled")
+      selected ??
+      menu?.querySelector<HTMLButtonElement>(
+        "button[role=menuitemradio]:enabled",
+      )
     )?.focus({ preventScroll: true });
   }, [isMenuOpen, menuStyle.visibility]);
 
@@ -170,7 +177,7 @@ export function PermissionModeControl({
           if (disabled) {
             return;
           }
-          setPreview(null);
+          setDetails(false);
           setIsOpen((current) => !current);
         }}
         disabled={disabled}
@@ -205,7 +212,7 @@ export function PermissionModeControl({
             <div
               ref={menuRef}
               role="menu"
-              aria-orientation="horizontal"
+              aria-orientation="vertical"
               aria-label="Permissions"
               onKeyDown={(event) => {
                 if (
@@ -221,7 +228,7 @@ export function PermissionModeControl({
                   return;
                 const items = Array.from(
                   event.currentTarget.querySelectorAll<HTMLButtonElement>(
-                    "button:enabled",
+                    "button[role=menuitemradio]:enabled",
                   ),
                 );
                 if (!items.length) return;
@@ -250,27 +257,34 @@ export function PermissionModeControl({
                 )
                   closeMenu();
               }}
-              className="lc-composer-permission-menu ui-surface-popover fixed z-50 w-[18rem] max-w-[calc(100vw-32px)] overflow-y-auto p-3"
+              className="lc-composer-permission-menu fixed z-50 overflow-y-auto rounded-2xl border border-white/10 bg-[#232323] p-1.5 shadow-2xl"
               style={menuStyle}
               data-testid="permission-mode-menu"
             >
-              <div role="presentation" className="mb-2 text-xs text-zinc-400">
-                Permissions
-              </div>
               <div
                 role="presentation"
-                className="flex gap-0.5 rounded-lg bg-white/5 p-0.5"
-                onPointerLeave={() => {
-                  const focused =
-                    menuRef.current?.querySelector<HTMLButtonElement>(
-                      "button:focus",
-                    );
-                  setPreview(
-                    options.find((option) => option.value === focused?.value)
-                      ?.value ?? null,
-                  );
-                }}
+                className="flex items-center justify-between gap-2 px-2.5 py-2 text-xs text-zinc-400"
               >
+                How should actions be approved?
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-expanded={details}
+                  className="shrink-0 underline underline-offset-4 hover:text-white"
+                  onClick={() => setDetails(!details)}
+                >
+                  {details ? "Show less" : "Learn more"}
+                </button>
+              </div>
+              {details && (
+                <p className="px-2.5 pb-2 text-xs leading-5 text-zinc-300">
+                  Native checks the file path, size and replacement text.
+                  Commands, whole-file writes and flagged edits still ask. Rules
+                  can miss risks. Existing chat approvals and provider
+                  restrictions still apply.
+                </p>
+              )}
+              <div role="presentation">
                 {options.map((option) => {
                   const full = option.value === PRODUCT_MODES.FULL_AGENT;
                   const isSelected = option.value === selectedOption.value;
@@ -286,8 +300,6 @@ export function PermissionModeControl({
                       aria-description={description(option)}
                       aria-checked={isSelected}
                       tabIndex={isSelected ? 0 : -1}
-                      onPointerEnter={() => setPreview(option.value)}
-                      onFocus={() => setPreview(option.value)}
                       onClick={() => {
                         if (disabled || !available) {
                           return;
@@ -314,27 +326,34 @@ export function PermissionModeControl({
                           : "Unavailable in this environment"
                       }
                       className={cn(
-                        "flex h-8 flex-1 items-center justify-center rounded-md transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-zinc-400 disabled:cursor-not-allowed disabled:opacity-40",
-                        isSelected
-                          ? "bg-white/10 text-white"
-                          : "text-zinc-400 hover:bg-white/5 hover:text-white",
-                        full && isSelected && "text-orange-400",
+                        "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-white/[0.07] focus-visible:bg-white/10 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-40",
+                        full ? "text-orange-400" : "text-zinc-100",
                       )}
                     >
-                      <option.Icon size={16} aria-hidden="true" />
+                      <option.Icon
+                        size={16}
+                        className="shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="flex-1">
+                        <span className="block text-[13px] font-medium leading-5">
+                          {option.label}
+                        </span>
+                        <span
+                          className={cn(
+                            "block text-xs leading-4",
+                            !full && "text-zinc-400",
+                          )}
+                        >
+                          {available
+                            ? description(option)
+                            : "Unavailable in this environment"}
+                        </span>
+                      </span>
+                      {isSelected && <Check size={16} aria-hidden="true" />}
                     </button>
                   );
                 })}
-              </div>
-              <div role="presentation" className="mt-2 min-h-[3.5rem]">
-                <div className="text-sm font-medium text-zinc-100">
-                  {highlighted.label}
-                </div>
-                <div className="mt-0.5 text-xs leading-4 text-zinc-400">
-                  {availableModes && !availableModes.includes(highlighted.value)
-                    ? "Unavailable in this environment"
-                    : description(highlighted)}
-                </div>
               </div>
             </div>,
             document.body,

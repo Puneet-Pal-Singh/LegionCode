@@ -1,3 +1,4 @@
+import { SetupLauncher } from "./components/agent/setupDraft";
 import { McpProvider } from "./components/mcp/McpProvider";
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
@@ -7,7 +8,7 @@ import {
   ChatErrorNotice,
   WorkspaceFrame,
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
-  type AppServerEnvironmentSnapshot, type SetupChat,
+  type AppServerEnvironmentSnapshot, createSetupLaunch, type SetupChat,
 } from "@legioncode/client-ui";
 import { SessionSubmissionContext } from "./hooks/chat/SessionSubmissionContext";
 import { useSessionManager } from "./hooks/useSessionManager";
@@ -425,10 +426,14 @@ function AppContent() {
     !workspaceSelectionError && harnessWorkspace.success && harnessWorkspace.data === providerScopeWorkspaceId
     ? { client: hostedContext.client, workspaceId: harnessWorkspace.data,
         scopeKey: JSON.stringify([hostedContext.userId, handshake.environmentId]), onSaved: retryOwnedWorkspaceSelection,
-        openSetup: async ({ sessionId, title, prompt, repository }: SetupChat) => {
-          inheritComposerSelection(sessionId);
-          setSetupDrafts(current => ({ ...current, [sessionId]: { task: prompt, imageAttachments: [] } }));
-          await createSession(title, repository, undefined, providerScopeWorkspaceId ?? undefined, sessionId);
+        openSetup: async ({ sessionId, title, prompt, repository, workspaceId, selection }: SetupChat) => {
+          if (workspaceId === providerScopeWorkspaceId) inheritComposerSelection(sessionId);
+          setSetupDrafts(current => ({ ...current, [sessionId]: { task: prompt, imageAttachments: [], productMode: "ask_always", setupLaunch: createSetupLaunch(prompt, repository) } }));
+          await createSession(title, repository, undefined, workspaceId, sessionId);
+          if (selection) {
+            recordOwnedWorkspaceSelection(selection);
+            saveSessionBranchPreference(sessionId, repository, selection.selectedBranch);
+          }
           setIsSettingsDialogOpen(false);
         } }
     : undefined;
@@ -451,7 +456,7 @@ function AppContent() {
 
 
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
-  const { isCompact, isMobile } = useWorkspaceViewport();
+  const { isCompact } = useWorkspaceViewport();
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(() => {
     return localStorage.getItem("legioncode_right_sidebar_open") === "true";
   });
@@ -780,7 +785,7 @@ function AppContent() {
   );
 
   const environmentSummary = activeSession &&
-    (activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity)
+    (activeSession.repository || activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity)
     ? {
         repo:
           !isWorkspaceContextRepairing && hasMatchingActiveWorkspaceContext
@@ -799,7 +804,8 @@ function AppContent() {
           ? ownedWorkspaceSelection.workspaceName.trim() || activeSession.repository
           : activeSession.repository,
         onOpen: () => prioritizeSession(activeSession.id, true),
-        onOpenChanges: () => handleOpenReviewSidebar(),
+        onOpenChanges: activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity
+          ? () => handleOpenReviewSidebar() : undefined,
         onOpenSources:
           isSessionPersistenceReady(activeSession.persistenceStatus) &&
           (activeSavedSources.images.length > 0 ||
@@ -941,6 +947,12 @@ function AppContent() {
       environment={environment.status === "ready" ? undefined : environment}
     >
       <WorkspaceFrame
+        inspector={hostedContext && activeSession?.repository && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
+          client: hostedContext.client, account: hostedContext.userId, sessionId: activeSession.id,
+          repository: activeSession.repository,
+          runId: activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity
+            ? activeSession.activeRunId || activeSession.latestRunId || undefined : undefined,
+        } : undefined}
         rightPanel={<div ref={setPanelTarget} className="flex min-h-0" />}
         rightPanelVisible={panel.visible}
         rightPanelWidth={rightSidebarWidth}
@@ -1046,7 +1058,6 @@ function AppContent() {
               isAuthenticated={isAuthenticated}
               onConnectGitHub={login}
               environmentSummary={environmentSummary}
-              isMobile={isMobile}
             />
           </>
         }
@@ -1055,6 +1066,7 @@ function AppContent() {
       >
         {/* Main Workspace Layer */}
         <div className="flex min-h-0 flex-1 overflow-hidden relative bg-black">
+          <SetupLauncher.Provider value={settingsProject?.openSetup}>
           <SessionSubmissionContext.Provider value={canFinishSubmission}>
             {activeSessionId && activeSession ? (
               <SessionConversationSurface
@@ -1289,6 +1301,7 @@ function AppContent() {
               </div>
             )}
           </SessionSubmissionContext.Provider>
+          </SetupLauncher.Provider>
 
           {showRepoPicker && isAuthenticated ? (
             <Suspense fallback={null}>

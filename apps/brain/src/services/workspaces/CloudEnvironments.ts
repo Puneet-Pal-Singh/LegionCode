@@ -35,7 +35,7 @@ export async function readCloudEnvironments(env: Env, userId: string) {
 }
 
 export async function changeCloudEnvironment(
-  env: Env, userId: string, client: Pick<GitHubAPIClient, "getRepository">,
+  env: Env, userId: string, client: Pick<GitHubAPIClient, "getRepository" | "getBranchSha">,
   change: CloudEnvironmentChange, primaryId: string, branch: string,
 ) {
   const { bucket, key, etag, catalog } = await readCatalog(env, userId);
@@ -44,6 +44,7 @@ export async function changeCloudEnvironment(
   const existing = entries.find(entry => entry.id === change.id);
   if (change.id && !existing) throw conflict();
   const defaults = catalog.defaults ??= {};
+  const previousBuild = existing?.prepared?.id;
   let candidate: string | undefined;
   if (change.action === "select") {
     if (!change.id) delete defaults[primaryId];
@@ -64,12 +65,18 @@ export async function changeCloudEnvironment(
       throw conflict("Choose a different environment name.");
     }
     // Check every repository again on publish, including previously saved drafts.
-    for (const repo of draft.repositories) {
+    for (const [index, repo] of draft.repositories.entries()) {
       const authorized = await client.getRepository(repo.owner, repo.name);
-      if (String(authorized.id) !== repo.id) throw conflict("A selected GitHub repository changed. Select it again.");
+      if (String(authorized.id) !== repo.id || authorized.owner.login !== repo.owner || authorized.name !== repo.name)
+        throw conflict("A selected GitHub repository changed. Select it again.");
+      if (change.action === "publish") {
+        const pinned = existing?.prepared?.repositories[index];
+        const ref = index === 0 ? branch : authorized.default_branch;
+        if (!pinned || pinned.id !== repo.id || pinned.commit !== await client.getBranchSha(repo.owner, repo.name, ref))
+          throw conflict("The checkout changed. Build and verify this draft again before publishing.");
+      }
     }
     if (existing) {
-      if (change.action === "publish") throw conflict("Reload before building a filesystem snapshot.");
       if (change.action === "setup") {
         if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before setup.");
         // Pin a clean checkout for this setup chat alone. Never run a proposed installer here.
@@ -87,10 +94,21 @@ export async function changeCloudEnvironment(
         if (draft.repositories[0]?.id !== primaryId) throw conflict("Open the primary project before building.");
         const snapshot = await buildEnvironment(env, userId, draft, branch);
         candidate = archivePrefix(userId) + snapshot.id + ".tar.zst";
+        existing.prepared = { ...snapshot, startInstructions: draft.startInstructions };
+      } else if (change.action === "publish") {
+        const prepared = existing.prepared;
+        if (!prepared || draft.repositories[0]?.id !== primaryId || prepared.repositories.length !== draft.repositories.length)
+          throw conflict("Open the primary project and verify this draft before publishing.");
+        if (!await bucket.head(archivePrefix(userId) + prepared.id + ".tar.zst"))
+          throw conflict("The prepared snapshot is unavailable. Build this draft again.");
         existing.published = draft;
-        existing.snapshot = { ...snapshot, startInstructions: draft.startInstructions };
+        existing.snapshot = prepared;
+        delete existing.prepared;
         for (const [repo, id] of Object.entries(defaults)) if (id === existing.id && repo !== primaryId) delete defaults[repo];
-      } else existing.draft = draft;
+      } else if (JSON.stringify(existing.draft) !== JSON.stringify(draft)) {
+        delete existing.prepared;
+        existing.draft = draft;
+      }
     } else {
       entries.unshift({ id: crypto.randomUUID(), draft });
     }
@@ -102,6 +120,10 @@ export async function changeCloudEnvironment(
   if (!written) {
     if (candidate) await bucket.delete(candidate);
     throw conflict();
+  }
+  // Only unpublished candidates are disposable. Chats can still pin old publications.
+  if (previousBuild && change.action !== "publish" && (change.action === "delete" || previousBuild !== existing?.prepared?.id)) {
+    await bucket.delete(archivePrefix(userId) + previousBuild + ".tar.zst");
   }
   return catalog;
 }

@@ -1,3 +1,4 @@
+import { CloudInspectionSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
 import { LocalSkillsParamsSchema, LocalSkillsResultSchema } from "./skills/contract.js";
 export { LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult } from "./skills/contract.js";
 import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessGenerateRequestSchema, HarnessGenerateResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
@@ -480,6 +481,11 @@ export const CheckoutReadParamsSchema = z.object({
   sessionId: z.string().min(1),
   path: z.string().min(1).max(4096),
 }).strict();
+export const InspectionParamsSchema = z.object({
+  sessionId: z.string().min(1).max(256),
+  runId: RunIdSchema.optional(),
+  operation: CloudInspectionSchema,
+}).strict();
 export const CheckoutListFilesParamsSchema = CheckoutReadParamsSchema.extend({
   offset: z.number().int().min(0).optional(),
 });
@@ -722,6 +728,7 @@ export const AppServerMethodSchema = z.enum([
   "artifact/reviewLatest",
   "artifact/reviewByMessage",
   "artifact/diff",
+  "checkout/inspect",
   "checkout/listFiles",
   "checkout/readFile",
   "git/status",
@@ -850,6 +857,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/reviewLatest"), params: ArtifactReviewLatestParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/reviewByMessage"), params: ArtifactReviewByMessageParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/diff"), params: ArtifactDiffParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("checkout/inspect"), params: InspectionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/listFiles"), params: CheckoutListFilesParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/readFile"), params: CheckoutReadParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/comparisonRefs"), params: LocalWorkspaceGitComparisonRefsParamsSchema }).strict(),
@@ -973,6 +981,7 @@ export const AppServerResultSchemas = {
   "artifact/reviewLatest": ArtifactReviewLookupResultSchema,
   "artifact/reviewByMessage": ArtifactReviewLookupResultSchema,
   "artifact/diff": EditArtifactDiffResponseSchema,
+  "checkout/inspect": CloudInspectionResultSchema,
   "checkout/listFiles": CheckoutListFilesResultSchema,
   "checkout/readFile": CheckoutReadFileResultSchema,
   "git/status": GitStatusResponseSchema,
@@ -1091,6 +1100,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("artifact/reviewLatest", AppServerResultSchemas["artifact/reviewLatest"]),
   success("artifact/reviewByMessage", AppServerResultSchemas["artifact/reviewByMessage"]),
   success("artifact/diff", AppServerResultSchemas["artifact/diff"]),
+  success("checkout/inspect", AppServerResultSchemas["checkout/inspect"]),
   success("checkout/listFiles", AppServerResultSchemas["checkout/listFiles"]),
   success("checkout/readFile", AppServerResultSchemas["checkout/readFile"]),
   success("git/status", AppServerResultSchemas["git/status"]),

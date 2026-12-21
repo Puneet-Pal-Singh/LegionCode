@@ -1,7 +1,7 @@
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
-  type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
+  createSetupLaunch, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
@@ -222,16 +222,16 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const [sourcesOpen, setSourcesOpen] = useState<false | "new-project" | "git-url">(false);
   const openSources = () => setSourcesOpen("new-project");
   useEffect(() => setSourcesOpen(false), [active, accountKey]);
-  const openSetup = async ({ sessionId, title, prompt, repository }: SetupChat) => {
+  const openSetup = async ({ sessionId, title, prompt, repository, workspaceId }: SetupChat) => {
     if (!workspaceId) throw new Error("Choose a Cloud project first.");
     const created = await sessions.createSession({ setupSessionId: sessionId, title,
       workspace: { workspaceId, repositoryFullName: repository } });
     const key = draftKeyFor(created.id, workspaceId);
-    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt } }));
+    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt, setupLaunch: createSetupLaunch(prompt, repository) } }));
     closeSettings();
   };
   const renderEnvironment = (locked = false, messages?: readonly { role: string; content: string }[]) => active && workspaceClient && workspaceId &&
-    <CloudEnvironments project={{ client: workspaceClient, workspaceId, scopeKey: viewKey }}
+    <CloudEnvironments project={{ client: workspaceClient, workspaceId, scopeKey: viewKey, openSetup }}
       composer={{ input: draft.input, messages, onChange: input => changeDraft({ input }),
         disabled: Boolean(locked || sessions.pendingCreation || sessions.mutating || captured?.locked) }} />;
   const renderWorkspaceBar = (locked = false) => <ComposerWorkspaceBar scopeKey={viewKey}
@@ -301,7 +301,10 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   return <>
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
-      <WorkspaceFrame className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
+      <WorkspaceFrame inspector={active && accountKey && workspaceClient && session?.repository ? {
+          client: workspaceClient, account: accountKey, sessionId: session.id, repository: session.repository,
+          runId: session.threadId || session.lastTerminalTurnId ? runId ?? undefined : undefined,
+        } : undefined} className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
         sidebar={<DesktopProjectSidebar location="cloud" localMachineName={build.machineName} visible={active && sidebarOpen} width={320}
           mutationError={actionError === sessions.error ? undefined : actionError ?? undefined}
@@ -323,7 +326,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
             archive: async () => { await sessions.archiveSession(actualSession.id); },
           } : undefined}
           actions={<>
-          {active && session && runId ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
+          {active && session && (runId || session.repository) ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
             location={{ kind: "cloud", name: sessions.workspaces.find(entry => entry.workspace.id === workspaceId)?.workspace.name.trim()
               || session.repository || "Cloud" }}
             onOpenEnvironment={() => setSettings("environment")}
@@ -339,7 +342,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           onShow={() => setRightOpen(true)}
           onResize={(width) => setRightWidth(clampRightSidebarWidth(width))} /> : undefined}
         rightPanelVisible={rightOpen} rightPanelWidth={rightWidth} rightPanelLabel="Right sidebar">
-        <WorkspaceSummaryLayout>
+        <WorkspaceSummaryLayout allowInline={false}>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="mx-auto max-h-[40%] w-full max-w-4xl shrink-0 space-y-2 overflow-y-auto px-3 pt-3 empty:hidden sm:px-6">
               {cloudError ? <ChatErrorNotice message={cloudError}
@@ -380,6 +383,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   actionLabel="Retry unchanged message" onOpen={() => void handoff.retryUnchanged(controller, session)} /> : null}
                 {(layout !== "hero" || draft.input.startsWith("Cloud environment setup · ")) && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop), controller.canonicalMessages)}
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
+                  allowSetup={layout === "hero" && !controller.canonicalMessages.length && session.repository === draft.setupLaunch?.repository}
                   scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
                   workspaceBar={layout === "hero" ? renderWorkspaceBar(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop)) : undefined}
                   configurationLocked={Boolean(captured?.locked || controller.pendingDraft || pendingDelivery)}

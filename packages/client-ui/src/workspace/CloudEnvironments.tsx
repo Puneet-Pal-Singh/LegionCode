@@ -1,28 +1,29 @@
-import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { Check, Cloud, Ellipsis, Maximize2, Minimize2, Plus, Settings, X } from "lucide-react";
 import { AppServerClientError, type AppServerClient, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudEnvironmentChange, CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { CloudSetupActions, SetupProgress } from "./CloudSetupActions.js";
-import { setupHeading, setupRequest, setupSuggestion, type SetupMessage, type SetupChat } from "./cloudEnvironmentSetup.js";
+import { nextEnvironmentName, resolveSetupTarget, setupHeading, setupRequest, setupSuggestion, type SetupMessage, type SetupChat } from "./cloudEnvironmentSetup.js";
 import { CloudEnvironmentEditor, field, primary, repoName, secondary } from "./CloudEnvironmentEditor.js";
 
 export type EnvironmentProject = {
   client: Pick<AppServerClient, "readHostedWorkspaceConfiguration" | "updateHostedWorkspaceConfiguration"> &
-    Partial<Pick<AppServerClient, "listRepositories">>;
+    Partial<Pick<AppServerClient, "listRepositories" | "listHostedWorkspaces" | "selectHostedWorkspace">>;
   workspaceId: string;
   scopeKey: string;
   openSetup?: (chat: SetupChat) => Promise<void>;
 };
 type Composer = { messages?: readonly SetupMessage[]; input: string; onChange: (input: string) => void; disabled?: boolean };
 export type EnvironmentControls = { project: EnvironmentProject; composer?: Composer };
-type Props = EnvironmentControls & { menu?: (name: string) => void; onLabel?: (name: string) => void };
+type Props = EnvironmentControls & { onDialogOpen?: () => void; menu?: (name: string) => void; onLabel?: (name: string) => void };
 type Editor = { id?: string; initial: CloudEnvironmentDefinition; draft: CloudEnvironmentDefinition };
 
 export function CloudEnvironments(props: Props) {
   return <Catalog key={JSON.stringify([props.project.scopeKey, props.project.workspaceId])} {...props} />;
 }
 
-function Catalog({ project, composer, menu, onLabel }: Props) {
+function Catalog({ project, composer, menu, onLabel, onDialogOpen }: Props) {
   const labelRef = useRef(onLabel);
   labelRef.current = onLabel;
   const [expanded, setExpanded] = useState(false);
@@ -44,9 +45,11 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
   const [attempt, setAttempt] = useState(0);
   const { client, workspaceId } = project;
   const modal = Boolean(editor || manage);
-  useEffect(() => {
-    if (modal) dialog.current?.showModal();
-  }, [modal]);
+  useLayoutEffect(() => {
+    if (!modal || dialog.current?.open) return;
+    onDialogOpen?.();
+    dialog.current?.showModal();
+  }, [modal, onDialogOpen]);
   useEffect(() => {
     let active = true;
     setError("");
@@ -62,12 +65,13 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
     id: config.repository.providerRepoId, name: config.repository.name, owner: config.repository.owner,
   } : undefined;
   const entry = catalog?.environments.find(item => item.id === editor?.id);
+  const snapshot = entry?.prepared ?? entry?.snapshot;
   const dirty = editor && JSON.stringify(editor.initial) !== JSON.stringify(editor.draft);
   const suggestion = entry && !dirty && entry.draft.repositories.some(repo => repo.id === current?.id) ? setupSuggestion(composer?.messages, entry.draft) : undefined;
   const discard = () => !saving && (!dirty || window.confirm("Discard unsaved environment changes?"));
   const dismiss = () => {
     if (!discard()) return;
-    setEditor(undefined); setManage(false); setError(""); setNotice("");
+    setEditor(undefined); setManage(false); setError(""); setNotice(""); menu?.("");
   };
   const openEditor = (draft: CloudEnvironmentDefinition, id?: string) => {
     setError(""); setNotice(""); setPicking(!id); setEditor({ initial: draft, draft, id });
@@ -90,13 +94,15 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
       const start = async (id: string, draft: CloudEnvironmentDefinition) => {
         if (!opener.current || !result.catalog) return;
         setOperation("setup");
+        const target = await resolveSetupTarget(client, result, workspaceId, draft.repositories[0]!);
+        if (!opener.current) return;
         const sessionId = crypto.randomUUID();
         await client.updateHostedWorkspaceConfiguration({
-          workspaceId, expectedVersion: result.version,
+          workspaceId: target.workspaceId, expectedVersion: target.config.version,
           patch: { environmentChange: { action: "setup", sessionId, id, revision: result.catalog.revision } },
         });
         if (!opener.current) return;
-        await opener.current({ sessionId, title: "Set up " + draft.name, prompt: setupRequest(draft),
+        await opener.current({ workspaceId: target.workspaceId, selection: target.selection, sessionId, title: "Set up " + draft.name, prompt: setupRequest(draft),
           repository: repoName(draft.repositories[0]!) });
         setEditor(undefined); setManage(false); menu?.("");
       };
@@ -104,18 +110,32 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
         const updated = change.id ? result.catalog.environments.find(item => item.id === change.id)
           : result.catalog.environments.find(item => !catalog?.environments.some(previous => previous.id === item.id));
         if (!updated) throw new Error("Missing draft");
-        openEditor(updated.draft, updated.id);
-        if (setupAfterSave) await start(updated.id, updated.draft);
-        else setNotice("Draft saved. Review the install script before publishing.");
+        if (setupAfterSave) {
+          setEditor({ initial: updated.draft, draft: updated.draft, id: updated.id });
+          try { await start(updated.id, updated.draft); }
+          catch {
+            setPicking(false);
+            setError("Draft saved. Setup could not start. Check repository access and retry Set up in new chat.");
+          }
+        } else {
+          openEditor(updated.draft, updated.id);
+          setNotice("Draft saved. Review the installer before building.");
+        }
       } else if (change.action === "select") {
         const name = result.catalog.environments.find(item => item.id === change.id)?.published?.name;
         if (menu) menu(name ?? "Default environment");
         else setNotice((name ?? "Default environment") + " selected for new chats.");
+      } else if (change.action === "build" || change.action === "publish") {
+        const updated = result.catalog.environments.find(item => item.id === change.id);
+        if (!updated) throw new Error("Missing environment");
+        openEditor(updated.draft, updated.id);
+        setNotice(change.action === "build"
+          ? "Restored in a fresh sandbox. Review the verified snapshot before publishing."
+          : "Published privately. Existing chats keep their original snapshot.");
       } else {
         setEditor(undefined); setQuery("");
-        if (setup && change.action === "build") setManage(false);
-        if (composer && (!setup || change.action !== "build")) setManage(true);
-        setNotice(change.action === "build" ? "Snapshot verified in a fresh sandbox. Select it for new chats." : "Environment deleted.");
+        if (menu || composer) setManage(true);
+        setNotice("Environment deleted.");
       }
     } catch (reason) {
       const server = reason instanceof AppServerClientError ? reason.serverError : undefined;
@@ -128,12 +148,12 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
   useEffect(() => {
     if (catalog) labelRef.current?.(catalog.environments.find(item => item.id === selected)?.published?.name ?? "Default environment");
   }, [catalog, selected]);
-  const create = () => current && openEditor({ name: current.name, repositories: [], installScript: "", startInstructions: "" });
+  const create = () => current && openEditor({ name: "", repositories: [], installScript: "", startInstructions: "" });
   const select = (id: string | null) => catalog && void save({ action: "select", id, revision: catalog.revision });
   const status = <>
     {notice && <p role="status" className="mb-3 rounded-xl bg-emerald-400/10 p-3 text-emerald-200">{notice}</p>}
     {error && <p role="alert" className="my-2 text-rose-300">{error} <button type="button" className="underline" onClick={() => {
-      if (discard()) { setEditor(undefined); setConfig(undefined); setAttempt(n => n + 1); }
+      if (discard()) { if (menu) setManage(true); setEditor(undefined); setConfig(undefined); setAttempt(n => n + 1); }
     }}>Reload</button></p>}
     {!catalog && !error && <p role="status" className="p-3 text-zinc-400">Loading environments…</p>}
   </>;
@@ -147,7 +167,7 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
       <div className="flex justify-between pb-2 pr-10 text-xs text-zinc-400"><span>Environment</span><span>Sharing</span></div>
       {filtered?.map(item => {
         const repos = item.draft.repositories;
-        const summary = !item.published ? "Draft" : !item.snapshot ? "Rebuild required"
+        const summary = item.prepared ? "Ready to publish" : !item.published ? "Draft" : !item.snapshot ? "Rebuild required"
           : JSON.stringify(item.draft) !== JSON.stringify(item.published) ? "Unpublished edits"
           : selected === item.id ? "Selected" : "Ready";
         return <button type="button" key={item.id} className="flex w-full items-center gap-4 py-3 text-left hover:bg-white/5"
@@ -190,7 +210,7 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
       }} /> : composer ? <button type="button" onClick={() => setManage(true)} disabled={composer.disabled}
       className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-zinc-400 hover:bg-white/5" title="Manage cloud environments"><Cloud size={15} />Environments</button>
       : <div className="mb-6">{!modal && status}{list}</div>}
-    {modal && <dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
+    {modal && createPortal(<dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
       aria-label="Cloud environments" className={sidebar
         ? "fixed inset-y-0 left-auto right-0 m-0 flex h-dvh max-h-dvh max-w-full flex-col border-l border-white/10 bg-zinc-950 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/25"
         : "fixed inset-0 m-auto max-h-[90dvh] w-[min(36rem,94vw)] overflow-auto rounded-3xl border border-white/10 bg-zinc-900 p-6 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/60"}
@@ -209,11 +229,12 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
             setEditor({ ...editor, draft: { ...editor.draft, ...suggestion } });
             setNotice("Review the proposed script and instructions before saving.");
           }}>Load suggestion from chat</button>}
+          {picking && !entry && !project.openSetup && <p role="alert">Open a connected Cloud project to start setup.</p>}
           <CloudEnvironmentEditor manage={() => setPicking(true)} draft={editor.draft} current={current} picking={picking} listRepositories={client.listRepositories}
             change={draft => { setEditor({ ...editor, draft }); setNotice(""); }} />
-          {!picking && entry?.snapshot && <div className="rounded-xl bg-white/5 p-3 text-xs text-zinc-300">
-            Verified snapshot · {entry.snapshot.size.toLocaleString()} bytes · SHA-256 {entry.snapshot.sha256.slice(0, 12)}
-            {entry.snapshot.repositories.map(repo => <p key={repo.id}>{repoName(repo)} · {repo.commit.slice(0, 9)}</p>)}
+          {!picking && snapshot && <div className="rounded-xl bg-white/5 p-3 text-xs text-zinc-300">
+            {entry?.prepared ? "Verified draft" : "Published snapshot"} · {snapshot.size.toLocaleString()} bytes · SHA-256 {snapshot.sha256.slice(0, 12)}
+            {snapshot.repositories.map(repo => <p key={repo.id}>{repoName(repo)} · {repo.commit.slice(0, 9)}</p>)}
           </div>}
           {!picking && !supports(editor.draft) && <p>Open {repoName(editor.draft.repositories[0]!)} to build this environment.</p>}
         </fieldset>
@@ -225,32 +246,31 @@ function Catalog({ project, composer, menu, onLabel }: Props) {
           {picking ? <>
             <span className="mr-auto text-zinc-400">{editor.draft.repositories.length || "None"} selected</span>
             <button type="button" className={secondary} disabled={saving} onClick={dismiss}>Cancel</button>
-            <button type="button" className={primary} disabled={saving || !editor.draft.repositories.length} onClick={() => {
-              if (!entry && project.openSetup && supports(editor.draft) && !composer?.input.trim() && !catalog.environments.some(e => e.draft.name.toLowerCase() === editor.draft.name.toLowerCase())) {
-                void save({ action: "save", draft: editor.draft, revision: catalog.revision }, true);
-                return;
-              }
-              setPicking(false);
-              if (!entry && !editor.draft.name.trim()) setEditor({ ...editor, draft: { ...editor.draft, name: editor.draft.repositories[0]!.name } });
+            <button type="button" className={primary} disabled={saving || !editor.draft.repositories.length || (!entry && !project.openSetup)} onClick={() => {
+              if (entry) return setPicking(false);
+              const name = nextEnvironmentName(editor.draft.repositories[0]!.name, catalog);
+              void save({ action: "save", draft: { ...editor.draft, name }, revision: catalog.revision }, true);
             }}>{entry ? "Continue" : "Get started"}</button>
           </> : <>
             {entry && <button type="button" className="mr-auto text-rose-300" disabled={saving} onClick={() => {
               if (window.confirm("Delete this draft and publication? Existing chats keep their snapshots.")) void save({ action: "delete", id: entry.id, revision: catalog.revision });
             }}>Delete</button>}
-            <button type="button" className={secondary} disabled={saving} onClick={() => { if (discard()) { setEditor(undefined); setNotice(""); setError(""); } }}>Back</button>
+            <button type="button" className={secondary} disabled={saving} onClick={() => { if (discard()) { if (menu) setManage(true); setEditor(undefined); setNotice(""); setError(""); } }}>Back</button>
             {entry && !dirty ? <>
-              {project.openSetup && supports(entry.draft) && <button type="button" className={secondary} disabled={saving || composer?.disabled}
+              {project.openSetup && <button type="button" className={secondary} disabled={saving || composer?.disabled}
                 onClick={() => void save({ action: "save", id: entry.id, draft: entry.draft, revision: catalog.revision }, true)}>Set up in new chat</button>}
               {entry.snapshot && entry.published && supports(entry.published) && <button type="button" className={secondary} disabled={saving}
                 onClick={() => select(selected === entry.id ? null : entry.id)}>{selected === entry.id ? "Use default" : "Use for new chats"}</button>}
-              <button type="button" className={primary} disabled={saving || !supports(entry.draft)}
-                onClick={() => void save({ action: "build", id: entry.id, revision: catalog.revision })}>Build &amp; publish</button>
+              <button type="button" className={entry.prepared ? secondary : primary} disabled={saving || !supports(entry.draft)}
+                onClick={() => void save({ action: "build", id: entry.id, revision: catalog.revision })}>{entry.prepared ? "Rebuild" : "Build & verify"}</button>
+              {entry.prepared && <button type="button" className={primary} disabled={saving || !supports(entry.draft)}
+                onClick={() => void save({ action: "publish", id: entry.id, revision: catalog.revision })}>Publish</button>}
             </> : <button type="button" className={primary} disabled={!canSave}
               onClick={() => void save({ action: "save", draft: editor.draft, id: editor.id, revision: catalog.revision })}>Save draft</button>}
           </>}
         </div>
         </div>
       </> : list)}
-    </dialog>}
+    </dialog>, document.body)}
   </>;
 }

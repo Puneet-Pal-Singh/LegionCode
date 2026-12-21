@@ -44,7 +44,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
         <Cloud size={44} strokeWidth={1.35} aria-hidden />
       </div>
       <h2 className="text-xl font-semibold tracking-tight">Create a cloud environment</h2>
-      <p className="mx-auto mt-2 max-w-md text-zinc-400">Prepare tools and repositories once and reuse them in new Cloud chats.</p>
+      <p className="mx-auto mt-2 max-w-md text-zinc-400">Get started opens a private setup chat. The agent inspects your repositories and drafts setup instructions for you to review.</p>
       <label className="my-4 inline-flex items-center gap-1.5 text-zinc-300"><Github size={16} aria-hidden />
         <select aria-label="GitHub owner" className="max-w-56 rounded-lg bg-zinc-800 p-1" value={owner} onChange={e => setOwner(e.target.value)}>
           <option value="">All owners</option>
@@ -69,9 +69,10 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
           return <label key={repo.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 hover:bg-white/5">
             <input type="checkbox" className="size-4 accent-white" checked={checked} disabled={!checked && draft.repositories.length >= 8}
               onChange={() => change({ ...draft, repositories: checked
-                ? draft.repositories.filter(r => r.id !== repo.id) : repo.id === current.id ? [repo, ...draft.repositories] : [...draft.repositories, repo] })} />
+                ? draft.repositories.filter(r => r.id !== repo.id) : [...draft.repositories, repo] })} />
             <span className="truncate"><span className="text-zinc-400">{repo.owner}/</span>{repo.name}</span>
-            {repo.id === current.id && <small className="ml-auto shrink-0 text-zinc-400">Current project</small>}
+            {(draft.repositories[0]?.id === repo.id || repo.id === current.id) && <small className="ml-auto shrink-0 text-zinc-400">
+              {draft.repositories[0]?.id === repo.id ? "Primary" : "Current project"}</small>}
           </label>;
         })}
         {listRepositories && state === "loading" && <p role="status">Loading GitHub repositories…</p>}

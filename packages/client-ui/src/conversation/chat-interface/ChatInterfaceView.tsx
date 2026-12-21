@@ -642,7 +642,7 @@ export function HeroComposer({
         {cloudSetup ? <div className="mb-6 text-center">
           <Cloud className="mx-auto mb-4 rounded-2xl bg-sky-500/15 p-3 text-sky-400" size={64} strokeWidth={1.4} />
           <h1 className="text-2xl font-medium tracking-tight">Cloud environment setup</h1>
-          <p className="mx-auto mt-2 max-w-md text-sm text-zinc-400">Review and send the request to inspect the checkout and propose a reusable install script.</p>
+          <p className="mx-auto mt-2 max-w-md text-sm text-zinc-400">The agent checks the selected repositories and available resources, then drafts an install script and startup instructions for your review.</p>
         </div> : <h1 className="lc-composer-hero-heading text-center">
           What should we build{projectName ? " in " : "?"}
           {renderProjectTrigger && projectTrigger ? renderProjectTrigger(projectTrigger) : projectTrigger}
