@@ -75,6 +75,7 @@ const ResponsesPayloadSchema = z
     output: z.array(ResponsesOutputItemSchema).optional(),
     usage: ResponsesUsageSchema.optional(),
     status: z.string().optional(),
+    incomplete_details: z.object({ reason: z.string() }).nullish(),
   })
   .passthrough();
 
@@ -115,6 +116,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
       signal: params.signal,
     });
     const usage = normalizeResponsesUsage(payload.usage, this.provider, model);
+    if (payload.status === "incomplete") return incompleteResult(payload, usage);
 
     return {
       content: extractResponsesText(payload),
@@ -221,6 +223,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
         throw invalidResponsesStream();
       }
       let content = "";
+      let incompleteTool = false;
       let result: GenerationResult | undefined;
       const calls = new Map<
         string,
@@ -240,6 +243,10 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
           if (!parsed.success) throw invalidResponsesStream();
           const item = parsed.data;
           if (item.type !== "function_call") continue;
+          if (item.status === "incomplete") {
+            incompleteTool = true;
+            continue;
+          }
           const call = completeStreamToolCall(item);
           const previous = calls.get(call.toolCallId!);
           if (previous) {
@@ -249,12 +256,16 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
           }
           calls.set(call.toolCallId!, call);
           yield { type: "tool-call", toolCall: call };
+        } else if (event.type === "response.incomplete") {
+          const payload = parseResponsesPayload(event.response);
+          result = incompleteResult(payload, normalizeResponsesUsage(payload.usage, this.provider, model));
+          break;
         } else if (event.type === "response.completed") {
           const parsed = ResponsesPayloadSchema.safeParse(event.response);
           if (!parsed.success) throw invalidResponsesStream();
           const payload = parsed.data;
           if (
-            payload.status !== "completed" ||
+            incompleteTool || payload.status !== "completed" ||
             !payload.output ||
             extractResponsesText(payload) !== content
           ) {
@@ -285,7 +296,6 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
           break;
         } else if (
           event.type === "response.failed" ||
-          event.type === "response.incomplete" ||
           event.type === "error"
         ) {
           throw new ProviderError(
@@ -295,7 +305,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
             {
               code: "PROVIDER_UNAVAILABLE",
               statusCode: 502,
-              retryable: event.type !== "response.incomplete",
+              retryable: true,
             },
           );
         }
@@ -343,6 +353,20 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
     }
     return resolvedModel;
   }
+}
+
+/** A token stop can arrive during reasoning or a function call. Preserve
+ * billable usage without exposing a partial answer or executable arguments. */
+function incompleteResult(payload: ResponsesPayload, usage: LLMUsage): GenerationResult {
+  if (payload.status === "incomplete" && payload.incomplete_details?.reason === "max_output_tokens") {
+    return { content: "", finishReason: "max_output_tokens", usage };
+  }
+  throw new ProviderError(
+    "openai-responses",
+    "Responses request did not complete successfully",
+    undefined,
+    { code: "PROVIDER_UNAVAILABLE", statusCode: 502, retryable: false },
+  );
 }
 
 function structuredResponsesAborted(): ProviderError {
