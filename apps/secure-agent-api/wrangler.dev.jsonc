@@ -98,7 +98,7 @@
     "binding": "CF_VERSION_METADATA",
   },
   "vars": {
-    "SANDBOX_MAX_INSTANCES": "3",
+    "SANDBOX_MAX_INSTANCES": "6",
     "ENVIRONMENT": "development",
     "CORS_ALLOWED_ORIGINS": "https://app-dev.legioncode.dev",
     "CORS_ALLOW_DEV_ORIGINS": "false",

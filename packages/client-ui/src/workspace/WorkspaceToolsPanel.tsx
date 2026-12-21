@@ -1,29 +1,19 @@
 import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
 import { InspectionContext } from "./CloudInspection.js";
 import { Resizer } from "./Resizer.js";
-import { Settings, FileDiff, FileText, FolderOpen, Images, Layers, Globe2, Maximize2, Minimize2, PanelRight, Plus, Search, SquareTerminal, X } from "lucide-react";
+import { WorkspaceLauncher, useLauncherShortcuts, type LauncherActions, type LauncherBrowser } from "./WorkspaceLauncher.js";
+import { Settings, FileDiff, FileText, FolderOpen, Images, Layers, Globe2, Maximize2, Minimize2, PanelRight, Plus, SquareTerminal, X } from "lucide-react";
 import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-const tools = [
-  { id: "browser", title: "Browser", Icon: Globe2 },
-  { id: "terminal", title: "Terminal", Icon: SquareTerminal },
-  { id: "files", title: "Files", Icon: FolderOpen },
-  { id: "changes", title: "Changes", Icon: FileDiff },
-] as const;
 const tabIcons = { environment: Settings, file: FileText, diff: FileDiff, context: Layers, sources: Images, new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff, browser: Globe2 };
 
 export type WorkspaceToolTab = { id: string; title: string; kind: keyof typeof tabIcons };
-
-type WorkspaceTools = Partial<Record<(typeof tools)[number]["id"], () => void>>;
 
 export interface WorkspaceToolsPanelProps<T extends WorkspaceToolTab> {
   panelRef?: RefObject<HTMLElement | null>;
   className?: string;
   notice?: ReactNode;
   launcherFooter?: ReactNode;
-  browser?: {
-    isAddress: (input: string) => boolean;
-    open: (input: string) => boolean;
-  };
+  browser?: LauncherBrowser;
   tabs: readonly T[];
   activeId: string;
   dockedTabId?: string | null;
@@ -33,7 +23,7 @@ export interface WorkspaceToolsPanelProps<T extends WorkspaceToolTab> {
   onResize?: (width: number) => void;
   onClose?: () => void;
   onSearchFiles?: (query: string) => void;
-  actions: WorkspaceTools;
+  actions: LauncherActions;
   visible?: boolean;
   children: (tab: T, active: boolean) => ReactNode;
 }
@@ -48,8 +38,8 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
   const [launchError, setLaunchError] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [dockHeight, setDockHeight] = useState(260);
-  const [invalidAddressTab, setInvalidAddressTab] = useState<string | null>(null);
-  const launcherSearch = useRef<HTMLInputElement>(null);
+  const shortcutScope = JSON.stringify([environment?.project.scopeKey, environment?.project.workspaceId, inspector?.sessionId]);
+  const shortcuts = useLauncherShortcuts(shortcutScope);
   const ownPanel = useRef<HTMLElement>(null);
   const panel = panelRef ?? ownPanel;
   const tablist = useRef<HTMLDivElement>(null);
@@ -113,10 +103,6 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
       onSelectTab(id);
       document.getElementById(baseId + "-tab-" + id)?.focus();
     }
-  };
-
-  const launchBrowser = (input: string, tabId: string) => {
-    if (!browser?.open(input)) setInvalidAddressTab(tabId);
   };
 
   return (
@@ -197,50 +183,11 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
                 return Math.max(120, measured + delta);
               })} /> : null}
             {tab.kind === "new" ? active && (
-              <div className="lc-sidebar-launcher">
-                <form className="lc-sidebar-search" onSubmit={(event) => {
-                    event.preventDefault();
-                    const query = new FormData(event.currentTarget).get("query");
-                    if (typeof query !== "string") return;
-                    const value = query.trim();
-                    if (browser && (browser.isAddress(value) || !onSearchFiles)) {
-                      if (value) launchBrowser(value, tab.id);
-                    } else {
-                      onSearchFiles?.(value);
-                    }
-                  }}>
-                    <Search size={15} strokeWidth={1.65} aria-hidden="true" />
-                    <input ref={launcherSearch} type="search" name="query" disabled={!onSearchFiles && !browser}
-                      aria-label={onSearchFiles && browser ? "Search files or enter a URL"
-                        : browser ? "Enter a URL" : "Search workspace files"}
-                      aria-invalid={invalidAddressTab === tab.id}
-                      onChange={() => setInvalidAddressTab(null)}
-                      placeholder={onSearchFiles && browser ? "Search files or enter a URL"
-                        : browser ? "Enter a URL" : "Search workspace files"} />
-                  </form>
-                {invalidAddressTab === tab.id ? <p role="alert" className="text-zinc-400">
-                  Enter an HTTP or HTTPS address.
-                </p> : null}
-                <div className="lc-sidebar-tools" aria-label="Open a workspace tool">
-                  {tools.map(({ id, title, Icon }) => (
-                    <button key={id} type="button" disabled={!actions[id]} onClick={() => {
-                      const input = launcherSearch.current?.value.trim();
-                      if (id === "browser" && browser && input) launchBrowser(input, tab.id);
-                      else actions[id]?.();
-                    }}
-                      title={actions[id] ? undefined : `${title} is unavailable`}>
-                      <Icon size={17} strokeWidth={1.65} aria-hidden="true" />
-                      {title}
-                    </button>
-                  ))}
-                  {environment && <button className="lc-sidebar-environment" type="button" disabled={opening} onClick={() => void openEnvironment()}>
-                    <Settings size={17} strokeWidth={1.65} aria-hidden="true" />
-                    Cloud environment
-                  </button>}
-                </div>
+              <WorkspaceLauncher key={shortcutScope} shortcuts={shortcuts} visible={visible} actions={actions}
+                browser={browser} onSearchFiles={onSearchFiles} environment={environment ? { opening, open: openEnvironment } : undefined}>
                 {launchError && <p role="alert" className="text-zinc-400">{launchError}</p>}
                 {launcherFooter}
-              </div>
+              </WorkspaceLauncher>
             ) : children(tab, active)}
           </div>
         );

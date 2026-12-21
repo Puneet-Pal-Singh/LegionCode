@@ -27,6 +27,7 @@ import {
   type AgentSetupDraft,
   type AgentSetupDraftReader,
 } from "./components/agent/setupDraft";
+import { LocalChatHandoffs } from "./components/layout/LocalChatHandoffs";
 import { TopNavBar } from "./components/layout/TopNavBar";
 import { AuthProvider, useAuth } from "./contexts/AuthContext";
 import {
@@ -35,7 +36,6 @@ import {
 } from "./components/github/GitHubContextProvider";
 import type { Repository } from "./services/GitHubService";
 import * as WorkspaceSelection from "./services/api/workspaceSelection";
-import { Resizer } from "./components/ui/Resizer";
 import { RunContextProvider } from "./hooks/useRunContext";
 import { useProviderStore } from "./hooks/useProviderStore";
 import { useSessionProductMode } from "./components/agent/hooks/useSessionProductMode";
@@ -71,7 +71,6 @@ import {
 } from "@legioncode/sdk";
 import { isSessionPersistenceReady } from "./lib/session-persistence";
 
-const DEFAULT_LEFT_SIDEBAR_WIDTH = 320;
 
 const RepositoryPickerModal = lazy(async () => ({
   default: (await import("./components/github/RepositoryPickerModal")).RepositoryPickerModal,
@@ -445,7 +444,7 @@ function AppContent() {
   const setupSession = useSetupPreferenceScope(
     isAuthenticated ? authenticatedUserId : undefined,
     providerScopeWorkspaceId,
-    sessions.length,
+    Boolean(activeSession),
   );
   const {
     productMode: setupProductMode,
@@ -465,7 +464,6 @@ function AppContent() {
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(() => {
     return localStorage.getItem("legioncode_right_sidebar_open") === "true";
   });
-  const [sidebarWidth, setSidebarWidth] = useState(DEFAULT_LEFT_SIDEBAR_WIDTH);
   const [rightSidebarWidth, setRightSidebarWidth] = useState(
     getInitialRightSidebarWidth,
   );
@@ -564,7 +562,14 @@ function AppContent() {
   }, [isCompact]);
 
   const hasProviderConnection = isAuthenticated && credentials.length > 0;
-  const hasRealSession = sessions.length > 0;
+  const hasRealSession = Boolean(activeSession);
+  const handoffWorkspace = usesSetupScope && selectedWorkspaceId && ownedWorkspaceSelection && !workspaceSelectionIsLoading
+    ? { workspaceId: selectedWorkspaceId, repository: ownedWorkspaceSelection.repository.fullName }
+    : activeSession && sessionWorkspaceContext?.sessionId === activeSession.id &&
+      sessionWorkspaceContext.workspaceStatus === "active" && sessionWorkspaceContext.workspaceId &&
+      sessionWorkspaceContext.repository?.fullName
+      ? { workspaceId: sessionWorkspaceContext.workspaceId, repository: sessionWorkspaceContext.repository.fullName }
+      : null;
   const hasRepoContext =
     Boolean(repo?.full_name) ||
     sessions.some((session) => (session.repository?.trim() ?? "").length > 0);
@@ -724,7 +729,7 @@ function AppContent() {
       setShowRepoPicker(false);
       clearContext();
       try {
-        await createSession("New chat", null);
+        return await createSession("New chat", null);
       } catch (error) {
         console.warn("[session/create] Failed to persist session:", error);
       }
@@ -970,7 +975,6 @@ function AppContent() {
         rightPanelWidth={rightSidebarWidth}
         rightPanelLabel="Right sidebar"
         sidebar={
-          <div className="flex h-full">
             <AgentSidebar
               setupClient={hostedContext?.client ?? null}
               sessions={sessions}
@@ -984,6 +988,7 @@ function AppContent() {
               onCreate={handleNewTask}
               onPin={pinSession}
               onUnpin={unpinSession}
+              onMarkRead={acknowledgeSession}
               onArchive={async (sessionId) => {
                 if (await archiveSession(sessionId)) {
                   retireSessionInitialPrompt(sessionId);
@@ -1008,19 +1013,7 @@ function AppContent() {
                 if (isCompact) setIsSidebarOpen(false);
                 openSettingsDialog(section);
               }}
-              width={isCompact ? Math.min(sidebarWidth, 360) : sidebarWidth}
             />
-            {!isCompact ? (
-              <Resizer
-                side="left"
-                onResize={(delta) =>
-                  setSidebarWidth((prev) =>
-                    Math.max(160, Math.min(520, prev + delta)),
-                  )
-                }
-              />
-            ) : null}
-          </div>
         }
         topBar={
           <>
@@ -1059,6 +1052,30 @@ function AppContent() {
               <button onClick={() => setMissingLinkedChat(false)}>Dismiss</button>
             </div>}
             <TopNavBar
+              handoff={hostedContext && handoffWorkspace && (
+                <LocalChatHandoffs
+                  key={JSON.stringify([hostedContext.userId, handoffWorkspace.workspaceId, activeSessionId])}
+                  client={hostedContext.client}
+                  owner={hostedContext.userId}
+                  {...handoffWorkspace}
+                  startDraft={async context => {
+                    const { workspaceId, repository } = handoffWorkspace;
+                    const sessionId = crypto.randomUUID();
+                    inheritComposerSelection(sessionId, workspaceId);
+                    setSetupDrafts(current => ({ ...current, [sessionId]: { task: context, imageAttachments: [], productMode: "ask_always" } }));
+                    try {
+                      await createSession("New Task", repository, undefined, workspaceId, sessionId);
+                    } catch (error) {
+                      setSetupDrafts(current => {
+                        const next = { ...current };
+                        delete next[sessionId];
+                        return next;
+                      });
+                      throw error;
+                    }
+                  }}
+                />
+              )}
               isRightSidebarOpen={panel.visible}
               onToggleRightSidebar={handleToggleRightSidebar}
               threadTitle={threadTitle}

@@ -49,6 +49,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     input: string; annotationIds: readonly string[]; browserDraft: BrowserDraftBinding;
     moveBrowserDraft: (from: string, to: string) => void }>());
   const submittedOwner = useRef(accountKey);
+  const sectionDraft = useRef<(id: string) => void>(undefined);
+  useEffect(() => { sectionDraft.current = undefined; }, [active, accountKey]);
+  useEffect(() => { if (sessions.selectedSession) sectionDraft.current = undefined; }, [sessions.selectedSession]);
   if (submittedOwner.current !== accountKey) {
     submittedDrafts.current.clear();
     submittedOwner.current = accountKey;
@@ -337,10 +340,17 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           runId: session.threadId || session.lastTerminalTurnId ? runId ?? undefined : undefined,
         } : undefined} className="desktop-workspace-frame" sidebarOpen={active && sidebarOpen}
         onSidebarOpenChange={setSidebarOpen}
-        sidebar={<DesktopProjectSidebar location="cloud" localMachineName={build.machineName} visible={active && sidebarOpen} width={320}
+        sidebar={<DesktopProjectSidebar location="cloud" localMachineName={build.machineName} visible={active && sidebarOpen}
           mutationError={actionError === sessions.error ? undefined : actionError ?? undefined}
           onSelect={(id) => navigate(() => sessions.selectSession(id))}
-          onCreate={binding ? createNewChat : undefined}
+          onCreate={binding ? id => {
+            sectionDraft.current = undefined;
+            createNewChat(id);
+          } : undefined}
+          onCreateInSection={binding ? place => {
+            createNewChat();
+            sectionDraft.current = id => place(id, "hosted");
+          } : undefined}
           onAddWorkspace={binding ? openPicker : undefined} onNewProject={openSources}
           pullRequestUnavailableReason="Open the task to see its pull requests."
           onOpenSettings={(section = "general") => { closeCompactSidebar(); setSettings(section); }}
@@ -459,7 +469,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     if (!project || session || !current.current.active || current.current.welcomeComposerKey !== welcomeComposerKey ||
                       welcomeNavigation.current !== renderedWelcomeNavigation) throw new Error("The Cloud project changed before submission.");
                     rememberDraft(outgoing, annotationIds);
-                    return handoff.submitWelcome(outgoing, selection, project, companion);
+                    return handoff.submitWelcome(outgoing, selection, project, companion, sectionDraft.current);
                   }} />
               </ConversationHero>
             </div>}

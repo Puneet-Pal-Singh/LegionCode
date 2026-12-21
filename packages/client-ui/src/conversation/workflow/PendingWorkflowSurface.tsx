@@ -1,4 +1,4 @@
-import { ThinkingIndicator } from "./ThinkingIndicator.js";
+import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 
 /**
  * Presentation-only acknowledgement shown while the canonical turn scope and
@@ -12,7 +12,7 @@ export function PendingWorkflowSurface() {
       data-testid="pending-workflow"
       className="max-w-full"
     >
-      <ThinkingIndicator />
+      <WorkflowDisclosure segments={[]} turnDiff={null} showThinkingState />
     </section>
   );
 }

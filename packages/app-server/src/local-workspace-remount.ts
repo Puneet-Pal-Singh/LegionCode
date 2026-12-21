@@ -1,4 +1,5 @@
-import { lstat } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
 import type { LocalFilesystemWorkspaceIdentity, StoredLocalWorkspaceGrant } from "@repo/event-store/local";
 import { parseNativeGitMetadataIdentity } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 
@@ -24,11 +25,28 @@ export function onProfileVolume(grant: Grant, device: string): boolean {
 
 // This only derives the expected identity. The caller must still compare the
 // entire receipt against the held directory before committing the new device.
-export function remountCandidate(grant: Grant, profile: LocalFilesystemWorkspaceIdentity): Grant | undefined {
+export async function remountCandidate(
+  grant: Grant, profile: LocalFilesystemWorkspaceIdentity, legacyMismatch: boolean,
+): Promise<Grant | undefined> {
   const previous = grant.profileAnchor;
-  if (!previous || grant.grant.readiness !== "ready" || previous.device === profile.device ||
-      previous.inode !== profile.inode || previous.birthtimeNs !== profile.birthtimeNs ||
-      !onProfileVolume(grant, previous.device)) return;
+  if (previous) {
+    if (grant.grant.readiness !== "ready" || previous.device === profile.device ||
+        previous.inode !== profile.inode || previous.birthtimeNs !== profile.birthtimeNs ||
+        !onProfileVolume(grant, previous.device)) return;
+  } else {
+    // Before profile anchors, only Git receipts carry independent birth and
+    // inode evidence for both the root and Git metadata. Restrict migration to
+    // the user's home on the system data volume, never a removable volume.
+    if (process.platform !== "darwin" || grant.version !== 2 ||
+        (grant.grant.readiness !== "ready" && !legacyMismatch)) return;
+    const device = parseNativeGitMetadataIdentity(grant.gitMetadataIdentity).split(":")[1];
+    if (!device || device === "0" || !onProfileVolume(grant, device) ||
+        (device === profile.device && grant.grant.readiness !== "ready")) return;
+    const home = await realpath(homedir());
+    if (!grant.path.startsWith(home + "/")) return;
+    const data = await lstat("/System/Volumes/Data", { bigint: true });
+    if (!data.isDirectory() || data.dev.toString(16) !== profile.device) return;
+  }
   if (grant.version === 3) return { ...grant, profileAnchor: profile,
     filesystemIdentity: { ...grant.filesystemIdentity, device: profile.device } };
   const parts = grant.gitMetadataIdentity.split(":");

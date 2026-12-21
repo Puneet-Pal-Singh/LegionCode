@@ -30,9 +30,13 @@ Local work is free. If Desktop finds an older profile, you can associate it with
 
 Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Desktop groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
 
+Drag the right edge of **Projects** to resize the sidebar. Double-click the divider to reset it, or focus it and use the arrow keys. Hover over a project to see its location and chat counts. The pencil starts a chat. Open **…** to pin the project, edit its displayed name, mark chats as read or archive inactive, unpinned chats. Desktop display names stay on this device. **Reveal in Finder** opens the verified local folder.
+
 Web uses the browser’s default scale at 100% zoom. Desktop uses a more compact layout at 100%. On Desktop, press **⌘+** or **⌘−** to zoom in or out. Use **⌘0** or choose **Reset** in the top-right zoom controls to return to 100%. Choose **110%** for the previous Desktop size. On Windows and Linux, use **Ctrl** in place of **⌘**.
 
 Open **New tab** in the right sidebar for **Browser**, **Terminal**, **Files** and **Changes**. Cloud projects also have **Cloud environment**. The embedded browser runs in Desktop. Split terminals require an open local project in Desktop.
+
+On **New tab**, open **…** beside **Open** to pin or hide shortcuts, add a named HTTP or HTTPS page, or reset the shortcuts. Custom pages and hidden shortcuts last for the current panel session. Web opens pages in a new browser tab.
 
 In **Files**, select **Show Markdown source** (`</>`) to see the code and use the book icon to return to the preview. Hover over a blue link or focus it to see the destination. The toolbar also lets you copy paths and text or wrap source lines.
 
@@ -48,7 +52,11 @@ During a local server restart, saved chats stay visible. Wait for Desktop to rec
 
 If a folder fails to open, Desktop shows one notification. Use **Choose folder** to try again or dismiss it to stay in your chat. Desktop checks that it can still access the original project before resuming commands.
 
-If Desktop asks you to reconnect a saved chat, select **Choose folder** and open the original project folder. An older disconnected project may need this once. If macOS renumbers a mounted volume, Desktop can reconnect a project on the same volume as its profile after verifying the profile, folder and Git metadata. You can pin or archive a saved local chat from the sidebar without reopening its folder. To restore a chat, go to **Settings → Archived chats** and choose **Unarchive**.
+Connect a local repository once. Desktop checks saved folders on startup. If macOS renumbers the system volume, Desktop can restore older connections in your home directory when the original folder and Git metadata still match. If the folder is unavailable or Desktop cannot verify it, use **Choose folder** to select the original project. You can pin or archive a saved local chat from the sidebar without reopening its folder. To restore a chat, go to **Settings → Archived chats** and choose **Unarchive**.
+
+Use the pencil beside a section name to start a chat in that section, even when it is collapsed. Open **… → Move to section** on a chat or project to choose a section or create one. Choose **Remove from section** to return it to its original group. Drag a section heading or chat to the blue line to move it. Moving a chat keeps its original project. For keyboard control, focus the heading or chat, press **Option+Space** or **Alt+Space**, then use the up and down arrows. Press **Enter** to drop or **Escape** to cancel.
+
+Section names and order, Cloud chat placements and linked repository placements and pins sync between Web and Desktop. Local chat and unlinked folder placements stay on this device.
 
 In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Hover over a chat to see its age, location and pull requests. Open Search in the sidebar header with **⌘K** or **Ctrl+K**. Web starts with Chats and Desktop starts with All. Search chat titles and project names, open settings or run an action. Use the arrow keys and Enter to select a result, or Escape to close.
 
@@ -72,11 +80,13 @@ In **Changes**, **Latest turn** shows the primary repository’s saved turn diff
 
 Open the environment summary and select a repository under **Changes** to compare its files since checkout or view uncommitted changes. Use the same search, file tree, and split view as on Desktop. **Desktop** opens the graphical session when the checkout allows it. An isolated setup preview is temporary. Choose **Take over** to send input and **Return control** when finished. Taking control of the display does not pause terminal commands.
 
-In a local Desktop chat, send **move this task to cloud** on its own. Review the selected history and next request, then choose **Open Cloud draft**. Check the project, branch, environment and model before sending. The original chat, files and uncommitted changes stay on this computer. A nonempty destination draft is preserved.
+In a local Desktop chat, send **move this task to cloud** on its own. Review the selected history and next request, then choose **Continue in Cloud**. Check the project, branch, environment and model before sending. The original chat, files and uncommitted changes stay on this computer. A nonempty destination draft is preserved.
 
 Send **use more cloud agents** in a local chat to review two assignments. The second defaults to a read-only review. Edit either request, then choose **Review two Cloud chats**. Check the Cloud settings and choose **Start two Cloud chats**. The second chat starts after the first submission is confirmed. Switching projects before confirmation interrupts the launch. Both use the selected provider and can incur usage charges.
 
-For a manual transfer in either direction, type `/handoff`, review the history and insert it into an empty draft in the linked project.
+On Desktop, select **Handoff** or type `/handoff`. Review the history, choose **Continue in Cloud** or **Continue on this computer**, then insert it into an empty draft in the linked project. Add your next request and send when ready.
+
+To continue from Web, open **Share a read-only copy on Web** in the Desktop handoff. Check the selected text for private information, then choose **Save read-only copy**. Only the displayed user and assistant text is shared with your account in that project. On Web, open **Handoff** in the same project to read a copy, remove it, or choose **Continue in Cloud** to prepare a new draft. Each project supports up to ten copies. Removing a copy leaves the original chat and any new drafts intact.
 
 When you choose a model in a Cloud chat, Web and Desktop remember it for new chats in that workspace. A chat with its own selection keeps it. Local model choices stay on this computer.
 
@@ -87,6 +97,10 @@ On Web and Desktop, choose **+** in the model picker to open **Settings → Prov
 To reuse a device key, open the intended Cloud project on Desktop. In **Settings → Providers → Saved on this device**, choose **Use in Cloud** for that provider. This saves an encrypted copy for Cloud agents and keeps the original on your device. Open the same project on Web and reopen the model picker to check the connection. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. Opening an older chat does not change the default model for new chats.
 
 In LegionCode Native, **Ask for approval** prompts before file edits and commands. **Approve for me** automatically accepts small, exact replacements in selected source and documentation files. It uses path, size and text rules that can miss unsafe code. Commands, whole-file writes and edits outside these rules still prompt. **Full access** allows both automatically, including commands that may access files outside the project on your Mac. All three let the agent read project files and inspect Git status and diffs without prompting. For supported local actions, open the menu beside **Allow once** to allow matching requests in this chat. Dedicated web search and MCP calls still ask. Plan mode remains read-only.
+
+To run Cloud tasks in parallel on Web, open a browser tab for each task and click the pencil beside the project in each tab. Reloading a tab restores its selected chat. A fresh tab skips other tabs’ empty drafts when choosing a conversation.
+
+During a turn, **Thinking** updates in place with the current activity. Expand the row to inspect tool calls. Hover over a file name to see its path. After the turn, expand **Worked for** to review the activity.
 
 A failed read or invalid tool input appears in the workflow and the model can continue with another action. When the agent asks for a decision, choose an option, type a reply, or skip an optional question. Answering a question never grants tool permissions.
 
@@ -120,6 +134,8 @@ Use **Git & worktrees** to connect or disconnect GitHub repository access separa
 ### Run from source
 
 Local development is being stabilized. See the [local development guide](https://legioncode.dev/docs/local-development/) for prerequisites, environment variables, Cloudflare bindings, and verification steps.
+
+To use the development account and Cloud services, run `LEGIONCODE_DESKTOP_HOSTED_TARGET=development corepack pnpm --filter @legioncode/desktop dev`. For a workspace build, set the same variable when running `corepack pnpm build`. Desktop selects its account storage and endpoints at build time. The default is production. Changing the variable when launching an already compiled app has no effect.
 
 ### Desktop integrations
 

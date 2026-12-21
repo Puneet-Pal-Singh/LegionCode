@@ -1,3 +1,4 @@
+import { useNavigationWidth } from "./NavigationDivider.js";
 import { EnvironmentTabContext, useEnvironmentController } from "./EnvironmentTabContext.js";
 import type { EnvironmentProject } from "./CloudEnvironments.js";
 import { InspectionContext, useCloudInspection, type CheckoutInspector } from "./CloudInspection.js";
@@ -130,6 +131,7 @@ export function WorkspaceFrame({
     inspection.dismiss();
     onShowRightPanel();
   }));
+  const navigation = useNavigationWidth(isSidebarOpen && !isCompact);
   const isModalOpen = isCompact && isSidebarOpen;
   const panelStyle: (CSSProperties & { "--lc-workspace-panel-width"?: string }) | undefined =
     rightPanelWidth === undefined ? undefined : { "--lc-workspace-panel-width": `${rightPanelWidth}px` };
@@ -142,6 +144,7 @@ export function WorkspaceFrame({
       <div
         ref={sidebarRef}
         className={`lc-workspace-sidebar${isSidebarOpen ? " lc-workspace-sidebar-open" : ""}`}
+        style={{ width: isCompact ? 320 : navigation.width }}
         data-testid="workspace-sidebar"
         role={isModalOpen ? "dialog" : undefined}
         aria-label={isModalOpen ? "Workspace navigation" : undefined}
@@ -149,6 +152,7 @@ export function WorkspaceFrame({
         tabIndex={isModalOpen ? -1 : undefined}
       >
         {sidebar}
+        {navigation.divider}
       </div>
       {isModalOpen ? (
         <button

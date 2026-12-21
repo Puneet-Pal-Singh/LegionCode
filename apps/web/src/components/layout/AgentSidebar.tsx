@@ -19,9 +19,10 @@ interface AgentSidebarProps {
   activeSessionId: string | null;
   hydrationStatus?: SessionHydrationStatus;
   onSelect: (id: string) => void;
-  onCreate: (repo?: string) => void;
-  onPin?: (id: string) => void | Promise<void>;
-  onUnpin?: (id: string) => void | Promise<void>;
+  onCreate: (repo?: string) => Promise<string | undefined>;
+  onPin?: (id: string, source?: "drop") => void | Promise<void>;
+  onUnpin?: (id: string, source?: "drop") => void | Promise<void>;
+  onMarkRead: (id: string) => Promise<void>;
   onArchive: (id: string) => void | Promise<void>;
   onUnarchive?: (id: string) => void | Promise<void>;
   onActivityReview?: ThreadSidebarProps["onActivityReview"];
@@ -34,7 +35,6 @@ interface AgentSidebarProps {
   pullRequestsBySessionId?: ReadonlyMap<string, HostedSessionPullRequestsResponse>;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
   onPreviewSelectionChange?: (selectionId: string | null) => void;
-  width?: number;
 }
 
 export function AgentSidebar({
@@ -50,6 +50,7 @@ export function AgentSidebar({
   onCreate,
   onPin,
   onUnpin,
+  onMarkRead,
   onArchive,
   onUnarchive,
   onActivityReview,
@@ -62,7 +63,6 @@ export function AgentSidebar({
   pullRequestsBySessionId,
   onVisibleSelectionChange,
   onPreviewSelectionChange,
-  width = 280,
 }: AgentSidebarProps): React.ReactElement {
   const setupChatIds = useSetupChatIds(setupClient, sessions);
   const chatLinks = useMemo(() => new Map(sessions.map(session => [session.id, privateChatLink(session)])), [sessions]);
@@ -105,6 +105,11 @@ export function AgentSidebar({
             : workspaceSelectionId,
         )
       }
+      onCreateInSection={async place => {
+        const id = await onCreate();
+        if (!id) throw new Error("Chat creation was not confirmed.");
+        place(id, "hosted");
+      }}
       onAddWorkspace={onAddRepository}
       canManageWorkspace={(workspaceSelectionId) =>
         workspaceSelectionId !== PROJECTLESS_SELECTION_ID
@@ -123,6 +128,7 @@ export function AgentSidebar({
             }
           : undefined
       }
+      onMarkRead={onMarkRead}
       onArchive={(selectionId) => onArchive(selectionId)}
       onPin={onPin}
       onUnpin={onUnpin}
@@ -133,7 +139,6 @@ export function AgentSidebar({
       onPreviewSelectionChange={onPreviewSelectionChange}
       onClose={onClose}
       onOpenSettings={onOpenSettings}
-      width={width}
     />
   );
 }

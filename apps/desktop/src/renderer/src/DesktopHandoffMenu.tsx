@@ -1,5 +1,5 @@
 import { composerWorkspaceChipClass, useOutsideDismiss, useViewportPopoverPosition } from "@legioncode/client-ui";
-import { ChevronUp, Cloud, Folder, LaptopMinimal } from "lucide-react";
+import { ArrowRightLeft, ChevronUp, Cloud, Folder, LaptopMinimal } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -14,7 +14,11 @@ export function DesktopHandoffMenu({ machineName, onReview }: { machineName?: st
   const Icon = machineName ? LaptopMinimal : Cloud;
   const Target = machineName ? Cloud : Folder;
   const label = machineName ?? "Cloud";
-  return <div ref={root} className="inline-flex max-w-full">
+  return <div ref={root} className="inline-flex max-w-full items-center gap-1">
+    <button type="button" className={composerWorkspaceChipClass} onClick={onReview}
+      title={machineName ? "Continue in Cloud" : "Continue on this computer"}>
+      <ArrowRightLeft size={15} aria-hidden="true" />Handoff
+    </button>
     <button ref={trigger} type="button" className={composerWorkspaceChipClass} aria-haspopup="dialog"
       aria-expanded={open} onClick={() => setOpen(!open)}>
       <Icon size={15} /><span className="truncate">{label}</span><ChevronUp size={13} />

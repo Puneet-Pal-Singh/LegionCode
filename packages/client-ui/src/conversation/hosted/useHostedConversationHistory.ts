@@ -124,6 +124,14 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
       }))].reverse();
       const completed = settledTurnCache(identity.client, identity.key);
       const projections: Record<string, LifecycleProjection> = {};
+      // Show a previously settled turn during replay only after the fresh
+      // workspace, history and attempt all agree. Replay still owns mutations.
+      if (scope && scope.turnId === identity.terminalTurnIdAtOpen &&
+          turns.some(turn => turn.turnId === scope.turnId)) {
+        const saved = completed.read(TurnIdSchema.parse(scope.turnId));
+        if (saved?.runtimeAttempt?.threadId === scope.threadId &&
+            saved.runtimeAttempt.runAttemptId === scope.runAttemptId) projections[scope.turnId] = saved;
+      }
       const pending = turnIds.filter((id) => {
         const saved = completed.read(id);
         if (!saved || (context.threadId && saved.runtimeAttempt?.threadId !== context.threadId)) return true;

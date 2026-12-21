@@ -84,7 +84,7 @@ export const HostedRequestResultSchema: z.ZodType<HostedRequestResult, z.ZodType
 ]);
 
 const HOSTED_METHODS: ReadonlySet<AppServerRequest["method"]> = new Set([
-  "initialize", "session/history", "session/list", "session/create", "session/rename",
+  "initialize", "sidebar/preferences", "handoff/reviewed", "session/history", "session/list", "session/create", "session/rename",
   "session/pin", "session/unpin", "session/archive", "session/unarchive", "session/delete",
   "session/archived", "session/readReceipt", "session/activityReview", "session/workspaceContext", "session/pullRequests",
   "turn/reserve", "turn/submit", "turn/scope", "turn/interrupt", "turn/steer", "turn/resume",

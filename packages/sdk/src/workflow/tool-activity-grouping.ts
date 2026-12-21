@@ -69,6 +69,14 @@ export function groupToolActivity(
     if (isRequestItem(item)) {
       flush();
       segments.push(createStandaloneSegment(item));
+    } else if (item.kind === "reasoning") {
+      // Public progress updates rename the surrounding tools, including on replay.
+      // An empty or partial update must not split the group or erase its title.
+      const heading = summaryLine(item.safeSummary);
+      if (heading && heading !== "Thinking") {
+        first ??= item;
+        reasoning = item;
+      }
     } else if (item.kind === "plan") {
       if ((item.status === "active" || item.status === "completed") &&
           (item.safeSummary?.trim() || item.text.trim())) {
@@ -82,7 +90,7 @@ export function groupToolActivity(
       children.push(item);
     } else {
       flush();
-      if (item.kind === "commentary" || item.kind === "reasoning" || HARD_BOUNDARY_KINDS.has(item.kind)) {
+      if (item.kind === "commentary" || HARD_BOUNDARY_KINDS.has(item.kind)) {
         segments.push(createStandaloneSegment(item));
       }
     }
@@ -195,6 +203,15 @@ function deriveFamilyLabels(children: readonly WorkflowItem[]): readonly string[
   return [...labels];
 }
 
+// These native reads use Git in the checkout. Keep their structured results
+// and permission model, but count them alongside other commands in the timeline.
+export function checkoutGitCommand(item: WorkflowItem): string | null {
+  if (item.toolFamily !== "git") return null;
+  if (item.toolName === "git_status") return "git status";
+  if (item.toolName === "git_diff") return "git diff";
+  return null;
+}
+
 function getItemFamilyLabel(item: WorkflowItem): string {
   switch (item.kind) {
     case "context_compaction":
@@ -207,6 +224,7 @@ function getItemFamilyLabel(item: WorkflowItem): string {
   if (isToolItem(item) && item.status !== "completed" && item.status !== "active") return item.status;
   if (item.toolName === "multi_edit") return "multi_edit";
   if (toolIntegrationName(item)) return "integration";
+  if (checkoutGitCommand(item)) return "shell";
   if (item.toolName === "list_files") return "list";
   return item.toolFamily ?? "tool calls";
 }
@@ -217,6 +235,13 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
   if (heading && heading !== "Thinking") return heading;
   if (segment.isActive) {
     const activeTool = segment.children.find(isActiveToolItem);
+    if (activeTool && getItemFamilyLabel(activeTool) === "shell") {
+      // Keep command text in the expandable rows. Count only commands still running.
+      const count = segment.children.filter(item =>
+        isActiveToolItem(item) && getItemFamilyLabel(item) === "shell",
+      ).length;
+      return count === 1 ? "Running a command" : `Running ${count} commands`;
+    }
     const activeToolTitle = visibleActivityTitle(activeTool);
     if (activeToolTitle) {
       return activeToolTitle;
@@ -313,19 +338,20 @@ export function buildActiveWorkflowTrace(
     };
   }
 
-  // A generic waiting indicator must not swallow the last completed group.
-  const current = segments.at(-1);
-  const standalone = current?.children.length === 1 && current.children[0]?.kind === "reasoning"
-    ? current.children[0] : null;
-  const summary = standalone
-    ? summaryLine(standalone.safeSummary ?? "")
-    : current?.reasoning && visibleReasoningTitle(current.reasoning, false);
-  const hasHeading = summary && summary !== "Thinking";
+  // Tool completion does not end the activity. Keep the same disclosure
+  // (including its children) until commentary, an answer or a hard boundary.
+  let heading: string | null = null;
+  let latestTools: ToolActivitySegment | undefined;
+  for (const segment of traceSegments) {
+    if (segment.children.some(isToolItem)) latestTools = segment;
+    const summary = visibleReasoningTitle(segment.reasoning, false);
+    if (summary && summary !== "Thinking") heading = summary;
+  }
   return {
     state: "thinking",
-    title: summary || "Thinking",
-    children: hasHeading ? children : [],
-    consumedSegmentKeys: standalone && summary && current ? [current.key] : hasHeading ? consumedSegmentKeys : [],
+    title: heading ?? (latestTools ? buildSegmentTitle(latestTools) : "Thinking"),
+    children,
+    consumedSegmentKeys,
   };
 }
 
@@ -337,7 +363,7 @@ function collectCurrentTraceSegments(
     const segment = segments[index]!;
     if (
       segment.children.some(
-        (item) => item.kind === "commentary" || item.kind === "reasoning",
+        (item) => item.kind === "commentary",
       )
     ) {
       break;
@@ -366,9 +392,8 @@ function collectCurrentTraceSegments(
  * Returns the short, user-visible status for a workflow segment.
  *
  * Only display-safe lifecycle fields are considered here. In particular, the
- * projection never turns private reasoning into a status title. Active tool
- * display data wins while a command is running; the already-visible reasoning
- * or plan summary remains as the stable fallback between tool calls.
+ * projection never turns private reasoning into a status title. Tool display
+ * data supplies a fallback when there is no public progress heading.
  */
 function visibleActivityTitle(item: WorkflowItem | undefined): string | null {
   if (!item) return null;
@@ -387,7 +412,7 @@ function visibleReasoningTitle(
 ): string | null {
   if (!item) return null;
   const visibleTitle = summaryLine(
-    item.safeSummary ?? item.text ?? item.detail,
+    item.kind === "reasoning" ? item.safeSummary : item.safeSummary ?? item.text ?? item.detail,
   );
   if (visibleTitle) return visibleTitle;
   return useFallback ? "Thinking" : null;
@@ -440,11 +465,6 @@ function structuredToolActivityTitle(item: WorkflowItem): string | null {
       return formatToolTarget(
         editActivityVerb(active, item.editChange),
         item.filePath ?? inputTarget ?? displayTarget ?? toolTarget,
-      );
-    case "shell":
-      return formatToolTarget(
-        active ? "Running" : "Ran",
-        item.command ?? inputTarget ?? displayTarget ?? toolTarget,
       );
     case "git":
       return formatToolTarget(

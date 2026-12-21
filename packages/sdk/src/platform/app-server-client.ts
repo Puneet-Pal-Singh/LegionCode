@@ -5,7 +5,7 @@ import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, Harness
 import { HarnessGenerateRequestSchema, type HarnessGenerateRequest, type HarnessGenerateResponse } from "@repo/platform-protocol";
 import { HarnessOpenCodeGoQuotaRequestSchema, type HarnessOpenCodeGoQuotaRequest, type HarnessOpenCodeGoQuotaResponse } from "@repo/platform-protocol";
 import { InspectionParamsSchema, CheckoutListFilesParamsSchema, CheckoutReadParamsSchema } from "@legioncode/app-server/protocol";
-import type { CheckoutListFilesResult, CheckoutReadFileResult } from "@legioncode/app-server/protocol";
+import type { ReviewedHandoffResult, SidebarResult, CheckoutListFilesResult, CheckoutReadFileResult } from "@legioncode/app-server/protocol";
 import type { BYOKPreference, BYOKPreferencesUpdateRequest, BYOKResolution, BYOKResolveRequest } from "@repo/shared-types";
 import type { DiffContent, GitBranchMutationResult, GitMutationErrorCode, GitMutationErrorMetadata, GitPullRequestMutationResult, GitPushMutationResult, GitStatusResponse } from "@repo/shared-types";
 import type { BYOKCredential, BYOKCredentialConnectRequest, BYOKCredentialUpdateRequest, BYOKCredentialValidateRequest, BYOKCredentialValidateResponse } from "@repo/shared-types";
@@ -239,6 +239,8 @@ export type AppServerClient = {
   initialize(
     requestedCapabilities?: readonly string[],
   ): Promise<AppServerInitializeResponse>;
+  sidebarPreferences(params: Extract<AppServerRequest, { method: "sidebar/preferences" }>["params"]): Promise<SidebarResult>;
+  reviewedHandoffs(params: Extract<AppServerRequest, { method: "handoff/reviewed" }>["params"]): Promise<ReviewedHandoffResult>;
   listSessions(params?: { includeActivity?: boolean }): Promise<HostedSession[]>;
   listArchivedSessions(): Promise<HostedSession[]>;
   getSessionWorkspaceContext(sessionId: string, runId?: string, signal?: AbortSignal): Promise<HostedSessionWorkspaceContext>;
@@ -439,6 +441,12 @@ export function createAppServerClient(
       }, AppServerResultSchemas.initialize);
       return result;
     },
+    sidebarPreferences: params => request(options, {
+      method: "sidebar/preferences", params,
+    }, AppServerResultSchemas["sidebar/preferences"]),
+    reviewedHandoffs: params => request(options, {
+      method: "handoff/reviewed", params,
+    }, AppServerResultSchemas["handoff/reviewed"]),
     listSessions: async (params) => {
       const list = (includeActivity: boolean) => request(options, {
         method: "session/list", params: includeActivity ? { includeActivity } : {},

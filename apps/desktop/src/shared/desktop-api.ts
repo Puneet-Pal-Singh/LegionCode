@@ -29,6 +29,9 @@ export const BUILD_INFO_CHANNEL = "desktop:get-build-info";
 export const ENVIRONMENT_SNAPSHOT_CHANNEL = "desktop:get-environment";
 export const ENVIRONMENT_STATUS_CHANNEL = "desktop:environment-status";
 export const ENVIRONMENT_RESTART_CHANNEL = "desktop:restart-environment";
+export const PROJECT_DISPLAY_PATH_CHANNEL = "desktop:project-display-path";
+export const ProjectDisplayId = WorkspaceIdSchema;
+export const ProjectDisplayPath = z.string().min(1).max(4096).regex(/^[^\x00-\x1f\x7f]+$/u);
 export const WORKSPACE_OPEN_FILE_CHANNEL = "desktop:open-workspace-file";
 export const DesktopOpenWorkspacePathSchema = LocalWorkspaceReadFileParamsSchema.extend({
   path: z.union([LocalWorkspaceReadFileParamsSchema.shape.path, z.literal(".")]),
@@ -198,6 +201,7 @@ export type DesktopApi = {
   ): () => void;
   restartEnvironment(): Promise<void>;
   onOpenWorkspaceRequested(listener: () => void): () => void;
+  projectDisplayPath(workspaceId: z.infer<typeof ProjectDisplayId>): Promise<string>;
   openWorkspaceFile(command: DesktopOpenWorkspaceFile): Promise<void>;
   openFileCopy(command: DesktopOpenFileCopy): Promise<DesktopOpenFileCopyResult>;
   pickWorkspace(request?: WorkspacePickRequest): Promise<WorkspaceSelection | null>;

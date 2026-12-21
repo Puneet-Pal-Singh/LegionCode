@@ -9,13 +9,13 @@ import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
 import {
   formatTurnDuration,
   resolveWorkflowTitle,
-  useWorkflowClock,
 } from "./workflowPresentation.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
 interface CanonicalWorkflowSurfaceProps {
   projection: TurnWorkflowProjection;
   activityStart?: number;
+  live: boolean;
   imageActivity?: ReactNode;
   onArtifactOpen?: ArtifactOpenHandler;
 }
@@ -23,6 +23,7 @@ interface CanonicalWorkflowSurfaceProps {
 export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   projection,
   activityStart = 0,
+  live,
   imageActivity,
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
@@ -35,24 +36,23 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const hasTools = activity.some(segment => segment.children.some(item =>
     item.kind === "tool_call" || item.kind === "command_execution" || item.kind === "file_change" ||
     item.kind === "user_input_request" || item.kind === "approval_request"));
-  const showSummary = hasTools || Boolean(terminal && terminal.state !== "completed");
-  const now = useWorkflowClock(!hasTools || Boolean(terminal));
+  const showSummary = Boolean(terminal && (hasTools || terminal.state !== "completed"));
   const showActivity = !showSummary || !terminal || expanded;
   // Answered questions remain in chat. Only offer a toggle for rows it can hide.
   const answers = useMemo(() => activity.filter(segment => segment.children.length === 1 &&
     segment.children[0]?.kind === "user_input_request" && segment.children[0].request?.state === "answered"),
     [activity]);
   const segments = showActivity ? activity : answers;
-  const showLive = hasTools && !terminal && !projection.assistantText.trim() &&
+  const showLive = live && !terminal &&
     !segments.some(segment => segment.children[0]?.kind === "context_compaction" && segment.children[0].status === "active");
   const duration = formatTurnDuration(
     projection.startedAt,
     projection.settledAt,
-    now,
+    Date.now(),
   );
-  const title = resolveWorkflowTitle(projection, segments, duration);
+  const title = resolveWorkflowTitle(projection, duration);
 
-  if (!showSummary && !imageActivity && !segments.length) return null;
+  if (!showLive && !showSummary && !imageActivity && !segments.length) return null;
 
   return (
     <section
@@ -73,6 +73,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
       {showLive || segments.length > 0 ? (
         <WorkflowDisclosure
           showThinkingState={showLive}
+          streamingAnswer={Boolean(projection.assistantText.trim())}
           segments={segments}
           turnDiff={projection.turnDiff}
           onArtifactOpen={onArtifactOpen}

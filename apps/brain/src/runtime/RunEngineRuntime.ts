@@ -48,6 +48,7 @@ import { RunExecutionLock } from "./RunExecutionLock";
 import { retainNativeAttempt } from "./RetainedNativeAttempt";
 import { runEngineJsonResponse, withRunEngineHeaders } from "./RunEngineHttpResponse";
 import { ThreadInputCommandService } from "../services/thread-inputs/ThreadInputCommandService";
+import { QueueCapacityWakeup } from "../services/thread-inputs/QueueCapacityWakeup";
 import { reportBrainError } from "../core/observability/BrainErrorReporter";
 
 const ScopeIdSchema = z
@@ -81,6 +82,7 @@ export class RunEngineRuntime extends DurableObject {
   private readonly threadInputRegistry = new InMemoryRunThreadInputRegistry();
 
   private readonly requestHandler: RunEngineRequestHandler;
+  private readonly threadInputs: ThreadInputCommandService;
   private readonly ready: Promise<void>;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -88,7 +90,18 @@ export class RunEngineRuntime extends DurableObject {
     // One handler owns the existing durable scope codec throughout this DO
     // activation, including interleaved Stop and execute requests.
     this.requestHandler = this.createRequestHandler();
+    this.threadInputs = new ThreadInputCommandService(env, new QueueCapacityWakeup(ctx.storage));
     this.ready = ctx.blockConcurrencyWhile(() => this.requestHandler.reconcileRuntimeClaims());
+  }
+
+  async alarm(): Promise<void> {
+    await this.ready;
+    const request = new Request("https://run-engine/thread/inputs/retry");
+    try {
+      await this.threadInputs.retryCapacityBlockedHead(request);
+    } catch (error) {
+      reportBrainError(this.env as Env, { request, operation: "run.engine.queue-capacity", error });
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -111,7 +124,7 @@ export class RunEngineRuntime extends DurableObject {
               "X-Run-Id": admission.runId, "X-Thread-Id": admission.threadId,
               "X-Turn-Id": admission.turnId, "X-Run-Attempt-Id": admission.runAttemptId,
           }),
-        settled: (attempt, disposition) => new ThreadInputCommandService(env).onNativeAttemptSettled(request, attempt, disposition),
+        settled: (attempt, disposition) => this.threadInputs.onNativeAttemptSettled(request, attempt, disposition),
         reportError: error => reportBrainError(env, { request, operation: "run.engine.retained-attempt", error }),
       });
     }

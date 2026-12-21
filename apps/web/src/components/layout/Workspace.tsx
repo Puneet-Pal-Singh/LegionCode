@@ -1,3 +1,4 @@
+import { sandboxCapacityNotice } from "../../lib/provider-recovery";
 import { WorkspaceSummaryLayout } from "@legioncode/client-ui";
 import {
   useRef,
@@ -542,7 +543,9 @@ export function Workspace({
                 className="flex items-center justify-between gap-3 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-sm text-amber-100"
               >
                 <span>
-                  Delivery is unconfirmed. Your message is saved in this tab.
+                  {sandboxCapacityNotice(chatError)
+                    ? "Your message is saved in this tab. Retry after the indicated wait."
+                    : "Delivery is unconfirmed. Your message is saved in this tab."}
                 </span>
                 <button
                   type="button"

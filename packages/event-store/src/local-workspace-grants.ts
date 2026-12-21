@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { WorkspaceIdSchema, type WorkspaceId } from "@repo/platform-protocol";
 import { LocalWorkspaceProjectRecords } from "./local-workspace-projects.js";
 import { LocalPersistenceError } from "./errors.js";
-import { parseStoredGrant, type StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
+import { isLegacyGitMismatch, parseStoredGrant, type StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
 
 const SELECTION_KEY = "selected_workspace_id_v1";
 
@@ -39,8 +39,14 @@ export class LocalWorkspaceGrantRecords {
         if (!select && isDeepStrictEqual(current, parsed)) return;
         if (parsed.version !== remounted.version || parsed.grant.readiness !== "ready" ||
             parsed.path !== remounted.path || !isDeepStrictEqual(current, remounted)) throw corrupt();
-        if (!select && (remounted.grant.readiness !== "ready" || !remounted.profileAnchor ||
-            !isDeepStrictEqual(parsed.grant, remounted.grant))) throw corrupt();
+        if (!select) {
+          const legacy = process.platform === "darwin" && parsed.version === 2 && !remounted.profileAnchor;
+          if (!parsed.profileAnchor || (!legacy && !remounted.profileAnchor)) throw corrupt();
+          if (legacy && isLegacyGitMismatch(remounted)) {
+            if (parsed.grant.grantedAt !== remounted.grant.grantedAt || parsed.grant.displayName !== remounted.grant.displayName ||
+                parsed.grant.reason !== null || !isDeepStrictEqual(parsed.grant.capabilities, ["filesystem", "git"])) throw corrupt();
+          } else if (!isDeepStrictEqual(parsed.grant, remounted.grant)) throw corrupt();
+        }
       }
       // One physical repository cannot acquire two independent grant identities.
       for (const existing of this.list()) {

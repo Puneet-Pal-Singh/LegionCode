@@ -495,9 +495,14 @@ function appendReasoningText(
   event: LifecycleEvent,
 ): TurnWorkflowProjection {
   const payload = readPayload(event);
-  return payload.displaySafe === true
-    ? appendItemText(projection, requireItemId(event), readTextPayload(payload))
-    : projection;
+  if (payload.displaySafe !== true) return projection;
+  const delta = readTextPayload(payload);
+  if (!delta) return projection;
+  return updateItem(projection, requireItemId(event), item => ({
+    ...item,
+    text: item.text + delta,
+    safeSummary: (item.safeSummary ?? "") + delta,
+  }));
 }
 
 function updatePlanItem(
@@ -733,7 +738,8 @@ function readToolFamily(payload: Record<string, unknown>): string | null {
   const display = readRecord(payload.display);
   return (
     readBoundedString(payload.toolFamily, 80) ??
-    readBoundedString(display?.family, 80)
+    readBoundedString(display?.family, 80) ??
+    (payload.kind === "command_execution" ? "shell" : null)
   );
 }
 

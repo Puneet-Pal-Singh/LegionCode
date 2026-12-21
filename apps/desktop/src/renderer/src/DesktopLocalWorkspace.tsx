@@ -192,6 +192,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const workspacePickerActive = useRef(false);
   const emptyDraftRequest = useRef<string | null>(null);
   const creatingThread = useRef(false);
+  const sectionDraft = useRef<(id: string) => void>(undefined);
+  useEffect(() => { sectionDraft.current = undefined; }, [active, navigation.cloud.accountKey]);
   const [pendingThreadSelections, setPendingThreadSelections] = useState(0);
   const [newDraftRequested, setNewDraftRequested] = useState(false);
   const drafts = useDesktopComposerDraft();
@@ -485,6 +487,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   async function createThread(title?: string, fromUnboundDraft = false, granted = workspace): Promise<void> {
     if (!appServerClient || !sdkReady || granted?.readiness !== "ready" || creatingThread.current) return;
     creatingThread.current = true;
+    const place = sectionDraft.current;
+    sectionDraft.current = undefined;
     setPendingThreadSelections((count) => count + 1);
     const scope = threadScope.current;
     const request = ++selectionRequest.current;
@@ -497,6 +501,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         { workspaceId: granted.workspaceId, grantedAt: granted.grantedAt },
       );
       if (scope !== threadScope.current || created.workspaceId !== workspaceId) return;
+      place?.(created.id);
       if (request === selectionRequest.current) {
         if (ticket && !drafts.adoptCreatedThread(ticket, created)) return;
         if (ticket) {
@@ -540,13 +545,14 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     await changeWorkspace({ kind: "retained", workspaceId: intent.workspaceId });
   }
 
-  function startNewTask(workspaceSelectionId?: string): void {
+  function startNewTask(workspaceSelectionId?: string, place?: (id: string) => void): void {
     if (workspaceSelectionId && reconnecting) {
       setNotice({ message: "Wait for Desktop to reconnect before opening a project." });
       return;
     }
     closeCompactSidebar();
     if (workspaceCommand.current || workspacePickerActive.current || creatingThread.current) return;
+    sectionDraft.current = place;
     if (workspaceUnconfirmed && !workspaceSelectionId && workspace) workspaceSelectionId = workspace.workspaceId;
     if (workspaceSelectionId && (workspaceUnconfirmed || workspace?.workspaceId !== workspaceSelectionId || workspace.readiness !== "ready")) {
       const project = projects.navigation?.projects.find((item) => item.workspaceId === workspaceSelectionId);
@@ -574,6 +580,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     if (workspaceCommand.current || workspacePickerActive.current) return;
     const knownThread = sidebarThreads.find((thread) => thread.id === threadId);
     if (!knownThread) return;
+    sectionDraft.current = undefined;
     openingThread.current?.abort();
     openingThread.current = null;
     if (granted?.readiness !== "ready" || knownThread.workspaceId !== granted.workspaceId) {
@@ -668,13 +675,14 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   async function organizeThread(
     threadId: string,
     command: "pinThread" | "unpinThread" | "archiveThread" | "unarchiveThread",
+    source?: "drop",
   ): Promise<void> {
     const thread = sidebarThreads.find((item) => item.id === threadId);
     const reason = threadMutationUnavailableReason(threadId, "organize");
     if (reason || !thread || !appServerClient) {
       const message = reason ?? "The local task is unavailable.";
       setThreadError(message);
-      if (command === "unarchiveThread") throw new Error(message);
+      if (command === "unarchiveThread" || source === "drop") throw new Error(message);
       return;
     }
     const scope = threadScope.current;
@@ -697,7 +705,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     } catch {
       const message = "The local task could not be updated. Try again.";
       if (scope === threadScope.current) setThreadError(message);
-      if (command === "unarchiveThread") throw new Error(message);
+      if (command === "unarchiveThread" || source === "drop") throw new Error(message);
     }
   }
 
@@ -1017,7 +1025,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       .map(item => ({ id: item.workspaceId, label: item.displayName ?? "Local folder" })),
     onSelect: (id: string) => {
       if (active && !projectChangeUnavailableReason && (workspaceUnconfirmed || projects.intent || id !== workspace?.workspaceId || !selectedThread))
-        startNewTask(id);
+        startNewTask(id, sectionDraft.current);
     },
   };
   const openComposerProjectPicker = () => {
@@ -1087,7 +1095,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           sidebar={
             <DesktopSidebar
               localMachineName={localMachine.name}
-              width={320}
               workspace={workspace}
               reconnecting={reconnecting}
               projects={projects.navigation?.projects}
@@ -1112,13 +1119,14 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 void openThread(threadId);
               }}
               onCreate={startNewTask}
+              onCreateInSection={place => startNewTask(undefined, id => place(id, "local"))}
               onAddWorkspace={
                 sdkReady && !workspaceBusy && !workspacePickerOpen ? () => setProjectSourcesOpen("new-project") : undefined
               }
               onRenameSession={renameThread}
               threadMutationUnavailableReason={threadMutationUnavailableReason}
-              onPin={(threadId) => organizeThread(threadId, "pinThread")}
-              onUnpin={(threadId) => organizeThread(threadId, "unpinThread")}
+              onPin={(threadId, source) => organizeThread(threadId, "pinThread", source)}
+              onUnpin={(threadId, source) => organizeThread(threadId, "unpinThread", source)}
               onArchive={(id) => organizeThread(id, "archiveThread")}
               onActivityReview={setThreadActivityReview}
               onUnarchive={(id) => organizeThread(id, "unarchiveThread").catch(() => {})}

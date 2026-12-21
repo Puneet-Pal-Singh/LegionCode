@@ -5,6 +5,16 @@
     "@legioncode/app-server#check-types": {
       "dependsOn": ["^build", "^check-types"]
     },
+    "@legioncode/desktop#build": {
+      "dependsOn": ["^build"],
+      "env": ["LEGIONCODE_DESKTOP_HOSTED_TARGET"],
+      "cache": false
+    },
+    "@legioncode/desktop#dev": {
+      "env": ["LEGIONCODE_DESKTOP_HOSTED_TARGET"],
+      "cache": false,
+      "persistent": true
+    },
     "@legioncode/execution-engine#build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]

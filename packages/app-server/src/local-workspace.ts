@@ -99,6 +99,8 @@ type WorkspaceGeneration = {
   readonly value: number;
   readonly controller: AbortController;
   current: boolean;
+  remount?: Promise<StoredLocalWorkspaceGrant | null>;
+  checkedLegacyMismatch?: boolean;
 };
 
 export class LocalWorkspaceService {
@@ -147,9 +149,33 @@ export class LocalWorkspaceService {
   }
 
   async list(): Promise<readonly LocalWorkspaceGrant[]> {
-    return (await this.workspaceGrants.list()).map((stored) => stored.version !== 1
+    return (await this.listRetained()).map((stored) => stored.version !== 1
       ? stored.grant
       : invalidGrant(stored.grant, "Explicit workspace regrant is required"));
+  }
+
+  // Handoff needs the saved association before a user selects a chat. Probe
+  // only old mismatches, once per generation, with at most one probe at a time.
+  private async listRetained() {
+    const retained = await this.workspaceGrants.list();
+    if (!this.profileAnchor) return retained;
+    let refresh = false;
+    for (const stored of retained) {
+      if (!this.workspaceGrants.isLegacyGitMismatch(stored)) continue;
+      const id = stored.grant.workspaceId;
+      const generation = this.generationFor(id);
+      if (generation.checkedLegacyMismatch && !generation.remount) continue;
+      generation.checkedLegacyMismatch = true;
+      refresh = true;
+      try {
+        await this.readForAccess(id, generation);
+      } catch {
+        // Listing is navigation-only. Keep unavailable grants missing and let
+        // explicit selection retry transient failures with its usual errors.
+        if (generation.current) console.warn("Could not verify a saved folder during project listing");
+      }
+    }
+    return refresh ? this.workspaceGrants.list() : retained;
   }
 
   async select(workspaceId: WorkspaceId): Promise<LocalWorkspaceGrant> {
@@ -196,7 +222,7 @@ export class LocalWorkspaceService {
     projects: LocalWorkspaceProject[]; selectedWorkspaceId: WorkspaceId | null;
   }> {
     const current = await this.workspaceGrants.read();
-    const retained = await this.workspaceGrants.list();
+    const retained = await this.listRetained();
     await this.workspaceGrants.rememberUnlinked([...legacyWorkspaceIds, ...retained.map((value) => value.grant.workspaceId)]);
     return { projects: await this.workspaceGrants.listProjects(), selectedWorkspaceId: current?.grant.workspaceId ?? null };
   }
@@ -531,10 +557,24 @@ export class LocalWorkspaceService {
   }
 
   private async readForAccess(workspaceId: WorkspaceId, generation: WorkspaceGeneration) {
+    if (generation.remount) return generation.remount;
+    const pending = this.readRemountedGrant(workspaceId, generation);
+    generation.remount = pending;
+    try {
+      return await pending;
+    } finally {
+      delete generation.remount;
+    }
+  }
+
+  private async readRemountedGrant(workspaceId: WorkspaceId, generation: WorkspaceGeneration) {
     const stored = await this.workspaceGrants.read(workspaceId);
     if (!stored || stored.version === 1 || !this.profileAnchor) return stored;
-    const expected = remountCandidate(stored, this.profileAnchor);
+    const legacyMismatch = this.workspaceGrants.isLegacyGitMismatch(stored);
+    let expected = await remountCandidate(stored, this.profileAnchor, legacyMismatch);
     if (!expected) return stored;
+    if (stored.version === 2 && !stored.profileAnchor &&
+        await this.workspaceGrants.findKnownWorkspaceId(stored.gitMetadataIdentity) !== workspaceId) return stored;
     const signal = generation.controller.signal;
     try {
       const path = await this.validateStoredRoot(stored.path, generation, signal);
@@ -542,7 +582,14 @@ export class LocalWorkspaceService {
       const pin = await this.openRootPin(path, generation, signal);
       try {
         if (expected.version === 2) {
-          await this.assertIdentity(pin, parseNativeGitMetadataIdentity(expected.gitMetadataIdentity));
+          const identity = parseNativeGitMetadataIdentity(expected.gitMetadataIdentity);
+          await this.assertIdentity(pin, identity);
+          if (legacyMismatch) {
+            const { repoRoot, probe } = await this.readRepository(path, generation, signal, pin);
+            if (repoRoot !== path) return stored;
+            await this.assertIdentity(pin, identity);
+            expected = { ...expected, grant: buildGrant(repoRoot, probe, workspaceId, stored.grant) };
+          }
         } else {
           const identity = await readFilesystemWorkspaceIdentity(pin);
           if (identity.device !== expected.filesystemIdentity.device || identity.inode !== expected.filesystemIdentity.inode ||
@@ -700,7 +747,7 @@ export class LocalWorkspaceService {
     expected: NativeGitMetadataIdentity,
   ): Promise<void> {
     if ((await this.inspectIdentity(pin)) !== expected)
-      throw new WorkspaceIdentityChanged("Workspace or Git metadata identity changed; explicit regrant is required");
+      throw new WorkspaceIdentityChanged(this.workspaceGrants.gitIdentityChangedReason);
   }
 
   private async requireRegrant(

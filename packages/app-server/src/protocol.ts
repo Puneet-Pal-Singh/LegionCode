@@ -95,7 +95,36 @@ import {
   PromptArtifactReviewSourceSchema,
 } from "@repo/shared-types";
 import { z } from "zod";
+import { ReviewedHandoffRequest, ReviewedHandoffResponse } from "./reviewed-handoffs.js";
+export { ReviewedHandoffResponse, reviewedHandoffMessagesSchema, type ReviewedHandoffSnapshot, type ReviewedHandoffResult } from "./reviewed-handoffs.js";
 
+
+const SectionName = z.string().trim().min(1).max(64).regex(/^[^\x00-\x1f\x7f]+$/u);
+export const SidebarPreferencesSchema = z.object({
+  sections: z.array(SectionName).max(64),
+  sectionOrder: z.array(z.string().max(72)).max(68).optional(),
+  placements: z.array(z.object({
+    key: z.string().max(200).regex(/^(?:chat:[0-9a-f-]{36}|project:[a-z0-9_.-]+\/[a-z0-9_.-]+)$/u),
+    section: SectionName.nullable(),
+    position: z.number().int().nonnegative().max(1_000_000).optional(),
+    pinned: z.boolean().optional(),
+  }).strict()).max(1000),
+}).strict().refine(({ sections, sectionOrder, placements }) =>
+  (!sectionOrder || (new Set(sectionOrder).size === sectionOrder.length &&
+    sectionOrder.every(id => ["pinned", "projects", "recents", "archived"].includes(id) ||
+      (id.startsWith("section:") && sections.includes(id.slice(8)))))) &&
+  new Set(sections.map(name => name.toLowerCase())).size === sections.length &&
+  new Set(placements.map(item => item.key)).size === placements.length &&
+  placements.every(item => item.section === null || sections.includes(item.section)));
+export type SidebarPreferences = z.infer<typeof SidebarPreferencesSchema>;
+const SidebarRequest = z.object({
+  owner: z.string().uuid(),
+  update: z.object({ revision: z.number().int().nonnegative(), preferences: SidebarPreferencesSchema }).strict().optional(),
+}).strict();
+const SidebarResponse = z.object({
+  conflict: z.boolean(), revision: z.number().int().nonnegative(), preferences: SidebarPreferencesSchema,
+}).strict();
+export type SidebarResult = z.infer<typeof SidebarResponse>;
 
 const GitRequestContextSchema = z.object({
   runId: z.string().min(1),
@@ -694,6 +723,8 @@ export const AppServerMethodSchema = z.enum([
   "session/list",
   "session/create",
   "session/rename",
+  "sidebar/preferences",
+  "handoff/reviewed",
   "session/pin",
   "session/unpin",
   "session/archive",
@@ -823,6 +854,8 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("session/list"), params: z.object({ includeActivity: z.boolean().optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/create"), params: HostedSessionCreateRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/rename"), params: HostedSessionRenameRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("sidebar/preferences"), params: SidebarRequest }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("handoff/reviewed"), params: ReviewedHandoffRequest }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/pin"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/unpin"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/archive"), params: HostedSessionParamsSchema }).strict(),
@@ -947,6 +980,8 @@ export const AppServerResultSchemas = {
   "session/list": HostedSessionsResponseSchema,
   "session/create": HostedSessionResponseSchema,
   "session/rename": HostedSessionResponseSchema,
+  "sidebar/preferences": SidebarResponse,
+  "handoff/reviewed": ReviewedHandoffResponse,
   "session/pin": HostedSessionResponseSchema,
   "session/unpin": HostedSessionResponseSchema,
   "session/archive": HostedSessionResponseSchema,
@@ -1066,6 +1101,8 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("session/list", AppServerResultSchemas["session/list"]),
   success("session/create", AppServerResultSchemas["session/create"]),
   success("session/rename", AppServerResultSchemas["session/rename"]),
+  success("sidebar/preferences", AppServerResultSchemas["sidebar/preferences"]),
+  success("handoff/reviewed", AppServerResultSchemas["handoff/reviewed"]),
   success("session/pin", AppServerResultSchemas["session/pin"]),
   success("session/unpin", AppServerResultSchemas["session/unpin"]),
   success("session/archive", AppServerResultSchemas["session/archive"]),

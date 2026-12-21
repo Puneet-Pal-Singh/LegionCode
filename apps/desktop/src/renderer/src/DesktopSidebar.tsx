@@ -8,9 +8,9 @@ import type { LocalProjects } from "./desktop-project-sidebar-model";
 const emptyProjects: readonly LocalWorkspaceProject[] = [];
 
 export interface DesktopSidebarProps extends Pick<ThreadSidebarProps,
-  "localMachineName" | "visible" | "onSelect" | "onCreate" | "onAddWorkspace" | "onRenameSession" |
+  "localMachineName" | "visible" | "onSelect" | "onCreate" | "onCreateInSection" | "onAddWorkspace" | "onRenameSession" |
   "onPin" | "onUnpin" | "onArchive" | "onUnarchive" | "onClose" |
-  "onOpenSettings" | "onRemoveWorkspace" | "canManageWorkspace" | "width" |
+  "onOpenSettings" | "onRemoveWorkspace" | "canManageWorkspace" |
   "threadMutationUnavailableReason" | "onActivityReview"
 > {
   workspace: LocalWorkspaceGrant | null;
@@ -39,14 +39,19 @@ export function DesktopSidebar({
   const activity = location === "local" && loadState === "ready"
     ? threads.find(thread => thread.id === selectedThreadId)?.activity : undefined;
   const failure = activity && "outcome" in activity && activity.outcome === "failed" ? activity.turnId : null;
+  function markSeen(turn: string) {
+    setSeen(previous => {
+      const next = new Set([...previous, turn].slice(-1024));
+      try { localStorage.setItem(seenKey, JSON.stringify([...next])); }
+      catch { console.warn("Local chat notifications will reset on restart."); }
+      return next;
+    });
+  }
   useLayoutEffect(() => {
     if (!failure || seen.has(failure)) return;
     const acknowledge = () => {
       if (document.hidden) return;
-      const next = new Set([...seen, failure].slice(-1024));
-      setSeen(next);
-      try { localStorage.setItem(seenKey, JSON.stringify([...next])); }
-      catch { console.warn("Local chat notifications will reset on restart."); }
+      markSeen(failure);
     };
     acknowledge();
     document.addEventListener("visibilitychange", acknowledge);
@@ -107,6 +112,10 @@ export function DesktopSidebar({
 
   return (
     <DesktopProjectSidebar location="local" {...actions}
+      onMarkRead={id => {
+        const activity = threads.find(thread => thread.id === id)?.activity;
+        if (activity && "outcome" in activity && activity.outcome === "failed") markSeen(activity.turnId);
+      }}
       pullRequestUnavailableReason="Pull request status is unavailable."
     />
   );

@@ -7,7 +7,7 @@ import { ThreadInputConflictError } from "./thread-inputs/errors.js";
 import type { ThreadInputRepository } from "./thread-inputs/types.js";
 import { LocalWorkspaceProjectRecords } from "./local-workspace-projects.js";
 import { LocalWorkspaceGrantRecords } from "./local-workspace-grants.js";
-import { parseStoredGrant, type LocalFilesystemWorkspaceIdentity, type StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
+import { GIT_IDENTITY_CHANGED, isLegacyGitMismatch, parseStoredGrant, type LocalFilesystemWorkspaceIdentity, type StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
 export type { LocalFilesystemWorkspaceIdentity, StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
 import { readLocalPlatformThreadActivity, type LocalThreadRuntimeScope, type LocalThreadRuntimeSummary } from "./local-thread-runtime-summary.js";
 import { LocalThreadReads } from "./local-thread-reads.js";
@@ -148,6 +148,8 @@ export class LocalPersistence {
     }>;
   };
   readonly workspaceGrants: {
+    readonly gitIdentityChangedReason: string;
+    isLegacyGitMismatch(value: StoredLocalWorkspaceGrant): boolean;
     read(workspaceId?: WorkspaceId): Promise<StoredLocalWorkspaceGrant | null>;
     list(): Promise<readonly StoredLocalWorkspaceGrant[]>;
     write(value: StoredLocalWorkspaceGrant, select?: boolean, remounted?: Extract<StoredLocalWorkspaceGrant, { version: 2 | 3 }>): Promise<void>;
@@ -352,6 +354,8 @@ export class LocalPersistence {
       listAll: async (threadId) => this.listAllPlatform(threadId),
     };
     this.workspaceGrants = {
+      gitIdentityChangedReason: GIT_IDENTITY_CHANGED,
+      isLegacyGitMismatch,
       read: async (workspaceId) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).read(workspaceId)),
       list: async () => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).list()),
       write: async (value, select, remounted) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).write(value, select, remounted)),

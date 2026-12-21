@@ -1,3 +1,4 @@
+import { SectionMenu, type SectionActions } from "./SectionMenu.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Archive, ChevronDown, ChevronLeft, ChevronRight, Copy, Link, LockKeyhole, MoreHorizontal, Pencil, Pin, PinOff, Share, type LucideIcon } from "lucide-react";
@@ -9,6 +10,7 @@ export interface ThreadActions {
   id: string;
   platform: "web" | "desktop";
   pinned: boolean;
+  sections?: SectionActions;
   link?: string;
   unavailable?: string;
   rename?: (title: string) => Promise<void>;
@@ -110,7 +112,8 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
     {open && createPortal(
       <div id={menuId} ref={panel} role={isMenu ? "menu" : "dialog"} aria-label="Chat actions"
         className="ui-surface-popover fixed z-[100] overflow-y-auto p-[6px]"
-        style={style}
+        // Backdrop filters make the menu a containing block for its fixed submenu.
+        style={actions.sections ? { ...style, backdropFilter: "none" } : style}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
           if (event.key === "Escape" || (event.key === "ArrowLeft" && page === "copy")) {
@@ -139,6 +142,8 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
         }}>
         {entries.map(entry => (
           <div key={entry.label}>
+            {entry.icon === Copy && page === "main" && actions.sections &&
+              <SectionMenu menu={actions.sections} close={close} />}
             {entry.icon === Archive && web && <hr className="mx-2 my-1 border-zinc-800" />}
             <button type="button" role="menuitem" aria-haspopup={entry.next === "copy" ? "menu" : undefined}
               disabled={busy || Boolean(unavailable && entry.shortcut)} onClick={() => choose(entry)}

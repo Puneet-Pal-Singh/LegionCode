@@ -4,6 +4,7 @@ import {
   buildConversationTurns,
   dispatchHostedConversationSubmission,
   sameConversationScope,
+  settledTurnCache,
   findSubmissionAttempt,
   interruptAndAwaitTerminal,
   mergeLifecycleProjections,
@@ -172,6 +173,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
 
   useEffect(() => {
     if (!activeProjection?.terminal) return;
+    settledTurnCache(identity.client, identity.key).remember(activeProjection);
     if (observedTerminal.current?.identity === identity && observedTerminal.current.eventId === activeProjection.terminal.eventId) return;
     observedTerminal.current = { identity, eventId: activeProjection.terminal.eventId };
     // The transcript was read after this turn had already finished. A live
@@ -207,7 +209,11 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     history.workspaceContext?.workspaceStatus !== "archived" && !missingRunningScope &&
     !history.scopeRecoveryError &&
     !recovery && !pendingDraft && !isSubmitting && !isStopping && (!scope || Boolean(activeProjection?.terminal));
-  const canStop = recoveryObserver.canInterrupt(identity, scope) && !isStopping && (isSubmitting || Boolean(scope &&
+  // An accepted scope also exists for completed turns while reopening a chat.
+  // Until replay arrives, only a live submission or recovery can override a saved terminal.
+  const restoringTerminal = Boolean(scope && !activeProjection && !recovery && !isSubmitting &&
+    !pendingDraft && scope.turnId === session.lastTerminalTurnId);
+  const canStop = !restoringTerminal && recoveryObserver.canInterrupt(identity, scope) && !isStopping && (isSubmitting || Boolean(scope &&
     !activeProjection?.terminal && (recovery || hasAcceptedScope || (activeProjection && activeProjection.lastSequence > 0) || pendingDraft)));
 
   async function submit(draft: HostedNativeDraft): Promise<SubmissionOutcome> {
@@ -441,7 +447,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     continuationStatus: identity.enabled && !recovery ? live.continuationStatus : null,
     recoveryRequired: recovery !== null,
     recovery,
-    isSubmitting, isStopping, canSubmit, canStop, pendingDraft,
+    isSubmitting, isStopping, canSubmit, canStop, pendingDraft, restoringTerminal,
     submit, stop, decideApproval, readTurnDiff,
     isMutationAllowed: () => recoveryObserver.isMutationAllowed(identity),
     reload: () => { if (current.current === identity) { history.reload(); live.retry(); } },

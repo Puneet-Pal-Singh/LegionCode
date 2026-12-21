@@ -522,6 +522,6 @@ export function DesktopHostedConversation({
     loadCompletedTurnFileDiff={review.loadFileDiff}
     completedTurnReview={review}
     lifecycleProjection={projection}
-    pendingWorkflow={Boolean(!controller.recoveryRequired && controller.scope && !projection && !controller.historyError && controller.continuationStatus !== "stopped")}
+    pendingWorkflow={Boolean(!controller.restoringTerminal && !controller.recoveryRequired && controller.scope && !projection && !controller.historyError && controller.continuationStatus !== "stopped")}
   />;
 }

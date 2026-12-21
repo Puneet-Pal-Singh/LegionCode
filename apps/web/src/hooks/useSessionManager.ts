@@ -53,7 +53,13 @@ function resolveActiveSessionId(
   if (sessions.some((session) => session.id === activeSessionId)) {
     return activeSessionId;
   }
-  return sessions[0]?.id ?? null;
+  // A different tab may already be composing the first turn of an idle
+  // session. Its preallocated run ID does not make it a conversation.
+  // Only restore such drafts through an explicit selection or a tab reload.
+  return sessions.find(session =>
+    session.status !== "idle" || session.threadId || session.lastTerminalTurnId ||
+    session.waitingForInputTurnId,
+  )?.id ?? null;
 }
 
 function mergeRepositories(
@@ -693,6 +699,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       id: string,
       optimisticUpdate: (session: AgentSession) => AgentSession,
       persist: () => Promise<AgentSession>,
+      source?: "drop",
     ): Promise<void> => {
       const previousSessions = sessionsRef.current;
       const optimisticSessions = previousSessions.map((session) =>
@@ -724,6 +731,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
           sessionsRef.current = restored;
           setSessions(restored);
         }
+        if (source === "drop") throw error;
       } finally {
         pendingUpdates.current.delete(id);
       }
@@ -815,7 +823,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
   );
 
   const pinSession = useCallback(
-    async (id: string): Promise<void> => {
+    async (id: string, source?: "drop"): Promise<void> => {
       await reconcileSessionMutation(
         id,
         (session) => ({
@@ -824,13 +832,14 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
           updatedAt: new Date().toISOString(),
         }),
         () => SessionMetadata.pinSession(id),
+        source,
       );
     },
     [reconcileSessionMutation],
   );
 
   const unpinSession = useCallback(
-    async (id: string): Promise<void> => {
+    async (id: string, source?: "drop"): Promise<void> => {
       await reconcileSessionMutation(
         id,
         (session) => ({
@@ -839,6 +848,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
           updatedAt: new Date().toISOString(),
         }),
         () => SessionMetadata.unpinSession(id),
+        source,
       );
     },
     [reconcileSessionMutation],

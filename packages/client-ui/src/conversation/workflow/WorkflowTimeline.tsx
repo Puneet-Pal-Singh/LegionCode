@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import {
   buildActiveWorkflowTrace,
+  checkoutGitCommand,
   toolIntegrationName,
   buildSegmentTitle,
   type ToolActivitySegment,
@@ -61,6 +62,7 @@ interface WorkflowTimelineProps {
   segments: readonly ToolActivitySegment[];
   turnDiff: TurnDiffPayload | null;
   showThinkingState: boolean;
+  streamingAnswer?: boolean;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
@@ -68,11 +70,13 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
   segments,
   turnDiff,
   showThinkingState,
+  streamingAnswer,
   onArtifactOpen,
 }: WorkflowTimelineProps) {
-  const activeTrace = showThinkingState
-    ? buildActiveWorkflowTrace(segments)
-    : null;
+  const trace = showThinkingState ? buildActiveWorkflowTrace(segments) : null;
+  // Preserve the open tool history as the answer streams. A plain answer
+  // needs no extra Thinking placeholder once the first text arrives.
+  const activeTrace = streamingAnswer && !trace?.children.length ? null : trace;
   const consumed = activeTrace?.consumedSegmentKeys.length
     ? new Set(activeTrace.consumedSegmentKeys)
     : null;
@@ -88,12 +92,12 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
           />
         ),
       )}
-      {showThinkingState ? (
+      {activeTrace ? (
         <ActiveWorkflowTrace
           key="active-workflow-trace"
-          title={activeTrace?.title ?? "Thinking"}
-          state={activeTrace?.state ?? "thinking"}
-          children={activeTrace?.children ?? []}
+          title={activeTrace.title}
+          state={activeTrace.state}
+          children={activeTrace.children}
           turnDiff={turnDiff}
           onArtifactOpen={onArtifactOpen}
         />
@@ -117,18 +121,14 @@ function ActiveWorkflowTrace({
 }) {
   const running = children.find(item => item.status === "active" &&
     (item.kind === "tool_call" || item.kind === "command_execution" || item.kind === "file_change"));
-  if (state === "thinking" && !children.length) {
-    return <div role="status" className={WORKFLOW_CADENCE}>
-      <span data-testid="active-workflow-title" className="turn-lifecycle-shimmer">{title}</span>
-    </div>;
-  }
+  const lastTool = children.at(-1);
   return (
     <ActivityDisclosure
       title={title}
       active={state === "thinking" || state === "tool"}
       icon={
         state === "thinking"
-          ? null
+          ? lastTool ? toolIcon(lastTool) : null
           : state === "waiting_for_approval"
             ? Hand
             : state === "waiting_for_user_input"
@@ -175,10 +175,6 @@ function WorkflowSegment({
     segment.children.length === 1 && segment.children[0]?.kind === "commentary"
       ? segment.children[0]
       : null;
-  const reasoning =
-    segment.children.length === 1 && segment.children[0]?.kind === "reasoning"
-      ? segment.children[0]
-      : null;
   const request =
     segment.children.length === 1 &&
     (segment.children[0]?.kind === "approval_request" ||
@@ -213,20 +209,6 @@ function WorkflowSegment({
     );
   }
 
-  if (reasoning) {
-    return (
-      <div className="py-2.5 text-[length:var(--lc-text-body)] leading-7 text-zinc-100">
-        <div
-          className={
-            reasoning.status === "active" ? "turn-lifecycle-shimmer" : undefined
-          }
-        >
-          <MarkdownMessageContent content={itemDisplayText(reasoning) ?? ""} />
-        </div>
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-1">
       {segment.reasoning && segment.children.length === 0 ? (
@@ -234,7 +216,7 @@ function WorkflowSegment({
           <span
             className={segment.isActive ? "turn-lifecycle-shimmer" : undefined}
           >
-            {itemDisplayText(segment.reasoning) ?? "Thinking"}
+            {segment.reasoning.kind === "reasoning" ? buildSegmentTitle(segment) : itemDisplayText(segment.reasoning)}
           </span>
         </div>
       ) : null}
@@ -311,6 +293,7 @@ function ActivityDisclosure({
         type="button"
         aria-expanded={hasChildren ? expanded : undefined}
         aria-disabled={!hasChildren}
+        tabIndex={hasChildren ? 0 : -1}
         data-testid="activity-disclosure-row"
         data-state={state}
         onClick={() => {
@@ -323,6 +306,7 @@ function ActivityDisclosure({
       >
         {Icon ? <Icon className="h-4 w-4 shrink-0" aria-hidden="true" /> : null}
         <span
+          key="activity-title"
           data-testid={titleTestId}
           className={cn(
             "min-w-0 truncate first-letter:uppercase",
@@ -551,6 +535,12 @@ function InlineShellOutput({ item }: { item: WorkflowItem }) {
 }
 
 function resolveItemLabel(item: WorkflowItem): string {
+  const git = checkoutGitCommand(item);
+  if (git) {
+    if (item.status === "active") return `Running ${git}`;
+    if (item.status === "completed") return `Ran ${git}`;
+    return `${git} · ${item.status}`;
+  }
   const target = item.filePath && item.status === "completed" ? fileName(item.filePath) : item.filePath ?? item.inputSummary;
   const integration = toolIntegrationName(item);
   if (integration) {
@@ -608,6 +598,7 @@ function WorkflowStatusIcon({ item }: { item: WorkflowItem }) {
 
 function toolIcon(item?: WorkflowItem): LucideIcon {
   if (item?.toolName === "list_files") return Folder;
+  if (item && checkoutGitCommand(item)) return SquareTerminal;
   const integration = item && toolIntegrationName(item);
   if (integration === "GitHub") return Github;
   if (integration === "Cloud Environment") return Cloud;
