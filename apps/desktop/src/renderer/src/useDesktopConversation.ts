@@ -76,6 +76,7 @@ export function useDesktopConversation(
     workspaceId: Thread["workspaceId"];
     threadId: Thread["id"];
     turnId: TurnAdmission["turn"]["id"];
+    runAttemptId: TurnAdmission["runAttemptId"];
   } | null>(null);
   // Each handler belongs to the read/admission snapshot that rendered it. An
   // accepted command invalidates that snapshot synchronously, before React can
@@ -189,8 +190,7 @@ export function useDesktopConversation(
 
   const latest = enabled && scopeMatches ? admissions.at(-1) ?? null : null;
   const followsLatest = Boolean(enabled && scopeMatches && latestPage && nextCursor === null && !body.window?.hasLater);
-  // Follow the confirmed turn while the saved page reloads. Render its events
-  // only when the page independently confirms the same latest turn.
+  // Keep history and controls tied to the independently confirmed latest page.
   const savedLatest = followsLatest && !admittedTurnId && latest && thread.lastTerminalTurnId === latest.turn.id
     ? replayedProjections[latest.turn.id] : null;
   const settled = savedLatest?.terminal && !savedLatest.recovery && !savedLatest.pendingApproval &&
@@ -372,7 +372,7 @@ export function useDesktopConversation(
       if (controller.signal.aborted || scope.current !== controller) return true;
       admittedDelivery.current = {
         client, workspaceId: thread.workspaceId, threadId: thread.id,
-        turnId: admission.turn.id,
+        turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
       };
       recordTurn(admission.turn.id);
       setAdmittedTurnId(admission.turn.id);
@@ -520,6 +520,14 @@ export function useDesktopConversation(
   }
 
   const scopeReadable = enabled && scopeMatches;
+  // Replay and history load concurrently. A matching admission already
+  // authorizes display of its stream, never commands against the prior page.
+  const stream = active.projection;
+  const outgoingStream = admittedTurnId && followsLatest && active.isReplayReady &&
+    renderedAdmission?.client === client && renderedAdmission.workspaceId === thread.workspaceId &&
+    renderedAdmission.threadId === thread.id && renderedAdmission.turnId === admittedTurnId &&
+    stream?.turnId === admittedTurnId && stream.runtimeAttempt?.threadId === thread.id &&
+    stream.runtimeAttempt.runAttemptId === renderedAdmission.runAttemptId ? stream : null;
   const historyLoading = enabled && (loading || !scopeMatches);
   const submissionUnavailableReason = !scopeReadable || historyLoading
     ? "Loading saved conversation before sending."
@@ -554,7 +562,8 @@ export function useDesktopConversation(
     activeProjection: scopeReadable ? activeProjection : null,
     awaitingActiveReplay: scopeReadable && awaitingActiveReplay && active.continuationStatus !== "stopped",
     deliveryPending: scopeReadable && delivering,
-    outgoing: scopeReadable && (delivering || admittedTurnId) ? outgoing : null,
+    outgoing: scopeReadable && outgoing && (delivering || admittedTurnId)
+      ? { ...outgoing, stream: outgoingStream } : null,
     executionActive: scopeReadable && executionActive,
     submissionUnavailableReason,
     nextPage: enabled && historyReady && !loading && (body.window?.hasLater || nextCursor) ? () => {

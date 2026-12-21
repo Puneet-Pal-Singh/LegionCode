@@ -324,7 +324,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                 <button
                   type="button"
                   onClick={props.onShowMore}
-                  className="flex h-7 items-center gap-1.5 pl-8 pr-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:text-zinc-200"
+                  className={`mt-0.5 flex min-h-10 items-center gap-1.5 ${(props.showWorkspaceLabel ?? !workspaceSelectionId) ? "pl-2" : "pl-8"} pr-2 text-[length:var(--lc-text-meta)] font-normal text-zinc-400 transition-colors hover:text-zinc-200`}
                 >
                   <span>Show more</span>
                   <ChevronDown size={13} aria-hidden="true" />
@@ -430,7 +430,8 @@ function ThreadSidebarRow({
   const pullRequestStates = pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available"
     ? Array.from(new Set(pullRequestResult.pullRequests.map((pullRequest) => pullRequest.state)))
     : [];
-  const indicatorSlots = Number(item.isUnread) + pullRequestStates.length;
+  const unread = item.isUnread && !item.isSelected;
+  const indicatorSlots = Number(unread) + pullRequestStates.length;
 
   useEffect(() => {
     const node = rowRef.current;
@@ -622,7 +623,10 @@ function ThreadSidebarRow({
   const ProjectIcon = workspaceLabel === "No project" ? SquareDashed : Folder;
   const passiveVisibility = confirming ? "invisible" : actionSlots > 0 || activityAction ? "group-hover:opacity-0 group-focus-within:opacity-0" : "";
   const terminalOutcome = activitySection === "done" || activitySection === "settled" ? item.activityRun?.outcome : undefined;
-  const status = terminalOutcome ?? (item.activityRun?.needsInput ? "needs_input" : item.displayStatus);
+  const outcome = terminalOutcome ?? (item.activityRun?.needsInput ? "needs_input" : item.displayStatus);
+  // Opening a failed turn clears the notification, never the underlying result.
+  const datedFailure = outcome === "failed" && (item.activityRun?.outcome === "failed" || item.activityRun?.isTerminal);
+  const status = datedFailure && (!item.isUnread || item.isSelected) ? "idle" : outcome;
   const accessibleStatus = status === "waiting_for_approval" ? "awaiting approval"
     : status === "needs_input" ? "awaiting your answer"
     : status === "failed" ? "failed"
@@ -654,12 +658,12 @@ function ThreadSidebarRow({
         }}
         data-testid={`thread-${item.selectionId}`}
         data-thread-id={item.threadId ?? undefined}
-        data-unread={item.isUnread ? "true" : "false"}
+        data-unread={unread ? "true" : "false"}
         id={`thread-${item.selectionId}`}
         role="option"
         aria-selected={item.isSelected}
         aria-describedby={[metadataId, isDetailsOpen ? detailsId : undefined, mutationReasonId].filter(Boolean).join(" ")}
-        aria-label={`${item.title}${accessibleStatus ? `, ${accessibleStatus}` : ""}${item.isUnread ? ", unread activity" : ""}`}
+        aria-label={`${item.title}${accessibleStatus ? `, ${accessibleStatus}` : ""}${unread ? ", unread activity" : ""}`}
         tabIndex={focusedIndex === index ? 0 : -1}
         onFocus={() => onFocus(index)}
         onKeyDown={(event) => {
@@ -707,7 +711,7 @@ function ThreadSidebarRow({
         <div
           className={`absolute ${compact ? overlayPosition : "top-3.5"} flex items-center justify-end gap-1 transition-opacity right-2 ${passiveVisibility}`}
         >
-            {item.isUnread ? (
+            {unread && !datedFailure ? (
               <span className="inline-flex size-4 items-center justify-center" aria-label="Unread activity" title="Unread activity">
                 <span className="size-2 rounded-full bg-sky-400" />
               </span>
@@ -817,7 +821,7 @@ function ThreadSidebarRow({
               role="dialog"
               aria-label={`${item.title} details`}
               tabIndex={-1}
-              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-96 max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[#242424] p-2.5 text-zinc-200 shadow-xl shadow-black/30 outline-none"
+              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-96 max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[rgb(var(--lc-composer-rgb))] p-2.5 text-zinc-200 shadow-xl shadow-black/30 outline-none"
               onMouseEnter={keepPreviewOpen}
               onMouseLeave={handlePreviewMouseLeave}
               onFocusCapture={keepPreviewOpen}
@@ -897,7 +901,7 @@ function ThreadSidebarRow({
                     </button>
                   ) : null}
                   <span className="shrink-0 text-xs tabular-nums text-zinc-400">{relativeTime}</span>
-                  {item.isUnread && <span className="size-2 rounded-full bg-sky-500" aria-label="Unread" />}
+                  {unread && <span className="size-2 rounded-full bg-sky-500" aria-label="Unread" />}
                 </div>
               </div>
               <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[13px] text-zinc-300">

@@ -173,15 +173,13 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
   const error = savedSources?.error || (savedSources?.status === "partial" ? "Some sources are unavailable."
     : savedSources?.status === "recovery-required" ? "Saved chat history needs recovery."
     : savedSources?.status === "failed" ? "Sources unavailable." : null);
-  const create = conversation && composer ? () => { composer.createOutput(); onClose(); } : undefined;
   const attach = conversation && composer?.addSource ? () => { composer.addSource?.(); onClose(); } : undefined;
   const openAll = images.length && !links.length ? onOpenSources : undefined;
   return (
     <>
-      {outputs.length || create ? (
+      {outputs.length ? (
         <section aria-label="Outputs">
-          <SectionHeading>Outputs{create && <AddButton label="Create an output" onClick={create} />}</SectionHeading>
-          {!outputs.length && create && <button type="button" className={action} onClick={create}>Create an output</button>}
+          <SectionHeading>Outputs</SectionHeading>
           {outputs.slice(0, allOutputs ? undefined : limit).map(({ path, name, projection }) => (
             <OutputRow key={path} path={path} label={names.get(name) === 1 ? name : path}
               projection={projection} onClose={onClose} />

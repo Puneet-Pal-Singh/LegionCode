@@ -333,7 +333,7 @@ function SelectedConversation({
       projectName={projectName}
       showProjectChip={false}
       onProjectClick={onProjectClick ? chooseProject : undefined}
-      outgoingMessage={conversation.outgoing ? { ...conversation.outgoing, pending: conversation.deliveryPending } : undefined}
+      outgoingMessage={conversation.outgoing ?? undefined}
       showHeroComposer={showHeroComposer}
       showSessionPlaceholder={conversation.initialLoading}
       placeholderError={

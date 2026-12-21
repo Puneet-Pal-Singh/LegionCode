@@ -432,6 +432,28 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     readProjection: readTitleProjection, getRecords: titleProjectionRecords, onProjection: mergeTitleProjection,
   });
   const selectedSession = visible.sessions.find((session) => session.id === visible.selectedSessionId && session.archivedAt === null) ?? null;
+  const unreadTurn = selectedSession?.lastTerminalTurnId !== selectedSession?.lastAcknowledgedTerminalTurnId
+    ? selectedSession?.lastTerminalTurnId : null;
+  const selectedId = selectedSession?.id;
+  useEffect(() => {
+    if (!active || !connection || !selectedId || !unreadTurn) return;
+    const acknowledge = () => {
+      if (document.hidden || !current(connection)) return;
+      document.removeEventListener("visibilitychange", acknowledge);
+      void connection.client.acknowledgeSessionReadReceipt(selectedId, unreadTurn).then(receipt => {
+        if (!current(connection) || receipt.sessionId !== selectedId ||
+            receipt.lastAcknowledgedTerminalTurnId !== unreadTurn) return;
+        publish(connection, { sessions: state.current.sessions.map(session =>
+          session.id === selectedId && session.lastTerminalTurnId === unreadTurn
+            ? { ...session, lastAcknowledgedTerminalTurnId: unreadTurn } : session) });
+      }).catch(() => {
+        if (current(connection)) console.warn("Could not sync Cloud chat read status.");
+      });
+    };
+    document.addEventListener("visibilitychange", acknowledge);
+    acknowledge();
+    return () => document.removeEventListener("visibilitychange", acknowledge);
+  }, [active, connection, current, publish, selectedId, unreadTurn]);
   const savedRun = selectedSession?.activeRunId ?? selectedSession?.latestRunId ?? null;
   const runId = savedRun && RunIdSchema.safeParse(savedRun).success ? savedRun : null;
   const [context, setContext] = useState<{

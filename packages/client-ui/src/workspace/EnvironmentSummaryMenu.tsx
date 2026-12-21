@@ -31,9 +31,7 @@ import type {
 } from "@legioncode/sdk";
 import type {
   HostedSessionPullRequest,
-  LocalTurnConfigurationOptions,
 } from "@repo/platform-protocol";
-import { LocalExecutionDetails } from "../environment/LocalExecutionDetails.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 import { cn } from "../classnames.js";
@@ -65,7 +63,7 @@ export interface EnvironmentSummaryMenuProps {
   pullRequestResult?: HostedSessionPullRequestsResponse | null;
   onRetryPullRequests?: () => void;
   savedSources?: EnvironmentSavedSources;
-  commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
+  location: { kind: "local"; name: string; actions?: ReactNode } | { kind: "cloud"; name: string };
   onBranchChange?: (branch: string) => void;
   onOpenChanges?: () => void;
   onOpenCommit?: () => void;
@@ -249,7 +247,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
         aria-keyshortcuts={shortcutEnabled ? `${usesCommand ? "Meta" : "Control"}+Shift+B` : undefined}
         className={cn(
           "grid size-10 place-items-center rounded-full text-zinc-400 outline-none transition-colors hover:bg-white/10 hover:text-white focus-visible:ring-1 focus-visible:ring-zinc-500",
-          visible && "bg-white/10 text-white",
+          visible && "bg-[rgb(var(--lc-composer-rgb))] text-white",
         )}
       >
         <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
@@ -337,19 +335,24 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
     onOpenChanges || (repo && (branchEnabled || props.readOnlyBranch)) ||
     (changedFileCount && onOpenCommit),
   );
-  const hasExecutionDetails = Boolean(
-    props.commandExecution?.plan || props.commandExecution?.build,
-  );
+  const { location } = props;
+  const local = location.kind === "local";
+  const Icon = local ? Laptop : Cloud;
   return (
     <div className="divide-y divide-white/[0.08] [&>*]:py-2.5 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0">
-      <PullRequestSection
-        key={pullRequestResult?.sessionId}
-        result={pullRequestResult}
-        onRetry={props.onRetryPullRequests}
-      />
-      <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
+      <section aria-label={local ? "Computer" : "Cloud environment"}>
+        {!local && <SectionHeading>Cloud environment</SectionHeading>}
+        <div className={summaryRowClass}>
+          <Icon className={summaryIconClass} aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate" title={location.name}>{location.name}</span>
+        </div>
+        {local ? location.actions : props.onOpenEnvironment && (
+          <SummaryButton icon={<Cloud size={16} />} label="Environment settings" onClick={props.onOpenEnvironment} />
+        )}
+      </section>
       {hasEnvironmentActions ? (
         <section aria-label="Repository">
+          <SectionHeading>Changes</SectionHeading>
           <BranchAction
             repo={repo}
             branch={branch}
@@ -367,21 +370,12 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
           ) : null}
         </section>
       ) : null}
-      <section aria-label="Environment">
-        <SectionHeading>Environment</SectionHeading>
-        {hasExecutionDetails && (
-          <details className="group">
-            <summary className={cn(summaryRowClass, summaryActionClass, "cursor-pointer list-none")}>
-              <Laptop size={16} className={summaryIconClass} />
-              <span className="flex-1">Local execution</span>
-              <ChevronDown size={15} className="group-open:rotate-180" />
-            </summary>
-            <LocalExecutionDetails commandExecution={props.commandExecution} />
-          </details>
-        )}
-        {props.onOpenEnvironment && <SummaryButton icon={<Cloud size={16} />}
-          label="Environment settings" onClick={props.onOpenEnvironment} />}
-      </section>
+      <PullRequestSection
+        key={pullRequestResult?.sessionId}
+        result={pullRequestResult}
+        onRetry={props.onRetryPullRequests}
+      />
+      <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
     </div>
   );
 }
@@ -396,7 +390,7 @@ function ChangesAction({
   return (
     <SummaryButton
       icon={<FileDiff size={15} />}
-      label="Changes"
+      label="Review changes"
       detail={count === undefined ? undefined : `${count}`}
       onClick={onClick}
     />
@@ -485,14 +479,26 @@ function PullRequestRows({
 }: {
   pullRequests: HostedSessionPullRequest[];
 }) {
+  const [showAll, setShowAll] = useState(false);
+  const limit = 5;
   const [showMerged, setShowMerged] = useState(false);
   const merged = pullRequests.filter((pullRequest) => pullRequest.state === "merged");
   const other = pullRequests.filter((pullRequest) => pullRequest.state !== "merged");
   return (
     <>
-      {other.map((pullRequest) => (
+      {other.slice(0, showAll ? undefined : limit).map((pullRequest) => (
         <PullRequestLink key={pullRequest.url} pullRequest={pullRequest} />
       ))}
+      {other.length > limit && (
+        <button
+          type="button"
+          aria-expanded={showAll}
+          className={cn(summaryRowClass, summaryActionClass, "text-neutral-400")}
+          onClick={() => setShowAll(open => !open)}
+        >
+          {showAll ? "Show less" : `Show ${other.length - limit} more`}
+        </button>
+      )}
       {merged.length ? (
         <button
           type="button"

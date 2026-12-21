@@ -638,15 +638,6 @@ export function ThreadSidebar({
       {isActivity && activity.error ? (
         <p role="alert" className="shrink-0 px-5 pb-3 text-xs text-red-300">{activity.error}</p>
       ) : null}
-      {isActivity && activity.undo ? (
-        <div className="mx-4 mb-3 flex shrink-0 items-center gap-2 rounded-md border ui-muted-divider bg-zinc-900/70 px-2.5 py-1.5 text-xs">
-          <span className="min-w-0 flex-1 text-zinc-300" role="status">Chat settled</span>
-          <button type="button" onClick={activity.undo} className="rounded px-1.5 py-1 font-medium text-emerald-300 hover:bg-zinc-800">Undo</button>
-          <button type="button" aria-label="Dismiss notice" onClick={activity.dismissUndo} className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200">
-            <X size={13} aria-hidden="true" />
-          </button>
-        </div>
-      ) : null}
       {footer || onOpenSettings || mutationError ? (
         <div className="border-t ui-muted-divider px-4 py-2">
           {mutationError ? <p role="alert" className="px-2 py-3 text-xs text-red-300">{mutationError}</p> : null}

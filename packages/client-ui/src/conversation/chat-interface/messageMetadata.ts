@@ -35,7 +35,7 @@ export function buildLifecycleMessageMetadata(
           ? settledAtMs - startedAtMs
           : undefined,
       ),
-    timeLabel: fallback?.timeLabel ?? formatTimestamp(settledAtMs),
+    timeLabel: fallback?.timeLabel ?? messageTime(settledAtMs),
   };
 }
 
@@ -131,7 +131,7 @@ export function buildTurnMessageMetadata(
     const modelLabel = request?.modelId
       ? resolveModelLabel(request.modelId)
       : undefined;
-    const userTimeLabel = formatTimestamp(
+    const userTimeLabel = messageTime(
       turn.userAtMs ?? request?.startedAtMs,
     );
     const durationLabel = formatDuration(resolveTurnDurationMs(turn, request));
@@ -148,7 +148,7 @@ export function buildTurnMessageMetadata(
         modeLabel,
         modelLabel,
         durationLabel,
-        timeLabel: formatTimestamp(
+        timeLabel: messageTime(
           resolveMessageTimestamp(assistantMessage) ??
             request?.finishedAtMs,
         ),
@@ -177,8 +177,18 @@ function resolveTurnDurationMs(turn: ConversationTurn, request?: RequestTiming):
 }
 
 let timeFormatter: Intl.DateTimeFormat | undefined;
+let weekdayFormatter: Intl.DateTimeFormat | undefined;
+function messageTime(timestampMs?: number): string | undefined {
+  const time = formatTimestamp(timestampMs);
+  if (!time || !timestampMs) return time;
+  const date = new Date(timestampMs);
+  if (date.toDateString() === new Date().toDateString()) return time;
+  weekdayFormatter ??= new Intl.DateTimeFormat(undefined, { weekday: "long" });
+  return weekdayFormatter.format(date) + " " + time;
+}
+
 export function formatTimestamp(timestampMs?: number): string | undefined {
-  if (!timestampMs) {
+  if (!timestampMs || !Number.isFinite(timestampMs)) {
     return undefined;
   }
   timeFormatter ??= new Intl.DateTimeFormat(undefined, {
@@ -187,7 +197,8 @@ export function formatTimestamp(timestampMs?: number): string | undefined {
     hour12: true,
   });
   const date = new Date(timestampMs);
-  const localizedTime = Number.isFinite(date.getTime()) ? timeFormatter.format(date) : date.toString();
+  if (!Number.isFinite(date.getTime())) return undefined;
+  const localizedTime = timeFormatter.format(date);
 
   return localizedTime.replace(/\b(a\.?m\.?|p\.?m\.?)\b/gi, (meridiem) =>
     meridiem.toUpperCase(),

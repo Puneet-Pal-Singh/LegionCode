@@ -22,7 +22,7 @@ export function MessageActions({
   const metadataText = metadata
     ? isUser
       ? (metadata.timeLabel ?? "")
-      : [metadata.modeLabel, metadata.modelLabel, metadata.timeLabel]
+      : [metadata.modelLabel, metadata.timeLabel]
           .filter((value): value is string => Boolean(value?.trim()))
           .join(" · ")
     : "";
@@ -63,7 +63,7 @@ function MessageActionRow({
   return (
     <div
       className={cn(
-        "mt-2 flex items-center gap-2 text-xs text-zinc-500",
+        "mt-2 flex items-center gap-2 text-[length:var(--lc-text-meta)] text-zinc-400",
         isUser ? "justify-end" : "justify-start",
       )}
     >

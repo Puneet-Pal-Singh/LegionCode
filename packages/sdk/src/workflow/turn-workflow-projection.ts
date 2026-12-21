@@ -777,9 +777,9 @@ function upsertCompactionItem(
     text:
       event.type === "context_compaction.failed"
         ? (readString(payload, "error") ?? "Context compaction failed")
-        : phase === "compacted"
-          ? "Context compacted"
-          : "Context compacting",
+        : event.type === "context_compaction.completed"
+          ? payload.mode === "automatic" ? "Context automatically compacted" : "Context compacted"
+          : "Compacting context",
     detail: null,
     toolFamily: null,
     safeSummary: null,
