@@ -7,7 +7,6 @@ import {
   ChatInputBar,
   captureHostedNativeDraft,
   startHostedReplyTiming,
-  useCloudProviders,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
   type ChatSubmitAttachments,
@@ -93,9 +92,6 @@ export function DesktopHostedComposer({
   }, [scopeKey, active, isHidden]);
   const hidden = !active || isHidden;
   const locked = configurationLocked || busy || preparing;
-  const { openCloudProvider, openCloudProviders, providerDialog } = useCloudProviders(controls.provider, !hidden, {
-    providers: onConnectProvider, agents: onManageAgents, models: onManageModels,
-  });
   const setupRequest = allowSetup && draft.setupLaunch?.matches(draft.input);
   const changeInput = (input: string) => { if (!hidden) { draft.setupLaunch?.cancel(); onDraftChange({ input }); setError(null); } };
   const handoff = useDesktopHandoff("cloud", workspaceId, scopeKey, !locked && !hidden,
@@ -182,14 +178,13 @@ export function DesktopHostedComposer({
         {controls.provider.credentials.some(key => key.status === "connected")
           ? "Choose a model below to start setup."
           : <>Connect a provider to start setup.
-            <button type="button" className="rounded-full bg-white px-3 py-1 text-zinc-900" onClick={openCloudProviders}>
+            <button type="button" className="rounded-full bg-white px-3 py-1 text-zinc-900" onClick={onConnectProvider}>
               Connect provider
             </button>
           </>}
       </div>}
     <ChatInputBar
       setupRequest={setupRequest}
-      providerDialog={providerDialog}
       composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked ? [
         { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
       ] : [])]}
@@ -233,8 +228,7 @@ export function DesktopHostedComposer({
             if (changed && capturedLifetime === lifetime.current) onModelSwitchWarning();
           } }}
           disabled={locked}
-          onConnectProviderById={openCloudProvider}
-          onConnectProvider={openCloudProviders}
+          onConnectProvider={onConnectProvider}
           onManageAgents={onManageAgents}
           onManageModels={onManageModels}
           reasoning={reasoning?.efforts.length ? {

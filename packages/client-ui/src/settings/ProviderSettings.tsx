@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Bot, ChevronRight, Cloud, HardDrive, Search } from "lucide-react";
+import { Bot, ChevronRight, Cloud, Search } from "lucide-react";
 import { ConnectProviderChooser } from "../provider/ConnectProviderChooser.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { apiKeyProviders, isUsableCredential, providerCredentialKey, type ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
@@ -87,9 +87,8 @@ export function ProviderSettings({ provider, isVisible, onChooseProject, onAgent
     <div className="lc-connection-heading">
       <div><h3>LegionCode API keys</h3>
         <p>{cloud
-          ? "Connect a key to this workspace to use it on Web and Desktop in Cloud mode."
-          : "Keys stay on this device. To use one on Web, open a Cloud project and choose Use in Cloud."}</p></div>
-      <span className="lc-source-tag">{cloud ? <Cloud size={14} /> : <HardDrive size={14} />}{cloud ? "Cloud workspace" : "This device"}</span>
+          ? "Keys saved in this Cloud workspace are available on Web and Desktop."
+          : "Keys saved here stay on this device."}</p></div>
       {!cloud && onOpenCloud && <button type="button" className="lc-key-action" disabled={pending} onClick={onOpenCloud}>
         <Cloud size={14} /> Open Cloud
       </button>}

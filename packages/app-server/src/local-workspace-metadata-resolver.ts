@@ -7,6 +7,25 @@ import {
 import { realpath, type FileHandle } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 
+/** Only for associating a newly consented grant with saved history at the same
+ * canonical path. Never use this to authorize reads or execution. macOS can
+ * renumber st_dev on remount. Every pinned inode and birth timestamp must
+ * still match, and all pins must belong to a single device in each receipt. */
+export function isRemountedGitIdentity(previous: string, selected: string): boolean {
+  if (process.platform !== "darwin") return false;
+  const before = parseNativeGitMetadataIdentity(previous).split(":");
+  const after = parseNativeGitMetadataIdentity(selected).split(":");
+  if (before[0] !== after[0] || before[1] === after[1]) return false;
+  for (let device = 1; device < before.length; device += 4) {
+    if (before[device] !== before[1] || after[device] !== after[1] ||
+        before[device + 1] === "0" || before[device + 2] === "0" ||
+        before[device + 1] !== after[device + 1] ||
+        before[device + 2] !== after[device + 2] ||
+        before[device + 3] !== after[device + 3]) return false;
+  }
+  return true;
+}
+
 /** One private host owner for Git metadata discovery and protected-path checks.
  * The native helper resolves Git records; ordinary file-tool guards are unchanged.
  * Pre/post identity checks implement the approved cooperative namespace contract,

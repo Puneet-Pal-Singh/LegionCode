@@ -1,5 +1,5 @@
 import type { AppServerClient, HostedWorkspaceConfiguration, HostedWorkspaceSelection } from "@legioncode/sdk";
-import type { CloudEnvironmentCatalog, CloudEnvironmentDefinition } from "@repo/platform-protocol";
+import type { CloudEnvironmentCatalog, CloudEnvironmentDefinition, CloudInspectionResult } from "@repo/platform-protocol";
 
 export type SetupMessage = { role: string; content: string };
 
@@ -52,6 +52,24 @@ export function createSetupLaunch(prompt: string, repository: string) {
   };
 }
 export type SetupLaunch = ReturnType<typeof createSetupLaunch>;
+
+// A title narrows the lookup but is never sufficient to reclassify a task.
+// Earlier setup checkouts predate the draft ID and require a matching catalog entry.
+export async function resolveSetupChat(
+  client: Pick<AppServerClient, "readHostedWorkspaceConfiguration">,
+  workspaceId: string, pin: CloudInspectionResult | undefined, title: string,
+) {
+  if (pin?.kind !== "describe" || !pin.repositories.length || (!pin.setupEnvironmentId && pin.name)) return;
+  const config = await client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true });
+  const entry = config.catalog?.environments.find(item => pin.setupEnvironmentId
+    ? item.id === pin.setupEnvironmentId
+    : "Set up " + item.draft.name === title);
+  if (!entry) return;
+  const repos = entry.draft.repositories;
+  const matches = config.repository.providerRepoId === repos[0]?.id && repos.length === pin.repositories.length &&
+    repos.every((repo, index) => repo.owner + "/" + repo.name === pin.repositories[index]);
+  return { entry, matches, pin };
+}
 
 export const setupHeading = (name: string) => "Cloud environment setup · " + name;
 

@@ -30,6 +30,7 @@ import type {
 import { DesktopLocalPublicationReplySchema, type DesktopLocalPublicationScope } from "../../shared/local-publication";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
+import { DesktopWorkspaceToast, type WorkspaceNotice } from "./DesktopWorkspaceToast";
 import { DesktopSidebar } from "./DesktopSidebar";
 import { useDesktopWorkspacePicker } from "./useDesktopWorkspacePicker";
 import { acquireDesktopWorkspaceAccess, type DesktopWorkspaceAccessSource } from "./desktop-workspace-access";
@@ -94,6 +95,23 @@ function createLocalPublication(scope: DesktopLocalPublicationScope): DesktopSav
   };
 }
 
+function workspaceAccessMessage(error: unknown): string {
+  if (!(error instanceof AppServerClientError) || !error.serverError) {
+    return "Couldn’t confirm folder access. Try again.";
+  }
+  const metadata = "metadata" in error.serverError ? error.serverError.metadata : undefined;
+  switch (metadata?.reason) {
+    case "protected_scope_overlap": return "Choose a project outside LegionCode’s application and data folders.";
+    case "repository_root_mismatch": return "Choose the root folder of the Git repository.";
+    case "metadata_identity_changed": return "The repository changed. Choose its original folder again.";
+    case "git_executable_unavailable": return "Git is unavailable. Install Git and try again.";
+  }
+  if (metadata?.nodeCode === "ENOENT") return "The folder couldn’t be found. Check its location.";
+  if (metadata?.nodeCode === "EACCES" || metadata?.nodeCode === "EPERM") return "Allow LegionCode to access this folder and try again.";
+  if ("operationCode" in error.serverError && error.serverError.operationCode === "workspace_grant_git_probe") return "Couldn’t verify this Git repository. Check Git and try again.";
+  return "Couldn’t open this folder. Check access and try again.";
+}
+
 function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: string }) {
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
@@ -116,7 +134,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     useState<AppServerEnvironmentSnapshot | null>(null);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [worktreePickerScope, setWorktreePickerScope] = useState<number | null>(null);
-  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+  const [workspaceUnconfirmed, setWorkspaceUnconfirmed] = useState(false);
+  const [notice, setNotice] = useState<WorkspaceNotice | null>(null);
+  const dismissNotice = useCallback(() => setNotice(null), []);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [threadLoadState, setThreadLoadState] =
     useState<ThreadLoadState>("loading");
@@ -173,7 +193,11 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const [pendingThreadSelections, setPendingThreadSelections] = useState(0);
   const [newDraftRequested, setNewDraftRequested] = useState(false);
   const drafts = useDesktopComposerDraft();
-  const [threadError, setThreadError] = useState<string | null>(null);
+  const [threadActionFailed, setThreadActionFailed] = useState(false);
+  function setThreadError(message: string | null) {
+    setThreadActionFailed(Boolean(message));
+    setNotice(message ? { message } : null);
+  }
   const [retainedSelectionRetry, setRetainedSelectionRetry] = useState<{
     client: AppServerClient;
     scope: number;
@@ -213,6 +237,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     commandActive: workspaceCommand,
     pickerOpen: workspacePickerOpen,
     onScopeReset: () => {
+      setWorkspaceUnconfirmed(false);
       setRetainedSelectionRetry(null);
       threadScope.current += 1;
       selectionRequest.current += 1;
@@ -267,7 +292,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     ? unboundReviewDraftScope(workspace) : draftScope;
   const browserDrafts = useDesktopBrowserDraft(draftScope, reviewDraftScope);
   const imageDraft = useChatImageAttachmentDraft(false, [], { scopeKey: draftScope, viewActive: active });
-  const workspaceAvailability = desktopWorkspaceAvailability(environment, workspace, sdkReady, serverTurnConfiguration);
+  const workspaceAvailability = desktopWorkspaceAvailability(environment, workspace, sdkReady && !workspaceUnconfirmed, serverTurnConfiguration);
   const turnConfigurationOptions = workspaceAvailability.folderPlan && serverTurnConfiguration
     ? { ...serverTurnConfiguration, modes: ["plan" as const],
         commandExecution: { plan: "unavailable" as const } }
@@ -380,7 +405,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       workspace?.readiness !== "ready" ||
       threadLoadState !== "ready" ||
       selectedThread || projectless ||
-      threadError ||
+      threadActionFailed || workspaceUnconfirmed ||
       pendingThreadSelections > 0 ||
       projects.intent ||
       workspacePickerOpen ||
@@ -405,7 +430,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     workspace?.readiness,
     threadLoadState,
     selectedThread,
-    threadError,
+    threadActionFailed,
+    workspaceUnconfirmed,
     threads,
     drafts.hasUnboundDraft,
     browserDrafts.draft.entries.length,
@@ -513,7 +539,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   function startNewTask(workspaceSelectionId?: string): void {
     closeCompactSidebar();
     if (workspaceCommand.current || workspacePickerActive.current || creatingThread.current) return;
-    if (workspaceSelectionId && (workspace?.workspaceId !== workspaceSelectionId || workspace.readiness !== "ready")) {
+    if (workspaceUnconfirmed && !workspaceSelectionId && workspace) workspaceSelectionId = workspace.workspaceId;
+    if (workspaceSelectionId && (workspaceUnconfirmed || workspace?.workspaceId !== workspaceSelectionId || workspace.readiness !== "ready")) {
       const project = projects.navigation?.projects.find((item) => item.workspaceId === workspaceSelectionId);
       if (!project) {
         setThreadError("The selected project could not be loaded.");
@@ -535,7 +562,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     setNewDraftRequested(true);
   }
 
-  async function openThread(threadId: string, granted = workspace): Promise<void> {
+  async function openThread(threadId: string, granted = workspaceUnconfirmed ? null : workspace): Promise<void> {
     if (workspaceCommand.current || workspacePickerActive.current) return;
     const knownThread = sidebarThreads.find((thread) => thread.id === threadId);
     if (!knownThread) return;
@@ -582,12 +609,13 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     }
   }
 
-  function threadMutationUnavailableReason(threadId: string): string | undefined {
+  function threadMutationUnavailableReason(threadId: string, action: "organize" | "edit" = "edit"): string | undefined {
     const thread = sidebarThreads.find((item) => item.id === threadId);
     if (!thread) return "The local task is unavailable.";
     if (!sdkReady || workspaceBusy || workspaceCommand.current || workspacePickerActive.current) {
       return "Task actions are unavailable while project access is changing.";
     }
+    if (action === "organize") return undefined;
     if (workspace?.readiness !== "ready" || thread.workspaceId !== workspace.workspaceId) {
       const project = projects.navigation?.projects.find((item) => item.workspaceId === thread.workspaceId);
       return project?.association === "unlinked"
@@ -628,94 +656,39 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     }
   }
 
-  async function archiveThread(threadId: string): Promise<void> {
-    const unavailableReason = threadMutationUnavailableReason(threadId);
-    if (unavailableReason) {
-      setThreadError(unavailableReason);
-      return;
-    }
-    const thread = threads.find((item) => item.id === threadId);
-    if (!thread) return;
-    const scope = threadScope.current;
-    const request = selectionRequest.current;
-    try {
-      if (!appServerClient) return;
-      const updated = await appServerClient.archiveThread(thread.id);
-      if (scope !== threadScope.current) return;
-      if (
-        request === selectionRequest.current &&
-        selectedThread?.id === updated.id
-      ) {
-        setSelectedThread((current) =>
-          current?.id === updated.id ? updated : current,
-        );
-      }
-      await refreshThreads();
-    } catch {
-      if (scope !== threadScope.current || request !== selectionRequest.current)
-        return;
-      setThreadError("The local thread could not be updated.");
-    }
-  }
-
-  async function unarchiveThread(threadId: string): Promise<void> {
-    const unavailableReason = threadMutationUnavailableReason(threadId);
-    if (unavailableReason) {
-      setThreadError(unavailableReason);
-      return;
-    }
-    const thread = threads.find((item) => item.id === threadId);
-    if (!thread) throw new Error("The archived task is no longer available.");
-    const scope = threadScope.current;
-    const request = selectionRequest.current;
-    try {
-      if (!appServerClient) throw new Error("The local environment is unavailable.");
-      const updated = await appServerClient.unarchiveThread(thread.id);
-      if (scope !== threadScope.current) throw new Error("The workspace scope changed.");
-      if (
-        request === selectionRequest.current &&
-        selectedThread?.id === updated.id
-      ) {
-        setSelectedThread((current) =>
-          current?.id === updated.id ? updated : current,
-        );
-      }
-      await refreshThreads();
-    } catch {
-      if (scope === threadScope.current && request === selectionRequest.current)
-        setThreadError("The local thread could not be updated.");
-      throw new Error("The local thread could not be unarchived.");
-    }
-  }
-
-  async function setThreadPinned(
+  async function organizeThread(
     threadId: string,
-    pinned: boolean,
+    command: "pinThread" | "unpinThread" | "archiveThread" | "unarchiveThread",
   ): Promise<void> {
-    const unavailableReason = threadMutationUnavailableReason(threadId);
-    if (unavailableReason) {
-      setThreadError(unavailableReason);
+    const thread = sidebarThreads.find((item) => item.id === threadId);
+    const reason = threadMutationUnavailableReason(threadId, "organize");
+    if (reason || !thread || !appServerClient) {
+      const message = reason ?? "The local task is unavailable.";
+      setThreadError(message);
+      if (command === "unarchiveThread") throw new Error(message);
       return;
     }
-    const thread = threads.find((item) => item.id === threadId);
-    if (!thread || !appServerClient) return;
     const scope = threadScope.current;
-    const request = selectionRequest.current;
+    setThreadError(null);
     try {
-      const updated = pinned
-        ? await appServerClient.pinThread(thread.id)
-        : await appServerClient.unpinThread(thread.id);
-      if (scope !== threadScope.current) return;
-      if (request === selectionRequest.current) {
-        setSelectedThread((current) =>
-          current?.id === updated.id ? updated : current,
-        );
+      const updated = await appServerClient[command](thread.id);
+      if (updated.id !== thread.id || updated.workspaceId !== thread.workspaceId)
+        throw new Error("The task scope changed.");
+      // Only merge organization fields into an open conversation. Navigation
+      // receipts have no runtime summary and the folder may already be offline.
+      if (scope === threadScope.current && workspace?.workspaceId === thread.workspaceId) {
+        const merge = (current: Thread): Thread => current.id !== updated.id ? current : {
+          ...current, pinnedAt: updated.pinnedAt, archivedAt: updated.archivedAt,
+          status: updated.status, updatedAt: updated.updatedAt,
+        };
+        setThreads((current) => current.map(merge));
+        setSelectedThread((current) => current && merge(current));
       }
-      await refreshThreads();
+      await projects.refresh();
     } catch {
-      if (scope !== threadScope.current || request !== selectionRequest.current)
-        return;
-      setThreadError("The local thread could not be updated.");
+      const message = "The local task could not be updated. Try again.";
+      if (scope === threadScope.current) setThreadError(message);
+      if (command === "unarchiveThread") throw new Error(message);
     }
   }
 
@@ -750,33 +723,26 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     onStart: (preserveProjectIntent) => {
       setRetainedSelectionRetry(null);
       if (!preserveProjectIntent) projects.clear();
-      setWorkspaceError(null);
+      dismissNotice();
     },
     onPicked: grantWorkspace,
-    onCancel: () => {
-      if (projects.currentIntent.current) {
-        setThreadError("Project access was not changed. Choose the selected project's folder to continue, or select another task.");
-      }
-    },
-    onError: (request) => setWorkspaceError(
-      request && request !== "open-folder"
-        ? "Could not open the project. Check the repository and choose a new folder."
-        : "The folder could not be added. Choose it again to retry.",
-    ),
+    onError: (request) => setNotice(request && request !== "open-folder"
+      ? { message: "Couldn’t open the project. Check the repository and destination folder." }
+      : { message: "Couldn’t open the folder picker.", action: "folder" }),
   });
 
   async function grantWorkspace(selection: WorkspaceSelection): Promise<void> {
     await changeWorkspace({ kind: "folder", selection });
   }
 
-  async function changeWorkspace(source: DesktopWorkspaceAccessSource, promptForMissingGrant = true): Promise<void> {
+  async function changeWorkspace(source: DesktopWorkspaceAccessSource): Promise<void> {
     if (!active || !sdkReady || !appServerClient || workspaceCommand.current) return;
     const client = appServerClient;
     const retainedSource = source.kind === "retained" ? Object.freeze({ ...source }) : null;
     setRetainedSelectionRetry(null);
     workspaceCommand.current = true;
     setWorkspaceBusy(true);
-    setWorkspaceError(null);
+    dismissNotice();
     const intent = projects.currentIntent.current;
     threadScope.current += 1;
     selectionRequest.current += 1;
@@ -795,16 +761,26 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       if (!isCurrent()) return;
       if (retainedSource && intent && retainedSource.workspaceId === intent.workspaceId) {
         setThreadError(null);
+        if (!projects.navigation?.projects.find(item => item.workspaceId === intent.workspaceId)?.displayName) {
+          setNotice({ message: "Couldn’t verify project access.", action: "selection" });
+        }
         setRetainedSelectionRetry({ client, scope: commandScope, selection: commandSelection, intent, source: retainedSource });
         return;
       }
-      setThreadError("Workspace access could not be confirmed. Choose a folder again before opening or creating a task.");
-      setWorkspaceError(
-        error instanceof AppServerClientError && error.code === "server_error" &&
-        (error.method === "workspace/grant" || error.method === "workspace/selectGrant") && error.serverError
-          ? error.message
-          : "Workspace access could not be confirmed.",
-      );
+      // A failed switch can leave the old grant intact, or fail after publication.
+      // Only resume the mounted conversation for the very same verified grant.
+      if (workspace?.readiness === "ready") {
+        const current = await client.getWorkspaceGrant().catch(() => null);
+        if (!isCurrent()) return;
+        const confirmed = current?.readiness === "ready" &&
+          current.workspaceId === workspace.workspaceId && current.grantedAt === workspace.grantedAt;
+        setWorkspaceUnconfirmed(!confirmed);
+        if (confirmed) {
+          setWorkspace(current);
+          if (threadLoadState === "loading") void refreshThreads();
+        }
+      }
+      setNotice({ message: workspaceAccessMessage(error), action: intent ? undefined : "folder" });
       return;
     } finally {
       workspaceCommand.current = false;
@@ -813,8 +789,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
 
     if (!isCurrent() || result.status === "superseded") return;
     if (result.status === "grant-required") {
-      if (promptForMissingGrant) await chooseWorkspace(true);
-      else setThreadError("This worktree no longer has saved access. Use Choose folder to restore it.");
+      // The recovery view explains which folder is needed before the native
+      // picker opens and retains the exact chat intent if the user cancels.
+      if (intent?.action.kind === "create") await chooseWorkspace(true);
+      else if (!intent) setNotice({ message: "Choose the worktree folder to restore access.", action: "folder" });
       return;
     }
     const granted = result.grant;
@@ -824,12 +802,13 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     setSelectedThread(null);
     setThreadError(null);
     setThreads([]);
+    setWorkspaceUnconfirmed(false);
     setWorkspace(granted);
     closeCompactSidebar();
     void projects.refresh();
     if (intent && projects.currentIntent.current === intent) {
       if (granted.workspaceId !== intent.workspaceId || granted.readiness !== "ready") {
-        setThreadError("The chosen folder does not restore the selected project. Choose that project's folder before opening or creating its tasks.");
+        setThreadError("The selected folder belongs to a different project.");
         return;
       }
       if (intent.action.kind === "open") await openThread(intent.action.threadId, granted);
@@ -883,6 +862,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         threadScope.current += 1;
         selectionRequest.current += 1;
         threadListRequest.current += 1;
+        setWorkspaceUnconfirmed(false);
         setWorkspace(current);
         setSelectedThread(null);
         setThreads([]);
@@ -907,17 +887,17 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   }
 
   useEffect(() => {
-    if (!active || !sdkReady || workspaceBusy || workspacePickerOpen || !nativeOpenRequest || nativeOpenRequest === lastNativeOpenRequest.current) return;
+    if (!active || !sdkReady || workspaceBootstrapState.status === "loading" || workspaceBusy || workspacePickerOpen || !nativeOpenRequest || nativeOpenRequest === lastNativeOpenRequest.current) return;
     lastNativeOpenRequest.current = nativeOpenRequest;
     void chooseWorkspace(false, nativeOpenRequest.request);
-  }, [active, sdkReady, workspaceBusy, workspacePickerOpen, nativeOpenRequest, chooseWorkspace]);
+  }, [active, sdkReady, workspaceBootstrapState.status, workspaceBusy, workspacePickerOpen, nativeOpenRequest, chooseWorkspace]);
 
   const commandExecution =
     sdkReady && initialization?.client === appServerClient &&
     environment?.kind === "local" && environment.status === "ready" &&
     workspaceBootstrapState.status === "ready" && workspace?.readiness === "ready" &&
     workspaceAvailability.execution.available &&
-    !projects.intent && !workspaceBusy && !workspacePickerOpen && !workspaceError
+    !projects.intent && !workspaceBusy && !workspacePickerOpen
       ? turnConfigurationOptions?.commandExecution
       : undefined;
 
@@ -939,6 +919,15 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       client: createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version }),
     },
   } : undefined, [cloudBinding, cloudWorkspace, build]);
+  const bootstrapError = workspaceBootstrapState.status === "error" ? workspaceBootstrapState.message : null;
+  useEffect(() => {
+    if (bootstrapError) setNotice({ message: bootstrapError, action: "bootstrap" });
+    else if (projects.status === "error") setNotice({ message: "Couldn’t load local projects.", action: "projects" });
+    else if (threadLoadState === "error") setNotice({ message: "Couldn’t load chats for this project.", action: "threads" });
+    else setNotice(current => current?.action === "bootstrap" || current?.action === "projects" ||
+      current?.action === "threads" ? null : current);
+  }, [bootstrapError, projects.status, threadLoadState]);
+
   if (!build || !environment) {
     return <ClientShellLoading label="Loading Desktop" />;
   }
@@ -947,6 +936,21 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     name: build.machineName,
     platformLabel: build.platform === "darwin" ? "This Mac" : "This computer",
   };
+  const pendingProject = projects.intent && projects.navigation?.projects.find(item => item.workspaceId === projects.intent?.workspaceId);
+  const canRetry = environment.status === "ready" && !workspaceBusy && !workspacePickerOpen && pendingThreadSelections === 0;
+  function retryNotice(action: NonNullable<WorkspaceNotice["action"]>) {
+    if (!canRetry) return;
+    dismissNotice();
+    switch (action) {
+      case "folder": void chooseWorkspace(Boolean(projects.intent)); break;
+      case "bootstrap": retryWorkspaceRead(); break;
+      case "threads": void refreshThreads(); break;
+      case "projects": void projects.refresh(); break;
+      case "selection": retryRetainedSelection?.(); break;
+    }
+  }
+  const pendingAction = projects.intent?.action;
+  const pendingChat = pendingAction?.kind === "open" ? sidebarThreads.find(item => item.id === pendingAction.threadId) : undefined;
   const projectChangeUnavailableReason = !sdkReady || environment.status !== "ready"
     ? "Reconnect Desktop before changing projects."
     : workspaceBusy || workspacePickerOpen || pendingThreadSelections > 0 ||
@@ -985,7 +989,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       .filter(item => item.association === "known")
       .map(item => ({ id: item.workspaceId, label: item.displayName ?? "Local folder" })),
     onSelect: (id: string) => {
-      if (active && !projectChangeUnavailableReason && (projects.intent || id !== workspace?.workspaceId || !selectedThread))
+      if (active && !projectChangeUnavailableReason && (workspaceUnconfirmed || projects.intent || id !== workspace?.workspaceId || !selectedThread))
         startNewTask(id);
     },
   };
@@ -1007,7 +1011,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         !(confirmedSummaryKey === reviewSourceKey || selectedThread.activeRunId ||
           selectedThread.activeLeafItemId || selectedThread.lastTerminalTurnId)) return null;
     if (selectedThread.workspaceId !== workspace?.workspaceId ||
-        workspace.readiness !== "ready" || projects.intent || workspaceBusy || workspacePickerOpen || workspaceError) return null;
+        workspace.readiness !== "ready" || projects.intent || workspaceBusy || workspacePickerOpen || workspaceUnconfirmed) return null;
     return (
       <EnvironmentSummaryMenu
         key={reviewSourceKey}
@@ -1041,6 +1045,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
 
   return (
     <>
+      {active && notice && (!notice.action || canRetry) && (
+        <DesktopWorkspaceToast notice={notice} onAction={retryNotice} onDismiss={dismissNotice} />
+      )}
       <ClientShell
         environment={environment.status === "ready" ? undefined : environment}
         onEnvironmentRetry={() => void window.desktop.restartEnvironment()}
@@ -1057,8 +1064,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               projects={projects.navigation?.projects}
               threads={sidebarThreads}
               selectedThreadId={selectedThread?.id ?? null}
-              loadState={workspaceBootstrapState.status === "error" ? "error" : projects.status}
-              threadError={threadError ?? (projects.status === "error" ? "The local project list could not be loaded." : null) ?? (!workspacePickerOpen ? workspaceError ?? (workspaceBootstrapState.status === "error" ? workspaceBootstrapState.message : null) : null)}
+              loadState={projects.status === "loading" && !bootstrapError ? "loading" : "ready"}
               canManageWorkspace={(id) => sdkReady && !workspaceBusy && Boolean(projects.navigation?.projects.some((project) => project.workspaceId === id))}
               onRemoveWorkspace={removeProject}
               onOpenSettings={(section = "general") => {
@@ -1078,31 +1084,31 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               }
               onRenameSession={renameThread}
               threadMutationUnavailableReason={threadMutationUnavailableReason}
-              onPin={(threadId) => setThreadPinned(threadId, true)}
-              onUnpin={(threadId) => setThreadPinned(threadId, false)}
-              onArchive={archiveThread}
+              onPin={(threadId) => organizeThread(threadId, "pinThread")}
+              onUnpin={(threadId) => organizeThread(threadId, "unpinThread")}
+              onArchive={(id) => organizeThread(id, "archiveThread")}
               onActivityReview={setThreadActivityReview}
-              onUnarchive={(id) => unarchiveThread(id).catch(() => {})}
+              onUnarchive={(id) => organizeThread(id, "unarchiveThread").catch(() => {})}
               onClose={() => setSidebarOpen(false)}
             />
           }
           topBar={
             <WorkspaceTopBar
-              title={selectedThread?.activeLeafItemId || selectedThread?.activeRunId || selectedThread?.lastTerminalTurnId ? selectedThread.title : "New thread"}
+              title={pendingChat?.title ?? (selectedThread?.activeLeafItemId || selectedThread?.activeRunId || selectedThread?.lastTerminalTurnId ? selectedThread.title : "New thread")}
               threadActions={active && selectedThread && (selectedThread.activeLeafItemId || selectedThread.activeRunId || selectedThread.lastTerminalTurnId) ? {
                 id: selectedThread.id, platform: "desktop", pinned: Boolean(selectedThread.pinnedAt),
                 unavailable: threadMutationUnavailableReason(selectedThread.id),
                 rename: title => renameThread(selectedThread.id, title),
-                togglePin: selectedThread.archivedAt ? undefined : () => setThreadPinned(selectedThread.id, !selectedThread.pinnedAt),
-                archive: selectedThread.archivedAt ? undefined : () => archiveThread(selectedThread.id),
+                togglePin: selectedThread.archivedAt ? undefined : () => organizeThread(selectedThread.id, selectedThread.pinnedAt ? "unpinThread" : "pinThread"),
+                archive: selectedThread.archivedAt ? undefined : () => organizeThread(selectedThread.id, "archiveThread"),
               } : undefined}
-              projectName={!projectless && !projects.intent ? workspace?.displayName ?? null : null}
+              projectName={pendingProject?.displayName ?? (!projectless && !projects.intent ? workspace?.displayName ?? null : null)}
               actions={<>
                 {environmentSummary(() => {
                   setRightPanelOpen(true);
                   setChangesRequestId((id) => id + 1);
                 })}
-                {!rightPanelOpen ? (
+                {!rightPanelOpen && !projects.intent ? (
                   <WorkspaceReviewControls
                     onToggleRightSidebar={() => setRightPanelOpen((open) => !open)}
                     toggleButtonRef={rightPanelToggleRef}
@@ -1117,7 +1123,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 agentLauncher={agentLauncher}
                 browserDraft={browserDrafts.draft}
                 browserImageDraft={imageDraft}
-                visible={rightPanelOpen}
+                visible={rightPanelOpen && !projects.intent}
                 onShow={() => setRightPanelOpen(true)}
                 changesRequestId={changesRequestId}
                 onResize={(width) => setRightPanelWidth(clampRightSidebarWidth(width))}
@@ -1217,7 +1223,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               />
             ) : undefined
           }
-          rightPanelVisible={rightPanelOpen}
+          rightPanelVisible={rightPanelOpen && !projects.intent}
           rightPanelWidth={rightPanelWidth}
           rightPanelLabel="Right sidebar"
         >
@@ -1279,14 +1285,12 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
             <DesktopWorkspaceBootstrapHero
               showProjectChip={false}
               workspace={projectless ? null : workspace}
+              pendingProjectName={pendingProject?.displayName}
               state={workspaceBootstrapState}
               threadLoadState={threadLoadState}
-              threadError={threadError}
-              onRetryThreads={() => { if (sdkReady) void refreshThreads(); }}
               onChoose={projects.intent ? () => void chooseWorkspace(true) : openComposerProjectPicker}
-              onRetry={retryWorkspaceRead}
               onRetryRetainedSelection={retryRetainedSelection}
-              canRetry={environment.status === "ready" && !workspaceBusy && !workspacePickerOpen}
+              canRetry={canRetry}
             >
               <DesktopComposer
                 workspaceBar={
@@ -1348,7 +1352,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           onSelect={(workspaceId) => {
             setWorktreePickerScope(null);
             if (worktreePickerScope === threadScope.current)
-              void changeWorkspace({ kind: "retained", workspaceId }, false);
+              void changeWorkspace({ kind: "retained", workspaceId });
           }}
         />
       ) : null}
@@ -1399,7 +1403,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           } : undefined}
           initialSection={settingsTarget ?? "general"}
           onChooseWorkspace={sdkReady ? () => void chooseWorkspace() : undefined}
-          onUnarchiveThread={unarchiveThread}
+          onUnarchiveThread={(id) => organizeThread(id, "unarchiveThread")}
           onClose={() => {
             setSettingsTarget(null);
             setProviderRevision((value) => value + 1);

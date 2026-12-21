@@ -11,7 +11,6 @@ type WebChatInputBarProps = Omit<
   | "renderModelPicker"
   | "providerNotice"
   | "providerQuota"
-  | "providerDialog"
   | "showContextWindowUsage"
 > & {
   setupLaunch?: SetupLaunch;
@@ -58,7 +57,7 @@ export function WebChatInputBar({
     });
   }, [repoTree, repoTreeError]);
   const preferences = useComposerPreferences();
-  const { openCloudProviders, loadingCloudProviders, readyForSetup, hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
+  const { openProviderSettings, loadingCloudProviders, readyForSetup, hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
     runId,
     sessionId: props.sessionId,
     hasMessages,
@@ -102,7 +101,7 @@ export function WebChatInputBar({
       {setupLaunch && !loadingCloudProviders && !hasMessages && !readyForSetup && !props.isHidden &&
         <div className="mb-3 flex flex-wrap items-center justify-center gap-2 text-sm text-zinc-400">
           {needsProvider ? <>Connect a provider to start setup.
-            <button type="button" className="rounded-full bg-white px-3 py-1 text-zinc-900" onClick={openCloudProviders}>Connect provider</button>
+            <button type="button" className="rounded-full bg-white px-3 py-1 text-zinc-900" onClick={openProviderSettings}>Connect provider</button>
           </> : "Choose a model below to start setup."}
         </div>}
       {inputBar}

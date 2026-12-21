@@ -113,6 +113,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     });
     const threadService = new LocalThreadService({
       events: persistence.events,
+      listProjects: persistence.workspaceGrants.listProjects,
       getWorkspace: (workspaceId) => workspaceId === undefined
         ? workspaceService.getAuthorizedCurrent()
         : workspaceService.getAuthorized(workspaceId),

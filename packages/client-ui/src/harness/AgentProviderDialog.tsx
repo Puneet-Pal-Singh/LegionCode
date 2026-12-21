@@ -2,7 +2,7 @@ import { ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 
-type Provider = { id: string; name: string; connected?: boolean; apiKey?: boolean };
+type Provider = { id: string; name: string; connected?: boolean };
 const popular = [
   "opencode-go",
   "opencode",
@@ -18,7 +18,7 @@ const popular = [
   "cloudflare-workers-ai",
 ];
 
-export function providerGroups(entries: readonly Provider[], search: string) {
+function providerGroups(entries: readonly Provider[], search: string) {
   const connected: Provider[] = [];
   const suggested: Provider[] = [];
   const others: Provider[] = [];
@@ -41,13 +41,11 @@ export function providerGroups(entries: readonly Provider[], search: string) {
 
 export function AgentProviderDialog({
   entries,
-  initialProviderId,
   close,
   renderProvider,
   footer,
 }: {
   entries: readonly Provider[];
-  initialProviderId?: string;
   close(): void;
   renderProvider(id: string): ReactNode;
   footer?: ReactNode;
@@ -55,7 +53,7 @@ export function AgentProviderDialog({
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState(initialProviderId);
+  const [expanded, setExpanded] = useState<string>();
   const search = query.trim().toLowerCase();
   const groups = providerGroups(entries, search);
 
@@ -63,11 +61,7 @@ export function AgentProviderDialog({
     const node = dialog.current!;
     const trigger = document.activeElement;
     node.showModal();
-    const form = node.querySelector(".lc-provider-choice");
-    const field = form?.querySelector<HTMLElement>("input:enabled, select:enabled")
-      ?? form?.querySelector<HTMLButtonElement>("button:enabled");
-    (field ?? node.querySelector("input"))?.focus();
-    form?.parentElement?.scrollIntoView({ block: "nearest" });
+    node.querySelector("input")?.focus();
     return () => {
       node.close();
       if (trigger instanceof HTMLElement && trigger.isConnected)
@@ -103,7 +97,6 @@ export function AgentProviderDialog({
           <X size={17} aria-hidden />
         </button>
       </header>
-      {entries.some(entry => entry.apiKey) && <p>Connect your own API keys to use models with LegionCode.</p>}
       <label className="lc-provider-query">
         <Search size={16} aria-hidden />
         <input
@@ -122,7 +115,7 @@ export function AgentProviderDialog({
         {groups.map(({ label, items }) => (
           <section key={label} aria-label={label}>
             <h3>{label}</h3>
-            {items.map(({ id, name, connected, apiKey }) => (
+            {items.map(({ id, name }) => (
               <div key={id}>
                 <button
                   className="lc-provider-row"
@@ -139,7 +132,6 @@ export function AgentProviderDialog({
                 >
                   <ProviderIcon providerId={id} className="size-5!" />
                   <span>{name}</span>
-                  {connected && apiKey && <small>API key</small>}
                   <ChevronRight size={14} aria-hidden />
                 </button>
                 {expanded === id && (

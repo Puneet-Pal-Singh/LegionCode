@@ -17,8 +17,7 @@ export interface DesktopSidebarProps extends Pick<ThreadSidebarProps,
   projects?: readonly LocalWorkspaceProject[];
   threads: readonly Thread[];
   selectedThreadId: Thread["id"] | null;
-  loadState: "loading" | "ready" | "error";
-  threadError?: string | null;
+  loadState: "loading" | "ready";
   /** Optional presentation supplied by canonical SDK replay/read receipts. */
   threadPresentation?: ReadonlyMap<Thread["id"], Pick<ThreadSidebarThreadInput, "displayStatus" | "isUnread">>;
 }
@@ -30,7 +29,6 @@ export function DesktopSidebar({
   threads,
   selectedThreadId,
   loadState,
-  threadError,
   threadPresentation,
   ...actions
 }: DesktopSidebarProps): React.JSX.Element {
@@ -66,9 +64,7 @@ export function DesktopSidebar({
     return {
       repositories,
       selectedWorkspace: workspace?.workspaceId ?? null,
-      state: loadState === "error"
-        ? { status: "error", message: "The local thread list could not be loaded." }
-        : { status: loadState },
+      state: { status: loadState },
       workspaces: [
         ...projects.map((project) => ({
           workspaceId: project.workspaceId,
@@ -105,7 +101,6 @@ export function DesktopSidebar({
 
   return (
     <DesktopProjectSidebar location="local" {...actions}
-      mutationError={threadError}
       pullRequestUnavailableReason="Pull request status is unavailable."
     />
   );

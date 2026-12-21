@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useRef } from "react";
 import type { WorkspacePickRequest, WorkspaceSelection } from "../../shared/desktop-api";
 
 /** Native Open is the user's grant intent; only the existing token flow adds it. */
@@ -9,7 +9,6 @@ export function useDesktopWorkspacePicker(input: {
   onOpenChange: (open: boolean) => void;
   onStart: (preserveProjectIntent: boolean) => void;
   onPicked: (selection: WorkspaceSelection) => Promise<void>;
-  onCancel: () => void;
   onError: (request?: WorkspacePickRequest) => void;
 }) {
   const current = useRef(input);
@@ -24,10 +23,7 @@ export function useDesktopWorkspacePicker(input: {
     try {
       context.onStart(preserveProjectIntent);
       const selected = await window.desktop.pickWorkspace(request);
-      if (!selected) {
-        current.current.onCancel();
-        return;
-      }
+      if (!selected) return;
       if (!current.current.enabled) {
         current.current.onError(request);
         return;
@@ -45,8 +41,5 @@ export function useDesktopWorkspacePicker(input: {
     }
   }, []);
 
-  useEffect(() => window.desktop.onOpenWorkspaceRequested(() => {
-    void choose();
-  }), [choose]);
   return choose;
 }

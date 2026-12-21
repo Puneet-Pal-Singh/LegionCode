@@ -150,7 +150,7 @@ export class LocalPersistence {
   readonly workspaceGrants: {
     read(workspaceId?: WorkspaceId): Promise<StoredLocalWorkspaceGrant | null>;
     list(): Promise<readonly StoredLocalWorkspaceGrant[]>;
-    write(value: StoredLocalWorkspaceGrant, select?: boolean): Promise<void>;
+    write(value: StoredLocalWorkspaceGrant, select?: boolean, remounted?: Extract<StoredLocalWorkspaceGrant, { version: 2 }>): Promise<void>;
     select(workspaceId: WorkspaceId): Promise<void>;
     clear(workspaceId?: WorkspaceId): Promise<void>;
     listProjects(): Promise<LocalWorkspaceProject[]>;
@@ -354,7 +354,7 @@ export class LocalPersistence {
     this.workspaceGrants = {
       read: async (workspaceId) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).read(workspaceId)),
       list: async () => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).list()),
-      write: async (value, select) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).write(value, select)),
+      write: async (value, select, remounted) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).write(value, select, remounted)),
       select: async (workspaceId) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).select(workspaceId)),
       clear: async (workspaceId) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).clear(workspaceId)),
       listProjects: async () => this.guardStorage(() => new LocalWorkspaceProjectRecords(this.database).list()),

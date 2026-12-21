@@ -164,6 +164,20 @@ async function refreshLocalRuntimeAfterStop(): Promise<void> {
   });
 }
 
+function requestedWorkspace(argv: readonly string[]): string | undefined {
+  // Development Electron accepts switches before the application path.
+  // Only arguments after that entry point can identify a user project.
+  let index = 1;
+  if (!app.isPackaged) {
+    while (index < argv.length) {
+      const arg = argv[index++]!;
+      if (arg === "--require" || arg === "-r") index++;
+      else if (arg.startsWith("--app=") || !arg.startsWith("-")) break;
+    }
+  }
+  return argv.slice(index).find(value => value.startsWith("/"));
+}
+
 function requestFolder(path?: string) {
   pendingOpen = true;
   pendingFolder = path;
@@ -183,7 +197,7 @@ app.on("open-file", (event, path) => {
   requestFolder(path);
 });
 app.on("second-instance", (_event, argv) => {
-  const path = argv.slice(app.isPackaged ? 1 : 2).find(value => value.startsWith("/"));
+  const path = requestedWorkspace(argv);
   if (path) requestFolder(path);
   if (!isPrimaryInstance || isQuitting || shutdownPromise) return;
   const window = BrowserWindow.getAllWindows().find(
@@ -820,7 +834,7 @@ desktopStartup = app.whenReady().then(async () => {
   }).catch(() => console.warn("Could not trim desktop renderer caches"));
   hostedAccount = new DesktopHostedAccount();
   hostedAppServer = new DesktopHostedAppServer(hostedAccount);
-  const folder = process.argv.slice(app.isPackaged ? 1 : 2).find(value => value.startsWith("/"));
+  const folder = requestedWorkspace(process.argv);
   if (folder && !pendingOpen) requestFolder(folder);
   createWindow();
   installMenu();

@@ -11,12 +11,13 @@ export interface LocalProjects extends ProjectThreadSidebarInput {
   readonly selectedWorkspace: string | null;
 }
 
-const projectless = "cloud:no-project";
+export const desktopRecents = "cloud:no-project";
 
 /** Group only an unambiguous pair. Each row keeps its original workspace,
  * selection and placement, including in search, pinned and archived views. */
 export function desktopProjectSidebar(
   local: LocalProjects | null, hosted: DesktopCloudProjects["sessions"], location: Location,
+  setupChatIds: ReadonlySet<string>,
 ) {
   const localToCloud = new Map<string, string>();
   const cloudToLocal = new Map<string, string>();
@@ -45,7 +46,8 @@ export function desktopProjectSidebar(
       cloudRepositories.set(key, cloudRepositories.has(key) ? null : workspace.id);
     }
     workspaces.set(groupId, { workspaceSelectionId: groupId, workspaceId: null,
-      label: workspace.name.trim() || repository.fullName, placement: "hosted" });
+      label: workspace.name.trim() && workspace.name !== repository.fullName ? workspace.name.trim() : repository.name,
+      placement: "hosted" });
   }
   for (const [repository, cloudId] of cloudRepositories) {
     const localId = localRepositories.get(repository);
@@ -56,14 +58,17 @@ export function desktopProjectSidebar(
     }
   }
   const cloudSessions = new Set<string>();
+  const setupProjects = new Set<string>();
   const cloudThreads = hosted.sessions.map((item) => {
     cloudSessions.add(item.id);
-    const workspaceSelectionId = item.workspaceId ? "cloud:workspace:" + item.workspaceId : projectless;
+    const setup = setupChatIds.has(item.id);
+    if (setup && item.workspaceId) setupProjects.add(item.workspaceId);
+    const workspaceSelectionId = !setup && item.workspaceId ? "cloud:workspace:" + item.workspaceId : desktopRecents;
     if (!workspaces.has(workspaceSelectionId)) {
       cloudTargets.set(workspaceSelectionId, null);
       workspaces.set(workspaceSelectionId, {
         workspaceId: null, workspaceSelectionId, placement: "hosted",
-        label: item.workspaceId ? item.repository || "Unavailable cloud project" : "No project",
+        label: workspaceSelectionId === desktopRecents ? "Recents" : item.repository || "Unavailable cloud project",
       });
     }
     return {
@@ -89,7 +94,9 @@ export function desktopProjectSidebar(
   const groups = new Map(model.workspaceGroups.map(group => [group.workspaceSelectionId, group]));
   const workspaceGroups = model.workspaceGroups.filter(group => {
     const cloudId = cloudTargets.get(group.workspaceSelectionId);
-    return group.placement !== "hosted" || !cloudId || !cloudToLocal.has(cloudId);
+    if (group.placement !== "hosted" || !cloudId) return true;
+    if (setupProjects.has(cloudId) && !group.threads.length) return false;
+    return !cloudToLocal.has(cloudId);
   }).map(group => {
     const cloudId = localToCloud.get(group.workspaceSelectionId);
     const other = cloudId && groups.get("cloud:workspace:" + cloudId);

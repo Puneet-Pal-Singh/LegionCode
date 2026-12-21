@@ -28,7 +28,7 @@ import {
 import type { DefaultGitService } from "@repo/git-service";
 import type { VerifiedMacGitOptions } from "./local-mac-git-execution.js";
 import { LocalWorkspaceRootPin, type WithCommonGitDirectory } from "./local-workspace-root-pin.js";
-import { LocalWorkspaceMetadataResolver } from "./local-workspace-metadata-resolver.js";
+import { isRemountedGitIdentity, LocalWorkspaceMetadataResolver } from "./local-workspace-metadata-resolver.js";
 import { assertFilesystemWorkspaceIdentity, buildFilesystemWorkspaceGrant, readFilesystemWorkspaceIdentity } from "./local-filesystem-workspace.js";
 import { workspaceGrantFailure, type LocalWorkspaceGrantStage } from "./local-workspace-grant-error.js";
 
@@ -225,6 +225,7 @@ export class LocalWorkspaceService {
         });
         await pin.assertPathCurrent();
         let stored: Extract<StoredLocalWorkspaceGrant, { version: 2 | 3 }>;
+        let remounted: Extract<StoredLocalWorkspaceGrant, { version: 2 }> | undefined;
         if (filesystemOnly) {
           const filesystemIdentity = await readFilesystemWorkspaceIdentity(pin);
           const previous = (await this.workspaceGrants.list()).find((value) => value.version === 3 &&
@@ -242,12 +243,20 @@ export class LocalWorkspaceService {
           if (repoRoot !== canonicalPath) throw new Error("Workspace selection must be the repository root");
           stage = "identity";
           await this.assertIdentity(pin, gitMetadataIdentity);
-          const previous = (await this.workspaceGrants.list()).find((value) =>
+          const retained = await this.workspaceGrants.list();
+          const previous = retained.find((value) =>
             value.version === 2 && value.gitMetadataIdentity === gitMetadataIdentity);
           this.assertGeneration(generation);
           const knownWorkspaceId = await this.workspaceGrants.findKnownWorkspaceId(gitMetadataIdentity);
           this.assertGeneration(generation);
-          const workspaceId = previous?.grant.workspaceId ?? knownWorkspaceId ?? WorkspaceIdSchema.parse(workspaceIdFromExternalId(`local-${randomUUID()}`));
+          if (!previous && !knownWorkspaceId) {
+            const candidates = retained.filter((value) => value.version === 2 && value.path === repoRoot &&
+              isRemountedGitIdentity(value.gitMetadataIdentity, gitMetadataIdentity));
+            if (candidates.length > 1) throw new Error("Multiple saved projects match the selected repository");
+            if (candidates[0]?.version === 2) remounted = candidates[0];
+          }
+          const workspaceId = previous?.grant.workspaceId ?? knownWorkspaceId ?? remounted?.grant.workspaceId ??
+            WorkspaceIdSchema.parse(workspaceIdFromExternalId(`local-${randomUUID()}`));
           stored = { version: 2, path: repoRoot, grant: buildGrant(repoRoot, probe, workspaceId), gitMetadataIdentity };
         }
         const { grant } = stored, workspaceId = grant.workspaceId;
@@ -259,7 +268,7 @@ export class LocalWorkspaceService {
           throw new Error("Workspace was revoked during grant acquisition");
         this.invalidateExecutionBindings(workspaceId);
         const publishedGeneration = this.generationFor(workspaceId);
-        await this.workspaceGrants.write(stored);
+        await this.workspaceGrants.write(stored, true, remounted);
         stage = "final_validation";
         if (stored.version === 3) await assertFilesystemWorkspaceIdentity(pin, stored);
         else await pin.assertPathCurrent();

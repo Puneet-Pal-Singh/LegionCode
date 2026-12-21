@@ -18,6 +18,7 @@ export interface SidebarRepository {
 
 export interface ProjectAgentSessionsForSidebarInput {
   sessions: readonly AgentSession[];
+  setupChatIds?: ReadonlySet<string>;
   repositories: readonly string[];
   repositoryLabels?: Readonly<Record<string, string>>;
   hiddenRepositoryIds?: readonly string[];
@@ -44,6 +45,7 @@ export function selectSessionActive(session: AgentSession): boolean {
 
 export function projectAgentSessionsForSidebar({
   sessions,
+  setupChatIds,
   repositories,
   repositoryLabels = {},
   hiddenRepositoryIds = [],
@@ -63,6 +65,7 @@ export function projectAgentSessionsForSidebar({
     }
   }
   for (const session of sessions) {
+    if (setupChatIds?.has(session.id)) continue;
     const key = session.repository?.trim();
     if (key && !hiddenRepositories.has(key)) {
       repositoryById.set(key, {
@@ -90,9 +93,10 @@ export function projectAgentSessionsForSidebar({
   });
 
   const threads: ThreadSidebarThreadInput[] = sessions
-    .filter((session) => !hiddenRepositories.has(session.repository?.trim() ?? ""))
+    .filter((session) => setupChatIds?.has(session.id) || !hiddenRepositories.has(session.repository?.trim() ?? ""))
     .map((session) => {
-      const repository = session.repository?.trim() || PROJECTLESS_SELECTION_ID;
+      const repository = setupChatIds?.has(session.id) ? PROJECTLESS_SELECTION_ID
+        : session.repository?.trim() || PROJECTLESS_SELECTION_ID;
       return {
         selectionId: session.id,
         threadId: ThreadIdSchema.safeParse(session.id).data ?? null,

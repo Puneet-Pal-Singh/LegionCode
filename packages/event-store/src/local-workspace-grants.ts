@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { isDeepStrictEqual } from "node:util";
 import { WorkspaceIdSchema, type WorkspaceId } from "@repo/platform-protocol";
 import { LocalWorkspaceProjectRecords } from "./local-workspace-projects.js";
 import { LocalPersistenceError } from "./errors.js";
@@ -28,9 +29,13 @@ export class LocalWorkspaceGrantRecords {
     return rows.map((row) => parseRow(row.workspace_id, row.value_json));
   }
 
-  write(value: StoredLocalWorkspaceGrant, select = true): void {
+  write(value: StoredLocalWorkspaceGrant, select = true, remounted?: Extract<StoredLocalWorkspaceGrant, { version: 2 }>): void {
     const parsed = parseStoredGrant(value);
     this.database.transaction(() => {
+      // Replace the grant and its private navigation association together.
+      // A revoke or another grant since the native probe cancels recovery.
+      if (remounted && (!select || parsed.version !== 2 || parsed.grant.readiness !== "ready" ||
+          parsed.path !== remounted.path || !isDeepStrictEqual(this.read(parsed.grant.workspaceId), remounted))) throw corrupt();
       // One physical repository cannot acquire two independent grant identities.
       for (const existing of this.list()) {
         if (existing.grant.workspaceId !== parsed.grant.workspaceId && existing.version === 2 && parsed.version === 2 &&
@@ -41,7 +46,7 @@ export class LocalWorkspaceGrantRecords {
             existing.filesystemIdentity.birthtimeNs === parsed.filesystemIdentity.birthtimeNs) throw corrupt();
       }
       if (parsed.version === 2 && parsed.grant.readiness === "ready")
-        new LocalWorkspaceProjectRecords(this.database).rememberValidated(parsed.grant, parsed.gitMetadataIdentity, select);
+        new LocalWorkspaceProjectRecords(this.database).rememberValidated(parsed.grant, parsed.gitMetadataIdentity, select, remounted?.gitMetadataIdentity);
       if (parsed.version === 3 && parsed.grant.readiness === "ready")
         new LocalWorkspaceProjectRecords(this.database).rememberValidated(parsed.grant, parsed.filesystemIdentity, select);
       this.database.prepare(`INSERT INTO workspace_grant(workspace_id, value_json) VALUES (?, ?)

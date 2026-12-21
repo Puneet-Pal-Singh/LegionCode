@@ -25,6 +25,7 @@ export function useDesktopProjectNavigation(input: {
   const refresh = useCallback(async (quiet = false): Promise<void> => {
     if (!input.client || !input.enabled) return;
     const id = ++request.current;
+    if (!quiet) setStatus(current => current === "error" ? "loading" : current);
     try {
       const result = await input.client.listLocalWorkspaceProjects();
       if (id !== request.current || context.current.client !== input.client || !context.current.enabled) return;

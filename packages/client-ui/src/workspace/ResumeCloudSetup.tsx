@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { EnvironmentProject } from "./CloudEnvironments.js";
-import { createSetupLaunch, setupRequest, type SetupLaunch } from "./cloudEnvironmentSetup.js";
+import { resolveSetupChat, createSetupLaunch, setupRequest, type SetupLaunch } from "./cloudEnvironmentSetup.js";
 
 // A reload can recover the original instructions, never the one-use permission to send.
 export function ResumeCloudSetup({ project, sessionId, title, restore }: {
@@ -16,18 +16,12 @@ export function ResumeCloudSetup({ project, sessionId, title, restore }: {
   useEffect(() => {
     let current = true;
     async function read() {
-      if (!client.inspectCheckout) return;
-      const pin = await client.inspectCheckout({ sessionId, operation: { kind: "describe" } });
-      if (!current || pin.kind !== "describe" || !pin.repositories.length) return;
-      const config = await client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true });
+      const description = await client.inspectCheckout?.({ sessionId, operation: { kind: "describe" } });
       if (!current) return;
-      const entry = config.catalog?.environments.find(item => pin.setupEnvironmentId
-        ? item.id === pin.setupEnvironmentId
-        : !pin.name && "Set up " + item.draft.name === title);
-      if (!entry) return;
-      const repos = entry.draft.repositories;
-      if (config.repository.providerRepoId !== repos[0]?.id || repos.length !== pin.repositories.length ||
-          repos.some((repo, i) => repo.owner + "/" + repo.name !== pin.repositories[i])) {
+      const setup = await resolveSetupChat(client, workspaceId, description, title);
+      if (!current || !setup) return;
+      const { entry, matches, pin } = setup;
+      if (!matches) {
         setState({ scope, error: "The repositories changed. Start a new setup chat." });
         return;
       }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
 import { AccountProvider, PendingMenu, BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
 import type { DesktopBuildInfo, WorkspacePickRequest } from "../../shared/desktop-api";
@@ -57,8 +57,6 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     setPlacement("local");
     setNativeOpenRequest({ request });
   };
-  const currentPlacement = useRef(placement);
-  currentPlacement.current = placement;
   const choosePlacement = (next: "local" | "cloud") => {
     if (next === "cloud") setCloudVisited(true);
     setPlacement(next);
@@ -73,7 +71,6 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     return () => { current = false; };
   }, [attempt]);
   useEffect(() => window.desktop.onOpenWorkspaceRequested(() => {
-    if (currentPlacement.current !== "cloud") return;
     openLocal("open-folder");
   }), []);
   if (!build && buildFailed) return (
