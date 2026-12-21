@@ -947,11 +947,20 @@ export class RunEngineRequestHandler {
       );
     }
 
+    // The durable admission owns the actor. Never accept a client-selected
+    // identity or create a reusable grant for legacy turns without an owner.
+    const identity = this.turnRuntimeIdentities.get(payload.turnId);
+    const decidedBy = identity?.ownerUserId && identity.runId === runId
+      ? userIdFromExternalId(identity.ownerUserId) : null;
+    if (payload.decidedBy != null && payload.decidedBy !== decidedBy) {
+      return runEngineErrorResponse(request, this.env, "Approval owner changed.", 409);
+    }
     if (payload.grantScope === "matching_in_chat") {
-      const identity = this.turnRuntimeIdentities.get(payload.turnId);
       if (
         !lifecycleApproval.requested ||
-        !identity ||
+        !identity || !decidedBy ||
+        identity.threadId !== lifecycleApproval.requested.threadId ||
+        identity.runAttemptId !== lifecycleApproval.requested.runAttemptId ||
         !isMatchingInChatGrantRequest(
           lifecycleApproval.requested,
           workspaceIdFromExternalId(identity.workspaceId),
@@ -997,7 +1006,7 @@ export class RunEngineRequestHandler {
             payload.grantScope === "matching_in_chat"
               ? "matching_in_chat"
               : undefined,
-          decidedBy: null,
+          decidedBy,
           reason: payload.reason ?? null,
         },
       );

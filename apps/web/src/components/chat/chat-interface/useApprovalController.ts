@@ -207,16 +207,21 @@ async function resolveDecision(input: ResolveDecisionInput): Promise<void> {
   try {
     if (input.pendingApprovalState.source === "lifecycle") {
       const grantScope = mapApprovalGrantScope(input.decision);
-      await input.lifecycleClient.submitLifecycleApproval({
-        turnId: input.pendingApprovalState.turnId,
-        approvalId: ApprovalIdSchema.parse(
-          input.pendingApprovalState.approval.approvalId,
-        ),
+      const { approval, turnId } = input.pendingApprovalState;
+      const receipt = await input.lifecycleClient.submitLifecycleApproval({
+        turnId,
+        approvalId: ApprovalIdSchema.parse(approval.approvalId),
         decision: mapApprovalDecision(input.decision),
         ...(grantScope ? { grantScope } : {}),
         decidedBy: null,
         reason: null,
       });
+      if (receipt.type !== "approval.decided" || receipt.turnId !== turnId ||
+          receipt.approvalId !== approval.approvalId || receipt.itemId !== approval.itemId ||
+          receipt.payload.status !== mapApprovalDecision(input.decision) ||
+          receipt.payload.grantScope !== (grantScope === "matching_in_chat" ? grantScope : undefined)) {
+        throw new Error("Could not confirm this decision. Check the pending request and retry.");
+      }
     }
     if (input.resolvedApprovalIdentity) {
       input.setResolvedRequestId(input.resolvedApprovalIdentity);
