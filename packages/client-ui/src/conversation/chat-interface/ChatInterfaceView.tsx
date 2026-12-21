@@ -11,7 +11,7 @@ import type { ChatMessageProps } from "../ChatMessage.js";
 import type { ChatMessageMetadata } from "../chat-message/types.js";
 
 import { conversationDateMarkers } from "./conversationDateMarkers.js";
-import { Fragment, forwardRef, useEffect, useMemo, type ReactNode } from "react";
+import { Fragment, forwardRef, useEffect, useMemo, useState, type ReactNode } from "react";
 import { warmMarkdown } from "../../DeferredMarkdown.js";
 import {
   ConversationTimeMarker,
@@ -38,10 +38,9 @@ import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
-import { WorkflowTimeline } from "../workflow/WorkflowTimeline.js";
 import { WorkflowImageRow } from "../workflow/WorkflowImageRow.js";
-import { groupToolActivity, lifecyclePhaseLabel } from "@legioncode/sdk";
-import { CanonicalWorkflowSurface } from "../workflow/CanonicalWorkflowSurface.js";
+import { lifecyclePhaseLabel } from "@legioncode/sdk";
+import { CanonicalWorkflowSurface, type TurnDisclosure } from "../workflow/CanonicalWorkflowSurface.js";
 import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
 import {
   resolveChangedFilesSummary,
@@ -242,6 +241,14 @@ export const ChatInterfaceView = forwardRef<
 
 function Transcript(props: ChatInterfaceViewProps) {
   const showTimeMarkers = useDevicePreference("showTimeMarkers");
+  const expandWorkflow = useDevicePreference("expandWorkflow");
+  const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  // A steer inserts a message inside a turn. Every slice shares the original
+  // turn's control. A queued prompt accepted as a new turn gets its own.
+  function disclosure(turnId: string, first: boolean): TurnDisclosure {
+    const expanded = overrides.get(turnId) ?? expandWorkflow;
+    return { first, expanded, onToggle: () => setOverrides(current => new Map(current).set(turnId, !expanded)) };
+  }
   const dateMarkers = useMemo(
     () => showTimeMarkers ? conversationDateMarkers(props.chatEntries) : null,
     [showTimeMarkers, props.chatEntries],
@@ -253,6 +260,7 @@ function Transcript(props: ChatInterfaceViewProps) {
           return (
             <TurnWorkflowEntry
               key={entry.key}
+              turnDisclosure={entry.activityStart === undefined ? undefined : disclosure(entry.turnId, false)}
               entry={entry}
               props={props}
             />
@@ -262,11 +270,12 @@ function Transcript(props: ChatInterfaceViewProps) {
         const changes = resolveMessageChangedFilesSummary(props, entry.message.id);
         return (
           <Fragment key={entry.message.id}>
-            {entry.precedingActivity ? (
-              <WorkflowTimeline
-                segments={groupToolActivity(entry.precedingActivity, entry.projection?.turnDiff)}
-                turnDiff={entry.projection?.turnDiff ?? null}
-                showThinkingState={false}
+            {entry.precedingActivity && entry.projection ? (
+              <CanonicalWorkflowSurface
+                projection={entry.projection}
+                turnDisclosure={disclosure(entry.projection.turnId, Boolean(entry.firstActivitySlice))}
+                precedingActivity={entry.precedingActivity}
+                live={false}
                 onArtifactOpen={props.onArtifactOpen}
               />
             ) : null}
@@ -344,7 +353,9 @@ function resolveUserMessageEdit(
 function TurnWorkflowEntry({
   entry,
   props,
+  turnDisclosure,
 }: {
+  turnDisclosure?: TurnDisclosure;
   entry: Extract<ChatInterfaceEntry, { kind: "workflow" }>;
   props: ChatInterfaceViewProps;
 }) {
@@ -419,6 +430,7 @@ function TurnWorkflowEntry({
         live={(isCurrentTurn || props.outgoingMessage?.stream === entry.projection) &&
           !props.lifecycleProjection?.recovery && props.continuation?.status !== "stopped"}
         activityStart={entry.activityStart}
+        turnDisclosure={turnDisclosure}
         imageActivity={entry.processedAttachmentInput && (
           <WorkflowImageRow
             message={entry.processedAttachmentInput}

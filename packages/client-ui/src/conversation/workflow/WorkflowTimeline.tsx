@@ -38,7 +38,6 @@ import { useViewportPopoverPosition } from "../../hooks/useViewportPopoverPositi
 import { cn } from "../../classnames.js";
 import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
 import { itemDisplayText } from "./workflowPresentation.js";
-import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { parseReadFileOutput } from "@legioncode/sdk";
 import { EditCounts, fileName, InlineEditPreview, ToolResult } from "./WorkflowToolDetails.js";
@@ -62,7 +61,6 @@ function FilePathHint({ anchor, id, path }: {
 
 interface WorkflowTimelineProps {
   segments: readonly ToolActivitySegment[];
-  turnDiff?: TurnDiffPayload | null;
   showThinkingState: boolean;
   streamingAnswer?: boolean;
   onArtifactOpen?: ArtifactOpenHandler;
@@ -118,7 +116,7 @@ function ActiveWorkflowTrace({
 }) {
   const running = children.find(item => item.status === "active" &&
     (item.kind === "tool_call" || item.kind === "command_execution" || item.kind === "file_change"));
-  const lastTool = children.findLast(item => item.kind !== "approval_request");
+  const lastTool = children.filter(item => item.kind !== "approval_request").at(-1);
   return (
     <ActivityDisclosure
       title={title}
