@@ -40,6 +40,8 @@ import { LocalCapturedGitReadWorker } from "./local-captured-git-read-worker.js"
 const AVAILABLE_TOOL_IDS = [
   "read_file",
   "list_files",
+  "glob",
+  "grep",
   "write_file",
   "edit_file",
   "run_executable",
@@ -327,6 +329,8 @@ export function createLocalCapturedExecutionCapability(
             switch (tool.toolCall.toolName) {
               case "read_file":
               case "list_files":
+              case "grep":
+              case "glob":
                 return reader.executeTool(tool);
               case "git_status":
               case "git_diff":
