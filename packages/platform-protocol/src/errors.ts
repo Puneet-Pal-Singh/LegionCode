@@ -88,7 +88,7 @@ const PublicClassificationSchema = z.object({
 });
 const PublicErrorDetailsSchema = z.object({
   providerStatusCode: z.number().int().min(100).max(599).optional(),
-  reason: z.enum(["observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale", "github_repository_access_required",
+  reason: z.enum(["steering_received", "observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale", "github_repository_access_required",
     "provider_timeout", "provider_invalid_response", "provider_stream_interrupted", "provider_after_tools"]).optional(),
 });
 
@@ -185,7 +185,9 @@ export function toPublicProtocolError(
     }
     return {
       code,
-      message: code === "command_failed" ? commandFailureMessage(publicDetails)
+      message: code === "command_cancelled" && publicDetails.reason === "steering_received"
+        ? "Skipped before execution because the user updated the request."
+        : code === "command_failed" ? commandFailureMessage(publicDetails)
         : code === "provider_unavailable" ? providerFailureMessage(publicDetails)
         : code === "worker_unavailable" && publicDetails.reason === "mcp_catalog_unavailable"
         ? "Could not load MCP tools. Check the MCP server in Settings and retry in a new turn."
