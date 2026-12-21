@@ -62,6 +62,7 @@ export function structuredPlanProvider(
 ): ProviderPort {
   return {
     enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
+    hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),
     hasPendingThreadInputs: inspector.hasPendingThreadInputs.bind(inspector),
     flushThreadInputs: inspector.flushThreadInputs.bind(inspector),
     async generateNext(input) {

@@ -247,6 +247,10 @@ export class KernelAgenticProvider implements ProviderPort {
     this.threadInputBuffer.enqueue(input);
   }
 
+  hasQueuedToolCalls(): boolean {
+    return this.pendingToolCalls.length > 0;
+  }
+
   hasPendingThreadInputs(): boolean {
     return this.threadInputBuffer.hasPending();
   }

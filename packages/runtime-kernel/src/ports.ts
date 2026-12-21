@@ -55,6 +55,8 @@ export interface ContextAssemblyPort {
 export interface ProviderPort {
   generateNext(input: ProviderCallInput): Promise<ProviderStep>;
   enqueueThreadInput?(input: AcceptedThreadInput): void;
+  /** The next step drains an admitted call without requesting a model. */
+  hasQueuedToolCalls?(): boolean;
   hasPendingThreadInputs?(): boolean;
   flushThreadInputs?(): Promise<boolean>;
 }
