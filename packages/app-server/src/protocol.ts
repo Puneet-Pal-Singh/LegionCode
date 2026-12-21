@@ -961,6 +961,11 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
 export type AppServerRequest = z.infer<typeof AppServerRequestSchema>;
 export type AppServerMethod = z.infer<typeof AppServerMethodSchema>;
 
+const ApprovalReceiptSchema: z.ZodType<LifecycleEvent, z.ZodTypeDef, unknown> = LifecycleEventSchema.refine(
+  (event) => event.type === "approval.decided",
+  "Expected a recorded approval decision",
+);
+
 const UserInputReceiptSchema: z.ZodType<LifecycleEvent, z.ZodTypeDef, unknown> = LifecycleEventSchema.refine(
   (event) => event.type === "user_input.responded",
   "Expected a recorded user input response",
@@ -1016,7 +1021,7 @@ export const AppServerResultSchemas = {
   "turn/lifecycleEvents": ReplayLifecycleEventsResponseSchema,
   "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/diff": GetTurnDiffResponseSchema,
-  "turn/approval": LifecycleEventSchema,
+  "turn/approval": ApprovalReceiptSchema,
   "turn/userInput": UserInputReceiptSchema,
   "turn/permissions": TurnPermissionsResultSchema,
   "turn/compact": CompactTurnResponseSchema,
