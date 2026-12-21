@@ -60,7 +60,7 @@ function FilePathHint({ anchor, id, path }: {
 
 interface WorkflowTimelineProps {
   segments: readonly ToolActivitySegment[];
-  turnDiff: TurnDiffPayload | null;
+  turnDiff?: TurnDiffPayload | null;
   showThinkingState: boolean;
   streamingAnswer?: boolean;
   onArtifactOpen?: ArtifactOpenHandler;
@@ -68,7 +68,6 @@ interface WorkflowTimelineProps {
 
 export const WorkflowTimeline = memo(function WorkflowTimeline({
   segments,
-  turnDiff,
   showThinkingState,
   streamingAnswer,
   onArtifactOpen,
@@ -87,7 +86,6 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
           <WorkflowSegment
             key={segment.key}
             segment={segment}
-            turnDiff={turnDiff}
             onArtifactOpen={onArtifactOpen}
           />
         ),
@@ -98,7 +96,6 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
           title={activeTrace.title}
           state={activeTrace.state}
           children={activeTrace.children}
-          turnDiff={turnDiff}
           onArtifactOpen={onArtifactOpen}
         />
       ) : null}
@@ -110,13 +107,11 @@ function ActiveWorkflowTrace({
   title,
   state,
   children,
-  turnDiff,
   onArtifactOpen,
 }: {
   title: string;
   state: ActiveWorkflowTraceProjection["state"];
   children: readonly WorkflowItem[];
-  turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
   const running = children.find(item => item.status === "active" &&
@@ -144,7 +139,6 @@ function ActiveWorkflowTrace({
         <WorkflowItemRow
           key={item.itemId}
           item={item}
-          turnDiff={turnDiff}
           nested
           onArtifactOpen={onArtifactOpen}
         />
@@ -155,11 +149,9 @@ function ActiveWorkflowTrace({
 
 function WorkflowSegment({
   segment,
-  turnDiff,
   onArtifactOpen,
 }: {
   segment: ToolActivitySegment;
-  turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -246,7 +238,6 @@ function WorkflowSegment({
                   <WorkflowItemRow
                     key={item.itemId}
                     item={item}
-                    turnDiff={turnDiff}
                     nested
                     onArtifactOpen={onArtifactOpen}
                   />
@@ -257,7 +248,6 @@ function WorkflowSegment({
         ) : (
           <WorkflowItemRow
             item={segment.children[0]!}
-            turnDiff={turnDiff}
             onArtifactOpen={onArtifactOpen}
           />
         )
@@ -337,13 +327,11 @@ function ActivityDisclosure({
 
 const WorkflowItemRow = memo(function WorkflowItemRow({
   item,
-  turnDiff,
   reasoning = false,
   onArtifactOpen,
   nested = false,
 }: {
   item: WorkflowItem;
-  turnDiff: TurnDiffPayload | null;
   reasoning?: boolean;
   onArtifactOpen?: ArtifactOpenHandler;
   nested?: boolean;
@@ -488,7 +476,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
         )}
       </div>
       {expanded && edited ? (
-        <InlineEditPreview item={item} turnDiff={turnDiff} />
+        <InlineEditPreview item={item} />
       ) : null}
       {expanded && item.webSearchResults && (
         <WebSearchSources results={item.webSearchResults} />

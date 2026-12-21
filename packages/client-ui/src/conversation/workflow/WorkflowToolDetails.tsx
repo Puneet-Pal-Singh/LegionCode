@@ -1,7 +1,6 @@
-import { buildDiffContentFromTurnDiff, type TurnDiffPayload, type WorkflowItem } from "@legioncode/sdk";
+import type { WorkflowItem } from "@legioncode/sdk";
 import { Check, Copy } from "lucide-react";
 import { useState } from "react";
-import { DiffViewer } from "../../review/DiffViewer.js";
 import { DiffCodeText } from "../../review/DiffCodeText.js";
 import { resolveDiffLanguage } from "../../review/resolveDiffLanguage.js";
 import { SyntaxHighlighter, vscDarkPlus } from "../../syntaxHighlighting.js";
@@ -20,13 +19,11 @@ export function EditCounts({ item }: { item: WorkflowItem }) {
   );
 }
 
-export function InlineEditPreview({ item, turnDiff }: {
+export function InlineEditPreview({ item }: {
   item: WorkflowItem;
-  turnDiff: TurnDiffPayload | null;
 }) {
   const [copyStatus, setCopyStatus] = useState<"ready" | "copied" | "failed">("ready");
   const path = item.filePath;
-  const diff = turnDiff && path ? buildDiffContentFromTurnDiff(turnDiff, path) : null;
   const preview = item.diffPreview;
   const language = resolveDiffLanguage(path ?? undefined);
   async function copy() {
@@ -43,17 +40,14 @@ export function InlineEditPreview({ item, turnDiff }: {
       <div className="flex items-center border-b border-zinc-800 bg-white/5 px-3 py-1.5 text-[length:var(--lc-text-meta)] text-zinc-300">
         <span title={path ?? undefined} className="truncate">{path ? fileName(path) : "File changes"}</span>
         <EditCounts item={item} />
-        {!diff && preview && <span className="ml-2 text-zinc-400">{item.editExcerpt?.replaceAll ? "Replacement excerpt" : "Excerpt"}</span>}
+        {preview && <span className="ml-2 text-zinc-400">{item.editExcerpt?.replaceAll ? "Replacement excerpt" : "Excerpt"}</span>}
         {preview && <button type="button" className="ml-auto flex shrink-0 items-center gap-1 rounded p-1 text-zinc-400 hover:text-white"
           aria-label="Copy change preview" title="Copy change preview" onClick={copy}>
           <span aria-live="polite">{copyStatus === "failed" ? "Copy failed" : copyStatus === "copied" ? "Copied" : ""}</span>
           {copyStatus === "copied" ? <Check size={14} /> : <Copy size={14} />}
         </button>}
       </div>
-      {diff ? (
-        <DiffViewer diff={diff} className="max-h-80 min-w-0" layout="stacked"
-          wordWrap={false} showHeader={false} showFileSummary={false} />
-      ) : preview ? (
+      {preview ? (
         <div className="max-h-72 overflow-auto font-mono text-[length:var(--lc-text-meta)] leading-5">
           {preview.split("\n").map((line, index) => {
             const color = line.startsWith("+") ? "border-emerald-500 bg-emerald-500/15"

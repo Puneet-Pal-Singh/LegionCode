@@ -32,18 +32,17 @@ const HARD_BOUNDARY_KINDS: ReadonlySet<WorkflowItemKind> = new Set([
 
 const answerActivity = new WeakMap<object, {
   start: number;
-  diff: TurnDiffPayload | null;
   segments: readonly ToolActivitySegment[];
 }>();
 
 export function groupToolActivity(
   items: readonly WorkflowItem[],
-  turnDiff: TurnDiffPayload | null = null,
+  _turnDiff: TurnDiffPayload | null = null,
   start = 0,
 ): readonly ToolActivitySegment[] {
   const key = assistantActivityKey(items);
   const cached = key && answerActivity.get(key);
-  if (cached && cached.start === start && cached.diff === turnDiff) return cached.segments;
+  if (cached && cached.start === start) return cached.segments;
   const segments: ToolActivitySegment[] = [];
   // Only the open segment is mutable. Finalize its labels and active flag
   // once instead of rebuilding every prefix of a long sequence of tools.
@@ -65,7 +64,7 @@ export function groupToolActivity(
   };
 
   for (const source of start ? items.slice(start) : items) {
-    const item = enrichEditFromCanonicalTurnDiff(source, turnDiff);
+    const item = withOperationPreview(source);
     if (isRequestItem(item)) {
       flush();
       segments.push(createStandaloneSegment(item));
@@ -96,81 +95,20 @@ export function groupToolActivity(
     }
   }
   flush();
-  if (key) answerActivity.set(key, { start, diff: turnDiff, segments });
+  if (key) answerActivity.set(key, { start, segments });
   return segments;
 }
 
-type EditIndex = {
-  patch: string;
-  files: TurnDiffPayload["files"];
-  byPath: Map<string, TurnDiffPayload["files"][number]>;
-  sections?: Map<string, string>;
-};
-
-const editIndexes = new WeakMap<TurnDiffPayload, EditIndex>();
-
-function editIndex(diff: TurnDiffPayload): EditIndex {
-  const existing = editIndexes.get(diff);
-  if (existing && existing.patch === diff.patch && existing.files === diff.files) return existing;
-  const byPath: EditIndex["byPath"] = new Map();
-  for (const file of diff.files) {
-    // Preserve the first matching file, including matches on a previous name.
-    if (!byPath.has(file.path)) byPath.set(file.path, file);
-    if (file.previousPath && !byPath.has(file.previousPath)) byPath.set(file.previousPath, file);
-  }
-  const index = { patch: diff.patch, files: diff.files, byPath };
-  editIndexes.set(diff, index);
-  return index;
-}
-
-function enrichEditFromCanonicalTurnDiff(
-  item: WorkflowItem,
-  turnDiff: TurnDiffPayload | null,
-): WorkflowItem {
-  if (
-    item.toolFamily !== "edit" ||
-    !item.filePath ||
-    item.status !== "completed"
-  ) {
-    return item;
-  }
-  const index = turnDiff && editIndex(turnDiff);
-  const changedFile = index?.byPath.get(item.filePath);
-  if (!index || !changedFile) {
-    const excerpt = item.editExcerpt;
-    return !item.diffPreview && excerpt ? {
-      ...item,
-      diffPreview: excerpt.text,
-      additions: excerpt.replaceAll ? null : excerpt.additions,
-      deletions: excerpt.replaceAll ? null : excerpt.deletions,
-    } : item;
-  }
-
+// Turn totals belong to the review card. Each activity can only describe its own edit.
+function withOperationPreview(item: WorkflowItem): WorkflowItem {
+  const excerpt = item.editExcerpt;
+  if (item.toolFamily !== "edit" || item.status !== "completed" || item.diffPreview || !excerpt) return item;
   return {
     ...item,
-    diffPreview: extractFilePatch(index, changedFile.path) ?? item.diffPreview,
-    additions: changedFile.additions,
-    deletions: changedFile.deletions,
+    diffPreview: excerpt.text,
+    additions: item.additions ?? (excerpt.replaceAll ? null : excerpt.additions),
+    deletions: item.deletions ?? (excerpt.replaceAll ? null : excerpt.deletions),
   };
-}
-
-function extractFilePatch(index: EditIndex, filePath: string): string | null {
-  // Keep raw Git text for previews. The review pane's parsed hunks omit
-  // headers and cannot reproduce this representation.
-  if (!index.sections) {
-    index.sections = new Map();
-    for (const section of index.patch.split(/(?=^diff --git )/mu)) {
-      const header = section.split("\n", 1)[0] ?? "";
-      // A path containing spaces can itself contain " b/". Match the same
-      // header suffixes as the previous per-file search, in patch order.
-      for (let pos = header.indexOf(" b/"); pos >= 0; pos = header.indexOf(" b/", pos + 3)) {
-        const path = header.slice(pos + 3);
-        if (index.byPath.has(path) && !index.sections.has(path)) index.sections.set(path, section);
-      }
-    }
-  }
-  const section = index.sections.get(filePath) ?? (index.files.length === 1 ? index.patch : null);
-  return section?.trim().slice(0, 16_000) || null;
 }
 
 function isToolItem(item: WorkflowItem): boolean {
