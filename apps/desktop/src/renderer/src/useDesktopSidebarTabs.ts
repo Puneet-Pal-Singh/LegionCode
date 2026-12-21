@@ -1,7 +1,8 @@
+import { useDesktopSavedRead, type SavedRead } from "./DesktopSavedRead";
 import { changesTab, createLauncherTab, openWorkspaceTool, closeWorkspaceTool } from "@legioncode/client-ui";
 import type { TerminalOpen, TerminalModel } from "../../shared/desktop-terminal";
 import type { HarnessKind } from "@repo/platform-protocol";
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 import { BROWSER_TAB_LIMIT } from "../../shared/desktop-browser";
 
 export type LocalAgentTab = { kind: HarnessKind; setup?: TerminalOpen["setup"]; model?: TerminalModel; draft?: string; append?: (proposal: string) => boolean };
@@ -10,6 +11,7 @@ export type DesktopSidebarTabKind = "new" | "files" | "changes" | "environment" 
 export type DesktopSidebarTab = { id: string; title: string } & (
   | { kind: Exclude<DesktopSidebarTabKind, "terminal"> }
   | { kind: "terminal"; agent?: LocalAgentTab }
+  | SavedRead
   | { kind: "browser"; initialUrl?: string }
 );
 
@@ -45,6 +47,18 @@ export function useDesktopSidebarTabs(showChanges = false) {
       floatingId: tool.kind === "browser" ? null : current.floatingId,
     }));
   }, []);
+  const reader = useDesktopSavedRead();
+  useLayoutEffect(() => {
+    if (!reader) return;
+    reader.destination.current = openTool;
+    return () => {
+      reader.destination.current = null;
+      const replacement = createLauncherTab();
+      setState(current => current.tabs.some(tab => tab.kind === "file")
+        ? { ...current, ...closeWorkspaceTool(current, "saved-read", replacement) }
+        : current);
+    };
+  }, [reader, openTool]);
   const renameTab = useCallback((id: string, title: string) => {
     setState((current) => {
       if (!current.tabs.some((tab) => tab.id === id && tab.title !== title)) return current;

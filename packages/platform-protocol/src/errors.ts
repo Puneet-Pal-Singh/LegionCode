@@ -88,8 +88,26 @@ const PublicClassificationSchema = z.object({
 });
 const PublicErrorDetailsSchema = z.object({
   providerStatusCode: z.number().int().min(100).max(599).optional(),
-  reason: z.enum(["observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale", "github_repository_access_required"]).optional(),
+  reason: z.enum(["observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale", "github_repository_access_required",
+    "provider_timeout", "provider_invalid_response", "provider_stream_interrupted", "provider_after_tools"]).optional(),
 });
+
+function providerFailureMessage(details: NonNullable<ProtocolError["details"]>): string {
+  if (details.providerStatusCode === 401 || details.providerStatusCode === 403)
+    return "The provider denied access. Check the Cloud connection and model permissions before continuing.";
+  switch (details.reason) {
+    case "provider_timeout":
+      return "The model request timed out. Review any saved edits before continuing.";
+    case "provider_invalid_response":
+      return "The model returned an invalid response. Check saved edits before requesting the remaining work.";
+    case "provider_stream_interrupted":
+      return "The model response stopped before completion. Check saved edits before continuing.";
+    case "provider_after_tools":
+      return "The model request failed after tool activity. Review completed steps before continuing.";
+    default:
+      return PUBLIC_ERROR_MESSAGES.provider_unavailable;
+  }
+}
 
 /** Public error text is a contract, never a redacted upstream diagnostic.
  * The caller may supply its own correlation ID; an upstream ID is never adopted.
@@ -128,7 +146,8 @@ export function toPublicProtocolError(
     }
     return {
       code,
-      message: code === "worker_unavailable" && publicDetails.reason === "mcp_catalog_unavailable"
+      message: code === "provider_unavailable" ? providerFailureMessage(publicDetails)
+        : code === "worker_unavailable" && publicDetails.reason === "mcp_catalog_unavailable"
         ? "Could not load MCP tools. Check the MCP server in Settings and retry in a new turn."
         : code === "policy_denied" && publicDetails.reason === "mcp_selection_stale"
           ? "An attached MCP tool changed or access was revoked. Refresh the server and reattach the tool, or remove it before retrying."

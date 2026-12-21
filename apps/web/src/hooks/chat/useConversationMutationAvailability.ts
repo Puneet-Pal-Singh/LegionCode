@@ -1,11 +1,11 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
-import { userIdFromExternalId, workspaceIdFromExternalId } from "@legioncode/sdk";
+import { sameConversationScope, userIdFromExternalId, workspaceIdFromExternalId } from "@legioncode/sdk";
 import type { AppServerRequest, ConversationScope, LifecycleProjection, PlatformClient } from "@legioncode/sdk";
 import { useAuth } from "../../contexts/AuthContext";
 import type { ActiveTurnProjection } from "../useActiveTurnProjection";
 import { prepareConversationRequestGuard } from "./conversationRequestGuard";
 
-export const CONVERSATION_RECOVERY_REASON = "This task needs recovery review. Work was not restarted.";
+export const CONVERSATION_RECOVERY_REASON = "The Cloud worker disconnected. This task was not restarted.";
 
 /** Recheck after transport preparation, before the SDK freezes and marks its
  * original envelope dispatched. Response/late-ACK custody remains unchanged. */
@@ -24,15 +24,20 @@ export function guardHostedConversationSubmission(
   };
 }
 
+function matchesRecovery(accountId: string, scope: ConversationScope, projection: LifecycleProjection | null) {
+  const value = projection?.recovery;
+  return Boolean(value && projection.turnId === scope.turnId &&
+    value.userId === userIdFromExternalId(accountId) && value.sessionId === scope.sessionId &&
+    value.runId === scope.runId && value.workspaceId === workspaceIdFromExternalId(scope.workspaceId) &&
+    value.threadId === scope.threadId && value.turnId === scope.turnId && value.runAttemptId === scope.runAttemptId);
+}
+
 function mutationUnavailableReason(accountId: string | null, scope: ConversationScope | null,
   projection: LifecycleProjection | null): string | undefined {
   if (!accountId) return "Sign in before changing this task's execution.";
   const value = projection?.recovery;
   if (!scope || !value || (projection?.turnId !== scope.turnId && value.turnId !== scope.turnId)) return undefined;
-  const matches = projection?.turnId === scope.turnId &&
-    value.userId === userIdFromExternalId(accountId) && value.sessionId === scope.sessionId &&
-    value.runId === scope.runId && value.workspaceId === workspaceIdFromExternalId(scope.workspaceId) &&
-    value.threadId === scope.threadId && value.turnId === scope.turnId && value.runAttemptId === scope.runAttemptId;
+  const matches = matchesRecovery(accountId, scope, projection);
   return matches ? CONVERSATION_RECOVERY_REASON : "The saved execution identity could not be confirmed. Reload this task's status before changing it.";
 }
 
@@ -53,6 +58,14 @@ export function useConversationMutationAvailability(sessionId: string, runId: st
     return !mutationUnavailableReason(selected.accountId, selected.scope, projection) &&
       !mutationUnavailableReason(selected.accountId, target ?? null, projection);
   }, [ownerKey]);
+  const isInterruptAllowed = useCallback((target: ConversationScope | null): boolean => {
+    const selected = current.current;
+    if (!selected.accountId || selected.ownerKey !== ownerKey) return false;
+    const projection = selected.activeTurn.readCurrentProjection();
+    if (!projection?.recovery) return isMutationAllowed(target);
+    return Boolean(target && sameConversationScope(selected.scope, target) &&
+      matchesRecovery(selected.accountId, target, projection));
+  }, [isMutationAllowed, ownerKey]);
   const requiresRecoveryReview = useCallback((target: ConversationScope): boolean => {
     const selected = current.current;
     if (!selected.accountId || selected.ownerKey !== ownerKey) return false;
@@ -61,12 +74,16 @@ export function useConversationMutationAvailability(sessionId: string, runId: st
   }, [ownerKey]);
   const prepareMutationRequest = useCallback((envelope: AppServerRequest, readSelectedScope: () => ConversationScope | null) =>
     prepareConversationRequestGuard(envelope, { ...current.current, scope: readSelectedScope() },
-      () => ({ ...current.current, scope: readSelectedScope() }), isMutationAllowed),
-  [isMutationAllowed]);
+      () => ({ ...current.current, scope: readSelectedScope() }),
+      envelope.method === "turn/interrupt" ? isInterruptAllowed : isMutationAllowed),
+  [isInterruptAllowed, isMutationAllowed]);
   return {
     isMutationAllowed,
     requiresRecoveryReview,
+    isInterruptAllowed,
     prepareMutationRequest,
+    interruptAvailable: Boolean(accountId && (!activeTurn.projection?.recovery ||
+      (scope && matchesRecovery(accountId, scope, activeTurn.projection)))),
     unavailableReason: mutationUnavailableReason(accountId, scope, activeTurn.projection),
   };
 }

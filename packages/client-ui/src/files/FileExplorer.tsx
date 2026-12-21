@@ -203,7 +203,15 @@ export const SharedFileExplorer = forwardRef<FileExplorerHandle, SharedFileExplo
       <div className="flex flex-col h-full bg-black select-none">
         {showFilter ? <TreeFilter value={localFilter} onChange={setLocalFilter} placeholder="Filter loaded files..." /> : null}
         <div className="flex-1 overflow-y-auto py-2">
-          {error ? <p role="alert" className="px-4 py-3 text-xs text-rose-300">{error}</p> : null}
+          {error ? (
+            <div role="alert" className="space-y-2 px-4 py-3 text-xs leading-5 text-zinc-300">
+              <p>{error}</p>
+              <button type="button" disabled={loadingPaths.has('.')} onClick={() => void refresh()}
+                className="underline underline-offset-2 hover:text-white disabled:opacity-60">
+                {loadingPaths.has('.') ? 'Refreshing…' : 'Retry file list'}
+              </button>
+            </div>
+          ) : null}
           {visibleFiles.map(file => renderItem(file))}
           {nextCursor !== null ? renderLoadMore('.', nextCursor) : null}
           {loadingPaths.has('.') && files.length === 0 ? <p role="status" className="px-4 py-3 text-xs text-zinc-400">Loading files…</p> : null}

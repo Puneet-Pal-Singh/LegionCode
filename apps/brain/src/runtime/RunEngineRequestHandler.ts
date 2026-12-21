@@ -87,7 +87,7 @@ import {
   InMemoryRunInterruptRegistry,
   type RunInterruptRegistry,
 } from "./RunInterruptRegistry";
-import { settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
+import { settleEmptyRuntimeLifecycle, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
 import { acknowledgePersistedNativeStop } from "./PersistedNativeStop";
 import {
   InMemoryRunContextCompactionRegistry,
@@ -191,9 +191,22 @@ const TurnRuntimeIdentitySchema = RunInterruptIdentitySchema.extend({
   continuationOfTurnId: TurnIdSchema.optional(),
   originalPromptId: z.string().min(1).optional(),
   plannedExecutionClaimId: z.string().uuid().optional(),
+  preparing: z.boolean().optional(),
   pendingInterruptReason: z.string().min(1).max(2_000).optional(),
 }).strict();
 type TurnRuntimeIdentity = z.infer<typeof TurnRuntimeIdentitySchema>;
+
+function settlementIdentity(identity: TurnRuntimeIdentity) {
+  return {
+    turnId: identity.turnId,
+    runAttemptId: identity.runAttemptId,
+    threadId: identity.threadId,
+    workspaceId: workspaceIdFromExternalId(identity.workspaceId),
+    revisionOfTurnId: identity.revisionOfTurnId,
+    continuationOfTurnId: identity.continuationOfTurnId,
+    originalPromptId: identity.originalPromptId,
+  };
+}
 
 function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmissionRecord | null): admission is TurnAdmissionRecord {
   return admission !== null && admission.state === "admitted" && admission.userId === identity.ownerUserId &&
@@ -251,13 +264,30 @@ export class RunEngineRequestHandler {
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
       if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
+      // Replay, Stop and Steer must not wait behind a running continuation
+      // for a previous turn sharing its run ID. Revisit it on the next wake.
+      if (this.withExecutionLock.hasQueuedOrActiveRun(identity.runId)) continue;
       await this.withExecutionLock(identity.runId, async () => {
         if (this.interruptRegistry.hasActiveOwner(identity.turnId)) return;
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
         if (!sameRuntimeAdmission(identity, admission) || admission.executionState !== "running") return;
         // An exact claim CAS is the only authority to mark lost ownership.
         // Provider/tool/lease obligations remain unknown and unreleased.
-        await withTurnAdmissionRepository(this.env, repository => repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
+        const fenced = await withTurnAdmissionRepository(this.env, repository =>
+          repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
+        if (!fenced || !identity.preparing) return;
+        // Only new attempts carry this durable pre-runtime marker. Older
+        // claims and any attempt already handed to the runtime stay fenced.
+        await settleEmptyRuntimeLifecycle({
+          store: this.lifecycleStore,
+          identity: settlementIdentity(identity),
+          outcome: identity.pendingInterruptReason
+            ? { type: "interrupted", reason: identity.pendingInterruptReason }
+            : { type: "failed", failure: {
+                code: "workspace_prepare_failed", retryable: false, correlationId: null, details: null,
+                message: "Cloud workspace setup stopped before the agent started. Check the environment and start a new task.",
+              } },
+        });
       });
     }
   }
@@ -499,6 +529,14 @@ export class RunEngineRequestHandler {
           userId: current.userId, sessionId: current.sessionId, workspaceId: current.workspaceId!,
           runId: current.runId, threadId: current.threadId, turnId: current.turnId, runAttemptId: current.runAttemptId,
         })),
+      interruptUnstarted: async () => {
+        const result = await settleEmptyRuntimeLifecycle({
+          store,
+          identity: settlementIdentity(durableIdentity),
+          outcome: { type: "interrupted", reason: payload.reason },
+        });
+        return "terminalEvent" in result ? result.terminalEvent : undefined;
+      },
       reportUnresolved: () => console.warn(formatDiagnosticLogLine("run/runtime", "persisted-stop-delivery-unresolved", {
         runId: payload.runId, turnId: payload.turnId,
       })),
@@ -1398,7 +1436,7 @@ export class RunEngineRequestHandler {
           // Persist intent BEFORE the PG claim. A crash on either side can only
           // reconcile this ID; a replay cannot overwrite a live/recovery owner.
           this.turnRuntimeIdentities.set(turnId, TurnRuntimeIdentitySchema.parse({
-            ...recordedIdentity, ownerUserId: payload.userId, plannedExecutionClaimId: claimId,
+            ...recordedIdentity, ownerUserId: payload.userId, plannedExecutionClaimId: claimId, preparing: true,
           }));
           await this.persistTurnToRunMap();
         }
@@ -1492,7 +1530,6 @@ export class RunEngineRequestHandler {
         const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, nativeCredentials,
           receipt => { preparationCleanup = receipt; }, assertCanStartCheckout, attemptController.signal,
           phase => { startupPhase = phase; });
-        startupPhase = "runtime";
         const taskCheckoutLifecycle = resources.checkoutLifecycle;
         const editArtifactCoordinator = resources.artifacts;
         let titleOperation: Promise<unknown> | undefined;
@@ -1501,6 +1538,13 @@ export class RunEngineRequestHandler {
         let artifactsSettled = false;
         let checkoutSettled = taskCheckoutLifecycle === undefined;
         try {
+          // Commit the handoff before any title, model or tool call. Preserve
+          // a concurrent Stop written while checkout preparation was pending.
+          await this.mapTurnToRun(turnId, payload.runId, {
+            ...this.turnRuntimeIdentities.get(turnId)!, preparing: false,
+          });
+          assertCanStartCheckout();
+          startupPhase = "runtime";
           const userMessageId = readLatestUserMessageId(effectivePayload.messages);
           editArtifactCoordinator?.setMessageContext({ userMessageId: userMessageId ?? undefined });
           const runtimeRunner = new RuntimeKernelNativeRunner(runtimeState, {
@@ -1701,9 +1745,12 @@ export class RunEngineRequestHandler {
             // A void checkout/session release (including HTTP 404) proves no
             // physical closure. Repository Plan also acquired that owner, so
             // retain its grant until an exact cleanup/retention receipt exists.
-            const physicalResourcesClosed = !resources.workspace && taskCheckoutLifecycle === undefined;
-            if (providerDrained && bodyDrained && artifactsSettled && checkoutSettled && physicalResourcesClosed) {
-              nativeObserver?.cleanupSettled();
+            if (providerDrained && bodyDrained && artifactsSettled && checkoutSettled) {
+              if (!resources.workspace && taskCheckoutLifecycle === undefined) {
+                nativeObserver?.resourcesSettled("closed");
+              } else if (taskCheckoutLifecycle?.retainedForReview) {
+                nativeObserver?.resourcesSettled("retained_for_review");
+              }
             }
           } finally {
             startupInterruptReason =
@@ -1743,9 +1790,11 @@ export class RunEngineRequestHandler {
         this.interruptRegistry.unregister(claimedExecution.turnId);
         try {
           const identity = payload.identity;
-          if (identity && payload.userId && preparationCleanup?.kind === "no_exposure") {
+          if (identity && payload.userId && startupPhase !== "runtime") {
             await settleOwnedStartupFailure({
-              disposition: preparationCleanup,
+              // Preparation can fail after checkout acquisition. Keep the
+              // physical grant until its own cleanup receipt or expiry.
+              disposition: preparationCleanup ?? { kind: "preparation_failed" },
               store: this.lifecycleStore,
               claim: claimedExecution,
               identity: {
@@ -1777,11 +1826,13 @@ export class RunEngineRequestHandler {
                   repository.getByTurnId(claimedExecution.turnId),
                 ),
               interruptReason: startupInterruptReason,
-              failure: toStartupLifecycleFailure(
-                error,
-                domainError,
-                payload.correlationId,
-              ),
+              failure: preparationCleanup
+                ? toStartupLifecycleFailure(error, domainError, payload.correlationId)
+                : {
+                    code: "workspace_prepare_failed", retryable: false, correlationId: payload.correlationId,
+                    message: "Cloud workspace setup failed before the agent started. Check the environment and available capacity.",
+                    details: { phase: startupPhase },
+                  },
             });
           } else {
             await withTurnAdmissionRepository(this.env, (repository) =>
@@ -1827,7 +1878,7 @@ export class RunEngineRequestHandler {
     } finally {
       // This receipt comes from the preparation owner, after known no-exposure
       // or successful compensation. An arbitrary preparation Error grants nothing.
-      if (preparationCleanup && executionClaim && retainedOwnerClaimed) nativeObserver?.cleanupSettled();
+      if (preparationCleanup && executionClaim && retainedOwnerClaimed) nativeObserver?.resourcesSettled("closed");
       if (startupOwner && payload.identity) this.interruptRegistry.unregister(payload.identity.turnId);
     }
   }

@@ -193,7 +193,7 @@ async function read(
   }
 }
 
-function admissionIdentity(
+export function admissionIdentity(
   workspaceId: string,
   admission: {
     threadId: string;

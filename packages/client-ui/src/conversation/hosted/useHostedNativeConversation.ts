@@ -207,8 +207,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     history.workspaceContext?.workspaceStatus !== "archived" && !missingRunningScope &&
     !history.scopeRecoveryError &&
     !recovery && !pendingDraft && !isSubmitting && !isStopping && (!scope || Boolean(activeProjection?.terminal));
-  const canStop = identity.enabled && !recovery && !isStopping && (isSubmitting || Boolean(scope &&
-    !activeProjection?.terminal && (hasAcceptedScope || (activeProjection && activeProjection.lastSequence > 0) || pendingDraft)));
+  const canStop = recoveryObserver.canInterrupt(identity, scope) && !isStopping && (isSubmitting || Boolean(scope &&
+    !activeProjection?.terminal && (recovery || hasAcceptedScope || (activeProjection && activeProjection.lastSequence > 0) || pendingDraft)));
 
   async function submit(draft: HostedNativeDraft): Promise<SubmissionOutcome> {
     const captured = owner.current;
@@ -329,7 +329,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     const captured = owner.current;
     const selected = recoveryObserver.selectedScope;
     if (!active(captured) || current.current !== identity || selected !== scope) return;
-    assertMutationAllowed(identity, selected);
+    if (!recoveryObserver.canInterrupt(identity, selected)) throw new Error("The selected task changed before Stop.");
     const pending = attempt.current?.owner === captured && attempt.current.attempt.active ? attempt.current.attempt : null;
     if (pending) pending.stopRequested = true;
     if (pending && !pending.scope) {
@@ -344,7 +344,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     if (stopCommand.current) return stopCommand.current;
     updateDelivery(captured, { stopping: true, error: null });
     const operation = interruptAndAwaitTerminal({ ...hostedLifecycleClient(client, selected, identity, observeReplay), interruptTurn: (request) => {
-        assertMutationAllowed(identity, selected);
+        if (!recoveryObserver.canInterrupt(identity, selected)) throw new Error("The selected task changed before Stop.");
         return client.interruptTurn(request);
       } },
       selected, () => { if (active(captured)) live.retry(); }).then(() => {

@@ -39,8 +39,9 @@ export type RuntimeLifecycleSettlementResult =
 
 export async function settleOwnedStartupFailure(input: {
   readonly store: LifecycleEventStore;
-  /** Issued by this original creator before any resource/provider exposure. */
-  readonly disposition: { readonly kind: "no_exposure" };
+  /** Only the original owner knows it has not entered the runtime. This
+   * settles the turn, never the separate admission lease or checkout. */
+  readonly disposition: { readonly kind: "no_exposure" | "preparation_failed" };
   readonly claim: { readonly turnId: TurnId; readonly claimId: string };
   readonly identity: OwnedStartupFailureIdentity;
   readonly markRecoveryRequired: (claim: {
@@ -54,7 +55,7 @@ export async function settleOwnedStartupFailure(input: {
   RuntimeLifecycleSettlementResult | { readonly status: "not_owned" }
 > {
   if (
-    input.disposition?.kind !== "no_exposure" ||
+    (input.disposition?.kind !== "no_exposure" && input.disposition?.kind !== "preparation_failed") ||
     input.claim.turnId !== input.identity.turnId ||
     !(await input.markRecoveryRequired(input.claim))
   ) {

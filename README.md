@@ -32,7 +32,9 @@ Desktop shows local and Cloud chats together in Projects. Each chat takes one li
 
 Web uses the browser’s default scale at 100% zoom. Desktop uses a more compact layout at 100%. On Desktop, press **⌘+** or **⌘−** to zoom in or out. Use **⌘0** or choose **Reset** in the top-right zoom controls to return to 100%. Choose **110%** for the previous Desktop size. On Windows and Linux, use **Ctrl** in place of **⌘**.
 
-During a local server restart, saved chats stay visible. Wait for Desktop to reconnect before opening or changing local chats. If Cloud refresh fails, choose **Retry** in the notification to refresh the list without reloading Desktop.
+While a Cloud task runs, **Stop generation** stays beside the follow-up action. **Steer** changes the current task. **Queue** saves a message for a later turn. If the worker disconnects, **Refresh saved status** checks the original attempt without starting it again. Use **Stop generation** to request cancellation. Wait for the saved status to confirm the outcome before resubmitting work.
+
+During a local server restart, saved chats stay visible. Wait for Desktop to reconnect before opening or changing local chats. While visible, Web and Desktop check Cloud history every five seconds when idle and every two seconds during a run or pending approval. Returning to the app also refreshes the list. If Cloud refresh fails, choose **Retry** in the notification to refresh the list without reloading Desktop.
 
 If a folder fails to open, Desktop shows one notification. Use **Choose folder** to try again or dismiss it to stay in your chat. Desktop checks that it can still access the original project before resuming commands.
 
@@ -72,7 +74,7 @@ When you open the model picker, connected providers appear under **LegionCode** 
 
 On Web and Desktop, choose **+** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
 
-To reuse a device key, open the intended Cloud project on Desktop. In **Settings → Providers → Saved on this device**, choose **Use in Cloud** for that provider. This saves an encrypted copy for Cloud agents and keeps the original on your device. Open the same project on Web and reopen the model picker to check the connection. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. An explicit model choice for a chat stays on the client where you made it.
+To reuse a device key, open the intended Cloud project on Desktop. In **Settings → Providers → Saved on this device**, choose **Use in Cloud** for that provider. This saves an encrypted copy for Cloud agents and keeps the original on your device. Open the same project on Web and reopen the model picker to check the connection. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. Opening an older chat does not change the default model for new chats.
 
 In LegionCode Native, **Ask for approval** prompts before file edits and commands. **Approve for me** automatically accepts small, exact replacements in selected source and documentation files. It uses path, size and text rules that can miss unsafe code. Commands, whole-file writes and edits outside these rules still prompt. **Full access** allows both automatically, including commands that may access files outside the project on your Mac. All three let the agent read project files and inspect Git status and diffs without prompting. For supported local actions, open the menu beside **Allow once** to allow matching requests in this chat. Dedicated web search and MCP calls still ask. Plan mode remains read-only.
 

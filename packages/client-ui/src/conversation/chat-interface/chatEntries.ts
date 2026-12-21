@@ -516,11 +516,18 @@ function isRepresentedByWorkflow(
   }
   if (typeof itemId !== "string") return false;
   if (phase === "commentary") {
+    // A transcript fetched mid-stream can outlive the preview it contained.
+    const identity = metadata?.canonicalIdentity;
+    const attempt = projection.runtimeAttempt;
+    const sameAttempt = attempt && identity && typeof identity === "object" &&
+      "threadId" in identity && identity.threadId === attempt.threadId &&
+      "runAttemptId" in identity && identity.runAttemptId === attempt.runAttemptId;
+    if (sameAttempt && projection.replacedPreviewIds?.some(id => id === itemId)) return true;
     return projection.items.some(
       (item) =>
         item.kind === "commentary" &&
         item.itemId === itemId &&
-        item.text.trim() === messageContent,
+        (sameAttempt ? item.text.trim().startsWith(messageContent) : item.text.trim() === messageContent),
     );
   }
   if (phase !== "final_answer") return false;

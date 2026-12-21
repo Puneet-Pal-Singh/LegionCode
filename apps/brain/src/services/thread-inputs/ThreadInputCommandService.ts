@@ -24,7 +24,7 @@ import { assertChatImageModelSupport } from "../chat/ChatImageModelPolicy";
 import { ThreadInputConflictError } from "@repo/persistence";
 import { readRunTerminal } from "./AdmittedTurnExecutionService";
 import { RunAdmissionService } from "../../runtime/RunAdmissionService";
-import type { ClaimedNativeAttempt } from "../../runtime/RetainedNativeAttempt";
+import type { ClaimedNativeAttempt, NativeAttemptDisposition } from "../../runtime/RetainedNativeAttempt";
 import { toRuntimeRunMode } from "../chat/RuntimeRunMode";
 import { resolveSessionRepositoryContext } from "../workspaces/SessionRepositoryContext";
 
@@ -45,7 +45,11 @@ export class ThreadInputCommandService {
   constructor(private readonly env: Env) {}
 
   /** Called by the retained original attempt only after its resource receipt. */
-  async onNativeAttemptSettled(request: Request, attempt: ClaimedNativeAttempt): Promise<void> {
+  async onNativeAttemptSettled(
+    request: Request,
+    attempt: ClaimedNativeAttempt,
+    disposition: NativeAttemptDisposition = "closed",
+  ): Promise<void> {
     const admitted = attempt.admission;
     const current = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(admitted.turnId));
     if (!current || !admitted.workspaceId || current.state !== "admitted" ||
@@ -59,7 +63,15 @@ export class ThreadInputCommandService {
       threadId: admitted.threadId, runAttemptId: admitted.runAttemptId,
     });
     if (!type) throw new Error("Settled Native attempt has no canonical terminal receipt");
-    await new RunAdmissionService(this.env).releaseAttempt(admitted.runAttemptId, attempt.admissionLease, attempt.claimId, attempt.correlationId);
+    const admission = new RunAdmissionService(this.env);
+    if (disposition === "retained_for_review") {
+      if (type !== "turn.completed" || current.executionState !== "settled") {
+        throw new Error("Retained checkout lacks completed turn evidence");
+      }
+      await admission.retainCheckout(admitted.runAttemptId, attempt.admissionLease, attempt.claimId, attempt.correlationId);
+    } else {
+      await admission.releaseAttempt(admitted.runAttemptId, attempt.admissionLease, attempt.claimId, attempt.correlationId);
+    }
     await this.onTurnTerminal({ type, request,
       userId: admitted.userId, sessionId: admitted.sessionId, threadId: admitted.threadId,
       workspaceId: admitted.workspaceId, correlationId: attempt.correlationId });

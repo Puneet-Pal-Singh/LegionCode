@@ -424,7 +424,7 @@ export function useChatCore(
     }),
     transportLoading: isSubmitting,
   });
-  const { isMutationAllowed, requiresRecoveryReview, prepareMutationRequest } = useConversationMutationAvailability(sessionId, runId, activeConversationScope, activeTurnProjection);
+  const { isMutationAllowed, isInterruptAllowed, requiresRecoveryReview, prepareMutationRequest } = useConversationMutationAvailability(sessionId, runId, activeConversationScope, activeTurnProjection);
   const prepareHostedMutation = useCallback<NonNullable<PlatformHttpTransportOptions["prepareRequest"]>>(
     (envelope) => prepareMutationRequest(envelope, () => activeConversationScopeRef.current), [prepareMutationRequest]);
   const lifecycleClient = useMemo(() => createWebPlatformClient({ prepareRequest: prepareHostedMutation }), [prepareHostedMutation]);
@@ -1262,7 +1262,7 @@ export function useChatCore(
   );
 
   const stop = useCallback(() => {
-    if (!isMutationAllowed()) {
+    if (!isInterruptAllowed(activeConversationScopeRef.current)) {
       setError(CONVERSATION_RECOVERY_REASON);
       return;
     }
@@ -1301,10 +1301,11 @@ export function useChatCore(
           // absent after transport cancellation.
           if (stopOwnsInvocation()) abortSubmissionTransport();
         } else if (requestScope) {
-          if (!isMutationAllowed(requestScope)) return;
+          if (!isInterruptAllowed(requestScope)) throw new Error("The selected task changed before Stop.");
           await interruptAndAwaitTerminal(lifecycleClient, requestScope, () => {
             if (stopOwnsInvocation()) abortSubmissionTransport();
           });
+          if (stopOwnsInvocation()) activeTurnProjection.retryContinuation();
         } else {
           preAdmissionStopKeyRef.current = runScopeKey;
           if (stopOwnsInvocation()) abortSubmissionTransport();
@@ -1331,7 +1332,8 @@ export function useChatCore(
 
     void cancelRun();
   }, [
-    isMutationAllowed,
+    isInterruptAllowed,
+    activeTurnProjection.retryContinuation,
     isActiveRunInvocation,
     lifecycleClient,
     runId,

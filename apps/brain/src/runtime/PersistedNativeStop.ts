@@ -9,8 +9,9 @@ type PersistedStopReceipt =
   | { readonly status: "interrupt_requested" }
   | { readonly status: "settled"; readonly terminalEvent: LifecycleEvent };
 
-/** Called only AFTER the exact Stop command is durably committed. This owner
- * has read/recovery ports only: it cannot append a terminal or release resources. */
+/** Called only AFTER the exact Stop command is durably committed. An unowned
+ * attempt must be fenced before requesting interruption of an empty lifecycle.
+ * Neither the Stop command nor its settlement proves resource closure. */
 export async function acknowledgePersistedNativeStop(input: {
   readonly admission: TurnAdmissionRecord;
   readonly hasActiveOriginal: () => boolean;
@@ -20,6 +21,7 @@ export async function acknowledgePersistedNativeStop(input: {
   readonly readAdmission: () => Promise<TurnAdmissionRecord | null>;
   readonly readTerminal: () => Promise<LifecycleEvent | undefined>;
   readonly markRecoveryRequired: (current: TurnAdmissionRecord) => Promise<boolean>;
+  readonly interruptUnstarted: () => Promise<LifecycleEvent | undefined>;
   readonly reportUnresolved: () => void;
 }): Promise<PersistedStopReceipt> {
   const reportUnresolved = () => {
@@ -36,10 +38,16 @@ export async function acknowledgePersistedNativeStop(input: {
       if (!sameAdmissionIdentity(input.admission, current)) return { status: "superseded" };
       const terminal = await input.readTerminal();
       if (terminal) return { status: "settled", terminalEvent: terminal };
-      if (input.hasActiveOriginal() && await input.requestOriginalStop()) return { status: "requested" };
+      if (input.hasActiveOriginal()) {
+        if (!(await input.requestOriginalStop())) reportUnresolved();
+        return { status: "requested" };
+      }
       // Registry/history absence cannot prove original provider or resource
       // closure. Preserve its claim and record uncertainty in the same PG row.
-      if (await input.markRecoveryRequired(current)) return { status: "requested" };
+      if (await input.markRecoveryRequired(current)) {
+        const stopped = await input.interruptUnstarted();
+        return stopped ? { status: "settled", terminalEvent: stopped } : { status: "requested" };
+      }
       const afterConflict = await input.readTerminal();
       return afterConflict
         ? { status: "settled", terminalEvent: afterConflict }

@@ -11,7 +11,7 @@ import * as SessionMetadata from "../services/api/sessionMetadata";
  */
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
-import { useForegroundRefresh } from "@legioncode/client-ui";
+import { cloudSessionPollMs, useForegroundRefresh } from "@legioncode/client-ui";
 import { DEFAULT_RUN_MODE, type RunMode } from "@repo/shared-types";
 import type { AgentSession } from "../types/session";
 import { SessionStateService } from "../services/SessionStateService";
@@ -488,13 +488,10 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
     }
   }, [readProjections, mergeServerSessions]);
 
-  const hasActiveSessions = sessions.some(
-    (session) => session.status === "running" || session.status === "waiting_for_approval",
-  );
   useForegroundRefresh({
     enabled: hydrateFromServer && sessionHydrationStatus === "ready",
     refresh: refreshSessionProjections,
-    pollMs: hasActiveSessions ? 2_000 : undefined,
+    pollMs: cloudSessionPollMs(sessions),
   });
 
   /** Persist the conversation before exposing it. Projectless drafts have no run. */

@@ -1,3 +1,4 @@
+import { DesktopSavedReads } from "./DesktopSavedRead";
 import { DesktopBranchPanel, localBranchSource } from "./DesktopBranchPicker";
 import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
 import { DesktopProjectSources } from "./DesktopProjectSources";
@@ -1078,6 +1079,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         environment={environment.status === "ready" ? undefined : environment}
         onEnvironmentRetry={() => void window.desktop.restartEnvironment()}
       >
+        <DesktopSavedReads scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
         <WorkspaceFrame
           className="desktop-workspace-frame"
           sidebarOpen={active && sidebarOpen}
@@ -1369,6 +1371,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           )}
           </WorkspaceSummaryLayout>
         </WorkspaceFrame>
+        </DesktopSavedReads>
       </ClientShell>
       {canBrowseWorktrees && worktreePickerScope === renderedThreadScope && workspace && appServerClient ? (
         <DesktopLinkedWorktreePicker

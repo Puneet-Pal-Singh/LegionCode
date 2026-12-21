@@ -35,11 +35,17 @@ export const RUNTIME_KERNEL_ERROR_CODES = [
 export type RuntimeKernelErrorCode =
   (typeof RUNTIME_KERNEL_ERROR_CODES)[number];
 
+interface ProviderProgress {
+  readonly streamed: boolean;
+  readonly toolsRan: boolean;
+}
+
 export class RuntimeKernelError extends Error {
   constructor(
     readonly code: RuntimeKernelErrorCode,
     message: string,
     readonly causeError?: unknown,
+    readonly providerProgress?: ProviderProgress,
   ) {
     super(message);
     this.name = "RuntimeKernelError";
@@ -68,7 +74,7 @@ export function toProtocolError(error: unknown): ProtocolError {
         return mapWorkerFailure(readErrorData(error, "causeError"));
       }
       if (code === "provider_failed") {
-        return mapProviderFailure(readErrorData(error, "causeError"));
+        return mapProviderFailure(readErrorData(error, "causeError"), readErrorData(error, "providerProgress"));
       }
       return toPublicProtocolError({
         code: mapProtocolErrorCode(code as RuntimeKernelErrorCode),
@@ -81,12 +87,21 @@ export function toProtocolError(error: unknown): ProtocolError {
   return toPublicProtocolError(null);
 }
 
-function mapProviderFailure(cause: unknown): ProtocolError {
+function mapProviderFailure(cause: unknown, progress: unknown): ProtocolError {
   const statusCode = readProviderStatusCode(cause);
+  const toolsRan = readErrorData(progress, "toolsRan") === true;
+  const streamed = readErrorData(progress, "streamed") === true;
+  const code = readErrorData(cause, "code");
+  const timedOut = statusCode === 408 || code === "TIMEOUT" || readErrorData(cause, "name") === "LLMTimeoutError";
+  const reason = timedOut ? "provider_timeout"
+    : code === "INVALID_RESPONSE_CONTRACT" ? "provider_invalid_response"
+    : streamed ? "provider_stream_interrupted"
+    : toolsRan ? "provider_after_tools" : undefined;
+  const transient = statusCode === null || statusCode === 408 || statusCode === 429 || statusCode >= 500;
   return toPublicProtocolError({
     code: statusCode === 429 ? "rate_limited" : "provider_unavailable",
-    retryable: true,
-    details: statusCode !== null ? { providerStatusCode: statusCode } : null,
+    retryable: !toolsRan && !streamed && transient && readErrorData(cause, "retryable") !== false,
+    details: { providerStatusCode: statusCode ?? undefined, reason },
   });
 }
 

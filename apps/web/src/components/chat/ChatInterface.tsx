@@ -196,7 +196,7 @@ export function ChatInterface({
   });
   const activeTurn = chatProps.activeTurnProjection ?? localActiveTurn;
   const lifecycleProjection = activeTurn.projection;
-  const { isMutationAllowed, unavailableReason: mutationUnavailableReason } =
+  const { isMutationAllowed, interruptAvailable, unavailableReason: mutationUnavailableReason } =
     useConversationMutationAvailability(sessionId, runId, conversationScope ?? null, activeTurn);
   const questionClient = useMemo(() => createHostedAppServerClient({
     prepareRequest: chatProps.prepareHostedMutation,
@@ -463,9 +463,12 @@ export function ChatInterface({
     }
     dispatchOpenSettingsDialog(recoveryAdvice.recoveryTarget);
   }, [refreshSession, recoveryAdvice.recoveryTarget]);
+  const canStop = activeRunLoading && !activeTurn.isTerminal && interruptAvailable;
   const chatErrorNotice: ChatErrorNoticeProps | null = mutationUnavailableReason
-    ? { message: mutationUnavailableReason, remediation: "Read the saved task status. Its original execution has not been restarted.",
-        actionLabel: "Refresh saved status", onOpen: retryScopeRead }
+    ? { message: error?.startsWith("Stop not confirmed yet.") ? error : mutationUnavailableReason,
+        remediation: canStop ? "Use Stop to cancel this attempt. Refresh checks its status without repeating work."
+          : "Refresh to confirm the saved task status before continuing.",
+        actionLabel: "Refresh saved status", onOpen: () => { activeTurn.retryContinuation(); void retryScopeRead(); } }
     : error
     ? {
         ...recoveryAdvice,
@@ -636,8 +639,8 @@ export function ChatInterface({
       reviewComments={selectedReviewComments}
       onRemoveReviewComment={handleRemoveReviewComment}
       reviewCommentError={reviewCommentError}
-      onStop={() => { if (isMutationAllowed()) stop(); }}
-      canStop={!mutationUnavailableReason && activeRunLoading}
+      onStop={stop}
+      canStop={canStop}
       isLoading={activeRunLoading || isTranscriptHydrating}
       sessionId={sessionId}
       runId={runId}
@@ -696,9 +699,8 @@ export function ChatInterface({
       placeholderError={chatErrorNotice}
       continuation={continuationRecovery}
       canStopPendingTurn={
-        !mutationUnavailableReason && Boolean(conversationScope) && activeRunLoading && !activeTurn.isTerminal
+        Boolean(conversationScope) && canStop
       }
-      onStopPendingTurn={() => { if (isMutationAllowed()) stop(); }}
       renderComposer={renderComposerControls}
       debugPanel={
         showDebugPanel ? <ChatDebugPanel events={debugEvents} /> : null

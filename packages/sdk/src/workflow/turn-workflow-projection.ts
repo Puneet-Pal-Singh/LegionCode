@@ -1,3 +1,4 @@
+import { editExcerpt } from "./edit-excerpt.js";
 import {
   ContextBudgetSnapshotSchema,
   ResumeWorkspaceSnapshotRefSchema,
@@ -78,6 +79,7 @@ export interface WorkflowItem {
   readonly command: string | null;
   readonly outputContent: string | null;
   readonly webSearchResults?: readonly WebSearchResult[];
+  readonly editExcerpt?: ReturnType<typeof editExcerpt>;
   readonly diffPreview: string | null;
   readonly additions: number | null;
   readonly deletions: number | null;
@@ -157,6 +159,8 @@ export interface TurnWorkflowProjection {
   readonly resumeUnavailableReason: string | null;
   readonly lastSequence: number;
   readonly items: readonly WorkflowItem[];
+  /** Transcript snapshots can still contain previews withdrawn by the kernel. */
+  readonly replacedPreviewIds?: readonly ItemId[];
   readonly pendingApproval: WorkflowApproval | null;
   readonly terminal: WorkflowTerminal | null;
   readonly turnDiff: TurnDiffPayload | null;
@@ -541,9 +545,12 @@ function settleItem(
   // Apply the same replacement during live delivery and historical replay.
   if (event.type === "item.completed" && event.producer.kind === "runtime_kernel" &&
       event.payload.result.previewReplaced === true) {
+    const items = projection.items.filter(item => item.itemId !== itemId || item.kind !== "commentary");
+    if (items.length === projection.items.length) return projection;
     return {
       ...projection,
-      items: projection.items.filter(item => item.itemId !== itemId || item.kind !== "commentary"),
+      items,
+      replacedPreviewIds: [...(projection.replacedPreviewIds ?? []), itemId],
     };
   }
   return updateItem(projection, itemId, (item) => ({
@@ -589,6 +596,7 @@ function handleToolCallEvent(
     return updateItem(projection, itemId, (item) => ({
       ...item,
       inputSummary: appendBounded(item.inputSummary, readTextPayload(payload)),
+      editExcerpt: item.toolName === "edit_file" ? editExcerpt(readRecord(payload.input) ?? {}) : undefined,
       ...mergeToolDetails(item, details),
     }));
   }
@@ -628,6 +636,9 @@ function handleToolCallEvent(
     status,
     text: resultText || item.text,
     ...mergeToolDetails(item, details),
+    ...(status === "failed" ? {
+      outputSummary: readBoundedString(readRecord(payload.failure)?.message, 500) ?? item.outputSummary,
+    } : {}),
     ...(item.toolFamily === "web" && item.toolName === "web_search"
       ? projectWebSearch(payload, status)
       : {}),
@@ -824,15 +835,14 @@ function readToolDetails(
   const metadata = readRecord(result?.metadata);
   const activity = readRecord(metadata?.activity) ?? metadata;
   return {
-    toolName: readBoundedString(display?.namespace, 120),
+    toolName: readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160),
     filePath:
       readBoundedString(input?.path, 500) ??
       readBoundedString(activity?.filePath, 500),
     command: readBoundedString(input?.command, 4_000),
-    outputContent: readBoundedString(
-      result?.content,
-      MAX_TOOL_OUTPUT_CONTENT_LENGTH,
-    ),
+    outputContent: typeof result?.content === "string" && result.content.length > 0
+      ? result.content.slice(0, MAX_TOOL_OUTPUT_CONTENT_LENGTH)
+      : readBoundedString(result?.output, MAX_TOOL_OUTPUT_CONTENT_LENGTH),
     diffPreview: readBoundedString(activity?.diffPreview, 16_000),
     additions: readFiniteNumber(activity?.additions),
     deletions: readFiniteNumber(activity?.deletions),

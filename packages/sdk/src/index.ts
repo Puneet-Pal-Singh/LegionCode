@@ -345,6 +345,7 @@ export {
 } from "./workflow/approval-presentation.js";
 export {
   groupToolActivity,
+  toolIntegrationName,
   buildSegmentTitle,
   buildActiveWorkflowTrace,
   type ActiveWorkflowTraceProjection,

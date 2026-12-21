@@ -50,7 +50,6 @@ export function groupToolActivity(
   let first: WorkflowItem | undefined;
   let reasoning: WorkflowItem | null = null;
   let children: WorkflowItem[] = [];
-  const filePositions = new Map<string, number>();
   const flush = () => {
     if (!first) return;
     segments.push({
@@ -63,7 +62,6 @@ export function groupToolActivity(
     first = undefined;
     reasoning = null;
     children = [];
-    filePositions.clear();
   };
 
   for (const source of start ? items.slice(start) : items) {
@@ -71,8 +69,6 @@ export function groupToolActivity(
     if (isRequestItem(item)) {
       flush();
       segments.push(createStandaloneSegment(item));
-    } else if (item.toolName === "multi_edit") {
-      continue;
     } else if (item.kind === "plan") {
       if ((item.status === "active" || item.status === "completed") &&
           (item.safeSummary?.trim() || item.text.trim())) {
@@ -80,22 +76,10 @@ export function groupToolActivity(
         reasoning = item;
       }
     } else if (isToolItem(item)) {
-      // Navigation noise can disappear here without losing the event log,
-      // failures or approval requests. Preserve edit boundaries between checks.
-      if (item.toolName === "list_files" && (item.status === "completed" || item.status === "active")) continue;
+      // Replay identity is resolved by the item projection. Keep separate
+      // invocations, including reads before and after an edit, in call order.
       first ??= item;
-      if (item.toolName === "git_status" || item.toolName === "git_diff") {
-        const command = item.command ?? (item.toolName === "git_status" ? "git status" : "git diff");
-        const previous = children.at(-1);
-        if (item.status === "completed" && previous?.status === "completed" &&
-            previous.toolName === item.toolName && previous.inputSummary === item.inputSummary &&
-            previous.command === command && previous.filePath === item.filePath &&
-            previous.detail === item.detail && previous.text === item.text &&
-            previous.outputSummary === item.outputSummary && previous.outputContent === item.outputContent) continue;
-        appendTool(children, filePositions, { ...item, toolFamily: "shell", command });
-      } else {
-        appendTool(children, filePositions, item);
-      }
+      children.push(item);
     } else {
       flush();
       if (item.kind === "commentary" || item.kind === "reasoning" || HARD_BOUNDARY_KINDS.has(item.kind)) {
@@ -138,20 +122,27 @@ function enrichEditFromCanonicalTurnDiff(
   if (
     item.toolFamily !== "edit" ||
     !item.filePath ||
-    !turnDiff ||
-    item.diffPreview
+    item.status !== "completed"
   ) {
     return item;
   }
-  const index = editIndex(turnDiff);
-  const changedFile = index.byPath.get(item.filePath);
-  if (!changedFile) return item;
+  const index = turnDiff && editIndex(turnDiff);
+  const changedFile = index?.byPath.get(item.filePath);
+  if (!index || !changedFile) {
+    const excerpt = item.editExcerpt;
+    return !item.diffPreview && excerpt ? {
+      ...item,
+      diffPreview: excerpt.text,
+      additions: excerpt.replaceAll ? null : excerpt.additions,
+      deletions: excerpt.replaceAll ? null : excerpt.deletions,
+    } : item;
+  }
 
   return {
     ...item,
-    diffPreview: extractFilePatch(index, changedFile.path),
-    additions: item.additions ?? changedFile.additions,
-    deletions: item.deletions ?? changedFile.deletions,
+    diffPreview: extractFilePatch(index, changedFile.path) ?? item.diffPreview,
+    additions: changedFile.additions,
+    deletions: changedFile.deletions,
   };
 }
 
@@ -172,49 +163,6 @@ function extractFilePatch(index: EditIndex, filePath: string): string | null {
   }
   const section = index.sections.get(filePath) ?? (index.files.length === 1 ? index.patch : null);
   return section?.trim().slice(0, 16_000) || null;
-}
-
-function appendTool(
-  children: WorkflowItem[],
-  positions: Map<string, number>,
-  item: WorkflowItem,
-): void {
-  const target = item.toolFamily === "read" || item.toolFamily === "edit"
-    ? activityTarget(item) : null;
-  if (target) {
-    const key = `${item.toolFamily}:${target}`;
-    const index = positions.get(key);
-    if (index !== undefined) {
-      const original = children[index]!;
-      children[index] = {
-        ...item,
-        outputContent: selectCoalescedOutputContent(original, item),
-        itemId: original.itemId,
-        sequence: original.sequence,
-        startedAt: original.startedAt,
-      };
-      return;
-    }
-    positions.set(key, children.length);
-  }
-  children.push(item);
-}
-
-function selectCoalescedOutputContent(
-  previous: WorkflowItem,
-  current: WorkflowItem,
-): string | null {
-  if (
-    current.toolFamily === "read" &&
-    current.outputContent?.includes("returnedLines=0")
-  ) {
-    return previous.outputContent ?? current.outputContent;
-  }
-  return current.outputContent ?? previous.outputContent;
-}
-
-function activityTarget(item: WorkflowItem): string | null {
-  return item.filePath?.trim() || item.inputSummary?.trim() || null;
 }
 
 function isToolItem(item: WorkflowItem): boolean {
@@ -240,7 +188,6 @@ function createStandaloneSegment(item: WorkflowItem): ToolActivitySegment {
 }
 
 function deriveFamilyLabels(children: readonly WorkflowItem[]): readonly string[] {
-  // Repeated reads/edits can update an earlier slot, not just the last one.
   if (children.length === 0) return [];
   if (children.length === 1) return [getItemFamilyLabel(children[0]!)];
   const labels = new Set<string>();
@@ -257,6 +204,10 @@ function getItemFamilyLabel(item: WorkflowItem): string {
     default:
       break;
   }
+  if (isToolItem(item) && item.status !== "completed" && item.status !== "active") return item.status;
+  if (item.toolName === "multi_edit") return "multi_edit";
+  if (toolIntegrationName(item)) return "integration";
+  if (item.toolName === "list_files") return "list";
   return item.toolFamily ?? "tool calls";
 }
 
@@ -281,7 +232,29 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
   if (labels.length === 0) {
     return segment.reasoning?.safeSummary?.trim() || "Thinking";
   }
-  return labels.map(toActivityPhrase).join(", ");
+  const counts = new Map<string, number>();
+  const integrations = new Set<string>();
+  const files = { read: new Set<string>(), edit: new Set<string>() };
+  for (const child of segment.children) {
+    const label = getItemFamilyLabel(child);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+    if (label === "integration") {
+      const integration = toolIntegrationName(child);
+      if (integration) integrations.add(integration);
+    } else if (label === "read" || label === "edit") {
+      files[label].add(child.filePath ?? child.itemId);
+    }
+  }
+  return labels.map(label => {
+    const count = counts.get(label) ?? 1;
+    if (label === "read" || label === "edit") {
+      const unique = files[label].size;
+      const verb = label === "read" ? "read" : "edited";
+      const total = unique === 1 ? "a file" : `${unique} files`;
+      return `${verb} ${total}${count > unique ? ` (${count} ${label}s)` : ""}`;
+    }
+    return toActivityPhrase(label, count, [...integrations]);
+  }).join(", ");
 }
 
 export function buildActiveWorkflowTrace(
@@ -446,6 +419,9 @@ function structuredToolActivityTitle(item: WorkflowItem): string | null {
         : "Web search";
     return item.inputSummary ? `${action} for “${item.inputSummary}”` : action;
   }
+  const integration = toolIntegrationName(item);
+  if (integration) return `Using ${integration} integration`;
+  if (item.toolName === "list_files") return active ? "Listing files" : "Listed files";
   const inputTarget = stripToolActionPrefix(item.inputSummary);
   const displayTarget = stripToolActionPrefix(item.safeSummary ?? item.detail);
   const toolTarget = stripToolActionPrefix(humanizeToolName(item.toolName));
@@ -517,16 +493,33 @@ function humanizeToolName(value: string | null): string | null {
   return normalized.charAt(0).toUpperCase() + normalized.slice(1);
 }
 
-function toActivityPhrase(label: string): string {
+export function toolIntegrationName(item: WorkflowItem): string | null {
+  if (item.toolName?.startsWith("github_")) return "GitHub";
+  if (item.toolName?.startsWith("cloud_environment_")) return "Cloud Environment";
+  if (item.toolFamily !== "mcp") return null;
+  const server = item.inputSummary?.split(" / ", 1)[0]?.trim();
+  if (!server || !/^[a-z0-9_.-]{1,80}$/iu.test(server)) return "MCP";
+  if (/^github$/iu.test(server)) return "GitHub";
+  if (/^cloud[-_]environment$/iu.test(server)) return "Cloud Environment";
+  return server;
+}
+
+function toActivityPhrase(label: string, count: number, integrations: readonly string[]): string {
   switch (label.toLowerCase()) {
-    case "read":
-      return "read files";
+    case "integration":
+      return `used ${integrations.join(" and ")} integration${integrations.length > 1 ? "s" : ""}`;
+    case "failed":
+    case "declined":
+    case "interrupted":
+      return `${count} tool ${count === 1 ? "call" : "calls"} ${label}`;
+    case "list":
+      return count === 1 ? "listed files" : `listed files ${count} times`;
     case "search":
-      return "searched files";
-    case "edit":
+      return count === 1 ? "searched files" : `searched files ${count} times`;
+    case "multi_edit":
       return "edited files";
     case "shell":
-      return "ran commands";
+      return count === 1 ? "ran a command" : `ran ${count} commands`;
     case "git":
       return "used Git";
     case "web":

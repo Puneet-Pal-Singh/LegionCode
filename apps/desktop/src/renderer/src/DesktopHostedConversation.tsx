@@ -1,3 +1,4 @@
+import { useDesktopSavedRead } from "./DesktopSavedRead";
 import {
   ApprovalDock,
   QuestionDock,
@@ -371,6 +372,7 @@ export function DesktopHostedConversation({
     placeholderVisible: !active || (controller.loading && !controller.historyReady && entries.length === 0),
     scopeKey, scrollRef });
   const showHeroComposer = controller.historyReady && !controller.loading && entries.length === 0;
+  const reader = useDesktopSavedRead();
   const unavailableArtifact = async (): Promise<never> => {
     throw new Error("Open this reply's captured canonical changes to review its files.");
   };
@@ -379,11 +381,12 @@ export function DesktopHostedConversation({
     ? { status: controller.continuationStatus, onRetry: controller.reload } : null;
   const stopPendingTurn = () => {
     const selected = current.current;
-    if (!selected.active || selected.scopeKey !== scopeKey || !selected.controller.isMutationAllowed()) return;
+    if (!selected.active || selected.scopeKey !== scopeKey || !selected.controller.canStop) return;
     return selected.controller.stop();
   };
 
   return <ChatInterfaceView
+    onArtifactOpen={active ? reader?.open : undefined}
     ref={scrollRef}
     workspaceId={controller.scope?.workspaceId ?? controller.workspaceContext?.workspaceId ?? session.workspaceId}
     threadId={controller.scope?.threadId ?? controller.workspaceContext?.threadId ?? session.threadId}
@@ -397,12 +400,11 @@ export function DesktopHostedConversation({
       actionLabel: "Reload saved history", onOpen: controller.reload,
     } : null}
     continuation={continuation}
-    canStopPendingTurn={active && mutationsAllowed && controller.canStop}
-    onStopPendingTurn={active && mutationsAllowed ? stopPendingTurn : undefined}
+    canStopPendingTurn={active && controller.canStop}
     renderComposer={(layout) => <>
       {controller.recoveryRequired ? <ChatErrorNotice
-        message="This task needs recovery review. Work was not restarted."
-        remediation="Saved messages and changes remain available. Refreshing only reads the saved task status."
+        message="The Cloud worker disconnected. This task was not restarted."
+        remediation="Use Stop to cancel this attempt. Refresh checks its status without repeating work."
         actionLabel="Refresh saved status" onOpen={controller.reload} /> : null}
       {controller.deliveryError ? <ChatErrorNotice message={controller.deliveryError}
         remediation="Your unchanged draft is retained. Read saved status before retrying."

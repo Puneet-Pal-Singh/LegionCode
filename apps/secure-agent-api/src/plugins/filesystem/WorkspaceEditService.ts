@@ -246,7 +246,7 @@ function replaceExactText(
   }
   const nextContent = input.replaceAll
     ? content.split(input.oldText).join(input.newText)
-    : content.replace(input.oldText, input.newText);
+    : content.replace(input.oldText, () => input.newText);
   return { content: nextContent, count: input.replaceAll ? count : 1 };
 }
 

@@ -1816,6 +1816,17 @@ const LIST_TRANSCRIPT_SQL = `
       AND ($6::uuid IS NULL OR s2.user_id = $6)
     GROUP BY m2.id
     HAVING MIN(p2.session_sequence) > $3
+      -- A provisional first chunk is persisted as commentary. Keep the event
+      -- history intact, but exclude withdrawn previews before paging messages.
+      AND CASE WHEN m2.canonical_phase = 'commentary' THEN NOT EXISTS (
+        SELECT 1 FROM canonical_lifecycle_events e
+        WHERE e.turn_id = m2.canonical_turn_id
+          AND e.run_attempt_id = m2.canonical_run_attempt_id
+          AND e.event_type = 'item.completed'
+          AND e.event_json ->> 'itemId' = m2.canonical_item_id
+          AND e.event_json #>> '{producer,kind}' = 'runtime_kernel'
+          AND e.event_json #> '{payload,result,previewReplaced}' = 'true'::jsonb
+      ) ELSE TRUE END
     ORDER BY MIN(p2.session_sequence) ASC, m2.id ASC
     LIMIT $5
   )
@@ -1894,6 +1905,12 @@ const listSessionsSql = (byId: boolean) => `
     latest_admission.run_id AS latest_run_id,
     s.mode,
     CASE
+      -- Preserve the admitted run for replay and Stop. Its lost owner cannot
+      -- service a pending approval or input, even if a blocking event remains.
+      WHEN s.status = 'running'
+        AND latest_admission.run_id = s.active_run_id
+        AND latest_admission.execution_state = 'recovery_required'
+      THEN 'failed'
       WHEN s.status = 'running'
         AND current_turn_event.event_type = 'turn.blocking_changed'
         AND current_turn_event.event_json #>> '{payload,blockingState,kind}' = 'waiting_for_approval'
@@ -1901,6 +1918,7 @@ const listSessionsSql = (byId: boolean) => `
       ELSE s.status
     END AS session_status,
     CASE WHEN s.status = 'running'
+      AND latest_admission.execution_state IS DISTINCT FROM 'recovery_required'
       AND current_turn_event.event_type = 'turn.blocking_changed'
       AND current_turn_event.event_json #>> '{payload,blockingState,kind}' = 'waiting_for_user_input'
       THEN current_turn.turn_id
@@ -1912,7 +1930,7 @@ const listSessionsSql = (byId: boolean) => `
   FROM tasks
   LEFT JOIN sessions s ON s.task_id = tasks.id AND s.archived_at IS NULL
   LEFT JOIN LATERAL (
-    SELECT admission.run_id
+    SELECT admission.run_id, admission.execution_state
     FROM canonical_turn_admissions admission
     WHERE admission.session_id = s.id
       AND admission.turn_id = s.current_turn_id
