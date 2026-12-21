@@ -9,7 +9,7 @@ import {
   createCloudSandboxRunCapabilityManifest,
   RunCapabilityManifestSchema,
 } from "../capabilities/RuntimeCapabilityManifest.js";
-import { RuntimeToolGateway } from "../engine/RuntimeToolGateway.js";
+import { classifyToolFailure, RuntimeToolGateway } from "../engine/RuntimeToolGateway.js";
 import type { RuntimeFolderReadScope } from "@repo/runtime-kernel/ports";
 import { RuntimeWorkspaceScope } from "../engine/RuntimeWorkspaceScope.js";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
@@ -136,9 +136,9 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
     if (result.kind === "cancelled")
       return { kind: "cancelled", reason: "Local read cancelled" };
     if (result.kind === "failed") {
-      const message = result.result.error?.message ?? "Local read failed";
-      this.toolTracker?.recordToolFailed(input.toolCall, message, true);
-      return failure(message);
+      const rejected = classifyToolFailure(result);
+      this.toolTracker?.recordToolFailed(input.toolCall, rejected.failure.message, rejected.disposition === "terminal");
+      return rejected;
     }
     this.toolTracker?.recordToolCompleted(input.toolCall, result.result);
     return {

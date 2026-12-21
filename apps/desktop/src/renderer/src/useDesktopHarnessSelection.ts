@@ -1,4 +1,4 @@
-import type { AppServerClient } from "@legioncode/sdk";
+import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
 import type {
   HarnessSelectionReadRequest,
   HarnessSelectionResponse,
@@ -16,12 +16,19 @@ type SelectionScope = {
   query: HarnessSelectionReadRequest;
 };
 
-type Owner = { scope: SelectionScope; view: View };
+type Owner = { scope: SelectionScope; view: View; retryTimer?: number };
 
 const inactive: View = {
   state: "inactive", selection: null, changing: false, changeError: null,
 };
 const loading: View = { ...inactive, state: "loading" };
+
+function canRetryRead(error: unknown) {
+  if (!(error instanceof AppServerClientError)) return false;
+  if (error.code === "transport") return true;
+  return error.code === "server_error" && error.serverCode === "server_unavailable" &&
+    error.serverError?.retryable !== false;
+}
 
 function matchesScope(response: HarnessSelectionResponse, scope: HarnessSelectionReadRequest) {
   return response.environmentId === scope.environmentId &&
@@ -54,7 +61,7 @@ export function useDesktopHarnessSelection(
     present({ scope: owner.scope, view });
   }, []);
 
-  const read = useCallback(async (owner: Owner, changeError: string | null = null) => {
+  const read = useCallback(async function read(owner: Owner, changeError: string | null = null, retry = true) {
     if (currentOwner.current !== owner) return;
     publish(owner, { state: "loading", selection: null, changing: false, changeError });
     try {
@@ -67,17 +74,27 @@ export function useDesktopHarnessSelection(
         changing: false,
         changeError: selection.selection === null ? null : changeError,
       });
-    } catch {
+    } catch (error) {
+      if (currentOwner.current !== owner) return;
+      if (retry && canRetryRead(error)) {
+        // A cold workspace can outlast the local transport deadline. Only replay the read.
+        owner.retryTimer = window.setTimeout(() => void read(owner, changeError, false), 500);
+        return;
+      }
       publish(owner, { state: "unavailable", selection: null, changing: false, changeError });
     }
   }, [publish]);
 
   useLayoutEffect(() => {
     if (!scope) return;
-    const owner = { scope, view: loading };
+    const owner: Owner = { scope, view: loading };
     currentOwner.current = owner;
-    void read(owner);
-    return () => { currentOwner.current = null; };
+    // Let a synchronous remount retire this owner before starting workspace authorization.
+    queueMicrotask(() => void read(owner));
+    return () => {
+      window.clearTimeout(owner.retryTimer);
+      currentOwner.current = null;
+    };
   }, [read, scope]);
 
   const refresh = useCallback(() => {

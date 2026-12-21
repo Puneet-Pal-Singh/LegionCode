@@ -459,7 +459,21 @@ export class ExecutionService {
           const closure = await this.executionSession.parseNativeClosure?.(candidate, taskId);
           this.nativeExecutionLifetime.recordClosure(operation, closure);
         });
-        if (outcome) operation.receivedResult = true;
+        if (outcome) {
+          if (outcome.taskId !== taskId || outcome.leaseId !== executionSession.lease.leaseId) {
+            throw new SecureExecutionContractViolationError(
+              "Secure execution response did not match the requested task and lease.",
+              response.status,
+            );
+          }
+          if (marked && outcome.status === "failure" && operation.closure?.state !== "settled") {
+            throw new SecureExecutionContractViolationError(
+              "Native tool failure did not include a settled command receipt.",
+              response.status,
+            );
+          }
+          operation.receivedResult = true;
+        }
         return { response, outcome };
       });
       this.nativeExecutionLifetime.retainTransport(operation, original);
@@ -782,7 +796,6 @@ function toLegacyExecutionResult(
     success: false,
     status: result.outcome.status,
     error,
-    output: result.outcome.output,
     metrics: result.outcome.metrics,
     ...toRuntimeToolFailureBridge(runtimeFailure),
   };
@@ -811,10 +824,12 @@ function toRuntimeToolFailureBridge(
   runtimeFailure: ProtocolError,
 ): Pick<
   LegacyExecutionResult,
-  "title" | "metadata" | "diagnostics" | "truncated"
+  "title" | "output" | "metadata" | "diagnostics" | "truncated"
 > {
   return {
     title: "Secure execution",
+    // The tool registry requires a string output to preserve typed metadata.
+    output: runtimeFailure.message,
     metadata: { success: false, runtimeFailure },
     diagnostics: [{ severity: "error", message: runtimeFailure.message }],
     truncated: false,

@@ -99,7 +99,7 @@ export class RipgrepService {
   async grep(context: CommandContext, input: GrepInput): Promise<PluginResult> {
     const maxResults = clampMaxResults(input.maxResults);
     const result = await this.runGrepCommand(context, input);
-    if (result.exitCode === 2) {
+    if (result.exitCode === 2 && /^regex parse error:/m.test(result.stderr)) {
       return buildInvalidRegexResult(result.stderr);
     }
     if (result.exitCode !== 0 && result.exitCode !== 1) {
@@ -312,6 +312,7 @@ function buildInvalidRegexResult(stderr: string): PluginResult {
   return {
     success: false,
     error: `Invalid grep regex: ${stderr.trim() || "pattern failed to compile"}`,
+    failure: { kind: "invalid_input" },
     metadata: { reason: "invalid_regex" },
     truncated: false,
   };

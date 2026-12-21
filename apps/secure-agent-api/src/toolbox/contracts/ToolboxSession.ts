@@ -36,6 +36,8 @@ export interface ToolboxExecutionResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  policyDenied?: true;
+  confirmedExit?: true;
 }
 
 export interface ToolboxPolicyDecision {
@@ -44,6 +46,8 @@ export interface ToolboxPolicyDecision {
 }
 
 export interface ToolboxCommandResult {
+  /** Only the physical command owner can attest an admitted, closed foreground exit. */
+  confirmedExit?: true;
   exitCode: number;
   stdout: string;
   stderr: string;

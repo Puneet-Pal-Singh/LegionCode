@@ -29,6 +29,8 @@ interface CommandResult {
   durationMs?: number;
 }
 
+export class ToolboxPolicyDeniedError extends Error {}
+
 export async function runSafeCommand(
   sandbox: Sandbox,
   spec: SafeCommandSpec,
@@ -54,6 +56,12 @@ export async function runSafeCommand(
     },
     allowlist,
   );
+  // Synthetic exit codes for transport errors, Stop or policy decisions must
+  // never be interpreted as a foreground program's result.
+  if (result.policyDenied) throw new ToolboxPolicyDeniedError("Command denied by toolbox policy.");
+  if (spec.nativeCommands && !result.confirmedExit) {
+    throw new Error("Native command exit could not be confirmed.");
+  }
   return {
     exitCode: result.exitCode,
     stdout: result.stdout,

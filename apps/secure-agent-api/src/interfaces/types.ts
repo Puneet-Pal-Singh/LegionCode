@@ -27,7 +27,8 @@ export interface PluginResult {
     reason: string;
     correctionGuidance: string;
     executionStarted: false;
-  };
+  } | { kind: "file_not_found" | "invalid_input" | "policy_denied" }
+    | { kind: "command_exited"; exitCode: number };
 }
 
 /**
