@@ -96,6 +96,7 @@ export interface GitHubEmail {
 }
 
 export interface CreatePullRequestParams {
+  draft?: boolean;
   title: string;
   body?: string;
   head: string;
@@ -307,11 +308,23 @@ export class GitHubAPIClient {
     owner: string,
     repo: string,
     params: CreatePullRequestParams,
+    expectedHead: string | null,
   ): Promise<PullRequest> {
-    return this.request(`/repos/${owner}/${repo}/pulls`, {
+    if (!expectedHead || params.head === params.base) {
+      throw new Error("Choose a committed branch distinct from the PR base.");
+    }
+    if (await this.getBranchSha(owner, repo, params.head) !== expectedHead) {
+      throw new Error("The published branch differs from the workspace HEAD. Check the remote before creating a PR.");
+    }
+    const pr = await this.request<PullRequest>(`/repos/${owner}/${repo}/pulls`, {
       method: "POST",
       body: JSON.stringify(params),
     });
+    if (pr.head.sha !== expectedHead || pr.head.ref !== params.head ||
+        pr.base.ref !== params.base || pr.draft !== (params.draft ?? false)) {
+      throw new Error(`GitHub created PR #${pr.number} with unexpected branch or draft state. Inspect it before continuing. Do not create another PR.`);
+    }
+    return pr;
   }
 
   /**

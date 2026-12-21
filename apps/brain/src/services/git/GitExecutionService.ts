@@ -241,14 +241,17 @@ export class GitExecutionService {
         {
           title: params.payload.title.trim(),
           body: params.payload.body?.trim() || undefined,
+          draft: params.payload.draft,
           head,
           base,
         },
+        status.gitAvailable ? status.headSha ?? null : null,
       );
       return {
         success: true,
         pullRequest: {
           number: pullRequest.number,
+          draft: pullRequest.draft,
           title: pullRequest.title,
           url: pullRequest.html_url,
           state: pullRequest.state,

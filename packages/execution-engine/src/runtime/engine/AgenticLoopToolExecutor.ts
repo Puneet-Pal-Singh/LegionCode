@@ -737,6 +737,7 @@ async function executeGitCreatePullRequestTool(
     owner: validatedInput.owner.trim(),
     repo: validatedInput.repo.trim(),
     title: validatedInput.title.trim(),
+    draft: validatedInput.draft,
   };
   if (validatedInput.body) {
     payload.body = validatedInput.body.trim();

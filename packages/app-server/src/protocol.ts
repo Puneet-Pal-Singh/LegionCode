@@ -278,6 +278,7 @@ const GitMutationSuccessSchema = z.object({ success: z.literal(true) }).strict()
 const GitBranchResultSchema = z.object({ success: z.literal(true), branch: z.string() }).strict();
 const GitPushResultSchema = z.object({ success: z.literal(true), branch: z.string(), remote: z.string() }).strict();
 const GitPullRequestResultSchema = z.object({ success: z.literal(true), pullRequest: z.object({
+  draft: z.boolean().optional(),
   number: z.number(), title: z.string(), url: z.string(), state: z.enum(["open", "closed"]), head: z.string(), base: z.string(),
 }).strict() }).strict();
 const GitCommitRequestSchema = z.object({
@@ -708,7 +709,7 @@ const GitPushParamsSchema = GitRequestContextSchema.extend({
 const GitPullRequestParamsSchema = GitRequestContextSchema.extend({
   payload: z.object({
     owner: z.string().min(1), repo: z.string().min(1), title: z.string().min(1),
-    body: z.string().optional(), base: z.string().min(1).optional(),
+    body: z.string().optional(), base: z.string().min(1).optional(), draft: z.boolean().optional(),
   }).strict(),
 }).strict();
 

@@ -323,6 +323,7 @@ export const GIT_PUSH_TOOL_INPUT_SCHEMA = createToolInputSchema(
 export const GIT_PULL_TOOL_INPUT_SCHEMA = GIT_PUSH_TOOL_INPUT_SCHEMA;
 
 export const GIT_CREATE_PULL_REQUEST_TOOL_INPUT_SCHEMA = createToolInputSchema({
+  draft: z.boolean().optional(),
   owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
   repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
   title: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH),
@@ -1059,7 +1060,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "git_create_pull_request",
     title: "Create Pull Request",
-    description: "Create a pull request for the current run workspace.",
+    description: "Publish a GitHub PR only with explicit permission. Set draft for a GitHub draft. For private in-app review keep changes local and present the patch.",
     inputSchema: GIT_CREATE_PULL_REQUEST_TOOL_INPUT_SCHEMA,
     permission: REPOSITORY_APPROVAL_PERMISSION,
     sandboxClass: "git",

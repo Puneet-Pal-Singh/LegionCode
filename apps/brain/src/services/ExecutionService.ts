@@ -684,14 +684,16 @@ export class ExecutionService {
         {
           title: request.title,
           body: request.body,
+          draft: request.draft,
           head,
           base,
         },
+        status.gitAvailable ? status.headSha ?? null : null,
       );
 
       return {
         success: true,
-        output: `Created pull request #${pullRequest.number}: ${pullRequest.html_url}`,
+        output: `Created ${pullRequest.draft ? "draft " : ""}pull request #${pullRequest.number}: ${pullRequest.html_url}`,
       };
     } catch (error) {
       return {
@@ -993,6 +995,7 @@ function parseGitPullRequestPayload(payload: Record<string, unknown>): {
   title: CreatePullRequestFromRunPayload["title"];
   body?: CreatePullRequestFromRunPayload["body"];
   base?: CreatePullRequestFromRunPayload["base"];
+  draft?: boolean;
 } {
   const owner = readString(payload.owner);
   const repo = readString(payload.repo);
@@ -1004,7 +1007,10 @@ function parseGitPullRequestPayload(payload: Record<string, unknown>): {
     throw new Error("Pull request creation requires owner, repo, and title.");
   }
 
-  return { owner, repo, title, body, base };
+  if (payload.draft !== undefined && typeof payload.draft !== "boolean") {
+    throw new Error("Draft must be a boolean.");
+  }
+  return { owner, repo, title, body, base, draft: payload.draft };
 }
 
 function parseGitStatusOutput(output: string): GitStatusResponse {
