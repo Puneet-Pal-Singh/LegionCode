@@ -10,7 +10,7 @@ import { codingToolRegistry } from "../tools/CodingToolRegistry.js";
 import type { RuntimeExecutionService } from "../types.js";
 
 import { PLAN_INSPECTION_TOOLS } from "@repo/runtime-kernel/ports";
-import { searchLocalWorkspace } from "./LocalWorkspaceSearch.js";
+import { createLocalWorkspaceSearch } from "./LocalWorkspaceSearch.js";
 import { formatLocalDirectory } from "./LocalDirectoryOutput.js";
 
 export const LOCAL_READ_ONLY_TOOL_IDS = PLAN_INSPECTION_TOOLS;
@@ -18,6 +18,8 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 
 /** Host-only filesystem backend. It has no shell, mutation, provider or lifecycle port. */
 export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
+  private readonly search = createLocalWorkspaceSearch();
+
   constructor(
     private readonly options: {
       readonly binding: LocalReadOnlyWorkspaceBinding;
@@ -107,7 +109,7 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
       return result;
     };
     if (definition.id === "grep" || definition.id === "glob") {
-      const result = await searchLocalWorkspace(definition.id, payload, list, read);
+      const result = await this.search(definition.id, payload, list, read);
       await binding.assertCurrent();
       assertActive();
       return result;

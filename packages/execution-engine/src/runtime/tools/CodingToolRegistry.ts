@@ -440,6 +440,7 @@ export const GLOB_TOOL_INPUT_SCHEMA = createToolInputSchema({
   pattern: z.string().min(1).max(MAX_TOOL_PATTERN_LENGTH),
   path: z.string().min(1).max(MAX_TOOL_PATH_LENGTH).optional(),
   maxResults: z.number().int().min(1).max(MAX_TOOL_SEARCH_RESULTS).optional(),
+  cursor: z.string().uuid().optional().describe("Only pass a returned nextCursor for the same search."),
 });
 
 export const GREP_TOOL_INPUT_SCHEMA = createToolInputSchema({
@@ -447,6 +448,7 @@ export const GREP_TOOL_INPUT_SCHEMA = createToolInputSchema({
   path: z.string().min(1).max(MAX_TOOL_PATH_LENGTH).optional(),
   glob: z.string().min(1).max(MAX_TOOL_PATTERN_LENGTH).optional(),
   maxResults: z.number().int().min(1).max(MAX_TOOL_SEARCH_RESULTS).optional(),
+  cursor: z.string().uuid().optional().describe("Only pass a returned nextCursor for the same search."),
   caseSensitive: z.boolean().optional(),
 });
 

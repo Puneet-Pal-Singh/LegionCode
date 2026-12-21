@@ -1,4 +1,4 @@
-import { searchLocalWorkspace } from "./LocalWorkspaceSearch.js";
+import { createLocalWorkspaceSearch } from "./LocalWorkspaceSearch.js";
 import type { RuntimeExecutionService } from "../types.js";
 import {
   codingToolRegistry,
@@ -33,6 +33,7 @@ export function createNativeReadExecutionService(options: {
   }>;
   readonly listDirectory: NativeFilesystemBridge["listDirectory"];
 }): RuntimeExecutionService {
+  const searchLocalWorkspace = createLocalWorkspaceSearch();
   const attempt = { ...options.attempt };
   const binding = options.binding;
   const readFile = options.readFile;
@@ -77,12 +78,12 @@ export function createNativeReadExecutionService(options: {
         await binding.assertCurrent();
         signal.throwIfAborted();
       };
-      const list = async (path: string) => {
+      const list = async (path: string, cursor?: string) => {
         await check(path);
-        // One first page only. The canonical list_files schema has no cursor input.
         const page = await listDirectory({
           path,
           limit: LOCAL_DIRECTORY_ENTRY_LIMIT,
+          cursor,
           signal,
         });
         await binding.assertCurrent();
