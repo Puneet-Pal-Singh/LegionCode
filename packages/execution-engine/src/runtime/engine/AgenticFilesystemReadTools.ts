@@ -55,6 +55,7 @@ export async function executeGlobTool(
 ): Promise<TaskResult> {
   const validatedInput = validateCodingToolInput("glob", taskInput);
   const payload: Record<string, unknown> = {
+    ...(validatedInput.cursor ? { cursor: validatedInput.cursor } : {}),
     pattern: validatedInput.pattern,
     path: normalizeAndValidateDirectoryPath(validatedInput.path ?? "."),
   };
@@ -74,6 +75,7 @@ export async function executeGrepTool(
     pattern: validatedInput.pattern,
     path: normalizeAndValidateDirectoryPath(validatedInput.path ?? "."),
   };
+  if (validatedInput.cursor) payload.cursor = validatedInput.cursor;
   if (validatedInput.glob) {
     payload.glob = validatedInput.glob;
   }
