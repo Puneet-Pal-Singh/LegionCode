@@ -9,9 +9,7 @@ export {
 } from "./PlannerService.js";
 export {
   PlanSchema,
-  PlannedTaskSchema,
   validatePlan,
   safeValidatePlan,
   type Plan,
-  type PlannedTask,
 } from "./PlanSchema.js";

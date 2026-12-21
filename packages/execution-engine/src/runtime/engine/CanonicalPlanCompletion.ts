@@ -5,7 +5,7 @@ import {
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import type { RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
 import type { Plan } from "../planner/index.js";
-import { readPlanProposal, PlanProposalSchema } from "../planner/PlanProposal.js";
+import { PlanProposalSchema } from "../planner/PlanProposal.js";
 import { Run } from "../run/index.js";
 import { buildPlanModeResponse, persistPlanArtifact } from "./RunPlanModePolicy.js";
 
@@ -25,7 +25,7 @@ export interface CanonicalPlanCompletion {
 }
 
 export function capturePlanCompletion(run: Run, value: Plan): CapturedPlanCompletion {
-  const plan = readPlanProposal(value);
+  const plan = PlanProposalSchema.parse(value);
   const artifact = persistPlanArtifact(run, plan);
   return Object.freeze({
     plan: JSON.stringify(plan), artifact: JSON.stringify(artifact), output: buildPlanModeResponse(artifact),

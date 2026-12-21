@@ -1,9 +1,8 @@
-import type { Plan } from "../planner/index.js";
 import { readPlanProposal, type PlanProposal } from "../planner/PlanProposal.js";
 import type { Run } from "../run/index.js";
 import type { RunPlanArtifact } from "../types.js";
 
-export function persistPlanArtifact(run: Run, value: Plan | PlanProposal): RunPlanArtifact {
+export function persistPlanArtifact(run: Run, value: PlanProposal): RunPlanArtifact {
   const plan = readPlanProposal(value);
   const artifact: RunPlanArtifact = {
     id: `${run.id}:plan`,
