@@ -247,6 +247,7 @@ function clampReadLimit(value: unknown): unknown {
 export const READ_FILE_TOOL_INPUT_SCHEMA = createToolInputSchema({
   path: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
   offset: z.number().int().min(0).optional(),
+  byteColumn: z.number().int().nonnegative().max(4194304).optional().describe("Use only with nextOffset when a prior read returned nextByteColumn."),
   limit: z.preprocess(
     clampReadLimit,
     z.number().int().min(1).max(MAX_TOOL_READ_LINES).optional(),
@@ -904,7 +905,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     id: "read_file",
     title: "Read File",
     description:
-      "Read a capped, line-numbered text window from a workspace file. If truncated, call read_file again with the reported nextOffset and a larger limit, or use grep/glob to narrow.",
+      "Read a capped, line-numbered text window from a workspace file. If truncated, call read_file again with the reported nextOffset and any nextByteColumn as byteColumn, or use grep/glob to narrow.",
     inputSchema: READ_FILE_TOOL_INPUT_SCHEMA,
     permission: WORKSPACE_READ_PERMISSION,
     sandboxClass: "read",

@@ -121,6 +121,7 @@ export class LocalReadOnlyExecutionService implements RuntimeExecutionService {
     return formatLocalReadFile({
       path,
       content: await read(path),
+      byteColumn: typeof parsed.byteColumn === "number" ? parsed.byteColumn : undefined,
       offset: typeof parsed.offset === "number" ? parsed.offset : undefined,
       limit: typeof parsed.limit === "number" ? parsed.limit : undefined,
     });

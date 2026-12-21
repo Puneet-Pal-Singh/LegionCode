@@ -330,6 +330,7 @@ export function createLocalNativeRuntime(
             },
             binding: bound,
             readFile: filesystem.readFile.bind(filesystem),
+            readWindow: filesystem.readWindow.bind(filesystem),
             listDirectory: filesystem.listDirectory.bind(filesystem),
           });
         },

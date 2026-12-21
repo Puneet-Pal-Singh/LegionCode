@@ -271,6 +271,7 @@ export function createLocalCapturedExecutionCapability(
             attempt,
             binding: workerBinding,
             readFile: filesystem.readFile.bind(filesystem),
+            readWindow: filesystem.readWindow.bind(filesystem),
             listDirectory: filesystem.listDirectory.bind(filesystem),
           }),
           attempt.threadId,

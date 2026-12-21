@@ -29,6 +29,9 @@ export async function executeReadFileTool(
   if (validatedInput.offset !== undefined) {
     payload.offset = validatedInput.offset;
   }
+  if (validatedInput.byteColumn !== undefined) {
+    payload.byteColumn = validatedInput.byteColumn;
+  }
   if (validatedInput.limit !== undefined) {
     payload.limit = validatedInput.limit;
   }

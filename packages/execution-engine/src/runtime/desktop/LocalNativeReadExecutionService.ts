@@ -3,6 +3,7 @@ import type { RuntimeExecutionService } from "../types.js";
 import {
   codingToolRegistry,
   READ_FILE_TOOL_INPUT_SCHEMA,
+  MAX_TOOL_READ_LINES,
   LIST_FILES_TOOL_INPUT_SCHEMA,
 } from "../tools/CodingToolRegistry.js";
 import type { LocalReadOnlyWorkspaceBinding } from "./LocalReadOnlyWorkspaceBinding.js";
@@ -31,6 +32,7 @@ export function createNativeReadExecutionService(options: {
     content: string;
     bytes: number;
   }>;
+  readonly readWindow: NativeFilesystemBridge["readWindow"];
   readonly listDirectory: NativeFilesystemBridge["listDirectory"];
 }): RuntimeExecutionService {
   const searchLocalWorkspace = createLocalWorkspaceSearch();
@@ -130,12 +132,17 @@ export function createNativeReadExecutionService(options: {
             await list(LIST_FILES_TOOL_INPUT_SCHEMA.parse(payload).path || "."),
           );
         const input = READ_FILE_TOOL_INPUT_SCHEMA.parse(payload);
-        return formatLocalReadFile({
+        await check(input.path);
+        const window = await options.readWindow({
           path: input.path,
-          content: await read(input.path),
-          offset: input.offset,
-          limit: input.limit,
+          signal,
+          offset: input.offset ?? 0,
+          limit: input.limit ?? MAX_TOOL_READ_LINES,
+          byteColumn: input.byteColumn ?? 0,
         });
+        await binding.assertCurrent();
+        signal.throwIfAborted();
+        return formatLocalReadFile({ ...input, ...window });
       } catch (error) {
         // A closed read can reject a missing parent, symlink or unsupported target.
         // Never report an inaccessible path as proof that it does not exist.
