@@ -65,7 +65,13 @@ export function groupToolActivity(
 
   for (const source of start ? items.slice(start) : items) {
     const item = withOperationPreview(source);
-    if (isRequestItem(item)) {
+    // Discovery is bookkeeping. Preserve errors for diagnosis and keep the
+    // underlying events intact for replay.
+    if (item.toolName === "tool_discover" && item.status === "completed") continue;
+    if (isApprovalReceipt(item)) {
+      first ??= item;
+      children.push(item);
+    } else if (isRequestItem(item)) {
       flush();
       segments.push(createStandaloneSegment(item));
     } else if (item.kind === "reasoning") {
@@ -119,6 +125,10 @@ function isToolItem(item: WorkflowItem): boolean {
   );
 }
 
+function isApprovalReceipt(item: WorkflowItem): boolean {
+  return item.kind === "approval_request" && item.request?.state === "approved";
+}
+
 function isRequestItem(item: WorkflowItem): boolean {
   return item.kind === "approval_request" || item.kind === "user_input_request";
 }
@@ -133,16 +143,20 @@ function createStandaloneSegment(item: WorkflowItem): ToolActivitySegment {
   };
 }
 
+function countsTowardsSummary(item: WorkflowItem): boolean {
+  return !isApprovalReceipt(item) && (item.status === "active" || item.status === "completed");
+}
+
 function deriveFamilyLabels(children: readonly WorkflowItem[]): readonly string[] {
   if (children.length === 0) return [];
-  if (children.length === 1) return [getItemFamilyLabel(children[0]!)];
   const labels = new Set<string>();
-  for (const child of children) labels.add(getItemFamilyLabel(child));
+  for (const child of children) {
+    if (countsTowardsSummary(child)) labels.add(getItemFamilyLabel(child));
+  }
   return [...labels];
 }
 
-// These native reads use Git in the checkout. Keep their structured results
-// and permission model, but count them alongside other commands in the timeline.
+// Structured checkout reads have their own results and permission model.
 export function checkoutGitCommand(item: WorkflowItem): string | null {
   if (item.toolFamily !== "git") return null;
   if (item.toolName === "git_status") return "git status";
@@ -159,10 +173,9 @@ function getItemFamilyLabel(item: WorkflowItem): string {
     default:
       break;
   }
-  if (isToolItem(item) && item.status !== "completed" && item.status !== "active") return item.status;
   if (item.toolName === "multi_edit") return "multi_edit";
   if (toolIntegrationName(item)) return "integration";
-  if (checkoutGitCommand(item)) return "shell";
+  if (item.toolFamily === "generic") return "tool calls";
   if (item.toolName === "list_files") return "list";
   return item.toolFamily ?? "tool calls";
 }
@@ -193,12 +206,14 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
 
   const labels = segment.familyLabels;
   if (labels.length === 0) {
+    if (segment.children.length) return segment.children.every(isApprovalReceipt) ? "Permissions" : "Tool activity";
     return segment.reasoning?.safeSummary?.trim() || "Thinking";
   }
   const counts = new Map<string, number>();
   const integrations = new Set<string>();
   const files = { read: new Set<string>(), edit: new Set<string>() };
   for (const child of segment.children) {
+    if (!countsTowardsSummary(child)) continue;
     const label = getItemFamilyLabel(child);
     counts.set(label, (counts.get(label) ?? 0) + 1);
     if (label === "integration") {
@@ -214,7 +229,7 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
       const unique = files[label].size;
       const verb = label === "read" ? "read" : "edited";
       const total = unique === 1 ? "a file" : `${unique} files`;
-      return `${verb} ${total}${count > unique ? ` (${count} ${label}s)` : ""}`;
+      return `${verb} ${total}`;
     }
     return toActivityPhrase(label, count, [...integrations]);
   }).join(", ");
@@ -311,7 +326,7 @@ function collectCurrentTraceSegments(
     }
     if (
       segment.children.some(
-        (item) => isRequestItem(item) && item.request?.state !== "pending",
+        (item) => isRequestItem(item) && !isApprovalReceipt(item) && item.request?.state !== "pending",
       )
     ) {
       break;
@@ -466,14 +481,10 @@ function toActivityPhrase(label: string, count: number, integrations: readonly s
   switch (label.toLowerCase()) {
     case "integration":
       return `used ${integrations.join(" and ")} integration${integrations.length > 1 ? "s" : ""}`;
-    case "failed":
-    case "declined":
-    case "interrupted":
-      return `${count} tool ${count === 1 ? "call" : "calls"} ${label}`;
     case "list":
-      return count === 1 ? "listed files" : `listed files ${count} times`;
+      return "listed files";
     case "search":
-      return count === 1 ? "searched files" : `searched files ${count} times`;
+      return "searched files";
     case "multi_edit":
       return "edited files";
     case "shell":
