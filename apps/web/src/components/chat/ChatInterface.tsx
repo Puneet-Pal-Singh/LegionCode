@@ -448,8 +448,8 @@ export function ChatInterface({
     messages,
     runId,
     isLoading: activeTurn.isTransportPending,
-    summaryStatus: null,
-    turnDiff: lifecycleProjection?.turnDiff ?? null,
+    summaryStatus: lifecycleProjection?.terminal?.state ?? null,
+    turnDiff: displayedProjection?.turnDiff ?? null,
     artifactIdentity: conversationScope,
   });
   const recoveryAdvice = getProviderRecoveryAdvice(error, scopeRecoveryError);
