@@ -1,3 +1,5 @@
+import { LivePermissionControl, useTurnControls } from "./TurnControls.js";
+import { createPortal } from "react-dom";
 import { useSummaryComposer } from "../workspace/SummaryContent.js";
 import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
 import { ComposerSuggestions } from "./ComposerSuggestions.js";
@@ -249,6 +251,7 @@ function ChatInputBarView({
     (attachmentsAvailable || !hasImageAttachments);
   const canSubmit = submissionAvailable && (hasInput || hasReviewComments || hasImageAttachments || hasDraftContent);
   const shouldShowStop = canStop && onStop !== undefined;
+  const controls = useTurnControls();
   const isComposerActiveRun = isLoading || canStop || shouldShowStop;
   const canSendMessage = canSubmit && !isComposerActiveRun;
   const modifierShortcutLabel =
@@ -585,6 +588,22 @@ function ChatInputBarView({
     setHasSelection(field?.selectionStart !== field?.selectionEnd);
     setCursorPosition(field?.selectionStart ?? input.length);
   };
+
+  const livePermission = controls?.owner && (
+    <LivePermissionControl key={JSON.stringify(controls.owner.scope)}
+      owner={controls.owner} availableModes={availablePermissionModes} />
+  );
+  const modelPicker = renderModelPicker && (!isHidden || controls?.dock) && (
+    <ComposerSnapshot.Provider value={composerSnapshot}>
+      <div className={controls?.dock ? "order-last flex min-w-0 items-center gap-1.5" : "contents"}>
+        {isComposerActiveRun && <span className="shrink-0 text-xs text-zinc-400"
+          title="The current turn keeps its original model.">Next turn</span>}
+        {renderModelPicker(() => {
+          if (!isComposerActiveRun) showSwitchWarning(IDLE_SWITCH_WARNING);
+        })}
+      </div>
+    </ComposerSnapshot.Provider>
+  );
 
   return (
     <>
@@ -926,12 +945,10 @@ function ChatInputBarView({
                 <Paperclip size={16} aria-hidden="true" />
               </button>
             }
-            modelPicker={renderModelPicker && (
-              <ComposerSnapshot.Provider value={composerSnapshot}>
-                {renderModelPicker(() => showSwitchWarning(IDLE_SWITCH_WARNING))}
-              </ComposerSnapshot.Provider>
-            )}
-            permissionControl={
+            modelPicker={controls?.dock && modelPicker ? createPortal(modelPicker, controls.dock) : modelPicker}
+            permissionControl={livePermission ? (
+              controls?.dock ? createPortal(livePermission, controls.dock) : livePermission
+            ) : (
               <ChatComposerPermissionControl
                 key={sessionId}
                 value={permissionMode}
@@ -940,7 +957,7 @@ function ChatInputBarView({
                 onChange={onPermissionModeChange}
                 disabled={isComposerActiveRun || isHidden}
               />
-            }
+            )}
             planControl={isPlanMode ? (
               <button
                 type="button"

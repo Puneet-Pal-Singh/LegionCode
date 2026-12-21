@@ -32,6 +32,8 @@ import type {
   TurnId,
   LifecycleEvent,
   SubmitLifecycleApprovalRequest,
+  TurnPermissionsParams,
+  TurnPermissionsResult,
   SubmitUserInputResponseRequest,
   ReplayLifecycleEventsRequest,
 } from "@repo/platform-protocol";
@@ -64,6 +66,7 @@ import {
 
 /** Runtime objects and ports only; this host never produces lifecycle events. */
 export type LocalTurnExecutor = {
+  turnPermissions?(change: TurnPermissionsParams["change"]): Promise<TurnPermissionsResult | null>;
   execute(admission: TurnAdmission): Promise<unknown>;
   /** Frozen admitted model capability; never rediscovered during Steer. */
   readonly supportsImageInput?: boolean;
@@ -619,6 +622,19 @@ export class LocalTurnService {
     });
     await this.getTurn(params.turnId);
     return page;
+  }
+
+  async turnPermissions(params: TurnPermissionsParams) {
+    const { run, runAttemptId } = await this.getTurn(params.turnId);
+    const executor = this.resources.getExecutor(params.turnId);
+    if (run.id !== params.runId || run.workspaceId !== params.workspaceId ||
+        run.threadId !== params.threadId || runAttemptId !== params.runAttemptId ||
+        run.mode !== "auto_edit" || !executor?.turnPermissions) {
+      throw new AppServerOperationError(409, "conflict", "This turn is not available for permission changes.");
+    }
+    const state = await executor.turnPermissions(params.change);
+    if (!state) throw new AppServerOperationError(409, "conflict", "Refresh the current turn permissions.");
+    return state;
   }
 
   async interruptTurn(params: LocalTurnInterruptParams) {

@@ -14,6 +14,7 @@ import type {
   SubmitUserInputResponseRequest,
 } from "@repo/platform-protocol";
 import {
+  TurnPermissionsResultSchema,
   CompactTurnResponseSchema,
   GetTurnDiffResponseSchema,
   LifecycleEventSchema,
@@ -48,6 +49,22 @@ export function composeHostedLifecycleOperations(
     getTurnDiff: (params) => getDiff(request, env, userId, params),
     submitLifecycleApproval: (params) => submitApproval(request, env, userId, params),
     submitUserInputResponse: (params) => submitUserInputResponse(request, env, userId, params),
+    async turnPermissions(params) {
+      const runId = runIdFromTurnId(params.turnId);
+      try {
+        if (!params.sessionId || !(await verifyRunOwnership(env, runId, userId))) throw notFound("Run not found");
+        const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+          method: "POST",
+          path: "/permissions",
+          body: JSON.stringify(params),
+          headers: { "Content-Type": "application/json" },
+          signal: request.signal,
+        });
+        return await readRuntimeResponse(response, TurnPermissionsResultSchema);
+      } catch (error) {
+        throw mapLifecycleFailure(error);
+      }
+    },
     compactTurn: (params) => compact(request, env, userId, params),
   };
 }

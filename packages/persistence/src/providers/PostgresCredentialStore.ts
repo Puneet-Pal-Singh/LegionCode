@@ -184,6 +184,18 @@ export class PostgresCredentialStore
   ): Promise<ProviderCredentialRecord | null> {
     return this.read("id = $2", [connectionId]);
   }
+  /** Admission and credential use must both verify ownership of the origin and
+   * the target workspace. Never infer ownership from a repo name. */
+  async ownsActiveWorkspacePair(originId: string): Promise<boolean> {
+    if (originId === this.workspaceId) return false;
+    const result = await this.client.query(
+      `SELECT id FROM workspaces WHERE user_id = $1 AND status = 'active'
+         AND id IN ($2, $3) ORDER BY id FOR SHARE`,
+      [this.userId, this.workspaceId, originId],
+    );
+    return result.rows.length === 2;
+  }
+
   /** Admission-only metadata read on the caller's existing transaction. The
    * canonical preference guard decides whether an absent explicit ID may select
    * the provider default. This method never reads preferences or decrypts. */

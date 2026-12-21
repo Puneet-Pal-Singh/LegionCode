@@ -36,6 +36,8 @@ export type GitRepositoryHead = {
 } & ({ readonly kind: "born" } | { readonly kind: "unborn" });
 
 export interface GitDiffInput {
+  /** Agent reads need small hunks. Review consumers retain full-file context. */
+  readonly context?: "compact" | "full";
   readonly workspace: GitReadFilesystemContext;
   readonly paths: readonly string[];
   readonly staged: boolean;

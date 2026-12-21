@@ -2,6 +2,7 @@ import {
   HarnessActivityMeasuredPayloadSchema,
   HarnessProviderLimitNotifiedPayloadSchema,
 } from "./harness/observation-events.js";
+import { ProductModeSchema } from "./permissions.js";
 import { z } from "zod";
 import {
   EventSequenceSchema,
@@ -358,6 +359,22 @@ export const CompactTurnRequestSchema = z
   })
   .strict();
 export type CompactTurnRequest = z.infer<typeof CompactTurnRequestSchema>;
+
+// Omit change to read the live policy. Writes compare the revision from that read.
+export const TurnPermissionsParamsSchema = CompactTurnRequestSchema.omit({ backend: true })
+  .partial({ sessionId: true })
+  .extend({
+    change: z.object({
+      mode: ProductModeSchema,
+      expectedRevision: z.number().int().nonnegative(),
+    }).strict().optional(),
+  });
+export type TurnPermissionsParams = z.infer<typeof TurnPermissionsParamsSchema>;
+export const TurnPermissionsResultSchema = z.object({
+  mode: ProductModeSchema,
+  revision: z.number().int().nonnegative(),
+}).strict();
+export type TurnPermissionsResult = z.infer<typeof TurnPermissionsResultSchema>;
 
 export const CompactTurnResponseSchema = z
   .object({

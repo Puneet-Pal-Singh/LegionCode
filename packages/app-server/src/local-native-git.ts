@@ -311,6 +311,9 @@ export function createNativeGitBinding(
             stdout: "",
             stderr: "Native Git read deadline expired",
           };
+        // Only report a recoverable read limit after closure and identity checks.
+        if (readOnly && result.truncated)
+          throw new GitServiceError("git_command_failed", "Native Git read exceeded its output limit", { truncated: true });
         if (result.truncated)
           return {
             exitCode: 1,

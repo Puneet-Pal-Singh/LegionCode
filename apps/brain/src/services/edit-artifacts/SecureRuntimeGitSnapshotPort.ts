@@ -30,7 +30,15 @@ export class SecureRuntimeGitSnapshotPort implements RuntimeGitSnapshotPort {
   constructor(
     private readonly client: SecureGitArtifactClient,
     private readonly resumeCapture?: ResumeWorkspaceSnapshotCaptureScope,
+    private readonly onStart?: (treeId: string) => void,
   ) {}
+
+  async captureStartSnapshot(input: SnapshotInput): Promise<RuntimeGitWorkspaceSnapshot> {
+    // Both review paths must compare against the same post-restore worktree.
+    const snapshot = await this.captureSnapshot(input);
+    this.onStart?.(snapshot.treeId);
+    return snapshot;
+  }
 
   async captureSnapshot(
     input: Parameters<RuntimeGitSnapshotPort["captureSnapshot"]>[0],

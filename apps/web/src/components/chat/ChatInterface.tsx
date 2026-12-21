@@ -1,3 +1,4 @@
+import { TurnControls } from "@legioncode/client-ui";
 import { resolveHydratedChatImageSource } from "./chatMessageImagePresentation";
 import { loadCodeArtifactContent } from "../../services/api/codeArtifactReads";
 import { ChatDebugPanel } from "./chat-interface/ChatDebugPanel";
@@ -541,7 +542,8 @@ export function ChatInterface({
     composer: { input, messages, onChange: handleInputChangeWrapper, disabled: Boolean(workspaceControlsDisabledReason) },
   } : undefined;
   const renderComposerControls = (layout: ComposerLayout) => (
-    <>
+    <TurnControls client={questionClient} scope={acceptingFollowUps && !mutationUnavailableReason &&
+      mode !== "plan" ? conversationScope : null}>
     {questionVisible && <QuestionDock client={questionClient}
       onStop={activeRunLoading ? () => { if (isMutationAllowed()) stop(); } : undefined}
       projection={lifecycleProjection} canRespond={isMutationAllowed} />}
@@ -673,7 +675,7 @@ export function ChatInterface({
           : undefined
       }
     />
-    </>
+    </TurnControls>
   );
 
   const latestLifecycleSequence = latestLifecycleProjection?.lastSequence ?? 0;

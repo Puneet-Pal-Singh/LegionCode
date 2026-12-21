@@ -75,7 +75,6 @@ const GIT_DIFF_ARGS = [
   "diff",
   "--no-ext-diff",
   "--find-renames",
-  "--unified=999999",
 ] as const;
 const GIT_COMMIT_MESSAGE_PATTERN = /[\0\r\n]/u;
 const BRANCH_PATHSPEC_MISSING_PATTERN =
@@ -148,7 +147,7 @@ export class DefaultGitService {
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths =
       input.paths.length > 0 ? validateExplicitRepoPaths(input.paths) : [];
-    const args: string[] = [...GIT_DIFF_ARGS];
+    const args: string[] = [...GIT_DIFF_ARGS, input.context === "compact" ? "--unified=3" : "--unified=999999"];
     if (input.baseCommit) {
       if (input.staged || !GIT_OBJECT_ID_PATTERN.test(input.baseCommit)) {
         throw new GitServiceError("malformed_status_output", "Invalid comparison commit");

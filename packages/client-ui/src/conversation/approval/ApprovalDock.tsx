@@ -3,6 +3,7 @@ import type { WorkflowApprovalOption } from "@legioncode/sdk";
 import { FilePenLine, Hand, Square, SquareTerminal } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import { shouldIgnoreGlobalKeyDown } from "../../hooks/global-keydown.js";
+import { useTurnControls } from "../TurnControls.js";
 import { ApprovalActions } from "./ApprovalActions.js";
 import { ICON_BUTTON, REQUEST_PANEL } from "./approvalStyles.js";
 
@@ -33,6 +34,7 @@ export function ApprovalDock({
       panel.current.focus({ preventScroll: true });
   }, []);
 
+  const controls = useTurnControls();
   return (
     <section ref={panel} tabIndex={-1} aria-labelledby={label} data-testid="lifecycle-approval"
       className={`${REQUEST_PANEL} outline-none`}
@@ -55,6 +57,9 @@ export function ApprovalDock({
           <Square size={12} fill="currentColor" aria-hidden="true" />
         </button>
       </header>
+      {controls && <div ref={controls.setDock}
+        className="flex min-w-0 flex-wrap items-center justify-between gap-2 empty:hidden"
+        onKeyDown={event => event.stopPropagation()} />}
       <div className="min-h-6 overflow-y-auto overscroll-contain [overflow-wrap:anywhere]">
         <p id={label} className="whitespace-pre-wrap leading-relaxed text-zinc-50">{question}</p>
         {title && title !== question ? <p className="mt-1 text-[length:var(--lc-text-body)] text-zinc-400">{title}</p> : null}

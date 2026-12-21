@@ -169,6 +169,10 @@ export class RunEngineRuntime extends DurableObject {
       return requestHandler.handleInterruptRequest(request);
     }
 
+    if (url.pathname === "/permissions" && request.method === "POST") {
+      return requestHandler.handleTurnPermissionsRequest(request);
+    }
+
     if (url.pathname === "/compact" && request.method === "POST") {
       return requestHandler.handleContextCompactionRequest(request);
     }

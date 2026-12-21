@@ -1,3 +1,4 @@
+import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
@@ -360,7 +361,12 @@ function SelectedConversation({
       }
       canStopPendingTurn={conversation.canStop}
       renderComposer={(layout) => (
-        <>
+        <TurnControls client={client} scope={active && execution.available && conversation.executionActive &&
+          !conversation.interrupting && admission?.run.mode === "auto_edit" && projection &&
+          projection.turnId === admission.turn.id && !projection.terminal && !projection.recovery ? {
+            workspaceId: admission.run.workspaceId, threadId: admission.run.threadId,
+            runId: admission.run.id, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
+          } : null}>
           {showProjectChangeNotice && projectChangeReason ? (
             <ChatErrorNotice
               message={projectChangeReason}
@@ -492,7 +498,7 @@ function SelectedConversation({
               usage={projection?.usage ?? null}
             />
           </div>
-        </>
+        </TurnControls>
       )}
       debugPanel={
         <>

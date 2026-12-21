@@ -193,11 +193,16 @@ export function createLocalNativeRuntime(
           },
         } : repositoryCapability;
       let permissionPolicy: Promise<PermissionPolicy> | undefined;
-      const resolvePolicy = () => permissionPolicy ??= Promise.resolve()
-        .then(() => options.resolvePermissionPolicy(configuration.productMode))
+      let liveMode = configuration.productMode;
+      let revision = 0;
+      let running = false;
+      const readPolicy = (mode: ProductMode) => Promise.resolve()
+        .then(() => options.resolvePermissionPolicy(mode))
         .then((policy) => PermissionPolicySchema.parse(policy));
+      const resolvePolicy = () => permissionPolicy ??= readPolicy(liveMode);
       const availableToolIds = new Set<string>();
       const toolAuthorization = new RegistryToolAuthorization({
+        canUseProfileGrants: () => liveMode === configuration.productMode,
         async resolve(profileId) {
           if (profileId !== selectedProfileId) throw new Error("Unknown native permission profile");
           return resolvePolicy();
@@ -470,7 +475,22 @@ export function createLocalNativeRuntime(
               "Native host executor already owns a different admitted attempt",
             );
           attempt ??= Object.freeze(identity);
-          return executor.execute(admission);
+          running = true;
+          return executor.execute(admission).finally(() => { running = false; });
+        },
+        async turnPermissions(change) {
+          if (!running || configuration.mode !== "build") return null;
+          binding.assertCurrent();
+          if (change) {
+            if (change.expectedRevision !== revision) return null;
+            const policy = await readPolicy(change.mode);
+            binding.assertCurrent();
+            if (!running || change.expectedRevision !== revision) return null;
+            permissionPolicy = Promise.resolve(policy);
+            liveMode = change.mode;
+            revision++;
+          }
+          return { mode: liveMode, revision };
         },
         interrupt: executor.interrupt.bind(executor),
         acceptThreadInputAttempt: executor.acceptThreadInputAttempt.bind(executor),

@@ -63,7 +63,7 @@ export function WebChatInputBar({
     hasMessages,
     onModelSelect,
     isComposerActiveRun: Boolean(props.isLoading || props.canStop),
-    isComposerAvailable: !props.isHidden,
+    isComposerAvailable: !props.isHidden || Boolean(props.isLoading || props.canStop),
   });
   const needsProvider = requireProvider && !hasProviderConnection;
   const { input, onSubmit, submissionUnavailableReason } = props;

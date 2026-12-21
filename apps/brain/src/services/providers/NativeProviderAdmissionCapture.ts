@@ -9,7 +9,7 @@ import {
 } from "@repo/persistence";
 import { CredentialAcquisitionSchema, ProviderIdSchema } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
-import { ProviderNotConnectedError } from "../../domain/errors";
+import { ModelNotAllowedError, ProviderNotConnectedError } from "../../domain/errors";
 import { captureNativeAxisMaterial } from "./NativeAxisCredentialMaterial";
 import { ProviderRegistryService } from "./ProviderRegistryService";
 import { getProviderEncryptionConfig } from "./stores/ProviderEncryptionConfig";
@@ -60,7 +60,8 @@ export function createNativeProviderAdmissionCapture(env: Env): NativeProviderAd
           }
           const provider = ProviderIdSchema.parse(providerId);
           const model = ModelId.parse(modelId);
-          if (!registry.isProviderRegistered(provider) || model === "model-unset") throw unavailable();
+          if (!registry.isProviderRegistered(provider) || model === "model-unset")
+            throw new ModelNotAllowedError(model, provider);
           if (provider === "axis") {
             const material = await captureNativeAxisMaterial(env);
             const binding = NativeProviderBindingSchema.parse({
@@ -79,24 +80,29 @@ export function createNativeProviderAdmissionCapture(env: Env): NativeProviderAd
           const connectionId = selected.providerId === provider ? selected.credentialId : undefined;
           const connection = await credentials.getConnectionForAdmission(provider, connectionId);
           if (!connection) throw new ProviderNotConnectedError(provider);
-          if (connection.userId !== scope.userId || connection.workspaceId !== scope.workspaceId ||
+          if (connection.userId !== scope.userId ||
               connection.providerId !== provider || (connectionId !== undefined && connection.credentialId !== connectionId) ||
               connection.status !== "connected" || connection.deletedAt !== null || connection.refreshClaimId !== null ||
-              connection.credentialKind !== "api_key") throw unavailable();
+              connection.credentialKind !== "api_key") throw new ProviderNotConnectedError(provider);
+          // Discovery uses the user's default when there is no workspace key.
+          // Never let an implicit runtime fallback or a custom endpoint cross projects.
+          const shared = connection.workspaceId !== scope.workspaceId;
+          if (shared && (connectionId !== undefined || !connection.isDefault || connection.connectionConfig ||
+              selected.providerId !== provider || current.defaultModelId !== model ||
+              !await credentials.ownsActiveWorkspacePair(connection.workspaceId))) {
+            throw new ProviderNotConnectedError(provider);
+          }
           const credential = CredentialAcquisitionSchema.parse({
             connectionId: connection.credentialId, userId: scope.userId, providerId: provider,
             ownerGeneration: connection.authOwnerGeneration, tokenMaterialVersion: connection.tokenMaterialVersion,
           });
           const binding = NativeProviderBindingSchema.parse({
             v: 1, kind: "byok", scope, providerId: provider, modelId: model, credential,
+            ...(shared ? { accountDefaultOrigin: connection.workspaceId } : {}),
           });
           return commit(boundClient, binding);
         });
       });
     },
   };
-}
-
-function unavailable(): Error {
-  return new Error("Native admission requires an owned connected provider and a complete frozen selection");
 }
