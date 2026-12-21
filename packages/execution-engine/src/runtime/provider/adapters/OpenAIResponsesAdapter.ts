@@ -234,7 +234,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
         if (event.type === "response.output_text.delta") {
           if (typeof event.delta !== "string") throw invalidResponsesStream();
           content += event.delta;
-          yield { type: "text", content: event.delta };
+          yield { type: "text", visibility: "visible_text", content: event.delta };
         } else if (event.type === "response.output_item.done") {
           const parsed = ResponsesOutputItemSchema.safeParse(event.item);
           if (!parsed.success) throw invalidResponsesStream();

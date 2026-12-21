@@ -41,6 +41,8 @@ export interface GenerationResult {
  */
 export interface StreamChunk {
   type: "text" | "tool-call" | "finish";
+  /** Set only for native output channels that separate reasoning and tool arguments. */
+  visibility?: "visible_text";
   content?: string;
   toolCall?: {
     toolCallId?: string;
