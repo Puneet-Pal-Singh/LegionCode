@@ -928,6 +928,17 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   useEffect(() => {
     if (!canBrowseWorktrees) setWorktreePickerScope(null);
   }, [canBrowseWorktrees]);
+  // A local grant never authorizes Cloud. Bind only the unique hosted
+  // repository match that switching location would actually open.
+  const cloudBinding = navigation.cloud.binding;
+  const cloudWorkspace = active && navigation.lists.selectedLocal
+    ? navigation.lists.localToCloud.get(navigation.lists.selectedLocal) : undefined;
+  const environments = useMemo(() => cloudBinding && cloudWorkspace && build ? {
+    project: {
+      workspaceId: cloudWorkspace, scopeKey: JSON.stringify([cloudBinding, cloudWorkspace]),
+      client: createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version }),
+    },
+  } : undefined, [cloudBinding, cloudWorkspace, build]);
   if (!build || !environment) {
     return <ClientShellLoading label="Loading Desktop" />;
   }
@@ -954,17 +965,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       setChangesRequestId(id => id + 1);
     },
   } : undefined;
-  // A local grant never authorizes Cloud. Bind only the unique hosted
-  // repository match that switching location would actually open.
-  const cloudBinding = navigation.cloud.binding;
-  const cloudWorkspace = active && navigation.lists.selectedLocal
-    ? navigation.lists.localToCloud.get(navigation.lists.selectedLocal) : undefined;
-  const environments = useMemo(() => cloudBinding && cloudWorkspace && build ? {
-    project: {
-      workspaceId: cloudWorkspace, scopeKey: JSON.stringify([cloudBinding, cloudWorkspace]),
-      client: createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version }),
-    },
-  } : undefined, [cloudBinding, cloudWorkspace, build]);
   const projectChoices = {
     environments,
     branchPicker,
