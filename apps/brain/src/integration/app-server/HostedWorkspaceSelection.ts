@@ -208,7 +208,7 @@ async function updateConfiguration(
         throw new AppServerOperationError(409, "conflict", "Project changed. Reload before saving again.");
       }
       try {
-        const catalog = await changeCloudEnvironment(env, userId, auth.client, params.patch.environmentChange);
+        const catalog = await changeCloudEnvironment(env, userId, auth.client, params.patch.environmentChange, savedProviderRepoId, toConfigurationView(current).selectedBranch);
         return { ...toConfigurationView(current), catalog };
       } catch (error) {
         if (error instanceof GitHubAPIError) throw mapWorkspaceGitHubValidationError(error);

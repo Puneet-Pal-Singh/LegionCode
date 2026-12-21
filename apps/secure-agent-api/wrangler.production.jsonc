@@ -3,7 +3,7 @@
   "name": "legioncode-api",
   "main": "src/index.ts",
   "compatibility_date": "2025-05-06",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_ctx_exports"],
   "limits": {
     "cpu_ms": 60000,
   },

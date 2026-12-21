@@ -1,6 +1,6 @@
 import {
   ShieldCheck, Anchor, Archive, ArrowRightLeft, Bell, BookOpenText, Bot, CircleUserRound, Cloud, Cpu,
-  Server, Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
+  Monitor, Server, Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
 import type { ComposerPreferences } from "../conversation/composerPreferences.js";
@@ -29,7 +29,8 @@ export const sections = {
   agents: { title: "Coding agents", icon: Bot, terms: "codex claude code opencode gemini antigravity harness CLI ACP subscription connections executable binary path config.toml sign in CODEX_HOME environment variables launch arguments" },
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
-  cloud: { title: "Cloud & usage", icon: Cloud, terms: "cloud environments workspace project name configuration sandbox repository starting branch startup agents server connection status available capabilities protocol github package.json scripts project commands" },
+  computer: { title: "Cloud computer", icon: Monitor, terms: "hosted sandbox tools software capabilities connection status" },
+  cloud: { title: "LegionCode Cloud", icon: Cloud, terms: "cloud environments workspace project name configuration sandbox repository starting branch startup agents server connection status available capabilities protocol github package.json scripts project commands" },
   account: { title: "Account", icon: CircleUserRound, terms: "profile name email avatar link unlink sign-in methods sign in sign out log out logout github google" },
   privacy: { title: "Privacy", icon: ShieldCheck, terms: "telemetry analytics data sharing" },
 };
@@ -37,7 +38,7 @@ export const sections = {
 export type SettingsSection = keyof typeof sections;
 export const navigation: { title: string; items: SettingsSection[] }[] = [
   { title: "Preferences", items: ["general", "account", "privacy", "appearance", "chat", "notifications", "shortcuts"] },
-  { title: "Workspace", items: ["environment", "cloud", "files", "git", "terminal", "browser", "archived"] },
+  { title: "Workspace", items: ["environment", "cloud", "computer", "files", "git", "terminal", "browser", "archived"] },
   { title: "Connections", items: ["connect", "models", "agents", "handoffs", "mcp", "skills", "hooks"] },
 ];
 

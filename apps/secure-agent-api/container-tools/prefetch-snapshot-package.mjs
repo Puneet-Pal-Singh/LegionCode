@@ -6,7 +6,7 @@ import { join } from "node:path";
 const architecture = "amd64";
 const archive = "https://archive.ubuntu.com/ubuntu";
 const packages = [
-  { packageName: "libquadmath0", version: "12.3.0-1ubuntu1~22.04.3", pool: "g/gcc-12" },
+  { packageName: "libquadmath0", version: "12.3.0-1ubuntu1~22.04.3", pool: "g/gcc-12", historical: true },
   { packageName: "libpython3.10-minimal", version: "3.10.12-1~22.04.16", pool: "p/python3.10", historical: true },
   { packageName: "libpython3-stdlib", version: "3.10.6-1~22.04.1", pool: "p/python3-defaults" },
   { packageName: "netcat-openbsd", version: "1.218-4ubuntu1", pool: "n/netcat-openbsd" },
