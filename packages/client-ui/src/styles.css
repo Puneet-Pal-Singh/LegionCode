@@ -502,11 +502,25 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
 }
 .lc-queue-strip {
   margin-inline: 1rem;
-  padding: 0 0.5rem 0.75rem;
+  padding: 0.125rem 0.625rem 0.875rem;
   border: 1px solid var(--lc-color-border-subtle);
   border-bottom: 0;
-  border-radius: 1rem 1rem 0 0;
+  border-radius: 1.125rem 1.125rem 0 0;
+  background: color-mix(in srgb, var(--lc-color-surface-elevated) 94%, var(--lc-color-text-primary) 6%);
+  color: var(--lc-color-text-primary);
+}
+.lc-queue-menu.ui-surface-popover {
+  border: 1px solid var(--lc-color-border-subtle);
+  border-radius: 1rem;
   background: var(--lc-color-surface-elevated);
+}
+.lc-queue-menu .lc-queue-action {
+  color: var(--lc-color-text-primary);
+  border-radius: 0.65rem;
+  gap: 0.625rem;
+}
+.lc-queue-action[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--lc-color-text-primary) 8%, transparent);
   color: var(--lc-color-text-primary);
 }
 .lc-queue-strip li + li {
