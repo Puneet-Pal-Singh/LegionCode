@@ -97,6 +97,7 @@ export function buildLLMGateway(
 
   const llmGateway = new LLMGatewayImpl({
     aiService: llmRuntimeService,
+    requestOwner: providerRequests,
     budgetPolicy: budgetingComponents.budgetManager,
     costLedger: budgetingComponents.costLedger,
     pricingResolver: budgetingComponents.pricingResolver,

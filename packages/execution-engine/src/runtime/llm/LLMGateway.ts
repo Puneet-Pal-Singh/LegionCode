@@ -1,4 +1,6 @@
 import type { CoreMessage } from "ai";
+import type { NativeProviderRequests } from "./NativeProviderRequests.js";
+import { observeProviderRequest } from "./ObserveProviderRequest.js";
 import type { BudgetPolicy } from "../cost/BudgetManager.js";
 import type { CostEvent, LLMUsage } from "../cost/types.js";
 import type { ICostLedger } from "../cost/CostLedger.js";
@@ -38,6 +40,7 @@ const MAX_TASK_TEXT_TIMEOUT_MS = 180_000;
 const DEFAULT_STRUCTURED_TIMEOUT_MS = 45_000;
 
 export interface LLMGatewayDependencies {
+  requestOwner?: Pick<NativeProviderRequests, "track">;
   aiService: LLMRuntimeAIService;
   budgetPolicy: BudgetPolicy;
   costLedger: ICostLedger;
@@ -251,55 +254,52 @@ export class LLMGateway implements ILLMGateway {
   async generateStructured<T>(
     req: LLMStructuredRequest<T>,
   ): Promise<LLMStructuredResponse<T>> {
+    req.signal?.throwIfAborted();
     this.assertProviderCapabilities(req);
-    const estimatedUsage = this.estimateUsage(req);
-    await this.preflight(req, estimatedUsage);
-    this.assertPricingAllowed(req.context, estimatedUsage);
-    const requestWithIdempotency = this.withIdempotencyKey(
-      req,
-      req.context.idempotencyKey ??
-        this.createIdempotencyKey(),
-    );
-
-    let result: { object: T; usage: LLMUsage };
-    try {
-      result = await this.withTimeout(
-        this.deps.aiService.generateStructured({
-          messages: req.messages,
-          schema: req.schema,
-          model: req.model,
-          providerId: req.providerId,
-          runtimeModelId: req.runtimeModelId,
-          providerTransport: req.providerTransport,
-          providerEndpoint: req.providerEndpoint,
-          temperature: req.temperature,
-        }),
-        {
-          timeoutMs: req.timeoutMs ?? DEFAULT_STRUCTURED_TIMEOUT_MS,
-          phase: req.context.phase,
-          operation: "structured",
-        },
-      );
-    } catch (error) {
-      if (error instanceof LLMTimeoutError) {
+    const estimate = this.estimateUsage(req);
+    await this.preflight(req, estimate);
+    req.signal?.throwIfAborted();
+    this.assertPricingAllowed(req.context, estimate);
+    const request = this.withIdempotencyKey(req, req.context.idempotencyKey ?? this.createIdempotencyKey());
+    const timeoutMs = req.timeoutMs ?? DEFAULT_STRUCTURED_TIMEOUT_MS;
+    return observeProviderRequest({
+      owner: this.deps.requestOwner,
+      signal: req.signal,
+      timeoutMs,
+      timeoutError: () => new LLMTimeoutError({ timeoutMs, phase: req.context.phase, operation: "structured" }),
+      perform: async abortSignal => {
+        let receipt: LLMUsage | undefined;
+        let result: { object: T; usage: LLMUsage };
         try {
-          await this.persistCostEvent(requestWithIdempotency, estimatedUsage);
-        } catch {
-          console.error(
-            "[llm/gateway] failed to persist fallback structured cost after timeout",
-          );
+          result = await this.deps.aiService.generateStructured({
+            messages: req.messages,
+            schema: req.schema,
+            model: req.model,
+            providerId: req.providerId,
+            runtimeModelId: req.runtimeModelId,
+            providerTransport: req.providerTransport,
+            providerEndpoint: req.providerEndpoint,
+            temperature: req.temperature,
+            abortSignal,
+            onUsage: usage => { receipt = usage; },
+          });
+        } catch (error) {
+          // A timeout alone tells us nothing about tokens consumed. Only a
+          // provider receipt justifies a charge for an unsuccessful request.
+          if (receipt) {
+            const usage = this.normalizeUsage(receipt, estimate);
+            if (usage.measurementSource === "provider" || usage.reportedSide) {
+              await this.persistCostEvent(request, usage);
+            }
+          }
+          throw error;
         }
-      }
-      throw error;
-    }
-
-    const usage = this.normalizeUsage(result.usage, estimatedUsage);
-    const pricing = await this.persistCostEvent(requestWithIdempotency, usage);
-
-    return {
-      object: result.object,
-      usage: withResolvedCost(usage, pricing),
-    };
+        const usage = this.normalizeUsage(result.usage, estimate);
+        if (usage.measurementSource !== "provider" && !usage.reportedSide) abortSignal.throwIfAborted();
+        const pricing = await this.persistCostEvent(request, usage);
+        return { object: result.object, usage: withResolvedCost(usage, pricing) };
+      },
+    });
   }
 
   private async withTimeout<T>(

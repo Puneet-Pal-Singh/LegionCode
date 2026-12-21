@@ -50,6 +50,7 @@ export interface LLMTextRequest {
 }
 
 export interface LLMStructuredRequest<T> {
+  signal?: AbortSignal;
   context: LLMCallContext;
   model?: string;
   providerId?: string;
@@ -146,6 +147,9 @@ export interface LLMRuntimeAIService {
     transcriptParts?: readonly ProviderTranscriptPart[];
   }>;
   generateStructured<T>(input: {
+    abortSignal?: AbortSignal;
+    /** Retain a measured receipt if validation fails after provider completion. */
+    onUsage?: (usage: LLMUsage) => void;
     messages: CoreMessage[];
     schema: ZodSchema<T>;
     model?: string;
