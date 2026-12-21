@@ -64,20 +64,23 @@ def raise_error(error):
     raise error
 
 
-def collect(source, installed, layer):
-    # Only the primary's install outputs belong over a fresh authorized checkout.
-    # A setup script may not silently patch or remove tracked source files.
+def collect(source, installed, layer, checkout):
+    # All repositories must retain their original files. Secondary checkouts
+    # are archived whole, so only move new outputs for the primary checkout.
     for original in source.iterdir():
-        if original.name in (".git", EXTRA) and source == BASE:
+        if (original.name == ".git" and source == checkout) or (original.name == EXTRA and source == BASE):
             continue
         item = installed / original.name
         if original.is_symlink():
             require(item.is_symlink() and os.readlink(item) == os.readlink(original))
         elif original.is_dir():
             require(item.is_dir() and not item.is_symlink())
-            collect(original, item, layer / item.name)
+            collect(original, item, layer / item.name if layer else None, checkout)
         else:
             require(item.is_file() and not item.is_symlink() and filecmp.cmp(original, item, shallow=False))
+            require(bool(original.stat().st_mode & 0o111) == bool(item.stat().st_mode & 0o111))
+    if layer is None:
+        return
     for item in installed.iterdir():
         if not os.path.lexists(source / item.name):
             layer.mkdir(parents=True, exist_ok=True)
@@ -90,12 +93,13 @@ def prepare(repos):
     require(not os.path.lexists(WORK / EXTRA) or len(repos) > 0)
     validate(WORK)
     LAYER.mkdir()
-    collect(BASE, WORK, LAYER)
+    collect(BASE, WORK, LAYER, BASE)
     if repos:
         for repo in repos:
             saved = BASE / EXTRA / repo
             target = WORK / EXTRA / repo
             require(target.is_dir() and target.resolve() == target)
+            collect(saved, target, None, saved)
             (saved / ".git").rename(target / ".git")
         (WORK / EXTRA).rename(LAYER / EXTRA)
 
