@@ -95,10 +95,10 @@ function mapKnownChatErrorMessage(
     return "Axis free-tier limit reached. Connect a BYOK provider or retry after reset.";
   }
   if (payload?.code === "PLAN_SCHEMA_MISMATCH") {
-    return "The model could not build a valid structured plan for this request. Retry with a concrete file path or command, or switch to a stronger model.";
+    return "The model could not produce a valid proposal. Retry with a narrower goal or another model.";
   }
   if (payload?.code === "PLAN_GENERATION_TIMEOUT") {
-    return "Planning timed out before executable tasks were generated. Retry with a narrower request.";
+    return "Planning timed out before the proposal was ready. Retry with a narrower goal.";
   }
   if (payload?.code === "PROVIDER_UNAVAILABLE") {
     if (message.toLowerCase().includes("session store")) {
