@@ -622,11 +622,7 @@ function handleToolCallEvent(
           ...item,
           outputTruncated: item.outputTruncated ||
             (item.outputContent?.length ?? 0) + payload.output.length > MAX_TOOL_OUTPUT_CONTENT_LENGTH,
-          outputContent: appendBounded(
-            item.outputContent,
-            payload.output,
-            MAX_TOOL_OUTPUT_CONTENT_LENGTH,
-          ),
+          outputContent: boundedCommandOutput((item.outputContent ?? "") + payload.output),
         };
       }
       return {
@@ -850,6 +846,18 @@ type WorkflowToolDetails = Pick<
   | "editChange"
 >;
 
+// Apply the same limit to streaming, terminal and replayed command results.
+// Keep a fixed prefix on each append so repeated truncation leaves one gap.
+function boundedCommandOutput(text: string): string {
+  if (text.length <= MAX_TOOL_OUTPUT_CONTENT_LENGTH) return text;
+  const gap = "\n[… output omitted …]\n";
+  const prefix = MAX_TOOL_OUTPUT_CONTENT_LENGTH / 2;
+  const head = text.slice(0, prefix).replace(/[\uD800-\uDBFF]$/u, "");
+  const tail = text.slice(-(MAX_TOOL_OUTPUT_CONTENT_LENGTH - prefix - gap.length))
+    .replace(/^[\uDC00-\uDFFF]/u, "");
+  return head + gap + tail;
+}
+
 function readToolDetails(
   payload: Record<string, unknown>,
   name?: string | null,
@@ -861,6 +869,10 @@ function readToolDetails(
   const command = metadata ?? readRecord(readRecord(payload.failure)?.details);
   const activity = readRecord(metadata?.activity) ?? metadata;
   const toolName = name ?? readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160);
+  const shellOutput = toolName === "run_executable" || toolName === "bash"
+    ? (typeof result?.content === "string" && result.content) ||
+      (typeof result?.output === "string" && result.output) || undefined
+    : undefined;
   const repo = toolName?.startsWith("github_") && typeof input?.owner === "string" && typeof input.repo === "string"
     ? [input.owner, input.repo].filter(part => /^[a-z0-9_.-]{1,100}$/iu.test(part)) : [];
   const issue = input?.issueNumber ?? input?.pullNumber ?? input?.number;
@@ -875,8 +887,10 @@ function readToolDetails(
     ...(toolName === "run_executable" ? executablePresentation(input, readDisplayInput(payload)) : {}),
     exitCode: typeof command?.exitCode === "number" && Number.isSafeInteger(command.exitCode) ? command.exitCode : undefined,
     outputTruncated: command?.truncated === true ||
+      (shellOutput?.length ?? 0) > MAX_TOOL_OUTPUT_CONTENT_LENGTH ||
       (typeof result?.content === "string" && result.content.length > MAX_TOOL_OUTPUT_CONTENT_LENGTH),
-    outputContent: typeof result?.content === "string" && result.content.length > 0
+    outputContent: shellOutput ? boundedCommandOutput(shellOutput)
+      : typeof result?.content === "string" && result.content.length > 0
       ? result.content.slice(0, MAX_TOOL_OUTPUT_CONTENT_LENGTH)
       : readBoundedString(result?.output, MAX_TOOL_OUTPUT_CONTENT_LENGTH),
     diffPreview: readBoundedString(activity?.diffPreview, 16_000),
