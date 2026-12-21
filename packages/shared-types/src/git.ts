@@ -153,6 +153,7 @@ export interface GitPullRequestMutationResult {
 }
 
 export interface GitStatusReady {
+  headSha?: string | null;
   files: FileStatus[];
   comparisonBase?: string;
   comparisonSnapshot?: string;

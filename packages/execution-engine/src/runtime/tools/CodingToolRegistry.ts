@@ -1082,7 +1082,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "git_status",
     title: "Git Status",
-    description: "Get git status for the workspace repository.",
+    description: "Inspect the workspace branch, HEAD SHA, staged and unstaged changes. Compare headSha with the requested commit. A private task branch can be based on main.",
     inputSchema: GIT_STATUS_TOOL_INPUT_SCHEMA,
     permission: WORKSPACE_READ_PERMISSION,
     sandboxClass: "git",

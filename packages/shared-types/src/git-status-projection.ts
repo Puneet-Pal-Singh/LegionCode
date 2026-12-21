@@ -27,6 +27,7 @@ export interface GitStatusProjectionInput {
     readonly ahead: number | null;
     readonly behind: number | null;
     readonly head: string | null;
+    readonly oid?: string | null;
   };
   readonly entries: readonly GitStatusProjectionEntry[];
 }
@@ -50,6 +51,9 @@ export function buildGitStatusResponse(
     ahead: status.branch.ahead ?? 0,
     behind: status.branch.behind ?? 0,
     branch: status.branch.head ?? "",
+    headSha: status.branch.oid && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(status.branch.oid)
+      ? status.branch.oid
+      : null,
     repoIdentity,
     commitIdentity,
     hasStaged: status.entries.some((entry) => isStatusEntryStaged(entry)),
