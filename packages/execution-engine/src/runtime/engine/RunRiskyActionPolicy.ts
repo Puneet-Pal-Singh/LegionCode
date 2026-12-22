@@ -57,8 +57,6 @@ export interface RiskyActionEvaluationInput {
   workflowIntent: WorkflowIntent;
   toolName: CodingToolId;
   toolArgs: Record<string, unknown>;
-  hasMutationEvidence: boolean;
-  allowResumeGitPush?: boolean;
   ownerUserId?: string;
   approvalStore: PermissionApprovalStore;
 }
@@ -103,16 +101,6 @@ export async function evaluateToolPermission(
 ): Promise<ToolPermissionGateResult> {
   const classified = classifyRiskAction(input.toolName, input.toolArgs);
 
-  const mutationEvidenceDenial = getMutationEvidenceDenial(
-    classified,
-    input.toolName,
-    input.hasMutationEvidence,
-    Boolean(input.allowResumeGitPush),
-  );
-  if (mutationEvidenceDenial) {
-    return mutationEvidenceDenial;
-  }
-
   const policyDecision = decidePolicyOutcome({
     origin: input.origin,
     productMode: input.productMode,
@@ -145,40 +133,6 @@ export function mapPermissionGateToEvaluationResult(
     return { kind: "deny", reason: result.reason };
   }
   return { kind: "ask", request: result.request };
-}
-
-function requiresMutationEvidence(
-  classified: ClassifiedRiskAction,
-  toolName: CodingToolId,
-): boolean {
-  return (
-    classified.category === RISKY_ACTION_CATEGORIES.GIT_MUTATION &&
-    toolName === "git_push"
-  );
-}
-
-function getMutationEvidenceDenial(
-  classified: ClassifiedRiskAction,
-  toolName: CodingToolId,
-  hasMutationEvidence: boolean,
-  allowResumeGitPush: boolean,
-): PermissionDenyResult | null {
-  if (toolName === "git_push" && allowResumeGitPush) {
-    return null;
-  }
-
-  if (
-    requiresMutationEvidence(classified, toolName) &&
-    !hasMutationEvidence
-  ) {
-    return {
-      kind: "deny",
-      reason:
-        "LegionCode cannot continue with git push yet because no successful file mutation or committed-change evidence exists in this run.",
-    };
-  }
-
-  return null;
 }
 
 async function hasPreapprovedAction(

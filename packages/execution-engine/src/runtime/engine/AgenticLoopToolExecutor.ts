@@ -470,14 +470,6 @@ async function executeGitStageTool(
   taskId: string,
   taskInput: TaskInput,
 ): Promise<TaskResult> {
-  const changeEvidence = await readGitChangeEvidence(executionService);
-  if (changeEvidence === "no_changes") {
-    return buildFailureResult(
-      taskId,
-      "I couldn't stage changes because there are no modified files in this workspace yet.",
-    );
-  }
-
   const validatedInput = validateCodingToolInput("git_stage", taskInput);
   const payload: Record<string, unknown> = {};
   if (validatedInput.files && validatedInput.files.length > 0) {
@@ -513,14 +505,6 @@ async function executeGitCommitTool(
   taskInput: TaskInput,
 ): Promise<TaskResult> {
   const validatedInput = validateCodingToolInput("git_commit", taskInput);
-  const changeEvidence = await readGitChangeEvidence(executionService);
-  if (changeEvidence === "no_changes") {
-    return buildFailureResult(
-      taskId,
-      "I couldn't create a commit because there are no staged or modified files yet.",
-    );
-  }
-
   const payload: Record<string, unknown> = {
     message: validatedInput.message.trim(),
   };
@@ -556,60 +540,6 @@ async function executeGitCommitTool(
       commitIdentityVerified: commitIdentityEvidence.verified,
     }),
   });
-}
-
-async function readGitChangeEvidence(
-  executionService: RuntimeExecutionService,
-): Promise<"changes_present" | "no_changes" | "unknown"> {
-  const gitStatusResult = await executeGatewayPlugin(
-    executionService,
-    "git_status",
-    {},
-  );
-  const failure = extractExecutionFailure(gitStatusResult);
-  if (failure) {
-    return "unknown";
-  }
-
-  const parsed = parseGitStatusPayload(formatExecutionResult(gitStatusResult));
-  if (!parsed) {
-    return "unknown";
-  }
-
-  const hasChanges =
-    parsed.hasStaged || parsed.hasUnstaged || parsed.files.length > 0;
-  return hasChanges ? "changes_present" : "no_changes";
-}
-
-function parseGitStatusPayload(
-  formattedResult: string,
-): { files: unknown[]; hasStaged: boolean; hasUnstaged: boolean } | null {
-  try {
-    const parsed = JSON.parse(formattedResult) as unknown;
-    if (!parsed || typeof parsed !== "object") {
-      return null;
-    }
-
-    const files = Array.isArray((parsed as { files?: unknown }).files)
-      ? ((parsed as { files: unknown[] }).files ?? [])
-      : [];
-    const hasStaged =
-      typeof (parsed as { hasStaged?: unknown }).hasStaged === "boolean"
-        ? ((parsed as { hasStaged: boolean }).hasStaged ?? false)
-        : false;
-    const hasUnstaged =
-      typeof (parsed as { hasUnstaged?: unknown }).hasUnstaged === "boolean"
-        ? ((parsed as { hasUnstaged: boolean }).hasUnstaged ?? false)
-        : false;
-
-    return {
-      files,
-      hasStaged,
-      hasUnstaged,
-    };
-  } catch {
-    return null;
-  }
 }
 
 async function executeGitPushTool(
