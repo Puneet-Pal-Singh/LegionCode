@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modelRelease } from "../modelRelease.js";
 import type {
   BYOKDiscoveredProviderModel,
   BYOKModelCapability,
@@ -235,6 +236,7 @@ function toDiscoveredModel(
   const fetchedAt = new Date().toISOString();
   return {
     id: entry.id,
+    releasedAt: modelRelease(entry.created),
     name: entry.name?.trim() || entry.id,
     providerId: "openrouter",
     contextWindow: entry.context_length,

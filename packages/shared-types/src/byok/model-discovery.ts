@@ -169,6 +169,7 @@ export const BYOKDiscoveredProviderModelSchema = z.object({
   outputModalities: BYOKModelOutputModalitySchema.optional(),
   capabilities: BYOKModelCapabilitySchema.optional(),
   capabilityMetadata: BYOKModelCapabilityMetadataSchema.optional(),
+  releasedAt: z.string().datetime().optional(),
   expirationDate: z.string().datetime().optional(),
   deprecated: z.boolean().optional(),
   popularityScore: BYOKModelPopularityScoreSchema.optional(),
