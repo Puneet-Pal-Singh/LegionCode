@@ -65,7 +65,11 @@ export default function DemoComposer({
   select: (index: number) => void;
 }) {
   const [input, setInput] = useState("");
-  const [mode, setMode] = useState("Approve for me");
+  const [mode, setMode] = useState(
+    task?.initialStatus === "Needs approval"
+      ? "Ask for approval"
+      : "Approve for me",
+  );
   const [placement, place] = useState(task?.location ?? localMachine);
   const [project, setProject] = useState(task?.project ?? projects[0]);
   const [branch, setBranch] = useState(task?.branch ?? "main");
