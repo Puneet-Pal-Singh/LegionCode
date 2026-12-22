@@ -26,6 +26,7 @@ import {
   ProviderRegistryEntry,
 } from "@repo/shared-types";
 import { ConnectProviderChooser } from "./ConnectProviderChooser.js";
+import { newestModelsFirst } from "./modelOrder.js";
 import { ManageModelsDialog } from "./ManageModelsDialog.js";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
 
@@ -298,7 +299,7 @@ export function SharedProviderDialog({
   };
 
   const selectedProviderModelOptions = selectedProviderId
-    ? (providerModels[selectedProviderId] ?? [])
+    ? newestModelsFirst(providerModels[selectedProviderId] ?? [])
     : [];
   const isSelectedProviderModelLoading =
     loadingModelsForProviderId !== null &&
