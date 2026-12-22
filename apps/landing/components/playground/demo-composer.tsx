@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import ModelPicker from "./model-picker";
 import { localMachine, tasks, type DemoTask } from "./mock-tasks";
 
 const permissions = {
@@ -64,8 +65,6 @@ export default function DemoComposer({
   select: (index: number) => void;
 }) {
   const [input, setInput] = useState("");
-  const [model, setModel] = useState("GPT-6.3 Astra");
-  const [effort, setEffort] = useState("High");
   const [mode, setMode] = useState("Approve for me");
   const [placement, place] = useState(task?.location ?? localMachine);
   const [project, setProject] = useState(task?.project ?? projects[0]);
@@ -91,8 +90,8 @@ export default function DemoComposer({
     <div
       className={
         task
-          ? "mx-auto w-full max-w-4xl shrink-0 px-3 pb-3 sm:px-5"
-          : "mx-auto w-full max-w-[736px]"
+          ? "mx-auto w-full max-w-[848px] shrink-0 px-3 pb-3 sm:px-6"
+          : "mx-auto w-full max-w-[704px]"
       }
     >
       {!task && (
@@ -131,7 +130,7 @@ export default function DemoComposer({
       )}
       <form
         onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget))
+          if (!event.relatedTarget?.closest("[data-file-picker]"))
             setShowFiles(false);
         }}
         className="@container relative rounded-2xl border border-white/15 bg-[#0e0e0f] px-3 py-3 focus-within:border-white/35 sm:px-4"
@@ -189,38 +188,40 @@ export default function DemoComposer({
         />
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[13px] text-zinc-300">
           <div className="flex items-center gap-3">
-            <button
-              type="button"
-              aria-label="Attach project file"
-              aria-expanded={showFiles}
-              className="py-1 hover:text-white"
-              onClick={() => setShowFiles(!showFiles)}
-            >
-              <Paperclip size={16} />
-            </button>
-            {showFiles && (
-              <div
-                className="absolute bottom-14 left-2 z-10 @max-[340px]:bottom-24 max-h-36 max-w-full overflow-y-auto rounded-xl border border-white/15 bg-zinc-900 p-1 shadow-xl"
-                onKeyDown={(event) => {
-                  if (event.key === "Escape") setShowFiles(false);
-                }}
+            <div data-file-picker className="flex items-center">
+              <button
+                type="button"
+                aria-label="Attach project file"
+                aria-expanded={showFiles}
+                className="py-1 hover:text-white"
+                onClick={() => setShowFiles(!showFiles)}
               >
-                {files.map((file) => (
-                  <button
-                    type="button"
-                    key={file}
-                    className="block w-full rounded-lg px-3 py-2 text-left hover:bg-white/10"
-                    onClick={() => {
-                      attach(file);
-                      setInput(input.replace(/@$/, ""));
-                      setShowFiles(false);
-                    }}
-                  >
-                    {file}
-                  </button>
-                ))}
-              </div>
-            )}
+                <Paperclip size={16} />
+              </button>
+              {showFiles && (
+                <div
+                  className="absolute bottom-14 left-2 z-10 @max-[340px]:bottom-24 max-h-36 max-w-full overflow-y-auto rounded-xl border border-white/15 bg-zinc-900 p-1 shadow-xl"
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") setShowFiles(false);
+                  }}
+                >
+                  {files.map((file) => (
+                    <button
+                      type="button"
+                      key={file}
+                      className="block w-full rounded-lg px-3 py-2 text-left hover:bg-white/10"
+                      onClick={() => {
+                        attach(file);
+                        setInput(input.replace(/@$/, ""));
+                        setShowFiles(false);
+                      }}
+                    >
+                      {file}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <Picker
               label="Permission mode"
               choices={Object.keys(permissions)}
@@ -232,23 +233,7 @@ export default function DemoComposer({
             </Picker>
           </div>
           <div className="ml-auto flex min-w-0 items-center justify-end gap-2 @min-[490px]:gap-3">
-            <Picker
-              label="Demo model"
-              choices={[
-                "GPT-6.3 Astra",
-                "Claude Opus",
-                "Gemini Pro",
-                "Kimi K2",
-              ]}
-              value={model}
-              onChange={setModel}
-            />
-            <Picker
-              label="Reasoning effort"
-              choices={["Low", "Medium", "High"]}
-              value={effort}
-              onChange={setEffort}
-            />
+            <ModelPicker />
             {task && (
               <svg
                 className="hidden size-4 shrink-0 @min-[370px]:block"

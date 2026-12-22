@@ -1,3 +1,4 @@
+import { ModelLabel } from "../playground/model-picker";
 import {
   ArrowUpRight,
   Check,
@@ -22,10 +23,10 @@ const steps = [
           A retry after a timeout charged this order twice. Trace both
           deliveries and fix the worker.
         </p>
-        <div className="mt-4 flex items-center gap-2 text-xs text-zinc-300">
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-zinc-300">
           <ShieldCheck size={15} /> Approve for me
           <span className="ml-auto flex items-center gap-1">
-            GPT-6.3 Astra <ChevronDown size={13} />
+            <ModelLabel />
           </span>
         </div>
       </div>
