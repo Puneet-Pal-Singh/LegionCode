@@ -7,7 +7,7 @@ const providers = [
   { name: "Anthropic", icon: "claude" },
   { name: "Google Gemini", icon: "gemini" },
   { name: "OpenRouter", icon: "openrouter" },
-  { name: "Groq", icon: "groq" },
+  { name: "OpenCode", icon: "opencode" },
   { name: "Cloudflare AI", icon: "cloudflare" },
 ];
 
