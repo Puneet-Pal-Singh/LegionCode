@@ -187,6 +187,7 @@ export type DesktopApi = {
   hostedHooks(command: HostedHooksCommand): Promise<unknown>;
   entire(command: import("./entire-connector").EntireCommand): Promise<import("./entire-connector").EntireStatus>;
   browser(command: BrowserCommand): Promise<void>;
+  captureLocalPreview(id: string, url: string): Promise<string>;
   captureBrowser(id: string): Promise<string>;
   inspectBrowserElement(id: string, url: string, point: BrowserPoint): Promise<BrowserElement | null>;
   saveBrowserScreenshot(id: string, png: string): Promise<boolean>;
