@@ -140,7 +140,11 @@ export function createNativeContextPorts(
         input.prompt,
         taskContext.activeTaskStartIndex,
       );
-      if (candidate.inputTokens >= before.inputTokens) {
+      const budget = context.budgetSnapshot?.effectiveInputBudget;
+      const minimumGain = mode === "automatic" && !overflow && budget && before.inputTokens < budget
+        ? Math.min(512, Math.ceil(budget * 0.005))
+        : 1;
+      if (before.inputTokens - candidate.inputTokens < minimumGain) {
         // A manual request can checkpoint progress on an already compacted
         // transcript. Never replace the current input or retry on a no-op.
         if (mode === "manual" && typeof previous === "string") {
