@@ -1,6 +1,6 @@
 import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
 import type { SubmitLifecycleApprovalRequest, TurnAdmission } from "@repo/platform-protocol";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 type Decision = SubmitLifecycleApprovalRequest["decision"];
 type GrantScope = SubmitLifecycleApprovalRequest["grantScope"];
@@ -15,22 +15,26 @@ export function useDesktopApprovalDecision(
   const approval = projection.pendingApproval;
   const [delivery, setDelivery] = useState<{ decision: Decision; grantScope?: GrantScope } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const active = useRef<AbortController | null>(null);
-  const request = useRef<Promise<void> | null>(null);
+  const attempt = projection.runtimeAttempt;
+  const identity = approval && !approval.decision && !projection.terminal &&
+    projection.turnId === admission.turn.id &&
+    (!attempt || (attempt.threadId === admission.turn.threadId && attempt.runAttemptId === admission.runAttemptId))
+    ? JSON.stringify([admission.run.userId, admission.turn.threadId, admission.turn.id,
+        admission.runAttemptId, approval.approvalId, approval.itemId])
+    : null;
+  const active = useRef<{ client: AppServerClient; identity: string; request?: Promise<void> } | null>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    active.current = controller;
-    request.current = null;
+  useLayoutEffect(() => {
+    active.current = identity ? { client, identity } : null;
     setDelivery(null);
     setError(null);
-    return () => controller.abort();
-  }, [client, admission.turn.id, admission.runAttemptId, approval?.approvalId]);
+    return () => { active.current = null; };
+  }, [client, identity]);
 
   async function resolve(decision: Decision, grantScope?: GrantScope): Promise<void> {
-    const controller = active.current;
-    if (!controller || controller.signal.aborted || !approval || projection.terminal || projection.turnId !== admission.turn.id) return;
-    if (request.current) return request.current;
+    const owner = active.current;
+    if (!owner || owner.identity !== identity || owner.client !== client || !approval) return;
+    if (owner.request) return owner.request;
     const optionId = decision === "approved"
       ? grantScope && grantScope !== "once" ? `allow_${grantScope}`
         : approval.options.some((option) => option.id === "allow_once") ? "allow_once" : "approve"
@@ -46,7 +50,7 @@ export function useDesktopApprovalDecision(
       decision, ...(grantScope ? { grantScope } : {}),
       decidedBy: admission.run.userId, reason: null,
     }).then((receipt) => {
-      if (controller.signal.aborted || active.current !== controller) return;
+      if (active.current !== owner) return;
       if (receipt.type !== "approval.decided" || receipt.approvalId !== approval.approvalId ||
         receipt.turnId !== admission.turn.id || receipt.threadId !== admission.turn.threadId ||
         receipt.runAttemptId !== admission.runAttemptId || receipt.payload.status !== decision ||
@@ -56,13 +60,13 @@ export function useDesktopApprovalDecision(
       refresh();
       // Keep the controls locked until replay removes this exact pending approval.
     }).catch(() => {
-      if (controller.signal.aborted || active.current !== controller) return;
-      request.current = null;
+      if (active.current !== owner) return;
+      owner.request = undefined;
       setDelivery(null);
       setError("Approval delivery could not be confirmed. The recorded runtime decision remains authoritative; retry or read its status.");
       refresh();
     });
-    request.current = pending;
+    owner.request = pending;
     return pending;
   }
 
