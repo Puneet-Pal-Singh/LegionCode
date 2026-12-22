@@ -148,10 +148,10 @@ export function useDesktopConversation(
       const receipt = pending && history.find((item) => item.clientRequestId === pending.clientRequestId);
       if (pending && receipt) {
         assertReceiptMatchesPrompt(receipt, pending);
-        if (pending.queuedSource) {
-          try { admissionConfirmed.current?.(receipt); }
-          catch { console.warn("Side chat queue refresh could not be started"); }
-        }
+        // An acknowledged prompt recovered from history owns the same turn
+        // as a direct receipt, including any pending preview comparison.
+        try { admissionConfirmed.current?.(receipt); }
+        catch { console.warn("Confirmed Thread metadata refresh could not be started"); }
         pendingRequest.current = null;
         setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt, imageIds: pendingImageIds.current });
         setError(null);

@@ -45,9 +45,7 @@ export function usePreviewComparison(scope: string | null) {
     },
     admit({ turn, runAttemptId }: TurnAdmission) {
       if (!item || item !== current.current) return;
-      if (item.phase === "starting") {
-        replace({ ...item, phase: "error", message: "The turn started before the first screenshot was ready. Comparison cancelled." });
-      } else if (item.phase === "ready") {
+      if (item.phase === "ready") {
         replace({ ...item, phase: "waiting", turnId: turn.id, threadId: turn.threadId, runAttemptId });
       }
     },
@@ -102,7 +100,7 @@ export function PreviewComparisonStatus({ canStart }: { canStart: boolean }) {
       {item.phase === "error" ? item.message :
         item.phase === "starting" ? "Capturing before…" :
         item.phase === "ready" ? "Before captured. Keep the preview open and send your next message." :
-        item.phase === "waiting" ? "After will capture when the turn finishes. Keep this tab open." :
+        item.phase === "waiting" ? "Keep the preview open for the second screenshot when this turn finishes." :
         "Capturing after…"}{" "}
       <button className="underline" type="button" onClick={comparison.dismiss}>{item.phase === "error" ? "Dismiss" : "Cancel"}</button>
     </div>
