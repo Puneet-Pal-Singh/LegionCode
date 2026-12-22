@@ -4,7 +4,7 @@ import {
 } from "./sessionArchive.js";
 import type { ChatTitleSource, JsonValue } from "@repo/shared-types";
 import { z } from "zod";
-import { TurnIdSchema } from "@repo/platform-protocol";
+import { ActivityContextSchema, TurnIdSchema } from "@repo/platform-protocol";
 
 import type { SqlClient, SqlRow, SqlValue } from "../sql.js";
 import type {
@@ -60,6 +60,7 @@ interface TranscriptRow extends SqlRow {
   repository?: string | null;
   active_run_id?: string | null;
   latest_run_id?: string | null;
+  activity_harness?: string | null;
   mode?: string;
   session_status?: string;
   waiting_for_input_turn_id?: string | null;
@@ -1299,6 +1300,7 @@ function mapSessionRow(row: TranscriptRow): SessionRecord {
     ),
     repository: row.repository ?? null,
     activeRunId: row.active_run_id ?? null,
+    ...(row.activity_harness ? { activityContext: ActivityContextSchema.parse({ harness: row.activity_harness }) } : {}),
     ...(row.latest_run_id !== undefined
       ? { latestRunId: row.latest_run_id }
       : {}),
@@ -1903,6 +1905,7 @@ const listSessionsSql = (byId: boolean) => `
     s.repository,
     s.active_run_id,
     latest_admission.run_id AS latest_run_id,
+    latest_admission.activity_harness,
     s.mode,
     CASE
       -- Preserve the admitted run for replay and Stop. Its lost owner cannot
@@ -1930,7 +1933,8 @@ const listSessionsSql = (byId: boolean) => `
   FROM tasks
   LEFT JOIN sessions s ON s.task_id = tasks.id AND s.archived_at IS NULL
   LEFT JOIN LATERAL (
-    SELECT admission.run_id, admission.execution_state
+    SELECT admission.run_id, admission.execution_state,
+      COALESCE(admission.harness_admission_receipt_json #>> '{capture,selection,harness}', 'native') AS activity_harness
     FROM canonical_turn_admissions admission
     WHERE admission.session_id = s.id
       AND admission.turn_id = s.current_turn_id

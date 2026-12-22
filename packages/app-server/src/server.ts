@@ -151,7 +151,7 @@ export type AppServerComposition = {
   sessionMetadataService?: {
     sidebar(params: Extract<AppServerRequest, { method: "sidebar/preferences" }>["params"]): Promise<SidebarResult>;
     reviewedHandoffs(params: Extract<AppServerRequest, { method: "handoff/reviewed" }>["params"]): Promise<ReviewedHandoffResult>;
-    list(params?: { includeActivity?: boolean }): Promise<HostedSessionsResponse>;
+    list(params?: { includeActivity?: boolean; includeActivityContext?: boolean }): Promise<HostedSessionsResponse>;
     listArchived(): Promise<{ sessions: HostedSession[] }>;
     readReceipt(params: { sessionId: string; terminalTurnId: TurnId }): Promise<HostedSessionReadReceipt>;
     setActivityReview(params: HostedSessionActivityReviewRequest): Promise<HostedSessionActivityReviewResponse>;

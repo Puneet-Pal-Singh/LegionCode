@@ -856,7 +856,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("repository/branches"), params: RepositoryBranchesRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("repository/tree"), params: RepositoryTreeRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("repository/contents"), params: RepositoryContentsRequestSchema }).strict(),
-  z.object({ ...AppServerRequestShape, method: z.literal("session/list"), params: z.object({ includeActivity: z.boolean().optional() }).strict() }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("session/list"), params: z.object({ includeActivity: z.boolean().optional(), includeActivityContext: z.boolean().optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/create"), params: HostedSessionCreateRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/rename"), params: HostedSessionRenameRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("sidebar/preferences"), params: SidebarRequest }).strict(),
