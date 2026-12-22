@@ -685,8 +685,8 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
   get closure(): MacHostCommandResource["closure"] { return this.closedProof; }
 
   execute(commandId: string, command: string, cwd: string, metadataLayout: NativeGitMetadataLayout,
-    onOutput?: (delta: string, channel: "stdout" | "stderr") => Promise<void>): Promise<LocalProcessOutput> {
-    return this.runOriginalCommand(commandId, command, cwd, metadataLayout, onOutput, false);
+    onOutput?: (delta: string, channel: "stdout" | "stderr") => Promise<void>, onLaunch?: () => void): Promise<LocalProcessOutput> {
+    return this.runOriginalCommand(commandId, command, cwd, metadataLayout, onOutput, false, onLaunch);
   }
 
   /** Credentialless transport qualification. The broker supplies the only
@@ -705,7 +705,7 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
   }
 
   private runOriginalCommand(commandId: string, command: string, cwd: string, metadataLayout: NativeGitMetadataLayout,
-    onOutput: ((delta: string, channel: "stdout" | "stderr") => Promise<void>) | undefined, codexProbe: boolean): Promise<LocalProcessOutput> {
+    onOutput: ((delta: string, channel: "stdout" | "stderr") => Promise<void>) | undefined, codexProbe: boolean, onLaunch?: () => void): Promise<LocalProcessOutput> {
     if (this.sealed || this.unknown || this.command) return Promise.reject(new MacHostBrokerError("command_owner_unavailable", this.unknown));
     if (!commandId || commandId.length > 256 || !command || Buffer.byteLength(command) > 500 ||
         Buffer.byteLength(cwd) > 500 || command.includes("\0") || cwd.includes("\0")) return Promise.reject(new MacHostBrokerError("invalid_command", false));
@@ -760,6 +760,7 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
       const terminalIdentity = { commandId, commandDigest: digest };
       if (this.sealed) throw new MacHostBrokerError("attempt_sealed", false);
       this.readScope(await this.scoped(codexProbe ? "releaseCodexProbe" : "releaseCommand", terminalIdentity));
+      onLaunch?.();
       let codexInputClosed = false;
       for (;;) {
         const reply = await this.scoped("scopeStatus"), state = this.readScope(reply);

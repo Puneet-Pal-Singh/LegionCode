@@ -104,7 +104,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
     });
   }
 
-  executeTool(input: ExecutionInput): Promise<WorkerToolResult> {
+  executeTool(input: ExecutionInput, onLaunch?: () => void): Promise<WorkerToolResult> {
     let captured: ExecutionInput;
     try {
       captured = {
@@ -117,7 +117,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
       return Promise.resolve(failure(error));
     }
     const operation = this.tail
-      .then(() => this.execute(captured))
+      .then(() => this.execute(captured, onLaunch))
       .catch((error: unknown) => {
         if (this.closureUnknown) return failure(error, true);
         if (this.stopped.signal.aborted || captured.signal?.aborted)
@@ -180,7 +180,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
     }
   }
 
-  private async execute(input: ExecutionInput): Promise<WorkerToolResult> {
+  private async execute(input: ExecutionInput, onLaunch?: () => void): Promise<WorkerToolResult> {
     if (this.closureUnknown)
       throw new Error("Executable physical closure requires reconciliation");
     this.stopped.signal.throwIfAborted();
@@ -214,8 +214,13 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
           authority.signal,
           ...(input.signal ? [input.signal] : []),
         ]);
-        const abort = () =>
-          this.stop(this.identity.turnId, "Local executable interrupted");
+        // A session stop belongs to this invocation. The guardian observes
+        // the same signal. Only a turn stop permanently closes intake.
+        let active: SingleProcessMacExecution | undefined;
+        const abort = () => {
+          try { active?.stop(); }
+          catch { this.markUnknown(authority); }
+        };
         signal.addEventListener("abort", abort, { once: true });
         try {
           signal.throwIfAborted();
@@ -292,7 +297,9 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
             });
             // Keep the returned handle even if registration throws after spawn.
             this.processes.set(execution, authority);
+            active = execution;
             authority.trackProcess(execution);
+            onLaunch?.();
           } catch (error) {
             if (error instanceof CommandScratchError && error.phase === "setup")
               return commandFailure("command_setup_failed");

@@ -64,13 +64,13 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
       !this.commandReceived && !this.stopped.signal.aborted && !this.unknown &&
       this.pending.size === 0 && this.resource === null && this.authority === null;
   }
-  executeTool(input: Input): Promise<WorkerToolResult> {
+  executeTool(input: Input, onLaunch?: () => void): Promise<WorkerToolResult> {
     this.commandReceived = true;
     let captured: Input;
     try { captured = { ...input, workspace: { ...input.workspace }, toolCall: ToolCallItemContentSchema.parse(input.toolCall),
       approval: input.approval ? { ...input.approval } : null }; }
     catch { return Promise.resolve(this.failure("invalid_tool_input", false)); }
-    const operation = this.tail.then(() => this.execute(captured)).catch((error: unknown) => {
+    const operation = this.tail.then(() => this.execute(captured, onLaunch)).catch((error: unknown) => {
       if (error instanceof MacHostBrokerError && error.outcomeUnknown) this.markUnknown();
       if (!this.unknown && (this.stopped.signal.aborted || captured.signal?.aborted))
         return { kind: "cancelled" as const, reason: "Local host command interrupted" };
@@ -99,7 +99,7 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
       return await Promise.race([proof, new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), input.timeoutMs); })]);
     } finally { if (timer !== undefined) clearTimeout(timer); }
   }
-  private async execute(input: Input): Promise<WorkerToolResult> {
+  private async execute(input: Input, onLaunch?: () => void): Promise<WorkerToolResult> {
     if (this.unknown || this.stopped.signal.aborted) return this.failure("attempt_unavailable", true);
     if (input.toolCall.toolName !== "bash") return this.failure("tool_outside_host_backend", false);
     const validation = BASH_TOOL_INPUT_SCHEMA.safeParse(input.toolCall.input);
@@ -148,7 +148,7 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
           if (part) await input.onOutput?.(part);
         };
         let result: Awaited<ReturnType<MacHostCommandAttempt["execute"]>>;
-        try { result = await this.resource.execute(input.toolCall.toolCallId, parsed.command, cwd, metadataLayout, onOutput); }
+        try { result = await this.resource.execute(input.toolCall.toolCallId, parsed.command, cwd, metadataLayout, onOutput, onLaunch); }
         finally { outputOpen = false; }
         if (!signal.aborted) {
           const after = await authority.readMetadataLayout({ signal, purpose: "mutation" });
