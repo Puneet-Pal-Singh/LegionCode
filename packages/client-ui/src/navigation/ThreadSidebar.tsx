@@ -244,7 +244,11 @@ export function ThreadSidebar({
     const listKey = `\0activity:${section.value}`;
     const visibleEntries = expanded
       ? visibleItems(items, visibleCounts[listKey] ?? initialRows)
-          .map((item) => ({ item, workspaceLabel: item.workspaceLabel ?? "No project" }))
+          .map((item) => ({
+            item,
+            workspaceLabel: item.workspaceSelectionId === recentWorkspaceSelectionId
+              ? "No project" : item.workspaceLabel ?? "No project",
+          }))
       : [];
     const startIndex = nextActivityIndex;
     nextActivityIndex += visibleEntries.length;
