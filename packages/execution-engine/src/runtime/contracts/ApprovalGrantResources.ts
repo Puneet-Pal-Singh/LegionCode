@@ -46,7 +46,7 @@ export function grantResource(tool: string, input: Record<string, unknown>, exac
       : [String(input.path)];
     return {
       kind: "replace", targets: [...new Set(targets)],
-      label: "Allow edits to these files in this chat",
+      label: "Allow edits to the listed files",
       description: "Small replacements in the listed files only.",
     };
   }
@@ -54,22 +54,43 @@ export function grantResource(tool: string, input: Record<string, unknown>, exac
     const host = new URL(WEB_SEARCH_ENDPOINT).hostname;
     return {
       kind: WEB_SEARCH_ENDPOINT, targets: [exactKey],
-      label: "Allow this search in this chat",
+      label: "Allow this search again",
       description: `Only this exact query to ${host}. New queries need approval.`,
     };
   }
   if (inspection(tool, input)) {
     return {
-      kind: tool, targets: [exactKey], label: "Allow this command in this chat",
+      kind: tool, targets: [exactKey], label: "Allow this command again",
       description: "Same command, arguments and working directory only.",
     };
   }
-  if (exactKey.startsWith("grant:v2:github_pr_read:")) {
-    return {
-      kind: "github_pr_read", targets: [exactKey],
-      label: "Allow PR reads in this repository in this chat",
-      description: `Read PRs from ${input.owner}/${input.repo} only.`,
-    };
+  // Only the registered API read routes participate. Keep CLI operations,
+  // log downloads and mutations single-use, even for this same repository.
+  if (typeof input.owner !== "string" || typeof input.repo !== "string") return undefined;
+  const repository = `${input.owner}/${input.repo}`;
+  const target = repository.toLowerCase();
+  switch (tool) {
+    case "github_pr_list":
+    case "github_pr_get":
+    case "github_pr_files_get":
+    case "github_pr_checks_get":
+      return {
+        kind: "github_pr_read", targets: [target],
+        label: "Allow PR reads in this repository",
+        description: `Read PRs, patches and checks from ${repository} only.`,
+      };
+    case "github_issue_get":
+      return {
+        kind: tool, targets: [`${target}#${input.number}`],
+        label: "Allow reads of this issue",
+        description: `Read all pages of ${repository}#${input.number} only.`,
+      };
+    case "github_actions_run_get":
+      return {
+        kind: tool, targets: [`${target}#${input.actionsRunId}`],
+        label: "Allow status checks for this workflow run",
+        description: `Check run ${input.actionsRunId} in ${repository} only. Job logs still ask.`,
+      };
   }
   return undefined;
 }

@@ -349,9 +349,11 @@ export const GIT_DIFF_TOOL_INPUT_SCHEMA = createToolInputSchema(
   { allowNullishEmptyObject: true },
 );
 
+const githubSegment = z.string().regex(/^[A-Za-z0-9._-]{1,100}$/)
+  .refine(value => value !== "." && value !== "..", "Use a GitHub owner or repository name");
+const githubRepositoryFields = { owner: githubSegment, repo: githubSegment };
 const githubNumberFields = {
-  owner: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  repo: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
+  ...githubRepositoryFields,
   number: z.number().int().positive(),
 };
 
@@ -366,9 +368,7 @@ const githubChecksSchema = createToolInputSchema({
 });
 
 export const GITHUB_PR_FILES_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  repo: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  number: z.number().int().positive(),
+  ...githubNumberFields,
   fileOffset: z.number().int().min(0).max(299).optional(),
   fileLimit: z.number().int().min(1).max(100).optional(),
   fileName: z.string().min(1).max(1_000).optional(),
@@ -377,8 +377,7 @@ export const GITHUB_PR_FILES_TOOL_INPUT_SCHEMA = createToolInputSchema({
 });
 
 export const GITHUB_PR_LIST_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  repo: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
+  ...githubRepositoryFields,
   state: z
     .enum(["open", "closed", "all"])
     .optional()
@@ -417,23 +416,19 @@ export const GITHUB_PR_LIST_TOOL_INPUT_SCHEMA = createToolInputSchema({
 });
 
 export const GITHUB_ACTIONS_RUN_GET_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-  repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
+  ...githubRepositoryFields,
   actionsRunId: z.number().int().positive(),
 });
 
 export const GITHUB_ACTIONS_JOB_LOGS_GET_TOOL_INPUT_SCHEMA =
   createToolInputSchema({
-    owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-    repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
+    ...githubRepositoryFields,
     actionsJobId: z.number().int().positive(),
     tailLines: z.number().int().min(1).max(2_000).optional(),
   });
 
 export const GITHUB_CLI_PR_COMMENT_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-  repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-  number: z.number().int().positive(),
+  ...githubNumberFields,
   body: z.string().min(1).max(MAX_TOOL_WRITE_CONTENT_LENGTH),
 });
 
