@@ -140,8 +140,7 @@ function ShowAll({ expanded, toggle }: { expanded?: boolean; toggle: () => void 
   );
 }
 
-export function SummaryFiles({ savedSources, onOpenSources, onClose, cloud }: {
-  cloud?: boolean;
+export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
   savedSources?: EnvironmentSavedSources;
   onOpenSources?: () => void;
   onClose: () => void;
@@ -175,14 +174,12 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose, cloud }: {
     : savedSources?.status === "recovery-required" ? "Saved chat history needs recovery."
     : savedSources?.status === "failed" ? "Sources unavailable." : null);
   const attach = conversation && composer?.addSource ? () => { composer.addSource?.(); onClose(); } : undefined;
-  const create = composer?.createOutput ? () => { composer.createOutput?.(); onClose(); } : undefined;
   const openAll = images.length && !links.length ? onOpenSources : undefined;
   return (
     <>
-      {cloud || outputs.length ? (
+      {outputs.length ? (
         <section aria-label="Outputs">
-          <SectionHeading>Outputs{cloud && create && <AddButton label="Create an output" onClick={create}/>}</SectionHeading>
-          {!outputs.length && <button type="button" disabled={!create} className={action} onClick={create}>Create an output</button>}
+          <SectionHeading>Outputs</SectionHeading>
           {outputs.slice(0, allOutputs ? undefined : limit).map(({ path, name, projection }) => (
             <OutputRow key={path} path={path} label={names.get(name) === 1 ? name : path}
               projection={projection} onClose={onClose} />
