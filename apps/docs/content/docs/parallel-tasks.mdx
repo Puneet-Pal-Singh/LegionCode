@@ -1,8 +1,10 @@
 ---
 title: Run tasks in parallel
-description: Split a payment retry bug into two investigations without letting either agent edit the other’s files.
+description: Give each agent a separate Git worktree on your Mac or a separate checkout in Cloud.
 category: Core workflow
 toc:
+  - id: use-git-worktrees-on-your-mac
+    text: Use Git worktrees on your Mac
   - id: separate-the-work
     text: Separate the work
   - id: check-the-combined-result
@@ -10,6 +12,21 @@ toc:
   - id: prepare-a-handoff
     text: Prepare a handoff
 ---
+
+## Use Git worktrees on your Mac
+
+A linked worktree gives a branch its own folder and staging area. You can keep editing your main checkout while agents work in other folders. All worktrees share Git history.
+
+From the repository root, create two worktrees from the current commit. Skip this step if you already have them.
+
+```sh
+git worktree add -b feat/traffic ../atlas-traffic HEAD
+git worktree add -b fix/reconnect ../atlas-reconnect HEAD
+```
+
+Open each folder once in LegionCode Desktop to grant access. Start a new local chat, open the location menu in the composer and choose **Existing worktree**. Select `feat/traffic` for one chat and `fix/reconnect` for the other. You can also find them under **Settings → Git & worktrees → Browse worktrees**.
+
+Uncommitted edits stay in their original folder. Install dependencies in each new folder as needed. If both agents start a server, assign different ports. Worktrees share the same machine.
 
 ## Separate the work
 

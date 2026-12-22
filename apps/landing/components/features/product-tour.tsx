@@ -1,4 +1,5 @@
 import { Plus } from "lucide-react";
+import Worktrees from "./worktrees";
 import Security from "./security";
 import Harnesses from "./harnesses";
 import { GetStarted } from "../hero/landing-hero";
@@ -17,7 +18,7 @@ const questions = [
   ],
   [
     "Can two agents work on the same repository?",
-    "Yes. Start two Cloud tasks from the same branch and each gets its own checkout. You can compare approaches or work on two features at once. Review overlapping changes before you merge.",
+    "Yes. On your Mac, choose a different Git worktree for each chat. In Cloud, each task gets a separate checkout, even when both start from the same branch. Review any overlapping edits before you merge.",
   ],
   [
     "What happens when I close my laptop?",
@@ -36,6 +37,7 @@ const questions = [
 export default function ProductTour() {
   return (
     <div className="mx-auto max-w-[1376px] px-5 sm:px-8">
+      <Worktrees />
       <Harnesses />
       <CloudSection />
       <ByokSection />

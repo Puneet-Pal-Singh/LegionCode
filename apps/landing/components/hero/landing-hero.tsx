@@ -28,8 +28,8 @@ export default function LandingHero() {
         Run coding agents in parallel
       </h1>
       <p className="mx-auto mt-5 max-w-[40rem] text-balance text-base leading-[1.55] tracking-[-0.015em] text-zinc-400 sm:text-lg">
-        Build on your Mac or in the cloud. Follow each agent’s work, try the
-        running app and review the diff in one open-source workspace.
+        Work in isolated Git worktrees on your Mac or in cloud sandboxes. Try
+        the running app and review each diff in one open-source workspace.
       </p>
       <GetStarted />
     </section>
