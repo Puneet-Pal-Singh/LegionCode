@@ -1,3 +1,4 @@
+import { excerptToolResult } from "./ToolResultExcerpt.js";
 import type { CoreMessage } from "ai";
 import { CONTEXT_COMPACTION_SUMMARY_MAX_CHARS } from "@repo/platform-protocol";
 import {
@@ -63,11 +64,10 @@ export function buildProviderContextMessages(
     if (index >= boundary || message.role !== "tool") return message;
     return {
       ...message,
-      content: message.content.map((part) =>
-        part.isError
-          ? part
-          : { ...part, result: excerptResult(part.result, limit) },
-      ),
+      content: message.content.map((part) => ({
+        ...part,
+        result: excerptToolResult(part.result, limit, message.content.length),
+      })),
     };
   });
 }
@@ -83,20 +83,6 @@ function compactRepetitions(text: string): string {
   );
   const labeled = `Compacted conversation context:\n${compact}`;
   return labeled.length < text.length ? labeled : text;
-}
-
-// Only shorten text payloads. Keep structured outcomes, continuation offsets,
-// attachment references and failures in their original role and call batch.
-function excerptResult(result: unknown, limit: number): unknown {
-  if (typeof result === "string") return boundText(result, limit);
-  if (!result || typeof result !== "object" || Array.isArray(result))
-    return result;
-  const fields: Record<string, unknown> = { ...result };
-  for (const key of ["content", "output", "text", "stdout", "stderr"]) {
-    const value = fields[key];
-    if (typeof value === "string") fields[key] = boundText(value, limit);
-  }
-  return fields;
 }
 
 export function summarizeConversationForCompaction(
