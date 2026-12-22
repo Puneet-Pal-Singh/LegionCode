@@ -6,7 +6,7 @@ import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountMenu } from "../account/AccountMenu.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, FolderPlus, ListFilter, MoreHorizontal, Search, Settings, SquarePen } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, FolderPlus, ListFilter, MoreHorizontal, Search, Settings, SquarePen } from "lucide-react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
 import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
 import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
@@ -16,12 +16,17 @@ import { ThreadSearchDialog } from "./ThreadSearchDialog.js";
 import { ThreadAlerts } from "./ThreadAlerts.js";
 import { orderSidebarProjects } from "./sidebarOrder.js";
 import { useDevicePreferences } from "../settings/devicePreferences.js";
-import { useSidebarView } from "./sidebarViewPreference.js";
+import { SidebarChoiceMenu } from "./SidebarChoiceMenu.js";
+import { setSidebarView, useSidebarView } from "./sidebarViewPreference.js";
 import { WorkspaceSidebarToggle } from "../workspace/WorkspaceSidebarToggle.js";
 
 type WorkspaceSelectionId = string;
 type StatusFilter = ThreadSidebarDisplayStatus | "all";
 
+const VIEW_OPTIONS = [
+  { value: "projects", label: "Projects" },
+  { value: "activity", label: "Activity" },
+] as const;
 const FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
   { value: "all", label: "All tasks" },
   { value: "waiting_for_approval", label: "Awaiting approval" },
@@ -129,7 +134,6 @@ export function ThreadSidebar({
 }: ThreadSidebarProps): React.ReactElement {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const [isFilterMenuOpen, setIsFilterMenuOpen] = useState(false);
   const { groupSize, projectOrder, chatOrder, compactRows, confirmArchive, confirmUnpin } = useDevicePreferences();
   const initialRows = Number(groupSize);
   const [pendingAction, setPendingAction] = useState<ThreadSidebarGroupProps["pendingAction"]>(null);
@@ -140,7 +144,8 @@ export function ThreadSidebar({
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<ReadonlySet<string>>(() => new Set());
   const [visibleCounts, setVisibleCounts] = useState<Readonly<Record<string, number>>>({});
   const [focusedIndex, setFocusedIndex] = useState(0);
-  const isActivity = useSidebarView() === "activity";
+  const view = useSidebarView();
+  const isActivity = view === "activity";
   const activity = useThreadSidebarActivity(model, onActivityReview, isActivity);
   const history = useThreadSidebarHistory(model, onSelect);
   const activityId = useId();
@@ -148,7 +153,6 @@ export function ThreadSidebar({
   const [activityExpansion, setActivityExpansion] = useState<ActivityExpansion>({});
   const projectRefs = useRef(new Map<string, HTMLButtonElement>());
   const searchButtonRef = useRef<HTMLButtonElement>(null);
-  const filterMenuRef = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
   const activityReady = model.status === "ready" || model.status === "empty";
   const visiblePreviewSelectionId = visible ? previewSelectionId : null;
@@ -174,16 +178,6 @@ export function ThreadSidebar({
     document.addEventListener("keydown", shortcut);
     return () => document.removeEventListener("keydown", shortcut);
   }, [visible]);
-
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent): void {
-      if (filterMenuRef.current && !filterMenuRef.current.contains(event.target as Node)) {
-        setIsFilterMenuOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
 
   useEffect(() => setVisibleCounts({}), [initialRows]);
 
@@ -417,7 +411,7 @@ export function ThreadSidebar({
       aria-expanded={isSearchOpen}
       aria-haspopup="dialog"
       aria-keyshortcuts="Control+k Meta+k"
-      onClick={() => { resetListInteractions(); setIsFilterMenuOpen(false); setIsSearchOpen(true); }}
+      onClick={() => { resetListInteractions(); setIsSearchOpen(true); }}
       aria-label="Search"
       title="Search"
       className="grid size-9 place-items-center rounded-lg text-zinc-400 hover:bg-white/5 hover:text-zinc-100"
@@ -429,26 +423,6 @@ export function ThreadSidebar({
     <WorkspaceSidebarToggle side="left" expanded label="Close sidebar" onClick={onClose} />
   ) : null;
 
-  const desktopHeader = platform === "desktop" && !isActivity;
-  const FilterIcon = desktopHeader ? ListFilter : MoreHorizontal;
-  const statusMenu = (
-    <div className="relative" ref={filterMenuRef}>
-      <button type="button" aria-label="Filter tasks" title="Filter tasks" aria-haspopup="menu" aria-expanded={isFilterMenuOpen} onClick={() => setIsFilterMenuOpen((open) => !open)} className="grid size-9 place-items-center rounded-lg text-zinc-400 transition hover:bg-white/5 hover:text-zinc-100">
-        <FilterIcon size={desktopHeader ? 18 : 15} aria-hidden="true" className={statusFilter !== "all" ? "text-emerald-300" : undefined} />
-      </button>
-      {isFilterMenuOpen ? (
-        <div role="menu" className="ui-surface-popover absolute right-0 top-full z-30 w-48 p-2">
-          <div className="px-2 pb-1 pt-1 text-sm text-zinc-500">Show tasks</div>
-          {FILTER_OPTIONS.map((option) => (
-            <button key={option.value} type="button" role="menuitemradio" aria-checked={statusFilter === option.value} onClick={() => { setStatusFilter(option.value); setIsFilterMenuOpen(false); setFocusedIndex(0); }} className="flex min-h-9 w-full items-center justify-between rounded-md px-2 py-2 text-left text-sm text-zinc-200 transition-colors hover:bg-zinc-800">
-              <span>{option.label}</span>{statusFilter === option.value ? <Check size={14} className="text-zinc-300" aria-hidden="true" /> : null}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
-  );
-
   const projectActions = (
     <>
       {onAddWorkspace ? (
@@ -456,7 +430,10 @@ export function ThreadSidebar({
           <FolderPlus size={14} aria-hidden="true" />
         </button>
       ) : null}
-      {!desktopHeader && statusMenu}
+      {visible && !isSearchOpen && platform === "web" &&
+        <SidebarChoiceMenu label="Filter tasks" heading="Show tasks" icon={MoreHorizontal}
+          active={statusFilter !== "all"} options={FILTER_OPTIONS} value={statusFilter}
+          onChange={value => { resetListInteractions(); setStatusFilter(value); }} />}
     </>
   );
 
@@ -653,7 +630,8 @@ export function ThreadSidebar({
       )}
       <div className={`flex shrink-0 items-center gap-2 pl-5 pr-4 ${platform === "web" ? "h-[var(--lc-workspace-header-height,4rem)]" : "h-16"}`}>
         <div className="min-w-0 flex-1 text-[1.4rem]">{brand}</div>
-        {desktopHeader && statusMenu}
+        {visible && !isSearchOpen && <SidebarChoiceMenu label="Sidebar view" heading="View" icon={ListFilter}
+          options={VIEW_OPTIONS} value={view} onChange={next => { resetListInteractions(); setSidebarView(next); }} />}
         {searchButton}
         {platform === "web" && sidebarToggle}
       </div>
