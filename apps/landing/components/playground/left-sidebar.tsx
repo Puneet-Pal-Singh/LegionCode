@@ -6,7 +6,6 @@ import {
   Search,
   SquarePen,
 } from "lucide-react";
-import { useState } from "react";
 import { tasks } from "./mock-tasks";
 
 export default function LeftSidebar({
@@ -20,11 +19,6 @@ export default function LeftSidebar({
   back?: () => void;
   forward?: () => void;
 }) {
-  const [search, setSearch] = useState("");
-  const [searching, setSearching] = useState(false);
-  const matches = tasks.filter((t) =>
-    (t.project + " " + t.title).toLowerCase().includes(search.toLowerCase()),
-  );
   return (
     <aside className="flex h-full flex-col overflow-auto bg-[#0c0c0e] px-3 pb-3 text-sm text-zinc-300">
       <div className="flex h-12 shrink-0 items-center gap-2 px-2">
@@ -49,46 +43,33 @@ export default function LeftSidebar({
         </button>
       </div>
       <div className="mb-1 flex h-14 shrink-0 items-center gap-2 px-2">
-        <span className="text-base font-semibold tracking-[-0.04em] text-zinc-100">
+        <span className="text-lg font-semibold tracking-[-0.04em] text-zinc-100">
           Legion<span className="text-zinc-500">Code</span>
         </span>
         <button
+          type="button"
           aria-label="Search chats"
-          aria-expanded={searching}
-          className="ml-auto rounded p-1 hover:bg-white/10"
-          onClick={() => {
-            setSearching(!searching);
-            setSearch("");
-          }}
+          className="ml-auto cursor-default p-1"
+          disabled
         >
           <Search size={17} />
         </button>
       </div>
-      {searching ? (
-        <input
-          aria-label="Filter chats"
-          placeholder="Search chats"
-          className="mb-3 w-full rounded-md bg-white/10 p-2"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-      ) : (
-        <button
-          onClick={() => select(-1)}
-          className="mb-4 flex items-center gap-3 rounded-lg px-2 py-3 hover:bg-white/10"
-        >
-          <SquarePen size={17} />
-          New chat
-        </button>
-      )}
+      <button
+        onClick={() => select(-1)}
+        className="mb-4 flex items-center gap-3 rounded-lg px-2 py-3 hover:bg-white/10"
+      >
+        <SquarePen size={17} />
+        New chat
+      </button>
       <p className="px-2 pb-1 text-[13px] text-zinc-500">Projects</p>
-      {Array.from(new Set(matches.map((t) => t.project))).map((project) => (
+      {Array.from(new Set(tasks.map((t) => t.project))).map((project) => (
         <details key={project} open className="mb-3">
           <summary className="flex cursor-pointer items-center gap-2 p-2 text-zinc-200">
             <Folder size={16} />
             {project}
           </summary>
-          {matches
+          {tasks
             .filter((t) => t.project === project)
             .map((t) => {
               const index = tasks.indexOf(t);
@@ -111,9 +92,6 @@ export default function LeftSidebar({
             })}
         </details>
       ))}
-      {!matches.length && (
-        <p className="p-2 text-zinc-400">No matching chats</p>
-      )}
       <div className="mt-auto flex items-center gap-2.5 px-2 pt-3 pb-1">
         <span className="grid size-7 place-items-center rounded-full bg-[#d5ccfd] text-xs font-medium text-[#33225b]">
           A
