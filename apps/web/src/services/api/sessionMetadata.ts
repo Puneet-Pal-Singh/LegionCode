@@ -144,6 +144,7 @@ function mapServerThreadMetadata(
   | "lastTerminalTurnId"
   | "lastTerminalTurn"
   | "waitingForInputTurnId"
+  | "activityContext"
   | "activityReview"
   | "lastAcknowledgedTerminalTurnId"
 > {
@@ -157,6 +158,7 @@ function mapServerThreadMetadata(
     lastTerminalTurnId: session.lastTerminalTurnId ?? null,
     ...(session.lastTerminalTurn !== undefined ? { lastTerminalTurn: session.lastTerminalTurn } : {}),
     ...(session.waitingForInputTurnId !== undefined ? { waitingForInputTurnId: session.waitingForInputTurnId } : {}),
+    ...(session.activityContext ? { activityContext: session.activityContext } : {}),
     ...(session.activityReview !== undefined ? { activityReview: session.activityReview } : {}),
     lastAcknowledgedTerminalTurnId:
       session.lastAcknowledgedTerminalTurnId ?? null,

@@ -356,6 +356,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
       if (session.id !== id || session.userId !== owner.accountId) throw new Error("The updated cloud task belongs to another account or conversation.");
       publish(owner, { sessions: state.current.sessions.map((item) => item.id === id ? {
         ...session,
+        activityContext: item.activityContext,
         lastTerminalTurn: item.lastTerminalTurn,
         activityReview: item.activityReview,
         waitingForInputTurnId: item.waitingForInputTurnId,
