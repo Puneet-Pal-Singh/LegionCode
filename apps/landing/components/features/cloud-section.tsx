@@ -18,70 +18,7 @@ import {
   ShieldQuestion,
 } from "lucide-react";
 
-// The landscape lives inside the Cloud illustration, behind the browser window.
-function DesktopWallpaperBackground() {
-  return (
-    <svg
-      aria-hidden="true"
-      className="absolute inset-0 h-full w-full"
-      viewBox="0 0 720 500"
-      preserveAspectRatio="xMidYMid slice"
-    >
-      <defs>
-        <filter id="paper">
-          <feTurbulence
-            type="fractalNoise"
-            baseFrequency=".53"
-            numOctaves="3"
-            stitchTiles="stitch"
-          />
-        </filter>
-        <path
-          id="fir"
-          d="M0 0l-5 14 3-1-6 12 5-2-8 14 8-3-10 16h26L4 34l7 3-8-14 6 2-7-13 4 2Z"
-        />
-      </defs>
-      <path fill="#95adc1" d="M0 0h720v500H0z" />
-      <circle className="cloud-sun" fill="#ffefd3" cx="513" cy="105" r="55" />
-      <path
-        fill="#e6e4d9"
-        d="M0 60q52-30 86 8 20-1 33 16 50-11 62 19l120 6H0zm720 11q-26-14-46 4-35-5-47 16l-96 6h189zM0 128h539l-104-6q-18-11-33-5-22-13-27-3l-45 4H0z"
-      />
-      <g className="cloud-peaks">
-        <path
-          fill="#738da5"
-          d="M0 135l68 34 64-20 20 3 91-55 30 6 36-15 39 21 14-7 89 55 116 21 101-55 52 16v370H0Z"
-        />
-        <path
-          fill="#e5e3da"
-          d="M168 142l75-45 30 6 36-15 39 21 14-7 56 35-49-21-4 11-26-13 12 18-38-18-12-14-63 29 13-20Z"
-        />
-      </g>
-      <path
-        fill="#526e84"
-        d="M0 107l40 12 16 14 27 5 40 30 36 5 8 10 121 24 50-10 139-13 91-34 26-1 126-48v399H0Z"
-      />
-      <path
-        fill="#29465d"
-        d="M0 185l50-10 102 33 157 35 198-38 83-21 80-42 50-8v366H0Z"
-      />
-      <path fill="#132c40" d="M0 192l173 120 379-42 168-100v330H0Z" />
-      {Array.from({ length: 83 }, (_, i) => {
-        const x = i * 9;
-        const y = 170 + Math.min(x, 720 - x) * 0.6 + Math.sin(i * 22) * 16;
-        return (
-          <use
-            key={i}
-            href="#fir"
-            transform={`translate(${x} ${y}) scale(${1 + Math.cos(i * 53) * 0.35})`}
-            fill="#132c40"
-          />
-        );
-      })}
-      <path d="M0 0h720v500H0z" filter="url(#paper)" opacity=".26" />
-    </svg>
-  );
-}
+import CloudLandscape from "./cloud-landscape";
 
 const jobs = [
   {
@@ -109,8 +46,8 @@ const jobs = [
 
 const views = [
   {
-    title: "Close your laptop. Agents keep working.",
-    copy: "Start a task on your Mac. Pick up the same chat in a browser to approve a command, change direction or review the diff.",
+    title: "Agents work while your Mac sleeps",
+    copy: "Start a Cloud task on your Mac. Pick up the same chat in a browser to approve a command, change direction or review the diff.",
     name: "Activity",
     Icon: Laptop,
   },
@@ -212,7 +149,7 @@ export default function CloudSection() {
 
 function Sandboxes() {
   return (
-    <div className="relative mt-5">
+    <div className="cloud-sandboxes relative mt-5">
       <div className="flex items-center justify-center gap-2 font-mono text-xs text-zinc-300">
         <GitBranch size={14} /> atlas / main
       </div>
@@ -220,18 +157,20 @@ function Sandboxes() {
         aria-hidden="true"
         viewBox="0 0 400 48"
         preserveAspectRatio="none"
-        className="h-12 w-full"
+        className="cloud-fork h-12 w-full"
       >
         <path
           d="M200 6V12Q200 25 187 25H110Q96 25 96 40V48"
           fill="none"
           stroke="#8ebaff"
+          pathLength="1"
           strokeWidth="1.5"
         />
         <path
           d="M200 6V12Q200 25 213 25H290Q304 25 304 40V48"
           fill="none"
           stroke="#bca5ff"
+          pathLength="1"
           strokeWidth="1.5"
         />
         <circle cx="200" cy="6" r="3" fill="#eee" />
@@ -250,7 +189,7 @@ function Sandboxes() {
             <p className="mt-3 text-xs font-medium text-white sm:text-sm">
               {task}
             </p>
-            <p className="mt-2 break-all font-mono text-[10px] sm:text-xs">
+            <p className="mt-2 [overflow-wrap:anywhere] font-mono text-[10px] sm:text-xs">
               {branch}
             </p>
           </div>
@@ -272,8 +211,11 @@ const settings = [
 
 export function CloudWindow({ active = 0 }: { active?: number }) {
   return (
-    <div className="cloud-landscape relative isolate flex min-h-[412px] items-end justify-center overflow-clip rounded-2xl px-[6%] pt-28 sm:min-h-[480px]">
-      <DesktopWallpaperBackground />
+    <div
+      data-view={active}
+      className="cloud-landscape relative isolate flex min-h-[412px] items-end justify-center overflow-clip rounded-2xl px-[6%] pt-28 sm:min-h-[480px]"
+    >
+      <CloudLandscape />
       <div className="cloud-window relative w-full max-w-[510px] overflow-hidden rounded-t-xl border border-b-0 border-white/20 bg-[#0c0c0e] text-sm shadow-2xl">
         <div className="flex items-center gap-1.5 border-b border-white/10 bg-zinc-900 px-4 py-2">
           <span className="size-2.5 rounded-full bg-[#ff5f57]" />
@@ -294,7 +236,7 @@ export function CloudWindow({ active = 0 }: { active?: number }) {
             settings.map(({ Icon, label, detail }) => (
               <div
                 key={label}
-                className="flex items-center gap-3 border-t border-white/10 py-4"
+                className="cloud-row flex items-center gap-3 border-t border-white/10 py-4"
               >
                 <Icon size={17} className="text-zinc-400" />
                 <div>
@@ -309,18 +251,17 @@ export function CloudWindow({ active = 0 }: { active?: number }) {
             jobs.map(({ Icon, task, branch, status, color }) => (
               <div
                 key={branch}
-                className="flex items-center gap-3 border-t border-white/10 py-4"
+                className="cloud-row flex items-center gap-3 border-t border-white/10 py-4"
               >
                 <Icon className={`${color} shrink-0`} size={17} />
                 <div>
                   <p className="text-[13px] text-white sm:text-sm">{task}</p>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-zinc-400">
+                  <div className="mt-1 flex items-center gap-1.5 text-[11px] text-zinc-400 sm:text-xs">
                     <GitBranch size={12} />
                     {branch}
-                    <span className="sm:hidden"> / {status}</span>
                   </div>
                 </div>
-                <span className="ml-auto hidden text-xs text-zinc-400 sm:block">
+                <span className="ml-auto text-right text-[11px] text-zinc-400 sm:text-xs">
                   {status}
                 </span>
               </div>
