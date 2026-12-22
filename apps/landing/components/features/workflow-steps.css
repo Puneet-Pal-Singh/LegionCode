@@ -64,7 +64,7 @@
       animation-range: entry 0% entry 80%;
     }
 
-    @media (min-width: 64rem) and (min-height: 45rem) {
+    @media (min-width: 50rem) and (min-height: 45rem) {
       .workflow-sequence {
         view-timeline-name: --task;
       }
@@ -77,6 +77,8 @@
       }
 
       #workflow {
+        display: grid;
+        max-width: none;
         position: sticky;
         top: 0;
         min-height: 100svh;
@@ -94,6 +96,7 @@
 
       .workflow-notes h2 {
         max-width: 13ch;
+        font-size: clamp(2.25rem, 4.5vw, 3rem);
         margin-bottom: 1rem;
       }
 
