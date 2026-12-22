@@ -789,7 +789,7 @@ export class KernelAgenticProvider implements ProviderPort {
     this.consumedToolResults = results.length;
     for (const result of nextResults) {
       const toolName = this.findToolName(result.toolCallId);
-      const excerpt = (toolName === "run_executable" || toolName === "bash") &&
+      const excerpt = (toolName === "run_executable" || toolName === "bash" || toolName === "shell_session") &&
         typeof result.output.content === "string" ? result.output.content : "";
       this.currentBatchResults.push({
         toolId: this.findProviderToolCallId(result.toolCallId),

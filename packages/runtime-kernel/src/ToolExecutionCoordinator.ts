@@ -266,7 +266,7 @@ export class ToolExecutionCoordinator {
       await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
       // Only the same call's persisted, bounded output can accompany the
       // model result. Never relay untrusted error.details or provider prose.
-      const command = toolCall.toolName === "run_executable" || toolCall.toolName === "bash";
+      const command = toolCall.toolName === "run_executable" || toolCall.toolName === "bash" || toolCall.toolName === "shell_session";
       return failedToolResult(toolCall.toolCallId, failure, command ? liveOutput.persistedPrefix() : undefined);
     }
     if (signal?.aborted || this.lifecycle.isTerminal) {

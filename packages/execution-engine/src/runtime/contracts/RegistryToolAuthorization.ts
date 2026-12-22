@@ -249,6 +249,9 @@ function buildSafeInputSummary(
     return { inputSummary: `${record.server} / ${record.tool}` };
   }
   if (definition.id === "web_search") return { inputSummary: String(record.query) };
+  if (definition.id === "shell_session") {
+    return { inputSummary: record.action === "stop" ? "Stop command" : "Check command output" };
+  }
   if (definition.id === "run_executable") {
     return {
       inputSummary: JSON.stringify({
