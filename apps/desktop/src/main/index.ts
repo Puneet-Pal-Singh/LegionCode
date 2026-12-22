@@ -199,12 +199,29 @@ function requestFolder(path?: string) {
   owner?.webContents.send(WORKSPACE_OPEN_REQUESTED_CHANNEL);
 }
 
+// A comparison can briefly own a hidden BrowserWindow. Never raise that
+// window or use it as the parent of a setup prompt on a second launch.
+function desktopWindow(): BrowserWindow | undefined {
+  const windows = BrowserWindow.getAllWindows().filter(win =>
+    !win.isDestroyed() && !win.webContents.isDestroyed() && expectedRendererUrls.has(win.webContents.id));
+  return windows.find(win => win.webContents.id === activeRenderer) ?? windows[0];
+}
+
+function revealDesktopWindow(): void {
+  if (!isPrimaryInstance || isQuitting || shutdownPromise || !app.isReady()) return;
+  const window = desktopWindow();
+  if (!window) return;
+  if (process.platform === "darwin" && app.isHidden()) app.show();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+app.on("activate", revealDesktopWindow);
 app.on("open-url", (event, url) => {
   if (url !== "legioncode://open" || isQuitting || shutdownPromise) return;
   event.preventDefault();
-  const main = BrowserWindow.getAllWindows().find(win => expectedRendererUrls.has(win.webContents.id));
-  main?.show();
-  main?.focus();
+  revealDesktopWindow();
 });
 app.on("open-file", (event, path) => {
   event.preventDefault();
@@ -214,13 +231,7 @@ app.on("second-instance", (_event, argv) => {
   if (!isPrimaryInstance || isQuitting || shutdownPromise) return;
   const path = requestedWorkspace(argv);
   if (path) requestFolder(path);
-  const window = BrowserWindow.getAllWindows().find(
-    (candidate) => !candidate.isDestroyed() && !candidate.webContents.isDestroyed(),
-  );
-  if (!window) return;
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
+  revealDesktopWindow();
 });
 
 async function providerRequestHeaders(
@@ -897,7 +908,7 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
       bundlePath,
       bridgePath, inspectorPath, namespacePath: nativeWriterFenceDirectory,
       resolvePreparedCodex: () => resolvePreparedCodexExecutable(profileDirectory()),
-      getWindow: () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
+      getWindow: desktopWindow,
       canContinue: () => !isQuitting && !shutdownPromise && !localRuntimeRestart,
       stopLocalRuntime: async () => {
         await desktopStartup;
