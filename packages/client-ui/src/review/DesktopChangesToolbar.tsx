@@ -1,15 +1,17 @@
+import { ReviewScopeMenu } from "./ReviewScopeDropdown.js";
+import { REVIEW_SOURCE_LABELS } from "./reviewScope.js";
 import { DesktopComparisonRefPicker, type DesktopComparisonControls } from "./DesktopComparisonRefPicker.js";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import {
-  Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Ellipsis, Folders, FlaskConicalOff,
+  Check, ChevronsDownUp, ChevronsUpDown, Ellipsis, Folders, FlaskConicalOff,
   GitBranch, Pilcrow, RefreshCw, Rows3, Search, SquareSplitHorizontal, WrapText, type LucideIcon,
 } from "lucide-react";
 import { useCallback, useRef, useState } from "react";
 
 const sourceLabels = {
-  "branch-changes": "Changes",
-  "git-changes": "Uncommitted",
-  "latest-turn": "Latest turn",
+  "branch-changes": "Branch changes",
+  "git-changes": REVIEW_SOURCE_LABELS.live_git.scope,
+  "latest-turn": REVIEW_SOURCE_LABELS.turn_diff.scope,
   "turn-diff": "Selected turn",
 } as const;
 
@@ -91,21 +93,16 @@ export function DesktopChangesToolbar({
     <div className="desktop-changes-toolbar">
       <div className="desktop-changes-source">
         {scope.availableScopes.length > 1 || scope.repositories ? (
-          <label>
-            <select aria-label="Changes source" value={scope.value}
-              onChange={(event) => {
-                const value = event.target.value;
-                const source = scope.availableScopes.find(key => key === value);
-                if (source) scope.onChange(source);
-                else scope.repositories?.open(Number(value));
-              }}>
-              {scope.availableScopes.map((key) => <option key={key} value={key}>{scope.labels?.[key] ?? sourceLabels[key]}</option>)}
-              {scope.repositories && <optgroup label="Cloud repositories">
-                {scope.repositories.names.map((name, index) => <option key={name} value={index}>{name}</option>)}
-              </optgroup>}
-            </select>
-            <ChevronDown size={13} aria-hidden="true" />
-          </label>
+          <ReviewScopeMenu
+            label={scope.labels?.[scope.value] ?? sourceLabels[scope.value]}
+            choices={scope.availableScopes.map(key => ({
+              key,
+              label: scope.labels?.[key] ?? sourceLabels[key],
+              selected: key === scope.value,
+              select: () => scope.onChange(key),
+            }))}
+            repositories={scope.repositories}
+          />
         ) : <span>{scope.labels?.[scope.value] ?? sourceLabels[scope.value]}</span>}
         {comparison ? <DesktopComparisonRefPicker {...comparison} /> : null}
         {checkoutBranch ? (
