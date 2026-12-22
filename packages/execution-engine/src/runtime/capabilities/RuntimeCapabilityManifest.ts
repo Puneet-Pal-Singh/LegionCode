@@ -343,14 +343,19 @@ function buildNetworkPolicy(
 
 function buildGitPolicy(tools: readonly ToolCapability[]): GitPolicySnapshot {
   const gitTools = tools.filter((tool) => tool.sandboxClass === "git");
+  const commands = tools.filter(tool => tool.id === "bash" || tool.id === "run_executable");
+  const routes = [...gitTools, ...commands];
   return {
-    mode: gitTools.length > 0 ? "ask" : "deny",
-    mutationRequiresApproval: gitTools.some(
-      (tool) => tool.availability === "approval_required",
-    ),
+    mode: routes.length ? "ask" : "deny",
+    mutationRequiresApproval: routes.some(tool => tool.availability === "approval_required"),
     dedicatedToolsAvailable: gitTools.length > 0,
-    details:
-      "Use dedicated git tools for repository status, diff, and mutations.",
+    details: commands.length
+      ? gitTools.length
+        ? "Choose permitted Git commands or dedicated Git tools."
+        : "Git commands can run through available command tools if Git is installed."
+      : gitTools.length
+        ? "Only the listed Git tools are available."
+        : "No Git tools or commands are available.",
   };
 }
 
