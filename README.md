@@ -30,7 +30,7 @@ https://github.com/user-attachments/assets/63b74e6a-b3c3-48ca-aae9-7ad1ac99cce8
 
 Use the built-in LegionCode harness with a model from **Settings → Providers**. It reads project files, applies edits and runs commands under your chosen permissions. To use another harness, open **Settings → Coding agents**.
 
-The [interactive demo](https://legioncode.dev/#integrations) shows tasks for LegionCode, Codex, Claude Code, Antigravity, OpenCode, Pi, Cursor and Amp. See [connection options](https://legioncode.dev/docs/providers/) for the harnesses available in your build.
+The [agent selector](https://legioncode.dev/#integrations) covers LegionCode, Codex, Claude Code, Antigravity and OpenCode. See [connection options](https://legioncode.dev/docs/providers/) for the harnesses available in your build.
 
 <details>
 <summary>Account, workspace and integration settings</summary>
