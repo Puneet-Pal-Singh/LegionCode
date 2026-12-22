@@ -713,14 +713,19 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   }
 
   async function setThreadActivityReview(threadId: string, terminalTurnId: string, settled: boolean): Promise<void> {
-    const unavailableReason = threadMutationUnavailableReason(threadId);
+    const unavailableReason = threadMutationUnavailableReason(threadId, "organize");
     if (unavailableReason) throw new Error(unavailableReason);
-    const thread = threads.find((item) => item.id === threadId);
+    const thread = sidebarThreads.find((item) => item.id === threadId);
     if (!thread || !appServerClient) throw new Error("Load this project's tasks before changing them.");
     const scope = threadScope.current;
     const updated = await appServerClient.setThreadActivityReview({
       threadId: thread.id, terminalTurnId, settled,
     });
+    if (updated.id !== thread.id || updated.workspaceId !== thread.workspaceId ||
+        (settled ? updated.activityReview?.turnId !== terminalTurnId : updated.activityReview != null)) {
+      throw new Error("The local review no longer matches this turn.");
+    }
+    projects.applyReview(updated);
     if (scope !== threadScope.current) return;
     setThreads((current) => current.map((item) => item.id === updated.id
       ? { ...item, activityReview: updated.activityReview }
@@ -728,7 +733,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     setSelectedThread((current) => current?.id === updated.id
       ? { ...current, activityReview: updated.activityReview }
       : current);
-    await refreshThreads();
   }
 
   const [projectSourcesOpen, setProjectSourcesOpen] = useState<false | "new-project" | "git-url">(false);

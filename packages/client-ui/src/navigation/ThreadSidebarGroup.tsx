@@ -730,10 +730,10 @@ function ThreadSidebarRow({
         <button
           type="button"
           aria-label={`${activityActionLabel} ${item.title}`}
-          title={mutationUnavailableReason ?? activityActionLabel}
-          disabled={Boolean(mutationUnavailableReason) || activityReviewInProgress}
+          title={organizeUnavailableReason ?? activityActionLabel}
+          disabled={Boolean(organizeUnavailableReason) || activityReviewInProgress}
           aria-busy={activityReviewPending}
-          aria-describedby={mutationReasonId}
+          aria-describedby={organizeReasonId}
           onClick={() => activityAction(item)}
           className={`absolute right-1 ${overlayPosition} grid size-6 place-items-center rounded text-zinc-400 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-zinc-700/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:cursor-wait`}
         >

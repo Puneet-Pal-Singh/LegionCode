@@ -1,6 +1,6 @@
 import type { AppServerClient } from "@legioncode/sdk";
 import { samePollSnapshot } from "./samePollSnapshot";
-import type { LocalWorkspaceProjectsResponse, ThreadId, WorkspaceId } from "@repo/platform-protocol";
+import type { LocalWorkspaceProjectsResponse, Thread, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type DesktopProjectIntent = {
@@ -82,5 +82,17 @@ export function useDesktopProjectNavigation(input: {
     setIntent(null);
   }, []);
 
-  return { navigation, status, refresh, intent, currentIntent, capture, clear };
+  // Apply only the receipt. A bulk review must not replay every project after each chat.
+  const applyReview = useCallback((updated: Thread) => {
+    if (context.current.client !== input.client || !context.current.enabled) return;
+    request.current += 1;
+    setNavigation(current => current && ({
+      ...current,
+      threads: current.threads.map(thread => thread.id === updated.id && thread.workspaceId === updated.workspaceId
+        ? { ...thread, activityReview: updated.activityReview }
+        : thread),
+    }));
+  }, [input.client]);
+
+  return { navigation, status, refresh, applyReview, intent, currentIntent, capture, clear };
 }

@@ -127,7 +127,11 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     onPin={(id, source) => owner(id)?.onPin?.(id, source)} onUnpin={(id, source) => owner(id)?.onUnpin?.(id, source)}
     onArchive={id => owner(id)?.onArchive?.(id)} onUnarchive={id => owner(id)?.onUnarchive?.(id)}
     onRenameSession={async (id, title) => { await owner(id)?.onRenameSession?.(id, title); }}
-    onActivityReview={async (id, turn, settled) => { await owner(id)?.onActivityReview?.(id, turn, settled); }}
+    onActivityReview={async (id, turn, settled) => {
+      const review = owner(id)?.onActivityReview;
+      if (!review) throw new Error("This chat is unavailable for review.");
+      await review(id, turn, settled);
+    }}
     threadMutationUnavailableReason={(id, action) => owner(id)?.threadMutationUnavailableReason?.(id, action)}
   />;
 }
