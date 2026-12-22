@@ -7,7 +7,6 @@ import { OpenCloudDraft } from "../harness/CloudAgentProvider.js";
 import { createPortal } from "react-dom";
 import {
   Check,
-  Cloud,
   ChevronDown,
   Plug,
   Plus,
@@ -294,7 +293,8 @@ export function ModelPickerPopover({
   const browsedHarness = harnesses.find((item) => item.id === browsedHarnessId);
   const isFavorite = useModelFavorites();
   const favorites = new Set(browsedHarness?.favorites);
-  const matchingHarnessModels = newestModelsFirst(browsedHarness?.models ?? []).filter(model =>
+  // Local profiles own the order chosen in Coding agents.
+  const matchingHarnessModels = browsedHarness?.models?.filter(model =>
     (!favoritesOnly || favorites.has(model.id)) && (model.name + " " + model.id).toLowerCase().includes(searchQuery.trim().toLowerCase()));
   const chosenHarness = harnesses.find(item => item.id === harnessChoice?.harnessId);
   const chosenModel = chosenHarness?.models?.find(model => model.id === harnessChoice?.modelId);
@@ -568,10 +568,6 @@ export function ModelPickerPopover({
                       setSelectionError(null);
                       setProviderFilter(provider);
                     }} />
-                  {openCloudDraft && <button type="button" disabled={selecting} aria-haspopup="dialog" className={railButton}
-                    title="Cloud agents" aria-label="Cloud agents" onClick={() => openSettings(() => openCloudDraft(snapshot(), history(), onManageAgents))}>
-                    <Cloud size={18} />
-                  </button>}
                   {harnesses.slice().sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred)).map(harness => (
                     <button key={harness.id} type="button" aria-pressed={browsedHarness?.id === harness.id}
                       title={harness.label} aria-label={harness.label} className={railButton}
@@ -811,6 +807,13 @@ export function ModelPickerPopover({
               </div>
 
               <footer className="flex shrink-0 flex-wrap items-center justify-between gap-1 border-t ui-muted-divider p-2">
+                {openCloudDraft && (
+                  <button type="button" disabled={selecting} aria-haspopup="dialog"
+                    className="ui-popover-item w-auto! disabled:opacity-50"
+                    onClick={() => openSettings(() => openCloudDraft(snapshot(), history(), onManageAgents))}>
+                    Cloud draft
+                  </button>
+                )}
                 {onManageAgents ? (
                   <button
                     type="button"
