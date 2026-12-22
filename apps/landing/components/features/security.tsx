@@ -1,7 +1,7 @@
 import {
   ArrowUpRight,
   Box,
-  FileCheck2,
+  SquareTerminal,
   GitBranch,
   KeyRound,
 } from "lucide-react";
@@ -27,9 +27,9 @@ const controls = [
     slug: "credentials",
   },
   {
-    Icon: FileCheck2,
-    title: "Approval history",
-    copy: "Require approval before an agent runs a command or edits a file. Each decision stays with the conversation.",
+    Icon: SquareTerminal,
+    title: "You decide what runs",
+    copy: "Let agents make small edits while you review each command, or ask them to pause before every change.",
     slug: "permissions",
   },
 ];
