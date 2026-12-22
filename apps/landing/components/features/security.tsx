@@ -10,9 +10,9 @@ import { site } from "@/lib/site";
 const controls = [
   {
     Icon: Box,
-    title: "Isolated workspaces",
-    copy: "Each Cloud task runs in its own sandbox. Two agents can work from the same branch without overwriting each other’s files.",
-    slug: "execution",
+    title: "Local worktrees",
+    copy: "Worktrees separate your files. They share your Mac, so check which commands an agent can run.",
+    slug: "parallel-tasks",
   },
   {
     Icon: GitBranch,
@@ -118,8 +118,9 @@ export default function Security() {
           You control what agents can access
         </h2>
         <p className="mt-5 max-w-xl text-lg leading-relaxed text-zinc-400">
-          Run commands on your Mac or in an isolated Cloud workspace. You choose
-          which repos to share and which actions need your approval.
+          Choose which repositories to share and when an agent needs permission.
+          Your model provider receives the context you send, which can include
+          source code.
         </p>
         <a
           href={site.githubUrl}

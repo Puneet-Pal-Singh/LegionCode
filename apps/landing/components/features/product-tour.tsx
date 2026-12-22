@@ -4,16 +4,19 @@ import Security from "./security";
 import Harnesses from "./harnesses";
 import CloudSection from "./cloud-section";
 import ByokSection from "./byok-section";
-import WorkflowSteps from "./workflow-steps";
 
 const questions = [
   [
     "What does LegionCode cost?",
-    "LegionCode Desktop is free and open source under the MIT license. If you use an API key, your provider bills you for model usage. Cloud compute is separate.",
+    "LegionCode Desktop is free and open source under the MIT license. You pay your model provider for API usage. LegionCode Cloud compute is separate and currently requires an invitation.",
   ],
   [
     "Can I use my existing subscription?",
     "If your harness offers account sign-in, use it to connect your existing plan. For direct model access, use an API key. Some subscriptions bill API usage separately.",
+  ],
+  [
+    "Can I use open-weight models?",
+    "Yes. Connect a supported provider such as OpenRouter and choose a model from your account’s catalog. Even when commands run on your Mac, the provider runs the model and receives the context you send.",
   ],
   [
     "Can two agents work on the same repository?",
@@ -39,9 +42,6 @@ export default function ProductTour() {
       <Harnesses />
       <CloudSection />
       <ByokSection />
-      <div className="workflow-sequence">
-        <WorkflowSteps />
-      </div>
       <Worktrees />
       <Security />
       <section className="grid gap-10 py-16 lg:grid-cols-[1fr_2fr] lg:gap-14 lg:py-28">
