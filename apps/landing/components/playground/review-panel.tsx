@@ -1,5 +1,7 @@
 import {
   ChevronDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Columns2,
   FileCode2,
   Globe,
@@ -42,13 +44,21 @@ export default function ReviewPanel({
   panel,
   open,
   selected,
+  collapsed,
+  setCollapsed,
 }: {
   task: DemoTask;
   panel: Panel;
   open: (tab: Panel) => void;
   selected: string;
+  collapsed: string[];
+  setCollapsed: (files: string[]) => void;
 }) {
   const [split, setSplit] = useState(false);
+  const files = Object.keys(task.files);
+  const allCollapsed = collapsed.length === files.length;
+  const toggleLabel = allCollapsed ? "Expand all diffs" : "Collapse all diffs";
+  const ToggleIcon = allCollapsed ? ChevronsUpDown : ChevronsDownUp;
   return (
     <section
       aria-label="Workspace tools"
@@ -107,40 +117,58 @@ export default function ReviewPanel({
             >
               <Columns2 size={16} />
             </button>
+            <button
+              aria-label={toggleLabel}
+              title={toggleLabel}
+              className="rounded p-1 hover:bg-white/10 hover:text-white"
+              onClick={() => setCollapsed(allCollapsed ? [] : files)}
+            >
+              <ToggleIcon size={16} />
+            </button>
           </div>
           {Object.entries(task.files)
             .sort(([a], [b]) => Number(b === selected) - Number(a === selected))
             .map(([file, lines]) => (
-              <details
-                key={file + selected}
-                open
-                className="group mx-2 mb-3 overflow-hidden rounded-lg border border-white/10"
+              <div
+                key={file}
+                className="mx-2 mb-3 overflow-hidden rounded-lg border border-white/10"
               >
-                <summary className="flex cursor-pointer items-center gap-2 bg-white/5 p-3 text-xs">
+                <button
+                  className="group flex w-full items-center gap-2 bg-white/5 p-3 text-xs hover:bg-white/10"
+                  aria-expanded={!collapsed.includes(file)}
+                  onClick={() =>
+                    setCollapsed(
+                      collapsed.includes(file)
+                        ? collapsed.filter((name) => name !== file)
+                        : [...collapsed, file],
+                    )
+                  }
+                >
                   <ChevronDown
                     size={14}
-                    className="-rotate-90 group-open:rotate-0"
+                    className="shrink-0 -rotate-90 group-aria-expanded:rotate-0"
                   />
                   <FileCode2 size={14} />
                   <span className="mr-auto truncate">{file}</span>
                   <Counts lines={lines} />
-                </summary>
-                {split ? (
-                  <div className="grid grid-cols-2 divide-x divide-white/10">
-                    {["+", "-"].map((exclude) => (
-                      <div key={exclude}>
-                        {lines
-                          .filter((line) => !line.startsWith(exclude))
-                          .map((line, i) => (
-                            <Source key={i} line={line} />
-                          ))}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  lines.map((line, i) => <Source key={i} line={line} />)
-                )}
-              </details>
+                </button>
+                {!collapsed.includes(file) &&
+                  (split ? (
+                    <div className="grid grid-cols-2 divide-x divide-white/10">
+                      {["+", "-"].map((exclude) => (
+                        <div key={exclude}>
+                          {lines
+                            .filter((line) => !line.startsWith(exclude))
+                            .map((line, i) => (
+                              <Source key={i} line={line} />
+                            ))}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    lines.map((line, i) => <Source key={i} line={line} />)
+                  ))}
+              </div>
             ))}
         </div>
       )}

@@ -14,6 +14,7 @@ export default function WorkspacePlayground() {
   const active = history[position];
   const [panel, setPanel] = useState<Panel>("Browser");
   const [file, setFile] = useState("");
+  const [collapsed, setCollapsed] = useState<string[]>([]);
   const [left, setLeft] = useState(true);
   const [right, setRight] = useState(true);
   const [mobile, setMobile] = useState("Chat");
@@ -32,12 +33,16 @@ export default function WorkspacePlayground() {
   function show(index: number) {
     setPanel(tasks[index]?.preview ? "Browser" : "Changes");
     setFile("");
+    setCollapsed([]);
     setRight(index >= 0);
     setMobile("Chat");
   }
   function open(tab: Panel, path = "") {
     setPanel(tab);
     setFile(path);
+    if (tab === "Changes") {
+      setCollapsed(path ? collapsed.filter((name) => name !== path) : []);
+    }
     setRight(true);
     setMobile("Tools");
   }
@@ -112,6 +117,8 @@ export default function WorkspacePlayground() {
                 task={task}
                 panel={panel}
                 selected={file}
+                collapsed={collapsed}
+                setCollapsed={setCollapsed}
                 open={open}
               />
             </div>
