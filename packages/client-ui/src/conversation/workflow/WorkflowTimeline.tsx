@@ -547,14 +547,17 @@ function InlineShellOutput({ item }: { item: WorkflowItem }) {
             <span className="mr-2 text-zinc-400">$</span>
             {item.command}
           </div>
-        ) : <div>Command unavailable</div>}
+        ) : item.toolName !== "shell_session" && <div>Command unavailable</div>}
         {output && <pre className="mt-1 whitespace-pre-wrap break-words">{output}</pre>}
         {error && <pre className="mt-1 whitespace-pre-wrap break-words text-red-300">{error}</pre>}
         {item.outputTruncated && <div>Output truncated</div>}
       </div>
       <div className="mt-2 flex items-center justify-end gap-1 capitalize">
         {item.exitCode !== undefined && <span className="mr-auto normal-case">Exit code {item.exitCode}</span>}
-        {item.status === "completed" ? <><Check aria-hidden="true" className="size-4" />Success</> : item.status}
+        {item.commandStatus === "running" ? "Continued in session" :
+          item.commandStatus === "stopping" ? "Stop requested" :
+          item.commandStatus === "stopped" ? "Stopped" :
+          item.status === "completed" ? <><Check aria-hidden="true" className="size-4" />Success</> : item.status}
       </div>
     </div>
   );
@@ -600,8 +603,19 @@ function resolveItemLabel(item: WorkflowItem): string {
     return `${item.status === "active" ? "Editing" : "Edited"} ${target}`;
   }
   if (item.toolFamily === "shell") {
+    if (item.toolName === "shell_session") {
+      if (item.status === "failed") return "Command session failed";
+      switch (item.commandStatus) {
+        case "stopped": return "Stopped command";
+        case "stopping": return "Stopping command";
+        case "exited": return "Command finished";
+        case "running": return "Checked command output";
+        default: return item.inputSummary || "Check command output";
+      }
+    }
     const command = item.commandLabel || item.command?.trim() ||
       (item.toolName === "run_executable" ? null : item.inputSummary);
+    if (item.commandStatus === "running") return `Started ${command || "command"}`;
     if (item.status === "failed") return command ? `Command failed (${command})` : "Command failed";
     return `${item.status === "active" ? "Running" : "Ran"} ${command || "command"}`;
   }
