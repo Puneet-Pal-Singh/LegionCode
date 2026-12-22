@@ -10,6 +10,7 @@ import { layoutRect, layoutViewport } from "../layoutGeometry.js";
 type ChatAction = (id: string) => void | Promise<void>;
 export interface ProjectActions {
   name?: string;
+  hint?: string;
   sections: SectionActions;
   chats: ThreadSidebarItem[];
   location?: string | null;
@@ -123,7 +124,10 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
       className="grid h-full min-w-0 flex-1 grid-cols-[2.75rem_minmax(0,1fr)] items-center rounded-xl text-left text-zinc-300"
       aria-expanded={expanded} aria-label={`Toggle ${label}`}>
       <FolderIcon className="justify-self-center" size={18} strokeWidth={1.7} aria-hidden="true" />
-      <span className="truncate text-[length:var(--lc-text-body)] font-normal">{label}</span>
+      <span className="flex min-w-0 items-baseline gap-1.5 font-normal" title={project.hint ? label : undefined}>
+        <span className="truncate text-[length:var(--lc-text-body)]">{project.name ?? label}</span>
+        {project.hint && <span className="max-w-[45%] shrink-0 truncate text-[length:var(--lc-text-meta)] text-zinc-400">· {project.hint}</span>}
+      </span>
     </button>
     <div className={`flex items-center gap-0.5 transition-opacity group-hover/project:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 ${view ? "" : "opacity-0"}`}>
       <button ref={trigger} type="button" aria-label={`Workspace actions for ${label}`} title="Project actions"

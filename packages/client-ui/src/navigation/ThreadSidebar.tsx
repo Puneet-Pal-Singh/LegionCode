@@ -257,19 +257,8 @@ export function ThreadSidebar({
   }).filter((section) => section.value === "settled" || section.items.length > 0);
   const groupSection = (group: (typeof groups)[number]) => group.workspaceSelectionId === recentWorkspaceSelectionId
     ? "recents" : group.projectPinned ? "pinned" : group.section ? "section:" + group.section : "projects";
-  // Keep custom sections and pins intact. Keyboard order follows the same
-  // grouped sequence as the visual list, including when a root is collapsed.
-  const sections = new Map<string, Map<string, typeof visibleGroups>>();
-  for (const group of visibleGroups) {
-    const id = groupSection(group);
-    const projects = sections.get(id) ?? new Map<string, typeof visibleGroups>();
-    sections.set(id, projects);
-    const key = group.checkout ? "repo:" + group.checkout.repository : "workspace:" + group.workspaceSelectionId;
-    const bucket = projects.get(key);
-    if (bucket) bucket.push(group);
-    else projects.set(key, [group]);
-  }
-  const sectionGroups = (id: string) => [...(sections.get(id)?.values() ?? [])].flat();
+  // Keyboard order and rendering use the same flat list of project folders.
+  const sectionGroups = (id: string) => visibleGroups.filter(group => groupSection(group) === id);
   const entries: ThreadSidebarEntry[] = isActivity ? activitySections.flatMap((section) => section.visibleEntries) :
     layout.sectionOrder.flatMap(id => {
       if (id === "archived") return isArchivedOpen
@@ -484,10 +473,7 @@ export function ThreadSidebar({
     });
     const isManageable = canManageWorkspace?.(group.workspaceSelectionId) ?? true;
     const name = group.label ?? "Unknown workspace";
-    const checkout = group.checkout;
-    const label = checkout
-      ? [checkout.location, name.toLowerCase() === checkout.repository.split("/")[1]?.toLowerCase() ? "" : name].filter(Boolean).join(" · ")
-      : name;
+    const label = group.checkout ? name + " · " + group.checkout.location : name;
     const content = <ThreadSidebarGroup
         {...groupInteractions}
         key={group.workspaceSelectionId}
@@ -508,7 +494,7 @@ export function ThreadSidebar({
         onCreate={onCreate ? () => onCreate(group.workspaceSelectionId) : undefined}
         placement={group.placement}
         project={visible ? {
-          name,
+          name, hint: group.checkout?.location,
           sections: layout.menu(group.projectKey, true, () => setIsProjectsOpen(true)),
           pinned: Boolean(group.projectPinned), chats: group.allChats,
           location: projectLocation?.(group.workspaceSelectionId) ?? (platform === "web" ? group.workspaceSelectionId : group.label),
@@ -542,18 +528,7 @@ export function ThreadSidebar({
   }
 
   function renderProjects(id: string) {
-    return [...(sections.get(id) ?? [])].map(([key, bucket]) => {
-      const first = bucket[0]!;
-      const checkout = first.checkout;
-      if (!checkout) return renderProject(first);
-      return (
-        <section role="group" aria-label={checkout.repository} key={key} className="mb-2">
-          <h3 className="truncate px-3 py-1.5 text-[length:var(--lc-text-meta)] font-medium text-zinc-300"
-            title={checkout.repository}>{checkout.repository}</h3>
-          <div className="ml-3 border-l border-zinc-800 pl-1">{bucket.map(renderProject)}</div>
-        </section>
-      );
-    });
+    return sectionGroups(id).map(renderProject);
   }
 
   function renderSection(id: string) {
