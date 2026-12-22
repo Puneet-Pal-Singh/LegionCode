@@ -256,6 +256,12 @@ export class KernelAgenticProvider implements ProviderPort {
     return this.pendingToolCalls.length > 0;
   }
 
+  queuedFileReadPath(): string | undefined {
+    const next = this.pendingToolCalls[0];
+    if (next?.toolName !== "read_file" || typeof next.args.path !== "string") return;
+    return next.args.path;
+  }
+
   hasPendingThreadInputs(): boolean {
     return this.threadInputBuffer.hasPending();
   }

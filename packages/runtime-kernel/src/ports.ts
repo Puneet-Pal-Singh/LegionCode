@@ -57,6 +57,8 @@ export interface ProviderPort {
   enqueueThreadInput?(input: AcceptedThreadInput): void;
   /** The next step drains an admitted call without requesting a model. */
   hasQueuedToolCalls?(): boolean;
+  /** Peek only at the very next admitted sibling. Never scan past another tool. */
+  queuedFileReadPath?(): string | undefined;
   hasPendingThreadInputs?(): boolean;
   flushThreadInputs?(): Promise<boolean>;
 }
@@ -89,6 +91,9 @@ export interface RuntimeFolderReadScope {
 }
 
 export interface WorkerProtocolPort {
+  /** Opt in only for non-streaming file reads on the same exclusive writer
+   * lease, without worker-side approval, tool selection or mutation. */
+  readonly leasedFileReads?: true;
   /** A hard backend restriction: all mutating and unclassified routes are unavailable. */
   readonly executionCapability?: "read_only" | "guarded_mutation";
   /** Resolves only after every workspace-mutating tool operation has stopped. */
