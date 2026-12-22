@@ -59,7 +59,7 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
     }
     if (ids.includes("git_status")) {
       sections.push(
-        "Before editing, check repository, branch, actual HEAD and relevant staged, unstaged and untracked work. Compare any pinned base by SHA. An isolated task branch can start at the requested commit. Recheck after handoffs or interruption.",
+        "Before editing, verify repository, branch, actual HEAD and relevant staged, unstaged and untracked work using permitted tools. Reuse current evidence without redundant status or diff calls. Compare any pinned base by SHA. An isolated task branch can start at the requested commit. Recheck after handoffs or interruption.",
       );
     }
     if (

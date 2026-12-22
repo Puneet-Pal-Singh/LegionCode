@@ -304,7 +304,13 @@ export class KernelAgenticProvider implements ProviderPort {
       workspaceBootstrap: this.options.workspaceHints?.workspaceBootstrap,
     });
     return buildAgenticLoopSystemPrompt({
-      workspaceContext: [this.options.workspaceReadiness, workspace].filter(Boolean).join("\n"),
+      workspaceContext: [
+        this.options.workspaceReadiness,
+        tools.bash || tools.run_executable
+          ? "For permitted read-only Git checks, prefer direct commands such as git status --short --branch, git diff and git diff --cached when supported. Respect no-shell requests. Use available dedicated Git reads if commands are unavailable. Prefer supplied GitHub integrations for API operations."
+          : undefined,
+        workspace,
+      ].filter(Boolean).join("\n"),
       finalSynthesisOnly: false,
       planMode: this.options.input.mode === "plan",
       tools,
