@@ -1,9 +1,11 @@
+export const localMachine = "Alex's MacBook Pro";
+
 export interface DemoTask {
   preview?: boolean;
   project: string;
   title: string;
   time: string;
-  location: "Cloud" | "This computer";
+  location: "Cloud" | typeof localMachine;
   prompt: string;
   discovery: string;
   summary: string;
@@ -19,7 +21,7 @@ export const tasks: DemoTask[] = [
     project: "atlas",
     title: "Regional traffic explorer",
     time: "18m 42s",
-    location: "This computer",
+    location: localMachine,
     branch: "feat/traffic",
     prompt:
       "Build a traffic explorer for the on-call team. Let us compare regions over a day, a week, or a month and drill into a single region. Keep the raw events off the client.",
@@ -187,7 +189,7 @@ export const tasks: DemoTask[] = [
     project: "gateway",
     title: "Webhook delivery ledger",
     time: "23m 57s",
-    location: "This computer",
+    location: localMachine,
     branch: "feat/delivery-ledger",
     prompt:
       "We charged a customer twice after the worker restarted. Reproduce the crash between charging the card and acknowledging the webhook, then make redelivery safe across workers.",

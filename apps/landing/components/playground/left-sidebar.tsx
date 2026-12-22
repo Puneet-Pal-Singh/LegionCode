@@ -8,7 +8,6 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { tasks } from "./mock-tasks";
-import LegionCodeMark from "@/components/logo/legioncode-mark";
 
 export default function LeftSidebar({
   active,
@@ -50,9 +49,8 @@ export default function LeftSidebar({
         </button>
       </div>
       <div className="mb-1 flex h-14 shrink-0 items-center gap-2 px-2">
-        <LegionCodeMark className="size-6 text-white" />
-        <span className="text-lg font-semibold tracking-tight text-white">
-          LegionCode
+        <span className="text-base font-semibold tracking-[-0.04em] text-zinc-100">
+          Legion<span className="text-zinc-500">Code</span>
         </span>
         <button
           aria-label="Search chats"
@@ -118,9 +116,9 @@ export default function LeftSidebar({
       )}
       <div className="mt-auto flex items-center gap-2.5 px-2 pt-3 pb-1">
         <span className="grid size-7 place-items-center rounded-full bg-[#d5ccfd] text-xs font-medium text-[#33225b]">
-          MC
+          A
         </span>
-        Maya Chen
+        Alex
       </div>
     </aside>
   );

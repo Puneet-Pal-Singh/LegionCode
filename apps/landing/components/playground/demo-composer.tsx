@@ -12,7 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { tasks, type DemoTask } from "./mock-tasks";
+import { localMachine, tasks, type DemoTask } from "./mock-tasks";
 
 const permissions = {
   "Ask for approval": LockKeyhole,
@@ -67,7 +67,7 @@ export default function DemoComposer({
   const [model, setModel] = useState("GPT-6.3 Astra");
   const [effort, setEffort] = useState("High");
   const [mode, setMode] = useState("Approve for me");
-  const [placement, place] = useState(task?.location ?? "This computer");
+  const [placement, place] = useState(task?.location ?? localMachine);
   const [project, setProject] = useState(task?.project ?? projects[0]);
   const [branch, setBranch] = useState(task?.branch ?? "main");
   const [attachment, attach] = useState("");
@@ -295,11 +295,9 @@ export default function DemoComposer({
           ) : (
             <Picker
               label="Run in"
-              choices={["This computer", "Cloud"]}
+              choices={[localMachine, "Cloud"]}
               value={placement}
-              onChange={(next) =>
-                place(next === "Cloud" ? next : "This computer")
-              }
+              onChange={(next) => place(next === "Cloud" ? next : localMachine)}
             />
           )}
         </span>
