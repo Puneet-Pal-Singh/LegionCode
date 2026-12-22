@@ -42,47 +42,6 @@
       animation-range: cover 0vh cover 19vh;
     }
 
-    .landing #workflow a > div {
-      animation: reveal-step ease-out both;
-      animation-timeline: view();
-      animation-range: cover 0vh cover 26vh;
-    }
-
-    /* Hold the three steps together only when the entire row fits. */
-    @media (min-width: 64rem) and (min-height: 48rem) {
-      .landing .workflow-sequence {
-        view-timeline-name: --steps;
-      }
-
-      .landing .workflow-sequence::after {
-        content: "";
-        display: block;
-        height: 26vh;
-      }
-
-      .landing #workflow {
-        position: sticky;
-        top: max(0px, 50vh - 22rem);
-      }
-
-      .landing #workflow a > div {
-        animation-timeline: --steps;
-        animation-range: cover 35vh cover 72vh;
-      }
-
-      .landing #workflow a:nth-child(2) > div {
-        animation-range: cover 54vh cover 90vh;
-      }
-
-      .landing #workflow a:nth-child(3) > div {
-        animation-range: cover 74vh cover 110vh;
-      }
-    }
-
-    .landing #workflow:focus-within a > div {
-      animation: none;
-    }
-
     .landing #worktrees figure {
       view-timeline-name: --branches;
     }
@@ -133,11 +92,6 @@
 @keyframes rise-into-view {
   from { translate: 0 2rem; opacity: .35; }
   to { translate: 0 0; opacity: 1; }
-}
-
-@keyframes reveal-step {
-  from { transform: perspective(900px) rotateX(-10deg) scale(.92); opacity: .35; }
-  to { transform: none; opacity: 1; }
 }
 
 @keyframes draw-branches {

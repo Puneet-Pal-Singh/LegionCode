@@ -2,14 +2,19 @@ import { ModelLabel } from "../playground/model-picker";
 import {
   ArrowUpRight,
   Check,
+  FileDiff,
+  MessageSquareText,
+  Terminal,
   ChevronDown,
   GitPullRequest,
   Paperclip,
   ShieldCheck,
 } from "lucide-react";
+import "./workflow-steps.css";
 
 const steps = [
   {
+    Icon: MessageSquareText,
     title: "Give the agent context",
     copy: "Choose a branch and attach files, screenshots or a stack trace.",
     slug: "parallel-tasks",
@@ -33,17 +38,18 @@ const steps = [
     ),
   },
   {
+    Icon: Terminal,
     title: "Steer while it runs",
     copy: "See every edit and command. Redirect the agent or queue a follow-up.",
     slug: "runs",
     visual: (
-      <div className="w-full space-y-3">
+      <div className="w-full space-y-3 rounded-2xl border border-white/15 bg-[#0c0d10] p-4">
         <p className="flex items-center gap-2 text-zinc-400">
-          <Check size={14} /> Edited{" "}
+          <Check size={14} className="text-emerald-400" /> Edited{" "}
           <span className="text-white">payments.ts</span>
         </p>
         <p className="flex items-center gap-2 text-zinc-400">
-          <Check size={14} /> Ran{" "}
+          <Check size={14} className="text-emerald-400" /> Ran{" "}
           <code className="text-xs text-white">pnpm replay:payment</code>
         </p>
         <div className="rounded-xl border border-white/10 bg-[#101011] px-3 py-2.5">
@@ -59,6 +65,7 @@ const steps = [
     ),
   },
   {
+    Icon: FileDiff,
     title: "Review the diff",
     copy: "Comment on individual lines, request changes and open a pull request.",
     slug: "review",
@@ -72,10 +79,10 @@ const steps = [
         <p className="bg-red-400/10 px-3 py-1 break-words font-mono text-xs text-rose-300">
           − await charge(amount)
         </p>
-        <p className="bg-emerald-400/10 px-3 py-1 break-words font-mono text-xs text-emerald-300">
+        <p className="patch-line bg-emerald-400/10 px-3 py-1 break-words font-mono text-xs text-emerald-300">
           + await charge(amount, &#123; idempotencyKey &#125;)
         </p>
-        <div className="flex items-center gap-2 p-3 text-xs">
+        <div className="pull-request flex items-center gap-2 p-3 text-xs text-zinc-200">
           <GitPullRequest size={14} />
           Create pull request
         </div>
@@ -86,30 +93,41 @@ const steps = [
 
 export default function WorkflowSteps() {
   return (
-    <section id="workflow" className="border-t border-white/10 py-16 lg:py-28">
-      <h2 className="text-balance text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
-        From prompt to pull request
-      </h2>
-      <div className="mt-12 grid gap-12 lg:grid-cols-3 lg:gap-8 xl:gap-12">
-        {steps.map(({ title, copy, slug, visual }) => (
-          <a key={slug} href={`/docs/${slug}/`} className="group">
-            <div
-              aria-hidden
-              className="flex min-h-64 items-center justify-center rounded-2xl border border-white/10 bg-zinc-950 p-6 text-sm text-zinc-200 transition-colors group-hover:border-white/30 sm:p-9 lg:p-4 xl:p-6"
-            >
-              {visual}
+    <section id="workflow">
+      <div className="workflow-notes">
+        <h2 className="text-balance text-4xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
+          From prompt to pull request
+        </h2>
+        {steps.map(({ title, copy, slug, Icon }, index) => (
+          <a
+            key={slug}
+            href={`/docs/${slug}/`}
+            style={{ order: index * 2 + 1 }}
+            className="group flex items-start gap-4"
+          >
+            <span className="step-icon">
+              <Icon aria-hidden size={18} />
+            </span>
+            <div>
+              <h3 className="flex items-center gap-2 text-xl font-medium tracking-tight text-white">
+                {title}
+                <ArrowUpRight
+                  className="text-zinc-500 group-hover:text-white"
+                  size={16}
+                />
+              </h3>
+              <p className="mt-2 max-w-[36ch] text-pretty leading-relaxed text-zinc-400">
+                {copy}
+              </p>
             </div>
-            <h3 className="mt-6 flex items-center gap-2 text-xl font-medium tracking-tight text-white">
-              {title}
-              <ArrowUpRight
-                className="text-zinc-500 group-hover:text-white"
-                size={16}
-              />
-            </h3>
-            <p className="mt-2 max-w-[36ch] text-pretty leading-relaxed text-zinc-400">
-              {copy}
-            </p>
           </a>
+        ))}
+      </div>
+      <div className="workflow-stream" aria-hidden="true">
+        {steps.map(({ slug, visual }, index) => (
+          <div key={slug} style={{ order: index * 2 + 2 }}>
+            {visual}
+          </div>
         ))}
       </div>
     </section>

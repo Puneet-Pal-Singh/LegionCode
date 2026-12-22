@@ -1,0 +1,190 @@
+.workflow-sequence {
+  border-top: 1px solid #ffffff1a;
+}
+
+/* Pair each guide with its illustration in normal document flow. */
+#workflow {
+  display: flex;
+  flex-direction: column;
+  padding-block: 4rem;
+  gap: 1.5rem;
+  max-width: 38rem;
+  margin-inline: auto;
+}
+
+.workflow-notes,
+.workflow-stream {
+  display: contents;
+}
+
+.workflow-notes a {
+  margin-top: 1.5rem;
+}
+
+.step-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  color: #b7d4ff;
+  border: 1px solid #354969;
+  background: #101927;
+  border-radius: 50%;
+}
+
+.workflow-stream > div {
+  position: relative;
+  font-size: 0.875rem;
+  color: #e4e4e7;
+}
+
+@media (min-width: 64rem) {
+  #workflow {
+    display: grid;
+    max-width: none;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: auto auto auto;
+    grid-auto-flow: column;
+    padding-block: 7rem;
+    gap: 2rem;
+  }
+
+  .workflow-notes h2 {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) and (animation-range: contain 0% contain 100%) {
+    /* Short and narrow screens advance through the examples naturally. */
+    .workflow-stream > div {
+      animation: add-message ease-out both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 80%;
+    }
+
+    @media (min-width: 64rem) and (min-height: 45rem) {
+      .workflow-sequence {
+        view-timeline-name: --task;
+      }
+
+      /* The contain range is exactly the time the scene is pinned. */
+      .workflow-sequence::after {
+        content: "";
+        display: block;
+        height: 105svh;
+      }
+
+      #workflow {
+        position: sticky;
+        top: 0;
+        min-height: 100svh;
+        padding-block: 5rem 2rem;
+        grid-template-columns: 1fr 1.25fr;
+        grid-template-rows: auto;
+        align-items: center;
+        gap: 6%;
+      }
+
+      .workflow-notes {
+        display: grid;
+        gap: 2rem;
+      }
+
+      .workflow-notes h2 {
+        max-width: 13ch;
+        margin-bottom: 1rem;
+      }
+
+      .workflow-notes a {
+        position: relative;
+        margin: 0;
+      }
+
+      .workflow-notes a:not(:last-child)::before {
+        content: "";
+        position: absolute;
+        left: calc(1.125rem - 1px);
+        top: 2.25rem;
+        bottom: -2rem;
+        width: 2px;
+        background: #8ebaff;
+        transform-origin: top;
+        animation: link-steps linear both;
+        animation-timeline: --task;
+        animation-range: contain 6% contain 35%;
+      }
+
+      .workflow-notes a:nth-of-type(2)::before {
+        animation-range: contain 53% contain 82%;
+      }
+
+      .workflow-notes a:not(:first-of-type) .step-icon {
+        animation: activate-step ease-out both;
+        animation-timeline: --task;
+        animation-range: contain 29% contain 41%;
+      }
+
+      .workflow-notes a:last-of-type .step-icon {
+        animation-range: contain 76% contain 88%;
+      }
+
+      .workflow-stream {
+        display: grid;
+        gap: 1.5rem;
+        width: min(100%, 35rem);
+        justify-self: center;
+        animation: follow-task ease-in-out both;
+        animation-timeline: --task;
+        animation-range: contain 0% contain 100%;
+      }
+
+      .workflow-stream > div {
+        animation-timeline: --task;
+        animation-range: contain 14% contain 37%;
+      }
+
+      .workflow-stream > div:first-child {
+        animation: none;
+      }
+
+      .workflow-stream > div:last-child {
+        animation-range: contain 60% contain 82%;
+      }
+
+      .workflow-stream .patch-line,
+      .workflow-stream .pull-request {
+        animation: add-message ease-out both;
+        animation-timeline: --task;
+        animation-range: contain 75% contain 87%;
+      }
+
+      .workflow-stream .pull-request {
+        animation-range: contain 85% contain 97%;
+      }
+    }
+  }
+}
+
+@keyframes link-steps {
+  from { scale: 1 0; }
+  to { scale: 1 1; }
+}
+
+@keyframes activate-step {
+  from { color: #a1a1aa; border-color: #27272a; background: #09090b; }
+  55% { box-shadow: 0 0 0 6px #8ebaff26; }
+  to { box-shadow: 0 0 0 10px transparent; }
+}
+
+@keyframes follow-task {
+  0%, 5% { translate: 0 34%; }
+  39%, 51% { translate: 0 16%; }
+  85%, 100% { translate: 0 0; }
+}
+
+@keyframes add-message {
+  from { opacity: 0; transform: translateY(1.25rem) scale(.97); }
+  to { opacity: 1; transform: none; }
+}
