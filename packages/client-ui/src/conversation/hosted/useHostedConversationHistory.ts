@@ -10,6 +10,7 @@ import {
   settledTurnCache,
   watchPendingSubmission,
   TurnIdSchema,
+  type AppServerClient,
   type ConversationHistoryMessage,
   type ConversationScope,
   type LifecycleProjection,
@@ -52,7 +53,10 @@ function readMessages(
 }
 
 /** Saved transcript/scope reads only. Reconnect never reserves or submits a turn. */
-export function useHostedConversationHistory(identity: HostedConversationIdentity) {
+export function useHostedConversationHistory(
+  identity: HostedConversationIdentity,
+  replay: Pick<AppServerClient, "replayLifecycleEvents">,
+) {
   const current = useRef(identity);
   current.current = identity;
   const [revision, setRevision] = useState(0);
@@ -141,7 +145,7 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
       });
       setState({ identity, revision, messages, turns, context, scope, projections, ready: true, error: null, replayError: null, scopeRecoveryError: restored.error });
       // A single reader for the missing history, never a background live poller.
-      const lifecycleClient = hostedLifecycleClient(identity.client, undefined, identity);
+      const lifecycleClient = hostedLifecycleClient(replay, undefined, identity);
       await readConversationHistoryItems(pending, {
         concurrency: 4,
         signal: controller.signal,
@@ -168,7 +172,7 @@ export function useHostedConversationHistory(identity: HostedConversationIdentit
         error: error instanceof Error ? error.message : "Saved hosted conversation could not be read.", replayError: null, scopeRecoveryError: null });
     });
     return () => controller.abort();
-  }, [identity, revision]);
+  }, [identity, revision, replay]);
   const visible = identity.enabled && state?.identity === identity && state.revision === requestedRevision.current ? state : null;
   return {
     messages: identity.enabled && state?.identity === identity ? state.messages : [],

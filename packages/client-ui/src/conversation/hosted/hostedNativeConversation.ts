@@ -92,6 +92,7 @@ export function captureHostedNativeDraft(draft: HostedNativeDraft): HostedNative
 
 export interface HostedConversationIdentity {
   readonly client: AppServerClient;
+  readonly openingReplayTurnId: HostedSession["lastTerminalTurnId"];
   readonly terminalTurnIdAtOpen: HostedSession["lastTerminalTurnId"];
   readonly key: string;
   readonly submissionKey: string;
@@ -115,6 +116,7 @@ export function hostedConversationIdentity(options: HostedNativeConversationOpti
         : null;
   return Object.freeze({
     client: options.client,
+    openingReplayTurnId: session.status === "completed" ? session.lastTerminalTurnId : null,
     terminalTurnIdAtOpen: session.lastTerminalTurnId,
     key: JSON.stringify([binding.target, binding.accountId, binding.generation,
       session.id, session.workspaceId, session.threadId, options.runId, options.enabled]),
@@ -153,7 +155,7 @@ export function hostedConversationScope(
 }
 
 /** SDK ordering plus the full restored attempt tuple, before any event is projected. */
-export function hostedLifecycleClient(client: AppServerClient, scope?: ConversationScope | null, identity?: HostedConversationIdentity, observeReplay?: (page: ReplayLifecycleEventsResponse) => void) {
+export function hostedLifecycleClient(client: Pick<AppServerClient, "replayLifecycleEvents">, scope?: ConversationScope | null, identity?: HostedConversationIdentity, observeReplay?: (page: ReplayLifecycleEventsResponse) => void) {
   return createAppServerLifecycleClient({
     replayLifecycleEvents: async (request, options) => {
       const page = await client.replayLifecycleEvents(request, options);
