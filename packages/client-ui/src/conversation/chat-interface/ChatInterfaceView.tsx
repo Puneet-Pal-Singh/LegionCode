@@ -81,6 +81,8 @@ export interface ChatInterfaceViewProps {
   } | null;
   canStopPendingTurn?: boolean;
   composerShowsResumeNotice?: boolean;
+  /** Local-only output. It never becomes part of the saved or shared transcript. */
+  renderTurnSupplement?: (projection: LifecycleProjection) => ReactNode;
   renderComposer: (layout: "docked" | "hero") => ReactNode;
   debugPanel?: ReactNode;
   resolveHydratedImageSource: ChatMessageProps["resolveHydratedImageSource"];
@@ -488,6 +490,7 @@ function TurnWorkflowEntry({
             hookAudits={entry.projection.hookAudits}
             metadata={metadata}
           />
+          {props.renderTurnSupplement?.(entry.projection)}
           {snapshotNotice ? <ConversationNoticeMarker message={snapshotNotice} /> : null}
         </div>
       ) : null}

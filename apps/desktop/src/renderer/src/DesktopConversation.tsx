@@ -1,3 +1,4 @@
+import { PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
@@ -330,6 +331,7 @@ function SelectedConversation({
   };
   return (
     <ChatInterfaceView
+      renderTurnSupplement={projection => <PreviewComparisonResult projection={projection} draft={imageDraft} />}
       onArtifactOpen={active ? reader?.open : undefined}
       ref={scrollRef}
       summaryActive={active && !sideMove}
@@ -428,6 +430,8 @@ function SelectedConversation({
                 {agent.changeError ? <span role="alert">{agent.changeError}</span> : null}
               </section>
             ) : null}
+            {browserDraft && <PreviewComparisonStatus
+              canStart={active && !conversation.executionActive && !conversation.submissionUnavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
             <DesktopComposer
               machineName={localMachine?.name}
