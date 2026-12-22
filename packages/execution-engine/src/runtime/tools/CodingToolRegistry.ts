@@ -83,6 +83,7 @@ export type ToolBackendCapability = z.infer<typeof ToolBackendCapabilitySchema>;
 
 export const ToolParallelismSchema = z.enum([
   "parallel_safe",
+  "exclusive_tool_selection",
   "exclusive_workspace_write",
   "exclusive_git_mutation",
   "serial_remote_mutation",

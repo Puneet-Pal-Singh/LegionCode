@@ -20,7 +20,8 @@ export const discoveryDefinition = {
   permission: { mode: "allow", scope: "workspace" },
   requiredBackendCapabilities: ["tool_discovery"],
   sandboxClass: "read",
-  parallelism: "parallel_safe",
+  // A selection changes the active provider schemas for later calls.
+  parallelism: "exclusive_tool_selection",
   tokenPolicy: { maxOutputBytes: 24 * 1024 },
   outputRenderer: "json",
   route: { plugin: "internal", action: "tool_discover" },
