@@ -31,19 +31,21 @@ function DesktopWallpaperBackground() {
         />
       </defs>
       <path fill="#95adc1" d="M0 0h720v500H0z" />
-      <circle fill="#ffefd3" cx="513" cy="105" r="55" />
+      <circle className="cloud-sun" fill="#ffefd3" cx="513" cy="105" r="55" />
       <path
         fill="#e6e4d9"
         d="M0 60q52-30 86 8 20-1 33 16 50-11 62 19l120 6H0zm720 11q-26-14-46 4-35-5-47 16l-96 6h189zM0 128h539l-104-6q-18-11-33-5-22-13-27-3l-45 4H0z"
       />
-      <path
-        fill="#738da5"
-        d="M0 135l68 34 64-20 20 3 91-55 30 6 36-15 39 21 14-7 89 55 116 21 101-55 52 16v370H0Z"
-      />
-      <path
-        fill="#e5e3da"
-        d="M168 142l75-45 30 6 36-15 39 21 14-7 56 35-49-21-4 11-26-13 12 18-38-18-12-14-63 29 13-20Z"
-      />
+      <g className="cloud-peaks">
+        <path
+          fill="#738da5"
+          d="M0 135l68 34 64-20 20 3 91-55 30 6 36-15 39 21 14-7 89 55 116 21 101-55 52 16v370H0Z"
+        />
+        <path
+          fill="#e5e3da"
+          d="M168 142l75-45 30 6 36-15 39 21 14-7 56 35-49-21-4 11-26-13 12 18-38-18-12-14-63 29 13-20Z"
+        />
+      </g>
       <path
         fill="#526e84"
         d="M0 107l40 12 16 14 27 5 40 30 36 5 8 10 121 24 50-10 139-13 91-34 26-1 126-48v399H0Z"
@@ -127,7 +129,7 @@ export default function CloudSection() {
 
 export function CloudWindow() {
   return (
-    <div className="relative isolate flex min-h-[390px] items-end justify-center overflow-clip rounded-2xl px-[6%] pt-36 sm:min-h-[460px]">
+    <div className="cloud-landscape relative isolate flex min-h-[390px] items-end justify-center overflow-clip rounded-2xl px-[6%] pt-36 sm:min-h-[460px]">
       <DesktopWallpaperBackground />
       <div className="cloud-window relative w-full max-w-[510px] overflow-hidden rounded-t-xl border border-b-0 border-white/20 bg-[#0c0c0e] text-sm shadow-2xl">
         <div className="flex items-center gap-1.5 border-b border-white/10 bg-zinc-900 px-4 py-2">

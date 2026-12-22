@@ -138,13 +138,14 @@ function HarnessBoard({
         />
       </defs>
       <path d="M0 0H780V390H0Z" fill="url(#board-traces)" />
-      {board.map((item) => {
+      {board.map((item, index) => {
         const selected = item === active;
         return (
           <g
             key={item.name}
+            style={{ "--drop": `${index * 4}vh` } as React.CSSProperties}
             transform={`translate(${item.x} ${item.y})`}
-            className="harness-key group cursor-pointer"
+            className="group cursor-pointer"
             onClick={() => choose(item)}
           >
             <use
@@ -156,7 +157,7 @@ function HarnessBoard({
             />
             <use href="#cap" y="23" fill={selected ? "#598fff" : "#25272b"} />
             <g
-              className="motion-safe:transition-transform motion-safe:duration-300"
+              className="harness-key motion-safe:transition-transform motion-safe:duration-300"
               style={{ transform: selected ? "translateY(-14px)" : undefined }}
             >
               <path

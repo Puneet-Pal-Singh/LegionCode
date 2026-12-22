@@ -1,13 +1,20 @@
 /* The static layout is also the reduced-motion and unsupported-browser view. */
 @media (prefers-reduced-motion: no-preference) {
   @supports (animation-timeline: view()) and (animation-range: cover 10vh cover 50vh) {
-    /* Settle the demo at native size before it reaches the navigation. */
+    .landing h1 {
+      transform-origin: bottom;
+      animation: recede-title linear backwards;
+      animation-timeline: scroll(root);
+      animation-range: 0 20rem;
+    }
+
+    /* Stop transforming before the demo reaches the nav so text stays sharp. */
     @media (min-width: 64rem) {
       .landing #workspace > div {
         transform-origin: top;
-        animation: open-workspace linear backwards;
+        animation: open-workspace ease-out backwards;
         animation-timeline: scroll(root);
-        animation-range: 0 22rem;
+        animation-range: 0 19rem;
       }
     }
 
@@ -15,31 +22,32 @@
       view-timeline-name: --board;
     }
 
+    /* Keep sockets in place and let each key settle on its own spring. */
     .landing .harness-key {
-      animation: seat-key ease-out both;
+      animation: seat-key ease-in-out both;
       animation-timeline: --board;
-      animation-range: cover 4vh cover 27vh;
+      animation-range: cover calc(5vh + var(--drop)) cover calc(28vh + var(--drop));
     }
 
-    /* The board paints its three rows back to front. */
-    .landing .harness-key:nth-of-type(n + 4) {
-      animation-range: cover 13vh cover 36vh;
+    .landing #cloud .cloud-landscape {
+      view-timeline-name: --landscape;
     }
 
-    .landing .harness-key:nth-of-type(n + 6) {
-      animation-range: cover 22vh cover 45vh;
+    .landing #cloud .cloud-sun,
+    .landing #cloud .cloud-peaks {
+      animation: sunrise linear both;
+      animation-timeline: --landscape;
+      animation-range: cover 8% cover 66%;
+    }
+
+    .landing #cloud .cloud-peaks {
+      --depth: 24px;
     }
 
     .landing #cloud .cloud-window {
       animation: lift-window ease-out both;
-      animation-timeline: view();
-      animation-range: cover 0vh cover 35vh;
-    }
-
-    .landing #byok li > * {
-      animation: rise-into-view ease-out both;
-      animation-timeline: view();
-      animation-range: cover 0vh cover 19vh;
+      animation-timeline: --landscape;
+      animation-range: cover 9% cover 38%;
     }
 
     .landing #worktrees figure {
@@ -74,18 +82,30 @@
   }
 }
 
+@keyframes recede-title {
+  from { scale: 1; opacity: 1; }
+  to { scale: .82; opacity: .15; }
+}
+
 @keyframes open-workspace {
-  from { transform: perspective(1800px) rotateX(5deg) scale(.95); }
-  to { transform: perspective(1800px) rotateX(0) scale(1); }
+  from { transform: perspective(1600px) rotateX(9deg) scale(.94); }
+  to { transform: none; }
 }
 
 @keyframes seat-key {
-  from { translate: 0 -52px; opacity: .12; }
-  to { translate: 0 0; opacity: 1; }
+  0% { translate: 0 -68px; opacity: 0; visibility: hidden; }
+  45% { opacity: 1; visibility: visible; }
+  78% { translate: 0 4px; }
+  100% { translate: 0 0; }
+}
+
+@keyframes sunrise {
+  from { translate: 0 var(--depth, 95px); }
+  to { translate: 0 0; }
 }
 
 @keyframes lift-window {
-  from { translate: 0 40%; }
+  from { translate: 0 24%; }
   to { translate: 0 0; }
 }
 
