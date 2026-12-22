@@ -36,11 +36,11 @@ const questions = [
 export default function ProductTour() {
   return (
     <div className="mx-auto max-w-[1376px] px-5 sm:px-8">
-      <Worktrees />
       <Harnesses />
       <CloudSection />
       <ByokSection />
       <WorkflowSteps />
+      <Worktrees />
       <Security />
       <section className="grid gap-10 py-16 lg:grid-cols-[1fr_2fr] lg:gap-14 lg:py-28">
         <h2 className="text-4xl font-medium leading-[1.05] tracking-[-0.05em] text-white sm:text-5xl">

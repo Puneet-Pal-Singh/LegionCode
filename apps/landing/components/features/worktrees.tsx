@@ -9,13 +9,13 @@ const branches = [
   },
   {
     name: "main",
-    label: "Your checkout",
+    label: "Your editor",
     color: "#d4d4d8",
     commits: [60, 160, 260],
   },
   {
     name: "fix/reconnect",
-    label: "Reconnect fix",
+    label: "Connection fix",
     color: "#bca5ff",
     commits: [260],
   },
@@ -25,9 +25,12 @@ function BranchGraph() {
   return (
     <figure
       aria-label="Two agent worktrees branching off your main checkout"
-      className="flex items-stretch gap-3 sm:gap-6"
+      className="flex items-stretch gap-5 sm:gap-8"
     >
-      <svg aria-hidden="true" className="h-48 w-0 min-w-0 flex-1 sm:h-60">
+      <svg
+        aria-hidden="true"
+        className="h-48 w-0 min-w-0 flex-1 overflow-visible sm:h-60"
+      >
         <defs>
           <pattern
             id="commit-grid"
@@ -45,13 +48,13 @@ function BranchGraph() {
           strokeWidth="2"
           fill="none"
         >
-          <path d="M0 120H365" stroke="#71717a" />
+          <path d="M0 120H380" stroke="#71717a" />
           <path
-            d="M60 120C120 120 100 40 160 40H365"
+            d="M60 120C120 120 100 40 160 40H380"
             stroke={branches[0].color}
           />
           <path
-            d="M160 120C220 120 200 200 260 200H365"
+            d="M160 120C220 120 200 200 260 200H380"
             stroke={branches[2].color}
           />
         </svg>
@@ -67,12 +70,12 @@ function BranchGraph() {
             {commits.map((x) => (
               <circle key={x} cx={`${x / 3.8}%`} r="5" fill="black" />
             ))}
-            <circle cx="96%" r="7" fill="black" />
-            <circle cx="96%" r="3" fill={color} stroke="none" />
+            <circle cx="100%" r="7" fill="black" />
+            <circle cx="100%" r="3" fill={color} stroke="none" />
           </g>
         ))}
       </svg>
-      <figcaption className="grid w-[43%] grid-rows-3">
+      <figcaption className="grid w-32 shrink-0 grid-rows-3 sm:w-44">
         {branches.map(({ name, label, color }) => (
           <div
             key={name}
@@ -98,24 +101,24 @@ export default function Worktrees() {
   return (
     <section
       id="worktrees"
-      className="grid grid-cols-1 scroll-mt-16 items-center gap-10 border-b border-white/10 py-16 lg:grid-cols-[1fr_1.28fr] lg:gap-20 lg:py-24"
+      className="grid grid-cols-1 scroll-mt-16 items-center gap-8 border-t border-white/10 py-16 lg:grid-cols-2 lg:gap-14 lg:py-24"
     >
       <div>
         <h2 className="text-balance text-4xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
           Isolated Git worktrees
         </h2>
         <p className="mt-5 max-w-lg text-lg leading-relaxed text-zinc-400">
-          Keep your editor on{" "}
-          <code className="font-mono text-base text-zinc-200">main</code> while
-          one agent builds a feature and another fixes a bug. Pick a linked
-          worktree for each chat on your Mac. Each agent gets its own files and
-          diff, so you never have to stash your changes to switch tasks.
+          Have one agent build the traffic explorer while another fixes a
+          connection bug. Each works on its own branch in a separate folder,
+          leaving your edits on{" "}
+          <code className="font-mono text-base text-zinc-200">main</code>{" "}
+          untouched.
         </p>
         <a
           className="mt-6 inline-flex items-center gap-1 text-sm text-white hover:underline"
           href="/docs/parallel-tasks/#use-git-worktrees-on-your-mac"
         >
-          Set up worktrees <ArrowUpRight size={15} />
+          Set up worktrees on your Mac <ArrowUpRight size={15} />
         </a>
       </div>
       <BranchGraph />
