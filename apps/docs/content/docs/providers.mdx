@@ -15,7 +15,9 @@ toc:
 
 ## Connect a coding agent
 
-A coding harness manages the agent’s tools and execution loop. A provider supplies the model. For example, Claude Code is a harness and Anthropic is a provider.
+**LegionCode has a built-in harness.** Connect a [model provider](#supported-providers) and pick a model in the composer. LegionCode reads the files it needs, edits your project and runs commands under your [permission settings](/docs/permissions/). You can [steer it as it works](/docs/runs/) and [review the patch](/docs/review/) in the same chat.
+
+If you already use a coding agent, you can connect its harness instead. For example, Claude Code runs the tools and Anthropic supplies the model.
 
 Open **Settings → Coding agents** to see the connections in your build. The Desktop development build includes the options below. Pi, Cursor and Amp appear in the [website demo](/#integrations). If your harness is missing, [connect a model provider directly](#supported-providers).
 

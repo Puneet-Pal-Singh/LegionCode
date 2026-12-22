@@ -1,14 +1,12 @@
 import React from "react";
 
-interface LegionCodeMarkProps {
-  className?: string;
-}
-
 export default function LegionCodeMark({
   className = "h-7 w-7",
-}: LegionCodeMarkProps) {
+  ...props
+}: React.SVGProps<SVGSVGElement>) {
   return (
     <svg
+      {...props}
       aria-hidden="true"
       className={className}
       viewBox="2800 2850 6900 6900"
