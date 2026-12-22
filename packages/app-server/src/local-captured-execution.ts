@@ -322,6 +322,9 @@ export function createLocalCapturedExecutionCapability(
         ] as const;
         const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : []), ...(search ? [search] : [])];
         const worker: LocalQuiescentWorker = {
+          // The writer lease pins this checkout throughout the turn. Reads
+          // use separate descriptor-scoped helpers and never request approval.
+          leasedFileReads: true,
           // The existing executor's tracked wrapper forwards provider results;
           // these adapters never add a second tracker or lifecycle producer.
           executeTool(
