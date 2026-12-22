@@ -1,4 +1,4 @@
-import { ArrowUpRight, Monitor, Cloud, GitPullRequest, Laptop } from "lucide-react";
+import { ArrowUpRight, Monitor, Cloud, GitPullRequest, Laptop, LockKeyhole } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { SignInProvider } from "@repo/shared-types";
 import { CloudMotion } from "./CloudMotion.js";
@@ -10,8 +10,9 @@ function Download() {
     Download Desktop <ArrowUpRight size={14} /></a>;
 }
 
-export function Welcome({ desktop, busy, error, retry, login }: {
+export function Welcome({ desktop, busy, error, retry, login, resume }: {
   desktop?: boolean;
+  resume?: () => void;
   busy: boolean;
   error?: string | null;
   retry: () => void;
@@ -32,6 +33,10 @@ export function Welcome({ desktop, busy, error, retry, login }: {
               {desktop ? "Welcome to LegionCode" : "Sign in to LegionCode"}
             </h1>
 
+            {resume && <button type="button" className="sign-in__provider" disabled={busy} onClick={resume}>
+              <LockKeyhole size={20} aria-hidden="true" />
+              Continue with saved session
+            </button>}
             <button
               type="button"
               disabled={busy}

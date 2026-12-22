@@ -11,7 +11,17 @@ type Account = NonNullable<HostedAccountSnapshot["account"]>;
 const root = () => realpathSync(app.getPath("userData"));
 const offlinePath = () => join(root(), "offline-" + DESKTOP_HOSTED_TARGET.target + ".bin");
 
+// Only a hint for the welcome screen. Never infer identity from files on disk.
+export function hasSavedSession() {
+  const partition = DESKTOP_HOSTED_TARGET.partition.slice("persist:".length);
+  return existsSync(offlinePath()) ||
+    existsSync(join(app.getPath("sessionData"), "Partitions", partition, "Cookies"));
+}
+
+let savedSnapshot: string | undefined;
+
 export function forgetOfflineAccount() {
+  savedSnapshot = undefined;
   rmSync(offlinePath(), { force: true });
 }
 
@@ -22,16 +32,19 @@ function hasProtectedStorage() {
 
 export function rememberOfflineAccount(account: Account) {
   const path = offlinePath();
+  const snapshot = JSON.stringify({
+    ...account, cloudAccess: false, githubScopes: [], commitIdentity: undefined,
+  });
+  if (snapshot === savedSnapshot && existsSync(path)) return;
   if (!hasProtectedStorage()) {
     forgetOfflineAccount();
     return;
   }
-  const encrypted = safeStorage.encryptString(JSON.stringify({
-    ...account, cloudAccess: false, githubScopes: [], commitIdentity: undefined,
-  }));
+  const encrypted = safeStorage.encryptString(snapshot);
   const temporary = path + "." + crypto.randomUUID();
   writeFileSync(temporary, encrypted, { mode: 0o600, flag: "wx" });
   renameSync(temporary, path);
+  savedSnapshot = snapshot;
 }
 
 export function offlineAccount() {

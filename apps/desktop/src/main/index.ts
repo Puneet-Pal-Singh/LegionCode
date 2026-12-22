@@ -345,7 +345,8 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
   if (openingProfile) return openingProfile;
   const controller = hostedAccount;
   const operation = async (): Promise<HostedAccountSnapshot> => {
-    const result = command.operation === "status" ? await controller.status()
+    const result = command.operation === "status" || command.operation === "resume"
+      ? await controller.status(command.operation)
       : command.operation === "delete-account" ? await controller.disconnect(command)
       : command.operation === "disconnect" ? await controller.disconnect()
       : await controller.connect(parent, command.operation);
@@ -861,6 +862,16 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
     profileDirectory(), localAppServer, new LocalPublicationCredentials(hostedAccount),
   );
   providerCredentialStore = new DesktopProviderCredentialStore(profileDirectory());
+  // Older installs can exceed the new budget. Trim only disposable Chromium
+  // caches, off the launch path. Cookies and browser storage stay intact.
+  const rendererSession = session.defaultSession;
+  void rendererSession.getCacheSize().then(async (size) => {
+    if (size <= diskCacheBytes * 2 || isQuitting) return;
+    await Promise.all([
+      rendererSession.clearCache(),
+      rendererSession.clearCodeCaches({ urls: [] }),
+    ]);
+  }).catch(() => console.warn("Could not trim desktop renderer caches"));
   const appData = realpathSync(app.getPath("appData"));
   let nativeWriterFenceDirectory: string | undefined;
   if (process.platform === "darwin") {
@@ -925,16 +936,6 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
 
 desktopStartup = app.whenReady().then(async () => {
   if (!isPrimaryInstance) return;
-  // Older installs can exceed the new budget. Trim only disposable Chromium
-  // caches, off the launch path. Cookies and browser storage stay intact.
-  const rendererSession = session.defaultSession;
-  void rendererSession.getCacheSize().then(async (size) => {
-    if (size <= diskCacheBytes * 2 || isQuitting) return;
-    await Promise.all([
-      rendererSession.clearCache(),
-      rendererSession.clearCodeCaches({ urls: [] }),
-    ]);
-  }).catch(() => console.warn("Could not trim desktop renderer caches"));
   hostedAccount = new DesktopHostedAccount();
   hostedAppServer = new DesktopHostedAppServer(hostedAccount);
   const folder = requestedWorkspace(process.argv);
