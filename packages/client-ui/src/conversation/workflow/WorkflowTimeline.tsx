@@ -444,8 +444,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
               "truncate",
               item.status === "active" && "turn-lifecycle-shimmer",
             )}>
-              {edited && expanded ? item.editChange === "created" ? "Created file" : "Edited file"
-                : file ? <>
+              {file ? <>
                   {label.slice(0, -file.length)}
                   <span ref={filename} onMouseEnter={() => setShowPath(true)} onMouseLeave={() => setShowPath(false)}
                     className="underline decoration-1 decoration-dotted decoration-zinc-500/60 underline-offset-2 hover:decoration-zinc-400">
@@ -455,10 +454,10 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
                 </>
                 : label}
             </span>
-            {grouped && <span className="ml-2 shrink-0 text-[length:var(--lc-text-meta)] tabular-nums text-zinc-500">
-              {operations.length} {edited ? "changes" : "reads"}
+            {grouped && !edited && <span className="ml-2 shrink-0 text-[length:var(--lc-text-meta)] tabular-nums text-zinc-500">
+              {operations.length} reads
             </span>}
-            {edited && !expanded && !grouped && <EditCounts item={item} />}
+            {edited && !expanded && <EditCounts operations={operations} />}
             {item.status === "declined" ||
             item.status === "interrupted" ? (
               <span className="ml-2 shrink-0">{item.status}</span>
@@ -489,7 +488,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
           </div>
         )}
       </div>
-      {expanded && edited && operations.map(operation => <InlineEditPreview key={operation.itemId} item={operation} />)}
+      {expanded && edited && <InlineEditPreview operations={operations} />}
       {expanded && grouped && !edited && <ReadRanges items={operations} onArtifactOpen={onArtifactOpen} />}
       {expanded && item.webSearchResults && (
         <WebSearchSources results={item.webSearchResults} />
