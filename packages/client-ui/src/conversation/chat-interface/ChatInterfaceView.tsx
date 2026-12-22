@@ -15,6 +15,7 @@ import { conversationDateMarkers } from "./conversationDateMarkers.js";
 import { Fragment, forwardRef, useEffect, useMemo, useState, type ReactNode } from "react";
 import { warmMarkdown } from "../../DeferredMarkdown.js";
 import {
+  ConversationNoticeMarker,
   ConversationTimeMarker,
   ConversationTerminalMarker,
 } from "../workflow/ConversationMarker.js";
@@ -30,6 +31,7 @@ import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { EditArtifactIdentity } from "@repo/shared-types";
 import type { LifecycleProjection } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "./LifecycleTerminalViewModel.js";
+import { workspaceSnapshotNotice } from "./workspace-snapshot-status.js";
 import {
   useCompletedTurnReview,
   type CompletedTurnReview,
@@ -78,6 +80,7 @@ export interface ChatInterfaceViewProps {
     onRetry: () => void;
   } | null;
   canStopPendingTurn?: boolean;
+  composerShowsResumeNotice?: boolean;
   renderComposer: (layout: "docked" | "hero") => ReactNode;
   debugPanel?: ReactNode;
   resolveHydratedImageSource: ChatMessageProps["resolveHydratedImageSource"];
@@ -377,6 +380,9 @@ function TurnWorkflowEntry({
     : null;
   const isCurrentTurn = props.lifecycleProjection?.turnId === turnId;
   const terminal = entry.projection.terminal;
+  // Web can already expose the current interruption next to its resume control.
+  const snapshotNotice = isCurrentTurn && props.composerShowsResumeNotice && terminal?.state === "interrupted"
+    ? null : workspaceSnapshotNotice(entry.projection);
   const terminalViewModel = useMemo(
     () => buildLifecycleTerminalViewModel(entry.projection),
     [entry.projection],
@@ -482,6 +488,7 @@ function TurnWorkflowEntry({
             hookAudits={entry.projection.hookAudits}
             metadata={metadata}
           />
+          {snapshotNotice ? <ConversationNoticeMarker message={snapshotNotice} /> : null}
         </div>
       ) : null}
     </section>
