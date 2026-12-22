@@ -10,7 +10,7 @@ import {
   FileDiff,
 } from "lucide-react";
 import { useState } from "react";
-import type { DemoTask } from "./mock-tasks";
+import type { DemoTask, RunStatus } from "./mock-tasks";
 import TrafficPreview from "./traffic-preview";
 
 const tabs = { Browser: Globe, Changes: FileDiff, Terminal };
@@ -41,6 +41,7 @@ function Source({ line }: { line: string }) {
 
 export default function ReviewPanel({
   task,
+  status,
   panel,
   open,
   selected,
@@ -48,6 +49,7 @@ export default function ReviewPanel({
   setCollapsed,
 }: {
   task: DemoTask;
+  status: RunStatus;
   panel: Panel;
   open: (tab: Panel) => void;
   selected: string;
@@ -87,20 +89,33 @@ export default function ReviewPanel({
           <p className="text-zinc-400">
             {task.project} / {task.branch}
           </p>
-          <p>
-            <span className="text-emerald-400">❯ </span>
-            {task.command}
-          </p>
-          <pre className="my-4 whitespace-pre-wrap text-zinc-300">
-            {task.output.join("\n")}
-          </pre>
-          <p className="text-zinc-400">Process exited with code 0</p>
+          {status === "Ready for review" ? (
+            <>
+              <p>
+                <span className="text-emerald-400">❯ </span>
+                {task.command}
+              </p>
+              <pre className="my-4 whitespace-pre-wrap text-zinc-300">
+                {task.output.join("\n")}
+              </pre>
+              <p className="text-zinc-400">Process exited with code 0</p>
+            </>
+          ) : (
+            <p>
+              {status === "Running"
+                ? "$ " + task.command + " …"
+                : status === "Stopped"
+                  ? "Command declined."
+                  : "Waiting for approval."}
+            </p>
+          )}
         </div>
       )}
       {panel === "Changes" && (
         <div key={selected} className="min-h-0 overflow-auto">
           <div className="flex items-center gap-2 p-3 text-xs text-zinc-400">
-            Last turn <Counts lines={Object.values(task.files).flat()} />
+            {status === "Ready for review" ? "Last turn" : "Working changes"}{" "}
+            <Counts lines={Object.values(task.files).flat()} />
             <button
               className="ml-auto rounded p-1 hover:text-white aria-pressed:bg-white/10"
               aria-label="Unified diff"

@@ -6,15 +6,20 @@ import {
   Search,
   SquarePen,
 } from "lucide-react";
-import { tasks } from "./mock-tasks";
+import Image from "next/image";
+import LegionCodeMark from "../logo/legioncode-mark";
+import { statusStyles } from "./run-status";
+import { tasks, type RunStatus } from "./mock-tasks";
 
 export default function LeftSidebar({
   active,
+  statuses,
   select,
   back,
   forward,
 }: {
   active: number;
+  statuses: RunStatus[];
   select: (n: number) => void;
   back?: () => void;
   forward?: () => void;
@@ -73,20 +78,43 @@ export default function LeftSidebar({
             .filter((t) => t.project === project)
             .map((t) => {
               const index = tasks.indexOf(t);
+              const status = statuses[index];
+              const { Icon, color } = statusStyles[status];
               return (
                 <button
                   key={index}
                   onClick={() => select(index)}
                   aria-pressed={active === index}
-                  className="flex w-full items-center gap-2 rounded-lg py-2.5 pr-2 pl-4 text-left text-[13px] text-zinc-400 hover:bg-white/5 aria-pressed:bg-white/10 aria-pressed:text-white"
+                  className="flex w-full items-center gap-2 rounded-lg py-2.5 px-2 text-left text-[13px] text-zinc-400 hover:bg-white/5 aria-pressed:bg-white/10 aria-pressed:text-white"
                 >
-                  <span className="truncate">{t.title}</span>
-                  {t.location === "Cloud" && (
-                    <Cloud aria-label="Cloud" size={13} className="shrink-0" />
+                  {t.agent === "LegionCode" ? (
+                    <LegionCodeMark className="size-[17px] shrink-0 text-zinc-100" />
+                  ) : (
+                    <Image
+                      alt=""
+                      width={17}
+                      height={17}
+                      unoptimized
+                      className="shrink-0"
+                      src={`/brands/${t.agent.toLowerCase().replace(" ", "")}.svg`}
+                    />
                   )}
-                  <span className="ml-auto text-[11px] text-zinc-500">
-                    {t.time.split(" ")[0]}
+                  <span className="min-w-0">
+                    <span className="block truncate">{t.title}</span>
+                    <span className="mt-1 flex items-center gap-1 text-[11px] text-zinc-400">
+                      {t.agent}
+                      <span className="mx-0.5 text-zinc-600">·</span>
+                      <Icon size={12} className={color} />
+                      {status}
+                    </span>
                   </span>
+                  {t.location === "Cloud" && (
+                    <Cloud
+                      aria-label="Cloud"
+                      size={13}
+                      className="ml-auto shrink-0"
+                    />
+                  )}
                 </button>
               );
             })}

@@ -8,11 +8,14 @@ import {
 import WorkspaceMenu from "./workspace-menu";
 import DemoComposer from "./demo-composer";
 import { useState, useEffect, useRef } from "react";
-import type { DemoTask } from "./mock-tasks";
+import { RunStatusPanel } from "./run-status";
+import type { DemoTask, RunStatus } from "./mock-tasks";
 import { Counts, type Panel } from "./review-panel";
 
 interface Props {
   task: DemoTask;
+  status: RunStatus;
+  updateStatus: (next: RunStatus) => void;
   select: (index: number) => void;
   open: (tab: Panel, file?: string) => void;
   toggleLeft: () => void;
@@ -21,6 +24,8 @@ interface Props {
 
 export default function AgentChatPanel({
   task,
+  status,
+  updateStatus,
   select,
   open,
   toggleLeft,
@@ -62,53 +67,62 @@ export default function AgentChatPanel({
         <p className="ml-auto w-fit max-w-[90%] rounded-2xl rounded-br-md bg-[#202022] px-4 py-2.5 text-zinc-100">
           {task.prompt}
         </p>
-        <details className="group text-[13px] text-zinc-400">
-          <summary className="flex cursor-pointer items-center gap-1 hover:text-white">
-            Worked for {task.time}{" "}
-            <ChevronRight className="group-open:rotate-90" size={14} />
-          </summary>
-          <div className="mt-3 ml-1 space-y-2 border-l border-white/10 pl-4">
-            {files.map(([file]) => (
+        <RunStatusPanel
+          task={task}
+          status={status}
+          updateStatus={updateStatus}
+        />
+        {status === "Ready for review" && (
+          <>
+            <details className="group text-[13px] text-zinc-400">
+              <summary className="flex cursor-pointer items-center gap-1 hover:text-white">
+                Worked for {task.time}{" "}
+                <ChevronRight className="group-open:rotate-90" size={14} />
+              </summary>
+              <div className="mt-3 ml-1 space-y-2 border-l border-white/10 pl-4">
+                {files.map(([file]) => (
+                  <button
+                    key={file}
+                    onClick={() => open("Changes", file)}
+                    className="block text-left hover:text-white"
+                  >
+                    Edited {file}
+                  </button>
+                ))}
+                <button
+                  onClick={() => open("Terminal")}
+                  className="flex items-center gap-2 hover:text-white"
+                >
+                  <Terminal size={14} />
+                  {task.command}
+                </button>
+              </div>
+            </details>
+            <p>{task.summary}</p>
+            <div className="overflow-hidden rounded-xl border border-white/10 text-[13px]">
               <button
-                key={file}
-                onClick={() => open("Changes", file)}
-                className="block text-left hover:text-white"
+                onClick={() => open("Changes")}
+                className="flex w-full items-center gap-2 bg-white/[0.04] px-3 py-2.5 hover:bg-white/10"
               >
-                Edited {file}
+                {files.length} {files.length === 1 ? "file" : "files"} changed{" "}
+                <Counts lines={Object.values(task.files).flat()} />
+                <span className="ml-auto">Review</span>
+                <ChevronRight size={14} />
               </button>
-            ))}
-            <button
-              onClick={() => open("Terminal")}
-              className="flex items-center gap-2 hover:text-white"
-            >
-              <Terminal size={14} />
-              {task.command}
-            </button>
-          </div>
-        </details>
-        <p>{task.summary}</p>
-        <div className="overflow-hidden rounded-xl border border-white/10 text-[13px]">
-          <button
-            onClick={() => open("Changes")}
-            className="flex w-full items-center gap-2 bg-white/[0.04] px-3 py-2.5 hover:bg-white/10"
-          >
-            {files.length} {files.length === 1 ? "file" : "files"} changed{" "}
-            <Counts lines={Object.values(task.files).flat()} />
-            <span className="ml-auto">Review</span>
-            <ChevronRight size={14} />
-          </button>
-          {files.map(([file, lines]) => (
-            <button
-              key={file}
-              onClick={() => open("Changes", file)}
-              className="flex w-full items-center gap-2 border-t border-white/5 px-3 py-2 text-zinc-400 hover:bg-white/5"
-            >
-              <FileCode2 size={14} />
-              <span className="mr-auto truncate">{file}</span>
-              <Counts lines={lines} />
-            </button>
-          ))}
-        </div>
+              {files.map(([file, lines]) => (
+                <button
+                  key={file}
+                  onClick={() => open("Changes", file)}
+                  className="flex w-full items-center gap-2 border-t border-white/5 px-3 py-2 text-zinc-400 hover:bg-white/5"
+                >
+                  <FileCode2 size={14} />
+                  <span className="mr-auto truncate">{file}</span>
+                  <Counts lines={lines} />
+                </button>
+              ))}
+            </div>
+          </>
+        )}
         {question && (
           <div aria-live="polite">
             <p className="break-words rounded-xl bg-white/10 p-3">{question}</p>

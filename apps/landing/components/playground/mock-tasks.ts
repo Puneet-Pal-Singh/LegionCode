@@ -1,7 +1,15 @@
 export const localMachine = "Alex's MacBook Pro";
 
+export type RunStatus =
+  | "Ready for review"
+  | "Needs approval"
+  | "Running"
+  | "Stopped";
+
 export interface DemoTask {
   preview?: boolean;
+  agent: "Codex" | "Claude Code" | "LegionCode" | "Antigravity";
+  initialStatus: RunStatus;
   project: string;
   title: string;
   time: string;
@@ -19,6 +27,8 @@ export const tasks: DemoTask[] = [
     preview: true,
     project: "atlas",
     title: "Regional traffic explorer",
+    agent: "Codex",
+    initialStatus: "Ready for review",
     time: "18m 42s",
     location: localMachine,
     branch: "feat/traffic",
@@ -75,6 +85,8 @@ export const tasks: DemoTask[] = [
   {
     project: "atlas",
     title: "Live incident timeline",
+    agent: "LegionCode",
+    initialStatus: "Running",
     time: "26m 15s",
     location: "Cloud",
     branch: "feat/live-incidents",
@@ -112,6 +124,8 @@ export const tasks: DemoTask[] = [
   {
     project: "atlas",
     title: "Partition audit events",
+    agent: "Claude Code",
+    initialStatus: "Needs approval",
     time: "41m 09s",
     location: "Cloud",
     branch: "db/partition-events",
@@ -149,6 +163,8 @@ export const tasks: DemoTask[] = [
   {
     project: "gateway",
     title: "Regional failover",
+    agent: "Antigravity",
+    initialStatus: "Ready for review",
     time: "32m 18s",
     location: "Cloud",
     branch: "edge/failover",
@@ -179,6 +195,8 @@ export const tasks: DemoTask[] = [
   {
     project: "gateway",
     title: "Webhook delivery ledger",
+    agent: "LegionCode",
+    initialStatus: "Ready for review",
     time: "23m 57s",
     location: localMachine,
     branch: "feat/delivery-ledger",

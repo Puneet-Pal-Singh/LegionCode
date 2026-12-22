@@ -3,6 +3,7 @@ import { Check } from "lucide-react";
 import { useState } from "react";
 import { AiOutlineOpenAI } from "react-icons/ai";
 import { SiClaude, SiDeepseek, SiGooglegemini } from "react-icons/si";
+import type { DemoTask } from "./mock-tasks";
 import DemoPopover from "./demo-popover";
 
 const models = [
@@ -24,8 +25,18 @@ export function ModelLabel({ model = models[0], effort = "Extra High" }) {
   );
 }
 
-export default function ModelPicker() {
-  const [model, setModel] = useState(models[0]);
+export default function ModelPicker({
+  agent = "Codex",
+}: {
+  agent?: DemoTask["agent"];
+}) {
+  const defaults = {
+    Codex: 0,
+    "Claude Code": 1,
+    Antigravity: 2,
+    LegionCode: 3,
+  };
+  const [model, setModel] = useState(models[defaults[agent]]);
   const [effort, setEffort] = useState("Extra High");
 
   return (

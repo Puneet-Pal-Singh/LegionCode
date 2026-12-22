@@ -1,14 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PanelLeft } from "lucide-react";
 import DemoComposer from "./demo-composer";
 import AgentChatPanel from "./agent-chat-panel";
 import LeftSidebar from "./left-sidebar";
 import ReviewPanel, { type Panel } from "./review-panel";
-import { tasks } from "./mock-tasks";
+import { tasks, type RunStatus } from "./mock-tasks";
 
 export default function WorkspacePlayground() {
+  const [session, restart] = useState(0);
+  return <Demo key={session} reset={() => restart(session + 1)} />;
+}
+
+function Demo({ reset }: { reset: () => void }) {
   const [history, setHistory] = useState([0]);
   const [position, setPosition] = useState(0);
   const active = history[position];
@@ -18,7 +23,36 @@ export default function WorkspacePlayground() {
   const [left, setLeft] = useState(true);
   const [right, setRight] = useState(true);
   const [mobile, setMobile] = useState("Chat");
+  const [statuses, setStatuses] = useState(() =>
+    tasks.map((t) => t.initialStatus),
+  );
+  const status = statuses[active];
   const task = tasks[active];
+  // Once opened, the sample checks finish even if another chat is selected.
+  const timers = useRef(new Map<number, number>());
+  useEffect(() => {
+    const running = timers.current;
+    return () => {
+      running.forEach((id) => window.clearTimeout(id));
+      running.clear();
+    };
+  }, []);
+  useEffect(() => {
+    if (status !== "Running" || timers.current.has(active)) return;
+    timers.current.set(
+      active,
+      window.setTimeout(() => {
+        timers.current.delete(active);
+        setStatuses((current) =>
+          current.map((s, i) => (i === active ? "Ready for review" : s)),
+        );
+      }, 4200),
+    );
+  }, [active, status]);
+
+  function updateStatus(next: RunStatus) {
+    setStatuses((current) => current.map((s, i) => (i === active ? next : s)));
+  }
   function select(index: number) {
     if (index !== active) {
       setHistory([...history.slice(0, position + 1), index]);
@@ -72,6 +106,7 @@ export default function WorkspacePlayground() {
           >
             <LeftSidebar
               active={active}
+              statuses={statuses}
               select={select}
               back={position > 0 ? () => navigate(position - 1) : undefined}
               forward={
@@ -88,6 +123,8 @@ export default function WorkspacePlayground() {
               <AgentChatPanel
                 key={active}
                 task={task}
+                status={status}
+                updateStatus={updateStatus}
                 open={open}
                 select={select}
                 toggleLeft={() => setLeft(!left)}
@@ -115,6 +152,7 @@ export default function WorkspacePlayground() {
               <ReviewPanel
                 key={active}
                 task={task}
+                status={status}
                 panel={panel}
                 selected={file}
                 collapsed={collapsed}
@@ -124,6 +162,29 @@ export default function WorkspacePlayground() {
             </div>
           )}
         </div>
+      </div>
+      <div className="mx-auto mt-5 flex flex-wrap items-center justify-center gap-x-5 gap-y-3 text-[13px] text-zinc-400">
+        <span className="text-zinc-500">Interactive demo</span>
+        {tasks.slice(0, 3).map((item, index) => (
+          <button
+            key={item.branch}
+            onClick={() => select(index)}
+            className="cursor-pointer hover:text-white aria-pressed:text-white"
+            aria-pressed={index === active}
+          >
+            {index === 0
+              ? "Explore the app"
+              : index === 1
+                ? "Follow a Cloud run"
+                : "Review a command"}
+          </button>
+        ))}
+        <button
+          className="cursor-pointer text-zinc-500 hover:text-white"
+          onClick={reset}
+        >
+          Restart demo
+        </button>
       </div>
     </section>
   );

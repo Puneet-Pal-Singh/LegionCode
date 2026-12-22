@@ -233,7 +233,7 @@ export default function DemoComposer({
             </Picker>
           </div>
           <div className="ml-auto flex min-w-0 items-center justify-end gap-2 @max-[290px]:gap-1 @min-[490px]:gap-3">
-            <ModelPicker />
+            <ModelPicker agent={task?.agent} />
             {task && (
               <svg
                 className="hidden size-4 shrink-0 @min-[370px]:block"
@@ -303,7 +303,19 @@ export default function DemoComposer({
           <span className="ml-auto inline-flex items-center gap-1.5">
             <GitBranch size={14} />
             {task ? (
-              branch
+              <Picker
+                label="Switch branch and sample chat"
+                choices={candidates.map((item) => item.branch)}
+                value={branch}
+                onChange={(next) =>
+                  select(
+                    tasks.findIndex(
+                      (item) =>
+                        item.project === project && item.branch === next,
+                    ),
+                  )
+                }
+              />
             ) : (
               <Picker
                 label="Branch"
