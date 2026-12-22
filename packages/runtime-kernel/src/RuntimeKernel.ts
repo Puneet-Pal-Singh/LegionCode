@@ -53,6 +53,7 @@ import {
 import { WorkspaceCoordinator } from "./WorkspaceCoordinator.js";
 
 const DEFAULT_MAX_TOOL_CALLS = 32;
+const MAX_CONCURRENT_FILE_READS = 4;
 const systemClock: RuntimeKernelClock = { now: () => new Date().toISOString() };
 
 export interface RuntimeKernelDependencies {
@@ -874,6 +875,39 @@ export class RuntimeKernel {
       const toolScope = workspace ?? prepared.folderReadScope;
       if (!toolScope) {
         throw new RuntimeKernelError("tool_policy_denied", "Select a project before using repository tools.");
+      }
+      const { worker, provider } = this.requireNativePorts();
+      const firstPath = step.content.input.path;
+      if (workspace && worker.leasedFileReads && !this.dependencies.hooks &&
+          step.content.toolName === "read_file" && step.content.callBatchId &&
+          typeof firstPath === "string" && firstPath) {
+        // Reserve a contiguous window before dispatch. Drain every sibling via
+        // the normal provider so cost, cancellation and identity checks still run.
+        const reads = [step];
+        const paths = new Set([firstPath]);
+        while (reads.length < MAX_CONCURRENT_FILE_READS && toolCallCount + 1 < this.maxToolCalls &&
+               !prepared.lifecycle.hasPendingThreadInputs()) {
+          const path = provider.queuedFileReadPath?.();
+          if (!path || paths.has(path)) break;
+          const next = await provider.generateNext(providerInput);
+          prepared.executionSignal.throwIfAborted();
+          if (next.kind !== "tool_call" || next.content.toolName !== "read_file" ||
+              next.content.input.path !== path || next.content.callBatchId !== step.content.callBatchId ||
+              next.userInput || next.commentary || next.reasoning || next.usage ||
+              dispatched.has(next.content.toolCallId)) {
+            throw new RuntimeKernelError("invalid_tool_input", "Invalid queued file read");
+          }
+          paths.add(path);
+          dispatched.add(next.content.toolCallId);
+          reads.push(next);
+          toolCallCount += 1;
+        }
+        if (reads.length > 1) {
+          toolResults.push(...await tools.executeFileReads(
+            run, runAttemptId, turn, workspace, reads, prepared.executionSignal,
+          ));
+          continue;
+        }
       }
       toolResults.push(
         await tools.execute(

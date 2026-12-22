@@ -15,6 +15,7 @@ import { isPlanInspectionTool } from "./ports.js";
 import type { RuntimeFolderReadScope, ToolAuthorizationPort, WorkerProtocolPort } from "./ports.js";
 import { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.js";
 import type {
+  ProviderStep,
   WorkerToolApproval,
   ToolAuthorizationResult,
   ToolResult,
@@ -50,6 +51,86 @@ export class ToolExecutionCoordinator {
     private readonly lifecycle: RuntimeLifecycleCoordinator,
   ) {}
 
+  async executeFileReads(
+    run: Run,
+    runAttemptId: RunAttemptId,
+    turn: Turn,
+    workspace: WorkspaceManifest,
+    reads: readonly Extract<ProviderStep, { kind: "tool_call" }>[],
+    signal: AbortSignal,
+  ): Promise<ToolResult[]> {
+    const admitted: Array<{ itemId: ItemId; toolCall: ToolCallItemContent }> = [];
+    for (const [index, { itemId, content }] of reads.entries()) {
+      signal.throwIfAborted();
+      const decision = await this.authorization.authorize({ run, itemId, toolCall: content });
+      if (decision.status !== "authorized" || decision.toolCall.toolName !== "read_file" ||
+          decision.toolCall.toolCallId !== content.toolCallId ||
+          decision.toolCall.input.path !== content.input.path) {
+        // Preserve decisions up to this barrier. Resolve later actions only
+        // after the prompt settles so they can reuse any new grant.
+        const results: ToolResult[] = [];
+        for (const read of admitted) {
+          signal.throwIfAborted();
+          results.push(await this.executeDecision(
+            run, runAttemptId, turn, workspace, read.itemId, read.toolCall,
+            { status: "authorized", toolCall: read.toolCall }, signal,
+          ));
+        }
+        signal.throwIfAborted();
+        results.push(await this.executeDecision(
+          run, runAttemptId, turn, workspace, itemId, content, decision, signal,
+        ));
+        for (const read of reads.slice(index + 1)) {
+          signal.throwIfAborted();
+          results.push(await this.execute(run, runAttemptId, turn, workspace, read.itemId, read.content, signal));
+        }
+        return results;
+      }
+      admitted.push({ itemId, toolCall: decision.toolCall });
+    }
+
+    // Only worker I/O overlaps. Starts and terminal events both retain provider
+    // order, including on replay. Never release the lease on observer failure.
+    for (const { itemId, toolCall } of admitted) {
+      signal.throwIfAborted();
+      await this.startCall(itemId, toolCall);
+    }
+    const siblings = new AbortController();
+    const batchSignal = AbortSignal.any([signal, siblings.signal]);
+    const operations = admitted.map(async ({ toolCall }) => {
+      const output = createLiveToolOutput(this.lifecycle, toolCall.toolCallId, batchSignal);
+      try {
+        const result = await this.callWorker(run, runAttemptId, turn, workspace, toolCall, null, output, batchSignal);
+        if (result.kind === "cancelled") throw new RuntimeKernelError("turn_cancelled", result.reason);
+        if (result.kind === "approval_required")
+          throw new RuntimeKernelError("worker_failed", "Leased read requested unexpected worker-side approval");
+        if (result.kind === "failed" && result.disposition === "terminal") throw this.workerFailure(result.failure);
+        return { result, output };
+      } finally {
+        output.seal();
+      }
+    });
+    try {
+      const settled = await Promise.all(operations);
+      const results: ToolResult[] = [];
+      for (const [index, { result, output }] of settled.entries()) {
+        const { itemId, toolCall } = admitted[index]!;
+        results.push(await this.settleTool(run, itemId, toolCall, result, output, signal));
+      }
+      return results;
+    } catch (error) {
+      siblings.abort();
+      await Promise.allSettled(operations);
+      throw error;
+    }
+  }
+
+  private startCall(itemId: ItemId, call: ToolCallItemContent): Promise<void> {
+    return this.lifecycle.startToolCall(
+      itemId, call.toolCallId, call.toolName, call.input, call.callBatchId, call.display,
+    );
+  }
+
   async execute(
     run: Run,
     runAttemptId: RunAttemptId,
@@ -64,16 +145,22 @@ export class ToolExecutionCoordinator {
       itemId,
       toolCall,
     });
+    return this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
+  }
+
+  private async executeDecision(
+    run: Run,
+    runAttemptId: RunAttemptId,
+    turn: Turn,
+    workspace: WorkspaceManifest | RuntimeFolderReadScope,
+    itemId: ItemId,
+    toolCall: ToolCallItemContent,
+    authorization: ToolAuthorizationResult,
+    signal?: AbortSignal,
+  ): Promise<ToolResult> {
     const canonicalToolCall =
       authorization.status === "rejected" ? toolCall : authorization.toolCall;
-    await this.lifecycle.startToolCall(
-      itemId,
-      canonicalToolCall.toolCallId,
-      canonicalToolCall.toolName,
-      canonicalToolCall.input,
-      canonicalToolCall.callBatchId,
-      canonicalToolCall.display,
-    );
+    await this.startCall(itemId, canonicalToolCall);
     if (authorization.status === "rejected") {
       // No worker ran. Reject this call and let the provider choose a permitted next step.
       const failure = toProtocolError(new RuntimeKernelError(authorization.code, authorization.reason));
@@ -156,6 +243,17 @@ export class ToolExecutionCoordinator {
       // must drain before either success or error reaches terminal handling.
       await liveOutput.drain();
     }
+    return this.settleTool(run, itemId, toolCall, result, liveOutput, signal);
+  }
+
+  private async settleTool(
+    run: Run,
+    itemId: ItemId,
+    toolCall: ToolCallItemContent,
+    result: Extract<WorkerToolResult, { kind: "completed" | "failed" }>,
+    liveOutput: LiveToolOutput,
+    signal?: AbortSignal,
+  ): Promise<ToolResult> {
     if (result.kind === "failed") {
       const failure = toPublicProtocolError(result.failure);
       if (result.disposition === "terminal") {
@@ -178,7 +276,7 @@ export class ToolExecutionCoordinator {
     await this.emitWorkerResultEvents(
       run,
       itemId,
-      authorization.toolCall,
+      toolCall,
       result,
       liveOutput.persistedPrefix(),
       liveOutput.remainingBytes(),
