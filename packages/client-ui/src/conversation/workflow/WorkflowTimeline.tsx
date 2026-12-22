@@ -3,7 +3,7 @@ import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { activityRows } from "./activityRows.js";
 import { WorkflowRequestRow } from "./WorkflowRequestRow.js";
 import { WebSearchSources } from "./WebSearchSources.js";
-import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { memo, useId, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Check,
@@ -147,15 +147,6 @@ function WorkflowSegment({
   segment: ToolActivitySegment;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const followRef = useRef(true);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport || !followRef.current) return;
-    viewport.scrollTop = viewport.scrollHeight;
-  }, [segment.children.length]);
-
   const commentary =
     segment.children.length === 1 && segment.children[0]?.kind === "commentary"
       ? segment.children[0]
@@ -215,18 +206,7 @@ function WorkflowSegment({
             defaultExpanded={false}
           >
             {() => (
-              <div
-                ref={viewportRef}
-                onScroll={(event) => {
-                  const viewport = event.currentTarget;
-                  followRef.current =
-                    viewport.scrollHeight -
-                      viewport.scrollTop -
-                      viewport.clientHeight <
-                    24;
-                }}
-                className="max-h-[60dvh] overflow-y-auto px-1"
-              >
+              <div className="px-1">
                 <ActivityRows items={segment.children} onArtifactOpen={onArtifactOpen} />
               </div>
             )}
