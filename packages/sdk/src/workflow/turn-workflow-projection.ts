@@ -357,11 +357,8 @@ function applyKnownEvent(
       };
     case "assistant_message.delta":
       return {
-        ...appendItemText(
-          projection,
-          requireItemId(event),
-          readTextPayload(readPayload(event)),
-        ),
+        // A delta may consist entirely of a word separator or Markdown indentation.
+        ...appendItemText(projection, requireItemId(event), event.payload.delta ?? readTextPayload(event.payload)),
         phase: "working",
       };
     case "reasoning.summary_delta":
