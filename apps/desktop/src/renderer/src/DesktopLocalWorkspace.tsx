@@ -964,6 +964,12 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     ? localBranchSource(() => appServerClient.listGitComparisonRefs({ workspaceId: branchWorkspace }))
     : null, [appServerClient, branchWorkspace, workspace?.grantedAt, workspace?.branch]);
 
+  const previewComparison = usePreviewComparison(
+    build && environment && active && sdkReady && selectedThread?.status === "active" && workspace?.readiness === "ready" &&
+    selectedThread.workspaceId === workspace.workspaceId && !workspaceUnconfirmed && !projects.intent
+      ? JSON.stringify([cloud.accountKey, workspace.workspaceId, workspace.grantedAt, selectedThread.id]) : null,
+  );
+
   if (!build || !environment) {
     return <ClientShellLoading label="Loading Desktop" />;
   }
@@ -1074,12 +1080,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       />
     );
   };
-
-  const previewComparison = usePreviewComparison(
-    active && sdkReady && selectedThread?.status === "active" && workspace?.readiness === "ready" &&
-    selectedThread.workspaceId === workspace.workspaceId && !workspaceUnconfirmed && !projects.intent
-      ? JSON.stringify([cloud.accountKey, workspace.workspaceId, workspace.grantedAt, selectedThread.id]) : null,
-  );
 
   function closeCompactSidebar(): void {
     if (window.matchMedia("(max-width: 1023px)").matches) setSidebarOpen(false);
