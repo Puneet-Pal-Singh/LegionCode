@@ -25,7 +25,7 @@ function BranchGraph() {
   return (
     <figure
       aria-label="Two agent worktrees branching off your main checkout"
-      className="flex items-stretch gap-5 sm:gap-8"
+      className="flex items-stretch gap-5 sm:gap-7 lg:order-first"
     >
       <svg
         aria-hidden="true"
@@ -38,7 +38,7 @@ function BranchGraph() {
             height="20"
             patternUnits="userSpaceOnUse"
           >
-            <circle cx="10" cy="10" r="1" fill="#252529" />
+            <circle cx="10" cy="10" r="1" fill="#1d1d21" />
           </pattern>
         </defs>
         <rect width="100%" height="100%" fill="url(#commit-grid)" />
@@ -75,17 +75,17 @@ function BranchGraph() {
           </g>
         ))}
       </svg>
-      <figcaption className="grid w-32 shrink-0 grid-rows-3 sm:w-44">
+      <figcaption className="grid w-28 shrink-0 grid-rows-3 sm:w-36">
         {branches.map(({ name, label, color }) => (
           <div
             key={name}
             className="flex flex-col justify-center gap-1 py-2 sm:gap-1.5"
           >
-            <span className="text-sm font-medium tracking-tight text-white sm:text-lg">
+            <span className="text-sm font-medium tracking-tight text-white sm:text-base">
               {label}
             </span>
             <span
-              className="flex items-center gap-1.5 font-mono text-[11px] sm:text-sm"
+              className="flex items-center gap-1.5 font-mono text-[11px] sm:text-[13px]"
               style={{ color }}
             >
               <GitBranch size={14} /> {name}
@@ -101,24 +101,22 @@ export default function Worktrees() {
   return (
     <section
       id="worktrees"
-      className="grid grid-cols-1 scroll-mt-16 items-center gap-8 border-t border-white/10 py-16 lg:grid-cols-2 lg:gap-14 lg:py-24"
+      className="grid scroll-mt-16 items-center gap-10 border-t border-white/10 py-20 lg:grid-cols-[1.25fr_1fr] lg:gap-20 lg:py-32 xl:gap-32"
     >
       <div>
-        <h2 className="text-balance text-4xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
+        <h2 className="text-balance text-3xl font-medium tracking-[-0.045em] text-white sm:text-4xl">
           Isolated Git worktrees
         </h2>
-        <p className="mt-5 max-w-lg text-lg leading-relaxed text-zinc-400">
-          Have one agent build the traffic explorer while another fixes a
-          connection bug. Each works on its own branch in a separate folder,
-          leaving your edits on{" "}
-          <code className="font-mono text-base text-zinc-200">main</code>{" "}
-          untouched.
+        <p className="mt-4 max-w-[42ch] text-pretty leading-relaxed text-zinc-400 sm:text-lg">
+          Give each agent a separate worktree. They can edit the same file on
+          different branches while you keep working on{" "}
+          <code className="font-mono text-base text-zinc-200">main</code>.
         </p>
         <a
           className="mt-6 inline-flex items-center gap-1 text-sm text-white hover:underline"
           href="/docs/parallel-tasks/#use-git-worktrees-on-your-mac"
         >
-          Set up worktrees on your Mac <ArrowUpRight size={15} />
+          Set up Git worktrees <ArrowUpRight size={15} />
         </a>
       </div>
       <BranchGraph />

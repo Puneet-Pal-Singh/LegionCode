@@ -11,7 +11,7 @@ import {
 const steps = [
   {
     title: "Give the agent context",
-    copy: "Start from a branch and attach a trace, a screenshot or the files behind a bug.",
+    copy: "Choose a branch and attach files, screenshots or a stack trace.",
     slug: "parallel-tasks",
     visual: (
       <div className="w-full rounded-2xl border border-white/15 bg-[#101011] p-4">
@@ -34,7 +34,7 @@ const steps = [
   },
   {
     title: "Steer while it runs",
-    copy: "Change direction mid-task or queue a follow-up. See exactly which files the agent edits and which commands it runs.",
+    copy: "See every edit and command. Redirect the agent or queue a follow-up.",
     slug: "runs",
     visual: (
       <div className="w-full space-y-3">
@@ -60,7 +60,7 @@ const steps = [
   },
   {
     title: "Review the diff",
-    copy: "Leave comments on individual lines, ask for revisions, and open a pull request when you’re ready.",
+    copy: "Comment on individual lines, request changes and open a pull request.",
     slug: "review",
     visual: (
       <div className="w-full overflow-hidden rounded-xl border border-white/15 bg-[#101011]">
@@ -90,12 +90,12 @@ export default function WorkflowSteps() {
       <h2 className="text-balance text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
         From prompt to pull request
       </h2>
-      <div className="mt-10 grid gap-10 lg:grid-cols-3 lg:gap-5">
+      <div className="mt-12 grid gap-12 lg:grid-cols-3 lg:gap-8 xl:gap-12">
         {steps.map(({ title, copy, slug, visual }) => (
           <a key={slug} href={`/docs/${slug}/`} className="group">
             <div
               aria-hidden
-              className="flex min-h-64 items-center justify-center rounded-2xl border border-white/10 bg-zinc-950 p-6 text-sm text-zinc-200 transition-colors group-hover:border-white/30 sm:p-9 lg:p-5 xl:p-7"
+              className="flex min-h-64 items-center justify-center rounded-2xl border border-white/10 bg-zinc-950 p-6 text-sm text-zinc-200 transition-colors group-hover:border-white/30 sm:p-9 lg:p-4 xl:p-6"
             >
               {visual}
             </div>
@@ -106,7 +106,7 @@ export default function WorkflowSteps() {
                 size={16}
               />
             </h3>
-            <p className="mt-2 max-w-md leading-relaxed text-zinc-400">
+            <p className="mt-2 max-w-[36ch] text-pretty leading-relaxed text-zinc-400">
               {copy}
             </p>
           </a>
