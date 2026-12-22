@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { resetComposerPreferences } from "../conversation/composerPreferences.js";
 import { resetSidebarView } from "../navigation/sidebarViewPreference.js";
+import { resetCloudAgentPreferences } from "./cloudAgentPreferences.js";
 import { preferenceStore } from "./preferenceStore.js";
 
 // Decode fields independently so a removed option doesn't discard other choices.
@@ -86,6 +87,7 @@ export function updateDevicePreferences(patch: Partial<DevicePreferences>) {
 
 export function restoreDevicePreferences() {
   device.reset();
+  resetCloudAgentPreferences();
   resetSidebarView();
   resetComposerPreferences();
 }

@@ -5,6 +5,8 @@ import type {
   HarnessModelsResponse,
   HarnessStatusRequest,
 } from "@repo/platform-protocol";
+import { CloudDraftModel } from "./CloudAgentOptions.js";
+import { newestModelsFirst } from "../provider/modelOrder.js";
 import type { DraftTarget } from "./CloudAgentDraft.js";
 import type { HarnessConnectionSettingsClient } from "./HarnessConnectionSettings.js";
 import { harnessControlClass, harnessLabels } from "./HarnessConnectionSetup.js";
@@ -32,7 +34,7 @@ export async function loadHarnessModels(client: HarnessConnectionSettingsClient,
   const result = await client.getHarnessModels(request);
   if (!matchesScope(request, result) || result.instanceId !== request.instanceId ||
       result.connectionId !== request.connectionId) throw new Error("Mismatched harness model catalog");
-  return result;
+  return { ...result, models: newestModelsFirst(result.models) };
 }
 
 export function HarnessConnectionDetails({
@@ -84,9 +86,10 @@ export function HarnessConnectionDetails({
           <summary>Check model availability</summary>
           <HarnessModelCheck
             client={client}
+            kind={instance.harness}
             onDraft={onDraft}
             scope={{ workspaceId, environmentId, instanceId, connectionId }}
-            label={instance.accountLabel ? `${label} for ${instance.accountLabel}` : label}
+            label={instance.accountLabel ? `${label} · ${instance.accountLabel}` : label}
             disabled={locked}
           />
         </details>
@@ -122,6 +125,7 @@ type ModelCheck =
     };
 
 function HarnessModelCheck({
+  kind,
   client,
   onDraft,
   scope: { workspaceId, environmentId, instanceId, connectionId },
@@ -129,6 +133,7 @@ function HarnessModelCheck({
   disabled,
 }: {
   client: HarnessConnectionSettingsClient;
+  kind: HarnessInstanceStatus["harness"];
   scope: HarnessModelsRequest;
   onDraft?: (target: DraftTarget) => void;
   label: string;
@@ -193,9 +198,10 @@ function HarnessModelCheck({
               {new Date(check.observedAt).toLocaleString()}
             </time>.
           </p>
+          {onDraft && check.models.length > 0 && <CloudDraftModel kind={kind} models={check.models} />}
           {onDraft && check.models.length > 0 && (
             <button type="button" className={harnessControlClass + " justify-self-start"} disabled={disabled}
-              onClick={() => onDraft({ label, models: check.models, scope: { workspaceId, environmentId, instanceId, connectionId } })}>
+              onClick={() => onDraft({ kind, label, models: check.models, scope: { workspaceId, environmentId, instanceId, connectionId } })}>
               Start cloud draft
             </button>
           )}

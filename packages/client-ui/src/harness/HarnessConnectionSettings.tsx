@@ -24,6 +24,7 @@ import {
   matchesScope,
 } from "./HarnessConnectionDetails.js";
 import type { RepositoryReader } from "./DraftRepositoryFile.js";
+import { CloudAgentOptions } from "./CloudAgentOptions.js";
 import { CloudAgentSession } from "./CloudAgentProvider.js";
 import type { DraftTarget } from "./CloudAgentDraft.js";
 import { harnessCatalog, type CatalogEntry } from "./providerConnectionCatalog.js";
@@ -399,6 +400,7 @@ function ScopedSettings({
             onConfigure={intent => void submit(intent)}
           />
         )}
+        {!local && entry.kind !== "gemini" && entry.kind !== "pi" && <CloudAgentOptions kind={entry.kind} />}
         {active && !local && entry.kind === "opencode" && openCodeAllowance && (
           <details className="lc-agent-disclosure">
             <summary>OpenCode Go allowance</summary>
