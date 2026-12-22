@@ -1,4 +1,4 @@
-import { executablePresentation } from "./command-presentation.js";
+import { executablePresentation, gitCommandLabel } from "./command-presentation.js";
 import { editExcerpt } from "./edit-excerpt.js";
 import {
   ContextBudgetSnapshotSchema,
@@ -872,17 +872,21 @@ function readToolDetails(
     ? (typeof result?.content === "string" && result.content) ||
       (typeof result?.output === "string" && result.output) || undefined
     : undefined;
-  const repo = toolName?.startsWith("github_") && typeof input?.owner === "string" && typeof input.repo === "string"
+  const repo = (toolName?.startsWith("github_") || toolName === "git_create_pull_request") && typeof input?.owner === "string" && typeof input.repo === "string"
     ? [input.owner, input.repo].filter(part => /^[a-z0-9_.-]{1,100}$/iu.test(part)) : [];
   const issue = input?.issueNumber ?? input?.pullNumber ?? input?.number;
+  const actionsId = input?.actionsRunId ?? input?.actionsJobId;
+  const reference = Number.isSafeInteger(issue) ? "#" + String(issue)
+    : Number.isSafeInteger(actionsId) ? " · " + String(actionsId) : "";
   return {
     toolName,
-    integrationTarget: repo.length === 2 ? repo.join("/") + (Number.isSafeInteger(issue) ? "#" + String(issue) : "") : undefined,
+    integrationTarget: repo.length === 2 ? repo.join("/") + reference : undefined,
     staged: toolName === "git_diff" && typeof input?.staged === "boolean" ? input.staged : undefined,
     filePath:
       readBoundedString(input?.path, 500) ??
       readBoundedString(activity?.filePath, 500),
     command: readBoundedString(input?.command, 4_000),
+    ...(input && toolName?.startsWith("git_") ? { commandLabel: gitCommandLabel(toolName, input) } : {}),
     ...(toolName === "run_executable" ? executablePresentation(input, readDisplayInput(payload)) : {}),
     commandStatus: commandStatus === "running" || commandStatus === "stopping" ||
       commandStatus === "stopped" || commandStatus === "exited" ? commandStatus : undefined,

@@ -65,7 +65,7 @@ export function InlineEditPreview({ item }: {
   );
 }
 
-export function ToolResult({ content }: { content: string }) {
+export function ToolResult({ content, failed }: { content: string; failed?: boolean }) {
   let json: string | undefined;
   if (/^\s*[[{]/u.test(content) && (content.match(/[[{]/gu)?.length ?? 0) <= 256) {
     try {
@@ -76,7 +76,8 @@ export function ToolResult({ content }: { content: string }) {
     }
   }
   return (
-    <div className="my-2 overflow-hidden rounded-xl border border-zinc-800 text-[length:var(--lc-text-meta)] text-zinc-300">
+    <div className={`my-2 overflow-hidden rounded-xl border text-[length:var(--lc-text-meta)] ${failed
+      ? "border-red-500/60 bg-red-950/30 text-red-200" : "border-zinc-800 text-zinc-300"}`}>
       <div className="px-3 py-2 text-zinc-400">{json ? "json" : "plaintext"}</div>
       <div className="max-h-64 overflow-auto px-3 pb-2">
         {json ? <SyntaxHighlighter language="json" style={vscDarkPlus}
