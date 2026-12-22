@@ -94,7 +94,7 @@ To continue from Web, open **Share a read-only copy on Web** in the Desktop hand
 
 When you choose a model in a Cloud chat, Web and Desktop remember it for new chats in that workspace. A chat with its own selection keeps it. Local model choices stay on this computer.
 
-When you open the model picker, connected providers appear under **LegionCode** below Favorites. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
+When you open the model picker, connected providers appear under **LegionCode** below Favorites. Each provider lists dated models newest first. Models without dates follow, ordered by version when the model ID includes one. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
 
 On Web and Desktop, choose **+** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
 
@@ -146,7 +146,9 @@ Choose your name in the menu to open **Settings → Account**. Review your name 
 
 To permanently delete your LegionCode account, stop any active Cloud tasks. In **Settings → Account**, expand **Advanced settings**, choose **Delete**, type `DELETE`, then choose **Delete account**. This ends all hosted sessions and removes Cloud chats and workspaces. Cloud file cleanup runs separately and retries on the daily schedule. Local files stay on disk. A new account gets a separate local profile and cannot reopen the old profile’s history.
 
-Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. In a cloud workspace, select a saved account and choose **Connect to workspace**.
+Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. In a Cloud workspace, choose **Connect to workspace** under the agent’s tab. If several accounts are saved, choose one first. Opening the tab never connects an account automatically.
+
+Choose **Cloud draft** in the model picker footer to start a draft. In **Coding agents**, choose which agent to list first. Each agent can start drafts without chat history or require review before sending. A review requirement in **Handoffs** applies to all agents. Once connected, open **Check model availability** and choose **Check models** to set a default draft model. These preferences stay on this device. If an account lacks the saved model, choose a model when drafting.
 
 On Desktop, open **Coding agents**. If a CLI is missing, follow its installation guide or choose an existing executable, then refresh. Open a local project to use interactive CLI sign-in.
 
