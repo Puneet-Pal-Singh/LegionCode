@@ -23,7 +23,7 @@ import {
 } from "./SingleExecutableProcess.js";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
 import { CommandScratchError, installedExecutableIssue } from "./LocalCommandEnvironment.js";
-import { presentCommandOutput } from "./CommandOutput.js";
+import { CommandProgress, presentCommandOutput } from "./CommandOutput.js";
 
 type ExecutionInput = Parameters<WorkerProtocolPort["executeTool"]>[0];
 
@@ -262,9 +262,21 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
           const issue = installedExecutableIssue(parsed.executable);
           if (issue) return commandFailure(issue);
           let execution: SingleProcessMacExecution;
+          const progress = new CommandProgress();
+          const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
           try {
             execution = executeSingleProcessMac({
               executable: parsed.executable,
+              onStdout: (chunk) => {
+                if (!input.onOutput || signal.aborted || !progress.accepting) return;
+                const part = progress.append(decoder.decode(chunk, { stream: true }));
+                // The coordinator serializes these appends and drains them even
+                // on Stop. Keep draining process pipes while storage catches up.
+                if (part) void input.onOutput(part).catch(() => {
+                  try { execution.stop(); }
+                  catch { this.markUnknown(authority); }
+                });
+              },
               args: parsed.args,
               cwd: parsed.cwd ?? ".",
               cwdFd: rootFd,
@@ -306,13 +318,14 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
                 reason:
                   "Local executable interrupted after verified process closure",
               };
-            const output = presentCommandOutput(result);
+            const output = presentCommandOutput(result, true);
+            const remaining = progress.finish(output.content);
+            if (remaining) await input.onOutput?.(remaining);
             if (
               result.timedOut ||
               result.exitCode !== 0 ||
               result.signal !== null
             ) {
-              if (output.content) await input.onOutput?.(output.content);
               return commandFailure(outcome(parsed.executable, result), output.metadata);
             }
             return { kind: "completed", output };
