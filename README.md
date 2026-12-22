@@ -28,7 +28,7 @@ Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your 
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
-Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Desktop groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
+Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Each local folder gets one project row. Folders with the same name get a short hint. If one GitHub Cloud project matches several checkouts, its chats appear once under a matching folder name, with a stable checkout ID breaking ties. Automatic handoff still requires a unique match. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
 
 Drag the right edge of **Projects** to resize the sidebar. Double-click the divider to reset it, or focus it and use the arrow keys. Hover over a project to see its location and chat counts. The pencil starts a chat. Open **…** to pin the project, edit its displayed name, mark chats as read or archive inactive, unpinned chats. Desktop display names stay on this device. **Reveal in Finder** opens the verified local folder.
 
@@ -106,7 +106,11 @@ To run Cloud tasks in parallel on Web, open a browser tab for each task and clic
 
 During a turn, **Thinking** updates in place with the current activity. Expand the row to inspect tool calls. Hover over a file name to see its path. After the turn, expand **Worked for** to review activity across accepted steering messages. Collapse it to keep the conversation and final answer visible. Open **Turn details** for recorded tool calls, requests, wait times and available usage estimates.
 
-You can ask for a private Markdown report, a static HTML preview or a reviewable patch. Open a report or patch from the reply in the sidebar or download a copy. Inline HTML previews block scripts and external resources. A before-and-after comparison requires actual images. If the agent cannot run the app or capture the screen, attach screenshots from the two versions.
+You can ask for a private Markdown report, a static HTML preview or a reviewable patch. Open a report or patch from the reply in the sidebar or download a copy. Inline HTML previews block scripts and external resources.
+
+For a Desktop comparison, open a running local preview such as `http://localhost:3000/` in **Browser** from an existing idle Local chat. Choose **Compare next turn**, wait for the first screenshot, then send the change. Keep the tab, chat and server open. After a successful turn Desktop captures the same page again. Both images use a fresh 1280 × 800 view with no signed-in cookies, redirects or external assets. Use a loopback HTTP address with a port of 1024 or higher and no query or fragment.
+
+The pair stays in memory until you leave the chat, dismiss it or replace it. Choose **Attach both** to add the images to a draft for a model that accepts images. For a page requiring sign-in or a native app, attach your own screenshots.
 
 A private PR draft in chat stays in the conversation. Creating a draft on GitHub publishes it to the repository. If publication is interrupted, check the remote branch and open PRs before retrying. When the GitHub connection provides review and check data, ask for required checks and unresolved threads on the current PR head.
 
@@ -116,7 +120,11 @@ A failed read or invalid tool input appears in the workflow and the model can co
 
 Check the **Build** entry in the local environment details before starting a build. **Single executable** can run a version check or a Git inspection with your account’s file and network access. Each command uses a temporary home directory and cannot start child processes. Finding Node or the GitHub CLI does not confirm that a project can build or that GitHub is signed in.
 
-For scripts that launch child processes, choose **File → Set Up Local Execution…** in the installed app and complete verification. Look for **Shell commands and subprocesses**. Bash uses a separate Node and npm installation, an isolated home, read-only Git metadata and no network access. Check that project dependencies are available first.
+For scripts that launch child processes, install the Native setup PKG on a clean Mac. The standalone app lacks the system service. Open the installed Desktop app, choose **File → Set Up Local Execution…** and complete verification. Look for **Shell commands and subprocesses**. Bash uses a separate Node and npm installation, an isolated home, read-only Git metadata and no network access. Check that project dependencies are available first.
+
+For a local development package, run `corepack pnpm --filter @legioncode/desktop package:native-setup` on macOS. The build writes an unsigned PKG under `apps/desktop/release/`. Building it leaves system services unchanged.
+
+In Desktop Local Build, a command still running after five seconds returns a session ID. The agent can check new output or stop the same command with `shell_session` while retaining the original approval. File reads remain available. Wait for the command to finish before editing or starting another command. Stopping Bash closes Bash for the rest of the turn. Sessions end with the turn and keep the original command deadlines.
 
 Expand a command in the conversation to review the invocation and output. Long commands can show early lines while they run. If output is shortened, check the end for the final diagnostic and exit status. An accepted permission only confirms the decision. Check the command result before relying on it.
 
