@@ -980,7 +980,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       }
       if (!isMountedRef.current || activityAccountIdRef.current !== activityAccountId) return;
       applySessionProjection(id, (session) =>
-        session.lastTerminalTurn?.turnId === terminalTurnId
+        (session.lastTerminalTurn?.turnId ?? session.lastTerminalTurnId) === terminalTurnId
           ? { ...session, activityReview: receipt.activityReview }
           : session,
       );

@@ -148,7 +148,7 @@ export function ThreadSidebar({
   const isActivity = view === "activity";
   const preferences = useProjectPreferences(source);
   const model = preferences.model;
-  const activity = useThreadSidebarActivity(model, onActivityReview, isActivity);
+  const activity = useThreadSidebarActivity(model, onActivityReview, isActivity, threadMutationUnavailableReason);
   const history = useThreadSidebarHistory(model, onSelect);
   const activityId = useId();
   const activitySectionRefs = useRef(new Map<SidebarActivitySection, HTMLButtonElement>());
@@ -672,33 +672,50 @@ export function ThreadSidebar({
                   aria-labelledby={headerId}
                   className={section.value === "settled" ? "mt-auto pt-2" : undefined}
                 >
-                  <h2>
-                    <button
-                      ref={(element) => {
-                        if (element) activitySectionRefs.current.set(section.value, element);
-                        else activitySectionRefs.current.delete(section.value);
-                      }}
-                      id={headerId}
-                      type="button"
-                      aria-expanded={section.expanded}
-                      aria-controls={contentId}
-                      onClick={() => {
-                        setActivityExpansion((current) => ({ ...current, [section.value]: !section.expanded }));
-                        resetListInteractions();
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "ArrowDown" && section.visibleEntries.length > 0) {
-                          event.preventDefault();
-                          focusAt(section.startIndex);
-                        }
-                      }}
-                      className="lc-thread-section-toggle flex h-11 w-full items-center gap-2 rounded-md px-2 text-left text-[length:var(--lc-text-body)] font-normal text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-zinc-500"
-                    >
-                      <span className="flex-1 truncate">{section.label}</span>
-                      <span className="text-[length:var(--lc-text-meta)] tabular-nums text-zinc-400">{section.items.length}</span>
-                      <ChevronDown size={14} aria-hidden="true" className={section.expanded ? "" : "-rotate-90"} />
-                    </button>
-                  </h2>
+                  <div className="flex items-center gap-1">
+                    <h2 className="min-w-0 flex-1">
+                      <button
+                        ref={(element) => {
+                          if (element) activitySectionRefs.current.set(section.value, element);
+                          else activitySectionRefs.current.delete(section.value);
+                        }}
+                        id={headerId}
+                        type="button"
+                        aria-expanded={section.expanded}
+                        aria-controls={contentId}
+                        onClick={() => {
+                          setActivityExpansion((current) => ({ ...current, [section.value]: !section.expanded }));
+                          resetListInteractions();
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "ArrowDown" && section.visibleEntries.length > 0) {
+                            event.preventDefault();
+                            focusAt(section.startIndex);
+                          }
+                        }}
+                        className="lc-thread-section-toggle flex h-11 w-full items-center gap-2 rounded-md px-2 text-left text-[length:var(--lc-text-body)] font-normal text-zinc-400 transition-colors hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-zinc-500"
+                      >
+                        <span className="flex-1 truncate">{section.label}</span>
+                        <span className="text-[length:var(--lc-text-meta)] tabular-nums text-zinc-400">{section.items.length}</span>
+                        <ChevronDown size={14} aria-hidden="true" className={section.expanded ? "" : "-rotate-90"} />
+                      </button>
+                    </h2>
+                    {section.value === "done" && (activity.progress || activity.eligibleCount > 1) && (
+                      <button
+                        type="button"
+                        className="shrink-0 rounded-md px-2 py-1 text-[length:var(--lc-text-meta)] text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-zinc-500 disabled:cursor-wait"
+                        disabled={activity.pendingId !== null}
+                        title={`Move ${activity.eligibleCount} finished chats to Settled, including chats under Show more. Move any chat back to Done later.`}
+                        onClick={() => {
+                          activitySectionRefs.current.get("settled")?.focus({ preventScroll: true });
+                          activity.settleAll();
+                        }}
+                      >
+                        {activity.progress ?? (activity.eligibleCount === section.items.length
+                          ? "Settle all" : `Settle ${activity.eligibleCount}`)}
+                      </button>
+                    )}
+                  </div>
                   <div id={contentId} hidden={!section.expanded}>
                     {section.expanded && section.visibleEntries.length > 0 ? (
                       <div role="listbox" aria-labelledby={headerId} aria-activedescendant={containsFocus ? activeDescendant : undefined}>
