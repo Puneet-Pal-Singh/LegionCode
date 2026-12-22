@@ -4,7 +4,7 @@ import { Archive, Folder, FolderPlus, MessageCircle, Settings, SquarePen, type L
 import { sections, type SettingsSection } from "../settings/settingsCatalog.js";
 import type { ThreadSidebarProps } from "./ThreadSidebar.js";
 
-type Props = Pick<ThreadSidebarProps, "projectCheckouts" | "model" | "platform" | "recentWorkspaceSelectionId" |
+type Props = Pick<ThreadSidebarProps, "projectRepositories" | "model" | "platform" | "recentWorkspaceSelectionId" |
   "onSelect" | "onCreate" | "onAddWorkspace" | "onOpenSettings"> & {
   onProject?: (id: string) => void;
   dismiss: () => void;
@@ -31,7 +31,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
 }
 
 export function ThreadSearchDialog({
-  projectCheckouts, model, platform, recentWorkspaceSelectionId, onSelect, onProject, onCreate, onAddWorkspace, onOpenSettings, dismiss,
+  projectRepositories, model, platform, recentWorkspaceSelectionId, onSelect, onProject, onCreate, onAddWorkspace, onOpenSettings, dismiss,
 }: Props) {
   const desktop = platform === "desktop";
   const [filter, setFilter] = useState<Filter>(desktop ? "All" : "Chats");
@@ -42,10 +42,6 @@ export function ThreadSearchDialog({
   const list = useRef<HTMLDivElement>(null);
   const id = useId();
   const query = value.trim().toLocaleLowerCase();
-  const checkoutDetail = (id: string) => {
-    const checkout = projectCheckouts?.get(id);
-    return checkout && checkout.repository + " · " + checkout.location;
-  };
   const filters: Filter[] = ["All", "Chats"];
   if (onCreate || onAddWorkspace || onOpenSettings) filters.push("Actions");
   if (onProject) filters.push("Projects");
@@ -73,18 +69,18 @@ export function ThreadSearchDialog({
   }
   if ((filter === "Projects" || (query && filter === "All")) && onProject) {
     add("Projects", model.workspaceGroups.flatMap(group => {
-      const detail = checkoutDetail(group.workspaceSelectionId);
+      const detail = projectRepositories?.get(group.workspaceSelectionId);
       if (group.workspaceSelectionId === recentWorkspaceSelectionId || !group.label ||
           (!matches(group.label) && !matches(detail ?? ""))) return [];
       return [{ icon: Folder, label: group.label, detail, run: () => onProject(group.workspaceSelectionId) }];
     }));
   }
   if (filter === "Chats" || filter === "All") {
-    add("Chats", threads.filter(item => matches(item.title) || matches(item.workspaceLabel ?? "") || matches(checkoutDetail(item.workspaceSelectionId) ?? "")).map((item, index) => ({
+    add("Chats", threads.filter(item => matches(item.title) || matches(item.workspaceLabel ?? "") || matches(projectRepositories?.get(item.workspaceSelectionId) ?? "")).map((item, index) => ({
       icon: item.isArchived ? Archive : MessageCircle,
       label: item.title,
       unread: item.isUnread && !item.isSelected,
-      detail: [item.isArchived && "Archived", item.workspaceSelectionId !== recentWorkspaceSelectionId && (checkoutDetail(item.workspaceSelectionId) ?? item.workspaceLabel)].filter(Boolean).join(" · "),
+      detail: [item.isArchived && "Archived", item.workspaceSelectionId !== recentWorkspaceSelectionId && item.workspaceLabel].filter(Boolean).join(" · "),
       shortcut: desktop && index < 5 ? index + 1 : undefined,
       run: () => onSelect(item.selectionId),
     })));

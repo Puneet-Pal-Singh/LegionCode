@@ -9,8 +9,6 @@ import { layoutRect, layoutViewport } from "../layoutGeometry.js";
 
 type ChatAction = (id: string) => void | Promise<void>;
 export interface ProjectActions {
-  name?: string;
-  hint?: string;
   sections: SectionActions;
   chats: ThreadSidebarItem[];
   location?: string | null;
@@ -57,8 +55,11 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
   useEffect(() => {
     if (!preview || !readLocation.current) return;
     let current = true;
-    void readLocation.current().then(value => { if (current) setPath(value); }, () => { if (current) setPath(""); });
-    return () => { current = false; };
+    void readLocation.current().then(
+      value => { if (current) setPath(value); },
+      () => { if (current) setPath("Project location unavailable"); },
+    );
+    return () => { current = false; setPath(""); };
   }, [preview]);
   const position = useViewportPopoverPosition(!!view && !preview, trigger, panel, {
     align: "auto", placement: "auto", gap: 4, preferredWidth: 216, minWidth: 204,
@@ -124,10 +125,7 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
       className="grid h-full min-w-0 flex-1 grid-cols-[2.75rem_minmax(0,1fr)] items-center rounded-xl text-left text-zinc-300"
       aria-expanded={expanded} aria-label={`Toggle ${label}`}>
       <FolderIcon className="justify-self-center" size={18} strokeWidth={1.7} aria-hidden="true" />
-      <span className="flex min-w-0 items-baseline gap-1.5 font-normal" title={project.hint ? label : undefined}>
-        <span className="truncate text-[length:var(--lc-text-body)]">{project.name ?? label}</span>
-        {project.hint && <span className="max-w-[45%] shrink-0 truncate text-[length:var(--lc-text-meta)] text-zinc-400">· {project.hint}</span>}
-      </span>
+      <span className="truncate text-[length:var(--lc-text-body)] font-normal">{label}</span>
     </button>
     <div className={`flex items-center gap-0.5 transition-opacity group-hover/project:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 ${view ? "" : "opacity-0"}`}>
       <button ref={trigger} type="button" aria-label={`Workspace actions for ${label}`} title="Project actions"
@@ -157,7 +155,7 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
           {project.chats.length} {project.chats.length === 1 ? "chat" : "chats"} · {unread.length} unread · {active.length} active</div>
         <div className={divider} />
         <div className="flex items-center gap-2 px-2 py-2 text-zinc-300"><Folder size={15} className="shrink-0" />
-          <span className="break-all">{path || project.location || label}</span></div>
+          <span className="break-all">{project.onReadLocation ? path || "Loading location…" : project.location || label}</span></div>
         <div className={divider} />
         {option(Settings, "Edit project", () => setView("settings"))}
       </> : view === "menu" ? <>
@@ -175,14 +173,14 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
       </> : <form className="space-y-3 p-2" onSubmit={event => {
         event.preventDefault();
         const name = String(new FormData(event.currentTarget).get("name") ?? "").trim();
-        if (view === "settings" && name) { if (name === (project.name ?? label)) close(); else void run(() => project.onRename(name)); }
+        if (view === "settings" && name) { if (name === label) close(); else void run(() => project.onRename(name)); }
         if (view === "archive") void run(async () => {
           for (const chat of archivable) await onArchive?.(chat.selectionId);
         });
         if (view === "remove" && onRemove) void run(onRemove);
       }}>
         {view === "settings" ? <label className="block">Project name
-          <input name="name" required maxLength={80} defaultValue={project.name ?? label} pattern=".*\S.*" className="mt-2 block w-full rounded-lg border border-white/15 bg-black/20 p-2" />
+          <input name="name" required maxLength={80} defaultValue={label} pattern=".*\S.*" className="mt-2 block w-full rounded-lg border border-white/15 bg-black/20 p-2" />
         </label> : view === "remove" ? <p>Remove {label} from Projects?</p> :
           <p>Archive {archivable.length} chats in {label}? Pinned and active chats stay here.</p>}
         <div className="flex justify-end gap-2">

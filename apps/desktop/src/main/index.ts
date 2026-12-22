@@ -21,11 +21,11 @@ import { DesktopTerminalTransport } from "./desktop-terminal-transport";
 import { TERMINAL_COMMAND_CHANNEL } from "../shared/desktop-terminal";
 import { app, BrowserWindow, dialog, ipcMain, session, shell } from "electron";
 import { execFile } from "node:child_process";
-import { hostname, homedir } from "node:os";
+import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   ProviderIdSchema,
@@ -383,15 +383,13 @@ async function openDesktopFile(path: string, target: "finder" | "vscode") {
   else await shell.openExternal(`vscode://file${pathToFileURL(path).pathname}`);
 }
 
-// Only display a home-relative hint for a verified grant. Never accept a path from the renderer.
+// The project hover card may display the granted folder. Never accept a path from the renderer.
 handleNativeInvoke(PROJECT_DISPLAY_PATH_CHANNEL, async (event, value) => {
   const workspaceId = ProjectDisplayId.parse(value);
   const folder = await localAppServer.resolveWorkspaceFile({ workspaceId, path: "." });
   assertTrustedDesktopFrame(event);
   if (isQuitting || shutdownPromise || event.sender.id !== activeRenderer) throw new Error("Project unavailable");
-  const path = relative(homedir(), folder);
-  return ProjectDisplayPath.parse(!path ? "~" : isAbsolute(path) || path === ".." || path.startsWith(".." + sep)
-    ? basename(folder) : "~" + sep + path);
+  return ProjectDisplayPath.parse(folder);
 });
 
 handleNativeInvoke(WORKSPACE_OPEN_FILE_CHANNEL, async (event, value) => {

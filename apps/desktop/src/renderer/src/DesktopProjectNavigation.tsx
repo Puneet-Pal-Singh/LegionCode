@@ -3,7 +3,6 @@ import type { ReviewedHandoff } from "./useDesktopHandoff";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps } from "@legioncode/client-ui";
 import { desktopRecents, desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
-import { useProjectCheckoutLabels } from "./useProjectCheckoutLabels";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
 type Destination = { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
@@ -22,7 +21,6 @@ export function useDesktopProjectNavigationShell(
   const lists = useMemo(() => desktopProjectSidebar(local, sessions, location, setupChatIds), [
     local, location, setupChatIds, sessions.selectedSession, sessions.workspaceSelection, sessions.sessions, sessions.workspaces,
   ]);
-  const checkouts = useProjectCheckoutLabels(lists.model.workspaceGroups, lists.repositoryByWorkspace);
   const pending = useRef<Pending | null>(null);
   const open = (next: Location, destination?: Destination) => {
     pending.current = destination ? { location: next, destination, owner: cloud.accountKey } : null;
@@ -39,7 +37,7 @@ export function useDesktopProjectNavigationShell(
       open(next, { kind: "picker" });
     } else open(next);
   };
-  return { cloud, lists, checkouts, transfer, setTransfer, setLocal, localActions, location, pending, open, switchLocation };
+  return { cloud, lists, transfer, setTransfer, setLocal, localActions, location, pending, open, switchLocation };
 }
 
 export const DesktopNavigation = createContext<ReturnType<typeof useDesktopProjectNavigationShell> | null>(null);
@@ -53,7 +51,7 @@ export function useProjectNavigation() {
 /** Activate a view before invoking its commands so grant and draft checks
  * run against the destination controller, never a stale hidden callback. */
 export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Actions & { location: Location; onNewProject?: () => void }) {
-  const { cloud, lists, checkouts, location: active, localActions, pending, open } = useProjectNavigation();
+  const { cloud, lists, location: active, localActions, pending, open } = useProjectNavigation();
   const { sessions } = cloud;
   useLayoutEffect(() => {
     if (location === "local") localActions.current = actions;
@@ -115,7 +113,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     else open(next, { kind: "project", id: target ?? workspaceId });
   };
   return <ThreadSidebar {...actions} onAddWorkspace={onNewProject ?? actions.onAddWorkspace} model={lists.model} collapsibleProjects retainWorkspaceGroups
-    projectCheckouts={checkouts}
+    projectRepositories={lists.repositoryByWorkspace}
     recentWorkspaceSelectionId={desktopRecents}
     pullRequestsBySessionId={requests.pullRequestsBySessionId}
     onVisibleSelectionChange={requests.handleVisibleSessionChange}

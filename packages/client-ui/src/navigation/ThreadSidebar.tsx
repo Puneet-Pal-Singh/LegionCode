@@ -66,7 +66,7 @@ export interface ThreadSidebarProps {
   onCreateInSection?: CreateSectionChat;
   onMarkRead?: (id: string) => void | Promise<void>;
   /** Presentation metadata only. Every checkout keeps its physical action target. */
-  projectCheckouts?: ReadonlyMap<string, { repository: string; location: string }>;
+  projectRepositories?: ReadonlyMap<string, string>;
   projectLocation?: (id: string) => string | undefined;
   readProjectLocation?: (id: string) => Promise<string>;
   revealProject?: (id: string) => Promise<void>;
@@ -96,7 +96,7 @@ export interface ThreadSidebarProps {
 export function ThreadSidebar({
   platform = "desktop",
   chatLinks,
-  model,
+  model: source,
   localMachineName,
   onActivityReview,
   visible = true,
@@ -106,7 +106,7 @@ export function ThreadSidebar({
   onSelect,
   onCreate,
   onCreateInSection,
-  onMarkRead, projectCheckouts, projectLocation, revealProject, readProjectLocation,
+  onMarkRead, projectRepositories, projectLocation, revealProject, readProjectLocation,
   onAddWorkspace,
   onRenameWorkspace,
   onRemoveWorkspace,
@@ -146,6 +146,8 @@ export function ThreadSidebar({
   const [focusedIndex, setFocusedIndex] = useState(0);
   const view = useSidebarView();
   const isActivity = view === "activity";
+  const preferences = useProjectPreferences(source);
+  const model = preferences.model;
   const activity = useThreadSidebarActivity(model, onActivityReview, isActivity);
   const history = useThreadSidebarHistory(model, onSelect);
   const activityId = useId();
@@ -181,7 +183,6 @@ export function ThreadSidebar({
 
   useEffect(() => setVisibleCounts({}), [initialRows]);
 
-  const preferences = useProjectPreferences();
   const layout = useSidebarSections(visible);
   const nav = useRef<HTMLElement>(null);
   const [draggingChat, setDraggingChat] = useState(false);
@@ -202,8 +203,8 @@ export function ThreadSidebar({
     const recent = id === recentWorkspaceSelectionId;
     const ordered = layout.orderChats(group.threads.filter(item => !chatSection(item)));
     return {
-      ...group, checkout: projectCheckouts?.get(id), projectKey: key, section: recent ? null : placement?.section,
-      label: recent ? "Recents" : preference?.alias || group.label,
+      ...group, projectKey: key, section: recent ? null : placement?.section,
+      label: recent ? "Recents" : group.label,
       projectPinned: !recent && (placement?.pinned ?? preference?.pinned),
       allChats: [...group.threads, ...model.pinned.filter(item => item.workspaceSelectionId === id)],
       ordered, threads: filterStatus(ordered),
@@ -449,8 +450,7 @@ export function ThreadSidebar({
       return next;
     });
     const isManageable = canManageWorkspace?.(group.workspaceSelectionId) ?? true;
-    const name = group.label ?? "Unknown workspace";
-    const label = group.checkout ? name + " · " + group.checkout.location : name;
+    const label = group.label ?? "Unknown workspace";
     const content = <ThreadSidebarGroup
         {...groupInteractions}
         key={group.workspaceSelectionId}
@@ -471,7 +471,6 @@ export function ThreadSidebar({
         onCreate={onCreate ? () => onCreate(group.workspaceSelectionId) : undefined}
         placement={group.placement}
         project={visible ? {
-          name, hint: group.checkout?.location,
           sections: layout.menu(group.projectKey, true, () => setIsProjectsOpen(true)),
           pinned: Boolean(group.projectPinned), chats: group.allChats,
           location: projectLocation?.(group.workspaceSelectionId) ?? (platform === "web" ? group.workspaceSelectionId : group.label),
@@ -484,7 +483,7 @@ export function ThreadSidebar({
           },
           onRename: name => isManageable && onRenameWorkspace
             ? onRenameWorkspace(group.workspaceSelectionId, name)
-            : preferences.update(group.workspaceSelectionId, { alias: name === group.label ? undefined : name }),
+            : preferences.rename(group.workspaceSelectionId, name),
         } : undefined}
         onRemoveWorkspace={isManageable ? onRemoveWorkspace : undefined}
         hasMore={group.visibleThreads.length < group.threads.length}
@@ -651,7 +650,7 @@ export function ThreadSidebar({
         </div>
       </div>
       {visible && isSearchOpen && (
-        <ThreadSearchDialog projectCheckouts={projectCheckouts} model={model} platform={platform} recentWorkspaceSelectionId={recentWorkspaceSelectionId}
+        <ThreadSearchDialog projectRepositories={projectRepositories} model={model} platform={platform} recentWorkspaceSelectionId={recentWorkspaceSelectionId}
           onSelect={history.select} onProject={isActivity ? undefined : showProject}
           onCreate={onCreate} onAddWorkspace={onAddWorkspace} onOpenSettings={onOpenSettings}
           dismiss={() => { setIsSearchOpen(false); searchButtonRef.current?.focus(); }} />
