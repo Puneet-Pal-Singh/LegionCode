@@ -1,10 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useCloudTour } from "@/hooks/use-cloud-tour";
+import "./cloud-section.css";
 import {
   ArrowRight,
   Box,
   ChevronRight,
+  Laptop,
+  Settings2,
   FileText,
   SlidersHorizontal,
   Plug,
@@ -106,76 +109,101 @@ const jobs = [
 
 const views = [
   {
-    title: "Keep working with your laptop closed",
-    copy: "Start a Cloud task from Desktop. Open the same chat in a browser to approve a command, steer the agent or review the diff.",
+    title: "Close your laptop. Agents keep working.",
+    copy: "Start a task on your Mac. Pick up the same chat in a browser to approve a command, change direction or review the diff.",
     name: "Activity",
+    Icon: Laptop,
   },
   {
-    title: "A separate sandbox for every task",
-    copy: "Start two agents from the same GitHub branch. Each gets a separate checkout in its own Cloud sandbox, so one agent’s edits stay out of the other’s files.",
+    title: "One sandbox per task",
+    copy: "Start two agents from the same branch. Each gets its own checkout, so they can edit the same file independently.",
     name: "Sandboxed environments",
+    Icon: Box,
   },
   {
-    title: "Keep project context in one place",
-    copy: "Give agents the files and instructions they need. Manage environment variables for Cloud tasks and connect MCP tools from Desktop.",
+    title: "Set up your project once",
+    copy: "Share project instructions and files, set Cloud environment variables and connect MCP servers from Desktop.",
     name: "Project settings",
+    Icon: Settings2,
   },
 ];
 
 export default function CloudSection() {
-  const [active, select] = useState(0);
+  const { track, stage, active, select } = useCloudTour(views.length);
   return (
     <section
       id="cloud"
-      className="scroll-mt-14 border-t border-white/10 py-16 lg:py-24"
+      aria-labelledby="cloud-title"
+      className="scroll-mt-16 border-t border-white/10 py-14 lg:py-20"
     >
-      <div className="mb-10 flex flex-wrap items-end justify-between gap-6">
-        <div>
-          <h2 className="text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
-            LegionCode Cloud
-          </h2>
-          <p className="mt-4 max-w-2xl text-pretty text-lg leading-relaxed text-zinc-400">
-            Run agents in parallel without setting up servers or tying up your
-            Mac.
-          </p>
-        </div>
-        <a
-          href="/cloud/"
-          className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-3 text-sm font-medium text-black hover:bg-zinc-200"
-        >
-          Explore Cloud <ArrowRight size={15} />
-        </a>
-      </div>
-      <div className="grid items-center gap-7 lg:grid-cols-[1.38fr_1fr] lg:gap-16 xl:gap-20">
-        <CloudWindow active={active} />
-        <div role="group" aria-label="Explore LegionCode Cloud">
-          {views.map(({ title, copy }, index) => (
-            <div
-              key={title}
-              className="border-b border-white/15 first:border-t"
+      <div ref={track}>
+        <div ref={stage} className="cloud-stage sticky">
+          <div className="cloud-heading mb-9 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+            <h2
+              id="cloud-title"
+              className="text-3xl font-medium tracking-[-0.05em] text-white sm:text-5xl"
             >
-              <button
-                className="group flex w-full cursor-pointer items-center justify-between gap-3 py-5 text-left text-lg font-medium tracking-tight text-zinc-400 hover:text-zinc-200 aria-expanded:text-white sm:text-xl lg:py-6"
-                aria-expanded={active === index}
-                aria-disabled={active === index}
-                aria-controls={`cloud-detail-${index}`}
-                onClick={() => select(index)}
-              >
-                {title}
-                <ChevronRight
-                  className="shrink-0 text-zinc-500 group-aria-expanded:rotate-90 group-aria-expanded:text-white motion-safe:transition-transform"
-                  size={18}
-                />
-              </button>
-              <p
-                id={`cloud-detail-${index}`}
-                hidden={active !== index}
-                className="-mt-2 pb-6 text-pretty leading-relaxed text-zinc-400"
-              >
-                {copy}
-              </p>
+              LegionCode Cloud
+            </h2>
+            <a
+              href="/cloud/"
+              className="inline-flex shrink-0 items-center gap-2 rounded-full bg-white px-5 py-3 text-sm font-medium text-black hover:bg-zinc-200"
+            >
+              Explore Cloud <ArrowRight size={15} />
+            </a>
+            <p className="w-full text-pretty text-lg leading-relaxed text-zinc-400">
+              Run agents in parallel without setting up servers or tying up your
+              Mac.
+            </p>
+          </div>
+          <div className="cloud-showcase grid items-center gap-6 lg:grid-cols-[1.36fr_1fr] lg:gap-12 xl:gap-16">
+            <CloudWindow active={active} />
+            <div
+              role="group"
+              aria-label="Explore LegionCode Cloud"
+              className="cloud-options"
+            >
+              {views.map(({ title, copy, Icon }, index) => {
+                const open = active === index;
+                return (
+                  <div
+                    key={title}
+                    className="cloud-option border-t border-white/15 last:border-b"
+                  >
+                    <button
+                      className="group flex w-full cursor-pointer items-center gap-3 py-6 text-left text-xl font-medium tracking-tight text-zinc-400 hover:text-zinc-200 aria-expanded:text-white"
+                      aria-expanded={open}
+                      aria-disabled={open}
+                      aria-controls={`cloud-detail-${index}`}
+                      onClick={() => select(index)}
+                    >
+                      <Icon
+                        size={19}
+                        strokeWidth={1.6}
+                        className="shrink-0 text-zinc-500 group-aria-expanded:text-blue-300"
+                      />
+                      {title}
+                      <ChevronRight
+                        className="ml-auto shrink-0 text-zinc-500 group-aria-expanded:rotate-90 group-aria-expanded:text-white motion-safe:transition-transform"
+                        size={17}
+                      />
+                    </button>
+                    <div
+                      className="cloud-copy"
+                      id={`cloud-detail-${index}`}
+                      aria-hidden={!open}
+                    >
+                      <div className="overflow-hidden">
+                        <p className="max-w-[48ch] pr-2 pb-6 pl-8 text-pretty leading-relaxed text-zinc-400">
+                          {copy}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-          ))}
+          </div>
         </div>
       </div>
     </section>
