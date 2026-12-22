@@ -7,7 +7,6 @@ import {
 import { useDevicePreference } from "../../settings/devicePreferences.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
-import { TurnDetails } from "./TurnDetails.js";
 import {
   formatTurnDuration,
   resolveWorkflowTitle,
@@ -66,9 +65,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const title = resolveWorkflowTitle(projection, duration);
 
   const canExpand = hasTools || activity.length > visible.length;
-  const showDetails = terminal && (!turnDisclosure || turnDisclosure.first) &&
-    (showSummary ? expanded || !canExpand : Boolean(projection.usage));
-  if (!showLive && !showSummary && !showDetails && !imageActivity && !segments.length) return null;
+  if (!showLive && !showSummary && !imageActivity && !segments.length) return null;
 
   return (
     <section
@@ -85,7 +82,6 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         collapsible={canExpand}
         onToggle={turnDisclosure?.onToggle ?? (() => setOverride(!expanded))}
       /> : null}
-      {showDetails ? <TurnDetails projection={projection} /> : null}
       {imageActivity}
       {showLive || segments.length > 0 ? (
         <WorkflowDisclosure
