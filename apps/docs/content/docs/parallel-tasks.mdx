@@ -1,44 +1,66 @@
 ---
-title: Parallel tasks
-description: Run independent coding tasks concurrently while keeping review and merge decisions separate.
+title: Run tasks in parallel
+description: Give each agent a separate Git worktree on your Mac or a separate checkout in Cloud.
 category: Core workflow
 toc:
-  - id: what-parallel-means
-    text: What parallel means
-  - id: choose-good-boundaries
-    text: Choose good boundaries
-  - id: reconcile-results
-    text: Reconcile results
+  - id: use-git-worktrees-on-your-mac
+    text: Use Git worktrees on your Mac
+  - id: separate-the-work
+    text: Separate the work
+  - id: check-the-combined-result
+    text: Check the combined result
+  - id: prepare-a-handoff
+    text: Prepare a handoff
 ---
 
-Parallel work in LegionCode means running multiple independent tasks at the same time. Each task has its own conversation, workspace, lifecycle, and review history.
+## Use Git worktrees on your Mac
 
-## What parallel means
+A linked worktree gives a branch its own folder and staging area. You can keep editing your main checkout while agents work in other folders. All worktrees share Git history.
 
-Two tasks can execute concurrently. They may start from the same repository and branch, but they do not share a writable workspace.
+From the repository root, create two worktrees from the current commit. Skip this step if you already have them.
 
-Parallel execution does **not** mean multiple agents collaboratively editing one working tree. Coordination happens when a developer reviews and reconciles the resulting changes.
+```sh
+git worktree add -b feat/traffic ../atlas-traffic HEAD
+git worktree add -b fix/reconnect ../atlas-reconnect HEAD
+```
 
-## Choose good boundaries
+Open each folder once in LegionCode Desktop to grant access. Start a new local chat, open the location menu in the composer and choose **Existing worktree**. Select `feat/traffic` for one chat and `fix/reconnect` for the other. You can also find them under **Settings → Git & worktrees → Browse worktrees**.
 
-Good parallel tasks have low file overlap:
+Uncommitted edits stay in their original folder. Install dependencies in each new folder as needed. If both agents start a server, assign different ports. Worktrees share the same machine.
 
-- one task updates provider validation while another updates documentation;
-- one task fixes a UI state while another adds an isolated API contract test;
-- one task investigates a failure while another implements an unrelated feature.
+## Separate the work
 
-Avoid running two tasks that both rewrite the same component, migration, or shared contract. Isolation prevents filesystem conflicts, but it cannot make conflicting product decisions compatible.
+A customer retries a payment after a timeout and gets charged twice. Start two Cloud chats from the same branch. Each gets a separate checkout, so the second agent sees the original code while the first edits it.
 
-## Reconcile results
+**Implementation**
 
-Review every task independently. Before merging more than one result:
+```text
+Trace the checkout retry handler. Reuse the same payment key when
+retrying a single order. A new order must still get a new key.
+Limit edits to the storefront and show me the diff.
+```
 
-1. compare changed paths for overlap;
-2. choose a merge order;
-3. update later work against the accepted base;
-4. rerun affected tests after reconciliation.
+**Investigation**
 
-<Callout variant="tip" title="Use one task as the integration gate">
-  For related parallel work, reserve a final human review or integration task
-  for cross-module verification.
-</Callout>
+```text
+Read the payment service without editing files. What happens if the
+first request succeeds but its response never reaches the browser?
+Find where duplicate keys are checked and when they expire.
+```
+
+Each chat can incur provider charges. If the investigation depends on the patch itself, wait for the patch and start the review from a revision that contains it.
+
+## Check the combined result
+
+Compare the service’s key lifetime with the storefront retry window. If a retry can arrive after expiry, reusing the key alone won’t fix the bug. Ask for a revision before merging.
+
+In a sandbox with a payment simulator, interrupt the first response and retry the order. Confirm one charge. Place a second order and confirm a separate charge.
+
+## Prepare a handoff
+
+These steps use Desktop’s **Create environment** command. If your build lacks it, start separate Cloud chats from the same branch as described above.
+
+1. On Desktop, choose **Cloud → Create environment**. Select the primary repository first and up to seven others. Look for additional checkouts under `cloud-repos/owner/name`.
+2. Review the install script and allowed hosts. Keep credentials out of scripts. **Build & verify** checks the snapshot in a fresh sandbox. **Publish** makes it available privately.
+3. In a local chat, send `use more cloud agents` on its own. Review both requests, select the environment and check the branch and model before choosing **Start two Cloud chats**. Local edits stay on your computer.
+4. For each changed repository, open **Changes → Since checkout**. Check the diff for sensitive data before choosing **Draft PR → Save private draft**. This saves a snapshot inside LegionCode without creating a GitHub pull request.

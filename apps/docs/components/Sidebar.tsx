@@ -28,18 +28,18 @@ function SidebarCategory({
       <div className="flex flex-col gap-0.5 pl-1">
         {category.pages.map((page) => {
           const active =
-            pathname === `/docs/${page.slug}` ||
-            pathname === `/docs/${page.slug}/` ||
-            (pathname === "/docs" && page.slug === "overview");
+            pathname === `/${page.slug}` ||
+            (pathname === "/" && page.slug === "overview");
           return (
             <Link
               key={page.slug}
+              aria-current={active ? "page" : undefined}
               href={`/${page.slug}/`}
               onClick={onClose}
               className={cn(
-                "relative flex items-center justify-between rounded-md px-2 py-1.5 font-sans text-xs transition-all duration-150",
+                "relative flex items-center justify-between rounded-md px-2 py-1.5 font-sans text-sm transition-colors duration-150",
                 active
-                  ? "bg-white/5 font-medium text-white"
+                  ? "bg-white/10 font-medium text-white"
                   : "text-zinc-400 hover:bg-white/5 hover:text-zinc-200",
               )}
               id={`link-${page.slug}`}
@@ -59,7 +59,10 @@ function SidebarCategory({
 }
 
 export function Sidebar({ isOpen, onClose }: SidebarProps) {
-  const pathname = usePathname();
+  const pathname =
+    usePathname()
+      .replace(/^\/docs(?=\/|$)/, "")
+      .replace(/\/$/, "") || "/";
 
   return (
     <aside
@@ -78,11 +81,13 @@ export function Sidebar({ isOpen, onClose }: SidebarProps) {
           />
         ))}
       </div>
-      {/* Footer Branding */}
-      <div className="p-5 border-t border-white/5 mt-6 text-[10px] font-mono text-zinc-500 flex flex-col gap-1">
-        <div>LegionCode Docs Portal</div>
-        <div>Private Alpha v0.1.0</div>
-      </div>
+      <Link
+        href="/changelog/"
+        onClick={onClose}
+        className="block border-t border-white/10 p-6 text-sm text-zinc-300 hover:text-white"
+      >
+        Changelog →
+      </Link>
     </aside>
   );
 }

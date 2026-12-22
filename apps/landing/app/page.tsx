@@ -1,62 +1,31 @@
 import type { Metadata } from "next";
-import React from "react";
-import AnnouncementBanner from "@/components/layout/announcement-banner";
 import Header from "@/components/layout/header";
+import DownloadScene from "@/components/hero/download-scene";
 import LandingHero from "@/components/hero/landing-hero";
 import WorkspacePlayground from "@/components/playground/workspace-playground";
-// import FeaturesBento from "@/components/features/features-bento";
-import WorkflowSteps from '@/components/features/workflow-steps';
-import CloudSection from '@/components/features/cloud-section';
-import ByokSection from "@/components/features/byok-section";
-import SurfacesSection from "@/components/features/surfaces-section";
-import ExperienceLiftoff from "@/components/features/experience-liftoff";
+import ProductTour from "@/components/features/product-tour";
 import Footer from "@/components/layout/footer";
 import ProductJsonLd from "@/components/seo/product-json-ld";
+import { site } from "@/lib/site";
 
 export const metadata: Metadata = {
-  title: { absolute: "LegionCode - Open-source multi-agent coding workspace" },
-  description:
-    "Connect a repository, launch parallel coding-agent runs in isolated workspaces, and review every diff before it reaches your main branch.",
+  title: {
+    absolute: "LegionCode | Open-source coding agents for Mac and Cloud",
+  },
+  description: site.description,
 };
 
 export default function Page() {
   return (
-    <div className="min-h-screen bg-black font-sans text-zinc-100 flex flex-col selection:bg-white selection:text-black antialiased overflow-x-hidden">
+    <div className="min-h-screen overflow-x-clip bg-black font-sans text-zinc-100 antialiased">
       <ProductJsonLd />
-
-      {/* Top Announcement Banner */}
-      <AnnouncementBanner />
-
-      {/* HEADER SECTION - Minimal monochrome layout */}
       <Header />
-
-      <main className="flex-grow flex flex-col">
-        {/* CORE HERO SECTION */}
+      <main>
         <LandingHero />
-
-        {/* WORKSPACE PLAYGROUND SECTION */}
         <WorkspacePlayground />
-
-        {/* WORKFLOW STEPS SECTION */}
-        <WorkflowSteps />
-
-        {/* PARALLEL CLOUD AGENTS SECTION */}
-        <CloudSection />
-
-        {/* FEATURES GRID SECTION */}
-        {/* <FeaturesBento /> */}
-
-        {/* BRING YOUR OWN KEY SECTION */}
-        <ByokSection />
-
-        {/* CHOOSE YOUR AGENT WORKSPACE SECTION */}
-        {/* <SurfacesSection /> */}
-
-        {/* EXPERIENCE LIFTOFF SECTION - 3D Starfield Galaxy Graphics */}
-        <ExperienceLiftoff />
+        <ProductTour />
+        <DownloadScene />
       </main>
-
-      {/* FINAL MINIMAL FOOTER */}
       <Footer />
     </div>
   );

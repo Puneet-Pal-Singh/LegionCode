@@ -1,72 +1,116 @@
-'use client';
+import { ModelLabel } from "../playground/model-picker";
+import {
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  GitPullRequest,
+  Paperclip,
+  ShieldCheck,
+} from "lucide-react";
 
-import React from 'react';
-
-const STEPS = [
+const steps = [
   {
-    number: '01',
-    title: 'Connect your repo',
-    description: 'Connect a GitHub repository and choose the branch to work from.',
+    title: "Give the agent context",
+    copy: "Start from a branch and attach a trace, a screenshot or the files behind a bug.",
+    slug: "parallel-tasks",
+    visual: (
+      <div className="w-full rounded-2xl border border-white/15 bg-[#101011] p-4">
+        <div className="mb-3 flex items-center gap-2 text-xs text-zinc-400">
+          <Paperclip size={13} />
+          payments.ts
+        </div>
+        <p>
+          A retry after a timeout charged this order twice. Trace both
+          deliveries and fix the worker.
+        </p>
+        <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-zinc-300">
+          <ShieldCheck size={15} /> Approve for me
+          <span className="ml-auto flex items-center gap-1">
+            <ModelLabel />
+          </span>
+        </div>
+      </div>
+    ),
   },
   {
-    number: '02',
-    title: 'Start a thread',
-    description: 'Describe the task with the context your agent needs.',
+    title: "Steer while it runs",
+    copy: "Change direction mid-task or queue a follow-up. See exactly which files the agent edits and which commands it runs.",
+    slug: "runs",
+    visual: (
+      <div className="w-full space-y-3">
+        <p className="flex items-center gap-2 text-zinc-400">
+          <Check size={14} /> Edited{" "}
+          <span className="text-white">payments.ts</span>
+        </p>
+        <p className="flex items-center gap-2 text-zinc-400">
+          <Check size={14} /> Ran{" "}
+          <code className="text-xs text-white">pnpm replay:payment</code>
+        </p>
+        <div className="rounded-xl border border-white/10 bg-[#101011] px-3 py-2.5">
+          <p>Replay the retry on a second worker after a restart.</p>
+          <div className="mt-2 flex justify-end gap-2 text-xs">
+            <span className="px-2 py-1 text-zinc-400">Queue</span>
+            <span className="rounded-md bg-white px-2 py-1 text-black">
+              Steer
+            </span>
+          </div>
+        </div>
+      </div>
+    ),
   },
   {
-    number: '03',
-    title: 'Spin up an isolated sandbox',
-    description: 'Every task gets its own cloud sandbox and Git worktree, isolated from your original repository.',
-  },
-  {
-    number: '04',
-    title: 'Let the agent work',
-    description: 'The agent reads code, makes changes, and runs tools and commands in that environment.',
-  },
-  {
-    number: '05',
-    title: 'Review and ship',
-    description: 'Review the diff, leave feedback, iterate, and open a pull request when ready.',
+    title: "Review the diff",
+    copy: "Leave comments on individual lines, ask for revisions, and open a pull request when you’re ready.",
+    slug: "review",
+    visual: (
+      <div className="w-full overflow-hidden rounded-xl border border-white/15 bg-[#101011]">
+        <div className="flex gap-2 p-3 text-xs">
+          <ChevronDown size={14} />
+          payments.ts <span className="ml-auto text-emerald-400">+1</span>
+          <span className="text-red-400">−1</span>
+        </div>
+        <p className="bg-red-400/10 px-3 py-1 break-words font-mono text-xs text-rose-300">
+          − await charge(amount)
+        </p>
+        <p className="bg-emerald-400/10 px-3 py-1 break-words font-mono text-xs text-emerald-300">
+          + await charge(amount, &#123; idempotencyKey &#125;)
+        </p>
+        <div className="flex items-center gap-2 p-3 text-xs">
+          <GitPullRequest size={14} />
+          Create pull request
+        </div>
+      </div>
+    ),
   },
 ];
 
 export default function WorkflowSteps() {
   return (
-    <section id="workflow" className="relative overflow-hidden border-t border-white/5 bg-black px-6 py-24 select-none lg:py-32">
-      {/* Background radial highlight */}
-      <div className="absolute top-0 right-1/4 w-96 h-96 bg-white/[0.02] rounded-full blur-[140px] pointer-events-none" />
-
-      <div className="max-w-7xl mx-auto">
-        {/* Top Header Block */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-start mb-10 lg:mb-12">
-          <div className="lg:col-span-8">
-            <h2 className="font-display text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-medium tracking-tight text-white leading-[1.1] max-w-2xl">
-              An isolated, end-to-end agent workflow for your codebase.
-            </h2>
-          </div>
-          <div className="lg:col-span-4 lg:pt-1.5">
-            <p className="text-zinc-400 text-[18px] leading-[1.55] font-light max-w-[360px]">
-              Threads keep the task, context, and feedback together from the first prompt to final review.
-            </p>
-          </div>
-        </div>
-
-        {/* 5 Steps Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-8 lg:gap-6">
-          {STEPS.map((step) => (
-            <div key={step.number} className="flex flex-col justify-start">
-              <div className="font-display text-4xl sm:text-5xl font-bold text-white mb-4 tracking-tight">
-                {step.number}
-              </div>
-              <h3 className="font-display font-semibold text-white text-base sm:text-lg mb-2.5 tracking-tight">
-                {step.title}
-              </h3>
-              <p className="text-sm font-light leading-[1.65] text-zinc-400 sm:leading-relaxed">
-                {step.description}
-              </p>
+    <section id="workflow" className="border-t border-white/10 py-16 lg:py-28">
+      <h2 className="text-balance text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
+        From prompt to pull request
+      </h2>
+      <div className="mt-10 grid gap-10 lg:grid-cols-3 lg:gap-5">
+        {steps.map(({ title, copy, slug, visual }) => (
+          <a key={slug} href={`/docs/${slug}/`} className="group">
+            <div
+              aria-hidden
+              className="flex min-h-64 items-center justify-center rounded-2xl border border-white/10 bg-zinc-950 p-6 text-sm text-zinc-200 transition-colors group-hover:border-white/30 sm:p-9 lg:p-5 xl:p-7"
+            >
+              {visual}
             </div>
-          ))}
-        </div>
+            <h3 className="mt-6 flex items-center gap-2 text-xl font-medium tracking-tight text-white">
+              {title}
+              <ArrowUpRight
+                className="text-zinc-500 group-hover:text-white"
+                size={16}
+              />
+            </h3>
+            <p className="mt-2 max-w-md leading-relaxed text-zinc-400">
+              {copy}
+            </p>
+          </a>
+        ))}
       </div>
     </section>
   );

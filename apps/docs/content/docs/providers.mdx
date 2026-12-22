@@ -1,8 +1,10 @@
 ---
-title: Providers and models
-description: Connect your own provider credentials, choose models for tasks, and understand how provider availability works.
+title: Harnesses and models
+description: Connect a coding harness, add an API key or choose a model for a task.
 category: Configuration
 toc:
+  - id: connect-a-coding-agent
+    text: Connect a coding agent
   - id: supported-providers
     text: Supported providers
   - id: model-catalogs
@@ -11,9 +13,28 @@ toc:
     text: Choosing a model
 ---
 
-Provider configuration is explicit. Choose the provider and model for each task. LegionCode does not resell model access.
+## Connect a coding agent
+
+**LegionCode has a built-in harness.** Connect a [model provider](#supported-providers) and pick a model in the composer. LegionCode reads the files it needs, edits your project and runs commands under your [permission settings](/docs/permissions/). You can [steer it as it works](/docs/runs/) and [review the patch](/docs/review/) in the same chat.
+
+If you already use a coding agent, you can connect its harness instead. For example, Claude Code runs the tools and Anthropic supplies the model.
+
+Open **Settings → Coding agents** to see the connections in your build. The Desktop development build includes the options below. Pi, Cursor and Amp appear in the [website demo](/#integrations). If your harness is missing, [connect a model provider directly](#supported-providers).
+
+If LegionCode can’t find a CLI, choose its executable or follow the installation link. Open a local project before starting interactive sign-in.
+
+| Harness | How to connect |
+| --- | --- |
+| Codex | Sign in with ChatGPT or the CLI, or link an OpenAI key. Choose **Connect to project** for ChatGPT. |
+| Claude Code | Use CLI sign-in or link an Anthropic key. |
+| OpenCode | Choose **Add provider** and select a provider offered by the installed CLI. |
+| Antigravity | Sign in with Google through the CLI or use a Gemini key in a separate profile. |
+
+Check the executable before linking a key. The CLI and its tools can use that credential. In a supported Cloud workspace, select a saved account and choose **Connect to workspace**.
 
 ## Supported providers
+
+For direct model access, open **Settings → Providers**, select a provider and save its key. Choose a model in the composer. Your provider bills your account for usage.
 
 | Provider      | Status    | Notes                                             |
 | ------------- | --------- | ------------------------------------------------- |
@@ -22,7 +43,7 @@ Provider configuration is explicit. Choose the provider and model for each task.
 | Groq          | Supported | Use a Groq API key                                |
 | Anthropic     | Supported | Use an Anthropic API key                          |
 | Google Gemini | Supported | Use a Gemini API key                              |
-| OpenCode      | Supported | Use an OpenCode-compatible provider key           |
+| OpenCode Zen  | Supported | Use a Zen key for direct model access             |
 | Together AI   | Supported | Available where enabled for your account          |
 | Cerebras      | Supported | Available where enabled for your account          |
 | Cloudflare AI | Supported | Use a Cloudflare API token with Workers AI access |
@@ -31,16 +52,8 @@ Provider availability can vary by account, region, model access, and upstream AP
 
 ## Model catalogs
 
-LegionCode shows models available through the connected provider configuration. A model appearing in a provider catalog does not guarantee that your provider account can use it for every task.
-
-If a model is missing, check the provider console first. Some providers require separate model access, billing activation, or regional availability before a model can be used.
+Choose a connected provider in the composer to see its model catalog. Your account may list models that require a separate billing plan or permission. If a request fails, check access in the provider console before changing credentials.
 
 ## Choosing a model
 
-Use a model that matches the task:
-
-- Small code edits and documentation updates usually work best with fast, lower-cost models.
-- Multi-file refactors, debugging, and review-heavy tasks benefit from stronger reasoning models.
-- Tool-heavy tasks require models and provider routes that support the tool protocol used by the workspace.
-
-If execution is rejected, choose another model from the same provider or connect a provider with the required capabilities.
+For a quick explanation of a function, start with a fast model. For a migration that spans several services, choose a reasoning model and ask it to identify callers before changing code. If the task requires commands or file edits, check that the model supports tool calls.
