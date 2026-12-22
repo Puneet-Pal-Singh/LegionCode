@@ -9,9 +9,9 @@ import LegionCodeMark from "@/components/logo/legioncode-mark";
 
 const navigation = [
   ["Desktop", "/#workspace"],
+  ["Agents", "/#integrations"],
   ["Cloud", "/#cloud"],
-  ["Harnesses", "/#integrations"],
-  ["Providers", "/#byok"],
+  ["Models", "/#byok"],
   ["Security", "/#security"],
   ["Docs", "/docs/"],
   ["Changelog", "/docs/changelog/"],

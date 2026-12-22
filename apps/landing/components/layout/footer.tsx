@@ -8,13 +8,13 @@ const groups = {
   Product: [
     ["Desktop", "/#workspace"],
     ["Cloud", "/cloud/"],
-    ["Harnesses", "/#integrations"],
+    ["Coding agents", "/#integrations"],
     ["Security", "/#security"],
   ],
   Resources: [
     ["Documentation", "/docs/"],
     ["Git worktrees", "/#worktrees"],
-    ["Model providers", "/docs/providers/"],
+    ["Models and BYOK", "/#byok"],
     ["Changelog", "/docs/changelog/"],
   ],
   "Open source": [

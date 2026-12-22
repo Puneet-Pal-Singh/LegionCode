@@ -2,89 +2,49 @@
 
 import Image from "next/image";
 import LegionCodeMark from "@/components/logo/legioncode-mark";
-import { ArrowUpRight, Check, ChevronRight, GitBranch } from "lucide-react";
+import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { useState } from "react";
 
 const harnesses = [
   {
     name: "LegionCode",
-    file: "src/checkout/retry.ts",
-    result: "1 charge in 2 attempts",
     icon: "legioncode",
-    x: 390,
-    y: 108,
-    branch: "fix/duplicate-charge",
-    task: "Replay a timed-out checkout. Trace the duplicate charge, patch the retry handler and verify that two attempts produce one payment.",
+    x: 330,
+    y: 176,
+    description:
+      "Bring an API key and pick a model for each chat. LegionCode reads the files you share, edits code and runs commands with your permissions.",
   },
   {
     name: "Codex",
-    file: "db/traffic.sql",
-    result: "All 3 ranges match",
     icon: "codex",
-    x: 130,
-    y: 108,
-    branch: "feat/traffic",
-    task: "Build a regional traffic explorer. Aggregate events in ClickHouse and check each time range against the raw logs.",
+    x: 164,
+    y: 92,
+    description:
+      "Connect your ChatGPT account to a project, use your Codex CLI sign-in or add an OpenAI API key.",
   },
   {
     name: "Claude Code",
-    file: "db/audit.sql",
-    result: "Backfill complete",
     icon: "claudecode",
-    x: 650,
-    y: 108,
-    branch: "db/partition-events",
-    task: "Move the audit log to monthly partitions. Keep writes online during the backfill and stop before cutover.",
+    x: 496,
+    y: 92,
+    description:
+      "Sign in through the Claude Code CLI to use your existing plan, or connect an Anthropic API key.",
   },
   {
     name: "Antigravity",
-    file: "src/events/stream.ts",
-    result: "Timelines match",
     icon: "antigravity",
-    x: 260,
-    y: 198,
-    branch: "fix/reconnect",
-    task: "Reproduce the missing events in two browser sessions. Take one offline, reconnect, and compare both timelines.",
+    x: 164,
+    y: 260,
+    description:
+      "Sign in with Google through the CLI, or keep a separate profile for your Gemini API key.",
   },
   {
     name: "OpenCode",
-    file: "src/edge/route.ts",
-    result: "All writes on primary",
     icon: "opencode",
-    x: 520,
-    y: 198,
-    branch: "edge/failover",
-    task: "Replay the Frankfurt outage. Route reads to a healthy replica while keeping all writes on the primary.",
-  },
-  {
-    name: "Pi",
-    file: "tools/replay.ts",
-    result: "Resumed at event 521",
-    icon: "pi",
-    x: 130,
-    y: 288,
-    branch: "feat/replay",
-    task: "Write a replay tool for the incident stream. Let me pause at an event ID and resume from the same cursor.",
-  },
-  {
-    name: "Cursor",
-    file: "src/trace/view.tsx",
-    result: "Filters preserved",
-    icon: "cursor",
-    x: 390,
-    y: 288,
-    branch: "feat/trace-view",
-    task: "Connect the latency chart to the trace viewer. Preserve the selected region and time range when I open a trace.",
-  },
-  {
-    name: "Amp",
-    file: "workers/delivery.ts",
-    result: "Duplicate skipped",
-    icon: "amp",
-    x: 650,
-    y: 288,
-    branch: "fix/redelivery",
-    task: "Trace a duplicate charge through the webhook workers. Make retries safe even if the original worker crashes.",
+    x: 496,
+    y: 260,
+    description:
+      "Connect the OpenCode CLI and choose a provider from the ones available in your installation.",
   },
 ];
 
@@ -116,7 +76,11 @@ function HarnessBoard({
   choose: (item: Harness) => void;
 }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 780 390" className="harness-board w-full">
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 660 368"
+      className="harness-board w-full"
+    >
       <defs>
         <pattern
           id="board-traces"
@@ -213,19 +177,18 @@ function HarnessBoard({
 export default function Harnesses() {
   const [active, choose] = useState(harnesses[0]);
   return (
-    <section id="integrations" className="scroll-mt-12 py-16 lg:py-28">
+    <section id="integrations" className="scroll-mt-12 py-16 lg:py-24">
       <div className="mb-10 grid items-end gap-5 lg:grid-cols-2">
         <h2 className="max-w-xl text-balance text-4xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
-          Choose your coding harness
+          Bring your favourite coding agents
         </h2>
         <p className="max-w-xl text-lg leading-relaxed text-zinc-400 lg:justify-self-end">
-          Start with LegionCode’s built-in harness or connect the agent you
-          already use. Steer it as it works, approve commands and review the
-          diff in the same chat.
+          Keep your existing subscriptions. Switch between agents, follow their
+          commands and review each change in the same workspace.
         </p>
       </div>
-      <div className="grid overflow-clip rounded-2xl border border-white/15 bg-[#0c0d10] lg:grid-cols-[1fr_2fr]">
-        <div className="grid grid-cols-2 content-center gap-1 border-b border-white/10 bg-[#09090a] p-3 sm:grid-cols-4 sm:p-4 lg:grid-cols-1 lg:border-r lg:border-b-0 lg:p-7">
+      <div className="grid overflow-clip rounded-2xl border border-white/15 bg-[#0c0d10] lg:grid-cols-[2fr_3fr]">
+        <div className="grid grid-cols-2 content-center gap-1 border-b border-white/10 bg-[#09090a] p-3 sm:grid-cols-5 sm:p-4 lg:grid-cols-1 lg:border-r lg:border-b-0 lg:p-7">
           {harnesses.map((item) => (
             <button
               key={item.icon}
@@ -235,11 +198,6 @@ export default function Harnesses() {
             >
               <HarnessIcon icon={item.icon} size={24} />
               {item.name}
-              {item.icon === "legioncode" && (
-                <span className="hidden text-xs text-zinc-400 lg:inline">
-                  Built in
-                </span>
-              )}
               {active === item && (
                 <ChevronRight
                   className="ml-auto hidden text-zinc-400 lg:block"
@@ -248,40 +206,22 @@ export default function Harnesses() {
               )}
             </button>
           ))}
+          <p
+            className="col-span-full mx-2 mt-4 border-t border-white/10 pt-5 text-sm leading-relaxed text-zinc-400 lg:mx-4 lg:min-h-28 lg:text-[15px]"
+            aria-live="polite"
+          >
+            {active.description}
+          </p>
         </div>
         <div className="flex flex-col justify-center">
           <HarnessBoard active={active} choose={choose} />
-          <div
-            aria-live="polite"
-            className="mx-4 mb-5 min-h-52 rounded-xl border border-white/15 bg-[#101114] p-4 sm:mx-auto sm:mb-8 sm:min-h-44 sm:w-[84%] sm:px-6"
-          >
-            <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
-              <span className="flex items-center gap-2 text-sm font-medium">
-                <HarnessIcon icon={active.icon} size={19} />
-                {active.name}
-              </span>
-              <span className="flex items-center gap-1 sm:ml-auto font-mono text-[11px] text-zinc-400">
-                <GitBranch size={13} />
-                {active.branch}
-              </span>
-            </div>
-            <p className="text-sm leading-relaxed text-zinc-300 sm:text-[15px]">
-              {active.task}
-            </p>
-            <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-white/10 pt-3 font-mono text-xs">
-              <span className="text-zinc-400">{active.file}</span>
-              <span className="inline-flex items-center gap-1.5 text-emerald-400 sm:ml-auto">
-                <Check size={14} /> {active.result}
-              </span>
-            </div>
-          </div>
         </div>
       </div>
       <a
         href="/docs/providers/#connect-a-coding-agent"
         className="mt-5 inline-flex items-center gap-1 text-sm text-zinc-300 hover:text-white hover:underline"
       >
-        Set up a coding harness <ArrowUpRight size={15} />
+        Connect a coding agent <ArrowUpRight size={15} />
       </a>
     </section>
   );
