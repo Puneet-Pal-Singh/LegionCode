@@ -112,6 +112,14 @@ A private PR draft in chat stays in the conversation. Creating a draft on GitHub
 
 A failed read or invalid tool input appears in the workflow and the model can continue with another action. When the agent asks for a decision, choose an option, type a reply, or skip an optional question. Answering a question never grants tool permissions.
 
+### Desktop commands on macOS
+
+Check the **Build** entry in the local environment details before starting a build. **Single executable** can run a version check or a Git inspection with your account’s file and network access. Each command uses a temporary home directory and cannot start child processes. Finding Node or the GitHub CLI does not confirm that a project can build or that GitHub is signed in.
+
+For scripts that launch child processes, choose **File → Set Up Local Execution…** in the installed app and complete verification. Look for **Shell commands and subprocesses**. Bash uses a separate Node and npm installation, an isolated home, read-only Git metadata and no network access. Check that project dependencies are available first.
+
+Expand a command in the conversation to review the invocation and output. Long commands can show early lines while they run. If output is shortened, check the end for the final diagnostic and exit status. An accepted permission only confirms the decision. Check the command result before relying on it.
+
 ### Cloud
 
 [Request access](https://legioncode.dev/cloud/) to the private alpha. If your invitation is tied to GitHub and you signed in with Google, link the invited GitHub account in **Settings → Account**. Use **Cloud & usage → Refresh status** to check your invitation.
