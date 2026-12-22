@@ -215,12 +215,12 @@ export default function Harnesses() {
     <section id="integrations" className="scroll-mt-12 py-16 lg:py-28">
       <div className="mb-10 grid items-end gap-5 lg:grid-cols-2">
         <h2 className="max-w-xl text-balance text-4xl font-medium leading-[1.06] tracking-[-0.05em] text-white sm:text-5xl">
-          The LegionCode harness
+          Choose your coding harness
         </h2>
         <p className="max-w-xl text-lg leading-relaxed text-zinc-400 lg:justify-self-end">
-          Pick a model and give it a task. LegionCode searches your repo, edits
-          files and runs checks. Steer the agent as it works, approve commands
-          and review the diff in the same chat.
+          Start with LegionCode’s built-in harness or connect the agent you
+          already use. Steer it as it works, approve commands and review the
+          diff in the same chat.
         </p>
       </div>
       <div className="grid overflow-hidden rounded-2xl border border-white/15 bg-[#0c0d10] lg:grid-cols-[1fr_2fr]">
