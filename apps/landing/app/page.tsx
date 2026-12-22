@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Header from "@/components/layout/header";
+import DownloadScene from "@/components/hero/download-scene";
 import LandingHero from "@/components/hero/landing-hero";
 import WorkspacePlayground from "@/components/playground/workspace-playground";
 import ProductTour from "@/components/features/product-tour";
@@ -23,6 +24,7 @@ export default function Page() {
         <LandingHero />
         <WorkspacePlayground />
         <ProductTour />
+        <DownloadScene />
       </main>
       <Footer />
     </div>

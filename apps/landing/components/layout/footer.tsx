@@ -1,9 +1,7 @@
 import Link from "next/link";
 import { ArrowUp, ArrowUpRight } from "lucide-react";
-import { GetStarted } from "@/components/hero/landing-hero";
 import LegionCodeMark from "@/components/logo/legioncode-mark";
 import { site } from "@/lib/site";
-import FooterWordmark from "./footer-wordmark";
 
 const groups = {
   Product: [
@@ -25,13 +23,14 @@ const groups = {
 export default function Footer() {
   return (
     <footer id="footer" className="mx-auto w-full max-w-[1376px] px-5 sm:px-8">
-      <div className="grid gap-14 border-t border-white/15 pt-14 pb-12 sm:pt-20 lg:grid-cols-2 lg:gap-5 lg:pb-16">
-        <div>
-          <h2 className="text-4xl font-medium tracking-[-0.055em] text-white sm:text-5xl">
-            Get LegionCode
-          </h2>
-          <GetStarted align="left" />
-        </div>
+      <div className="grid gap-8 border-t border-white/15 py-10 md:grid-cols-[1fr_2fr] lg:grid-cols-2">
+        <Link
+          href="/"
+          className="flex h-fit w-fit items-center gap-2 text-xl font-semibold tracking-tight text-white"
+        >
+          <LegionCodeMark className="size-7" />
+          LegionCode
+        </Link>
         <nav
           aria-label="Footer"
           className="grid grid-cols-2 gap-5 text-sm sm:text-[15px]"
@@ -62,14 +61,8 @@ export default function Footer() {
           ))}
         </nav>
       </div>
-      <FooterWordmark />
-      <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-5 border-t border-white/15 py-7 text-[13px] text-zinc-400 sm:mt-12 sm:text-sm">
-        <Link
-          href="/"
-          className="mr-auto inline-flex items-center gap-2 hover:text-white"
-        >
-          <LegionCodeMark className="size-6 text-zinc-200" />© 2026 LegionCode
-        </Link>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-5 border-t border-white/15 py-7 text-[13px] text-zinc-400 sm:text-sm">
+        <span className="mr-auto">© 2026 LegionCode</span>
         <div className="order-last flex w-full items-center gap-5 sm:order-none sm:w-auto sm:gap-7">
           <a href="/privacy/" className="hover:text-white">
             Privacy
