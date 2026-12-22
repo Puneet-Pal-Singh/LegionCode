@@ -22,6 +22,7 @@ import {
   getProviderModelUnavailableReason,
   isProviderModelAvailable,
 } from "./providerModelAvailability.js";
+import { newestModelsFirst } from "./modelOrder.js";
 import { formatModelDisplayName } from "./modelDisplayName.js";
 
 /**
@@ -49,40 +50,6 @@ const CONNECT_PROVIDER_BUTTON_CLASS =
   "inline-flex h-10 items-center gap-2 rounded-md border border-neutral-700 px-3 text-sm text-neutral-200 transition hover:bg-neutral-800";
 const VISIBILITY_ROW_CLASS =
   "grid grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-4";
-
-function getProviderCompanySortKey(
-  providerId: string,
-  model: ProviderModelOption,
-): string {
-  if (providerId !== "openrouter") {
-    return providerId;
-  }
-
-  const [author] = model.id.split("/");
-  return (author ?? "zzzz").trim().toLowerCase();
-}
-
-function sortProviderModels(
-  providerId: string,
-  models: ModelVisibilityRow[],
-): ModelVisibilityRow[] {
-  return [...models].sort((left, right) => {
-    const companyCompare = getProviderCompanySortKey(
-      providerId,
-      left,
-    ).localeCompare(getProviderCompanySortKey(providerId, right));
-    if (companyCompare !== 0) {
-      return companyCompare;
-    }
-
-    const nameCompare = left.name.localeCompare(right.name);
-    if (nameCompare !== 0) {
-      return nameCompare;
-    }
-
-    return left.id.localeCompare(right.id);
-  });
-}
 
 /**
  * Build provider groups from catalog, models, and visibility state
@@ -112,7 +79,7 @@ function buildProviderGroups(
       const savedOnly: ModelVisibilityRow[] = [...(visible ?? [])]
         .filter((id) => !discoveredIds.has(id))
         .map((id) => ({ id, name: id, savedOnly: true }));
-      const models = sortProviderModels(entry.providerId, [...discovered, ...savedOnly]);
+      const models = newestModelsFirst([...discovered, ...savedOnly]);
       if (visible) models.sort((left, right) => Number(visible.has(right.id)) - Number(visible.has(left.id)));
       return {
         providerId: entry.providerId,

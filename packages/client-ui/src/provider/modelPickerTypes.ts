@@ -9,6 +9,7 @@ export type ModelPickerModel = Pick<
   BYOKDiscoveredProviderModel,
   | "id"
   | "name"
+  | "releasedAt"
   | "availability"
   | "unavailableReason"
   | "inputModalities"

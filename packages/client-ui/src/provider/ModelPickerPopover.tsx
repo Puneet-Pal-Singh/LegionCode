@@ -29,6 +29,7 @@ import {
   type ModelPickerModel as ProviderModelOption,
 } from "./modelPickerTypes.js";
 import { isProviderModelAvailable } from "./providerModelAvailability.js";
+import { newestModelsFirst } from "./modelOrder.js";
 import { formatModelDisplayName } from "./modelDisplayName.js";
 import { useModelFavorites, toggleModelFavorite } from "./modelFavorites.js";
 import { ModelPickerDetailsPanel } from "./ModelPickerDetailsPanel.js";
@@ -293,7 +294,7 @@ export function ModelPickerPopover({
   const browsedHarness = harnesses.find((item) => item.id === browsedHarnessId);
   const isFavorite = useModelFavorites();
   const favorites = new Set(browsedHarness?.favorites);
-  const matchingHarnessModels = browsedHarness?.models?.filter(model =>
+  const matchingHarnessModels = newestModelsFirst(browsedHarness?.models ?? []).filter(model =>
     (!favoritesOnly || favorites.has(model.id)) && (model.name + " " + model.id).toLowerCase().includes(searchQuery.trim().toLowerCase()));
   const chosenHarness = harnesses.find(item => item.id === harnessChoice?.harnessId);
   const chosenModel = chosenHarness?.models?.find(model => model.id === harnessChoice?.modelId);
@@ -395,7 +396,7 @@ export function ModelPickerPopover({
       return [{
         providerId,
         displayName,
-        models: matches,
+        models: newestModelsFirst(matches),
         hasMore,
         busy: Boolean(page?.busy),
         isModelListLoaded: Object.prototype.hasOwnProperty.call(providerModels, providerId),
