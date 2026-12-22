@@ -2,18 +2,24 @@ import { ArrowUpRight } from "lucide-react";
 import { FaApple } from "react-icons/fa6";
 import { site } from "@/lib/site";
 
-export function GetStarted() {
+export function GetStarted({
+  align = "center",
+}: {
+  align?: "left" | "center";
+}) {
   return (
-    <div className="mt-7 flex flex-wrap items-center justify-center gap-3 text-sm font-medium">
+    <div
+      className={`mt-7 flex flex-wrap items-center gap-2 text-[13px] font-medium sm:gap-3 sm:text-sm max-[365px]:[&_a]:w-full ${align === "center" ? "justify-center" : "justify-start"}`}
+    >
       <a
         href={site.desktopReleases}
-        className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-5 text-black transition-colors hover:bg-zinc-200"
+        className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-white px-3.5 sm:px-5 text-black transition-colors hover:bg-zinc-200"
       >
         <FaApple aria-hidden size={17} /> Download for macOS
       </a>
       <a
         href={site.agentsUrl}
-        className="inline-flex h-11 items-center gap-2 rounded-full border border-white/20 bg-zinc-950 px-5 text-white transition-colors hover:border-white/60"
+        className="inline-flex h-11 items-center justify-center gap-2 rounded-full border border-white/20 bg-zinc-950 px-3.5 sm:px-5 text-white transition-colors hover:border-white/60"
       >
         Open Cloud <ArrowUpRight size={16} />
       </a>

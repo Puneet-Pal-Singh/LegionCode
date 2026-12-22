@@ -2,7 +2,6 @@ import { Plus } from "lucide-react";
 import Worktrees from "./worktrees";
 import Security from "./security";
 import Harnesses from "./harnesses";
-import { GetStarted } from "../hero/landing-hero";
 import CloudSection from "./cloud-section";
 import ByokSection from "./byok-section";
 import WorkflowSteps from "./workflow-steps";
@@ -66,12 +65,6 @@ export default function ProductTour() {
             </details>
           ))}
         </div>
-      </section>
-      <section className="border-t border-white/10 py-20 text-center lg:py-28">
-        <h2 className="text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
-          Get started with LegionCode
-        </h2>
-        <GetStarted />
       </section>
     </div>
   );
