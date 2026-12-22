@@ -116,7 +116,7 @@ function HarnessBoard({
   choose: (item: Harness) => void;
 }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 780 390" className="w-full">
+    <svg aria-hidden="true" viewBox="0 0 780 390" className="harness-board w-full">
       <defs>
         <pattern
           id="board-traces"
@@ -144,7 +144,7 @@ function HarnessBoard({
           <g
             key={item.name}
             transform={`translate(${item.x} ${item.y})`}
-            className="group cursor-pointer"
+            className="harness-key group cursor-pointer"
             onClick={() => choose(item)}
           >
             <use
@@ -223,7 +223,7 @@ export default function Harnesses() {
           diff in the same chat.
         </p>
       </div>
-      <div className="grid overflow-hidden rounded-2xl border border-white/15 bg-[#0c0d10] lg:grid-cols-[1fr_2fr]">
+      <div className="grid overflow-clip rounded-2xl border border-white/15 bg-[#0c0d10] lg:grid-cols-[1fr_2fr]">
         <div className="grid grid-cols-2 content-center gap-1 border-b border-white/10 bg-[#09090a] p-3 sm:grid-cols-4 sm:p-4 lg:grid-cols-1 lg:border-r lg:border-b-0 lg:p-7">
           {harnesses.map((item) => (
             <button

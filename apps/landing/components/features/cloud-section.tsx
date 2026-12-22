@@ -127,9 +127,9 @@ export default function CloudSection() {
 
 export function CloudWindow() {
   return (
-    <div className="relative isolate flex min-h-[390px] items-end justify-center overflow-hidden rounded-2xl px-[6%] pt-36 sm:min-h-[460px]">
+    <div className="relative isolate flex min-h-[390px] items-end justify-center overflow-clip rounded-2xl px-[6%] pt-36 sm:min-h-[460px]">
       <DesktopWallpaperBackground />
-      <div className="relative w-full max-w-[510px] overflow-hidden rounded-t-xl border border-b-0 border-white/20 bg-[#0c0c0e] text-sm shadow-2xl">
+      <div className="cloud-window relative w-full max-w-[510px] overflow-hidden rounded-t-xl border border-b-0 border-white/20 bg-[#0c0c0e] text-sm shadow-2xl">
         <div className="flex items-center gap-1.5 border-b border-white/10 bg-zinc-900 px-4 py-2">
           <span className="size-2.5 rounded-full bg-[#ff5f57]" />
           <span className="size-2.5 rounded-full bg-[#febc2e]" />

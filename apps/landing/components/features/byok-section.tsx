@@ -36,7 +36,7 @@ export default function ByokSection() {
           See all model providers <ArrowUpRight size={15} />
         </a>
       </div>
-      <ul className="grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-white/10 bg-zinc-800 sm:grid-cols-3">
+      <ul className="grid grid-cols-2 gap-px overflow-clip rounded-2xl border border-white/10 bg-zinc-800 sm:grid-cols-3">
         {providers.map(({ icon, name }) => (
           <li
             className="flex h-32 flex-col items-center justify-center gap-4 bg-[#0c0c0e] text-sm font-medium text-white sm:h-40"

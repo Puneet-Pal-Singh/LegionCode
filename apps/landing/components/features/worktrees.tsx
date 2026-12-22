@@ -42,38 +42,40 @@ function BranchGraph() {
           </pattern>
         </defs>
         <rect width="100%" height="100%" fill="url(#commit-grid)" />
-        <svg
-          viewBox="0 0 380 240"
-          preserveAspectRatio="none"
-          strokeWidth="2"
-          fill="none"
-        >
-          <path d="M0 120H380" stroke="#71717a" />
-          <path
-            d="M60 120C120 120 100 40 160 40H380"
-            stroke={branches[0].color}
-          />
-          <path
-            d="M160 120C220 120 200 200 260 200H380"
-            stroke={branches[2].color}
-          />
-        </svg>
-        {branches.map(({ name, color, commits }, i) => (
-          <g
-            key={name}
-            style={{
-              transform: `translateY(${((i + 0.5) * 100) / branches.length}%)`,
-            }}
-            stroke={color}
+        <g className="branch-lines">
+          <svg
+            viewBox="0 0 380 240"
+            preserveAspectRatio="none"
             strokeWidth="2"
+            fill="none"
           >
-            {commits.map((x) => (
-              <circle key={x} cx={`${x / 3.8}%`} r="5" fill="black" />
-            ))}
-            <circle cx="100%" r="7" fill="black" />
-            <circle cx="100%" r="3" fill={color} stroke="none" />
-          </g>
-        ))}
+            <path d="M0 120H380" stroke="#71717a" />
+            <path
+              d="M60 120C120 120 100 40 160 40H380"
+              stroke={branches[0].color}
+            />
+            <path
+              d="M160 120C220 120 200 200 260 200H380"
+              stroke={branches[2].color}
+            />
+          </svg>
+          {branches.map(({ name, color, commits }, i) => (
+            <g
+              key={name}
+              style={{
+                transform: `translateY(${((i + 0.5) * 100) / branches.length}%)`,
+              }}
+              stroke={color}
+              strokeWidth="2"
+            >
+              {commits.map((x) => (
+                <circle key={x} cx={`${x / 3.8}%`} r="5" fill="black" />
+              ))}
+              <circle cx="100%" r="7" fill="black" />
+              <circle cx="100%" r="3" fill={color} stroke="none" />
+            </g>
+          ))}
+        </g>
       </svg>
       <figcaption className="grid w-28 shrink-0 grid-rows-3 sm:w-36">
         {branches.map(({ name, label, color }) => (

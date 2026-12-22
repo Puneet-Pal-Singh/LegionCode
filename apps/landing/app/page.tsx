@@ -7,6 +7,7 @@ import ProductTour from "@/components/features/product-tour";
 import Footer from "@/components/layout/footer";
 import ProductJsonLd from "@/components/seo/product-json-ld";
 import { site } from "@/lib/site";
+import "./landing-motion.css";
 
 export const metadata: Metadata = {
   title: {
@@ -20,7 +21,7 @@ export default function Page() {
     <div className="min-h-screen overflow-x-clip bg-black font-sans text-zinc-100 antialiased">
       <ProductJsonLd />
       <Header />
-      <main>
+      <main className="landing">
         <LandingHero />
         <WorkspacePlayground />
         <ProductTour />

@@ -1,0 +1,151 @@
+/* The static layout is also the reduced-motion and unsupported-browser view. */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) and (animation-range: cover 10vh cover 50vh) {
+    /* Settle the demo at native size before it reaches the navigation. */
+    @media (min-width: 64rem) {
+      .landing #workspace > div {
+        transform-origin: top;
+        animation: open-workspace linear backwards;
+        animation-timeline: scroll(root);
+        animation-range: 0 22rem;
+      }
+    }
+
+    .landing .harness-board {
+      view-timeline-name: --board;
+    }
+
+    .landing .harness-key {
+      animation: seat-key ease-out both;
+      animation-timeline: --board;
+      animation-range: cover 4vh cover 27vh;
+    }
+
+    /* The board paints its three rows back to front. */
+    .landing .harness-key:nth-of-type(n + 4) {
+      animation-range: cover 13vh cover 36vh;
+    }
+
+    .landing .harness-key:nth-of-type(n + 6) {
+      animation-range: cover 22vh cover 45vh;
+    }
+
+    .landing #cloud .cloud-window {
+      animation: lift-window ease-out both;
+      animation-timeline: view();
+      animation-range: cover 0vh cover 35vh;
+    }
+
+    .landing #byok li > * {
+      animation: rise-into-view ease-out both;
+      animation-timeline: view();
+      animation-range: cover 0vh cover 19vh;
+    }
+
+    .landing #workflow a > div {
+      animation: reveal-step ease-out both;
+      animation-timeline: view();
+      animation-range: cover 0vh cover 26vh;
+    }
+
+    /* Hold the three steps together only when the entire row fits. */
+    @media (min-width: 64rem) and (min-height: 48rem) {
+      .landing .workflow-sequence {
+        view-timeline-name: --steps;
+      }
+
+      .landing .workflow-sequence::after {
+        content: "";
+        display: block;
+        height: 26vh;
+      }
+
+      .landing #workflow {
+        position: sticky;
+        top: max(0px, 50vh - 22rem);
+      }
+
+      .landing #workflow a > div {
+        animation-timeline: --steps;
+        animation-range: cover 35vh cover 72vh;
+      }
+
+      .landing #workflow a:nth-child(2) > div {
+        animation-range: cover 54vh cover 90vh;
+      }
+
+      .landing #workflow a:nth-child(3) > div {
+        animation-range: cover 74vh cover 110vh;
+      }
+    }
+
+    .landing #workflow:focus-within a > div {
+      animation: none;
+    }
+
+    .landing #worktrees figure {
+      view-timeline-name: --branches;
+    }
+
+    .landing .branch-lines {
+      animation: draw-branches linear both;
+      animation-timeline: --branches;
+      animation-range: cover 5vh cover 45vh;
+    }
+
+    .landing #worktrees figcaption {
+      animation: rise-into-view ease-out both;
+      animation-timeline: --branches;
+      animation-range: cover 25vh cover 45vh;
+    }
+
+    .landing #security {
+      view-timeline-name: --dial;
+    }
+
+    .landing #security circle[stroke-dasharray] {
+      animation: turn-dial linear both;
+      animation-timeline: --dial;
+      animation-range: cover 0vh cover 125vh;
+    }
+
+    .landing #security circle[stroke-dasharray] + circle {
+      animation-direction: reverse;
+    }
+  }
+}
+
+@keyframes open-workspace {
+  from { transform: perspective(1800px) rotateX(5deg) scale(.95); }
+  to { transform: perspective(1800px) rotateX(0) scale(1); }
+}
+
+@keyframes seat-key {
+  from { translate: 0 -52px; opacity: .12; }
+  to { translate: 0 0; opacity: 1; }
+}
+
+@keyframes lift-window {
+  from { translate: 0 40%; }
+  to { translate: 0 0; }
+}
+
+@keyframes rise-into-view {
+  from { translate: 0 2rem; opacity: .35; }
+  to { translate: 0 0; opacity: 1; }
+}
+
+@keyframes reveal-step {
+  from { transform: perspective(900px) rotateX(-10deg) scale(.92); opacity: .35; }
+  to { transform: none; opacity: 1; }
+}
+
+@keyframes draw-branches {
+  from { clip-path: inset(-10px 100% -10px -10px); }
+  to { clip-path: inset(-10px); }
+}
+
+@keyframes turn-dial {
+  from { rotate: -75deg; }
+  to { rotate: 75deg; }
+}

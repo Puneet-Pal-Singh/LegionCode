@@ -39,7 +39,9 @@ export default function ProductTour() {
       <Harnesses />
       <CloudSection />
       <ByokSection />
-      <WorkflowSteps />
+      <div className="workflow-sequence">
+        <WorkflowSteps />
+      </div>
       <Worktrees />
       <Security />
       <section className="grid gap-10 py-16 lg:grid-cols-[1fr_2fr] lg:gap-14 lg:py-28">
