@@ -26,22 +26,29 @@ export function createNativeContextPorts(
   >,
   skills?: string,
 ) {
-  // The admitted tool set and route belong to this provider turn. Count its
-  // fixed prompt, readiness facts and schemas once, including the skill prefix.
-  const tools = provider.requestTools;
+  // A discovery can activate additional schemas during this same turn.
+  // Keep one count per live selection, with no cross-turn request state.
+  let countedTools: KernelAgenticProvider["requestTools"] | undefined;
+  let prefix: ReturnType<typeof estimateRequest> | undefined;
   const route = {
     providerId: input.providerId,
     providerTransport: input.providerTransport,
     model: input.modelId,
   };
-  const prefix = estimateRequest({
-    ...route,
-    tools,
-    system: provider.requestSystem(tools, input.prompt),
-    messages: skills ? [{ role: "user", content: skills }] : [],
-    skillPrefix: skills ? true : undefined,
-  });
   function measure(messages: readonly CoreMessage[]) {
+    const tools = provider.requestTools;
+    if (!prefix || !countedTools ||
+        Object.keys(tools).length !== Object.keys(countedTools).length ||
+        Object.keys(tools).some(id => tools[id] !== countedTools?.[id])) {
+      prefix = estimateRequest({
+        ...route,
+        tools,
+        system: provider.requestSystem(tools, input.prompt),
+        messages: skills ? [{ role: "user", content: skills }] : [],
+        skillPrefix: skills ? true : undefined,
+      });
+      countedTools = tools;
+    }
     const history = estimateRequest({ ...route, messages });
     return {
       ...prefix,
