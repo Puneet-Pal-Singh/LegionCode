@@ -322,8 +322,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const sidebarThreads = useMemo(() => {
     const metadata = new Map((projects.navigation?.threads ?? []).map((thread) => [thread.id, thread]));
     for (const thread of threads) {
-      const navigationActivity = metadata.get(thread.id)?.activity;
-      metadata.set(thread.id, navigationActivity ? { ...thread, activity: navigationActivity } : thread);
+      const navigation = metadata.get(thread.id);
+      metadata.set(thread.id, navigation?.activity
+        ? { ...thread, activity: navigation.activity, activityContext: navigation.activityContext }
+        : thread);
     }
     return [...metadata.values()];
   }, [projects.navigation, threads]);

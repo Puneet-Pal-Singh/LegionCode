@@ -403,6 +403,7 @@ export class LocalThreadService {
       ...thread,
       lastTerminalTurnId: summary.lastTerminalTurnId ?? thread.lastTerminalTurnId,
       activity: summary.activity,
+      activityContext: summary.activityContext,
       ...(summary.latestAdmissionRunId === thread.activeRunId
         ? { activeLeafItemId: summary.activeLeafItemId } : {}),
       updatedAt: Date.parse(summary.updatedAt) > Date.parse(thread.updatedAt)
@@ -437,7 +438,7 @@ export class LocalThreadService {
         const activity = await this.readActivity?.({
           threadId, userId: thread.userId, workspaceId: thread.workspaceId,
         });
-        threads.push(activity ? { ...thread, activity } : thread);
+        threads.push(activity ? { ...thread, ...activity } : thread);
       } else {
         threads.push(await this.withRuntimeSummary(snapshot.thread));
       }

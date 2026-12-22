@@ -93,6 +93,7 @@ export function DesktopSidebar({
         displayStatus: threadPresentation?.get(thread.id)?.displayStatus ?? activityStatus(thread.activity),
         isUnread: threadPresentation?.get(thread.id)?.isUnread ?? Boolean(thread.activity && "outcome" in thread.activity &&
           thread.activity.outcome === "failed" && !seen.has(thread.activity.turnId)),
+        activityContext: thread.activityContext,
         activityReview: thread.activityReview,
         activityRun: thread.activity && (
           "outcome" in thread.activity
