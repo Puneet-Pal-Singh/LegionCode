@@ -19,8 +19,6 @@ const SHELL_DEPLOY_PATTERN =
   /\b(wrangler\s+deploy|terraform\s+apply|pulumi\s+up|kubectl\s+apply|serverless\s+deploy)\b/i;
 const SHELL_DESTRUCTIVE_PATTERN =
   /\b(rm\s+-rf|git\s+reset\s+--hard|git\s+clean\s+-fd|git\s+push\s+--force)\b/i;
-const GIT_COMMIT_IDENTITY_CONFIG_SEGMENT_PATTERN =
-  /\bgit(?:\s+-C\s+\S+)?\s+config\b.*\buser\.(?:name|email)\b/i;
 const SAFE_PERSISTENT_SHELL_PREFIXES = new Set([
   "git",
   "pnpm",
@@ -102,7 +100,6 @@ export async function evaluateToolPermission(
   const classified = classifyRiskAction(input.toolName, input.toolArgs);
 
   const policyDecision = decidePolicyOutcome({
-    origin: input.origin,
     productMode: input.productMode,
     workflowIntent: input.workflowIntent,
     classified,
@@ -252,6 +249,19 @@ function classifyRiskAction(
     const command =
       typeof toolArgs.command === "string" ? toolArgs.command.trim() : "";
     const cwd = typeof toolArgs.cwd === "string" ? toolArgs.cwd.trim() : ".";
+    if (needsGitMutationApproval(command)) {
+      const category = RISKY_ACTION_CATEGORIES.GIT_MUTATION;
+      return {
+        category,
+        title: "LegionCode wants to run a Git command",
+        reason: "This command may change Git state or contact a remote. Review the full command.",
+        command,
+        cwd,
+        actionFingerprint: buildActionFingerprint({ category, toolName, toolArgs: { command, cwd } }),
+        safeByDefault: false,
+        destructive: SHELL_DESTRUCTIVE_PATTERN.test(command),
+      };
+    }
     const destructive = SHELL_DESTRUCTIVE_PATTERN.test(command);
     const deployLike = SHELL_DEPLOY_PATTERN.test(command);
     const networkLike = SHELL_NETWORK_PATTERN.test(command);
@@ -337,19 +347,11 @@ function classifyRiskAction(
 }
 
 function decidePolicyOutcome(input: {
-  origin: "user" | "agent";
   productMode: ProductMode;
   workflowIntent: WorkflowIntent;
   classified: ClassifiedRiskAction;
 }): PolicyDecisionResult {
-  const { origin, productMode, workflowIntent, classified } = input;
-  const disallowedShellReason = getDisallowedShellReason(origin, classified);
-  if (disallowedShellReason) {
-    return {
-      kind: "deny",
-      reason: disallowedShellReason,
-    };
-  }
+  const { productMode, workflowIntent, classified } = input;
   const guaranteedDecision = getGuaranteedDecision(classified);
   if (guaranteedDecision) {
     return guaranteedDecision;
@@ -544,30 +546,17 @@ function buildActionFingerprint(input: {
   return `${input.category}:${input.toolName}:${stableStringify(input.toolArgs)}`;
 }
 
-function getDisallowedShellReason(
-  origin: "user" | "agent",
-  classified: ClassifiedRiskAction,
-): string | null {
-  if (origin !== "agent") {
-    return null;
+// Ordinary inspection follows shell permissions. Require review of the exact
+// command for other Git invocations, including chains and custom aliases.
+// A saved shell prefix or a structured staging grant cannot cover those.
+function needsGitMutationApproval(command: string): boolean {
+  const unquoted = command.replace(/['"\\]/g, "");
+  if (!/(?:^|[\s;&|(/])git(?=$|[\s;&|)])/i.test(unquoted)) {
+    return false;
   }
-  if (classified.category !== RISKY_ACTION_CATEGORIES.SHELL_COMMAND) {
-    return null;
-  }
-  if (!classified.command) {
-    return null;
-  }
-  const commandSegments = classified.command
-    .split(/&&|\|\||;|\|/)
-    .map((segment) => segment.trim())
-    .filter((segment) => segment.length > 0);
-  const hasCommitIdentityConfigSegment = commandSegments.some((segment) =>
-    GIT_COMMIT_IDENTITY_CONFIG_SEGMENT_PATTERN.test(segment),
-  );
-  if (!hasCommitIdentityConfigSegment) {
-    return null;
-  }
-  return "Do not run git config user.name/user.email through shell. Use git_commit with authorName and authorEmail, or retry commit from the Git commit dialog so OAuth-backed identity is applied.";
+  if (/^(?:which|command -v|type) git$/.test(command)) return false;
+  return !/^git\s+(?:status|diff|log|show|rev-parse|ls-files|ls-tree|show-ref|describe|blame|version|--version)(?:\s|$)/.test(command)
+    || /[;&|<>$`\r\n]|--(?:output|ext-diff|textconv)\b/.test(command);
 }
 
 function buildShellPersistentPrefixTokens(command: string): string[] | null {

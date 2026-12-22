@@ -638,10 +638,6 @@ function describeSingleFailedTool(
     return `A shell step failed because it tried to change into ${missingShellPath}, which does not exist in this sandbox. I should have rerun that command from the run workspace instead; if you need that exact machine-specific path, run it in your local terminal.`;
   }
 
-  if (isGitShellFailure(event)) {
-    return "I couldn't finish the git step in the sandbox because the shell command was malformed for the bounded executor. Retry the step so it uses the dedicated git action, or complete the git command in your local terminal.";
-  }
-
   if (isNonFastForwardPushFailure(event)) {
     return "I couldn't finish the push because the remote branch already had newer commits. Your file changes were already committed locally, so they were not lost. Sync the branch with a fast-forward-only pull and retry the push, or resolve the branch conflict in your local terminal.";
   }
@@ -652,15 +648,6 @@ function describeSingleFailedTool(
 
   if (isPullRequestShellFailure(event)) {
     return "I couldn't finish the pull request step because it was attempted through bash instead of the dedicated GitHub-backed PR action. Retry the step so it creates the PR with the dedicated tool, or open the PR manually in your local terminal.";
-  }
-
-  if (isGitMutationGateFailure(event)) {
-    return [
-      "I couldn't finish the push because the safety gate did not find a successful file edit or committed-change handoff for this run.",
-      `The tool reported: ${summarizeLifecycleDetail(event.detail)}`,
-      "No new commit or pull request was created.",
-      "Retry after committing the intended changes, or ask me to push/create the PR from an already committed branch.",
-    ].join(" ");
   }
 
   const missingPackageScript = extractMissingPackageScriptFailure(event);
@@ -719,10 +706,6 @@ function deriveToolFailureResumeHint(
     return "Retry the step from the workspace root. If the command truly depends on a local-machine path, run it in your local terminal instead.";
   }
 
-  if (isGitShellFailure(event)) {
-    return "Retry the git step so it uses the dedicated git action. If needed, finish the remaining git command in your local terminal.";
-  }
-
   if (isNonFastForwardPushFailure(event)) {
     return "The changes are already committed locally. Retry by syncing the branch with git_pull, then run git_push again. If the pull cannot fast-forward, resolve the branch conflict in your local terminal.";
   }
@@ -733,10 +716,6 @@ function deriveToolFailureResumeHint(
 
   if (isPullRequestShellFailure(event)) {
     return "Retry the pull request step so it uses the dedicated PR action. If needed, open the pull request from your local terminal.";
-  }
-
-  if (isGitMutationGateFailure(event)) {
-    return "Retry after committing the intended changes, or ask me to push/create the PR from the already committed branch if the edits are already committed.";
   }
 
   const missingPackageScript = extractMissingPackageScriptFailure(event);
@@ -806,20 +785,6 @@ function describeToolAction(toolName: string): string {
   }
 }
 
-function isGitShellFailure(event: AgenticLoopToolLifecycleEvent): boolean {
-  if (event.toolName !== "bash" || event.metadata?.family !== "shell") {
-    return false;
-  }
-
-  const command = event.metadata.command;
-  if (!/\bgit\b/.test(command)) {
-    return false;
-  }
-
-  const detail = `${event.detail ?? ""} ${event.metadata.stderr ?? ""}`;
-  return /invalid command argument/i.test(detail);
-}
-
 function isNonFastForwardPushFailure(
   event: AgenticLoopToolLifecycleEvent,
 ): boolean {
@@ -858,31 +823,6 @@ function isPullRequestShellFailure(
 
   const detail = `${event.detail ?? ""} ${event.metadata.stderr ?? ""}`;
   return /invalid (arguments|command argument)|maximum length|too big/i.test(
-    detail,
-  );
-}
-
-function isGitMutationGateFailure(
-  event: AgenticLoopToolLifecycleEvent,
-): boolean {
-  if (event.toolName !== "git_push") {
-    return false;
-  }
-
-  const metadata = event.metadata as Record<string, unknown> | undefined;
-  const metadataText = metadata
-    ? [
-        metadata.error,
-        metadata.message,
-        metadata.reason,
-        metadata.detail,
-        metadata.stderr,
-      ]
-        .filter((value): value is string => typeof value === "string")
-        .join(" ")
-    : "";
-  const detail = `${event.detail ?? ""} ${metadataText}`;
-  return /no successful file mutation|no successful file mutation or committed-change evidence/i.test(
     detail,
   );
 }
