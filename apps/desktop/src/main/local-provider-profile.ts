@@ -1,3 +1,4 @@
+import { hasProtectedStorage } from "./protected-storage";
 import { profileDirectory } from "./account-profile";
 import { discoveryArguments, prepareShadowHome } from "./codex-profile-options";
 import { DatabaseSync } from "node:sqlite";
@@ -77,11 +78,7 @@ function persist(kind: CatalogKind, data: z.infer<typeof stored>) {
 }
 
 function encrypt(value: string) {
-  if (
-    !safeStorage.isEncryptionAvailable() ||
-    (process.platform === "linux" &&
-      safeStorage.getSelectedStorageBackend() === "basic_text")
-  )
+  if (!hasProtectedStorage())
     throw new Error("The system credential store is unavailable.");
   return safeStorage.encryptString(value).toString("base64");
 }

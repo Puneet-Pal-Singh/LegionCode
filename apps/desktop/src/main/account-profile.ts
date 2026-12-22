@@ -1,3 +1,4 @@
+import { hasProtectedStorage } from "./protected-storage";
 import { app, dialog, safeStorage, type BrowserWindow } from "electron";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -23,11 +24,6 @@ let savedSnapshot: string | undefined;
 export function forgetOfflineAccount() {
   savedSnapshot = undefined;
   rmSync(offlinePath(), { force: true });
-}
-
-function hasProtectedStorage() {
-  return safeStorage.isEncryptionAvailable() &&
-    (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text");
 }
 
 export function rememberOfflineAccount(account: Account) {

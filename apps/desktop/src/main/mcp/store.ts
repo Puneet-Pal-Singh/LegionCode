@@ -1,3 +1,4 @@
+import { hasProtectedStorage } from "../protected-storage";
 import { profileDirectory } from "../account-profile";
 import { safeStorage } from "electron";
 import { readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
@@ -115,8 +116,7 @@ export class ServerStore {
   private save(next: Entry[], gatewayEnabled = this.gateway) {
     if (new Set(next.map(s => s.name)).size !== next.length)
       throw new McpProblem("A server with that name already exists. Choose a different name.");
-    if (!safeStorage.isEncryptionAvailable() ||
-        (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text"))
+    if (!hasProtectedStorage())
       throw new McpProblem("Unlock the system keychain to store MCP settings securely.");
     if (next.length > 24) throw new McpProblem("Remove a server before exceeding the 24-server limit.");
     const checked = stored.parse(next);

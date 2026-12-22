@@ -425,7 +425,7 @@ export function ConnectProviderChooser({
               <p id={storageId}>
                 {savesToCloud
                   ? <><LockKeyhole size={14} aria-hidden /> Encrypted and saved in this Cloud workspace for Web and Desktop.</>
-                  : <><HardDrive size={14} aria-hidden /> Stored unencrypted on this device. Your OS account controls access.</>}
+                  : <><HardDrive size={14} aria-hidden /> Encrypted on this device using your system credential store.</>}
               </p>
             )}
             <button type="submit" disabled={!canSubmit}>
