@@ -63,9 +63,13 @@ export class ToolExecutionCoordinator {
     for (const [index, { itemId, content }] of reads.entries()) {
       signal.throwIfAborted();
       const decision = await this.authorization.authorize({ run, itemId, toolCall: content });
-      if (decision.status !== "authorized" || decision.toolCall.toolName !== "read_file" ||
-          decision.toolCall.toolCallId !== content.toolCallId ||
-          decision.toolCall.input.path !== content.input.path) {
+      if (decision.status !== "rejected" &&
+          (decision.toolCall.toolName !== "read_file" ||
+           decision.toolCall.toolCallId !== content.toolCallId ||
+           decision.toolCall.input.path !== content.input.path)) {
+        throw new RuntimeKernelError("invalid_tool_input", "File read identity changed during authorization");
+      }
+      if (decision.status !== "authorized") {
         // Preserve decisions up to this barrier. Resolve later actions only
         // after the prompt settles so they can reuse any new grant.
         const results: ToolResult[] = [];
