@@ -186,8 +186,8 @@ export default function DemoComposer({
           placeholder="Ask LegionCode anything, @ for files, $ for skills, / for commands"
           className="block w-full resize-none @max-[260px]:min-h-[60px] bg-transparent text-sm text-white placeholder:text-zinc-500 focus:outline-none"
         />
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[13px] text-zinc-300">
-          <div className="flex items-center gap-3">
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-[13px] text-zinc-300 @max-[290px]:gap-1 @max-[290px]:text-xs">
+          <div className="flex items-center gap-3 @max-[290px]:gap-2 @max-[290px]:[&_.lucide-chevron-down]:hidden">
             <div data-file-picker className="flex items-center">
               <button
                 type="button"
@@ -200,7 +200,7 @@ export default function DemoComposer({
               </button>
               {showFiles && (
                 <div
-                  className="absolute bottom-14 left-2 z-10 @max-[340px]:bottom-24 max-h-36 max-w-full overflow-y-auto rounded-xl border border-white/15 bg-zinc-900 p-1 shadow-xl"
+                  className="absolute bottom-14 left-2 z-10 max-h-36 max-w-full overflow-y-auto rounded-xl border border-white/15 bg-zinc-900 p-1 shadow-xl"
                   onKeyDown={(event) => {
                     if (event.key === "Escape") setShowFiles(false);
                   }}
@@ -229,10 +229,10 @@ export default function DemoComposer({
               onChange={setMode}
             >
               <Permission size={15} />
-              <span className="@min-[340px]:@max-[460px]:hidden">{mode}</span>
+              <span className="@max-[420px]:hidden">{mode}</span>
             </Picker>
           </div>
-          <div className="ml-auto flex min-w-0 items-center justify-end gap-2 @min-[490px]:gap-3">
+          <div className="ml-auto flex min-w-0 items-center justify-end gap-2 @max-[290px]:gap-1 @min-[490px]:gap-3">
             <ModelPicker />
             {task && (
               <svg
@@ -264,7 +264,7 @@ export default function DemoComposer({
             <button
               type="submit"
               disabled={!input.trim()}
-              className="grid size-8 shrink-0 place-items-center rounded-full bg-white text-black disabled:bg-zinc-800 disabled:text-zinc-500"
+              className="grid size-8 shrink-0 place-items-center rounded-full @max-[290px]:size-7 bg-white text-black disabled:bg-zinc-800 disabled:text-zinc-500"
               aria-label="Send demo message"
             >
               <ArrowUp size={16} />
