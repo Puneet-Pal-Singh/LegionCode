@@ -246,10 +246,21 @@ function Transcript(props: ChatInterfaceViewProps) {
   const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   // A steer inserts a message inside a turn. Every slice shares the original
   // turn's control. A queued prompt accepted as a new turn gets its own.
-  function disclosure(turnId: string, first: boolean): TurnDisclosure {
-    const expanded = overrides.get(turnId) ?? expandWorkflow;
-    return { first, expanded, onToggle: () => setOverrides(current => new Map(current).set(turnId, !expanded)) };
-  }
+  const disclosure = useMemo(() => {
+    // Reuse controls for settled slices without retaining old live projections.
+    const controls = new WeakMap<LifecycleProjection, { head: TurnDisclosure; tail: TurnDisclosure }>();
+    return (projection: LifecycleProjection, first: boolean) => {
+      let pair = controls.get(projection);
+      if (!pair) {
+        const { turnId } = projection;
+        const expanded = overrides.get(turnId) ?? expandWorkflow;
+        const onToggle = () => setOverrides(current => new Map(current).set(turnId, !expanded));
+        pair = { head: { first: true, expanded, onToggle }, tail: { first: false, expanded, onToggle } };
+        controls.set(projection, pair);
+      }
+      return first ? pair.head : pair.tail;
+    };
+  }, [overrides, expandWorkflow]);
   const dateMarkers = useMemo(
     () => showTimeMarkers ? conversationDateMarkers(props.chatEntries) : null,
     [showTimeMarkers, props.chatEntries],
@@ -261,7 +272,7 @@ function Transcript(props: ChatInterfaceViewProps) {
           return (
             <TurnWorkflowEntry
               key={entry.key}
-              turnDisclosure={entry.activityStart === undefined ? undefined : disclosure(entry.turnId, false)}
+              turnDisclosure={entry.activityStart === undefined ? undefined : disclosure(entry.projection, false)}
               entry={entry}
               props={props}
             />
@@ -274,7 +285,7 @@ function Transcript(props: ChatInterfaceViewProps) {
             {entry.precedingActivity && entry.projection ? (
               <CanonicalWorkflowSurface
                 projection={entry.projection}
-                turnDisclosure={disclosure(entry.projection.turnId, Boolean(entry.firstActivitySlice))}
+                turnDisclosure={disclosure(entry.projection, Boolean(entry.firstActivitySlice))}
                 precedingActivity={entry.precedingActivity}
                 live={false}
                 onArtifactOpen={props.onArtifactOpen}
