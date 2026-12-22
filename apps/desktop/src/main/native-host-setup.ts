@@ -14,10 +14,8 @@ import {
   runNativeHostReauthorize,
   runNativeHostToolchainInspection,
 } from "./native-host-setup-invocation";
+import { INSTALLED_INSTALLER, nativeHostInstallation, nativeSetupGuidance } from "./native-host-installation";
 
-const INSTALLED_APPLICATION = "/Library/Application Support/LegionCode/Applications/LegionCode Desktop.app";
-const INSTALLED_APPROVAL = "/Library/Application Support/LegionCode/NativeExecution/approval.plist";
-const INSTALLED_INSTALLER = "/Library/PrivilegedHelperTools/dev.legioncode.desktop.native-host-installer";
 type StartedQualification = {
   client: MacHostBrokerSetupClient;
   generation: string;
@@ -86,21 +84,10 @@ export class DesktopNativeHostSetup {
 
   private async configure(): Promise<void> {
     const options = this.dependencies;
-    if (process.platform !== "darwin" || options.bundlePath !== INSTALLED_APPLICATION ||
-        await realpath(options.bundlePath) !== INSTALLED_APPLICATION)
-      throw new Error("Install the Native setup PKG, then open its installed LegionCode app before setting up local execution.");
-    let configured = false;
-    try {
-      const approval = await lstat(INSTALLED_APPROVAL);
-      if (!approval.isFile() || approval.isSymbolicLink() || approval.uid !== 0 ||
-          (approval.mode & 0o7777) !== 0o600) throw new NativeHostSetupUnconfirmedError();
-      configured = true;
-    } catch (error) {
-      if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
-    }
-    // Presence only selects the explicit user flow. The canonical C reader and
-    // deny seal validate configuration and resource truth; Main reads no permit.
-    if (configured) return this.reauthorize();
+    if (process.platform !== "darwin") throw new Error("Native setup requires macOS.");
+    const installation = await nativeHostInstallation(options.bundlePath);
+    if (installation === "configured") return this.reauthorize();
+    if (installation !== "staged") throw new Error(nativeSetupGuidance(installation, true));
     if (this.uncertain) throw new NativeHostSetupUnconfirmedError();
     const codexSource = await options.resolvePreparedCodex?.();
     this.continueBeforeEffect();
@@ -155,6 +142,10 @@ export class DesktopNativeHostSetup {
 
   private async reauthorize(): Promise<void> {
     const options = this.dependencies;
+    // Check the approved service before stopping any local work. The seal
+    // below is bound to this exact generation and configuration.
+    const descriptor = await this.readDescriptor(false);
+    this.continueBeforeEffect();
     const accepted = await this.message({
       type: "question", title: "Set up local execution", message: "Verify local execution again?",
       detail: "LegionCode will stop local work, seal the existing execution service, and ask macOS to authorize a fresh verification. Your installed accounts and toolchain stay the same. Unconfirmed cleanup must be recovered before verification can run.",
@@ -171,9 +162,6 @@ export class DesktopNativeHostSetup {
       namespace = this.namespace ?? await open(options.namespacePath, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       this.namespace = namespace;
       const actorUid = await this.assertNamespace(namespace);
-      const descriptor = await readInstalledMacHostBrokerDescriptor({ trustedReaderPath: options.bridgePath });
-      if (descriptor.state !== "configured" || descriptor.options.bridgePath !== options.bridgePath)
-        throw new NativeHostSetupUnconfirmedError();
       const client = MacHostBrokerClient.setup(descriptor.options);
       const identity = { generation: descriptor.generation, configurationSHA256: descriptor.configurationSHA256 };
       this.continueBeforeEffect();
@@ -252,6 +240,31 @@ export class DesktopNativeHostSetup {
     this.namespace = null;
   }
 
+  private async readDescriptor(afterAuthorization: boolean) {
+    const trustedReaderPath = this.dependencies.bridgePath;
+    // launchctl completion does not guarantee an XPC listener yet. Only poll
+    // the read-only projection. Never retry an authorization, seal or Start.
+    const deadline = Date.now() + 12_000;
+    let delay = 250;
+    for (;;) {
+      this.continueBeforeEffect();
+      const descriptor = await readInstalledMacHostBrokerDescriptor({ trustedReaderPath });
+      if (descriptor.state === "configured") {
+        if (descriptor.options.bridgePath !== trustedReaderPath)
+          throw new Error("The approved execution service belongs to a different copy of Desktop.");
+        return descriptor;
+      }
+      if (descriptor.reason === "installedAuthorityUnavailable")
+        throw new Error("The service could not verify this Desktop app and Mac user. Use the original installed copy and account.");
+      if (descriptor.reason !== "installedServiceUnavailable" && descriptor.reason !== "installedDescriptorTimeout")
+        throw new Error("The installed execution service could not be verified. Preserve the installation and contact support.");
+      if (!afterAuthorization || Date.now() + delay >= deadline)
+        throw new Error("The installed execution service did not respond. Open File → Set Up Local Execution… to verify it again.");
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 2_000);
+    }
+  }
+
   private async qualify(namespace: FileHandle, setupPermitId: string, setEffects: (value: boolean) => void,
     expected?: { configurationSHA256: string; previousGeneration: string }, codexRequired = false): Promise<void> {
     const options = this.dependencies;
@@ -265,10 +278,9 @@ export class DesktopNativeHostSetup {
         setEffects(false);
         return;
       }
-      const descriptor = await readInstalledMacHostBrokerDescriptor({ trustedReaderPath: options.bridgePath });
-      if (descriptor.state !== "configured" || descriptor.options.bridgePath !== options.bridgePath ||
-          (expected && (descriptor.configurationSHA256 !== expected.configurationSHA256 ||
-            descriptor.generation === expected.previousGeneration)))
+      const descriptor = await this.readDescriptor(true);
+      if (expected && (descriptor.configurationSHA256 !== expected.configurationSHA256 ||
+            descriptor.generation === expected.previousGeneration))
         throw new NativeHostSetupUnconfirmedError();
       const client = MacHostBrokerClient.setup(descriptor.options);
       const description = await client.describe();
