@@ -42,11 +42,66 @@ export class CommandStream {
   }
 }
 
+function stripControlSequences(value: string): string {
+  return value.replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "");
+}
+
 export function redactCommandText(value: string): string {
-  return sanitizeRuntimeEventText(value
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "")
+  return sanitizeRuntimeEventText(stripControlSequences(value)
     .replace(/(https?:\/\/)[^\s/@]+@/giu, "$1[REDACTED]@")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/gu, "[REDACTED]"));
+}
+
+function withoutHome(text: string): string {
+  return text.replace(/\/(?:Users|home)\/[^/\s]+/gu, "~");
+}
+
+/** Commit only complete, redacted stdout lines inside the guaranteed head of
+ * the eventual display. Never send a partial credential, private Git payload,
+ * or an unbounded number of tiny appends to the lifecycle owner. */
+export class CommandProgress {
+  private pending = "";
+  private prefix = "";
+  private admitted = 0;
+  private sealed = false;
+  private received = 0;
+
+  get accepting(): boolean { return !this.sealed; }
+
+  append(text: string): string {
+    if (this.sealed || !text) return "";
+    // Even if most input is stripped, never advance beyond the stable
+    // prefix retained by the original producer.
+    const bytesLeft = MAX_DISPLAY - this.received;
+    const size = Buffer.byteLength(text);
+    this.received += size;
+    if (size >= bytesLeft) this.sealed = true;
+    this.pending += size <= bytesLeft ? text : Buffer.from(text).subarray(0, bytesLeft).toString("utf8");
+    const end = this.pending.lastIndexOf("\n") + 1;
+    if (!end) return "";
+    const lines = stripControlSequences(this.pending.slice(0, end));
+    this.pending = this.pending.slice(end);
+    // Defer possible multi-line secrets to whole-output redaction at exit.
+    if (/-----BEGIN|(?:authorization|cookie|password|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\s*[:=]|\b(?:Bearer|Basic)\s/iu.test(lines)) {
+      this.sealed = true;
+      return "";
+    }
+    const safe = withoutHome(redactCommandText(lines));
+    // Even with stderr consuming half the display and a truncation marker,
+    // the beginning of stdout is guaranteed at least 4,000 bytes.
+    const bytes = Buffer.from(safe);
+    const space = 4000 - Buffer.byteLength(this.prefix);
+    const head = bytes.subarray(0, space);
+    const part = bytes.length <= space ? safe : head.toString("utf8", 0, head.lastIndexOf(10) + 1);
+    this.prefix += part;
+    if (bytes.length >= space || ++this.admitted >= 32) this.sealed = true;
+    return part;
+  }
+
+  finish(content: string): string {
+    this.sealed = true;
+    return content.startsWith(this.prefix) ? content.slice(this.prefix.length) : content;
+  }
 }
 
 function displayStream(bytes: Buffer, limit: number): string {
@@ -61,7 +116,7 @@ export function presentCommandOutput(result: LocalProcessOutput, hideHome = fals
   const failed = result.exitCode !== 0 || result.signal !== null || result.timedOut;
   const clean = (text: string) => {
     const redacted = redactCommandText(text);
-    return Buffer.from(failed || hideHome ? redacted.replace(/\/(?:Users|home)\/[^/\s]+/gu, "~") : redacted);
+    return Buffer.from(failed || hideHome ? withoutHome(redacted) : redacted);
   };
   const stdout = clean(result.stdout);
   const stderr = clean(result.stderr);
