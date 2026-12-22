@@ -17,7 +17,7 @@ import { beginReplyTiming, useConversationTurnLifecycle } from "@legioncode/clie
 import { ChatImageAttachmentRefSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { readDesktopHistoryWindow, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
+import { readDesktopHistoryWindow, retryDesktopDelivery, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
 const REPLAY_CONCURRENCY = 2;
 // IPC sends outlive their view. A rapid return to the same chat should
 // read history after its start settles, without delaying any other chat.
@@ -358,7 +358,9 @@ export function useDesktopConversation(
     const starts = localStarts.get(client) ?? new Map<Thread["id"], Promise<void>>();
     localStarts.set(client, starts);
     try {
-      const starting = client.startTurn(request);
+      const starting = retryingUnconfirmedRequest
+        ? retryDesktopDelivery(client, thread, latest, request, controller.signal)
+        : client.startTurn(request);
       starts.set(thread.id, starting.then(() => undefined, () => undefined));
       const admission = await starting;
       assertScope(admission, thread);
