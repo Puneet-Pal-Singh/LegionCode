@@ -4,6 +4,7 @@ export const site = {
   description:
     "Run coding agents on your Mac or in isolated cloud workspaces. Choose your model, inspect commands and review each diff in LegionCode.",
   githubUrl: "https://github.com/Puneet-Pal-Singh/LegionCode",
+  xUrl: "https://x.com/legioncodedev",
   desktopReleases: "https://github.com/Puneet-Pal-Singh/LegionCode/releases",
   agentsUrl: "https://legioncode.dev/agents/",
   docsUrl: "https://legioncode.dev/docs/",
