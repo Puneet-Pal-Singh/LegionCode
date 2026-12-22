@@ -1,3 +1,4 @@
+import { ActivityProjectMark, ActivityHarnessMark, activityHarnessName } from "./ActivityMarks.js";
 import { ProjectRow, type ProjectActions } from "./ProjectRow.js";
 import { layoutRect, layoutViewport } from "../layoutGeometry.js";
 import { AnimatePresence, motion } from "framer-motion";
@@ -8,7 +9,6 @@ import {
   Check,
   CircleCheck,
   CircleStop,
-  SquareDashed,
   Cloud,
   Laptop,
   GitPullRequestClosed,
@@ -531,8 +531,13 @@ function ThreadSidebarRow({
   const compact = !activitySection || compactRows;
   const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
   const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-2.5";
-  const placementLabel = item.placement === "hosted" ? "Cloud" : item.placement === "local" ? localMachineName || "Local" : null;
-  const ProjectIcon = workspaceLabel === "No project" ? SquareDashed : Folder;
+  const cloud = item.placement === "hosted";
+  const environment = cloud ? item.activityContext?.environmentName : undefined;
+  const placementLabel = cloud ? environment || "Cloud" : item.placement === "local" ? localMachineName || "Local" : null;
+  const placementTitle = environment ? `Cloud · ${environment}` : placementLabel ?? undefined;
+  const PlacementIcon = cloud ? Cloud : Laptop;
+  const harness = activitySection && item.activityContext?.harness;
+  const harnessName = harness ? activityHarnessName(harness) : undefined;
   const passiveVisibility = confirming ? "invisible" : actionSlots > 0 || activityAction ? "group-hover:opacity-0 group-focus-within:opacity-0" : "";
   const terminalOutcome = activitySection === "done" || activitySection === "settled" ? item.activityRun?.outcome : undefined;
   const outcome = terminalOutcome ?? (item.activityRun?.needsInput ? "needs_input" : item.displayStatus);
@@ -609,23 +614,30 @@ function ThreadSidebarRow({
       >
         {!compact && (
           <span className="flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400">
-            <ProjectIcon size={14} aria-hidden="true" className="shrink-0" />
+            <ActivityProjectMark label={workspaceLabel} />
             <span className="min-w-0 flex-1 truncate">{workspaceLabel}</span>
             <span style={{ minWidth: actionGutter, paddingRight: indicatorSlots * 20 }}
               className={`shrink-0 text-right tabular-nums transition-opacity ${passiveVisibility}`}>{relativeTime}</span>
           </span>
+        )}
+        {compact && activitySection && placementLabel && (
+          <span title={placementTitle}><PlacementIcon size={14} aria-hidden /></span>
         )}
         {pinnedGroup && <span className="grid w-11 shrink-0 place-items-center"><MessageCircle size={17} aria-hidden /></span>}
         <span className={`lc-thread-title truncate text-[length:var(--lc-text-body)] font-normal leading-6 ${compact ? "min-w-0 flex-1" : "w-full"}`}>
           {item.title}
         </span>
         <span id={metadataId} className={compact ? "sr-only" : "flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400"}>
-          {compact && showWorkspaceLabel && <span>{workspaceLabel}</span>}
-          {item.placement === "local" && !compact && <Laptop size={13} className="shrink-0" aria-hidden="true" />}
-          <span className="min-w-0 flex-1 truncate">{placementLabel}</span>
+          {showWorkspaceLabel && <span className="sr-only">{workspaceLabel}</span>}
+          {!compact && placementLabel && <PlacementIcon size={14} className="shrink-0" aria-hidden />}
+          {environment && <span className="sr-only">Cloud</span>}
+          <span title={placementTitle} className="min-w-0 flex-1 truncate">{placementLabel}</span>
+          {harnessName && <span className="sr-only">{harnessName}</span>}
           {status !== "completed" && <StatusIndicator status={status} activity={Boolean(activitySection)} />}
+          {!compact && harness && <ActivityHarnessMark harness={harness} />}
           {compact && <span>{relativeTime}</span>}
         </span>
+        {compact && harness && <ActivityHarnessMark harness={harness} />}
         {projectRow ? (
           <span aria-hidden className={confirming ? "w-32 shrink-0" : actionSlots ? "shrink-0 group-hover:min-w-16 group-focus-within:min-w-16" : "shrink-0"}
             style={confirming ? undefined : { width: (indicatorSlots + Number(showGlyph)) * 20 }} />
@@ -827,7 +839,7 @@ function ThreadSidebarRow({
                 ) : (
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate text-[length:var(--lc-text-body)] font-normal" title={item.title}>{item.title}</span>
-                    {item.placement === "local" && <Laptop size={15} className="shrink-0 text-zinc-400" aria-label="Local" />}
+                    {!activitySection && item.placement === "local" && <Laptop size={15} className="shrink-0 text-zinc-400" aria-label="Local" />}
                   </div>
                 )}
                 <div className="flex shrink-0 items-center gap-1">
@@ -850,11 +862,18 @@ function ThreadSidebarRow({
                 </div>
               </div>
               <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[length:var(--lc-text-body)] text-zinc-300">
-                {item.placement === "hosted"
+                {activitySection ? <ActivityProjectMark label={workspaceLabel} /> : item.placement === "hosted"
                   ? <Cloud size={16} className="shrink-0 text-zinc-400" aria-label="Cloud" />
                   : <Folder size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />}
                 <span className="truncate">{workspaceLabel}</span>
               </div>
+              {activitySection && placementLabel && (
+                <div className="mt-1.5 flex items-center gap-2 text-xs text-zinc-400">
+                  <PlacementIcon size={14} aria-hidden className="shrink-0" />
+                  <span className="min-w-0 flex-1 break-words">{placementTitle}</span>
+                  {harnessName && <span className="shrink-0">{harnessName}</span>}
+                </div>
+              )}
               {pullRequestUnavailableReason !== undefined ? null : pullRequestResult?.status === "available" && pullRequestResult.pullRequests.length > 0 ? (
                 <div className="-mx-1 mt-2 space-y-1">
                   {pullRequestResult.pullRequests.map((pullRequest) => (
