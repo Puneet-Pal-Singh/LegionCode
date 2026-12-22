@@ -48,12 +48,14 @@ export function useCloudTour(count: number) {
       const fits = space >= height + 24;
       const pin = fits && !reduced.matches;
       const distance = Math.min(900, Math.round(space * 0.95));
-      const top = Math.round(64 + (space - height) / 2);
-      container.style.paddingBottom = pin ? distance + "px" : "";
+      const center = Math.round(64 + (space - height) / 2);
+      const top = Math.min(center, 64 + distance / 4);
+      // Sticky positioning is constrained by the content box, excluding padding.
+      container.style.height = pin ? height + distance + "px" : "";
       content.style.top = pin ? top + "px" : "";
       // Short screens advance as the center of the section crosses the viewport.
       travel = reduced.matches ? 0 : pin ? distance : space * 0.65;
-      start = pin ? top : top + travel / 2;
+      start = pin ? top : center + travel / 2;
       onScroll();
     }
 
