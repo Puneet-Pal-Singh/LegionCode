@@ -100,6 +100,8 @@ New LegionCode Native chats start with **Approve for me**. Previously selected m
 
 Open the arrow beside **Allow once** to see the available scopes. You can allow small replacements in specific files or choose small edits across the workspace. Reuse lasts up to 30 minutes within the displayed chat and workspace or run. A different operation or changed permissions can require another decision. For search and command requests, read the scope shown before approving. A grant for one query or command does not cover new arguments.
 
+When a GitHub API tool asks for approval, check the repository and target. You can allow additional pages of the same issue, repeated status checks for one Actions run, or pull request reads across that repository, including patches and checks. These permissions do not cover job logs, GitHub CLI calls or changes on GitHub.
+
 To run Cloud tasks in parallel on Web, open a browser tab for each task and click the pencil beside the project in each tab. Reloading a tab restores its selected chat. A fresh tab skips other tabs’ empty drafts when choosing a conversation.
 
 During a turn, **Thinking** updates in place with the current activity. Expand the row to inspect tool calls. Hover over a file name to see its path. After the turn, expand **Worked for** to review activity across accepted steering messages. Collapse it to keep the conversation and final answer visible. Open **Turn details** for recorded tool calls, requests, wait times and available usage estimates.
