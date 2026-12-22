@@ -5,8 +5,12 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
+  "imports": {
+    "#cloud-geometry": "./src/account/cloudGeometry.ts"
+  },
   "exports": {
     ".": "./src/index.ts",
+    "./cloud-motion": "./src/account/CloudMotion.tsx",
     "./styles.css": "./src/styles.css"
   },
   "scripts": {
