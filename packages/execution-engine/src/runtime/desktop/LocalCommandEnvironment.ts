@@ -76,15 +76,20 @@ function commandPath(): string[] {
     ...["/opt/homebrew/bin", "/usr/local/bin"].filter(trustedBin)];
 }
 
-/** Report names only. Host paths may identify the user. */
+/** Only include public installation paths. A version manager can live
+ * under a private home directory that will be redacted from command output. */
 export function commandReadiness(hasBroker: boolean): string {
   const directories = commandPath();
-  const tools = ["git", "gh", "node", "npm", "pnpm", "yarn", "python3", "rg"].filter(
-    (tool) => directories.some((directory) => executableIssue(join(directory, tool)) === null),
-  );
+  const tools = ["git", "gh", "node", "npm", "pnpm", "yarn", "python3", "rg"].flatMap(tool => {
+    const directory = directories.find(dir => executableIssue(join(dir, tool)) === null);
+    if (!directory) return [];
+    const publicBin = SYSTEM_PATH.split(":").includes(directory) ||
+      directory === "/opt/homebrew/bin" || directory === "/usr/local/bin";
+    return [publicBin ? join(directory, tool) : tool];
+  });
   return [
     `Single-process run_executable PATH contains ${tools.join(", ") || "no recognized tools"}.`,
-    "Use /usr/bin/which with tool names in one call for exact paths. Avoid guessing paths or scanning the host.",
+    'Use listed absolute paths directly. For a listed bare name use executable /usr/bin/env with the tool as the first literal argument, e.g. ["node","--version"]. Never dump the environment or use a redacted path. Only use /usr/bin/which for unlisted names.',
     "HOME and temporary files are isolated per command. Versions, project dependencies and authentication are unverified.",
     "run_executable cannot fork. Avoid Git push transports, install scripts and browser launches requiring child processes. The gh executable alone does not establish authentication. Stop on a failed prerequisite and never look for credentials.",
     "For requested GitHub publication prefer an authorized integration. Desktop can offer Publish draft pull request for eligible reviewed saved commits. Keep private drafts in chat and never report an unconfirmed push or PR as successful.",
