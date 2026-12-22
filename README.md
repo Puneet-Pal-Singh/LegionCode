@@ -1,6 +1,6 @@
 # LegionCode
 
-An open-source workspace for coding agents on your Mac and in the cloud. Run independent tasks against the same branch, follow the commands each agent runs and review the patches side by side with the conversation.
+An open-source workspace for coding agents on your Mac and in the cloud. Run tasks in parallel, follow the commands each agent runs and review each patch alongside the conversation.
 
 [Website](https://legioncode.dev/) · [Documentation](https://legioncode.dev/docs/) · [Changelog](https://legioncode.dev/docs/changelog/) · [Original repository](https://github.com/Puneet-Pal-Singh/LegionCode)
 
@@ -22,15 +22,15 @@ https://github.com/user-attachments/assets/63b74e6a-b3c3-48ca-aae9-7ad1ac99cce8
 
 ## What you can do
 
-- **Work in parallel.** Give one Cloud agent a bug to fix and another the job of tracing how it happens. [Compare their findings](https://legioncode.dev/docs/parallel-tasks/) before combining changes.
+- **Work in parallel.** Give each local chat its own [Git worktree](https://legioncode.dev/docs/parallel-tasks/#use-git-worktrees-on-your-mac) to keep your edits separate. Cloud tasks get separate checkouts, even when they start from the same branch.
 - **Manage a running task.** [Steer the current request](https://legioncode.dev/docs/runs/) or queue the next one. Choose [permissions](https://legioncode.dev/docs/permissions/) before the agent edits files or runs commands.
 - **Review a specific turn.** Open its [saved diff](https://legioncode.dev/docs/review/) even after the working tree changes. Ask for revisions in the same chat.
 
 ## Coding harnesses and models
 
-A harness reads the project, runs commands and applies edits. The model provider supplies the model and bills your account. In **Settings**, open **Coding agents** for harness connections or **Providers** for API keys.
+Use the built-in LegionCode harness with a model from **Settings → Providers**. It reads project files, applies edits and runs commands under your chosen permissions. To use another harness, open **Settings → Coding agents**.
 
-The [interactive demo](https://legioncode.dev/#integrations) shows tasks for Codex, Claude Code, Antigravity, OpenCode, Pi, Cursor and Amp. See [connection options](https://legioncode.dev/docs/providers/) for the harnesses available in your build.
+The [interactive demo](https://legioncode.dev/#integrations) shows tasks for LegionCode, Codex, Claude Code, Antigravity, OpenCode, Pi, Cursor and Amp. See [connection options](https://legioncode.dev/docs/providers/) for the harnesses available in your build.
 
 <details>
 <summary>Account, workspace and integration settings</summary>
