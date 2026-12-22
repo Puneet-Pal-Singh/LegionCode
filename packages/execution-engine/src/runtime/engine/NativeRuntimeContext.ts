@@ -1,4 +1,4 @@
-import type { CoreMessage, CoreTool } from "ai";
+import type { CoreMessage } from "ai";
 import {
   CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
   ContextBudgetSnapshotSchema,
@@ -9,13 +9,8 @@ import type {
   ContextCompactionPort,
 } from "@repo/runtime-kernel";
 import { estimateRequest } from "../llm/RequestAccounting.js";
-import { buildAgenticLoopWorkspaceContext } from "./RunContinuationContext.js";
-import type {
-  KernelAgenticProvider,
-  KernelAgenticProviderOptions,
-} from "./KernelAgenticProvider.js";
+import type { KernelAgenticProvider } from "./KernelAgenticProvider.js";
 import type { RunInput } from "../types.js";
-import { buildAgenticLoopSystemPrompt } from "./AgenticLoop.js";
 import {
   buildProviderContextMessages,
   compactionMarker,
@@ -26,41 +21,34 @@ export function createNativeContextPorts(
   input: RunInput,
   provider: Pick<
     KernelAgenticProvider,
-    "readContextMessages" | "readTaskContextProjection" | "outputBudget"
+    "readContextMessages" | "readTaskContextProjection" | "outputBudget" |
+    "requestTools" | "requestSystem"
   >,
-  tools: Readonly<Record<string, CoreTool>>,
-  {
-    skills,
-    workspaceHints,
-  }: {
-    skills?: string;
-    workspaceHints?: KernelAgenticProviderOptions["workspaceHints"];
-  },
+  skills?: string,
 ) {
-  // Both projections use the same route, system prompt, tool schemas and
-  // out-of-transcript skill prefix as the native provider request.
+  // The admitted tool set and route belong to this provider turn. Count its
+  // fixed prompt, readiness facts and schemas once, including the skill prefix.
+  const tools = provider.requestTools;
+  const route = {
+    providerId: input.providerId,
+    providerTransport: input.providerTransport,
+    model: input.modelId,
+  };
+  const prefix = estimateRequest({
+    ...route,
+    tools,
+    system: provider.requestSystem(tools, input.prompt),
+    messages: skills ? [{ role: "user", content: skills }] : [],
+    skillPrefix: skills ? true : undefined,
+  });
   function measure(messages: readonly CoreMessage[]) {
-    return estimateRequest({
-      providerId: input.providerId,
-      providerTransport: input.providerTransport,
-      model: input.modelId,
-      tools,
-      messages: skills
-        ? [{ role: "user", content: skills }, ...messages]
-        : messages,
-      skillPrefix: skills ? true : undefined,
-      system: buildAgenticLoopSystemPrompt({
-        tools,
-        finalSynthesisOnly: false,
-        planMode: input.mode === "plan",
-        workspaceContext: buildAgenticLoopWorkspaceContext({
-          repositoryContext: input.repositoryContext,
-          prompt: input.prompt,
-          continuation: workspaceHints?.continuation,
-          workspaceBootstrap: workspaceHints?.workspaceBootstrap,
-        }),
-      }),
-    });
+    const history = estimateRequest({ ...route, messages });
+    return {
+      ...prefix,
+      conversationTokens: history.conversationTokens,
+      attachmentTokens: history.attachmentTokens,
+      inputTokens: prefix.inputTokens + history.inputTokens,
+    };
   }
 
   function snapshot(
