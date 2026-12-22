@@ -32,10 +32,7 @@ import {
   formatTaskOutput,
 } from "./ResultFormatter.js";
 import { buildGroundedTaskSummary } from "../engine/RunGroundedSummary.js";
-import {
-  normalizeWorkspaceShellCommand,
-  resolveWorkspaceRelativeShellPath,
-} from "../lib/WorkspaceShellCommand.js";
+import { validateShellCwd } from "../lib/WorkspaceShellCommand.js";
 import {
   classifyWriteFilePreflightFailure,
   resolveWriteFileExpectedSha256,
@@ -752,33 +749,8 @@ export class CodingAgent extends BaseAgent {
     cwd?: string,
   ): Promise<TaskResult> {
     validateShellCommand(command);
-    const normalizedInput = normalizeWorkspaceShellCommand({
-      command,
-      cwd: cwd ? normalizeTaskPath(cwd) : undefined,
-    });
-    const normalizedCommand = normalizedInput.command.trim();
-    const normalizedCwd = normalizedInput.cwd
-      ? normalizeTaskPath(normalizedInput.cwd)
-      : undefined;
-    if (/^ls(\s|$)/i.test(normalizedCommand)) {
-      const path = resolveWorkspaceRelativeShellPath(
-        normalizedCwd,
-        extractDirectoryFromLsCommand(normalizedCommand),
-      );
-      if (path !== ".") {
-        validateSafePath(path);
-      }
-      return this.listDirectory(taskId, path);
-    }
-
-    if (normalizedCwd && normalizedCwd !== ".") {
-      validateSafePath(normalizedCwd);
-    }
-
-    const result = await this.executeGatewayPlugin("bash", {
-      command: normalizedCommand,
-      cwd: normalizedCwd,
-    });
+    validateShellCwd(cwd);
+    const result = await this.executeGatewayPlugin("bash", { command, cwd });
     const failure = extractExecutionFailure(result);
     if (failure) {
       return this.buildFailureResult(taskId, failure);
@@ -1006,18 +978,6 @@ function requiresDiscoveryBeforeRead(path: string): boolean {
   return /^(this|that|the|a|an)?\s*(file|files|repo|repository|project|code|folder|directory)$/i.test(
     path.trim(),
   );
-}
-
-function extractDirectoryFromLsCommand(command: string): string {
-  const segments = command.split(/\s+/).slice(1);
-  for (let i = segments.length - 1; i >= 0; i -= 1) {
-    const segment = segments[i];
-    if (!segment || segment.startsWith("-")) {
-      continue;
-    }
-    return segment;
-  }
-  return ".";
 }
 
 function deriveGlobPatternFromHint(targetHint: string): string | null {

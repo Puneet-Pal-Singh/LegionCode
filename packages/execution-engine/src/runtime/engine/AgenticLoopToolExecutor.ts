@@ -21,10 +21,7 @@ import {
   normalizeWorkspacePath,
   validateToolPath,
 } from "./ToolPathNormalization.js";
-import {
-  normalizeWorkspaceShellCommand,
-  resolveWorkspaceRelativeShellPath,
-} from "../lib/WorkspaceShellCommand.js";
+import { validateShellCwd } from "../lib/WorkspaceShellCommand.js";
 import {
   logAgenticLoopToolFinished,
   logAgenticLoopToolStarted,
@@ -395,13 +392,8 @@ async function executeBashTool(
     | undefined,
 ): Promise<TaskResult> {
   const validatedInput = validateCodingToolInput("bash", taskInput);
-  const normalizedInput = normalizeWorkspaceShellCommand({
-    command: validatedInput.command,
-    cwd: validatedInput.cwd
-      ? normalizeWorkspacePath(validatedInput.cwd)
-      : undefined,
-  });
-  const command = normalizedInput.command.trim();
+  const { command, cwd = "." } = validatedInput;
+  validateShellCwd(cwd);
 
   if (!isConcreteCommandInput(command)) {
     return buildFailureResult(
@@ -422,38 +414,6 @@ async function executeBashTool(
       taskId,
       "Do not run git commands through bash in agent flow. Use dedicated git_* tools (git_status, git_diff, git_stage, git_commit, git_push, git_branch_switch, git_branch_create, git_pull, git_fetch) so approval, recovery, and branch-safety handling remain deterministic.",
     );
-  }
-
-  if (/^ls(\s|$)/i.test(command)) {
-    const path = resolveWorkspaceRelativeShellPath(
-      normalizedInput.cwd,
-      extractDirectoryFromLsCommand(command),
-    );
-    validateSafePath(path);
-    return executeListFilesTool(executionService, taskId, {
-      description: "List files from shell shortcut",
-      path,
-    });
-  }
-
-  const catPath = extractPathFromCatCommand(command);
-  if (catPath) {
-    const path = resolveWorkspaceRelativeShellPath(
-      normalizedInput.cwd,
-      catPath,
-    );
-    validateSafePath(path);
-    return executeReadFileTool(executionService, taskId, {
-      description: "Read file from shell shortcut",
-      path,
-    });
-  }
-
-  const cwd = normalizedInput.cwd
-    ? normalizeWorkspacePath(normalizedInput.cwd)
-    : ".";
-  if (cwd !== ".") {
-    validateSafePath(cwd);
   }
 
   const shellState = createShellState({
@@ -1509,37 +1469,6 @@ function splitLines(value: string): string[] {
 }
 
 export { normalizeWorkspacePath } from "./ToolPathNormalization.js";
-
-function extractDirectoryFromLsCommand(command: string): string {
-  const segments = command.split(/\s+/).slice(1);
-  for (let index = segments.length - 1; index >= 0; index -= 1) {
-    const segment = segments[index];
-    if (!segment || segment.startsWith("-")) {
-      continue;
-    }
-    return segment;
-  }
-  return ".";
-}
-
-function extractPathFromCatCommand(command: string): string | null {
-  const trimmed = command.trim();
-  const match = trimmed.match(/^cat\s+(.+)$/i);
-  if (!match?.[1]) {
-    return null;
-  }
-
-  const argument = match[1].trim();
-  if (!argument || /[|;&><]/.test(argument) || /\s/.test(argument)) {
-    return null;
-  }
-
-  if (argument.startsWith("-")) {
-    return null;
-  }
-
-  return argument;
-}
 
 function boundLogText(value: string, maxLength = 500): string {
   return value.length <= maxLength ? value : `${value.slice(0, maxLength)}...`;
