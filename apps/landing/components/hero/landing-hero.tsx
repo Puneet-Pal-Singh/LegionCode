@@ -18,10 +18,10 @@ export function GetStarted({
         <FaApple aria-hidden size={17} /> Download for macOS
       </a>
       <a
-        href={site.agentsUrl}
+        href="/cloud/"
         className="inline-flex h-11 items-center justify-center gap-2 rounded-full border border-white/20 bg-zinc-950 px-3.5 sm:px-5 text-white transition-colors hover:border-white/60"
       >
-        Open Cloud <ArrowUpRight size={16} />
+        Explore Cloud <ArrowUpRight size={16} />
       </a>
     </div>
   );

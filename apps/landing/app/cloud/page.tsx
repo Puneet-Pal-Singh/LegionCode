@@ -15,8 +15,8 @@ export default function CloudPage() {
             LegionCode Cloud
           </h1>
           <p className="mt-6 mb-8 max-w-md text-lg leading-relaxed text-zinc-400">
-            Run agents in parallel from your browser. Follow their progress,
-            approve commands and review changes from any computer.
+            Give each task its own sandbox. Start work from Desktop or the web
+            and come back to review changes from any computer.
           </p>
           <a
             href={site.agentsUrl}
@@ -26,7 +26,7 @@ export default function CloudPage() {
           </a>
           <div className="mt-10 border-t border-white/15 pt-6">
             <h2 className="mb-3 text-sm font-medium text-zinc-300">
-              Need an invitation? Enter your GitHub email.
+              Cloud is invite-only. Request access with your GitHub email.
             </h2>
             <WaitlistForm />
           </div>

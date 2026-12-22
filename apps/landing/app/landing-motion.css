@@ -1,5 +1,13 @@
 /* The static layout is also the reduced-motion and unsupported-browser view. */
 @media (prefers-reduced-motion: no-preference) {
+  .landing .cloud-view {
+    animation: show-cloud-view 240ms ease-out;
+  }
+
+  @keyframes show-cloud-view {
+    from { opacity: .35; translate: 0 6px; }
+  }
+
   @supports (animation-timeline: view()) and (animation-range: cover 10vh cover 50vh) {
     .landing h1 {
       transform-origin: bottom;

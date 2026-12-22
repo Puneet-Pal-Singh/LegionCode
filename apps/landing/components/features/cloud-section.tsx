@@ -1,5 +1,13 @@
+"use client";
+
+import { useState } from "react";
 import {
   ArrowRight,
+  Box,
+  ChevronRight,
+  FileText,
+  SlidersHorizontal,
+  Plug,
   CheckCircle2,
   CircleDashed,
   GitBranch,
@@ -96,40 +104,147 @@ const jobs = [
   },
 ];
 
+const views = [
+  {
+    title: "Keep working with your laptop closed",
+    copy: "Start a Cloud task from Desktop. Open the same chat in a browser to approve a command, steer the agent or review the diff.",
+    name: "Activity",
+  },
+  {
+    title: "A separate sandbox for every task",
+    copy: "Start two agents from the same GitHub branch. Each gets a separate checkout in its own Cloud sandbox, so one agent’s edits stay out of the other’s files.",
+    name: "Sandboxed environments",
+  },
+  {
+    title: "Keep project context in one place",
+    copy: "Give agents the files and instructions they need. Manage environment variables for Cloud tasks and connect MCP tools from Desktop.",
+    name: "Project settings",
+  },
+];
+
 export default function CloudSection() {
+  const [active, select] = useState(0);
   return (
     <section
       id="cloud"
-      className="grid scroll-mt-14 items-center gap-10 border-t border-white/10 py-16 lg:grid-cols-[1.35fr_1fr] lg:gap-20 lg:py-28"
+      className="scroll-mt-14 border-t border-white/10 py-16 lg:py-24"
     >
-      <div className="lg:order-last">
-        <h2 className="text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
-          LegionCode Cloud
-        </h2>
-        <p className="mt-6 max-w-lg text-lg leading-relaxed text-zinc-300">
-          Give each agent its own sandbox. Run a database migration in one,
-          build the dashboard in another and keep both running when you close
-          your laptop.
-        </p>
-        <p className="mt-4 max-w-lg leading-relaxed text-zinc-400">
-          Start from a GitHub branch. Open the same chat in your browser to
-          approve a command, change direction or review the patch.
-        </p>
+      <div className="mb-10 flex flex-wrap items-end justify-between gap-6">
+        <div>
+          <h2 className="text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">
+            LegionCode Cloud
+          </h2>
+          <p className="mt-4 max-w-2xl text-pretty text-lg leading-relaxed text-zinc-400">
+            Run agents in parallel without setting up servers or tying up your
+            Mac.
+          </p>
+        </div>
         <a
           href="/cloud/"
-          className="mt-7 inline-flex items-center gap-2 rounded-full bg-white px-5 py-3 text-sm font-medium text-black hover:bg-zinc-200"
+          className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-3 text-sm font-medium text-black hover:bg-zinc-200"
         >
-          Get started with Cloud <ArrowRight size={15} />
+          Explore Cloud <ArrowRight size={15} />
         </a>
       </div>
-      <CloudWindow />
+      <div className="grid items-center gap-7 lg:grid-cols-[1.38fr_1fr] lg:gap-16 xl:gap-20">
+        <CloudWindow active={active} />
+        <div role="group" aria-label="Explore LegionCode Cloud">
+          {views.map(({ title, copy }, index) => (
+            <div
+              key={title}
+              className="border-b border-white/15 first:border-t"
+            >
+              <button
+                className="group flex w-full cursor-pointer items-center justify-between gap-3 py-5 text-left text-lg font-medium tracking-tight text-zinc-400 hover:text-zinc-200 aria-expanded:text-white sm:text-xl lg:py-6"
+                aria-expanded={active === index}
+                aria-disabled={active === index}
+                aria-controls={`cloud-detail-${index}`}
+                onClick={() => select(index)}
+              >
+                {title}
+                <ChevronRight
+                  className="shrink-0 text-zinc-500 group-aria-expanded:rotate-90 group-aria-expanded:text-white motion-safe:transition-transform"
+                  size={18}
+                />
+              </button>
+              <p
+                id={`cloud-detail-${index}`}
+                hidden={active !== index}
+                className="-mt-2 pb-6 text-pretty leading-relaxed text-zinc-400"
+              >
+                {copy}
+              </p>
+            </div>
+          ))}
+        </div>
+      </div>
     </section>
   );
 }
 
-export function CloudWindow() {
+function Sandboxes() {
   return (
-    <div className="cloud-landscape relative isolate flex min-h-[390px] items-end justify-center overflow-clip rounded-2xl px-[6%] pt-36 sm:min-h-[460px]">
+    <div className="relative mt-5">
+      <div className="flex items-center justify-center gap-2 font-mono text-xs text-zinc-300">
+        <GitBranch size={14} /> atlas / main
+      </div>
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 400 48"
+        preserveAspectRatio="none"
+        className="h-12 w-full"
+      >
+        <path
+          d="M200 6V12Q200 25 187 25H110Q96 25 96 40V48"
+          fill="none"
+          stroke="#8ebaff"
+          strokeWidth="1.5"
+        />
+        <path
+          d="M200 6V12Q200 25 213 25H290Q304 25 304 40V48"
+          fill="none"
+          stroke="#bca5ff"
+          strokeWidth="1.5"
+        />
+        <circle cx="200" cy="6" r="3" fill="#eee" />
+      </svg>
+      <div className="grid grid-cols-2 gap-3">
+        {jobs.slice(0, 2).map(({ task, branch }, i) => (
+          <div
+            key={branch}
+            className={
+              i
+                ? "rounded-xl border border-violet-300/25 bg-violet-400/5 p-3 text-violet-300"
+                : "rounded-xl border border-blue-300/25 bg-blue-400/5 p-3 text-blue-300"
+            }
+          >
+            <Box size={20} strokeWidth={1.5} />
+            <p className="mt-3 text-xs font-medium text-white sm:text-sm">
+              {task}
+            </p>
+            <p className="mt-2 break-all font-mono text-[10px] sm:text-xs">
+              {branch}
+            </p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const settings = [
+  { Icon: FileText, label: "Context", detail: "AGENTS.md · schema.sql" },
+  {
+    Icon: SlidersHorizontal,
+    label: "Environment variables",
+    detail: "NODE_ENV · API_URL",
+  },
+  { Icon: Plug, label: "MCP servers on Desktop", detail: "GitHub · Linear" },
+];
+
+export function CloudWindow({ active = 0 }: { active?: number }) {
+  return (
+    <div className="cloud-landscape relative isolate flex min-h-[412px] items-end justify-center overflow-clip rounded-2xl px-[6%] pt-28 sm:min-h-[480px]">
       <DesktopWallpaperBackground />
       <div className="cloud-window relative w-full max-w-[510px] overflow-hidden rounded-t-xl border border-b-0 border-white/20 bg-[#0c0c0e] text-sm shadow-2xl">
         <div className="flex items-center gap-1.5 border-b border-white/10 bg-zinc-900 px-4 py-2">
@@ -141,27 +256,47 @@ export function CloudWindow() {
             legioncode.dev/agents
           </div>
         </div>
-        <div className="px-4 pt-5 pb-3 sm:px-6">
-          <p className="mb-3 font-medium text-white">Activity</p>
-          {jobs.map(({ Icon, task, branch, status, color }) => (
-            <div
-              key={branch}
-              className="flex items-center gap-3 border-t border-white/10 py-4"
-            >
-              <Icon className={`${color} shrink-0`} size={17} />
-              <div>
-                <p className="text-[13px] text-white sm:text-sm">{task}</p>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-zinc-400">
-                  <GitBranch size={12} />
-                  {branch}
-                  <span className="sm:hidden"> / {status}</span>
+        <div
+          key={active}
+          className="cloud-view min-h-[304px] px-4 pt-5 pb-3 sm:px-6"
+        >
+          <p className="mb-3 font-medium text-white">{views[active].name}</p>
+          {active === 1 && <Sandboxes />}
+          {active === 2 &&
+            settings.map(({ Icon, label, detail }) => (
+              <div
+                key={label}
+                className="flex items-center gap-3 border-t border-white/10 py-4"
+              >
+                <Icon size={17} className="text-zinc-400" />
+                <div>
+                  <p className="text-[13px] text-white sm:text-sm">{label}</p>
+                  <p className="mt-1 font-mono text-[11px] text-zinc-400">
+                    {detail}
+                  </p>
                 </div>
               </div>
-              <span className="ml-auto hidden text-xs text-zinc-400 sm:block">
-                {status}
-              </span>
-            </div>
-          ))}
+            ))}
+          {active === 0 &&
+            jobs.map(({ Icon, task, branch, status, color }) => (
+              <div
+                key={branch}
+                className="flex items-center gap-3 border-t border-white/10 py-4"
+              >
+                <Icon className={`${color} shrink-0`} size={17} />
+                <div>
+                  <p className="text-[13px] text-white sm:text-sm">{task}</p>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-zinc-400">
+                    <GitBranch size={12} />
+                    {branch}
+                    <span className="sm:hidden"> / {status}</span>
+                  </div>
+                </div>
+                <span className="ml-auto hidden text-xs text-zinc-400 sm:block">
+                  {status}
+                </span>
+              </div>
+            ))}
         </div>
       </div>
     </div>
