@@ -7,7 +7,6 @@ export interface DemoTask {
   time: string;
   location: "Cloud" | typeof localMachine;
   prompt: string;
-  discovery: string;
   summary: string;
   command: string;
   output: string[];
@@ -25,10 +24,8 @@ export const tasks: DemoTask[] = [
     branch: "feat/traffic",
     prompt:
       "Build a traffic explorer for the on-call team. Let us compare regions over a day, a week, or a month and drill into a single region. Keep the raw events off the client.",
-    discovery:
-      "The dashboard downloads every request before drawing the chart. I’ll aggregate events in ClickHouse and send the browser one series per region.",
     summary:
-      "The explorer is running on port 3000. Select a region below the chart to isolate its traffic. I checked all three ranges against the raw logs and the totals match.",
+      "The traffic explorer is running on port 3000. ClickHouse now groups requests by region before sending the chart data to the browser. Select a region to see its traffic. The totals for all three time ranges matched the raw logs.",
     command: "pnpm verify:traffic",
     output: [
       "Comparing regional rollups with request logs",
@@ -83,10 +80,8 @@ export const tasks: DemoTask[] = [
     branch: "feat/live-incidents",
     prompt:
       "Replace polling on the incident timeline with a live event stream. A responder who loses Wi-Fi should see everything they missed when they reconnect, in order and without duplicates.",
-    discovery:
-      "Each incident already has a monotonic event ID. The browser sends its last ID when it reconnects, so we can resume from the next event.",
     summary:
-      "The timeline now resumes from the last event the browser received. I disconnected a session during an incident replay and compared it with a second session that stayed online. Both ended with the same 412 events.",
+      "The timeline now streams events and resumes from the last ID the browser received. I took one session offline during a replay, then reconnected it. Both sessions ended with the same 412 events in order, with no duplicates.",
     command: "pnpm incidents:replay --disconnect-at 180",
     output: [
       "Reader paused at event 180",
@@ -122,10 +117,8 @@ export const tasks: DemoTask[] = [
     branch: "db/partition-events",
     prompt:
       "Move the Postgres audit log to monthly partitions without pausing writes. Backfill in batches, check for missing events, and leave the final cutover for me.",
-    discovery:
-      "The table gets writes throughout the backfill window. I’ll mirror new inserts and make the copy safe to restart.",
     summary:
-      "The migration creates monthly partitions and mirrors inserts during the backfill. I interrupted the staging copy twice and resumed it. The checks found no missing IDs. Reads still use the original table.",
+      "The backfill now copies audit events into monthly partitions and mirrors new inserts while it runs. I restarted the staging copy twice and verified that every event arrived exactly once. Reads still use the original table until you switch them over.",
     command: "pnpm db:verify --schema staging",
     output: [
       "12 monthly partitions checked",
@@ -161,10 +154,8 @@ export const tasks: DemoTask[] = [
     branch: "edge/failover",
     prompt:
       "Route reads to the nearest healthy region during an outage. Keep writes on the primary and make sure a flapping health check can’t shift all the traffic back at once.",
-    discovery:
-      "Read and write requests currently share a single routing decision. I’ll separate them and add a recovery window to the regional health check.",
     summary:
-      "Reads now fail over to a healthy replica. A recovering region takes traffic in stages after three successful probes. I replayed the Frankfurt outage with intermittent failures and all writes stayed on the primary.",
+      "Reads now fail over to the nearest healthy replica. A recovering region needs three successful probes before traffic gradually returns. I replayed the Frankfurt outage with intermittent failures. All writes stayed on the primary.",
     command: "pnpm replay --incident fra-02",
     output: [
       "fra-02 unhealthy → ams-01",
@@ -193,10 +184,8 @@ export const tasks: DemoTask[] = [
     branch: "feat/delivery-ledger",
     prompt:
       "We charged a customer twice after the worker restarted. Reproduce the crash between charging the card and acknowledging the webhook, then make redelivery safe across workers.",
-    discovery:
-      "The worker keeps processed IDs in memory. A restart loses them, and another worker can pick up the same delivery.",
     summary:
-      "Workers now reuse a stable payment key across retries and record the result in Postgres. I killed the worker after the payment went through, then replayed the delivery on a second worker. The processor returned the original charge.",
+      "The worker lost its record of the charge when it restarted. Workers now reuse a payment key across retries and record the result in Postgres. I stopped one worker just after the charge and replayed the webhook on another. The processor returned the original charge.",
     command: "pnpm replay:payment --crash-after charge",
     output: [
       "Delivery 0182 accepted by worker 1",
