@@ -9,6 +9,7 @@ import {
   ComposerSettingsSection,
   HooksSettingsView,
   HarnessConnectionSettings,
+  OpenCodeGoAllowance,
   useCloudHarnessConnectionLoader,
   SharedSettingsDialog,
   updateComposerPreferences,
@@ -98,6 +99,7 @@ export function DesktopHostedSettingsDialog({ openSetup, open, active, onClose, 
       scope={scope}
       placement="cloud"
       cloudProvider={provider}
+      openCodeAllowance={<OpenCodeGoAllowance client={target.client} scope={scope} />}
       active={agentsActive}
       loadConnections={loadConnections}
     />
