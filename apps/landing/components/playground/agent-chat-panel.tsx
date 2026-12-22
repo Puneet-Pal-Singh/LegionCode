@@ -5,6 +5,7 @@ import {
   PanelLeft,
   PanelRight,
 } from "lucide-react";
+import WorkspaceMenu from "./workspace-menu";
 import DemoComposer from "./demo-composer";
 import { useState, useEffect, useRef } from "react";
 import type { DemoTask } from "./mock-tasks";
@@ -34,7 +35,7 @@ export default function AgentChatPanel({
   const files = Object.entries(task.files);
   return (
     <div className="flex h-full min-w-0 flex-col bg-black">
-      <div className="flex h-12 shrink-0 items-center gap-3 border-b border-white/10 px-4 text-zinc-400">
+      <div className="relative flex h-12 shrink-0 items-center gap-3 border-b border-white/10 pr-2 pl-4 text-zinc-400">
         <button
           onClick={toggleLeft}
           aria-label="Toggle projects"
@@ -43,13 +44,16 @@ export default function AgentChatPanel({
           <PanelLeft size={16} />
         </button>
         <span className="truncate font-medium text-zinc-100">{task.title}</span>
-        <button
-          onClick={toggleRight}
-          aria-label="Toggle workspace tools"
-          className="ml-auto hidden hover:text-white lg:block"
-        >
-          <PanelRight size={16} />
-        </button>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <WorkspaceMenu task={task} select={select} open={open} />
+          <button
+            onClick={toggleRight}
+            aria-label="Toggle workspace tools"
+            className="hidden size-7 place-items-center rounded-md hover:bg-white/10 hover:text-white lg:grid"
+          >
+            <PanelRight size={16} />
+          </button>
+        </div>
       </div>
       <div
         ref={history}
