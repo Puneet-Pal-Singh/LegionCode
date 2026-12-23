@@ -73,6 +73,7 @@ export async function createGitWorktree(
     destinationRoot: absolutePath(input.destinationRoot),
     baseCommitSha: commit(input.baseCommitSha),
     branchName: branch(input.branchName),
+    detached: input.detached === true,
   });
   disjoint(operation.workspaceRoot, operation.destinationRoot);
   return withOwner(owner, operation, async (session) => {
@@ -93,29 +94,29 @@ export async function createGitWorktree(
       operation.workspaceRoot,
       operation.baseCommitSha,
     );
-    const checked = await session.run(operation.workspaceRoot, [
-      "check-ref-format",
-      "--branch",
-      operation.branchName,
-    ]);
-    if (checked.stdout !== `${operation.branchName}\n`)
-      throw invalid("Git rejected the exact branch name");
-    const absent = await session.run(
-      operation.workspaceRoot,
-      ["show-ref", "--verify", "--quiet", `refs/heads/${operation.branchName}`],
-      [0, 1],
-    );
-    if (absent.exitCode !== 1 || absent.stdout !== "")
-      throw invalid("The new worktree branch already exists");
+    if (!operation.detached) {
+      const checked = await session.run(operation.workspaceRoot, [
+        "check-ref-format",
+        "--branch",
+        operation.branchName,
+      ]);
+      if (checked.stdout !== `${operation.branchName}\n`)
+        throw invalid("Git rejected the exact branch name");
+      const absent = await session.run(
+        operation.workspaceRoot,
+        ["show-ref", "--verify", "--quiet", `refs/heads/${operation.branchName}`],
+        [0, 1],
+      );
+      if (absent.exitCode !== 1 || absent.stdout !== "")
+        throw invalid("The new worktree branch already exists");
+    }
     // The owner has already pinned an absent managed destination and common
     // metadata authority. No raw executor or readOnlyProbe write exists here.
     await session.mutate(operation.workspaceRoot, [
       "worktree",
       "add",
       "--quiet",
-      "--no-track",
-      "-b",
-      operation.branchName,
+      ...(operation.detached ? ["--detach"] : ["--no-track", "-b", operation.branchName]),
       "--",
       operation.destinationRoot,
       operation.baseCommitSha,
@@ -127,11 +128,11 @@ export async function createGitWorktree(
     if (
       !created ||
       created.bare ||
-      created.detached ||
+      created.detached !== operation.detached ||
       created.locked !== null ||
       created.prunable !== null ||
       created.headSha !== operation.baseCommitSha ||
-      created.branchRef !== `refs/heads/${operation.branchName}`
+      created.branchRef !== (operation.detached ? null : `refs/heads/${operation.branchName}`)
     )
       throw unknown(
         "Created worktree registration does not match its exact intent",
