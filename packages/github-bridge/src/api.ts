@@ -383,7 +383,22 @@ export class GitHubAPIClient {
     number: number,
     signal?: AbortSignal,
   ): Promise<PullRequest> {
-    return this.request(`/repos/${owner}/${repo}/pulls/${number}`, { signal });
+    return this.request(`/repos/${owner}/${repo}/pulls/${number}`, { signal, redirect: "error" });
+  }
+
+  async updatePullRequest(owner: string, repo: string, number: number,
+    changes: { title?: string; body?: string; base?: string; state?: "open" | "closed" }, signal: AbortSignal) {
+    return this.request<PullRequest>(`/repos/${owner}/${repo}/pulls/${number}`, {
+      method: "PATCH", redirect: "error", signal, body: JSON.stringify(changes),
+    });
+  }
+
+  async mergePullRequest(owner: string, repo: string, number: number,
+    expectedHeadSha: string, method: "merge" | "squash" | "rebase", signal: AbortSignal) {
+    return this.request<{ merged: boolean; sha: string }>(`/repos/${owner}/${repo}/pulls/${number}/merge`, {
+      method: "PUT", redirect: "error", signal,
+      body: JSON.stringify({ sha: expectedHeadSha, merge_method: method }),
+    });
   }
 
   /**

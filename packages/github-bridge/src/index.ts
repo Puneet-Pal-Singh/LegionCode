@@ -38,3 +38,4 @@ export {
   generateSecureToken,
   type EncryptedToken,
 } from "./crypto.js";
+export { runPullRequestAction } from "./pull-request-actions.js";
