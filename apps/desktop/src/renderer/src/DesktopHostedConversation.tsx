@@ -438,6 +438,7 @@ export function DesktopHostedConversation({
   };
 
   return <ChatInterfaceView
+    sidebarChatId={session.id}
     onArtifactOpen={active ? reader?.open : undefined}
     ref={scrollRef}
     workspaceId={controller.scope?.workspaceId ?? controller.workspaceContext?.workspaceId ?? session.workspaceId}

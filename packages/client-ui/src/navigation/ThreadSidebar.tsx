@@ -1,3 +1,4 @@
+import { useThreadNavigation } from "./ThreadNavigation.js";
 import { chatKey, useSidebarSections, type CreateSectionChat } from "./useSidebarSections.js";
 import { SidebarDrag, type SidebarSource, type SidebarTarget } from "./SidebarDrag.js";
 import { NewSectionDialog } from "./SectionMenu.js";
@@ -5,7 +6,7 @@ import { useProjectPreferences } from "./useProjectPreferences.js";
 import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountMenu } from "../account/AccountMenu.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, FolderPlus, ListFilter, MoreHorizontal, Search, Settings, SquarePen } from "lucide-react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
 import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
@@ -149,7 +150,14 @@ export function ThreadSidebar({
   const preferences = useProjectPreferences(source);
   const model = preferences.model;
   const activity = useThreadSidebarActivity(model, onActivityReview, isActivity, threadMutationUnavailableReason);
-  const history = useThreadSidebarHistory(model, onSelect);
+  const navigation = useThreadNavigation();
+  const history = useThreadSidebarHistory(model, id => {
+    if (navigation?.unread.has(id)) {
+      try { navigation.setUnread(id, false); }
+      catch { console.warn("Could not clear this chat’s unread reminder."); }
+    }
+    onSelect(id);
+  });
   const activityId = useId();
   const activitySectionRefs = useRef(new Map<SidebarActivitySection, HTMLButtonElement>());
   const [activityExpansion, setActivityExpansion] = useState<ActivityExpansion>({});
@@ -376,12 +384,24 @@ export function ThreadSidebar({
     }
   }
 
+  const sectionMenu = (item: ThreadSidebarItem) => layout.menu(chatKey(item), false, () => {
+    if (item.isPinned) void onUnpin?.(item.selectionId);
+    setIsProjectsOpen(true);
+  });
+  useLayoutEffect(() => {
+    if (!navigation || !visible) return;
+    navigation.sections.current = id => {
+      if (model.selectedSelectionId !== id) return;
+      const selected = model.pinned.find(row => row.selectionId === id)
+        ?? model.workspaceGroups.flatMap(group => group.threads).find(row => row.selectionId === id);
+      return selected && !selected.isArchived ? sectionMenu(selected) : undefined;
+    };
+    return () => { navigation.sections.current = null; };
+  });
+
   const groupInteractions = {
     chatLinks: visible ? chatLinks : undefined,
-    sectionMenu: visible ? item => layout.menu(chatKey(item), false, () => {
-      if (item.isPinned) void onUnpin?.(item.selectionId);
-      setIsProjectsOpen(true);
-    }) : undefined,
+    sectionMenu: visible ? sectionMenu : undefined,
     focusedIndex: activeIndex,
     rowRefs: rowRefs.current,
     pendingAction,
@@ -397,6 +417,7 @@ export function ThreadSidebar({
     onFocus: setFocusedIndex,
     onKeyDown: handleKeyDown,
     onSelect: history.select,
+    onMarkRead,
     previewSelectionId: visiblePreviewSelectionId,
     onPreviewOpen: openPreview,
     onPreviewClose: closePreview,
@@ -480,7 +501,10 @@ export function ThreadSidebar({
           location: projectLocation?.(group.workspaceSelectionId) ?? (platform === "web" ? group.workspaceSelectionId : group.label),
           onReadLocation: group.placement === "local" && readProjectLocation ? () => readProjectLocation(group.workspaceSelectionId) : undefined,
           onReveal: group.placement === "local" && revealProject ? () => revealProject(group.workspaceSelectionId) : undefined,
-          onMarkRead, onPinChange: pinned => {
+          onMarkRead: onMarkRead && (async id => {
+            await onMarkRead(id);
+            navigation?.setUnread(id, false);
+          }), onPinChange: pinned => {
             layout.pin(group.projectKey, pinned);
             if (pinned) setIsPinnedOpen(true);
             else setIsProjectsOpen(true);

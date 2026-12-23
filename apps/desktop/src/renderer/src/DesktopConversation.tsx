@@ -334,6 +334,7 @@ function SelectedConversation({
   };
   return (
     <ChatInterfaceView
+      sidebarChatId={thread.id}
       renderTurnSupplement={preview && "turnId" in preview
         ? projection => projection.turnId === preview.turnId && <PreviewComparisonResult projection={projection} draft={imageDraft} />
         : undefined}

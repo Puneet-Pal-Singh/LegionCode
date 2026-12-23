@@ -162,7 +162,7 @@ export class LocalThreadService {
 
   rename(threadId: string, input: unknown): Promise<Thread> {
     const id = ThreadIdSchema.parse(threadId);
-    return this.serializeMetadataMutation(id, (workspace) => this.renameCurrent(id, input, workspace));
+    return this.serializeSidebarMutation(id, readThread => this.renameCurrent(id, input, readThread));
   }
 
   /** First-message metadata shares the exact queue used by explicit renames. */
@@ -219,8 +219,8 @@ export class LocalThreadService {
     return this.pins.unpin(threadId);
   }
 
-  private async renameCurrent(threadId: ThreadId, input: unknown, workspace: LocalWorkspaceGrant): Promise<Thread> {
-    const thread = await this.readAuthorizedThread(threadId, workspace);
+  private async renameCurrent(threadId: ThreadId, input: unknown, readThread: () => Promise<Thread>): Promise<Thread> {
+    const thread = await readThread();
     const request = ThreadRenameParamsSchema.parse({
       ...(input && typeof input === "object" ? input : {}),
       threadId,
@@ -249,7 +249,7 @@ export class LocalThreadService {
       producer: { kind: "control_plane", id: "local-app-server" },
       schemaVersion: EVENT_SCHEMA_VERSION,
     });
-    return await this.readAuthorizedThread(thread.id, workspace);
+    return await readThread();
   }
 
   async archive(threadId: string): Promise<Thread> {

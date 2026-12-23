@@ -1,3 +1,4 @@
+import { useThreadNavigation } from "./ThreadNavigation.js";
 import { SectionMenu, type SectionActions } from "./SectionMenu.js";
 import type { ThreadSidebarItem } from "@legioncode/sdk";
 import { Archive, Check, Ellipsis, Folder, FolderOpen, MessageCircle, Pin, PinOff, Settings, SquarePen, X, type LucideIcon } from "lucide-react";
@@ -89,7 +90,8 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
   const FolderIcon = expanded ? FolderOpen : Folder;
   const PinIcon = project.pinned ? PinOff : Pin;
   const pinLabel = project.pinned ? "Unpin project" : "Pin project";
-  const unread = project.chats.filter(chat => chat.isUnread && !chat.isSelected);
+  const navigation = useThreadNavigation();
+  const unread = project.chats.filter(chat => navigation?.unread.has(chat.selectionId) || (chat.isUnread && !chat.isSelected));
   const active = project.chats.filter(chat => chat.displayStatus === "running" || chat.displayStatus === "waiting_for_approval" ||
     (chat.activityRun && !chat.activityRun.isTerminal && !chat.activityRun.outcome));
   const archivable = project.chats.filter(chat => !active.includes(chat) && !chat.isPinned);

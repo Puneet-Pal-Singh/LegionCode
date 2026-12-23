@@ -30,7 +30,7 @@ export function WorkspaceTopBar({
               <span aria-hidden="true" className="text-zinc-500">/</span>
             </span>
           )}
-          <h1 className="min-w-0 truncate" title={title} dir="auto">
+          <h1 className="min-w-0 truncate" title={threadActions ? undefined : title} dir="auto">
             {threadActions ? <ThreadActionsMenu key={threadActions.id} actions={threadActions} title={title} /> : title}
           </h1>
         </div>

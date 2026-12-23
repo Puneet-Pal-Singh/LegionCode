@@ -632,22 +632,12 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     }
   }
 
-  function threadMutationUnavailableReason(threadId: string, action: "organize" | "edit" = "edit"): string | undefined {
+  function threadMutationUnavailableReason(threadId: string): string | undefined {
     const thread = sidebarThreads.find((item) => item.id === threadId);
     if (reconnecting) return "Wait for Desktop to reconnect.";
     if (!thread) return "The local task is unavailable.";
     if (!sdkReady || workspaceBusy || workspaceCommand.current || workspacePickerActive.current) {
       return "Task actions are unavailable while project access is changing.";
-    }
-    if (action === "organize") return undefined;
-    if (workspace?.readiness !== "ready" || thread.workspaceId !== workspace.workspaceId) {
-      const project = projects.navigation?.projects.find((item) => item.workspaceId === thread.workspaceId);
-      return project?.association === "unlinked"
-        ? "Recover this saved project's folder association before changing its tasks."
-        : "Open this task and restore its project's access before changing it.";
-    }
-    if (!threads.some((item) => item.id === threadId)) {
-      return "Load this project's tasks before changing them.";
     }
     return undefined;
   }
@@ -658,25 +648,26 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       setThreadError(unavailableReason);
       throw new Error(unavailableReason);
     }
-    const known = threads.find((thread) => thread.id === threadId);
-    if (!known || !appServerClient)
-      throw new Error("The local thread is unavailable.");
+    const known = sidebarThreads.find(thread => thread.id === threadId);
+    if (!known || !appServerClient) throw new Error("The local chat is unavailable.");
     const scope = threadScope.current;
-    const request = selectionRequest.current;
     try {
       const renamed = await appServerClient.renameThread(known.id, title);
-      if (scope !== threadScope.current) return;
-      if (request === selectionRequest.current) {
-        setSelectedThread((current) =>
-          current?.id === renamed.id ? renamed : current,
-        );
+      if (renamed.id !== known.id || renamed.workspaceId !== known.workspaceId)
+        throw new Error("The chat scope changed.");
+      // Sidebar receipts contain metadata only. Preserve any newer live turn state.
+      if (scope === threadScope.current) {
+        const merge = (thread: Thread): Thread =>
+          thread.id !== renamed.id || thread.workspaceId !== renamed.workspaceId || thread.titleVersion > renamed.titleVersion
+            ? thread
+            : { ...thread, title: renamed.title, titleVersion: renamed.titleVersion, titleSource: renamed.titleSource,
+                titleStatus: renamed.titleStatus, updatedAt: thread.updatedAt > renamed.updatedAt ? thread.updatedAt : renamed.updatedAt };
+        setThreads(current => current.map(merge));
+        setSelectedThread(current => current && merge(current));
       }
-      // A newer selection suppresses selection writes, not same-scope metadata refresh.
-      await refreshThreads();
+      await projects.refresh(true);
     } catch {
-      if (scope !== threadScope.current || request !== selectionRequest.current)
-        return;
-      throw new Error("The local task could not be renamed. Check project access and try again.");
+      throw new Error("Could not rename this chat. Try again.");
     }
   }
 
@@ -686,7 +677,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     source?: "drop",
   ): Promise<void> {
     const thread = sidebarThreads.find((item) => item.id === threadId);
-    const reason = threadMutationUnavailableReason(threadId, "organize");
+    const reason = threadMutationUnavailableReason(threadId);
     if (reason || !thread || !appServerClient) {
       const message = reason ?? "The local task is unavailable.";
       setThreadError(message);
@@ -718,7 +709,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   }
 
   async function setThreadActivityReview(threadId: string, terminalTurnId: string, settled: boolean): Promise<void> {
-    const unavailableReason = threadMutationUnavailableReason(threadId, "organize");
+    const unavailableReason = threadMutationUnavailableReason(threadId);
     if (unavailableReason) throw new Error(unavailableReason);
     const thread = sidebarThreads.find((item) => item.id === threadId);
     if (!thread || !appServerClient) throw new Error("Load this project's tasks before changing them.");
@@ -1159,8 +1150,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           }
           topBar={
             <WorkspaceTopBar
-              title={pendingChat?.title ?? (selectedThread?.activeLeafItemId || selectedThread?.activeRunId || selectedThread?.lastTerminalTurnId ? selectedThread.title : "New thread")}
-              threadActions={active && selectedThread && (selectedThread.activeLeafItemId || selectedThread.activeRunId || selectedThread.lastTerminalTurnId) ? {
+              title={pendingChat?.title ?? selectedThread?.title ?? "New thread"}
+              threadActions={active && !pendingAction && selectedThread ? {
                 id: selectedThread.id, platform: "desktop", pinned: Boolean(selectedThread.pinnedAt),
                 unavailable: threadMutationUnavailableReason(selectedThread.id),
                 rename: title => renameThread(selectedThread.id, title),

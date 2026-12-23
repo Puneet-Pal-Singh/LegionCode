@@ -1,3 +1,4 @@
+import { useThreadNavigation } from "../../navigation/ThreadNavigation.js";
 import { hasDeliveredAnswer } from "../workflow/workflowPresentation.js";
 import { useSummaryConversation } from "../../workspace/SummaryContent.js";
 import { HandoffHistory, readHandoffHistory } from "../../harness/handoffHistory.js";
@@ -55,6 +56,7 @@ import { ChevronDown, Cloud, Folder } from "lucide-react";
 
 export interface ChatInterfaceViewProps {
   summaryActive?: boolean;
+  sidebarChatId?: string;
   workspaceId: string | null;
   threadId: string | null;
   runAttemptId: string | null;
@@ -146,6 +148,20 @@ export const ChatInterfaceView = forwardRef<
     return () => hydrationStatus === "readable" || hydrationStatus === "partial"
       ? readHandoffHistory(chatEntries) : [];
   }, [props.chatEntries, props.hydrationStatus]);
+  const navigation = useThreadNavigation();
+  const { sidebarChatId, hydrationStatus, chatEntries } = props;
+  useEffect(() => {
+    if (!navigation || !sidebarChatId || hydrationStatus === "loading") return;
+    const replies = navigation.replies;
+    replies.delete(sidebarChatId);
+    if (hydrationStatus !== "readable" && hydrationStatus !== "partial") return;
+    const last = chatEntries.at(-1);
+    if (!last) return;
+    const answer = readHandoffHistory([last]).find(message => message.role === "assistant");
+    if (!answer) return;
+    if (replies.size >= 64) replies.delete(replies.keys().next().value!);
+    replies.set(sidebarChatId, answer.text.trim().slice(0, 240).replace(/\s+/gu, " "));
+  }, [navigation, sidebarChatId, hydrationStatus, chatEntries]);
   const preparingTranscript = props.hydrationStatus === "loading" || props.canStopPendingTurn;
   useEffect(() => {
     if (preparingTranscript) warmMarkdown();

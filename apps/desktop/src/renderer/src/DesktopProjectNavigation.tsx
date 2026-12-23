@@ -131,7 +131,11 @@ export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgen
     onMarkRead={id => owner(id)?.onMarkRead?.(id)}
     onPin={(id, source) => owner(id)?.onPin?.(id, source)} onUnpin={(id, source) => owner(id)?.onUnpin?.(id, source)}
     onArchive={id => owner(id)?.onArchive?.(id)} onUnarchive={id => owner(id)?.onUnarchive?.(id)}
-    onRenameSession={async (id, title) => { await owner(id)?.onRenameSession?.(id, title); }}
+    onRenameSession={async (id, title) => {
+      const rename = owner(id)?.onRenameSession;
+      if (!rename) throw new Error("This chat is unavailable.");
+      await rename(id, title);
+    }}
     onActivityReview={async (id, turn, settled) => {
       const review = owner(id)?.onActivityReview;
       if (!review) throw new Error("This chat is unavailable for review.");
