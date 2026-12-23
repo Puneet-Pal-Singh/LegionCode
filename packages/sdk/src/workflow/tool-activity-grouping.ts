@@ -491,6 +491,21 @@ export function pullRequestAttachment(item: WorkflowItem) {
   return null;
 }
 
+// Only recorded integration calls can expose a result inspector. A command
+// mentioning an integration (including gh api) remains a terminal operation.
+export function integrationInvocation(item: WorkflowItem) {
+  const name = item.toolName;
+  if (item.kind !== "tool_call" || !name || item.toolFamily === "shell" ||
+      name === "bash" || name === "run_executable" || name === "shell_session" ||
+      name.startsWith("github_cli_") || checkoutGitCommand(item)) return null;
+  if (name === "mcp_call" || item.toolFamily === "mcp") {
+    const target = /^([\w.-]{1,80}) \/ ([\w.-]{1,128})$/u.exec(item.inputSummary ?? "");
+    return { server: target?.[1], tool: target?.[2] ?? name };
+  }
+  if (name !== "web_search" && !toolIntegrationName(item)) return null;
+  return { tool: name, arguments: item.toolArguments };
+}
+
 export function toolIntegrationName(item: WorkflowItem): string | null {
   if (item.toolName?.startsWith("github_") || item.toolName === "git_create_pull_request") return "GitHub";
   if (item.toolName?.startsWith("cloud_environment_")) return "Cloud Environment";

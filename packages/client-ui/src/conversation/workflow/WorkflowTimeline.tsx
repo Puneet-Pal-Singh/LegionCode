@@ -29,6 +29,7 @@ import {
 import {
   buildActiveWorkflowTrace,
   checkoutGitCommand,
+  integrationInvocation,
   toolIntegrationName,
   pullRequestAttachment,
   buildSegmentTitle,
@@ -407,7 +408,8 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
       values.indexOf(value) === index,
   );
   const opensFile = Boolean(file && !edited && !grouped && onArtifactOpen);
-  const command = item.toolFamily === "shell" || Boolean(git);
+  const command = item.kind === "command_execution" || item.toolFamily === "shell" || Boolean(git);
+  const invocation = expanded && !grouped && !command ? integrationInvocation(item) : null;
   const result = item.outputContent || detailLines.join("\n") || "No recorded output.";
 
   return (
@@ -503,7 +505,8 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
         <ToolResult content={item.status === "failed" && item.outputSummary ? item.outputSummary : result}
           failed={item.status === "failed"} />
       )}
-      {expanded && !grouped && item.toolName && isInspectable && <ToolCallInspector item={item} />}
+      {invocation && (item.status === "completed" || item.status === "failed") &&
+        <ToolCallInspector item={item} invocation={invocation} />}
       {item.kind === "plan" && item.planSteps.length > 0 ? (
         <div className="ml-6 text-zinc-500">
           {item.planSteps.filter((step) => step.status === "completed").length}/

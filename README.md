@@ -70,7 +70,7 @@ Choose **Rename** from the chat title or sidebar menu, or focus a title and pres
 
 In a GitHub project, ask the agent to attach a pull request by number. After approval, LegionCode verifies the PR and saves a link with the turn. The link stays visible when you collapse the activity. You can also ask the agent to update a PR or merge a reviewed head commit. Each action requires a separate approval and GitHub access for the selected repository. If the head changes, review the new commit before merging.
 
-On Desktop and Web, expand a tool call and choose **Show raw tool call output** to inspect or copy its saved JSON. The inspector shows selected arguments and the recorded result. It flags truncated output and masks common credentials.
+On Desktop and Web, expand a completed or failed integration call (GitHub API, MCP, Cloud environment or web search) and choose **Show raw tool call output** to inspect or copy its saved JSON. The inspector shows selected arguments and the recorded result. It flags truncated output and masks common credentials. Shell commands, including `git` and `gh`, keep their terminal output without a JSON inspector.
 
 For local command permissions, select **This computer** and open **Settings → Terminal → Local command access**. Open **Settings → Cloud projects** to manage repositories, starting branches and environments. Use **Settings → Cloud computer** to check the connection and see which tools and files are available during a run.
 

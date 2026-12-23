@@ -1,4 +1,4 @@
-import type { WorkflowItem } from "@legioncode/sdk";
+import type { integrationInvocation, WorkflowItem } from "@legioncode/sdk";
 import { Check, CodeXml, Copy, Paperclip } from "lucide-react";
 import { useState } from "react";
 import { createPortal } from "react-dom";
@@ -37,11 +37,15 @@ function recordedOutput(item: WorkflowItem) {
   return scrub(content);
 }
 
-function toolJson(item: WorkflowItem) {
+type Invocation = NonNullable<ReturnType<typeof integrationInvocation>>;
+
+function toolJson(item: WorkflowItem, invocation: Invocation) {
+  const duration = item.completedAt ? Date.parse(item.completedAt) - Date.parse(item.startedAt) : NaN;
   const call = {
     callId: item.toolCallId,
     itemId: item.itemId,
-    invocation: { tool: item.toolName, arguments: item.toolArguments },
+    invocation,
+    durationMs: duration >= 0 ? duration : undefined,
     startedAt: item.startedAt,
     completedAt: item.completedAt,
     result: { status: item.status, content: recordedOutput(item), truncated: item.outputTruncated || undefined },
@@ -50,10 +54,10 @@ function toolJson(item: WorkflowItem) {
   return formatted.length > 48_000 ? JSON.stringify(call) : formatted;
 }
 
-export function ToolCallInspector({ item }: { item: WorkflowItem }) {
+export function ToolCallInspector({ item, invocation }: { item: WorkflowItem; invocation: Invocation }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState<"Copied" | "Copy failed" | "">("");
-  const json = open ? toolJson(item) : "";
+  const json = open ? toolJson(item, invocation) : "";
   const close = () => setOpen(false);
   async function copy() {
     try {
@@ -73,7 +77,7 @@ export function ToolCallInspector({ item }: { item: WorkflowItem }) {
         {({ titleId, closeButtonRef }) => <>
           <header className="flex items-center gap-2 px-5 pt-4">
             <h2 id={titleId} className="min-w-0 flex-1 truncate font-medium text-zinc-100">
-              Raw {item.toolName} tool call output
+              Raw {invocation.server && invocation.server + "."}{invocation.tool} tool call output
             </h2>
             <span aria-live="polite" className="text-xs text-zinc-400">{copied}</span>
             <button type="button" onClick={copy} className={ICON_BUTTON} aria-label="Copy JSON" title="Copy JSON">
