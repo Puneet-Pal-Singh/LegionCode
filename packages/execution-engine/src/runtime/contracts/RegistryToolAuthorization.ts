@@ -345,8 +345,13 @@ function approvalQuestion(definition: ToolDefinition, input: Record<string, unkn
   if (isPullRequestTool(definition.id)) {
     const { owner, repo, number, ...changes } = input;
     const target = `${owner}/${repo}#${number}`;
-    return `${definition.title} for ${target} on GitHub?` +
-      (definition.id === "github_pr_attach" ? "" : "\n" + JSON.stringify(changes));
+    const question = `${definition.title} for ${target} on GitHub?`;
+    if (definition.id === "github_pr_attach") return question;
+    const { body, ...fields } = changes;
+    const summary = Object.keys(fields).length ? "\n" + JSON.stringify(fields) : "";
+    const bodyText = typeof body === "string" ? "\nPR body " + JSON.stringify(body) : "";
+    const full = question + summary + bodyText;
+    return full.length <= 2000 ? full : full.slice(0, 1940) + "… (PR body preview truncated)";
   }
   if (definition.route.plugin === "github" || definition.route.plugin === "github_cli") {
     const target = input.actionsRunId ?? input.actionsJobId ?? input.number;

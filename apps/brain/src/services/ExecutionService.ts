@@ -1,5 +1,6 @@
+import type { PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import { Env } from "../types/ai";
-import { decryptToken, GitHubAPIClient, PullRequestStateError } from "@legioncode/github-bridge";
+import { decryptToken, GitHubAPIClient, PullRequestStateError, runPullRequestAction } from "@legioncode/github-bridge";
 import {
   sanitizeLogPayload,
   sanitizeUnknownError,
@@ -634,6 +635,16 @@ export class ExecutionService {
       );
       throw error;
     }
+  }
+
+  /** Bound by the session owner. GitHub calls never enter the signed shell transport. */
+  pullRequestPort(repository: string): PullRequestPort {
+    return async (command, signal) => {
+      const auth = this.userId && await this.getGitHubAuthState(this.userId);
+      if (!auth || !auth.persistedScopes?.some(scope => scope === "repo" || scope === "public_repo"))
+        throw new Error("GitHub repository access required");
+      return JSON.stringify(await runPullRequestAction(auth.token, repository, command, signal));
+    };
   }
 
   private async executeGitCreatePullRequest(

@@ -1,3 +1,4 @@
+import { isPullRequestTool } from "../tools/PullRequestTools.js";
 import { searchWithExa } from "../mcp/ExaWebSearch.js";
 import { selectHostedBuildTools, type HostedBuildTools } from "../tools/HostedBuildTools.js";
 import { discoveryDefinition } from "../tools/ToolDiscovery.js";
@@ -325,7 +326,7 @@ export class RuntimeKernelNativeRunner {
     }
     const requested = input.tools && Object.keys(input.tools);
     const buildTools = input.workspace && !planMode
-      ? selectHostedBuildTools(input.input.metadata, requested, this.dependencies.ownsNativeCommands === true)
+      ? selectHostedBuildTools(input.input.metadata, requested, this.dependencies.ownsNativeCommands === true, Boolean(this.dependencies.pullRequests))
       : undefined;
     const runtimeTools = repositoryPlan ? planTools() : buildTools?.tools ?? {};
     const availableToolIds = buildTools?.available ?? new Set(Object.keys(runtimeTools));
@@ -377,7 +378,7 @@ export class RuntimeKernelNativeRunner {
         workspaceReadiness: [
           `Private Cloud checkout. Authorized base commit ${protocol.manifest.baseSha}.`,
           this.dependencies.ownsNativeCommands
-            ? `The signed checkout owner verified private branch ${protocol.manifest.workingBranch} at the authorized base on admission. Dedicated Git and GitHub tools are unavailable here. Permitted Git commands can use the signed Bash worker when available. The final review diff records workspace changes. Do not claim a clean worktree or publication without independent evidence.`
+            ? `The signed checkout owner verified private branch ${protocol.manifest.workingBranch} at the authorized base on admission. GitHub PR update, merge and artifact attachment require a matching integration from tool discovery. Permitted Git commands can use the signed Bash worker when available. The final review diff records workspace changes. Do not claim a clean worktree or publication without independent evidence.`
             : "The task branch is isolated. Compare the observed HEAD with the authorized base when checking the checkout.",
           buildTools.available.has("bash")
             ? "This checkout has a bounded Bash worker. Check the project runtime and dependencies before relying on a build."
@@ -949,6 +950,7 @@ export class RuntimeKernelNativeRunner {
     return new KernelToolWorker({
       runEventRecorder: this.runEventRecorder, tracker: provider, isRunCancelled: this.isRunCancelled.bind(this),
       toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
+        pullRequests: buildTools ? this.dependencies.pullRequests : undefined,
         webSearch: buildTools ? searchWithExa : undefined, buildTools,
         scope: new RuntimeWorkspaceScope({ runId: manifest.runId, threadId: turn.threadId, turnId: turn.id,
           runAttemptId, workspaceId: manifest.workspaceId, root: manifest.filesystemRoot }),
@@ -1100,7 +1102,7 @@ class KernelToolWorker implements WorkerProtocolPort {
           taskId: input.toolCall.toolCallId,
           toolName,
           approval: input.approval,
-          toolInput: toolName === webSearchDefinition.id || toolName === discoveryDefinition.id ? input.toolCall.input : {
+          toolInput: isPullRequestTool(toolName) || toolName === webSearchDefinition.id || toolName === discoveryDefinition.id ? input.toolCall.input : {
             description: `Execute ${toolName}`,
             ...input.toolCall.input,
           },

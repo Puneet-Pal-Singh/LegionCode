@@ -45,6 +45,7 @@ export function buildRuntimeDependencies(
   options: {
     strict?: boolean;
     issuedTaskCheckout: IssuedTaskCheckout | null;
+    pullRequestRepository?: string;
     nativeProviderCredentials?: NativeProviderCredentialContext;
   },
 ): {
@@ -142,7 +143,11 @@ export function buildRuntimeDependencies(
 
   return {
     agent,
-    runEngineDeps: { ...baseDependencies, workspaceBootstrapper },
+    runEngineDeps: {
+      ...baseDependencies, workspaceBootstrapper,
+      pullRequests: options.pullRequestRepository
+        ? executionService.pullRequestPort(options.pullRequestRepository) : undefined,
+    },
     drainProviderRequests,
   };
 }
