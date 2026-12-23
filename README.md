@@ -146,6 +146,16 @@ Expand a command in the conversation to review the invocation and output. Long c
 
 Once approved, follow [Your first task](https://legioncode.dev/docs/quickstart/) to connect a repository and provider, make a small edit, and review it.
 
+### Desktop storage
+
+Open **Settings → Storage** to inspect folder sizes, open saved files, or change where new worktrees go. Desktop uses `~/.legioncode` by default. To use a different home, set `LEGIONCODE_HOME` to an absolute path with an existing parent. Use an empty private directory owned by your account. Changing the location leaves existing files in place.
+
+Local replies save supported patches, reports and visualizations when displayed. Hover over a patch to see its path or use the folder action to reveal a copy. Cloud outputs and input images require an explicit save. HTML is saved as plain text. Files are grouped by account, chat, message and content. The files are private to your OS user and remain on disk after deleting a chat.
+
+In a Local workspace, use **Export a Local chat** to save completed turns as JSONL and available patches separately. Export includes prompts and replies, which may contain sensitive text. It excludes internal tool events, sign-in data and binary attachments. The export limit is 16 MB. Live chat history and credentials remain in the existing Desktop profile. Clearing temporary files only removes recognized scratch and cache files older than a day.
+
+Open a Local Git project's worktree picker and choose **New worktree**. Confirm the source and destination. The checkout starts at the current commit with detached HEAD. Uncommitted edits stay in the source. The action requires the native Mac workspace writer and a Git repository with a recognized remote. Use the picker to reopen linked checkouts with saved access. Removing a chat does not remove its worktree. If creation is interrupted, inspect the destination before trying again.
+
 ### Settings
 
 Select your name at the bottom left of the welcome screen or workspace. Choose **Settings** to manage your account, **Support** for help, or **Log out** to end access on this device. When cloud tasks are running, you can keep them running or stop them before logging out. Tasks left running may continue to use machine time.

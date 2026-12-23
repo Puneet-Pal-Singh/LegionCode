@@ -10,7 +10,7 @@ const ACTION_CLASS = "ui-control-surface rounded-md px-3 py-1.5 text-sm hover:bg
 
 export function DesktopLinkedWorktreePicker({ client, workspace, onClose, onCreate, onChooseFolder, onSelect }: {
   client: Pick<AppServerClient, "listLocalWorkspaceWorktrees">;
-  workspace: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt" | "displayName">;
+  workspace: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt" | "displayName" | "repositoryIdentity">;
   onClose: () => void;
   onCreate: () => void;
   onChooseFolder: () => void;
@@ -114,7 +114,9 @@ export function DesktopLinkedWorktreePicker({ client, workspace, onClose, onCrea
             <button type="button" className={ACTION_CLASS} onClick={() => onSelect(target.workspaceId)}>Switch</button>
           </> : <>
             <button type="button" className={ACTION_CLASS} onClick={onChooseFolder}>Choose folder</button>
-            <button type="button" className="lc-key-action" onClick={onCreate}>New worktree</button>
+            {workspace.repositoryIdentity
+              ? <button type="button" className="lc-key-action" onClick={onCreate}>New worktree</button>
+              : <span className="lc-settings-note">New worktrees need a recognized Git remote.</span>}
           </>}
         </footer>
       </WorkspaceDialogFrame>
