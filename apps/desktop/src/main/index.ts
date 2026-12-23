@@ -1,5 +1,6 @@
 import { DEVICE_KEY_CLOUD_CHANNEL } from "../shared/device-key-cloud";
 import { useDeviceKeyInCloud } from "./device-key-cloud";
+import { storageHome } from "./storage-home";
 import { provisionLocalGitProject } from "@legioncode/app-server/local-project-provision";
 import { publicInstructions } from "./public-instructions";
 import { discoverAgentServers } from "./mcp/discovery";
@@ -368,6 +369,8 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
     const profile = await selectProfile(parent, account);
     if (!profile) return controller.disconnect();
     if (parent.isDestroyed() || isQuitting || shutdownPromise) throw new Error("Desktop is closing");
+    // Storage failures must never lock people out of their existing account.
+    await storageHome(profile.owner).catch(() => console.warn("LegionCode home unavailable. Check Storage settings."));
     await startLocalProfile(controller);
     activeProfile = profile;
     installMenu();
