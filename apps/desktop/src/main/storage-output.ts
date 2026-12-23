@@ -14,6 +14,9 @@ function output(input: Save): { area: Bucket; name: string; bytes: Buffer } {
     return { area: kind === "attachment" ? "attachments" : "visualizations", bytes,
       name: "Preview." + media[1]!.split("/")[1] };
   }
+  if (kind === "session" || kind === "archived") {
+    return { area: kind === "session" ? "sessions" : "archived_sessions", name: "Session.jsonl", bytes: Buffer.from(content) };
+  }
   const safeName = basename(input.name).replace(/[^a-zA-Z0-9_.-]/g, "-").replace(/^[.-]+/, "").slice(0, 110) || "Output";
   // HTML stays inert on disk. Only the isolated in-app viewer renders it.
   const name = /\.(?:md|patch|diff|txt|json|csv)$/i.test(safeName) ? safeName : safeName + ".txt";

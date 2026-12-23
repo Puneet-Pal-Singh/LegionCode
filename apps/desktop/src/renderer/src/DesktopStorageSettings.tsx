@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AppServerClient } from "@legioncode/sdk";
+import { LocalSessionExport } from "./LocalSessionExport";
 import { FolderOpen, RefreshCw } from "lucide-react";
 import type { StorageRequest, StorageResponse } from "../../shared/storage";
 
@@ -12,7 +14,7 @@ function size(bytes: number) {
   const power = bytes ? Math.min(3, Math.floor(Math.log(bytes) / Math.log(1024))) : 0;
   return (bytes / 1024 ** power).toLocaleString(undefined, { maximumFractionDigits: 1 }) + " " + ["B","KB","MB","GB"][power];
 }
-export function DesktopStorageSettings() {
+export function DesktopStorageSettings({ client }: { client?: AppServerClient | null }) {
   const [data, setData] = useState<StorageResponse>();
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -57,6 +59,7 @@ export function DesktopStorageSettings() {
         {data.custom && <button className="lc-key-action" disabled={busy} onClick={() => void run({ action: "reset" })}>Use default</button>}
         <button className="lc-key-action" disabled={busy} onClick={() => void run({ action: "choose" })}>Change folder</button>
       </div>
+      {client && <LocalSessionExport client={client} refresh={() => void run({ action: "inspect" })} />}
       <div className="lc-connection-heading mt-5">
         <h3 className="font-medium">Disk usage</h3>
         <span className="lc-settings-note">{rows.some(row => row.partial) && "At least "}{size(rows.reduce((sum, row) => sum + row.bytes, 0))}</span>

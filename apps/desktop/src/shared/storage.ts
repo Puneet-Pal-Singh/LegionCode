@@ -13,7 +13,7 @@ export const StorageCommand = z.discriminatedUnion("action", [
   z.object({ action: z.literal("clear") }).strict(),
   z.object({
     action: z.literal("save"), thread: id, message: id, name: id,
-    kind: z.enum(["artifact", "visualization", "attachment", "export", "snapshot"]),
+    kind: z.enum(["artifact", "visualization", "attachment", "export", "snapshot", "session", "archived"]),
     content: z.string().min(1).max(16_000_000), reveal: z.boolean().optional(),
   }).strict(),
 ]);

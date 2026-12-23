@@ -121,7 +121,7 @@ export function DesktopSettingsDialog({
         onBrowseWorktrees={onBrowseWorktrees}
         gitAvailable
         terminalAvailable
-        storageContent={<DesktopStorageSettings />}
+        storageContent={<DesktopStorageSettings client={ready ? client : null} />}
         browserContent={<DesktopBrowserSettings />}
         onRestoreBrowser={restoreBrowserPreferences}
         composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}
