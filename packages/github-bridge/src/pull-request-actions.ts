@@ -30,11 +30,7 @@ export async function runPullRequestAction(token: string, repository: string, in
       ? await client.updatePullRequest(owner, repo, number,
         { title: input.title, body: input.body, base: input.base, state: input.state }, signal)
       : await client.getPullRequest(owner, repo, number, signal);
-    if (pr.number !== number || pr.html_url.toLowerCase() !== url.toLowerCase() ||
-        !sha.test(pr.head.sha) || !["open", "closed"].includes(pr.state) || typeof pr.draft !== "boolean")
-      throw new PullRequestStateError("GitHub returned an unexpected pull request. Verify it before continuing.");
-    return { url, number, state: pr.state, draft: pr.draft, headSha: pr.head.sha,
-      ...(action === "github_pr_attach" ? { artifact: { kind: "github_pull_request", url } } : {}) };
+    return verifiedPullRequestResult(input, { ...pr, htmlUrl: pr.html_url });
   } catch (error) {
     if (error instanceof PullRequestStateError) throw error;
     if (error instanceof GitHubAPIError) {
@@ -43,4 +39,18 @@ export async function runPullRequestAction(token: string, repository: string, in
     }
     throw new PullRequestStateError("GitHub did not confirm the operation. Check the pull request before retrying.");
   }
+}
+
+// Desktop already has a scoped repository reader. Verification needs no write credential.
+export function verifiedPullRequestResult(
+  input: Exclude<Request, { action: "github_pr_merge" }>,
+  pr: { number: number; htmlUrl: string; head: { sha: string }; state: string; draft: boolean },
+) {
+  const { owner, repo, number, action } = input;
+  const url = `https://github.com/${owner}/${repo}/pull/${number}`;
+  if (pr.number !== number || pr.htmlUrl.toLowerCase() !== url.toLowerCase() ||
+    !sha.test(pr.head.sha) || !["open", "closed"].includes(pr.state) || typeof pr.draft !== "boolean")
+    throw new PullRequestStateError("GitHub returned an unexpected pull request. Verify it before continuing.");
+  return { url, number, state: pr.state, draft: pr.draft, headSha: pr.head.sha,
+    ...(action === "github_pr_attach" ? { artifact: { kind: "github_pull_request", url } } : {}) };
 }
