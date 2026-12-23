@@ -1,3 +1,4 @@
+import { type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import { HarnessConnectionsListResponseSchema } from "@repo/platform-protocol";
 import type { LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import type { LocalObserverStore } from "./hooks/local-observers";
@@ -31,7 +32,7 @@ export async function createDesktopNativeComposition(
   config: LocalAppServerStartMessage,
   credentials: RuntimeCredentialClient,
   observers: LocalObserverStore,
-  mcp?: LocalMcpPort,
+  mcp?: LocalMcpPort & { pullRequests: PullRequestPort },
 ): Promise<LocalAppServerCompositionOptions | undefined> {
   const protectedCredentialDirectory = getDesktopProtectedProfilePath(config.storageDirectory);
   const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
@@ -134,6 +135,7 @@ export async function createDesktopNativeComposition(
         reservedLease,
         mcp,
         webSearch: searchWithExa,
+        pullRequests: mcp?.pullRequests,
         hostBroker,
         storageDirectory: config.storageDirectory,
         filesystemHelperPath,

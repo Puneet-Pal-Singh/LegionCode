@@ -16,6 +16,7 @@ export default defineConfig({
           "@legioncode/client-ui",
           "@legioncode/app-server",
           "@legioncode/execution-engine",
+          "@legioncode/github-bridge",
           "@repo/git-service",
           "@repo/harness-codex",
           "@legioncode/sdk",

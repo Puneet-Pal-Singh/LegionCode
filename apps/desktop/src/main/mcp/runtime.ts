@@ -1,3 +1,4 @@
+import { parsePullRequestCommand, type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import { z } from "zod";
 import { LocalTurnConfigurationSchema, ProviderIdSchema, WorkspaceIdSchema, type LocalTurnConfiguration } from "@repo/platform-protocol";
 import { scopeMcpCatalog, type LocalMcpPort, type LocalMcpScope } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
@@ -14,6 +15,7 @@ const id = z.string().uuid();
 const scope = z.object({ workspaceId: WorkspaceIdSchema, providerId: ProviderIdSchema, agentId: z.literal("native") }).strict();
 const request = z.discriminatedUnion("type", [
   z.object({ type: z.literal("mcp-catalog"), id, scope, includeSchema: z.boolean(), tools: LocalTurnConfigurationSchema.shape.mcpTools }),
+  z.object({ type: z.literal("github-pr"), id, action: z.string(), input: z.record(z.unknown()) }).strict(),
   z.object({ type: z.literal("mcp-call"), id, scope, revision: id, input: McpCallSchema }),
   z.object({ type: z.literal("mcp-cancel"), id }),
 ]);
@@ -21,7 +23,7 @@ const response = z.object({ type: z.literal("mcp-result"), id, result: z.union([
 export type Request = z.infer<typeof request>;
 type Response = z.infer<typeof response>;
 
-export function createMcpHost(store: ServerStore, send: (message: Response) => void, browser?: DesktopBrowserHost) {
+export function createMcpHost(store: ServerStore, send: (message: Response) => void, browser?: DesktopBrowserHost, pullRequests?: PullRequestPort) {
   const active = new Map<string, AbortController>();
   async function execute(message: Request, signal: AbortSignal) {
     signal.throwIfAborted();
@@ -38,6 +40,8 @@ export function createMcpHost(store: ServerStore, send: (message: Response) => v
         name, revision, tools: tools.map(({ name, description }) => ({ name, description })),
       }));
     }
+    if (message.type === "github-pr")
+      return pullRequests ? pullRequests(parsePullRequestCommand(message.action, message.input), signal) : null;
     if (message.type !== "mcp-call") return null;
     const { input, revision } = message;
     if (input.revision !== revision) return null;
@@ -84,6 +88,9 @@ export class McpRuntimeClient implements LocalMcpPort {
     return z.string().parse(await this.send({ type: "mcp-call", scope, id: crypto.randomUUID(), input, revision }, signal));
   }
 
+  readonly pullRequests: PullRequestPort = async ({ action, ...input }, signal) =>
+    z.string().max(4096).parse(await this.send({ type: "github-pr", id: crypto.randomUUID(), action, input }, signal));
+
   private send(message: Request, signal: AbortSignal) {
     signal.throwIfAborted();
     return new Promise<Response["result"]>(resolve => {
@@ -99,7 +106,7 @@ export class McpRuntimeClient implements LocalMcpPort {
       };
       // Wait for transport cleanup after Stop, even though the result is discarded.
       const timer = setTimeout(() => { cancel(); finish(null); },
-        message.type === "mcp-call" ? MAX_MCP_TIMEOUT_MS * 3 + 16000 : 3000);
+        message.type === "mcp-call" || message.type === "github-pr" ? MAX_MCP_TIMEOUT_MS * 3 + 16000 : 3000);
       this.pending.set(id, finish);
       signal.addEventListener("abort", cancel, { once: true });
       try { this.post(message); } catch { finish(null); }

@@ -20,6 +20,7 @@
   "dependencies": {
     "@legioncode/app-server": "workspace:*",
     "@legioncode/execution-engine": "workspace:*",
+    "@legioncode/github-bridge": "workspace:*",
     "@legioncode/client-ui": "workspace:*",
     "@legioncode/sdk": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.2",
