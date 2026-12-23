@@ -1,3 +1,4 @@
+import { MenuItem } from "../MenuItem.js";
 import { Check, ChevronDown } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -86,7 +87,7 @@ export function ReviewScopeMenu({ className, label, choices, repositories, pendi
           role="menu"
           aria-label="Changes source"
           style={position}
-          className="z-[125] overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 text-sm shadow-2xl"
+          className="ui-surface-popover z-[125] overflow-y-auto p-1.5"
           onKeyDown={event => {
             if (event.key === "Tab") {
               dismiss();
@@ -105,34 +106,29 @@ export function ReviewScopeMenu({ className, label, choices, repositories, pendi
           }}
         >
           {choices.map(option => (
-            <button
+            <MenuItem
               key={option.key}
-              type="button"
               role="menuitemradio"
               aria-checked={option.selected}
               onClick={() => choose(option.select)}
-              className={cn(
-                "flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left transition-colors",
-                option.selected ? "bg-zinc-800 text-white" : "text-zinc-300 hover:bg-zinc-900 hover:text-white",
-              )}
+              className="justify-between aria-checked:bg-zinc-800/70"
             >
               {option.label}
               {option.selected && <Check size={14} className="text-zinc-300" />}
-            </button>
+            </MenuItem>
           ))}
-          {pendingBranch && <button type="button" role="menuitem" disabled
-            className="flex w-full items-center justify-between gap-3 px-3 py-2 text-zinc-600">
+          {pendingBranch && <MenuItem disabled
+            className="justify-between">
             Branch changes <span className="text-xs uppercase tracking-wide">Coming soon</span>
-          </button>}
+          </MenuItem>}
           {repositories && repositories.names.length > 0 && (
-            <div role="group" aria-label="Cloud repositories" className="mt-1 border-t border-zinc-800 pt-1">
+            <div role="group" aria-label="Cloud repositories" className="ui-muted-divider mt-1 border-t pt-1">
               <div className="px-3 py-1 text-xs text-zinc-400">Cloud repositories</div>
               {repositories.names.map((name, index) => (
-                <button key={name} type="button" role="menuitem" title={name}
-                  onClick={() => choose(() => repositories.open(index))}
-                  className="block w-full truncate rounded-md px-3 py-2 text-left text-zinc-300 hover:bg-zinc-900 hover:text-white">
-                  {name}
-                </button>
+                <MenuItem key={name} title={name}
+                  onClick={() => choose(() => repositories.open(index))}>
+                  <span className="truncate">{name}</span>
+                </MenuItem>
               ))}
             </div>
           )}
