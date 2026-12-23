@@ -1,3 +1,4 @@
+import { STORAGE_CHANNEL, StorageCommand, StorageResult } from "../shared/storage";
 import { DEVICE_KEY_CLOUD_CHANNEL, DeviceKeyCloudRequest, DeviceKeyCloudReceipt } from "../shared/device-key-cloud";
 import { agentDiscovery, MCP_DISCOVERY } from "../shared/mcpDiscovery";
 import { MCP_CONTENT, contentRequest, contentReply, MCP_PICKER, pickerRequest, pickerReply } from "../shared/mcp-content";
@@ -102,6 +103,7 @@ const desktopApi: DesktopApi = {
   projectDisplayPath: async id => ProjectDisplayPath.parse(
     await ipcRenderer.invoke(PROJECT_DISPLAY_PATH_CHANNEL, ProjectDisplayId.parse(id)),
   ),
+  storage: async command => StorageResult.parse(await ipcRenderer.invoke(STORAGE_CHANNEL, StorageCommand.parse(command))),
   openWorkspaceFile: async (command) => {
     await ipcRenderer.invoke(WORKSPACE_OPEN_FILE_CHANNEL, DesktopOpenWorkspaceFileSchema.parse(command));
   },

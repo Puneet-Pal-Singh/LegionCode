@@ -203,6 +203,7 @@ export type DesktopApi = {
   restartEnvironment(): Promise<void>;
   onOpenWorkspaceRequested(listener: () => void): () => void;
   projectDisplayPath(workspaceId: z.infer<typeof ProjectDisplayId>): Promise<string>;
+  storage(command: import("./storage").StorageRequest): Promise<import("./storage").StorageResponse>;
   openWorkspaceFile(command: DesktopOpenWorkspaceFile): Promise<void>;
   openFileCopy(command: DesktopOpenFileCopy): Promise<DesktopOpenFileCopyResult>;
   pickWorkspace(request?: WorkspacePickRequest): Promise<WorkspaceSelection | null>;

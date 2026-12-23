@@ -1,5 +1,7 @@
 import { DEVICE_KEY_CLOUD_CHANNEL } from "../shared/device-key-cloud";
 import { useDeviceKeyInCloud } from "./device-key-cloud";
+import { desktopStorage } from "./desktop-storage";
+import { STORAGE_CHANNEL } from "../shared/storage";
 import { storageHome } from "./storage-home";
 import { provisionLocalGitProject } from "@legioncode/app-server/local-project-provision";
 import { publicInstructions } from "./public-instructions";
@@ -286,6 +288,19 @@ function handleNativeInvoke<T>(
   });
 }
 
+handleNativeInvoke(STORAGE_CHANNEL, async (event, value) => {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  const profile = activeProfile;
+  if (!window || !profile) throw new Error("Sign in to manage storage");
+  const check = () => {
+    assertTrustedDesktopFrame(event);
+    if (profile !== activeProfile || event.sender.id !== activeRenderer || isQuitting || shutdownPromise)
+      throw new Error("Storage session ended");
+  };
+  check();
+  try { return await desktopStorage(profile.owner, window, value, check); }
+  catch { throw new Error("Could not access LegionCode storage. Check folder permissions and space."); }
+});
 handleNativeInvoke(BROWSER_COMMAND_CHANNEL, async (event, command) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
   return browser.dispatch(event, command);
