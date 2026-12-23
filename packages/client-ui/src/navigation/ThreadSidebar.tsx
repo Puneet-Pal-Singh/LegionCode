@@ -1,3 +1,4 @@
+import { useThreadNavigation } from "./ThreadNavigation.js";
 import { chatKey, useSidebarSections, type CreateSectionChat } from "./useSidebarSections.js";
 import { SidebarDrag, type SidebarSource, type SidebarTarget } from "./SidebarDrag.js";
 import { NewSectionDialog } from "./SectionMenu.js";
@@ -5,7 +6,7 @@ import { useProjectPreferences } from "./useProjectPreferences.js";
 import { useAppAccount } from "../account/AccountProvider.js";
 import { AccountMenu } from "../account/AccountMenu.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, FolderPlus, ListFilter, MoreHorizontal, Search, Settings, SquarePen } from "lucide-react";
 import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
 import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
@@ -376,12 +377,25 @@ export function ThreadSidebar({
     }
   }
 
+  const navigation = useThreadNavigation();
+  const sectionMenu = (item: ThreadSidebarItem) => layout.menu(chatKey(item), false, () => {
+    if (item.isPinned) void onUnpin?.(item.selectionId);
+    setIsProjectsOpen(true);
+  });
+  useLayoutEffect(() => {
+    if (!navigation || !visible) return;
+    navigation.sections.current = id => {
+      if (model.selectedSelectionId !== id) return;
+      const selected = model.pinned.find(row => row.selectionId === id)
+        ?? model.workspaceGroups.flatMap(group => group.threads).find(row => row.selectionId === id);
+      return selected && !selected.isArchived ? sectionMenu(selected) : undefined;
+    };
+    return () => { navigation.sections.current = null; };
+  });
+
   const groupInteractions = {
     chatLinks: visible ? chatLinks : undefined,
-    sectionMenu: visible ? item => layout.menu(chatKey(item), false, () => {
-      if (item.isPinned) void onUnpin?.(item.selectionId);
-      setIsProjectsOpen(true);
-    }) : undefined,
+    sectionMenu: visible ? sectionMenu : undefined,
     focusedIndex: activeIndex,
     rowRefs: rowRefs.current,
     pendingAction,

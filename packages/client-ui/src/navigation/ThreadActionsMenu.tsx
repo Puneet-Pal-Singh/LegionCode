@@ -1,3 +1,4 @@
+import { useThreadNavigation } from "./ThreadNavigation.js";
 import { InlineThreadTitle } from "./InlineThreadTitle.js";
 import { SectionMenu, type SectionActions } from "./SectionMenu.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -35,6 +36,9 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
   const blocked = (entry: MenuAction) => entry.shortcut === "R" ? unavailable : entry.shortcut ? organizeUnavailable : undefined;
   const { confirmArchive, confirmUnpin } = useDevicePreferences();
   const [page, setPage] = useState<Page | null>(null);
+  const navigation = useThreadNavigation();
+  const [headerSections, setHeaderSections] = useState<SectionActions>();
+  const sections = actions.sections ?? headerSections;
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -114,6 +118,7 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
       onClick={() => {
         if (open) return close();
         setError("");
+        if (!sidebar && !share) setHeaderSections(navigation?.sections.current?.(id));
         setPage(share ? "share" : "main");
         onToggle?.(true);
       }}
@@ -125,7 +130,7 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
       <div id={menuId} ref={panel} role={isMenu ? "menu" : "dialog"} aria-label="Chat actions"
         className="ui-surface-popover fixed z-[100] overflow-y-auto rounded-[18px]! bg-[#242424]! p-[6px]"
         // Backdrop filters make the menu a containing block for its fixed submenu.
-        style={actions.sections ? { ...style, backdropFilter: "none" } : style}
+        style={sections ? { ...style, backdropFilter: "none" } : style}
         onKeyDown={event => {
           if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
           if (event.key === "Escape" || (event.key === "ArrowLeft" && page === "copy")) {
@@ -163,9 +168,9 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
               {entry.shortcut && <kbd className="font-sans text-xs text-zinc-400">{entry.shortcut}</kbd>}
               {entry.next === "copy" && <ChevronRight size={14} className="text-zinc-400" aria-hidden />}
             </button>
-            {entry.next === "copy" && actions.sections && <>
+            {entry.next === "copy" && sections && <>
               <hr className="mx-2 my-1 border-white/10" />
-              <SectionMenu menu={actions.sections} close={close} />
+              <SectionMenu menu={sections} close={close} />
             </>}
           </div>
         ))}
