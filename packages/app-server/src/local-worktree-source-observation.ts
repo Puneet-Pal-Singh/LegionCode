@@ -1,3 +1,4 @@
+import { CreateWorktree, createManagedWorktree } from "./local-managed-worktree.js";
 import { z } from "zod";
 import { LocalWorkspaceGrantSchema, WorkspaceIdSchema } from "@repo/platform-protocol";
 import type { MacHostBrokerClient } from "@legioncode/execution-engine/runtime/desktop/MacHostBrokerClient";
@@ -21,6 +22,7 @@ export const LocalWorktreeSourceDescriptionSchema = z.object({
 }).strict();
 
 export const LocalWorktreeSourceRequestSchema = z.discriminatedUnion("mode", [
+  CreateWorktree,
   z.object({ type: z.literal("worktree-source"), mode: z.literal("describe"), workspaceId: WorkspaceIdSchema, grantedAt }).strict(),
   z.object({
     type: z.literal("worktree-source"), mode: z.literal("observe"), joinNonce: z.string().regex(/^[0-9a-f]{64}$/u),
@@ -35,6 +37,7 @@ export const LocalWorktreeSourceRequestSchema = z.discriminatedUnion("mode", [
 ]);
 
 export const LocalWorktreeSourceReplySchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("created") }).strict(),
   z.object({ status: z.literal("described"), source: LocalWorktreeSourceDescriptionSchema }).strict(),
   z.object({ status: z.literal("observed") }).strict(),
   z.object({ status: z.literal("unavailable"), outcomeUnknown: z.boolean() }).strict(),
@@ -44,14 +47,14 @@ export type LocalWorktreeSourceRequest = z.infer<typeof LocalWorktreeSourceReque
 export type LocalWorktreeSourceReply = z.infer<typeof LocalWorktreeSourceReplySchema>;
 
 /** The supervised utility retains the canonical grant-root descriptor. No
- * paths, raw descriptors or write capabilities enter its private Main port. */
+ * renderer paths or raw descriptors enter its private Main port. */
 export class LocalWorktreeSourceObservation {
   private readonly pending = new Set<Promise<LocalWorktreeSourceReply>>();
   private readonly retained = new Set<LocalWorkspaceExecutionBinding>();
   private stopping = false;
 
   constructor(private readonly workspaces: Pick<LocalWorkspaceService, "bindForExecution">,
-    private readonly broker: Pick<MacHostBrokerClient, "generation" | "observeWorktreePair">,
+    private readonly broker: Pick<MacHostBrokerClient, "generation" | "observeWorktreePair"> | undefined,
     private readonly leases: Pick<LocalWorkspaceWriterLeaseOwner, "acquireManagedWorktreeOperation">) {}
 
   request(request: LocalWorktreeSourceRequest, signal: AbortSignal, onSourceBound: () => void): Promise<LocalWorktreeSourceReply> {
@@ -72,7 +75,7 @@ export class LocalWorktreeSourceObservation {
 
   private async observe(request: LocalWorktreeSourceRequest, signal: AbortSignal,
     onSourceBound: () => void): Promise<LocalWorktreeSourceReply> {
-    const sourceInput = request.mode === "describe" ? request : request.fields;
+    const sourceInput = request.mode === "observe" ? request.fields : request;
     const assertCurrent = () => {
       signal.throwIfAborted();
       if (this.stopping) throw new Error("Local worktree source is unavailable");
@@ -92,23 +95,31 @@ export class LocalWorktreeSourceObservation {
           workspace.workspaceId !== sourceInput.workspaceId || workspace.grantedAt !== sourceInput.grantedAt ||
           !workspace.repositoryIdentity || workspace.readiness !== "ready" || !workspace.capabilities.includes("git"))
         throw new Error("The original Local Git grant changed");
-      const source = LocalWorktreeSourceDescriptionSchema.parse({
-        workspaceId: workspace.workspaceId, grantedAt: workspace.grantedAt,
-        repositoryIdentity: workspace.repositoryIdentity, grantGeneration: binding.generation,
-        brokerGeneration: this.broker.generation,
-        root: { device: root.dev.toString(), inode: root.ino.toString(), birthtimeNs: root.birthtimeNs.toString() },
-      });
-      if (request.mode === "describe") result = { status: "described", source };
-      else {
-        const { fields } = request;
-        if (request.brokerGeneration !== source.brokerGeneration || fields.repositoryIdentity !== source.repositoryIdentity ||
-            fields.grantGeneration !== String(source.grantGeneration) || fields.sourceDevice !== source.root.device ||
-            fields.sourceInode !== source.root.inode || fields.sourceBirthtimeNs !== source.root.birthtimeNs ||
-            fields.actorUid !== root.uid.toString()) throw new Error("The original Local worktree source changed");
-        assertCurrent();
+      if (request.mode === "create") {
         closed = false;
-        result = await this.observeWriters(binding, request, signal, assertCurrent, onSourceBound);
-        closed = result.status !== "unavailable" || !result.outcomeUnknown;
+        const created = await createManagedWorktree(binding, request, this.leases, signal, assertCurrent);
+        closed = !created.uncertain;
+        result = created.success ? { status: "created" } : { status: "unavailable", outcomeUnknown: created.uncertain };
+      } else {
+        if (!this.broker) throw new Error("Worktree broker unavailable");
+        const source = LocalWorktreeSourceDescriptionSchema.parse({
+          workspaceId: workspace.workspaceId, grantedAt: workspace.grantedAt,
+          repositoryIdentity: workspace.repositoryIdentity, grantGeneration: binding.generation,
+          brokerGeneration: this.broker.generation,
+          root: { device: root.dev.toString(), inode: root.ino.toString(), birthtimeNs: root.birthtimeNs.toString() },
+        });
+        if (request.mode === "describe") result = { status: "described", source };
+        else {
+          const { fields } = request;
+          if (request.brokerGeneration !== source.brokerGeneration || fields.repositoryIdentity !== source.repositoryIdentity ||
+              fields.grantGeneration !== String(source.grantGeneration) || fields.sourceDevice !== source.root.device ||
+              fields.sourceInode !== source.root.inode || fields.sourceBirthtimeNs !== source.root.birthtimeNs ||
+              fields.actorUid !== root.uid.toString()) throw new Error("The original Local worktree source changed");
+          assertCurrent();
+          closed = false;
+          result = await this.observeWriters(binding, request, signal, assertCurrent, onSourceBound);
+          closed = result.status !== "unavailable" || !result.outcomeUnknown;
+        }
       }
     } catch (error) {
       if (error instanceof MacHostBrokerError && !error.outcomeUnknown) closed = true;
@@ -157,6 +168,7 @@ export class LocalWorktreeSourceObservation {
           assertCurrent();
           fence.assertActiveAdmission();
           resourcesClosed = false;
+          if (!this.broker) throw new Error("Worktree broker unavailable");
           await this.broker.observeWorktreePair({
             side: "source", directory: authority.rootDirectory, joinNonce, fields,
             writers: {

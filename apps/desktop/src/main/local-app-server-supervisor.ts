@@ -376,15 +376,15 @@ export class LocalAppServerSupervisor {
     const child = this.child;
     const generation = this.generation;
     const broker = this.hostConfig?.nativeHostBroker;
-    if (!child || child !== this.handshakeChild || !this.transport || this.stopping || !broker)
+    if (!child || child !== this.handshakeChild || !this.transport || this.stopping || (!broker && request.mode !== "create"))
       return { status: "unavailable", outcomeUnknown: false };
     const { LocalWorktreeSourceRequestSchema, LocalWorktreeSourceReplySchema, LocalWorktreeSourceBoundSchema } =
       await import("@legioncode/app-server/local-process");
     const command = LocalWorktreeSourceRequestSchema.parse(request);
-    if (child !== this.child || generation !== this.worktreeSourceGeneration() ||
-        (command.mode === "observe" && command.brokerGeneration !== broker.generation))
+    if (child !== this.child || generation !== this.generation || (command.mode !== "create" && generation !== this.worktreeSourceGeneration()) ||
+        (command.mode === "observe" && command.brokerGeneration !== broker?.generation))
       return { status: "unavailable", outcomeUnknown: false };
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(command.mode === "create" ? 55_000 : 10_000)]);
     deadline.throwIfAborted();
     const { port1, port2 } = new MessageChannelMain();
     let onAbort: (() => void) | undefined;
@@ -409,10 +409,11 @@ export class LocalAppServerSupervisor {
           }
           const response = LocalWorktreeSourceReplySchema.safeParse(data);
           if (!response.success) return unknown();
+          if (response.data.status === "created" && command.mode !== "create") return unknown();
           if (response.data.status === "described") {
             const { source } = response.data;
             if (command.mode !== "describe" || source.workspaceId !== command.workspaceId ||
-                source.grantedAt !== command.grantedAt || source.brokerGeneration !== broker.generation) return unknown();
+                source.grantedAt !== command.grantedAt || source.brokerGeneration !== broker?.generation) return unknown();
           } else if (response.data.status === "observed" && (command.mode !== "observe" || !sourceBound)) return unknown();
           finish(response.data);
         });

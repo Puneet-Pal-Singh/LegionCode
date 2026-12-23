@@ -80,7 +80,7 @@ export async function createDesktopNativeComposition(
   const hostBroker = leases ? await connectDesktopNativeHostBroker(config.nativeHostBroker) : undefined;
   return {
     ...discovery,
-    createWorktreeSourceObservation: hostBroker && leases
+    createWorktreeSourceObservation: leases
       ? (workspaces) => new LocalWorktreeSourceObservation(workspaces, hostBroker, leases) : undefined,
     createWorkspaceGitReadsService: (workspaces, grants) => new LocalWorkspaceGitReads(async (workspaceId) => {
       const binding = await workspaces.bindForExecution(workspaceId);
