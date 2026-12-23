@@ -53,3 +53,31 @@ export function integrationOutput(item: WorkflowItem): IntegrationOutput {
   }
   return { content: [{ type: "text", text: String(redactIntegrationValue("", text)) }] };
 }
+
+// Read only GitHub identifiers from the recorded MCP request. Output text
+// and URLs are untrusted and never determine the operation or its target.
+export function githubMcpTarget(input: Record<string, unknown> | null) {
+  if (!input || !isRecord(input.arguments) || typeof input.server !== "string" ||
+      typeof input.tool !== "string" || !isGithubMcp(input.server, input.tool)) return {};
+  const args = input.arguments;
+  const repositoryKey = args.repository_full_name != null ? "repository_full_name" : "repo_full_name";
+  const repository = args[repositoryKey];
+  const parts = typeof repository === "string" ? repository.split("/") : [args.owner, args.repo];
+  const [owner, repo] = parts;
+  if (parts.length !== 2 || typeof owner !== "string" || typeof repo !== "string" ||
+      ![owner, repo].every(part => /^[a-z0-9_.-]{1,100}$/i.test(part) && part !== "." && part !== "..")) return {};
+  const numberKey = ["pr_number", "pull_number", "issue_number", "number"].find(key => args[key] != null);
+  const number = numberKey ? args[numberKey] : undefined;
+  const validNumber = typeof number === "number" && Number.isSafeInteger(number) && number > 0;
+  const toolArguments: Record<string, string | number> = typeof repository === "string"
+    ? { [repositoryKey]: repository } : { owner, repo };
+  if (validNumber && numberKey) toolArguments[numberKey] = number;
+  return {
+    integrationTarget: owner + "/" + repo + (validNumber ? "#" + number : ""),
+    toolArguments,
+  };
+}
+
+export function isGithubMcp(server: string, tool: string): boolean {
+  return /^github$/i.test(server) || (server === "codex_apps" && tool.startsWith("github."));
+}

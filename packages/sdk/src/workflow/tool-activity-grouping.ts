@@ -1,3 +1,4 @@
+import { isGithubMcp } from "./integration-output.js";
 import { gitCommandLabel } from "./command-presentation.js";
 import type {
   WorkflowItem,
@@ -500,7 +501,7 @@ export function integrationInvocation(item: WorkflowItem) {
       name.startsWith("github_cli_") || checkoutGitCommand(item)) return null;
   if (name === "mcp_call" || item.toolFamily === "mcp") {
     const target = /^([\w.-]{1,80}) \/ ([\w.-]{1,128})$/u.exec(item.inputSummary ?? "");
-    return { server: target?.[1], tool: target?.[2] ?? name };
+    return { server: target?.[1], tool: target?.[2] ?? name, arguments: item.toolArguments };
   }
   if (name !== "web_search" && !toolIntegrationName(item)) return null;
   return { tool: name, arguments: item.toolArguments };
@@ -509,10 +510,10 @@ export function integrationInvocation(item: WorkflowItem) {
 export function toolIntegrationName(item: WorkflowItem): string | null {
   if (item.toolName?.startsWith("github_") || item.toolName === "git_create_pull_request") return "GitHub";
   if (item.toolName?.startsWith("cloud_environment_")) return "Cloud Environment";
-  if (item.toolFamily !== "mcp") return null;
-  const server = item.inputSummary?.split(" / ", 1)[0]?.trim();
+  if (item.toolFamily !== "mcp" && item.toolName !== "mcp_call") return null;
+  const [server, tool] = item.inputSummary?.split(" / ") ?? [];
   if (!server || !/^[a-z0-9_.-]{1,80}$/iu.test(server)) return "MCP";
-  if (/^github$/iu.test(server)) return "GitHub";
+  if (isGithubMcp(server, tool ?? "")) return "GitHub";
   if (/^cloud[-_]environment$/iu.test(server)) return "Cloud Environment";
   return server;
 }

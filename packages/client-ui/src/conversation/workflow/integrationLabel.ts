@@ -16,6 +16,15 @@ const actions = new Map<string, Action>([
   ["git_create_pull_request", [["Open", "Opening", "Opened"], "pull request", "on"]],
 ]);
 
+const githubOperations = new Map([
+  ["get_pr_info", "github_pr_get"],
+  ["fetch_pr", "github_pr_get"],
+  ["create_pull_request", "git_create_pull_request"],
+  ["merge_pull_request", "github_pr_merge"],
+  ["update_pull_request", "github_pr_update"],
+  ["get_issue", "github_issue_get"],
+]);
+
 export function integrationLabel(item: WorkflowItem): string | null {
   if (item.toolName === "github_pr_attach") {
     if (pullRequestAttachment(item)) return "Attached artifact";
@@ -26,13 +35,16 @@ export function integrationLabel(item: WorkflowItem): string | null {
   const target = item.integrationTarget ? " " + item.integrationTarget : "";
   const state = item.status === "completed" ? 2 : item.status === "active" ? 1 : 0;
   const suffix = state ? "" : " · " + item.status;
-  const known = actions.get(item.toolName ?? "");
+  const invocation = integrationInvocation(item);
+  const operation = integration === "GitHub" && invocation?.server
+    ? githubOperations.get(invocation.tool.replace(/^github\./u, ""))
+    : item.toolName;
+  const known = actions.get(operation ?? "");
   if (known) {
     const [verbs, subject, preposition] = known;
     return verbs[state] + " " + subject + (target ? " " + preposition + target : "") + suffix;
   }
-  const operation = integrationInvocation(item)?.tool;
-  const action = item.toolFamily === "mcp" ? operation?.replaceAll("_", " ")
+  const action = invocation?.server ? invocation.tool.replaceAll("_", " ")
     : item.safeSummary || item.toolName?.replace(/^github_/u, "").replaceAll("_", " ");
   return `${integration} · ${action || "Integration"}${target}${suffix}`;
 }

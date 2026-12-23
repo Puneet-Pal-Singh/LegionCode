@@ -1,3 +1,4 @@
+import { githubMcpTarget } from "./integration-output.js";
 import { executablePresentation, gitCommandLabel } from "./command-presentation.js";
 import { editExcerpt } from "./edit-excerpt.js";
 import {
@@ -898,6 +899,7 @@ function readToolDetails(
       ...(input.state === "open" || input.state === "closed" ? { state: input.state } : {}),
     } : undefined,
     integrationTarget: repo.length === 2 ? repo.join("/") + reference : undefined,
+    ...(toolName === "mcp_call" ? githubMcpTarget(input) : {}),
     staged: toolName === "git_diff" && typeof input?.staged === "boolean" ? input.staged : undefined,
     filePath:
       readBoundedString(input?.path, 500) ??
