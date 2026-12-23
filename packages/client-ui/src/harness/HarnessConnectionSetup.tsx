@@ -234,8 +234,7 @@ export function HarnessConnectionSetup({
 
 
   return (
-    <div className="lc-agent-auth">
-      <h3>Authentication</h3>
+    <>
       {!result ? (
         <p role="status">Loading saved connections…</p>
       ) : null}
@@ -287,6 +286,6 @@ export function HarnessConnectionSetup({
           </button>
         </div>
       )}
-    </div>
+    </>
   );
 }

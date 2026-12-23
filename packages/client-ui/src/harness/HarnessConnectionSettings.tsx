@@ -24,6 +24,7 @@ import {
   matchesScope,
 } from "./HarnessConnectionDetails.js";
 import type { RepositoryReader } from "./DraftRepositoryFile.js";
+import { CloudAgentAuthentication, type DeviceAgentRequest } from "./CloudAgentAuthentication.js";
 import { CloudAgentOptions } from "./CloudAgentOptions.js";
 import { CloudAgentSession } from "./CloudAgentProvider.js";
 import type { DraftTarget } from "./CloudAgentDraft.js";
@@ -50,6 +51,7 @@ export interface HarnessConnectionSettingsProps {
   active?: boolean;
   loadConnections?: HarnessConnectionLoader;
   cloudProvider?: ProviderSettingsPort;
+  openDeviceAgent?: (request: DeviceAgentRequest) => void;
   loadInstalledHarnesses?: () => Promise<readonly CatalogEntry["kind"][]>;
   openInstallGuide?: (kind: HarnessInstanceStatus["harness"]) => Promise<void>;
   localProfiles?: Partial<Record<CatalogEntry["kind"], (options: {
@@ -99,7 +101,7 @@ function ScopedSettings({
   active,
   loadConnections,
   loadInstalledHarnesses, openInstallGuide, cloudProvider,
-  localProfiles, onRefreshProfiles,
+  localProfiles, onRefreshProfiles, openDeviceAgent,
   localCodexConnectionId, localActions, openCodeAllowance,
 }: HarnessConnectionSettingsProps & { active: boolean }) {
   const [status, setStatus] = useState<StatusRead>({ state: "loading", instances: [] });
@@ -292,6 +294,37 @@ function ScopedSettings({
     />
   ) : null;
 
+  const connections = <>
+    {projectInstances.length > 1 && <label className="lc-agent-method">Connection
+      <select className="lc-key-action" value={selectedInstance?.instanceId}
+        onChange={event => setSelection({kind: "instance", id: event.target.value})}>
+        {projectInstances.map((item, index) => <option value={item.instanceId} key={item.instanceId}>
+          {item.accountLabel ?? `Connection ${index+1}`} · {healthLabels[item.state]}
+        </option>)}
+      </select>
+    </label>}
+    {local && projectDetails ? (
+      <details className="lc-agent-disclosure">
+        <summary>{subscription ? "Other project accounts" : "Project connection"}</summary>
+        {projectDetails}
+      </details>
+    ) : projectDetails}
+    {canConnect && choosing && (
+      <HarnessConnectionSetup
+        harness={entry.kind}
+        scope={scope}
+        placement={placement}
+        loadConnections={loadConnections}
+        provider={cloudProvider}
+        onProviderSaved={reload}
+        refresh={refresh}
+        active={active}
+        locked={locked || status.state !== "ready"}
+        onConfigure={intent => void submit(intent)}
+      />
+    )}
+  </>;
+
   return (
     <section className="lc-provider-connections @container grid gap-4 text-sm" aria-label="Coding agents">
       <div className="lc-agent-toolbar">
@@ -372,35 +405,15 @@ function ScopedSettings({
             <p>Open a connected cloud workspace to manage this agent.</p>
           </div>
         ) : null)}
-        {projectInstances.length > 1 && <label className="lc-agent-method">Connection
-          <select className="lc-key-action" value={selectedInstance?.instanceId}
-            onChange={event => setSelection({kind: "instance", id: event.target.value})}>
-            {projectInstances.map((item, index) => <option value={item.instanceId} key={item.instanceId}>
-              {item.accountLabel ?? `Connection ${index+1}`} · {healthLabels[item.state]}
-            </option>)}
-          </select>
-        </label>}
-        {local && projectDetails ? (
+        {local ? connections : entry.kind !== "gemini" && entry.kind !== "pi" && <>
+          <CloudAgentAuthentication harness={entry.kind} locked={locked} openDevice={openDeviceAgent}>
+            {connections}
+          </CloudAgentAuthentication>
           <details className="lc-agent-disclosure">
-            <summary>{subscription ? "Other project accounts" : "Project connection"}</summary>
-            {projectDetails}
+            <summary>Cloud draft settings</summary>
+            <CloudAgentOptions kind={entry.kind} />
           </details>
-        ) : projectDetails}
-        {canConnect && choosing && (
-          <HarnessConnectionSetup
-            harness={entry.kind}
-            scope={scope}
-            placement={placement}
-            loadConnections={loadConnections}
-            provider={cloudProvider}
-            onProviderSaved={reload}
-            refresh={refresh}
-            active={active}
-            locked={locked || status.state !== "ready"}
-            onConfigure={intent => void submit(intent)}
-          />
-        )}
-        {!local && entry.kind !== "gemini" && entry.kind !== "pi" && <CloudAgentOptions kind={entry.kind} />}
+        </>}
         {active && !local && entry.kind === "opencode" && openCodeAllowance && (
           <details className="lc-agent-disclosure">
             <summary>OpenCode Go allowance</summary>
