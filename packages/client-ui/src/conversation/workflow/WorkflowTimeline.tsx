@@ -553,6 +553,15 @@ function resolveItemLabel(item: WorkflowItem, git: string | null): string {
   if (pullRequestAttachment(item)) return "Attached artifact";
   if (item.toolName === "github_pr_attach")
     return item.status === "active" ? "Attaching artifact" : "Artifact not attached";
+  if (item.toolName === "github_pr_merge" || item.toolName === "github_pr_update") {
+    const merge = item.toolName === "github_pr_merge";
+    const target = item.integrationTarget ? " " + item.integrationTarget : "";
+    const action = item.status === "completed" ? (merge ? "Merged" : "Updated")
+      : item.status === "active" ? (merge ? "Merging" : "Updating")
+      : (merge ? "Merge" : "Update");
+    const outcome = item.status === "completed" || item.status === "active" ? "" : " · " + item.status;
+    return action + " pull request" + target + outcome;
+  }
   const integration = toolIntegrationName(item);
   if (integration) {
     const action = item.toolFamily === "mcp" ? item.inputSummary?.split(" / ")[1]?.replaceAll("_", " ")
