@@ -5,10 +5,11 @@ import type {
 import { toPublicProtocolError } from "@repo/platform-protocol";
 import { WebSearchSchema } from "../tools/WebSearchTool.js";
 import type { WebSearchPort } from "../mcp/ExaWebSearch.js";
-import { assertLocalToolAuthorized } from "./LocalToolApproval.js";
+import { isPullRequestTool, parsePullRequestCommand, pullRequestSchemas, type PullRequestPort } from "../tools/PullRequestTools.js";
+import { assertLocalToolApproved, assertLocalToolAuthorized } from "./LocalToolApproval.js";
 
 type Approval = Parameters<typeof assertLocalToolAuthorized>[0];
-export class LocalWebSearchWorker {
+export class LocalIntegrationWorker {
   private pending?: Promise<void>;
   private readonly dispatched = new Set<string>();
 
@@ -16,7 +17,8 @@ export class LocalWebSearchWorker {
     private readonly approval: Pick<Approval, "admission" | "lifecycleEvents" | "toolAuthorization">,
     private readonly assertReady: () => Promise<void>,
     private readonly active: AbortSignal,
-    private readonly webSearch: WebSearchPort,
+    private readonly webSearch?: WebSearchPort,
+    private readonly pullRequests?: PullRequestPort,
   ) {}
 
   async awaitQuiescence({ timeoutMs }: { timeoutMs: number }) {
@@ -43,13 +45,35 @@ export class LocalWebSearchWorker {
       : this.active;
     const id = input.toolCall.toolCallId;
     if (this.pending || this.dispatched.has(id))
-      throw new Error("Duplicate or concurrent web search");
+      throw new Error("Duplicate or concurrent integration call");
     let complete!: () => void;
     this.pending = new Promise<void>((resolve) => {
       complete = resolve;
     });
     try {
-      if (input.toolCall.toolName !== "web_search") throw new Error("Web search unavailable");
+      const { toolName } = input.toolCall;
+      if (isPullRequestTool(toolName)) {
+        if (!this.pullRequests || !input.approval || input.approval.grantScope)
+          throw new Error("A single-use approval is required");
+        const command = parsePullRequestCommand(toolName, input.toolCall.input);
+        await assertLocalToolApproved({ ...this.approval, input, schema: pullRequestSchemas[toolName] });
+        await this.assertReady();
+        signal.throwIfAborted();
+        this.dispatched.add(id);
+        try {
+          const content = await this.pullRequests(command, signal);
+          signal.throwIfAborted();
+          return { kind: "completed", output: { content } };
+        } catch {
+          signal.throwIfAborted();
+          return {
+            kind: "failed",
+            disposition: "recoverable",
+            failure: toPublicProtocolError({ code: "command_failed", details: { reason: "github_pr_unconfirmed" } }),
+          };
+        }
+      }
+      if (!this.webSearch || toolName !== "web_search") throw new Error("Web search unavailable");
       const query = WebSearchSchema.parse(input.toolCall.input);
       await this.assertReady();
       await assertLocalToolAuthorized({
@@ -62,7 +86,7 @@ export class LocalWebSearchWorker {
       return await this.webSearch(query, signal);
     } catch {
       if (signal.aborted)
-        return { kind: "cancelled", reason: "Web search interrupted" };
+        return { kind: "cancelled", reason: "Integration interrupted" };
       return {
         kind: "failed",
         disposition: "recoverable",
