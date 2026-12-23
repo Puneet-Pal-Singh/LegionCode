@@ -1,3 +1,4 @@
+import { OutputStorage } from "@legioncode/client-ui";
 import { DesktopFileView } from "@legioncode/client-ui/files";
 import type { ArtifactOpenHandler } from "@legioncode/client-ui";
 import { createContext, useContext, useState, useMemo, createRef, type ReactNode, type RefObject } from "react";
@@ -20,7 +21,8 @@ const ReadContext = createContext<Reader | null>(null);
 
 // Bind the transcript to this workspace's mounted sidebar. The file content
 // is the tool's captured window, never a new read of a mutable workspace.
-export function DesktopSavedReads({ scope, show, children }: {
+export function DesktopSavedReads({ scope, thread, show, children }: {
+  thread?: string;
   scope: string;
   show: (visible: boolean) => void;
   children: ReactNode;
@@ -37,7 +39,13 @@ export function DesktopSavedReads({ scope, show, children }: {
       show(true);
     },
   }), [show, destination]);
-  return <ReadContext.Provider value={reader}>{children}</ReadContext.Provider>;
+  const storage = useMemo<React.ContextType<typeof OutputStorage>>(() => thread ? {
+    automatic: thread.startsWith("local/"),
+    save: async output => (await window.desktop.storage({ action: "save", thread, ...output })).path,
+  } : undefined, [thread]);
+  return <OutputStorage.Provider value={storage}>
+    <ReadContext.Provider value={reader}>{children}</ReadContext.Provider>
+  </OutputStorage.Provider>;
 }
 
 export const useDesktopSavedRead = () => useContext(ReadContext);

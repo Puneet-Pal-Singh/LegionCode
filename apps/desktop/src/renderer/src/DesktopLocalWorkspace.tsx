@@ -1097,7 +1097,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         onEnvironmentRetry={() => void window.desktop.restartEnvironment()}
       >
         <PreviewComparison.Provider value={previewComparison}>
-        <DesktopSavedReads scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
+        <DesktopSavedReads thread={selectedThread ? "local/" + selectedThread.id : undefined} scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
         <WorkspaceFrame
           className="desktop-workspace-frame"
           sidebarOpen={active && sidebarOpen}

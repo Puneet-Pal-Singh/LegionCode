@@ -1,6 +1,7 @@
 import { Maximize2, FileCode } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
+import { StoredOutput } from "./StoredOutput.js";
 import { cn } from "../classnames.js";
 
 interface ArtifactPreviewProps {
@@ -84,6 +85,8 @@ export function ArtifactPreview({ title, content: initialContent, onOpen, status
           <FileCode size={14} className="text-emerald-500 shrink-0" />
           <span className="text-[11px] font-mono text-zinc-300 truncate">{title}</span>
         </div>
+        {!isRunning && currentState.status === "ready" &&
+          <StoredOutput kind="artifact" name={title} content={currentState.content} />}
         {!isRunning && currentState.status === "ready" && (
           <button
             onClick={open}

@@ -474,6 +474,7 @@ function TurnWorkflowEntry({
       {terminal?.state !== "completed" &&
       entry.projection.assistantText.trim() ? (
         <ChatMessage
+          streaming={!terminal}
           message={{
             id: `canonical-assistant:${turnId}`,
             role: "assistant",

@@ -60,6 +60,7 @@ export { ChangedFilesCard } from "./conversation/chat-message/ChangedFilesCard.j
 export type { ChangedFilesSummary } from "./conversation/chat-message/changed-files-types.js";
 export { ChatMessage, type ChatMessageProps } from "./conversation/ChatMessage.js";
 export { MessageArtifacts } from "./conversation/chat-message/MessageArtifacts.js";
+export { OutputStorage } from "./conversation/StoredOutput.js";
 export type { ArtifactOpenHandler, ArtifactOpenOptions } from "./conversation/artifactOpen.js";
 export { DiffViewer, ChangesList, ChangeItem, DiffLine } from "./review/index.js";
 export { ReviewPatchCache } from "./review/ReviewPatchCache.js";
