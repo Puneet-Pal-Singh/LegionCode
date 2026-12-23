@@ -1,7 +1,6 @@
-import { redactIntegrationValue } from "@legioncode/sdk";
-import type { integrationInvocation, WorkflowItem } from "@legioncode/sdk";
+import { integrationOutput, redactIntegrationValue, type integrationInvocation, type WorkflowItem } from "@legioncode/sdk";
 import { Check, CodeXml, Copy, Paperclip } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { ICON_BUTTON } from "../../actionStyles.js";
 import { MarkdownLink } from "../../MarkdownLink.js";
@@ -17,21 +16,9 @@ export function AttachedPullRequest({ attachment }: { attachment: { label: strin
   );
 }
 
-// Start with the bounded public projection. Never serialize the transport or the lifecycle envelope.
-function recordedOutput(item: WorkflowItem) {
-  const content = item.outputContent ?? item.outputSummary;
-  if (!content) return null;
-  if (!item.outputTruncated && /^\s*[[{]/u.test(content) && (content.match(/[[{]/gu)?.length ?? 0) <= 256) {
-    try {
-      return JSON.parse(content, redactIntegrationValue);
-    } catch { /* Plain text or an incomplete saved excerpt. */ }
-  }
-  return redactIntegrationValue("", content);
-}
-
 type Invocation = NonNullable<ReturnType<typeof integrationInvocation>>;
 
-function toolJson(item: WorkflowItem, invocation: Invocation) {
+function toolJson(item: WorkflowItem, invocation: Invocation, output: ReturnType<typeof integrationOutput>) {
   const duration = item.completedAt ? Date.parse(item.completedAt) - Date.parse(item.startedAt) : NaN;
   const call = {
     callId: item.toolCallId,
@@ -40,16 +27,29 @@ function toolJson(item: WorkflowItem, invocation: Invocation) {
     durationMs: duration >= 0 ? duration : undefined,
     startedAt: item.startedAt,
     completedAt: item.completedAt,
-    result: { status: item.status, content: recordedOutput(item), truncated: item.outputTruncated || undefined },
+    result: {
+      status: item.status,
+      ...output,
+      sources: item.webSearchResults,
+      truncated: item.outputTruncated || undefined,
+    },
   };
-  const formatted = JSON.stringify(call, null, 2);
-  return formatted.length > 48_000 ? JSON.stringify(call) : formatted;
+  const compact = JSON.stringify(call, redactIntegrationValue);
+  if (compact.length > 48_000 || (compact.match(/[[{]/gu)?.length ?? 0) > 256) return compact;
+  return JSON.stringify(call, redactIntegrationValue, 2);
 }
 
 export function ToolCallInspector({ item, invocation }: { item: WorkflowItem; invocation: Invocation }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState<"Copied" | "Copy failed" | "">("");
-  const json = open ? toolJson(item, invocation) : "";
+  const output = useMemo(() => integrationOutput(item), [item]);
+  const json = open ? toolJson(item, invocation, output) : "";
+  const failed = item.status === "failed";
+  const text = output.content.map(block => "text" in block ? block.text : `[${block.type} omitted]`).join("\n\n");
+  const structured = output.structuredContent == null ? null : JSON.stringify(output.structuredContent);
+  const duplicate = structured && (text.trim() === structured ||
+    (structured.length <= 16_000 && (structured.match(/[[{]/gu)?.length ?? 0) < 128 &&
+      text.trim() === JSON.stringify(output.structuredContent, null, 2)));
   const close = () => setOpen(false);
   async function copy() {
     try {
@@ -60,6 +60,12 @@ export function ToolCallInspector({ item, invocation }: { item: WorkflowItem; in
     }
   }
   return <>
+    {!item.webSearchResults && <>
+      {text && !duplicate && <ToolResult content={text} failed={failed} />}
+      {structured && <ToolResult content={structured} failed={failed} />}
+      {!text && !structured && <p className="my-2 text-xs text-zinc-400">Tool returned no content</p>}
+    </>}
+    {item.outputTruncated && <span className="mr-2 text-xs text-zinc-400">Output truncated</span>}
     <button type="button" className={ICON_BUTTON} aria-label="Show raw tool call output"
       title="Show raw tool call output" aria-haspopup="dialog" onClick={() => { setCopied(""); setOpen(true); }}>
       <CodeXml size={15} />

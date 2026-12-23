@@ -409,7 +409,8 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
   );
   const opensFile = Boolean(file && !edited && !grouped && onArtifactOpen);
   const command = item.kind === "command_execution" || item.toolFamily === "shell" || Boolean(git);
-  const invocation = expanded && !grouped && !command ? integrationInvocation(item) : null;
+  const invocation = expanded && !grouped && !command &&
+    (item.status === "completed" || item.status === "failed") ? integrationInvocation(item) : null;
   const result = item.outputContent || detailLines.join("\n") || "No recorded output.";
 
   return (
@@ -501,12 +502,11 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
         <WebSearchSources results={item.webSearchResults} />
       )}
       {expanded && command && <InlineShellOutput item={item} git={git} />}
-      {expanded && !grouped && !item.webSearchResults && !edited && !command && (
+      {expanded && !invocation && !grouped && !item.webSearchResults && !edited && !command && (
         <ToolResult content={item.status === "failed" && item.outputSummary ? item.outputSummary : result}
           failed={item.status === "failed"} />
       )}
-      {invocation && (item.status === "completed" || item.status === "failed") &&
-        <ToolCallInspector item={item} invocation={invocation} />}
+      {invocation && <ToolCallInspector item={item} invocation={invocation} />}
       {item.kind === "plan" && item.planSteps.length > 0 ? (
         <div className="ml-6 text-zinc-500">
           {item.planSteps.filter((step) => step.status === "completed").length}/
