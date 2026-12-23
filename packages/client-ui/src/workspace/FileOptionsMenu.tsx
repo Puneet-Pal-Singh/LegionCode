@@ -1,3 +1,4 @@
+import { MenuItem } from "../MenuItem.js";
 import {
   Check,
   ClipboardCopy,
@@ -83,14 +84,13 @@ export function FileOptionsMenu({
         <Ellipsis size={16} aria-hidden="true" />
       </button>
       {isOpen ? (
-        <div role="menu" className="absolute right-0 top-9 z-50 min-w-48 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
+        <div role="menu" className="ui-surface-popover absolute right-0 top-9 z-50 min-w-48 p-1.5">
           {options.map(({ label, icon: Icon, onClick }) => (
-            <button key={label} type="button" role="menuitem"
-              className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm text-zinc-200 hover:bg-zinc-900"
+            <MenuItem key={label}
               onClick={() => { onClick(); close(); trigger.current?.focus(); }}>
               <Icon size={14} aria-hidden="true" />
               {label}
-            </button>
+            </MenuItem>
           ))}
         </div>
       ) : null}
