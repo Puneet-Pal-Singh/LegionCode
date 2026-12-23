@@ -1,3 +1,4 @@
+import { integrationLabel } from "./integrationLabel.js";
 import { gitCommandOutput } from "./gitCommandOutput.js";
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { activityRows } from "./activityRows.js";
@@ -553,25 +554,8 @@ function InlineShellOutput({ item, git }: { item: WorkflowItem; git: string | nu
 
 function resolveItemLabel(item: WorkflowItem, git: string | null): string {
   const target = item.filePath && item.status === "completed" ? fileName(item.filePath) : item.filePath ?? item.inputSummary;
-  if (pullRequestAttachment(item)) return "Attached artifact";
-  if (item.toolName === "github_pr_attach")
-    return item.status === "active" ? "Attaching artifact" : "Artifact not attached";
-  if (item.toolName === "github_pr_merge" || item.toolName === "github_pr_update") {
-    const merge = item.toolName === "github_pr_merge";
-    const target = item.integrationTarget ? " " + item.integrationTarget : "";
-    const action = item.status === "completed" ? (merge ? "Merged" : "Updated")
-      : item.status === "active" ? (merge ? "Merging" : "Updating")
-      : (merge ? "Merge" : "Update");
-    const outcome = item.status === "completed" || item.status === "active" ? "" : " · " + item.status;
-    return action + " pull request" + target + outcome;
-  }
-  const integration = toolIntegrationName(item);
-  if (integration) {
-    const action = item.toolFamily === "mcp" ? item.inputSummary?.split(" / ")[1]?.replaceAll("_", " ")
-      : item.safeSummary || item.toolName?.replace(/^github_/u, "").replaceAll("_", " ");
-    const subject = item.integrationTarget ? " " + item.integrationTarget : "";
-    return `${integration} · ${action || "Integration"}${subject}${item.status === "failed" ? " failed" : ""}`;
-  }
+  const integration = integrationLabel(item);
+  if (integration) return integration;
   if (item.status === "declined" || item.status === "interrupted") {
     return item.toolFamily === "edit" && target ? `Edit ${target}` : git || item.command || item.safeSummary || "Tool call";
   }
