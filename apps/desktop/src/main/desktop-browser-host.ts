@@ -1,3 +1,4 @@
+import { captureLocalPreview } from "./local-preview-capture";
 import { inspectBrowserElement } from "./browser-element-inspector";
 import type { BrowserElement, BrowserPoint } from "../shared/browser-annotation";
 import { WebMcpDocument } from "./mcp/web-document";
@@ -202,6 +203,22 @@ class BrowserTab {
     return this.url === url && !this.loading ? result : null;
   }
 
+  private comparing = false;
+
+  async comparePreview(url: string): Promise<string> {
+    const ready = () => !this.closed && !this.loading && !this.error && this.url === url &&
+      !this.view.webContents.isDestroyed() && this.view.webContents.getURL() === url;
+    if (this.comparing || !ready()) throw new Error("Local preview is unavailable");
+    this.comparing = true;
+    try {
+      const png = await captureLocalPreview(createBrowserSession(), url);
+      if (!ready()) throw new Error("Local preview changed during capture");
+      return png;
+    } finally {
+      this.comparing = false;
+    }
+  }
+
   async capture(): Promise<string> {
     if (this.closed || !this.url || this.error || this.loading) throw new Error("Preview is unavailable");
     const image = await this.view.webContents.capturePage(undefined, { stayHidden: true });
@@ -336,6 +353,7 @@ export class DesktopBrowserHost {
       case "zoom": tab.setZoom(command.percent); break;
       case "find": tab.find(command.query, command.direction); break;
       case "stop-find": tab.stopFind(); break;
+      case "compare-preview": return tab.comparePreview(command.url);
       case "capture": return tab.capture();
       case "inspect-element": return tab.inspectElement(command.url, command.point);
       case "save-screenshot": return tab.saveScreenshot(command.png);

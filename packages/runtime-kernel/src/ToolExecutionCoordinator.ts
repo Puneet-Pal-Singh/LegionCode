@@ -15,6 +15,7 @@ import { isPlanInspectionTool } from "./ports.js";
 import type { RuntimeFolderReadScope, ToolAuthorizationPort, WorkerProtocolPort } from "./ports.js";
 import { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.js";
 import type {
+  ProviderStep,
   WorkerToolApproval,
   ToolAuthorizationResult,
   ToolResult,
@@ -22,12 +23,24 @@ import type {
 } from "./types.js";
 import { mapWorkerResultEvents } from "./WorkerResultEventMapper.js";
 
+function steeringCancellation(): ProtocolError {
+  return toPublicProtocolError({
+    code: "command_cancelled",
+    retryable: false,
+    details: { reason: "steering_received" },
+  });
+}
+
 function failedToolResult(
   toolCallId: ToolCallItemContent["toolCallId"],
   failure: ProtocolError,
+  commandOutput?: string,
 ): ToolResult {
   const { code, message, details, retryable } = failure;
-  return { toolCallId, output: { error: { code, message, details, retryable } }, failure };
+  return { toolCallId, output: {
+    error: { code, message, details, retryable },
+    ...(commandOutput ? { content: commandOutput } : {}),
+  }, failure };
 }
 
 export class ToolExecutionCoordinator {
@@ -37,6 +50,90 @@ export class ToolExecutionCoordinator {
     private readonly approvals: ApprovalCoordinator,
     private readonly lifecycle: RuntimeLifecycleCoordinator,
   ) {}
+
+  async executeFileReads(
+    run: Run,
+    runAttemptId: RunAttemptId,
+    turn: Turn,
+    workspace: WorkspaceManifest,
+    reads: readonly Extract<ProviderStep, { kind: "tool_call" }>[],
+    signal: AbortSignal,
+  ): Promise<ToolResult[]> {
+    const admitted: Array<{ itemId: ItemId; toolCall: ToolCallItemContent }> = [];
+    for (const [index, { itemId, content }] of reads.entries()) {
+      signal.throwIfAborted();
+      const decision = await this.authorization.authorize({ run, itemId, toolCall: content });
+      if (decision.status !== "rejected" &&
+          (decision.toolCall.toolName !== "read_file" ||
+           decision.toolCall.toolCallId !== content.toolCallId ||
+           decision.toolCall.input.path !== content.input.path)) {
+        throw new RuntimeKernelError("invalid_tool_input", "File read identity changed during authorization");
+      }
+      if (decision.status !== "authorized") {
+        // Preserve decisions up to this barrier. Resolve later actions only
+        // after the prompt settles so they can reuse any new grant.
+        const results: ToolResult[] = [];
+        for (const read of admitted) {
+          signal.throwIfAborted();
+          results.push(await this.executeDecision(
+            run, runAttemptId, turn, workspace, read.itemId, read.toolCall,
+            { status: "authorized", toolCall: read.toolCall }, signal,
+          ));
+        }
+        signal.throwIfAborted();
+        results.push(await this.executeDecision(
+          run, runAttemptId, turn, workspace, itemId, content, decision, signal,
+        ));
+        for (const read of reads.slice(index + 1)) {
+          signal.throwIfAborted();
+          results.push(await this.execute(run, runAttemptId, turn, workspace, read.itemId, read.content, signal));
+        }
+        return results;
+      }
+      admitted.push({ itemId, toolCall: decision.toolCall });
+    }
+
+    // Only worker I/O overlaps. Starts and terminal events both retain provider
+    // order, including on replay. Never release the lease on observer failure.
+    for (const { itemId, toolCall } of admitted) {
+      signal.throwIfAborted();
+      await this.startCall(itemId, toolCall);
+    }
+    const siblings = new AbortController();
+    const batchSignal = AbortSignal.any([signal, siblings.signal]);
+    const operations = admitted.map(async ({ toolCall }) => {
+      const output = createLiveToolOutput(this.lifecycle, toolCall.toolCallId, batchSignal);
+      try {
+        const result = await this.callWorker(run, runAttemptId, turn, workspace, toolCall, null, output, batchSignal);
+        if (result.kind === "cancelled") throw new RuntimeKernelError("turn_cancelled", result.reason);
+        if (result.kind === "approval_required")
+          throw new RuntimeKernelError("worker_failed", "Leased read requested unexpected worker-side approval");
+        if (result.kind === "failed" && result.disposition === "terminal") throw this.workerFailure(result.failure);
+        return { result, output };
+      } finally {
+        output.seal();
+      }
+    });
+    try {
+      const settled = await Promise.all(operations);
+      const results: ToolResult[] = [];
+      for (const [index, { result, output }] of settled.entries()) {
+        const { itemId, toolCall } = admitted[index]!;
+        results.push(await this.settleTool(run, itemId, toolCall, result, output, signal));
+      }
+      return results;
+    } catch (error) {
+      siblings.abort();
+      await Promise.allSettled(operations);
+      throw error;
+    }
+  }
+
+  private startCall(itemId: ItemId, call: ToolCallItemContent): Promise<void> {
+    return this.lifecycle.startToolCall(
+      itemId, call.toolCallId, call.toolName, call.input, call.callBatchId, call.display,
+    );
+  }
 
   async execute(
     run: Run,
@@ -52,16 +149,22 @@ export class ToolExecutionCoordinator {
       itemId,
       toolCall,
     });
+    return this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
+  }
+
+  private async executeDecision(
+    run: Run,
+    runAttemptId: RunAttemptId,
+    turn: Turn,
+    workspace: WorkspaceManifest | RuntimeFolderReadScope,
+    itemId: ItemId,
+    toolCall: ToolCallItemContent,
+    authorization: ToolAuthorizationResult,
+    signal?: AbortSignal,
+  ): Promise<ToolResult> {
     const canonicalToolCall =
       authorization.status === "rejected" ? toolCall : authorization.toolCall;
-    await this.lifecycle.startToolCall(
-      itemId,
-      canonicalToolCall.toolCallId,
-      canonicalToolCall.toolName,
-      canonicalToolCall.input,
-      canonicalToolCall.callBatchId,
-      canonicalToolCall.display,
-    );
+    await this.startCall(itemId, canonicalToolCall);
     if (authorization.status === "rejected") {
       // No worker ran. Reject this call and let the provider choose a permitted next step.
       const failure = toProtocolError(new RuntimeKernelError(authorization.code, authorization.reason));
@@ -115,6 +218,11 @@ export class ToolExecutionCoordinator {
     authorization: Exclude<ToolAuthorizationResult, { status: "rejected" }>,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
+    if (this.lifecycle.hasPendingThreadInputs()) {
+      const failure = steeringCancellation();
+      await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
+      return failedToolResult(toolCall.toolCallId, failure);
+    }
     const approval =
       authorization.status === "approval_required"
         ? await this.requestToolApproval(
@@ -139,13 +247,27 @@ export class ToolExecutionCoordinator {
       // must drain before either success or error reaches terminal handling.
       await liveOutput.drain();
     }
+    return this.settleTool(run, itemId, toolCall, result, liveOutput, signal);
+  }
+
+  private async settleTool(
+    run: Run,
+    itemId: ItemId,
+    toolCall: ToolCallItemContent,
+    result: Extract<WorkerToolResult, { kind: "completed" | "failed" }>,
+    liveOutput: LiveToolOutput,
+    signal?: AbortSignal,
+  ): Promise<ToolResult> {
     if (result.kind === "failed") {
       const failure = toPublicProtocolError(result.failure);
       if (result.disposition === "terminal") {
         throw this.workerFailure(failure);
       }
       await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
-      return failedToolResult(toolCall.toolCallId, failure);
+      // Only the same call's persisted, bounded output can accompany the
+      // model result. Never relay untrusted error.details or provider prose.
+      const command = toolCall.toolName === "run_executable" || toolCall.toolName === "bash" || toolCall.toolName === "shell_session";
+      return failedToolResult(toolCall.toolCallId, failure, command ? liveOutput.persistedPrefix() : undefined);
     }
     if (signal?.aborted || this.lifecycle.isTerminal) {
       throw new LifecycleTransitionError(
@@ -158,7 +280,7 @@ export class ToolExecutionCoordinator {
     await this.emitWorkerResultEvents(
       run,
       itemId,
-      authorization.toolCall,
+      toolCall,
       result,
       liveOutput.persistedPrefix(),
       liveOutput.remainingBytes(),
@@ -288,6 +410,11 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
   ): Promise<WorkerToolResult> {
     if (signal?.aborted) throw new RuntimeKernelError("turn_cancelled", "Turn stopped before worker dispatch");
+    // A steer can arrive during approval. Pair each outstanding call with
+    // a settled result, including worker retries, before asking the model again.
+    if (this.lifecycle.hasPendingThreadInputs()) {
+      return { kind: "failed", disposition: "recoverable", failure: steeringCancellation() };
+    }
     let dispatchOpen = true;
     try {
       if (!("filesystemRoot" in workspace)) {

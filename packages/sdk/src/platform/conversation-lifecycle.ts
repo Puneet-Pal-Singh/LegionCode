@@ -47,8 +47,9 @@ function createProjectionFold(turnId: TurnId) {
 
   return {
     accept(event: LifecycleEvent, replaying: boolean) {
-      if (replaying && event.type === "assistant_message.delta" && event.payload.delta?.trim()) {
-        if (pending?.type === "assistant_message.delta" && pending.itemId !== event.itemId) flush();
+      if (replaying && event.type === "assistant_message.delta" && typeof event.payload.delta === "string") {
+        if (pending?.type === "assistant_message.delta" &&
+            (pending.itemId !== event.itemId || pending.payload.phase !== event.payload.phase)) flush();
         text += event.payload.delta;
         pending = event;
         return;

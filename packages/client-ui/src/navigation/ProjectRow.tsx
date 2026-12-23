@@ -1,3 +1,4 @@
+import { useThreadNavigation } from "./ThreadNavigation.js";
 import { SectionMenu, type SectionActions } from "./SectionMenu.js";
 import type { ThreadSidebarItem } from "@legioncode/sdk";
 import { Archive, Check, Ellipsis, Folder, FolderOpen, MessageCircle, Pin, PinOff, Settings, SquarePen, X, type LucideIcon } from "lucide-react";
@@ -55,8 +56,11 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
   useEffect(() => {
     if (!preview || !readLocation.current) return;
     let current = true;
-    void readLocation.current().then(value => { if (current) setPath(value); }, () => { if (current) setPath(""); });
-    return () => { current = false; };
+    void readLocation.current().then(
+      value => { if (current) setPath(value); },
+      () => { if (current) setPath("Project location unavailable"); },
+    );
+    return () => { current = false; setPath(""); };
   }, [preview]);
   const position = useViewportPopoverPosition(!!view && !preview, trigger, panel, {
     align: "auto", placement: "auto", gap: 4, preferredWidth: 216, minWidth: 204,
@@ -86,7 +90,8 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
   const FolderIcon = expanded ? FolderOpen : Folder;
   const PinIcon = project.pinned ? PinOff : Pin;
   const pinLabel = project.pinned ? "Unpin project" : "Pin project";
-  const unread = project.chats.filter(chat => chat.isUnread && !chat.isSelected);
+  const navigation = useThreadNavigation();
+  const unread = project.chats.filter(chat => navigation?.unread.has(chat.selectionId) || (chat.isUnread && !chat.isSelected));
   const active = project.chats.filter(chat => chat.displayStatus === "running" || chat.displayStatus === "waiting_for_approval" ||
     (chat.activityRun && !chat.activityRun.isTerminal && !chat.activityRun.outcome));
   const archivable = project.chats.filter(chat => !active.includes(chat) && !chat.isPinned);
@@ -152,7 +157,7 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
           {project.chats.length} {project.chats.length === 1 ? "chat" : "chats"} · {unread.length} unread · {active.length} active</div>
         <div className={divider} />
         <div className="flex items-center gap-2 px-2 py-2 text-zinc-300"><Folder size={15} className="shrink-0" />
-          <span className="break-all">{path || project.location || label}</span></div>
+          <span className="break-all">{project.onReadLocation ? path || "Loading location…" : project.location || label}</span></div>
         <div className={divider} />
         {option(Settings, "Edit project", () => setView("settings"))}
       </> : view === "menu" ? <>

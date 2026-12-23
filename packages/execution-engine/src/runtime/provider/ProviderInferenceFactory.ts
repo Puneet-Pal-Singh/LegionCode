@@ -85,8 +85,13 @@ export function createProviderInferenceAdapter(
   }
 }
 
+type StructuredParams<T> = GenerationParams & {
+  readonly schema: ZodSchema<T>;
+  readonly onUsage?: (usage: LLMUsage) => void;
+};
+
 export interface ProviderStructuredInferenceAdapter {
-  generate<T>(params: GenerationParams & { readonly schema: ZodSchema<T> }): Promise<{ object: T; usage: LLMUsage }>;
+  generate<T>(params: StructuredParams<T>): Promise<{ object: T; usage: LLMUsage }>;
 }
 
 /** Structured transport is explicit; unsupported routes never select another API. */
@@ -99,9 +104,9 @@ export function createStructuredProviderInferenceAdapter(
   }
   const settings = { ...config };
   return {
-    async generate<T>({ schema, ...params }: GenerationParams & { readonly schema: ZodSchema<T> }) {
+    async generate<T>({ schema, onUsage, ...params }: StructuredParams<T>) {
       const { OpenAIResponsesAdapter } = await transports["openai-responses"]();
-      return new OpenAIResponsesAdapter(settings).generateStructured(params, schema);
+      return new OpenAIResponsesAdapter(settings).generateStructured(params, schema, onUsage);
     },
   };
 }

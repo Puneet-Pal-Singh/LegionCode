@@ -4,6 +4,7 @@ import {
   type LocalTurnConfiguration,
   type LocalTurnConfigurationOptions,
 } from "@legioncode/sdk";
+import { DEFAULT_PRODUCT_MODE, PRODUCT_MODES } from "@repo/shared-types";
 import type { Thread, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 
 export interface DesktopComposerDraftValue {
@@ -38,7 +39,7 @@ export interface DesktopComposerDraftHandoff {
 }
 
 export function createDesktopComposerDraft(
-  configuration = LocalTurnConfigurationSchema.parse({}),
+  configuration = LocalTurnConfigurationSchema.parse({ productMode: DEFAULT_PRODUCT_MODE }),
 ): DesktopComposerDraftValue {
   return { input: "", configuration: { ...configuration }, configurationTouched: false };
 }
@@ -130,8 +131,16 @@ export function useDesktopThreadComposerDraft(input: {
     input.handoff.threadId === input.threadId ? input.handoff : null;
   const initialMode = input.initialConfiguration?.mode ?? (input.configurationOptions
     ? input.configurationOptions.modes.includes("build") ? "build" : "plan" : undefined);
+  // Default only fresh drafts. Keep explicit supervision and never silently
+  // renew full access from a previous admission.
+  const offered = input.configurationOptions?.productModesByMode?.[initialMode ?? "plan"]
+    ?? input.configurationOptions?.productModes;
+  const previous = input.initialConfiguration?.productMode;
+  const preferred = previous === PRODUCT_MODES.FULL_AGENT ? PRODUCT_MODES.ASK_ALWAYS
+    : previous ?? DEFAULT_PRODUCT_MODE;
+  const productMode = !offered || offered.includes(preferred) ? preferred : PRODUCT_MODES.ASK_ALWAYS;
   const [value, setValue] = useState<DesktopComposerDraftValue>(() => matchingHandoff?.value ??
-    createDesktopComposerDraft(LocalTurnConfigurationSchema.parse({ mode: initialMode ?? "plan" })));
+    createDesktopComposerDraft(LocalTurnConfigurationSchema.parse({ mode: initialMode ?? "plan", productMode })));
   const current = useRef(value);
   const outstanding = useRef<SubmittedDraft | null>(null);
   const active = useRef(true);
@@ -164,10 +173,10 @@ export function useDesktopThreadComposerDraft(input: {
   }, [matchingHandoff]);
   useEffect(() => {
     if (!active.current || adoptedHandoff.current !== null || current.current.configurationTouched || !initialMode) return;
-    if (current.current.configuration.mode === initialMode) return;
-    const next = { ...current.current, configuration: { ...current.current.configuration, mode: initialMode } };
+    if (current.current.configuration.mode === initialMode && current.current.configuration.productMode === productMode) return;
+    const next = { ...current.current, configuration: { ...current.current.configuration, mode: initialMode, productMode } };
     current.current = next;
     setValue(next);
-  }, [initialMode]);
+  }, [initialMode, productMode]);
   return useMemo(() => ({ value, update, outstanding }), [value, update]);
 }

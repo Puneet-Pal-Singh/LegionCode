@@ -1,3 +1,4 @@
+import { ComparePreviewButton } from "./DesktopPreviewComparison";
 import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, PanelRight, PictureInPicture2, RotateCw, X } from "lucide-react";
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -396,6 +397,7 @@ export function DesktopBrowserPanel({
             aria-label="Save screenshot" title="Save screenshot"
             disabled={capturing || optionsOpen || Boolean(saved) || (!annotation && !hasPreview)}
             onClick={() => void capture("save")}><Camera size={16} /></button>
+          <ComparePreviewButton id={id} url={url} disabled={captureDisabled || capturing || Boolean(annotation)} />
           <button ref={floatButton} type="button" className="desktop-sidebar-tab-action"
             aria-label="Float preview over chat" title="Float preview over chat"
             disabled={browserPaused || optionsOpen || Boolean(saved)}

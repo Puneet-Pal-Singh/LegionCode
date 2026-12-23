@@ -95,6 +95,8 @@ const bootstrapInFlight = new Map<string, Promise<WorkspaceBootstrapResult>>();
 const bootstrapQueues = new Map<string, Promise<void>>();
 const gitStatusOutputSchema = z.object({
   branch: z.string(),
+  headSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u).nullish(),
+  verifiedBaseSha: z.string().nullish(),
   files: z.array(z.unknown()),
   ahead: z.number().int().nonnegative().optional(),
   repoIdentity: z.string().min(1).nullish(),
@@ -143,13 +145,13 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
   async bootstrap(
     request: WorkspaceBootstrapRequest,
   ): Promise<WorkspaceBootstrapResult> {
-    const inFlightKey = buildBootstrapInFlightKey(request);
+    const queueKey = buildBootstrapQueueKey(request, this.workspaceScope);
+    const inFlightKey = JSON.stringify([queueKey, request.mode, this.pinnedCheckout]);
     const existingRequest = bootstrapInFlight.get(inFlightKey);
     if (existingRequest) {
       return existingRequest;
     }
 
-    const queueKey = buildBootstrapQueueKey(request);
     const previousRequest = bootstrapQueues.get(queueKey) ?? Promise.resolve();
     const bootstrapRequest = previousRequest
       .catch(() => undefined)
@@ -290,6 +292,20 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     }
 
     const workspaceStatus = parseWorkspaceGitStatus(statusResult.output);
+    if (this.pinnedCheckout) {
+      // A clean private checkout is already bootstrapped. The selected
+      // branch names its source and must never replace the private branch.
+      const matches = isMatchingWorkspaceRepository(workspaceStatus, normalized) &&
+        workspaceStatus.gitAvailable && workspaceStatus.headSha &&
+        workspaceStatus.branch === this.pinnedCheckout.workingBranch &&
+        (workspaceStatus.headSha === this.pinnedCheckout.authorizedCommitId ||
+         workspaceStatus.verifiedBaseSha === this.pinnedCheckout.authorizedCommitId);
+      bootstrapResult = matches
+        ? { status: "ready", clonedDuringBootstrap: false }
+        : mapGitFailure("Could not verify the private checkout's repository, branch and base commit. Its files and branch were left unchanged.");
+      this.logBootstrapTiming(request.runId, bootstrapResult, bootstrapStartedAt);
+      return bootstrapResult;
+    }
     if (
       isWorkspaceSyncCacheFresh(cacheKey, this.syncTtlMs) &&
       isMatchingWorkspaceStatus(workspaceStatus, normalized)
@@ -527,7 +543,8 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     runId: string,
   ): Promise<GitPluginResult> {
     let attempt = 1;
-    let statusResult = await this.executeGit("git_status", {}, runId);
+    const payload = this.pinnedCheckout ? { baseCommitSha: this.pinnedCheckout.authorizedCommitId } : {};
+    let statusResult = await this.executeGit("git_status", payload, runId);
     while (
       attempt < GIT_STATUS_MAX_ATTEMPTS &&
       isRetryableGitStatusFailure(statusResult.error)
@@ -538,7 +555,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
         `[workspace/bootstrap] run=${runId} retrying git_status after transient failure (attempt ${nextAttempt}/${GIT_STATUS_MAX_ATTEMPTS})`,
       );
       await sleep(delayMs);
-      statusResult = await this.executeGit("git_status", {}, runId);
+      statusResult = await this.executeGit("git_status", payload, runId);
       attempt = nextAttempt;
     }
 
@@ -556,18 +573,14 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
   }
 }
 
-function buildBootstrapInFlightKey(request: WorkspaceBootstrapRequest): string {
-  return [buildBootstrapQueueKey(request), request.mode].join(":");
-}
-
-function buildBootstrapQueueKey(request: WorkspaceBootstrapRequest): string {
+function buildBootstrapQueueKey(request: WorkspaceBootstrapRequest, scope: SecureExecutionWorkspaceScope): string {
   const runId = request.runId.trim();
   const context = request.repositoryContext;
   const owner = context.owner?.trim() ?? "";
   const repo = context.repo?.trim() ?? "";
   const branch = context.branch?.trim() || "main";
   const baseUrl = context.baseUrl?.trim() ?? "";
-  return [runId, owner, repo, branch, baseUrl].join(":");
+  return JSON.stringify([runId, scope.workspaceId, scope.root, scope.threadId, scope.turnId, scope.runAttemptId, owner, repo, branch, baseUrl]);
 }
 
 function buildWorkspaceSyncCacheKey(

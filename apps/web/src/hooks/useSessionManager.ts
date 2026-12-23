@@ -121,6 +121,12 @@ function retainSessionActivity(current: AgentSession, incoming: AgentSession): A
     review !== null && previousReview?.turnId === review.turnId &&
     previousReview.settledAt === review.settledAt
   );
+  const retainContext = current.activityContext && (
+    incoming.activityContext
+      ? incoming.activityContext.harness === current.activityContext.harness &&
+        incoming.activityContext.environmentName === current.activityContext.environmentName
+      : current.lastTerminalTurnId === incoming.lastTerminalTurnId && current.activeRunId === incoming.activeRunId
+  );
   const retainInput = incoming.waitingForInputTurnId === undefined &&
     incoming.activeRunId === current.activeRunId &&
     (incoming.status === "running" || incoming.status === "waiting_for_approval");
@@ -130,6 +136,7 @@ function retainSessionActivity(current: AgentSession, incoming: AgentSession): A
       current.lastAcknowledgedTerminalTurnId === current.lastTerminalTurnId
       ? { lastAcknowledgedTerminalTurnId: current.lastAcknowledgedTerminalTurnId }
       : {}),
+    ...(retainContext ? { activityContext: current.activityContext } : {}),
     ...(retainTerminal ? { lastTerminalTurn: previousTerminal } : {}),
     ...(retainReview && previousReview !== undefined ? { activityReview: previousReview } : {}),
     ...(retainInput && current.waitingForInputTurnId !== undefined
@@ -973,7 +980,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
       }
       if (!isMountedRef.current || activityAccountIdRef.current !== activityAccountId) return;
       applySessionProjection(id, (session) =>
-        session.lastTerminalTurn?.turnId === terminalTurnId
+        (session.lastTerminalTurn?.turnId ?? session.lastTerminalTurnId) === terminalTurnId
           ? { ...session, activityReview: receipt.activityReview }
           : session,
       );

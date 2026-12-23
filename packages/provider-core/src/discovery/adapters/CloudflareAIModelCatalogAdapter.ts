@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modelRelease } from "../modelRelease.js";
 import type {
   BYOKDiscoveredProviderModel,
   CloudflareAIConnectionConfig,
@@ -219,6 +220,7 @@ function normalizeCloudflareModel(
   return {
     // The API id is an internal UUID; inference accepts the @cf/... name.
     id: model.name?.startsWith("@") ? model.name : model.id,
+    releasedAt: modelRelease(model.created_at ?? model.created),
     name: model.display_name?.trim() || model.name?.trim() || model.id,
     providerId,
     description: model.description,

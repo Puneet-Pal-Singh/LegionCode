@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { quoteAgentReply, type HandoffMessage } from "@legioncode/sdk";
 import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
 import type {
-  HarnessGenerateRequest, HarnessGenerateResponse, HarnessModelsRequest, HarnessModelsResponse,
+  HarnessKind, HarnessGenerateRequest, HarnessGenerateResponse, HarnessModelsRequest, HarnessModelsResponse,
 } from "@repo/platform-protocol";
 import { DraftRepositoryFile, type RepositoryReader } from "./DraftRepositoryFile.js";
 import { harnessControlClass } from "./HarnessConnectionSetup.js";
+import { useCloudAgentPreferences } from "../settings/cloudAgentPreferences.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
 
 export interface DraftTarget {
+  kind: HarnessKind;
   scope: HarnessModelsRequest;
   label: string;
   agent?: string;
@@ -29,13 +31,16 @@ export function CloudAgentDraft({ target, generate, repositoryClient, onClose, i
   onClose?: () => void;
 }) {
   const { listRepositories, getRepositoryContents, readHostedWorkspaceConfiguration } = repositoryClient;
-  const [selection, setSelection] = useState("");
+  const options = useCloudAgentPreferences(target.kind);
+  const [selection, setSelection] = useState(() =>
+    target.models.find(model => model.id === options?.model)?.id ?? "",
+  );
   const [prompt, setPrompt] = useState(initialPrompt);
   const [draft, setDraft] = useState<DraftState>({ state: "idle" });
   const [history, setHistory] = useState(initialHistory);
   const [notice, setNotice] = useState("");
-  const preview = useHandoffPreview(history, prompt.trim(), "cloud");
-  const requireReview = useDevicePreference("reviewCloudDraft");
+  const preview = useHandoffPreview(history, prompt.trim(), "cloud", options?.fresh ? "none" : undefined);
+  const requireReview = useDevicePreference("reviewCloudDraft") || options?.review;
   const showFiles = useDevicePreference("cloudFilePicker");
   const [reviewing, setReviewing] = useState(false);
   const pending = useRef<AbortController | null>(null);

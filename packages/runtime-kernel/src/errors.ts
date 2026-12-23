@@ -93,15 +93,24 @@ function mapProviderFailure(cause: unknown, progress: unknown): ProtocolError {
   const streamed = readErrorData(progress, "streamed") === true;
   const code = readErrorData(cause, "code");
   const timedOut = statusCode === 408 || code === "TIMEOUT" || readErrorData(cause, "name") === "LLMTimeoutError";
-  const reason = timedOut ? "provider_timeout"
+  const reason = code === "PROVIDER_COOLDOWN" ? "provider_cooldown"
+    : code === "PROVIDER_QUOTA" || statusCode === 402 ? "provider_quota"
+    : code === "PAYLOAD_TOO_LARGE" || statusCode === 413 ? "provider_payload_too_large"
+    : code === "context_length_exceeded" ? "provider_context_limit"
+    : code === "PROVIDER_OFFLINE" || code === "NETWORK_ERROR" ? "provider_connection"
+    : timedOut ? "provider_timeout"
     : code === "INVALID_RESPONSE_CONTRACT" ? "provider_invalid_response"
     : streamed ? "provider_stream_interrupted"
     : toolsRan ? "provider_after_tools" : undefined;
   const transient = statusCode === null || statusCode === 408 || statusCode === 429 || statusCode >= 500;
   return toPublicProtocolError({
-    code: statusCode === 429 ? "rate_limited" : "provider_unavailable",
+    code: statusCode === 429 && reason !== "provider_quota" ? "rate_limited" : "provider_unavailable",
     retryable: !toolsRan && !streamed && transient && readErrorData(cause, "retryable") !== false,
-    details: { providerStatusCode: statusCode ?? undefined, reason },
+    details: {
+      providerStatusCode: statusCode ?? undefined,
+      reason,
+      retryAtMs: reason === "provider_cooldown" ? readErrorData(cause, "retryAtMs") : undefined,
+    },
   });
 }
 

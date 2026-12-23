@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modelRelease } from "../modelRelease.js";
 import type {
   BYOKDiscoveredProviderModel,
 } from "@repo/shared-types";
@@ -20,6 +21,7 @@ const OPENCODE_ZEN_FETCH_TIMEOUT_MS = 15_000;
 const OpenCodeZenModelSchema = z
   .object({
     id: z.string().min(1),
+    created: z.unknown(),
     name: z.string().min(1).optional(),
     description: z.string().optional(),
     context_window: z.number().int().positive().optional(),
@@ -166,6 +168,7 @@ function normalizeOpenCodeZenModel(
 ): BYOKDiscoveredProviderModel {
   return {
     id: model.id,
+    releasedAt: modelRelease(model.created),
     name: model.name ?? model.id,
     providerId: OPENCODE_ZEN_PROVIDER_ID,
     description: model.description,

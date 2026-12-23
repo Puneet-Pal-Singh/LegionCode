@@ -9,6 +9,7 @@ import type {
   StreamChunk,
 } from "../base/ProviderAdapter.js";
 import { ProviderError } from "../base/ProviderAdapter.js";
+import { classifyProviderRejection, providerRetryDelay } from "../ProviderRequestPolicy.js";
 
 interface OpenAIResponsesConfig {
   apiKey: string;
@@ -75,6 +76,7 @@ const ResponsesPayloadSchema = z
     output: z.array(ResponsesOutputItemSchema).optional(),
     usage: ResponsesUsageSchema.optional(),
     status: z.string().optional(),
+    incomplete_details: z.object({ reason: z.string() }).nullish(),
   })
   .passthrough();
 
@@ -115,6 +117,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
       signal: params.signal,
     });
     const usage = normalizeResponsesUsage(payload.usage, this.provider, model);
+    if (payload.status === "incomplete") return incompleteResult(payload, usage);
 
     return {
       content: extractResponsesText(payload),
@@ -129,6 +132,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
   async generateStructured<T>(
     params: GenerationParams,
     schema: ZodSchema<T>,
+    onUsage?: (usage: LLMUsage) => void,
   ): Promise<{ object: T; usage: LLMUsage }> {
     try {
       if (Object.keys(params.tools ?? {}).length > 0) {
@@ -150,13 +154,16 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
         },
         signal: params.signal,
       });
+      const usage = normalizeResponsesUsage(payload.usage, this.provider, model);
+      // A received completion can be billable even if its object is rejected.
+      onUsage?.(usage);
       if (params.signal?.aborted) throw structuredResponsesAborted();
       const value: unknown = JSON.parse(readStructuredResponsesText(payload));
       if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidStructuredResponses();
       const validated = await schema.safeParseAsync(value);
       if (params.signal?.aborted) throw structuredResponsesAborted();
       if (!validated.success) throw invalidStructuredResponses();
-      return { object: validated.data, usage: normalizeResponsesUsage(payload.usage, this.provider, model) };
+      return { object: validated.data, usage };
     } catch (error) {
       // Neither provider bodies nor JSON/Zod failures may escape this boundary.
       const failure = error instanceof ProviderError ? error : undefined;
@@ -196,20 +203,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
         }),
         signal: controller.signal,
       });
-      if (!response.ok) {
-        throw new ProviderError(
-          "openai-responses",
-          `Responses request failed with status ${response.status}`,
-          undefined,
-          {
-            statusCode: response.status,
-            retryable:
-              response.status === 408 ||
-              response.status === 429 ||
-              response.status >= 500,
-          },
-        );
-      }
+      if (!response.ok) throw await responseFailure(response);
       if (
         !response.body ||
         response.headers
@@ -221,6 +215,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
         throw invalidResponsesStream();
       }
       let content = "";
+      let incompleteTool = false;
       let result: GenerationResult | undefined;
       const calls = new Map<
         string,
@@ -234,12 +229,16 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
         if (event.type === "response.output_text.delta") {
           if (typeof event.delta !== "string") throw invalidResponsesStream();
           content += event.delta;
-          yield { type: "text", content: event.delta };
+          yield { type: "text", visibility: "visible_text", content: event.delta };
         } else if (event.type === "response.output_item.done") {
           const parsed = ResponsesOutputItemSchema.safeParse(event.item);
           if (!parsed.success) throw invalidResponsesStream();
           const item = parsed.data;
           if (item.type !== "function_call") continue;
+          if (item.status === "incomplete") {
+            incompleteTool = true;
+            continue;
+          }
           const call = completeStreamToolCall(item);
           const previous = calls.get(call.toolCallId!);
           if (previous) {
@@ -249,12 +248,16 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
           }
           calls.set(call.toolCallId!, call);
           yield { type: "tool-call", toolCall: call };
+        } else if (event.type === "response.incomplete") {
+          const payload = parseResponsesPayload(event.response);
+          result = incompleteResult(payload, normalizeResponsesUsage(payload.usage, this.provider, model));
+          break;
         } else if (event.type === "response.completed") {
           const parsed = ResponsesPayloadSchema.safeParse(event.response);
           if (!parsed.success) throw invalidResponsesStream();
           const payload = parsed.data;
           if (
-            payload.status !== "completed" ||
+            incompleteTool || payload.status !== "completed" ||
             !payload.output ||
             extractResponsesText(payload) !== content
           ) {
@@ -285,7 +288,6 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
           break;
         } else if (
           event.type === "response.failed" ||
-          event.type === "response.incomplete" ||
           event.type === "error"
         ) {
           throw new ProviderError(
@@ -295,7 +297,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
             {
               code: "PROVIDER_UNAVAILABLE",
               statusCode: 502,
-              retryable: event.type !== "response.incomplete",
+              retryable: true,
             },
           );
         }
@@ -315,7 +317,7 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
       throw new ProviderError(
         "openai-responses",
         "Responses stream failed",
-        undefined,
+        error,
         {
           code: interrupted
             ? "ABORTED"
@@ -343,6 +345,20 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
     }
     return resolvedModel;
   }
+}
+
+/** A token stop can arrive during reasoning or a function call. Preserve
+ * billable usage without exposing a partial answer or executable arguments. */
+function incompleteResult(payload: ResponsesPayload, usage: LLMUsage): GenerationResult {
+  if (payload.status === "incomplete" && payload.incomplete_details?.reason === "max_output_tokens") {
+    return { content: "", finishReason: "max_output_tokens", usage };
+  }
+  throw new ProviderError(
+    "openai-responses",
+    "Responses request did not complete successfully",
+    undefined,
+    { code: "PROVIDER_UNAVAILABLE", statusCode: 502, retryable: false },
+  );
 }
 
 function structuredResponsesAborted(): ProviderError {
@@ -534,20 +550,7 @@ async function requestResponsesCompletion(input: {
       body: JSON.stringify(input.body),
       signal: abortController.signal,
     });
-    if (!response.ok) {
-      throw new ProviderError(
-        "openai-responses",
-        `Responses request failed with status ${response.status}${await readErrorDetail(response)}`,
-        undefined,
-        {
-          statusCode: response.status,
-          retryable:
-            response.status === 408 ||
-            response.status === 429 ||
-            response.status >= 500,
-        },
-      );
-    }
+    if (!response.ok) throw await responseFailure(response);
     let payload: unknown;
     try {
       payload = await response.json();
@@ -573,7 +576,7 @@ async function requestResponsesCompletion(input: {
     const timedOut = abortController.signal.aborted && !interrupted;
     throw new ProviderError(
       "openai-responses",
-      `Responses request failed: ${toErrorMessage(error)}`,
+      "Responses request failed",
       error,
       {
         code: interrupted ? "ABORTED" : timedOut ? "TIMEOUT" : "NETWORK_ERROR",
@@ -926,20 +929,27 @@ function normalizeResponsesUsage(
   };
 }
 
-async function readErrorDetail(response: Response): Promise<string> {
-  try {
-    const payload = (await response.clone().json()) as {
-      error?: { message?: string };
-    };
-    return payload.error?.message ? ` - ${payload.error.message}` : "";
-  } catch {
-    return "";
-  }
-}
-
-function toErrorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return "unknown_error";
+async function responseFailure(response: Response): Promise<ProviderError> {
+  const statusCode = response.status;
+  // Retain only the classification and deadline, never the provider's
+  // raw diagnostic or any other response headers.
+  const headerDelay = providerRetryDelay(response.headers.get("retry-after"));
+  const body = await response.json().catch(() => null);
+  const parsed = z.object({
+    error: z.object({
+      code: z.string().nullish(),
+      type: z.string().nullish(),
+      message: z.string().nullish(),
+    }),
+  }).safeParse(body);
+  const detail = parsed.success ? parsed.data.error : undefined;
+  const message = detail?.message ?? "";
+  const code = classifyProviderRejection(statusCode, [detail?.code, detail?.type, message].join(" "));
+  const delay = headerDelay ?? providerRetryDelay(null, message);
+  return new ProviderError("openai-responses", `Responses request failed with status ${statusCode}`, undefined, {
+    statusCode,
+    code,
+    retryable: !code && (statusCode === 408 || statusCode === 429 || statusCode >= 500),
+    ...(delay == null ? {} : { retryAtMs: Date.now() + delay }),
+  });
 }

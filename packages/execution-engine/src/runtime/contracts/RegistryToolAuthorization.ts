@@ -32,13 +32,14 @@ import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import { MCP_CALL_SIZE_HINT } from "../tools/McpCallTool.js";
 import type { RiskyActionCategory } from "@repo/shared-types";
+import { digest, grantKeys, grantMinutes, grantResource } from "./ApprovalGrantResources.js";
 import { WEB_SEARCH_ENDPOINT } from "../tools/WebSearchTool.js";
 
 const READ_ONLY_RUN_MODES = new Set<RunMode>(["ask", "review", "plan"]);
 
 export interface PermissionPolicyResolver {
-  /** A live override must not consume or issue grants under the original profile. */
-  canUseProfileGrants?(): boolean;
+  /** A live permission change starts a fresh, turn-local grant scope. */
+  revision?(): number;
   resolve(permissionProfileId: PermissionProfileId): Promise<PermissionPolicy>;
 }
 
@@ -50,6 +51,9 @@ export interface ApprovalGrantReader {
     threadId: ThreadId;
     workspaceId: WorkspaceId;
     matcherKey: string;
+    workspaceEditKey?: string;
+    userId: string;
+    validAfter: string;
   }): Promise<boolean>;
 }
 
@@ -79,7 +83,12 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     // Registration alone does not mean this turn has the integration.
     // Check before creating any approval or consulting stored grants.
     const internal = resolved.definition.route.plugin === "internal";
-    const singleUse = internal && resolved.definition.id !== "tool_discover";
+    const internalApproval = internal && resolved.definition.id !== "tool_discover";
+    // Cloud search requires a fresh gateway receipt. Local search can recheck
+    // an exact approved query against its canonical workspace before dispatch.
+    const localSearch = resolved.definition.id === "web_search" &&
+      Boolean(this.grants?.workspaceGrantedAt) && this.grants?.supportsTool?.("web_search") === true;
+    const singleUse = internalApproval && !localSearch;
     if (input.run.mode === "auto_edit" && this.availableToolIds.size > 0 && !this.availableToolIds.has(resolved.definition.id))
       return reject("tool_policy_denied", "Tool unavailable for this turn or not selected.");
     if (internal && (
@@ -96,7 +105,11 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       );
     }
 
+    const revision = this.policies.revision?.() ?? 0;
     const policy = await this.policies.resolve(input.run.permissionProfileId);
+    if (revision !== (this.policies.revision?.() ?? 0)) {
+      return reject("tool_policy_denied", "Permissions changed while reviewing this action.");
+    }
     const decision = evaluatePermission(
       policy,
       buildPermissionRequest(resolved.definition, resolved.toolCall.input),
@@ -104,7 +117,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (decision.effect === "deny") {
       return reject("tool_policy_denied", decision.reason);
     }
-    if (singleUse && decision.effect !== "ask") {
+    if (internalApproval && decision.effect !== "ask") {
       return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
     }
     if (decision.effect === "allow") {
@@ -119,30 +132,43 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     const matcherKey = await createGrantMatcherKey(
       resolved.definition.id,
       resolved.toolCall.input,
-      input.run,
-      this.authenticatedOwnerUserId,
     );
     const toolId = resolved.definition.id;
-    const grants = !singleUse && this.policies.canUseProfileGrants?.() !== false && this.grants && this.grants.supportsTool?.(toolId) !== false &&
-      (!isGitHubPrReadTool(toolId) || hasAuthenticatedGrantIdentity(input.run, this.authenticatedOwnerUserId))
+    const grants = !singleUse && this.grants?.supportsTool?.(toolId) !== false &&
+      input.run.mode === "auto_edit" && input.run.executionCapability === "repository" &&
+      hasAuthenticatedGrantIdentity(input.run, this.authenticatedOwnerUserId)
       ? this.grants : undefined;
-    if (
-      grants &&
-      (await grants.hasMatchingInChatGrant({
-        threadId: input.run.threadId,
-        workspaceId: input.run.workspaceId,
-        matcherKey,
-      }))
-    ) {
+    const resource = grants && grantResource(toolId, resolved.toolCall.input, matcherKey);
+    if (!resource || !grants) return mapAskDecision(decision, resolved, input, matcherKey);
+
+    const { keys, workspaceEditKey } = await grantKeys(resource, input.run, grants.workspaceGrantedAt, revision);
+    const validAfter = new Date(Date.now() - grantMinutes * 60_000).toISOString();
+    const covered = await Promise.all(keys.map(key => grants.hasMatchingInChatGrant({
+      threadId: input.run.threadId,
+      workspaceId: input.run.workspaceId,
+      userId: input.run.userId,
+      matcherKey: key,
+      workspaceEditKey,
+      validAfter,
+    })));
+    if (revision !== (this.policies.revision?.() ?? 0)) {
+      return reject("tool_policy_denied", "Permissions changed while reviewing this action.");
+    }
+    if (covered.length > 0 && covered.every(Boolean)) {
       return { status: "authorized", toolCall: resolved.toolCall };
     }
-    return mapAskDecision(
-      decision,
-      resolved,
-      input,
-      matcherKey,
-      grants,
-    );
+    const missing = resource.targets.filter((_, index) => !covered[index]);
+    const lifetime = grants.workspaceGrantedAt && !revision ? "this chat and workspace" : "this run";
+    const duration = `Up to ${grantMinutes} minutes in ${lifetime} with these permissions.`;
+    return mapAskDecision(decision, resolved, input, matcherKey, {
+      keys: keys.filter((_, index) => !covered[index]),
+      workspaceGrantedAt: grants.workspaceGrantedAt,
+      label: resource.label,
+      description: `${resource.description} ${duration}`,
+      workspaceEditKey,
+      duration,
+      missingPaths: resource.kind === "replace" && missing.length < keys.length ? missing : [],
+    });
   }
 }
 
@@ -223,6 +249,9 @@ function buildSafeInputSummary(
     return { inputSummary: `${record.server} / ${record.tool}` };
   }
   if (definition.id === "web_search") return { inputSummary: String(record.query) };
+  if (definition.id === "shell_session") {
+    return { inputSummary: record.action === "stop" ? "Stop command" : "Check command output" };
+  }
   if (definition.id === "run_executable") {
     return {
       inputSummary: JSON.stringify({
@@ -254,7 +283,15 @@ function mapAskDecision(
   resolved: RegisteredToolCall,
   input: AuthorizationInput,
   matcherKey: string,
-  grants: ApprovalGrantReader | undefined,
+  grant?: {
+    keys: string[];
+    workspaceGrantedAt: string | undefined;
+    label: string;
+    description: string;
+    missingPaths: string[];
+    workspaceEditKey?: string;
+    duration: string;
+  },
 ): ToolAuthorizationResult {
   const { definition, toolCall } = resolved;
   const category = resolveApprovalCategory(definition);
@@ -265,31 +302,25 @@ function mapAskDecision(
     request: {
       approvalId: createApprovalId(toolCall.toolCallId),
       itemId: createApprovalItemId(toolCall.toolCallId),
-      question: approvalQuestion(definition, toolCall.input, decision.approval.prompt),
+      question: grant?.missingPaths.length
+        ? `Allow this edit? Additional access needed for ${grant.missingPaths.join(", ")}.`
+        : approvalQuestion(definition, toolCall.input, decision.approval.prompt),
       options: [
         {
           id: "approve",
           label: "Approve",
           description: "Allow this exact tool call",
         },
-        ...(grants
-          ? [
-              {
-                id: "allow_matching_in_chat",
-                label: isGitHubPrReadTool(definition.id)
-                  ? "Allow PR reads in this repository in this chat"
-                  : "Allow matching actions in this chat",
-                description:
-                  definition.id === "git_commit"
-                    ? "Allow future commits in this chat and workspace"
-                    : isGitHubPrReadTool(definition.id)
-                      ? `Read PRs in ${readString(toolCall.input.owner) ?? "repository"}/${readString(toolCall.input.repo) ?? "repository"} in this chat`
-                      : definition.id === "bash" || definition.id === "run_executable"
-                        ? "Reuse for the same command, arguments and working directory in this chat"
-                        : "Reuse for calls with identical input in this chat and workspace",
-              },
-            ]
-          : []),
+        ...(grant ? [{
+          id: "allow_matching_in_chat",
+          label: grant.label,
+          description: grant.description,
+        }] : []),
+        ...(grant?.workspaceEditKey ? [{
+          id: "allow_workspace_edits_in_chat",
+          label: "Allow small workspace edits",
+          description: `Small replacements in other code and text files too. Sensitive or whole-file changes still ask. ${grant.duration}`,
+        }] : []),
         { id: "deny", label: "Deny", description: null },
       ],
       metadata: {
@@ -301,13 +332,20 @@ function mapAskDecision(
         permissionProfileId: input.run.permissionProfileId,
         grantMatcherKey: matcherKey,
         grantWorkspaceId: input.run.workspaceId,
-        ...(grants?.workspaceGrantedAt ? { grantWorkspaceGrantedAt: grants.workspaceGrantedAt } : {}),
+        ...(grant ? { grantResourceKeys: grant.keys } : {}),
+        ...(grant?.workspaceEditKey ? { grantWorkspaceEditKey: grant.workspaceEditKey } : {}),
+        ...(grant?.workspaceGrantedAt ? { grantWorkspaceGrantedAt: grant.workspaceGrantedAt } : {}),
       },
     },
   };
 }
 
 function approvalQuestion(definition: ToolDefinition, input: Record<string, unknown>, prompt: string) {
+  if (definition.route.plugin === "github" || definition.route.plugin === "github_cli") {
+    const target = input.actionsRunId ?? input.actionsJobId ?? input.number;
+    const reference = typeof target === "number" ? `#${target}` : "";
+    return `Allow “${definition.title}” for ${input.owner}/${input.repo}${reference} on GitHub?`;
+  }
   if (definition.id === "mcp_call") return `${prompt}\n${JSON.stringify(input)}`;
   if (definition.id === "web_search") {
     return `Send this search query to Exa (${new URL(WEB_SEARCH_ENDPOINT).hostname})?\n${JSON.stringify(input.query)}`;
@@ -376,44 +414,11 @@ function buildApprovalExecutionPresentation(
 export async function createGrantMatcherKey(
   toolId: string,
   input: Record<string, unknown>,
-  run?: AuthorizationInput["run"],
-  authenticatedOwnerUserId?: string,
 ): Promise<string> {
-  if (toolId === "git_commit") {
-    return `tool:${toolId}`;
-  }
-  if (
-    isGitHubPrReadTool(toolId) &&
-    run &&
-    hasAuthenticatedGrantIdentity(run, authenticatedOwnerUserId)
-  ) {
-    const owner = readString(input.owner)?.toLocaleLowerCase("en-US");
-    const repo = readString(input.repo)?.toLocaleLowerCase("en-US");
-    if (owner && repo) {
-      return `grant:v2:github_pr_read:user=${run.userId}:thread=${run.threadId}:workspace=${run.workspaceId}:repo=${owner}/${repo}`;
-    }
-  }
   // The model's explanation is not executed. Keep all other fields byte-exact.
   const matchingInput = { ...input };
   if (toolId === "bash" || toolId === "run_executable") delete matchingInput.description;
-  const normalized = stableJson(matchingInput);
-  const bytes = new TextEncoder().encode(normalized);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  const hex = Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  return `input:${toolId}:sha256:${hex}`;
-}
-
-const GITHUB_PR_READ_TOOL_IDS = new Set([
-  "github_pr_list",
-  "github_pr_get",
-  "github_pr_files_get",
-  "github_pr_checks_get",
-]);
-
-function isGitHubPrReadTool(toolId: string): boolean {
-  return GITHUB_PR_READ_TOOL_IDS.has(toolId);
+  return `input:${toolId}:sha256:${await digest(stableJson(matchingInput))}`;
 }
 
 function hasAuthenticatedGrantIdentity(

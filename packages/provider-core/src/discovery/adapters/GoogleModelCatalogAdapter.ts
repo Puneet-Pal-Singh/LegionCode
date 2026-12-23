@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modelRelease } from "../modelRelease.js";
 import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
 import type { ProviderModelCatalogPort } from "../ProviderModelCatalogPort.js";
 import type {
@@ -16,6 +17,7 @@ const GoogleModelsEnvelopeSchema = z.object({
     z.object({
       name: z.string().min(1),
       displayName: z.string().optional(),
+      createTime: z.unknown(),
       description: z.string().optional(),
       inputTokenLimit: z.number().int().positive().optional(),
       supportedGenerationMethods: z.array(z.string()).optional(),
@@ -44,6 +46,7 @@ export class GoogleModelCatalogAdapter implements ProviderModelCatalogPort {
       .filter((model) => isLlmCapable(model.supportedGenerationMethods))
       .map((model) => ({
         id: stripModelsPrefix(model.name),
+        releasedAt: modelRelease(model.createTime),
         name: model.displayName || stripModelsPrefix(model.name),
         providerId: "google",
         ...(model.inputTokenLimit !== undefined

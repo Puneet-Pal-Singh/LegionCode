@@ -9,6 +9,7 @@ import {
   type HostedWorkspaceSelection,
   type HostedWorkspaceSelectRequest,
 } from "@legioncode/sdk";
+import { DEFAULT_PRODUCT_MODE, PRODUCT_MODES } from "@repo/shared-types";
 import { HostedSessionParamsSchema } from "@repo/platform-protocol";
 import { cloudSessionPollMs, createSetupLaunch, type SetupChat, shouldRetainCurrentTitleProjection, useForegroundRefresh, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
 import type { DesktopHostedComposerDraft } from "./DesktopHostedComposer";
@@ -74,7 +75,7 @@ const emptySnapshot: Snapshot = {
   mutating: false, pendingCreation: false, error: null, navigationError: null,
 };
 
-const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: "ask_always" };
+const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: DEFAULT_PRODUCT_MODE };
 
 /** Hosted metadata only. Session UUIDs never stand in for canonical Thread IDs. */
 export function useDesktopCloudProjects(account: HostedAccountSnapshot | null, version: string | undefined, active: boolean, visited: boolean) {
@@ -101,7 +102,7 @@ export function useDesktopCloudProjects(account: HostedAccountSnapshot | null, v
     const created = await sessions.createSession({ setupSessionId: sessionId, title,
       workspace: { workspaceId, repositoryFullName: repository } });
     const key = draftKeyFor(created.id, workspaceId);
-    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt, setupLaunch: createSetupLaunch(prompt, repository) } }));
+    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, productMode: PRODUCT_MODES.ASK_ALWAYS, input: prompt, setupLaunch: createSetupLaunch(prompt, repository) } }));
   };
   const projectItems = useMemo(() => sessions.workspaces
     .filter(({ workspace, repository }) => workspace.status === "active" && workspace.repoId === repository.id)
@@ -355,6 +356,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
       if (session.id !== id || session.userId !== owner.accountId) throw new Error("The updated cloud task belongs to another account or conversation.");
       publish(owner, { sessions: state.current.sessions.map((item) => item.id === id ? {
         ...session,
+        activityContext: item.activityContext,
         lastTerminalTurn: item.lastTerminalTurn,
         activityReview: item.activityReview,
         waitingForInputTurnId: item.waitingForInputTurnId,
@@ -374,7 +376,9 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
       }
       const receipt = await owner.client.setSessionActivityReview(id, terminalTurnId, settled);
       if (!current(owner, lifetime)) throw new Error("The hosted account changed during the task update.");
-      if (receipt.sessionId !== id) throw new Error("The activity review did not match this conversation.");
+      if (receipt.sessionId !== id || (settled ? receipt.activityReview?.turnId !== terminalTurnId : receipt.activityReview !== null)) {
+        throw new Error("The activity review did not match this turn.");
+      }
       publish(owner, { sessions: state.current.sessions.map((item) => item.id === id
         ? { ...item, activityReview: receipt.activityReview }
         : item) });

@@ -1,3 +1,4 @@
+import { ThreadNavigationProvider } from "../navigation/ThreadNavigation.js";
 import { useNavigationWidth } from "./NavigationDivider.js";
 import { EnvironmentTabContext, useEnvironmentController } from "./EnvironmentTabContext.js";
 import type { EnvironmentProject } from "./CloudEnvironments.js";
@@ -139,6 +140,7 @@ export function WorkspaceFrame({
   return (
     <EnvironmentTabContext.Provider value={environments}>
     <InspectionContext.Provider value={inspection.value}>
+    <ThreadNavigationProvider>
     <WorkspaceSummaryProvider>
     <div className={`lc-workspace-frame${className ? ` ${className}` : ""}`} style={panelStyle}>
       <div
@@ -187,6 +189,7 @@ export function WorkspaceFrame({
       {inspection.view}
     </div>
     </WorkspaceSummaryProvider>
+    </ThreadNavigationProvider>
     </InspectionContext.Provider>
     </EnvironmentTabContext.Provider>
   );

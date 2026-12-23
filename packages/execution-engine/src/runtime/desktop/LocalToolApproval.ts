@@ -61,7 +61,6 @@ export async function assertLocalToolApproved(options: LocalToolApprovalOptions)
   const matcherKey = await createGrantMatcherKey(
     input.toolCall.toolName,
     parsed,
-    run,
   );
   const metadata = request.payload.metadata;
   if (
@@ -109,7 +108,7 @@ export async function assertLocalToolApproved(options: LocalToolApprovalOptions)
 
 /** Only workers which recheck the same policy at execution can reuse a grant. */
 export function supportsLocalToolAuthorization(toolId: string): boolean {
-  return ["write_file", "edit_file", "bash", "run_executable"].includes(toolId);
+  return ["write_file", "edit_file", "bash", "run_executable", "web_search"].includes(toolId);
 }
 
 /** Recheck the admitted mode with the same policy owner as dispatch. An
@@ -119,7 +118,7 @@ export async function assertLocalToolAuthorized(
 ): Promise<void> {
   const { admission, input, schema } = options;
   if (!supportsLocalToolAuthorization(input.toolCall.toolName)) {
-    throw new Error("Automatic authorization is restricted to workspace edits and commands");
+    throw new Error("This worker cannot recheck scoped authorization");
   }
   if (input.approval !== null) return assertLocalToolApproved(options);
   const { events, tool, parsed } = await readCanonicalLocalToolRequest(options, false);

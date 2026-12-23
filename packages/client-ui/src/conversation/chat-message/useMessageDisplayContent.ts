@@ -21,7 +21,7 @@ export function useMessageDisplayContent(
   const hasChangedFiles = Boolean(changedFilesSummary);
   return useMemo(
     () =>
-      !isUser && hasChangedFiles && content
+      !isUser && hasChangedFiles && content && !/(?:^|\n) {0,3}(?:```|~~~)/.test(content)
         ? stripAssistantChangeCounts(content)
         : content,
     [hasChangedFiles, content, isUser],

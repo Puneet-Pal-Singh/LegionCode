@@ -5,6 +5,7 @@ import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { formatModelDisplayName } from "../provider/modelDisplayName.js";
 import { useModelFavorites, toggleModelFavorite } from "../provider/modelFavorites.js";
 import { getProviderModelUnavailableReason, isProviderModelAvailable } from "../provider/providerModelAvailability.js";
+import { newestModelsFirst } from "../provider/modelOrder.js";
 import { SettingsSwitch } from "./Switch.js";
 
 const capabilities: Record<string, (model: ProviderSettingsModel) => boolean> = {
@@ -72,14 +73,14 @@ export function ModelSettings({ provider, initialProvider, isVisible, onProvider
     const visible = (model: string) => provider.visibleModelIds[id]?.has(model) ?? true;
     const all = provider.manageProviderModels[id];
     const models = (all ?? []).filter(isProviderModelAvailable);
-    const matches = (all ?? []).filter(model => {
+    const matches = newestModelsFirst((all ?? []).filter(model => {
       if (capability && !capabilities[capability]?.(model)) return false;
       if (filter === "Favorites" && !isFavorite(id, model.id)) return false;
       if (filter === "Visible" && (!visible(model.id) || !isProviderModelAvailable(model))) return false;
       if (filter === "Hidden" && (visible(model.id) || !isProviderModelAvailable(model))) return false;
       return [displayName, id, model.id, model.name, formatModelDisplayName(model)].join(" ")
         .toLowerCase().includes(search);
-    }).sort((a, b) => a.name.localeCompare(b.name));
+    }));
     const loading = provider.loadingManageModelsForProviderIds[id] || provider.status === "loading";
     return { id, displayName, visible, models, matches, loading, hasInventory: Boolean(all?.length) };
   }).filter(group => group.matches.length || group.loading || !group.hasInventory || !filtered);

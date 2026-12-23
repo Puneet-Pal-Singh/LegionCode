@@ -28,6 +28,13 @@ export function LocalExecutionDetails({
               <p className="mt-1 leading-relaxed">
                 Runs with your user account’s filesystem, network and local-service access.
                 Child processes and interactive terminals are unavailable.
+                {" "}For builds that launch child processes, use File → Set Up Local Execution
+                in the installed macOS app and complete verification.
+              </p>
+            ) : profile === "native_host_sandbox" ? (
+              <p className="mt-1 leading-relaxed">
+                Bash can run project scripts with the approved Node and npm tools.
+                The sandbox has an isolated home, read-only Git metadata and no network access.
               </p>
             ) : null}
           </dd>

@@ -1,4 +1,4 @@
-import type { ThreadId, WorkspaceId } from "@repo/platform-protocol";
+import type { ActivityContext, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 
 export type ThreadSidebarPlacement = "local" | "hosted";
 
@@ -45,6 +45,7 @@ export type ThreadSidebarThreadInput = {
   readonly archivedAt: string | null;
   readonly displayStatus: ThreadSidebarDisplayStatus;
   readonly isUnread: boolean;
+  readonly activityContext?: ActivityContext | undefined;
   readonly activityRun?: ThreadSidebarActivityRun | undefined;
   readonly activityReview?: ThreadSidebarActivityReview | null | undefined;
 } & (
@@ -79,6 +80,7 @@ export interface ThreadSidebarItem {
   readonly pinnedAt: string | null;
   readonly archivedAt: string | null;
   readonly displayStatus: ThreadSidebarDisplayStatus;
+  readonly activityContext?: ActivityContext | undefined;
   readonly activityRun?: ThreadSidebarActivityRun;
   readonly activityReview?: ThreadSidebarActivityReview | null;
   readonly isUnread: boolean;
@@ -153,6 +155,7 @@ export function projectThreadSidebar(
       pinnedAt: thread.pinnedAt,
       archivedAt: thread.archivedAt,
       displayStatus: thread.displayStatus,
+      ...(thread.activityContext ? { activityContext: thread.activityContext } : {}),
       ...(thread.activityRun ? { activityRun: thread.activityRun } : {}),
       ...(thread.activityReview !== undefined ? { activityReview: thread.activityReview } : {}),
       isUnread: thread.isUnread,

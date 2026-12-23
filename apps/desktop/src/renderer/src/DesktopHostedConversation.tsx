@@ -25,7 +25,7 @@ import type {
   HostedSavedPublicationRequest,
   HostedSavedPublicationResult,
 } from "@legioncode/app-server/protocol";
-import type { GetTurnDiffResponse, HostedSession, TurnDiffPayload } from "@repo/platform-protocol";
+import type { ApprovalGrantScope, GetTurnDiffResponse, HostedSession, TurnDiffPayload } from "@repo/platform-protocol";
 import type { ApprovalDecisionKind, FileStatus } from "@repo/shared-types";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useDesktopHostedInputQueue, type DesktopHostedInputQueueControls, type DesktopHostedInputQueueCustody } from "./DesktopHostedInputQueue";
@@ -381,7 +381,7 @@ export function DesktopHostedConversation({
   }) ?? [])], [approval]);
   const presentation = approval ? projectApprovalPresentation(approval) : null;
 
-  const resolveApproval = (value: ApprovalDecisionKind): Promise<void> => {
+  const resolveApproval = (value: ApprovalDecisionKind, grantScope?: ApprovalGrantScope): Promise<void> => {
     if (!approval || !approvalKey || !current.current.active || current.current.approvalKey !== approvalKey ||
         !current.current.controller.isMutationAllowed()) {
       return Promise.resolve();
@@ -393,7 +393,7 @@ export function DesktopHostedConversation({
     const operation = current.current.controller.decideApproval({
       approvalId: approval.approvalId,
       decision: value === "deny" ? "denied" : value === "abort" ? "cancelled" : "approved",
-      ...(value === "allow_persistent_rule" ? { grantScope: "matching_in_chat" as const } : {}),
+      ...(value === "allow_persistent_rule" ? { grantScope } : {}),
     }).catch((error: unknown) => {
       if (current.current.approvalKey === key) setCommandError({ key,
         message: error instanceof Error ? error.message : "The approval decision could not be confirmed." });
@@ -438,6 +438,7 @@ export function DesktopHostedConversation({
   };
 
   return <ChatInterfaceView
+    sidebarChatId={session.id}
     onArtifactOpen={active ? reader?.open : undefined}
     ref={scrollRef}
     workspaceId={controller.scope?.workspaceId ?? controller.workspaceContext?.workspaceId ?? session.workspaceId}
@@ -474,7 +475,7 @@ export function DesktopHostedConversation({
         categoryLabel={presentation?.available ? presentation.execution.kind === "files" ? "File change" : "Terminal" : "Cloud action"}
         title={presentation?.title}
         command={presentation?.command}
-        matchingInChatOption={approval.options.find((option) => option.id === "allow_matching_in_chat") ?? null}
+        grantOptions={approval.options}
         decisions={decisions}
         busyDecision={decision?.key === approvalKey ? decision.value : null}
         error={commandError?.key === approvalKey ? commandError.message

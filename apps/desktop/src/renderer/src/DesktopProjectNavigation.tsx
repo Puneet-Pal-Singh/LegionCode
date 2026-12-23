@@ -1,11 +1,11 @@
 import { WorkspaceIdSchema } from "@repo/platform-protocol";
 import type { ReviewedHandoff } from "./useDesktopHandoff";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps } from "@legioncode/client-ui";
+import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps, type DeviceAgentRequest } from "@legioncode/client-ui";
 import { desktopRecents, desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
-type Destination = { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
+type Destination = { kind: "agent-settings"; request: DeviceAgentRequest } | { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
 type Pending = { owner: string | null; location: Location; destination: Destination };
 type Actions = Omit<ThreadSidebarProps, "model">;
 
@@ -50,7 +50,11 @@ export function useProjectNavigation() {
 
 /** Activate a view before invoking its commands so grant and draft checks
  * run against the destination controller, never a stale hidden callback. */
-export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Actions & { location: Location; onNewProject?: () => void }) {
+export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgent, ...actions }: Actions & {
+  location: Location;
+  onNewProject?: () => void;
+  onOpenDeviceAgent?: (request: DeviceAgentRequest) => void;
+}) {
   const { cloud, lists, location: active, localActions, pending, open } = useProjectNavigation();
   const { sessions } = cloud;
   useLayoutEffect(() => {
@@ -64,6 +68,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     if (request.owner !== cloud.accountKey) return;
     const destination = request.destination;
     if (destination.kind === "thread") actions.onSelect(destination.id);
+    else if (destination.kind === "agent-settings") onOpenDeviceAgent?.(destination.request);
     else if (destination.kind === "picker") actions.onAddWorkspace?.();
     else actions.onCreate?.(destination.id);
   });
@@ -113,20 +118,29 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     else open(next, { kind: "project", id: target ?? workspaceId });
   };
   return <ThreadSidebar {...actions} onAddWorkspace={onNewProject ?? actions.onAddWorkspace} model={lists.model} collapsibleProjects retainWorkspaceGroups
+    projectRepositories={lists.repositoryByWorkspace}
     recentWorkspaceSelectionId={desktopRecents}
     pullRequestsBySessionId={requests.pullRequestsBySessionId}
     onVisibleSelectionChange={requests.handleVisibleSessionChange}
     onPreviewSelectionChange={requests.prioritizeSession}
     mutationError={actions.mutationError ?? (location === "local" ? sessions.error : null)}
     onSelect={select} onCreate={create}
-    projectLocation={id => sessions.workspaces.find(entry => entry.workspace.id === (lists.localToCloud.get(id) ?? lists.cloudTargets.get(id)))?.repository.fullName}
+    projectLocation={id => id.startsWith("cloud:workspace:") || lists.localToCloud.has(id) ? lists.repositoryByWorkspace.get(id) : undefined}
     readProjectLocation={id => window.desktop.projectDisplayPath(WorkspaceIdSchema.parse(id))}
     revealProject={id => window.desktop.openWorkspaceFile({ workspaceId: WorkspaceIdSchema.parse(id), path: ".", target: "finder" })}
     onMarkRead={id => owner(id)?.onMarkRead?.(id)}
     onPin={(id, source) => owner(id)?.onPin?.(id, source)} onUnpin={(id, source) => owner(id)?.onUnpin?.(id, source)}
     onArchive={id => owner(id)?.onArchive?.(id)} onUnarchive={id => owner(id)?.onUnarchive?.(id)}
-    onRenameSession={async (id, title) => { await owner(id)?.onRenameSession?.(id, title); }}
-    onActivityReview={async (id, turn, settled) => { await owner(id)?.onActivityReview?.(id, turn, settled); }}
+    onRenameSession={async (id, title) => {
+      const rename = owner(id)?.onRenameSession;
+      if (!rename) throw new Error("This chat is unavailable.");
+      await rename(id, title);
+    }}
+    onActivityReview={async (id, turn, settled) => {
+      const review = owner(id)?.onActivityReview;
+      if (!review) throw new Error("This chat is unavailable for review.");
+      await review(id, turn, settled);
+    }}
     threadMutationUnavailableReason={(id, action) => owner(id)?.threadMutationUnavailableReason?.(id, action)}
   />;
 }

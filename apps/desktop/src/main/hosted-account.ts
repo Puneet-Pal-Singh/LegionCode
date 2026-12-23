@@ -1,5 +1,5 @@
 import { deleteHostedAccount } from "@legioncode/sdk";
-import { forgetOfflineAccount, offlineAccount, rememberOfflineAccount } from "./account-profile";
+import { forgetOfflineAccount, hasSavedSession, offlineAccount, rememberOfflineAccount } from "./account-profile";
 import { signInThroughBrowser } from "./hosted-browser-sign-in";
 import { type BrowserWindow, session, type Session } from "electron";
 import { readHostedSession } from "./hosted-session";
@@ -12,7 +12,7 @@ type DeleteCommand = Extract<HostedAccountCommand, { operation: "delete-account"
 
 /** The Web cookie-session owner authenticates this isolated, persistent jar. */
 export class DesktopHostedAccount {
-  private readonly session: Session;
+  private hostedSession?: Session;
   private generation = 0;
   private snapshot: HostedAccountSnapshot = { target, state: "signed_out", generation: 0 };
   private connection: Promise<HostedAccountSnapshot> | null = null;
@@ -30,10 +30,18 @@ export class DesktopHostedAccount {
   }
 
   constructor() {
-    this.session = session.fromPartition(partition);
-    this.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-    this.session.setPermissionCheckHandler(() => false);
-    this.session.on("will-download", (event) => event.preventDefault());
+    if (process.platform === "darwin" && hasSavedSession()) this.publish("saved");
+  }
+
+  // Opening a persistent Chromium cookie jar can itself ask macOS for Keychain access.
+  private get session(): Session {
+    if (this.hostedSession) return this.hostedSession;
+    const hosted = session.fromPartition(partition);
+    hosted.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    hosted.setPermissionCheckHandler(() => false);
+    hosted.on("will-download", (event) => event.preventDefault());
+    this.hostedSession = hosted;
+    return hosted;
   }
 
   private publish(state: HostedAccountSnapshot["state"], account?: HostedAccountSnapshot["account"]): HostedAccountSnapshot {
@@ -96,13 +104,19 @@ export class DesktopHostedAccount {
     })());
   }
 
-  async status(): Promise<HostedAccountSnapshot> {
+  async status(operation: "status" | "resume" = "status"): Promise<HostedAccountSnapshot> {
     if (this.closing) throw new Error("Desktop is closing");
     if (this.disconnection) return this.disconnection;
     if (this.connection) return this.connection;
     if (this.snapshot.state === "sign_out_failed") return this.snapshot;
     const generation = this.generation;
     if (this.statusRead?.generation === generation) return this.statusRead.promise;
+
+    // Mount, focus, timers and connectivity changes are passive. Only a user
+    // choosing to resume or sign in should unlock a saved Mac account.
+    if (process.platform === "darwin" && operation === "status" && !this.snapshot.account) {
+      return this.snapshot;
+    }
 
     // A late response to a concurrent status read could invalidate a verified session.
     const promise = this.readSession(generation).catch(() => {
@@ -214,6 +228,6 @@ export class DesktopHostedAccount {
     await this.connection;
     await this.disconnection;
     await Promise.allSettled([...this.pending]);
-    await this.session.cookies.flushStore();
+    await this.hostedSession?.cookies.flushStore();
   }
 }

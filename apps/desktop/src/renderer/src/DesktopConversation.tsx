@@ -1,3 +1,4 @@
+import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
@@ -24,7 +25,7 @@ import {
 } from "@legioncode/sdk";
 import { harnessLabels } from "@legioncode/client-ui";
 import type { Thread, TurnAdmission } from "@repo/platform-protocol";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer, type DesktopComposerProps } from "./DesktopComposer";
 import { useQueueSideChat } from "./useQueueSideChat";
@@ -224,7 +225,10 @@ function SelectedConversation({
   const questionVisible = active && execution.available && !conversation.loading &&
     !conversation.hasNewerPages && hasPendingQuestion(projection);
   const composerHidden = isApprovalVisible || questionVisible;
+  const comparison = useContext(PreviewComparison);
+  const preview = browserDraft && comparison?.item;
   const unavailableReason =
+    (preview?.phase === "starting" ? "Waiting for the first preview screenshot…" : undefined) ??
     projectChangeUnavailableReason ?? (thread.status === "archived"
       ? "Unarchive this task before sending a message."
       : !execution.available
@@ -330,6 +334,10 @@ function SelectedConversation({
   };
   return (
     <ChatInterfaceView
+      sidebarChatId={thread.id}
+      renderTurnSupplement={preview && "turnId" in preview
+        ? projection => projection.turnId === preview.turnId && <PreviewComparisonResult projection={projection} draft={imageDraft} />
+        : undefined}
       onArtifactOpen={active ? reader?.open : undefined}
       ref={scrollRef}
       summaryActive={active && !sideMove}
@@ -428,6 +436,8 @@ function SelectedConversation({
                 {agent.changeError ? <span role="alert">{agent.changeError}</span> : null}
               </section>
             ) : null}
+            {browserDraft && <PreviewComparisonStatus
+              canStart={active && !conversation.executionActive && !unavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
             <DesktopComposer
               machineName={localMachine?.name}

@@ -18,14 +18,20 @@ export function formatTurnDuration(
     : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+export function hasDeliveredAnswer(projection: TurnWorkflowProjection): boolean {
+  if (!projection.assistantText.trim()) return false;
+  const answer = projection.items.filter(item => item.kind === "assistant_message").at(-1);
+  return answer?.status === "completed";
+}
+
 export function resolveWorkflowTitle(
   projection: TurnWorkflowProjection,
   duration: string,
 ): string {
   const terminal = projection.terminal;
   if (terminal) {
-    if (terminal.state === "completed") return `Worked for ${duration}`;
     if (terminal.state === "interrupted") return `Stopped after ${duration}`;
+    if (terminal.state === "completed" || hasDeliveredAnswer(projection)) return `Worked for ${duration}`;
     return `Failed after ${duration}`;
   }
 

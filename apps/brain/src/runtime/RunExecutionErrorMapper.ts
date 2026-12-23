@@ -14,11 +14,11 @@ const RUN_MANIFEST_IMMUTABLE_MESSAGE =
 const PLAN_SCHEMA_MISMATCH_CODE = "PLAN_SCHEMA_MISMATCH";
 const PLAN_SCHEMA_MISMATCH_STATUS = 422;
 const PLAN_SCHEMA_MISMATCH_MESSAGE =
-  "The model could not produce a valid structured execution plan for this request. Retry with a more concrete path/command, or use a model that supports structured planning reliably.";
+  "The model could not produce a valid proposal. Retry with a narrower goal or another model.";
 const PLAN_GENERATION_TIMEOUT_CODE = "PLAN_GENERATION_TIMEOUT";
 const PLAN_GENERATION_TIMEOUT_STATUS = 504;
 const PLAN_GENERATION_TIMEOUT_MESSAGE =
-  "Planning timed out before executable tasks could be generated. Retry with a narrower request.";
+  "Planning timed out before the proposal was ready. Retry with a narrower goal.";
 const TASK_EXECUTION_TIMEOUT_CODE = "TASK_EXECUTION_TIMEOUT";
 const TASK_EXECUTION_TIMEOUT_STATUS = 504;
 const TASK_EXECUTION_TIMEOUT_MESSAGE =
@@ -352,6 +352,7 @@ function isPlanSchemaMismatch(error: unknown): boolean {
   }
 
   return (
+    ("code" in error && error.code === PLAN_SCHEMA_MISMATCH_CODE) ||
     error.message.includes(PLAN_SCHEMA_MISMATCH_SENTINEL) ||
     error.message.includes(PLANNER_SCHEMA_MISMATCH_SENTINEL)
   );
@@ -363,6 +364,7 @@ function isPlanGenerationTimeout(error: unknown): boolean {
   }
   const signalText = getErrorSignalText(error);
   return (
+    ("code" in error && error.code === PLAN_GENERATION_TIMEOUT_CODE) ||
     (error.name === "LLMTimeoutError" &&
       signalText.includes("(phase=planning)")) ||
     signalText.includes(PLAN_TIMEOUT_SENTINEL.toLowerCase())

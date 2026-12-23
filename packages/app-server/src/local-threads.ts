@@ -162,7 +162,7 @@ export class LocalThreadService {
 
   rename(threadId: string, input: unknown): Promise<Thread> {
     const id = ThreadIdSchema.parse(threadId);
-    return this.serializeMetadataMutation(id, (workspace) => this.renameCurrent(id, input, workspace));
+    return this.serializeSidebarMutation(id, readThread => this.renameCurrent(id, input, readThread));
   }
 
   /** First-message metadata shares the exact queue used by explicit renames. */
@@ -219,8 +219,8 @@ export class LocalThreadService {
     return this.pins.unpin(threadId);
   }
 
-  private async renameCurrent(threadId: ThreadId, input: unknown, workspace: LocalWorkspaceGrant): Promise<Thread> {
-    const thread = await this.readAuthorizedThread(threadId, workspace);
+  private async renameCurrent(threadId: ThreadId, input: unknown, readThread: () => Promise<Thread>): Promise<Thread> {
+    const thread = await readThread();
     const request = ThreadRenameParamsSchema.parse({
       ...(input && typeof input === "object" ? input : {}),
       threadId,
@@ -249,7 +249,7 @@ export class LocalThreadService {
       producer: { kind: "control_plane", id: "local-app-server" },
       schemaVersion: EVENT_SCHEMA_VERSION,
     });
-    return await this.readAuthorizedThread(thread.id, workspace);
+    return await readThread();
   }
 
   async archive(threadId: string): Promise<Thread> {
@@ -261,8 +261,8 @@ export class LocalThreadService {
   }
 
   setActivityReview(threadId: ThreadId, terminalTurnId: TurnId, settled: boolean): Promise<Thread> {
-    return this.serializeMetadataMutation(threadId, async (workspace) => {
-      const thread = await this.readAuthorizedThread(threadId, workspace);
+    return this.serializeSidebarMutation(threadId, async (readThread) => {
+      const thread = await this.withSidebarActivity(await readThread());
       const activity = thread.activity;
       if (thread.status === "archived" || !activity || !("outcome" in activity) || activity.turnId !== terminalTurnId) {
         throw new LocalThreadActivityConflictError();
@@ -272,8 +272,15 @@ export class LocalThreadService {
       if (!this.appendActivityReview({ threadId, userId: thread.userId, workspaceId: thread.workspaceId }, terminalTurnId, settled)) {
         throw new LocalThreadActivityConflictError();
       }
-      return this.readAuthorizedThread(threadId, workspace);
+      return this.withSidebarActivity(await readThread());
     });
+  }
+
+  private async withSidebarActivity(thread: Thread): Promise<Thread> {
+    const activity = await this.readActivity?.({
+      threadId: thread.id, userId: thread.userId, workspaceId: thread.workspaceId,
+    });
+    return activity ? { ...thread, ...activity } : thread;
   }
 
   private setArchived(threadId: string, archived: boolean): Promise<Thread> {
@@ -403,6 +410,7 @@ export class LocalThreadService {
       ...thread,
       lastTerminalTurnId: summary.lastTerminalTurnId ?? thread.lastTerminalTurnId,
       activity: summary.activity,
+      activityContext: summary.activityContext,
       ...(summary.latestAdmissionRunId === thread.activeRunId
         ? { activeLeafItemId: summary.activeLeafItemId } : {}),
       updatedAt: Date.parse(summary.updatedAt) > Date.parse(thread.updatedAt)
@@ -433,11 +441,7 @@ export class LocalThreadService {
       // Retained project navigation reads one activity transition. Full runtime
       // history remains scoped to the physically authorized project's list/get.
       if (workspaceId === undefined) {
-        const { thread } = snapshot;
-        const activity = await this.readActivity?.({
-          threadId, userId: thread.userId, workspaceId: thread.workspaceId,
-        });
-        threads.push(activity ? { ...thread, activity } : thread);
+        threads.push(await this.withSidebarActivity(snapshot.thread));
       } else {
         threads.push(await this.withRuntimeSummary(snapshot.thread));
       }

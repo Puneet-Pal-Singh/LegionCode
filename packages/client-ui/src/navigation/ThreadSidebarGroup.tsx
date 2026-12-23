@@ -1,3 +1,6 @@
+import { useThreadNavigation } from "./ThreadNavigation.js";
+import { InlineThreadTitle } from "./InlineThreadTitle.js";
+import { ActivityProjectMark, ActivityHarnessMark, activityHarnessName } from "./ActivityMarks.js";
 import { ProjectRow, type ProjectActions } from "./ProjectRow.js";
 import { layoutRect, layoutViewport } from "../layoutGeometry.js";
 import { AnimatePresence, motion } from "framer-motion";
@@ -8,7 +11,6 @@ import {
   Check,
   CircleCheck,
   CircleStop,
-  SquareDashed,
   Cloud,
   Laptop,
   GitPullRequestClosed,
@@ -73,6 +75,7 @@ export interface ThreadSidebarGroupProps {
   onUnarchive?: (selectionId: string) => void | Promise<void>;
   onSettle?: (item: ThreadSidebarItem) => void;
   onRestore?: (item: ThreadSidebarItem) => void;
+  onMarkRead?: (id: string) => void | Promise<void>;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
   threadMutationUnavailableReason?: (selectionId: string, action: "organize" | "edit") => string | undefined;
   pullRequestsBySessionId?: ReadonlyMap<string, HostedSessionPullRequestsResponse>;
@@ -204,6 +207,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       onUnarchive={props.onUnarchive}
                       onSettle={props.activitySection === "done" ? props.onSettle : undefined}
                       onRestore={props.activitySection === "settled" ? props.onRestore : undefined}
+                      onMarkRead={props.onMarkRead}
                       onRenameSession={props.onRenameSession}
                       mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId, "edit")}
                       organizeUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId, "organize")}
@@ -267,6 +271,7 @@ interface ThreadSidebarRowProps {
   onUnarchive?: (selectionId: string) => void | Promise<void>;
   onSettle?: (item: ThreadSidebarItem) => void;
   onRestore?: (item: ThreadSidebarItem) => void;
+  onMarkRead?: (id: string) => void | Promise<void>;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
   mutationUnavailableReason?: string;
   organizeUnavailableReason?: string;
@@ -306,6 +311,7 @@ function ThreadSidebarRow({
   onUnarchive,
   onSettle,
   onRestore,
+  onMarkRead,
   onRenameSession,
   mutationUnavailableReason,
   organizeUnavailableReason,
@@ -322,24 +328,18 @@ function ThreadSidebarRow({
   const previewTimerRef = useRef<number | null>(null);
   const pendingCardFocusRef = useRef(false);
   const suppressPreviewOnFocusRef = useRef(false);
-  const renameGenerationRef = useRef(0);
-  const currentSelectionIdRef = useRef(item.selectionId);
-  currentSelectionIdRef.current = item.selectionId;
-  const renameInputRef = useRef<HTMLInputElement>(null);
-  const renameButtonRef = useRef<HTMLButtonElement>(null);
   const [isRenaming, setIsRenaming] = useState(false);
-  const [renameDraft, setRenameDraft] = useState(item.title);
-  const [isRenamePending, setIsRenamePending] = useState(false);
-  const [renameError, setRenameError] = useState<string | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
-  const isDetailsOpen = !actionsOpen && previewSelectionId === item.selectionId;
+  const isDetailsOpen = !isRenaming && !actionsOpen && previewSelectionId === item.selectionId;
   const [detailsPosition, setDetailsPosition] = useState<{ left: number; top: number } | null>(null);
+  const navigation = useThreadNavigation();
+  const reply = isDetailsOpen ? navigation?.replies.get(item.selectionId) : undefined;
   const detailsId = `thread-details-${item.selectionId}`;
   const metadataId = `thread-row-metadata-${item.selectionId}`;
   const pullRequestStates = pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available"
     ? Array.from(new Set(pullRequestResult.pullRequests.map((pullRequest) => pullRequest.state)))
     : [];
-  const unread = item.isUnread && !item.isSelected;
+  const unread = navigation?.unread.has(item.selectionId) || (item.isUnread && !item.isSelected);
   const indicatorSlots = Number(unread) + pullRequestStates.length;
 
   useEffect(() => {
@@ -359,81 +359,12 @@ function ThreadSidebarRow({
     if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
   }, []);
 
-  useEffect(() => () => {
-    renameGenerationRef.current += 1;
-  }, [item.selectionId]);
-
-  useEffect(() => {
-    if (
-      !isRenaming ||
-      !isDetailsOpen ||
-      currentSelectionIdRef.current !== item.selectionId
-    ) {
-      return;
-    }
-    if (isRenamePending) {
-      detailsRef.current?.focus();
-      return;
-    }
-    renameInputRef.current?.focus();
-  }, [isDetailsOpen, isRenamePending, isRenaming, item.selectionId]);
-
-  function cancelRename(): void {
-    if (isRenamePending) return;
-    setRenameError(null);
-    setRenameDraft(item.title);
-    setIsRenaming(false);
-    requestAnimationFrame(() => renameButtonRef.current?.focus());
-  }
-
   function beginRename(): void {
-    if (mutationUnavailableReason) return;
-    if (previewTimerRef.current !== null) {
-      window.clearTimeout(previewTimerRef.current);
-      previewTimerRef.current = null;
-    }
-    setRenameDraft(item.title);
-    setRenameError(null);
+    if (!onRenameSession || mutationUnavailableReason) return;
+    if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+    pendingCardFocusRef.current = false;
+    onPreviewClose(item.selectionId);
     setIsRenaming(true);
-  }
-
-  async function saveRename(): Promise<void> {
-    if (mutationUnavailableReason) {
-      setRenameError(mutationUnavailableReason);
-      return;
-    }
-    const title = renameDraft.trim().slice(0, 80);
-    if (!title || !onRenameSession || isRenamePending) return;
-    if (title === item.title) {
-      cancelRename();
-      return;
-    }
-    const targetSelectionId = item.selectionId;
-    const generation = ++renameGenerationRef.current;
-    setIsRenamePending(true);
-    setRenameError(null);
-    try {
-      await onRenameSession(targetSelectionId, title);
-      if (
-        renameGenerationRef.current === generation &&
-        currentSelectionIdRef.current === targetSelectionId
-      ) {
-        setIsRenaming(false);
-      }
-    } catch (error) {
-      if (
-        renameGenerationRef.current === generation &&
-        currentSelectionIdRef.current === targetSelectionId
-      ) {
-        setRenameError(
-          error instanceof Error ? error.message : "Could not rename chat",
-        );
-      }
-    } finally {
-      if (renameGenerationRef.current === generation) {
-        setIsRenamePending(false);
-      }
-    }
   }
 
   function ownsPreviewTarget(target: EventTarget | null): boolean {
@@ -454,7 +385,7 @@ function ThreadSidebarRow({
   }
 
   function keepPreviewOpen(): void {
-    if (actionsOpen) return;
+    if (actionsOpen || isRenaming) return;
     if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
     previewTimerRef.current = null;
     onPreviewOpen(item.selectionId);
@@ -517,7 +448,7 @@ function ThreadSidebarRow({
       window.removeEventListener("scroll", updatePosition, true);
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [isDetailsOpen, isRenaming, renameError, item.selectionId, item.title, workspaceLabel, relativeTime, pullRequestResult, pullRequestUnavailableReason, onPreviewClose]);
+  }, [isDetailsOpen, item.selectionId, item.title, workspaceLabel, relativeTime, pullRequestResult, pullRequestUnavailableReason, onPreviewClose]);
 
   const mutationReasonId = mutationUnavailableReason ? `thread-mutation-unavailable-${item.selectionId}` : undefined;
   const organizeReasonId = organizeUnavailableReason ? `thread-organize-unavailable-${item.selectionId}` : undefined;
@@ -526,13 +457,18 @@ function ThreadSidebarRow({
   const activityAction = item.activityRun?.id ? onSettle ?? onRestore : undefined;
   const ActivityActionIcon = onSettle ? Check : RotateCcw;
   const activityActionLabel = onSettle ? "Settle" : "Move to Done";
-  const moreActions = (chatLinks || sections) && !archived && !activitySection;
+  const moreActions = (onRenameSession || chatLinks || sections) && !archived;
   const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(moreActions || onArchive));
   const compact = !activitySection || compactRows;
   const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
   const overlayPosition = compact ? "top-1/2 -translate-y-1/2" : "top-2.5";
-  const placementLabel = item.placement === "hosted" ? "Cloud" : item.placement === "local" ? localMachineName || "Local" : null;
-  const ProjectIcon = workspaceLabel === "No project" ? SquareDashed : Folder;
+  const cloud = item.placement === "hosted";
+  const environment = cloud ? item.activityContext?.environmentName : undefined;
+  const placementLabel = cloud ? environment || "Cloud" : item.placement === "local" ? localMachineName || "Local" : null;
+  const placementTitle = environment ? `Cloud · ${environment}` : placementLabel ?? undefined;
+  const PlacementIcon = cloud ? Cloud : Laptop;
+  const harness = activitySection && item.activityContext?.harness;
+  const harnessName = harness ? activityHarnessName(harness) : undefined;
   const passiveVisibility = confirming ? "invisible" : actionSlots > 0 || activityAction ? "group-hover:opacity-0 group-focus-within:opacity-0" : "";
   const terminalOutcome = activitySection === "done" || activitySection === "settled" ? item.activityRun?.outcome : undefined;
   const outcome = terminalOutcome ?? (item.activityRun?.needsInput ? "needs_input" : item.displayStatus);
@@ -554,6 +490,19 @@ function ThreadSidebarRow({
     : status === "paused" ? "paused"
     : status === "failed" ? "failed"
     : "";
+
+  if (isRenaming && onRenameSession) {
+    return <li ref={rowRef} className={`flex min-h-11 min-w-0 items-center pr-1 ${indent}`}>
+      <InlineThreadTitle sidebar title={item.title} save={title => onRenameSession(item.selectionId, title)}
+        finish={restoreFocus => {
+          setIsRenaming(false);
+          if (restoreFocus) requestAnimationFrame(() => {
+            suppressPreviewOnFocusRef.current = true;
+            rowRefs.get(item.selectionId)?.focus({ preventScroll: true });
+          });
+        }} />
+    </li>;
+  }
 
   return (
     <li
@@ -594,6 +543,12 @@ function ThreadSidebarRow({
         tabIndex={focusedIndex === index ? 0 : -1}
         onFocus={() => onFocus(index)}
         onKeyDown={(event) => {
+          if (event.key === "F2" && onRenameSession && !mutationUnavailableReason) {
+            event.preventDefault();
+            event.stopPropagation();
+            beginRename();
+            return;
+          }
           if (event.key === "ArrowRight" && pullRequestUnavailableReason === undefined && (pullRequestResult === undefined || (pullRequestResult.status === "available" && pullRequestResult.pullRequests.length > 0))) {
             event.preventDefault();
             event.stopPropagation();
@@ -609,23 +564,30 @@ function ThreadSidebarRow({
       >
         {!compact && (
           <span className="flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400">
-            <ProjectIcon size={14} aria-hidden="true" className="shrink-0" />
+            <ActivityProjectMark label={workspaceLabel} />
             <span className="min-w-0 flex-1 truncate">{workspaceLabel}</span>
             <span style={{ minWidth: actionGutter, paddingRight: indicatorSlots * 20 }}
               className={`shrink-0 text-right tabular-nums transition-opacity ${passiveVisibility}`}>{relativeTime}</span>
           </span>
+        )}
+        {compact && activitySection && placementLabel && (
+          <span title={placementTitle}><PlacementIcon size={14} aria-hidden /></span>
         )}
         {pinnedGroup && <span className="grid w-11 shrink-0 place-items-center"><MessageCircle size={17} aria-hidden /></span>}
         <span className={`lc-thread-title truncate text-[length:var(--lc-text-body)] font-normal leading-6 ${compact ? "min-w-0 flex-1" : "w-full"}`}>
           {item.title}
         </span>
         <span id={metadataId} className={compact ? "sr-only" : "flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400"}>
-          {compact && showWorkspaceLabel && <span>{workspaceLabel}</span>}
-          {item.placement === "local" && !compact && <Laptop size={13} className="shrink-0" aria-hidden="true" />}
-          <span className="min-w-0 flex-1 truncate">{placementLabel}</span>
+          {showWorkspaceLabel && <span className="sr-only">{workspaceLabel}</span>}
+          {!compact && placementLabel && <PlacementIcon size={14} className="shrink-0" aria-hidden />}
+          {environment && <span className="sr-only">Cloud</span>}
+          <span title={placementTitle} className="min-w-0 flex-1 truncate">{placementLabel}</span>
+          {harnessName && <span className="sr-only">{harnessName}</span>}
           {status !== "completed" && <StatusIndicator status={status} activity={Boolean(activitySection)} />}
+          {!compact && harness && <ActivityHarnessMark harness={harness} />}
           {compact && <span>{relativeTime}</span>}
         </span>
+        {compact && harness && <ActivityHarnessMark harness={harness} />}
         {projectRow ? (
           <span aria-hidden className={confirming ? "w-32 shrink-0" : actionSlots ? "shrink-0 group-hover:min-w-16 group-focus-within:min-w-16" : "shrink-0"}
             style={confirming ? undefined : { width: (indicatorSlots + Number(showGlyph)) * 20 }} />
@@ -674,12 +636,13 @@ function ThreadSidebarRow({
             </button>
           ) : null}
           {moreActions ? (
-            <ThreadActionsMenu sidebar title={item.title} onToggle={open => {
+            <ThreadActionsMenu sidebar title={item.title} onStartRename={beginRename} onToggle={open => {
               setActionsOpen(open);
               if (open) onPreviewClose(item.selectionId);
             }} actions={{
               id: item.selectionId, platform: chatLinks ? "web" : "desktop", pinned: item.isPinned, sections,
-              unavailable: mutationUnavailableReason, link: chatLinks?.get(item.selectionId),
+              unavailable: mutationUnavailableReason, organizeUnavailable: organizeUnavailableReason, link: chatLinks?.get(item.selectionId),
+              markRead: item.isUnread && !item.isSelected && onMarkRead ? () => onMarkRead(item.selectionId) : undefined,
               rename: onRenameSession ? title => onRenameSession(item.selectionId, title) : undefined,
               togglePin: pinAction ? () => pinAction(item.selectionId) : undefined,
               archive: onArchive ? () => onArchive(item.selectionId) : undefined,
@@ -718,10 +681,10 @@ function ThreadSidebarRow({
         <button
           type="button"
           aria-label={`${activityActionLabel} ${item.title}`}
-          title={mutationUnavailableReason ?? activityActionLabel}
-          disabled={Boolean(mutationUnavailableReason) || activityReviewInProgress}
+          title={organizeUnavailableReason ?? activityActionLabel}
+          disabled={Boolean(organizeUnavailableReason) || activityReviewInProgress}
           aria-busy={activityReviewPending}
-          aria-describedby={mutationReasonId}
+          aria-describedby={organizeReasonId}
           onClick={() => activityAction(item)}
           className={`absolute right-1 ${overlayPosition} grid size-6 place-items-center rounded text-zinc-400 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-zinc-700/70 hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-zinc-500 disabled:cursor-wait`}
         >
@@ -766,7 +729,7 @@ function ThreadSidebarRow({
               role="dialog"
               aria-label={`${item.title} details`}
               tabIndex={-1}
-              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-96 max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[rgb(var(--lc-composer-rgb))] p-2.5 text-zinc-200 shadow-xl shadow-black/30 outline-none"
+              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-[360px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[#262626] p-4 text-zinc-200 shadow-xl shadow-black/30 outline-none"
               onMouseEnter={keepPreviewOpen}
               onMouseLeave={handlePreviewMouseLeave}
               onFocusCapture={keepPreviewOpen}
@@ -776,64 +739,10 @@ function ThreadSidebarRow({
               style={detailsPosition ?? { left: 0, top: 0, visibility: "hidden" }}
             >
               <div className="flex min-w-0 items-start justify-between gap-2">
-                {isRenaming ? (
-                  <form
-                    className="min-w-0 flex-1"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void saveRename();
-                    }}
-                  >
-                    <label className="sr-only" htmlFor={`rename-${item.selectionId}`}>
-                      Rename {item.title}
-                    </label>
-                    <input
-                      id={`rename-${item.selectionId}`}
-                      ref={renameInputRef}
-                      maxLength={80}
-                      value={renameDraft}
-                      disabled={isRenamePending || Boolean(mutationUnavailableReason)}
-                      title={mutationUnavailableReason}
-                      aria-describedby={mutationReasonId}
-                      onChange={(event) => setRenameDraft(event.currentTarget.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          if (!isRenamePending) {
-                            setRenameDraft(item.title);
-                            setRenameError(null);
-                            setIsRenaming(false);
-                          }
-                          pendingCardFocusRef.current = false;
-                          suppressPreviewOnFocusRef.current = true;
-                          onPreviewClose(item.selectionId);
-                          rowRefs.get(item.selectionId)?.focus();
-                        }
-                      }}
-                      className="h-7 w-full min-w-0 rounded border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 outline-none focus:border-zinc-500"
-                    />
-                    {renameError ? (
-                      <p role="alert" className="mt-1 text-xs text-red-300">
-                        {renameError}
-                      </p>
-                    ) : null}
-                    {isRenamePending ? (
-                      <p role="status" className="mt-1 text-[length:var(--lc-text-meta)] text-zinc-500">
-                        Saving…
-                      </p>
-                    ) : null}
-                  </form>
-                ) : (
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-[length:var(--lc-text-body)] font-normal" title={item.title}>{item.title}</span>
-                    {item.placement === "local" && <Laptop size={15} className="shrink-0 text-zinc-400" aria-label="Local" />}
-                  </div>
-                )}
+                <span dir="auto" className="min-w-0 break-words font-medium text-zinc-100">{item.title}</span>
                 <div className="flex shrink-0 items-center gap-1">
-                  {!isRenaming && onRenameSession ? (
+                  {onRenameSession ? (
                     <button
-                      ref={renameButtonRef}
                       type="button"
                       aria-label={`Rename ${item.title}`}
                       title={mutationUnavailableReason ?? `Rename ${item.title}`}
@@ -845,15 +754,22 @@ function ThreadSidebarRow({
                       <Pencil size={13} aria-hidden="true" />
                     </button>
                   ) : null}
-                  <span className="shrink-0 text-xs tabular-nums text-zinc-400">{relativeTime}</span>
                   {unread && <span className="size-2 rounded-full bg-sky-500" aria-label="Unread" />}
                 </div>
               </div>
-              <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[length:var(--lc-text-body)] text-zinc-300">
-                {item.placement === "hosted"
-                  ? <Cloud size={16} className="shrink-0 text-zinc-400" aria-label="Cloud" />
-                  : <Folder size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />}
-                <span className="truncate">{workspaceLabel}</span>
+              <p dir="auto" className="mt-2 line-clamp-2 break-words text-sm leading-6 text-zinc-400">
+                {reply ?? [STATUS_VISUALS[outcome]?.label ?? "Last updated", relativeTime].join(" · ")}
+              </p>
+              <div className="-mx-4 mt-3 space-y-2.5 border-t border-white/10 px-4 pt-3 text-sm text-zinc-400">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Folder size={16} aria-hidden className="shrink-0" />
+                  <span className="min-w-0 break-words">{workspaceLabel}</span>
+                </div>
+                {placementLabel && <div className="flex items-center gap-2">
+                  <PlacementIcon size={16} aria-hidden className="shrink-0" />
+                  <span className="min-w-0 flex-1 break-words">{placementTitle}</span>
+                  {harnessName && <span className="shrink-0">{harnessName}</span>}
+                </div>}
               </div>
               {pullRequestUnavailableReason !== undefined ? null : pullRequestResult?.status === "available" && pullRequestResult.pullRequests.length > 0 ? (
                 <div className="-mx-1 mt-2 space-y-1">
@@ -861,7 +777,7 @@ function ThreadSidebarRow({
                     <a key={`${pullRequest.url}`} href={pullRequest.url} target="_blank" rel="noreferrer" title={`#${pullRequest.number} · ${pullRequest.title}`}
                       className="flex min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-[length:var(--lc-text-body)] text-zinc-300 hover:bg-white/10 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-zinc-500">
                       <PullRequestMark state={pullRequest.state} />
-                      <span className="truncate">{pullRequest.title}</span>
+                      <span className="line-clamp-2 break-words">{pullRequest.title}</span>
                       <span className="sr-only">#{pullRequest.number}{pullRequest.draft ? " Draft" : ""}</span>
                     </a>
                   ))}

@@ -1,4 +1,6 @@
-import { memo, type ReactNode } from "react";
+import type { ArtifactOpenHandler } from "../artifactOpen.js";
+import { replyBlock } from "./ReplyArtifact.js";
+import { memo, useMemo, type ReactNode } from "react";
 import { observeReplyText } from "../firstReplyTiming.js";
 import { DeferredMarkdown } from "../../DeferredMarkdown.js";
 import { cn } from "../../classnames.js";
@@ -28,11 +30,14 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
   content,
   isUser = false,
   isReply = false,
+  onArtifactOpen,
 }: {
   content: string;
   isUser?: boolean;
   isReply?: boolean;
+  onArtifactOpen?: ArtifactOpenHandler;
 }) {
+  const pre = useMemo(() => replyBlock(onArtifactOpen), [onArtifactOpen]);
   return (
     <div
       ref={isReply ? observeReplyText : undefined}
@@ -45,6 +50,7 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
         remarkPlugins={isUser ? [remarkShortenUserFileMentions] : undefined}
         disallowedElements={["img"]}
         components={{
+          ...(!isUser && isReply ? { pre } : {}),
           table: ({ node, ...props }) => {
             void node;
             return <div className="overflow-x-auto"><table {...props} /></div>;
@@ -64,7 +70,9 @@ function remarkShortenUserFileMentions() {
 export function MessageContent({
   content,
   isUser,
+  onArtifactOpen,
 }: {
+  onArtifactOpen?: ArtifactOpenHandler;
   content: string;
   isUser: boolean;
 }): ReactNode {
@@ -75,7 +83,7 @@ export function MessageContent({
     </div>
   ) : (
     <div className="space-y-3">
-      <MarkdownMessageContent content={content} isReply />
+      <MarkdownMessageContent content={content} isReply onArtifactOpen={onArtifactOpen} />
     </div>
   );
 }

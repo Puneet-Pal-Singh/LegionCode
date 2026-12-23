@@ -60,12 +60,12 @@ export function WorkspaceContentView({
   >({});
   const selectedPath =
     pathOverride ?? selectedFile?.path ?? selectedDiff?.path ?? "/";
-  const markdownPath =
-    selectedFile && /\.mdx?$/i.test(selectedFile.path)
+  const previewPath =
+    selectedFile && /\.(?:mdx?|html?)$/i.test(selectedFile.path)
       ? selectedFile.path
       : null;
-  const richPreview = markdownPath
-    ? (richPreviewByPath[markdownPath] ?? richMarkdown)
+  const richPreview = previewPath
+    ? (richPreviewByPath[previewPath] ?? (/\.html?$/i.test(previewPath) || richMarkdown))
     : false;
 
   return (
@@ -83,11 +83,11 @@ export function WorkspaceContentView({
         inlineFileActions={inlineFileActions}
         richPreview={richPreview}
         onRichPreviewChange={
-          markdownPath
+          previewPath
             ? (enabled) =>
                 setRichPreviewByPath((current) => ({
                   ...current,
-                  [markdownPath]: enabled,
+                  [previewPath]: enabled,
                 }))
             : undefined
         }

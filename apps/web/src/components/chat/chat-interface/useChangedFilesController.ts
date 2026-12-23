@@ -23,7 +23,7 @@ import {
   logClientWarning,
 } from "../../../lib/client-logger.js";
 import type { TurnDiffPayload } from "@legioncode/sdk";
-import { buildDiffContentFromTurnDiff } from "@legioncode/sdk";
+import { buildDiffContentFromTurnDiff, readConversationHistoryItems } from "@legioncode/sdk";
 
 interface ChangedFilesControllerInput {
   messages: Message[];
@@ -97,7 +97,6 @@ export function useChangedFilesController(input: ChangedFilesControllerInput) {
   useResetChangedFiles(input.runId, refs, setSnapshots, setArtifacts);
   useArtifactSources(
     artifactLookupInput,
-    artifacts,
     artifactRetryVersion,
     refs,
     setArtifacts,
@@ -123,16 +122,14 @@ function createDiffCache() {
 
 function useChangedFilesRefs() {
   const diffCache = useRef<ReturnType<typeof createDiffCache> | null>(null);
-  const inflightArtifacts = useRef<Set<string>>(new Set());
   const artifactAttempts = useRef<Map<string, number>>(new Map());
-  const terminalNoArtifactMessageIds = useRef<Set<string>>(new Set());
+  const settledArtifactMessageIds = useRef<Set<string>>(new Set());
   const artifactRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   return useMemo(
     () => ({
       diffCache,
-      inflightArtifacts,
       artifactAttempts,
-      terminalNoArtifactMessageIds,
+      settledArtifactMessageIds,
       artifactRetryTimer,
     }),
     [],
@@ -255,9 +252,8 @@ function useResetChangedFiles(
   useEffect(() => {
     const cache = createDiffCache();
     refs.diffCache.current = cache;
-    refs.inflightArtifacts.current = new Set();
     refs.artifactAttempts.current = new Map();
-    refs.terminalNoArtifactMessageIds.current = new Set();
+    refs.settledArtifactMessageIds.current = new Set();
     if (refs.artifactRetryTimer.current) {
       clearTimeout(refs.artifactRetryTimer.current);
       refs.artifactRetryTimer.current = null;
@@ -275,7 +271,6 @@ function useResetChangedFiles(
 
 function useArtifactSources(
   input: ArtifactLookupInput,
-  artifacts: Record<string, PromptArtifactReviewSource>,
   artifactRetryVersion: number,
   refs: ChangedFilesRefs,
   setArtifacts: React.Dispatch<
@@ -284,110 +279,74 @@ function useArtifactSources(
   setArtifactRetryVersion: React.Dispatch<React.SetStateAction<number>>,
 ) {
   useEffect(() => {
-    const requests = selectArtifactLookupIds(input, artifacts, refs);
-    if (!input.runId || requests.length === 0) return;
-    markArtifactLookupsStarted(requests, refs);
-    logClientEvent("artifact/hydration", "batch-started", {
-      runId: input.runId,
-      messageCount: requests.length,
-      retryVersion: artifactRetryVersion,
+    if (!input.runId) return;
+    const requests = selectArtifactLookupIds(input, refs);
+    if (!requests.length) return;
+    const controller = new AbortController();
+    const started = performance.now();
+    // Do not depend on artifact state here. Publishing a fast reply should
+    // never cancel another message's in-flight read or consume a retry.
+    void readConversationHistoryItems(requests, {
+      concurrency: 2,
+      signal: controller.signal,
+      read: (request, signal) => getEditArtifactReviewSourceByMessageWithStatus({
+        runId: input.runId,
+        assistantMessageId: request.messageId,
+        identity: request.identity,
+      }, signal),
+      publish: ({ messageId }, result) => {
+        const attempts = (refs.artifactAttempts.current.get(messageId) ?? 0) + 1;
+        refs.artifactAttempts.current.set(messageId, attempts);
+        if (result.status === "fulfilled") {
+          const { source, status } = result.value;
+          if (source || (status === 204 && canRetryArtifactLookup(input, messageId))) {
+            refs.settledArtifactMessageIds.current.add(messageId);
+            if (source) {
+              logClientEvent("artifact/hydration", "message-resolved", {
+                fileCount: source.files.length, elapsedMs: Math.round(performance.now() - started),
+              });
+              setArtifacts(current => ({ ...current, [messageId]: source }));
+            }
+            return;
+          }
+        } else {
+          logClientWarning("artifact/hydration", "message-failed", { attempts });
+        }
+        if (canRetryArtifactLookup(input, messageId) && attempts < MAX_ARTIFACT_LOOKUP_ATTEMPTS &&
+            !refs.artifactRetryTimer.current) {
+          refs.artifactRetryTimer.current = setTimeout(() => {
+            refs.artifactRetryTimer.current = null;
+            setArtifactRetryVersion(version => version + 1);
+          }, ARTIFACT_LOOKUP_RETRY_DELAY_MS);
+        }
+      },
     });
-    let cancelled = false;
-    void fetchArtifactSources(input.runId, requests).then((results) => {
-      if (cancelled) return;
-      applyArtifactLookupResults(
-        results,
-        requests,
-        input,
-        refs,
-        setArtifacts,
-        setArtifactRetryVersion,
-      );
-    });
-    return () => {
-      cancelled = true;
-      requests.forEach(({ messageId }) =>
-        refs.inflightArtifacts.current.delete(messageId),
-      );
-    };
-  }, [
-    artifacts,
-    artifactRetryVersion,
-    input,
-    refs,
-    setArtifactRetryVersion,
-    setArtifacts,
-  ]);
+    return () => controller.abort();
+  }, [artifactRetryVersion, input, refs, setArtifactRetryVersion, setArtifacts]);
 }
 
-function selectArtifactLookupIds(
-  input: ArtifactLookupInput,
-  artifacts: Record<string, PromptArtifactReviewSource>,
-  refs: ChangedFilesRefs,
-): ArtifactLookupRequest[] {
-  const canRetry = canRetryArtifactLookups(input);
-  const latestAssistantMessageId = findLatestAssistantMessageId(input.messages);
-  return input.messages
-    .filter((message) => message.role === "assistant")
-    .map((message) => ({
-      messageId: message.id,
-      identity: resolveMessageArtifactIdentity(
-        message,
-        message.id === latestAssistantMessageId ? input.artifactIdentity : null,
-      ),
-    }))
-    .filter((request): request is ArtifactLookupRequest => {
-      if (!request.identity) return false;
-      const attempts =
-        refs.artifactAttempts.current.get(request.messageId) ?? 0;
-      return (
-        !artifacts[request.messageId] &&
-        !refs.inflightArtifacts.current.has(request.messageId) &&
-        !refs.terminalNoArtifactMessageIds.current.has(request.messageId) &&
-        (attempts === 0 || canRetry) &&
-        attempts < MAX_ARTIFACT_LOOKUP_ATTEMPTS
-      );
-    });
+function selectArtifactLookupIds(input: ArtifactLookupInput, refs: ChangedFilesRefs): ArtifactLookupRequest[] {
+  const latest = findLatestAssistantMessageId(input.messages);
+  const requests: ArtifactLookupRequest[] = [];
+  const seen = new Set<string>();
+  for (let index = input.messages.length - 1; index >= 0; index--) {
+    const message = input.messages[index];
+    if (!message || message.role !== "assistant" || seen.has(message.id) ||
+        refs.settledArtifactMessageIds.current.has(message.id)) continue;
+    const attempts = refs.artifactAttempts.current.get(message.id) ?? 0;
+    if (attempts >= MAX_ARTIFACT_LOOKUP_ATTEMPTS ||
+        (attempts > 0 && (message.id !== latest || !canRetryArtifactLookup(input, message.id)))) continue;
+    const identity = resolveMessageArtifactIdentity(message, message.id === latest ? input.artifactIdentity : null);
+    if (!identity) continue;
+    seen.add(message.id);
+    requests.push({ messageId: message.id, identity });
+  }
+  return requests;
 }
 
-function markArtifactLookupsStarted(
-  requests: ArtifactLookupRequest[],
-  refs: ChangedFilesRefs,
-): void {
-  requests.forEach(({ messageId }) => {
-    refs.inflightArtifacts.current.add(messageId);
-    refs.artifactAttempts.current.set(
-      messageId,
-      (refs.artifactAttempts.current.get(messageId) ?? 0) + 1,
-    );
-  });
-}
-
-function fetchArtifactSources(
-  runId: string,
-  requests: ArtifactLookupRequest[],
-) {
-  return Promise.allSettled(
-    requests.map(
-      async (request) =>
-        [
-          request.messageId,
-          await getEditArtifactReviewSourceByMessageWithStatus({
-            runId,
-            assistantMessageId: request.messageId,
-            identity: request.identity,
-          }),
-        ] as const,
-    ),
-  );
-}
-
-function canRetryArtifactLookups(input: ArtifactLookupInput): boolean {
-  return Boolean(
-    !input.isLoading &&
-    input.summaryStatus &&
-    isTerminalRunStatus(input.summaryStatus),
-  );
+function canRetryArtifactLookup(input: ArtifactLookupInput, messageId: string) {
+  return !input.isLoading && isTerminalRunStatus(input.summaryStatus) &&
+    messageId === findLatestAssistantMessageId(input.messages);
 }
 
 function resolveMessageArtifactIdentity(
@@ -409,111 +368,6 @@ function resolveMessageArtifactIdentity(
     }
   }
   return activeIdentity ?? null;
-}
-
-function applyArtifactLookupResults(
-  results: Awaited<ReturnType<typeof fetchArtifactSources>>,
-  requests: ArtifactLookupRequest[],
-  input: ArtifactLookupInput,
-  refs: ChangedFilesRefs,
-  setArtifacts: React.Dispatch<
-    React.SetStateAction<Record<string, PromptArtifactReviewSource>>
-  >,
-  setArtifactRetryVersion: React.Dispatch<React.SetStateAction<number>>,
-): void {
-  const entries: Array<[string, PromptArtifactReviewSource]> = [];
-  results.forEach((result, index) =>
-    collectArtifactResult(result, requests[index]?.messageId, refs, entries),
-  );
-  if (entries.length > 0) {
-    setArtifacts((current) => ({
-      ...current,
-      ...Object.fromEntries(entries),
-    }));
-  }
-  if (!shouldRetryArtifactLookup(results, requests, input, refs)) return;
-  logClientEvent("artifact/hydration", "retry-scheduled", {
-    runId: input.runId,
-    messageCount: requests.length,
-    delayMs: ARTIFACT_LOOKUP_RETRY_DELAY_MS,
-  });
-  refs.artifactRetryTimer.current = setTimeout(() => {
-    refs.artifactRetryTimer.current = null;
-    setArtifactRetryVersion((version) => version + 1);
-  }, ARTIFACT_LOOKUP_RETRY_DELAY_MS);
-}
-
-function shouldRetryArtifactLookup(
-  results: PromiseSettledResult<
-    readonly [
-      string,
-      { source: PromptArtifactReviewSource | null; status: number },
-    ]
-  >[],
-  requests: ArtifactLookupRequest[],
-  input: ArtifactLookupInput,
-  refs: ChangedFilesRefs,
-): boolean {
-  if (!canRetryArtifactLookups(input) || refs.artifactRetryTimer.current) {
-    return false;
-  }
-  return results.some((result, index) => {
-    const id = requests[index]?.messageId;
-    if (!id) return false;
-    if (result.status === "fulfilled" && result.value[1].status === 204) {
-      refs.terminalNoArtifactMessageIds.current.add(id);
-      return false;
-    }
-    const missing =
-      result.status === "rejected" || result.value[1].source === null;
-    return (
-      missing &&
-      (refs.artifactAttempts.current.get(id) ?? 0) <
-        MAX_ARTIFACT_LOOKUP_ATTEMPTS
-    );
-  });
-}
-
-function collectArtifactResult(
-  result: PromiseSettledResult<
-    readonly [
-      string,
-      { source: PromptArtifactReviewSource | null; status: number },
-    ]
-  >,
-  id: string | undefined,
-  refs: ChangedFilesRefs,
-  entries: Array<[string, PromptArtifactReviewSource]>,
-): void {
-  if (!id) return;
-  refs.inflightArtifacts.current.delete(id);
-  if (result.status === "fulfilled" && result.value[1].source) {
-    const source = result.value[1].source;
-    logClientEvent("artifact/hydration", "message-resolved", {
-      requestedMessageId: id,
-      returnedMessageId: source.assistantMessageId ?? null,
-      artifactId: source.artifactId,
-      fileCount: source.files.length,
-      attempt: refs.artifactAttempts.current.get(id) ?? 0,
-    });
-    entries.push([id, source]);
-    return;
-  }
-  if (result.status === "rejected") {
-    logClientWarning("artifact/hydration", "message-failed", {
-      assistantMessageId: id,
-      error:
-        result.reason instanceof Error
-          ? result.reason.message
-          : String(result.reason),
-      attempt: refs.artifactAttempts.current.get(id) ?? 0,
-    });
-    return;
-  }
-  logClientEvent("artifact/hydration", "message-missing", {
-    assistantMessageId: id,
-    attempt: refs.artifactAttempts.current.get(id) ?? 0,
-  });
 }
 
 function useChangedFileSnapshots(

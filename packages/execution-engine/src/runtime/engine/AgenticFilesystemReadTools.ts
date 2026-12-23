@@ -29,6 +29,9 @@ export async function executeReadFileTool(
   if (validatedInput.offset !== undefined) {
     payload.offset = validatedInput.offset;
   }
+  if (validatedInput.byteColumn !== undefined) {
+    payload.byteColumn = validatedInput.byteColumn;
+  }
   if (validatedInput.limit !== undefined) {
     payload.limit = validatedInput.limit;
   }
@@ -55,6 +58,7 @@ export async function executeGlobTool(
 ): Promise<TaskResult> {
   const validatedInput = validateCodingToolInput("glob", taskInput);
   const payload: Record<string, unknown> = {
+    ...(validatedInput.cursor ? { cursor: validatedInput.cursor } : {}),
     pattern: validatedInput.pattern,
     path: normalizeAndValidateDirectoryPath(validatedInput.path ?? "."),
   };
@@ -74,6 +78,7 @@ export async function executeGrepTool(
     pattern: validatedInput.pattern,
     path: normalizeAndValidateDirectoryPath(validatedInput.path ?? "."),
   };
+  if (validatedInput.cursor) payload.cursor = validatedInput.cursor;
   if (validatedInput.glob) {
     payload.glob = validatedInput.glob;
   }

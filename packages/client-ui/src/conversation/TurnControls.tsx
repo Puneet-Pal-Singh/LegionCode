@@ -4,6 +4,7 @@ import {
   type TurnPermissionsResult, type ProductMode,
 } from "@repo/platform-protocol";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { LoaderCircle } from "lucide-react";
 import { ChatComposerPermissionControl } from "./ChatComposerStatusControls.js";
 
 type Scope = Pick<ConversationScope, "workspaceId" | "threadId" | "runId" | "turnId" | "runAttemptId">
@@ -72,12 +73,14 @@ export function LivePermissionControl({ owner, availableModes }: {
     title="Could not confirm the current permissions. Check again." onClick={() => void sync()}>
     Refresh permissions
   </button>;
-  if (!state) return <span className="text-xs text-zinc-400" role="status">Checking permissions…</span>;
+  const pendingIcon = <LoaderCircle aria-label="Updating permissions" role="status" size={14}
+    className="text-zinc-400 motion-safe:animate-spin" />;
+  if (!state) return pendingIcon;
   return <div className="flex min-w-0 items-center gap-1"
     title="Applies to upcoming actions in this turn only. Pending requests still need a decision.">
     <ChatComposerPermissionControl value={state.mode} availableModes={availableModes}
       environmentKind={owner.scope.sessionId ? "hosted" : "local"} disabled={saving}
       onChange={mode => { if (mode !== state.mode) void sync({ mode, expectedRevision: state.revision }); }} />
-    <span className="text-xs text-zinc-400">{saving ? "Saving…" : "This turn"}</span>
+    {saving ? pendingIcon : <span className="text-xs text-zinc-400">This turn</span>}
   </div>;
 }

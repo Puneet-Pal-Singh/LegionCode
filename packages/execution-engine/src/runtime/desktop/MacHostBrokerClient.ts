@@ -9,7 +9,7 @@ import type { LocalTurnAttemptIdentity } from "./LocalReadOnlyTurnExecutor.js";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
 import {
   MAC_HOST_BROKER_ABI, MAC_HOST_MAX_FRAME, MAC_HOST_WORKTREE_PARENT_KEYS, MacHostBrokerError,
-  decodeMacHostFrame, encodeMacHostFrame, macHostCommandDigest,
+  decodeMacHostFrame, encodeMacHostFrame, macHostCommandDigest, macHostCommandStream,
   macHostDigest, macHostNumber, macHostScopeDigest, macHostText, macHostMetadataFields, macHostMetadataDigest,
   type MacHostFields, type MacHostWorktreeParentFields,
 } from "./MacHostBrokerProtocol.js";
@@ -685,8 +685,8 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
   get closure(): MacHostCommandResource["closure"] { return this.closedProof; }
 
   execute(commandId: string, command: string, cwd: string, metadataLayout: NativeGitMetadataLayout,
-    onOutput?: (delta: string) => Promise<void>): Promise<LocalProcessOutput> {
-    return this.runOriginalCommand(commandId, command, cwd, metadataLayout, onOutput, false);
+    onOutput?: (delta: string, channel: "stdout" | "stderr") => Promise<void>, onLaunch?: () => void): Promise<LocalProcessOutput> {
+    return this.runOriginalCommand(commandId, command, cwd, metadataLayout, onOutput, false, onLaunch);
   }
 
   /** Credentialless transport qualification. The broker supplies the only
@@ -705,7 +705,7 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
   }
 
   private runOriginalCommand(commandId: string, command: string, cwd: string, metadataLayout: NativeGitMetadataLayout,
-    onOutput: ((delta: string) => Promise<void>) | undefined, codexProbe: boolean): Promise<LocalProcessOutput> {
+    onOutput: ((delta: string, channel: "stdout" | "stderr") => Promise<void>) | undefined, codexProbe: boolean, onLaunch?: () => void): Promise<LocalProcessOutput> {
     if (this.sealed || this.unknown || this.command) return Promise.reject(new MacHostBrokerError("command_owner_unavailable", this.unknown));
     if (!commandId || commandId.length > 256 || !command || Buffer.byteLength(command) > 500 ||
         Buffer.byteLength(cwd) > 500 || command.includes("\0") || cwd.includes("\0")) return Promise.reject(new MacHostBrokerError("invalid_command", false));
@@ -716,13 +716,13 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
     let outputFailure: unknown;
     const prefixes = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
     const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
-    const forward = async (text: string) => {
+    const forward = async (text: string, channel: "stdout" | "stderr") => {
       if (!onOutput || outputFailed || !text) return;
       const bytes = Buffer.from(text, "utf8");
       for (let offset = 0; offset < bytes.length;) {
         let end = Math.min(offset + 16 * 1024, bytes.length);
         while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end--;
-        try { await onOutput(bytes.subarray(offset, end).toString("utf8")); }
+        try { await onOutput(bytes.subarray(offset, end).toString("utf8"), channel); }
         catch (error) {
           outputFailed = true; outputFailure = error;
           // Seal the SAME scope immediately, but never await it here: seal
@@ -760,6 +760,7 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
       const terminalIdentity = { commandId, commandDigest: digest };
       if (this.sealed) throw new MacHostBrokerError("attempt_sealed", false);
       this.readScope(await this.scoped(codexProbe ? "releaseCodexProbe" : "releaseCommand", terminalIdentity));
+      onLaunch?.();
       let codexInputClosed = false;
       for (;;) {
         const reply = await this.scoped("scopeStatus"), state = this.readScope(reply);
@@ -780,7 +781,7 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
           const next = reply.get(channel)!;
           const text = decoders[channel].decode(next.subarray(prefixes[channel].length), { stream: true });
           prefixes[channel] = Buffer.from(next);
-          await forward(text);
+          await forward(text, channel);
         }
         if (codexProbe && !codexInputClosed && !this.sealed && state === "running") {
           const newline = prefixes.stdout.indexOf(10);
@@ -794,9 +795,10 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
         }
         if (macHostText(reply, "commandClosed", 5) === "true" || state === "closed") {
           const code = Number(macHostNumber(reply, "exitCode")), signal = Number(macHostNumber(reply, "signal"));
+          const stdout = macHostCommandStream(reply, "stdout");
+          const stderr = macHostCommandStream(reply, "stderr");
           return { exitCode: code <= 255 ? code : null, signal: signal ? String(signal) : null,
-            stdout: new TextDecoder().decode(reply.get("stdout") ?? Buffer.alloc(0), { stream: true }),
-            stderr: new TextDecoder().decode(reply.get("stderr") ?? Buffer.alloc(0), { stream: true }),
+            stdout: stdout.text, stderr: stderr.text, stdoutBytes: stdout.bytes, stderrBytes: stderr.bytes,
             truncated: macHostText(reply, "truncated", 5) === "true", timedOut: macHostText(reply, "timedOut", 5) === "true",
             outputClosed: codexProbe && codexInputClosed && !this.sealed && state === "commandComplete" &&
               macHostText(reply, "codexNaturalEOF", 5) === "true" };

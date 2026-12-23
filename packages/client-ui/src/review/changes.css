@@ -240,16 +240,6 @@
 }
 
 .desktop-changes-source { min-width: 0; gap: 7px; }
-.desktop-changes-source label { position: relative; min-width: 0; color: var(--lc-color-text-primary); }
-.desktop-changes-source label svg { position: absolute; right: 7px; top: 7px; pointer-events: none; }
-.desktop-changes-source select {
-  max-width: 100%;
-  min-height: 27px;
-  padding: 0 24px 0 7px;
-  appearance: none;
-  border-radius: 6px;
-  background: var(--lc-color-surface-elevated);
-}
 
 .desktop-comparison {
   position: relative;

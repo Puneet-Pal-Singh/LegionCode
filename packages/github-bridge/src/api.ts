@@ -77,6 +77,9 @@ export interface PullRequest {
   updated_at: string;
 }
 
+/** Only locally composed text is safe to return through both Git surfaces. */
+export class PullRequestStateError extends Error {}
+
 export class GitHubAPIError extends Error {
   constructor(
     readonly status: number,
@@ -96,6 +99,7 @@ export interface GitHubEmail {
 }
 
 export interface CreatePullRequestParams {
+  draft?: boolean;
   title: string;
   body?: string;
   head: string;
@@ -279,7 +283,7 @@ export class GitHubAPIClient {
   ): Promise<string> {
     const encodedBranch = encodeURIComponent(branch);
     const response = await this.request<{ object: { sha: string } }>(
-      `/repos/${owner}/${repo}/git/refs/heads/${encodedBranch}`,
+      `/repos/${owner}/${repo}/git/ref/heads/${encodedBranch}`,
     );
     return response.object.sha;
   }
@@ -307,11 +311,41 @@ export class GitHubAPIClient {
     owner: string,
     repo: string,
     params: CreatePullRequestParams,
+    expectedHead: string | null,
   ): Promise<PullRequest> {
-    return this.request(`/repos/${owner}/${repo}/pulls`, {
-      method: "POST",
-      body: JSON.stringify(params),
-    });
+    if (!expectedHead || params.head === params.base) {
+      throw new PullRequestStateError("Choose a committed branch distinct from the PR base.");
+    }
+    if (await this.getBranchSha(owner, repo, params.head) !== expectedHead) {
+      throw new PullRequestStateError("The published branch differs from the workspace HEAD. Check the remote before creating a PR.");
+    }
+    const matching = () => this.listPullRequests(owner, repo, "open", {
+      head: params.head, base: params.base, perPage: 1,
+    }).then(([pr]) => pr);
+    const existing = await matching();
+    if (existing) {
+      throw new PullRequestStateError(`PR #${existing.number} already targets this base from this branch. Inspect it before continuing.`);
+    }
+    let pr: PullRequest;
+    try {
+      pr = await this.request<PullRequest>(`/repos/${owner}/${repo}/pulls`, {
+        method: "POST",
+        body: JSON.stringify(params),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch {
+      // GitHub may have accepted a write even when its response never arrived.
+      // A racing author's PR must never be claimed as our own.
+      const found = await matching().catch(() => undefined);
+      throw new PullRequestStateError(found
+        ? `PR #${found.number} exists for this branch and base. Inspect it before continuing. Creation was not confirmed.`
+        : "PR creation was not confirmed. Check repository access, published refs and open PRs before retrying.");
+    }
+    if (pr.head.sha !== expectedHead || pr.head.ref !== params.head ||
+        pr.base.ref !== params.base || pr.draft !== (params.draft ?? false)) {
+      throw new PullRequestStateError(`GitHub created PR #${pr.number} with unexpected branch or draft state. Inspect it before continuing. Do not create another PR.`);
+    }
+    return pr;
   }
 
   /**
@@ -323,6 +357,7 @@ export class GitHubAPIClient {
     state: "open" | "closed" | "all" = "open",
     options: {
       head?: string;
+      base?: string;
       perPage?: number;
     } = {},
   ): Promise<PullRequest[]> {
@@ -332,6 +367,7 @@ export class GitHubAPIClient {
       "per_page",
       String(normalizePageSize(options.perPage ?? DEFAULT_BRANCHES_PER_PAGE)),
     );
+    if (options.base) query.set("base", options.base);
     if (options.head) {
       query.set("head", `${owner}:${options.head}`);
     }

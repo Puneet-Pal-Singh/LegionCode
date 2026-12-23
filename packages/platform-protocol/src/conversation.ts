@@ -1,3 +1,4 @@
+import { HarnessKindSchema } from "./harness/kind.js";
 import { HarnessAdmissionSelectionSchema } from "./harness/selection.js";
 import { z } from "zod";
 import { LifecycleToolDisplaySchema, RunExecutionCapabilitySchema } from "./lifecycle.js";
@@ -139,6 +140,12 @@ export const ThreadItemStatusSchema = z.enum([
 ]);
 export type ThreadItemStatus = z.infer<typeof ThreadItemStatusSchema>;
 
+export const ActivityContextSchema = z.object({
+  harness: z.union([z.literal("native"), HarnessKindSchema]).optional(),
+  environmentName: z.string().trim().min(1).max(80).regex(/^[^\r\n]+$/).optional(),
+}).strict();
+export type ActivityContext = z.infer<typeof ActivityContextSchema>;
+
 export const ThreadSchema = z
   .object({
     id: ThreadIdSchema,
@@ -150,6 +157,7 @@ export const ThreadSchema = z
     titleStatus: ThreadTitleStatusSchema.default("ready"),
     lastTerminalTurnId: TurnIdSchema.nullable().default(null),
     activity: ThreadActivitySchema.optional(),
+    activityContext: ActivityContextSchema.optional(),
     activityReview: ThreadActivityReviewSchema.nullable().optional(),
     status: ThreadStatusSchema,
     pinnedAt: ProtocolTimestampSchema.nullable(),

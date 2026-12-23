@@ -1,3 +1,4 @@
+import { previewSavedAnswers } from "../chat-interface/chatEntries.js";
 import { beginReplyTiming } from "../firstReplyTiming.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -12,6 +13,7 @@ import {
   RunIdSchema,
   submitConversationMessage,
   TurnIdSchema,
+  type AppServerClient,
   type ConversationScope,
   type SubmissionAttempt,
   type SubmissionOutcome,
@@ -58,6 +60,39 @@ interface DeliveryState {
   readonly stopping: boolean;
 }
 
+// Start the first page alongside the transcript on a cold open. This is a
+// single-use transport read, never a projection. The normal lifecycle reader
+// still validates scope, attempt and event order before publishing anything.
+function useOpeningReplay(identity: HostedConversationIdentity) {
+  const opening = useMemo(() => {
+    const client = identity.client;
+    const turnId = identity.openingReplayTurnId;
+    let pending: Promise<ReplayLifecycleEventsResponse> | undefined;
+    const replayLifecycleEvents: AppServerClient["replayLifecycleEvents"] = (request, options) => {
+      if (pending && request.turnId === turnId && (request.afterSequence ?? 0) === 0 && request.limit === 1_000) {
+        const first = pending;
+        pending = undefined;
+        return first;
+      }
+      return client.replayLifecycleEvents(request, options);
+    };
+    return {
+      replayLifecycleEvents,
+      start() {
+        if (!identity.enabled || !turnId) return;
+        const controller = new AbortController();
+        pending = client.replayLifecycleEvents({ turnId, afterSequence: null, limit: 1_000 }, { signal: controller.signal });
+        // A switched session may never consume this request. When consumed,
+        // the original rejection follows the SDK's normal retry/error path.
+        void pending.catch(() => undefined);
+        return () => { pending = undefined; controller.abort(); };
+      },
+    };
+  }, [identity]);
+  useEffect(() => opening.start(), [opening]);
+  return opening;
+}
+
 /** Shared hosted Native controller. The injected client owns transport and authentication. */
 export function useHostedNativeConversation(options: HostedNativeConversationOptions) {
   const { client, session, binding, runId, enabled } = options;
@@ -78,7 +113,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   recoveryObserver.setIdentity(identity);
   const observedTerminal = useRef<{ identity: HostedConversationIdentity; eventId: string } | null>(null);
   const [delivery, setDelivery] = useState<DeliveryState | null>(null);
-  const history = useHostedConversationHistory(identity);
+  const opening = useOpeningReplay(identity);
+  const history = useHostedConversationHistory(identity, opening);
   const visibleDelivery = identity.enabled && delivery?.identity === identity ? delivery : null;
   // A local reservation bridges admission to saved history. Once that exact
   // source user message is canonical, the server's current scope wins, including
@@ -95,7 +131,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   const observeReplay = useCallback((page: ReplayLifecycleEventsResponse) => {
     recoveryObserver.observeReplay(identity, page);
   }, [identity, recoveryObserver]);
-  const lifecycle = useMemo(() => hostedLifecycleClient(client, scope, identity, observeReplay), [client, scope, identity, observeReplay]);
+  const lifecycle = useMemo(() => hostedLifecycleClient(opening, scope, identity, observeReplay), [opening, scope, identity, observeReplay]);
   const live = useConversationTurnLifecycle(scope?.turnId, identity.enabled && scope !== null, lifecycle);
   const activeProjection = identity.enabled && live.isReplayReady ? live.projection : null;
   const liveTurn = activeProjection && !activeProjection.terminal ? activeProjection.turnId : null;
@@ -132,10 +168,14 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     };
     return [...displayed, Object.keys(metadata).length > 0 ? Object.assign(message, { data: { metadata } }) : message];
   }, [displayed, visibleDelivery?.optimisticDraft, visibleDelivery?.optimisticScope]);
-  const conversationTurns = useMemo(
+  const transcript = useMemo(
     () => messages === canonicalMessages && history.turns ? history.turns : buildConversationTurns(messages),
     [messages, canonicalMessages, history.turns],
   );
+  const conversationTurns = useMemo(() => {
+    if (history.replayError || live.error || history.historyError) return transcript;
+    return previewSavedAnswers(transcript, history.projections, activeProjection?.turnId);
+  }, [transcript, history.projections, activeProjection?.turnId, history.replayError, live.error, history.historyError]);
   const active = (captured: Owner | null): captured is Owner => Boolean(
     captured && owner.current === captured && !captured.controller.signal.aborted &&
     current.current === captured.identity && captured.identity.enabled,
@@ -383,7 +423,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       throw new Error("Only an approval can grant future access.");
     }
     const option = chosen.decision === "approved"
-      ? chosen.grantScope === "matching_in_chat" ? "allow_matching_in_chat" : "allow_once"
+      ? chosen.grantScope && chosen.grantScope !== "once" ? `allow_${chosen.grantScope}` : "allow_once"
       : chosen.decision === "denied" ? "deny" : "cancel";
     if (!approval.options.some((candidate) => candidate.id === option ||
       (option === "allow_once" && candidate.id === "approve") || (option === "cancel" && candidate.id === "abort"))) {
@@ -405,7 +445,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       if (receipt.type !== "approval.decided" || receipt.turnId !== selected.turnId ||
         receipt.threadId !== selected.threadId || receipt.runAttemptId !== selected.runAttemptId ||
         receipt.approvalId !== chosen.approvalId || receipt.payload.status !== chosen.decision ||
-        (chosen.grantScope === "matching_in_chat" && receipt.payload.grantScope !== chosen.grantScope)) {
+        receipt.itemId !== approval.itemId || receipt.payload.grantScope !== (chosen.grantScope === "once" ? undefined : chosen.grantScope)) {
         throw new Error("Approval receipt belongs to another hosted request.");
       }
       live.retry();

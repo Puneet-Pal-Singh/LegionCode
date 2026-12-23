@@ -27,6 +27,16 @@ static const char *phase_name(lc_host_scope *scope) {
   if (scope->record.phase == LC_HOST_PREPARED) return "prepared";
   return scope->child && scope->reaped ? "commandComplete" : "idle";
 }
+/* One optional field per overflowing stream keeps the frame within the
+ * 32-field limit. Header is the total byte count in network order. */
+static void command_tail(xpc_object_t reply, const char *key, const unsigned char *data, size_t size, uint64_t total) {
+  if (size <= 32768) return;
+  unsigned char packet[8 + LC_HOST_OUTPUT_TAIL];
+  lc_host_write32(packet, (uint32_t)(total >> 32));
+  lc_host_write32(packet + 4, (uint32_t)total);
+  memcpy(packet + 8, data + size - LC_HOST_OUTPUT_TAIL, LC_HOST_OUTPUT_TAIL);
+  xpc_dictionary_set_data(reply, key, packet, sizeof(packet));
+}
 static xpc_object_t scope_reply(lc_host_scope *scope) {
   xpc_object_t reply = lc_host_reply(phase_name(scope), "okay");
   lc_host_put(reply, "generation", approval.generation); lc_host_put(reply, "policy", approval.policy);
@@ -56,6 +66,16 @@ static xpc_object_t scope_reply(lc_host_scope *scope) {
   }
   xpc_dictionary_set_data(reply, "stdout", scope->stdout_bytes, scope->stdout_size > 32768 ? 32768 : scope->stdout_size);
   xpc_dictionary_set_data(reply, "stderr", scope->stderr_bytes, scope->stderr_size > 32768 ? 32768 : scope->stderr_size);
+  return reply;
+}
+/* Prepare rejections reserve two fields for the requested identity. Only
+ * deliver tails when observing the original command via scopeStatus. */
+static xpc_object_t command_status(lc_host_scope *scope) {
+  xpc_object_t reply = scope_reply(scope);
+  if (!scope->bootstrap.codex_probe && scope->stdout_closed && scope->stderr_closed && scope->reaped) {
+    command_tail(reply, "stdoutTail", scope->stdout_bytes, scope->stdout_size, scope->stdout_total);
+    command_tail(reply, "stderrTail", scope->stderr_bytes, scope->stderr_size, scope->stderr_total);
+  }
   return reply;
 }
 static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, const lc_host_record_scan *history) {
@@ -176,7 +196,8 @@ static xpc_object_t serve_request(xpc_connection_t peer, xpc_object_t request, c
     static const char *const fields[] = { "version", "operation", "generation", "capability" };
     if (!lc_host_fields(request, fields, 4)) return lc_host_reply("unavailable", "invalidRequest");
     if (!strcmp(operation, "seal")) (void)lc_host_scope_seal(state_directory, scope);
-    lc_host_scope_tick(state_directory, scope); return scope_reply(scope);
+    lc_host_scope_tick(state_directory, scope);
+    return !strcmp(operation, "scopeStatus") ? command_status(scope) : scope_reply(scope);
   }
   return lc_host_reply("unavailable", "unknownOperation");
 }

@@ -101,6 +101,7 @@ export class AnthropicAdapter implements ProviderAdapter {
           fullText += chunk.textDelta;
           yield {
             type: "text",
+            visibility: "visible_text",
             content: chunk.textDelta,
           };
           break;

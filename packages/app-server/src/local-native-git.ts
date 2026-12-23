@@ -1,5 +1,6 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { GIT_STATUS_PORCELAIN_V2_ARGS } from "@repo/git-service";
 import { GitServiceError } from "@repo/git-service/errors";
 import type { GitCommandExecutionResult } from "@repo/git-service/executor";
 import {
@@ -136,9 +137,16 @@ export function createNativeGitBinding(
           throw unavailable(
             "Read-only Native Git rejected private index or stdin authority",
           );
+        // The service adds a literal-path flag for a scoped status query.
+        // Strip only that exact shape as this executor already supplies it.
+        const scopedStatus = readOnly && input.args[0] === "--literal-pathspecs" &&
+          input.args.length === GIT_STATUS_PORCELAIN_V2_ARGS.length + 3 &&
+          GIT_STATUS_PORCELAIN_V2_ARGS.every((arg, i) => input.args[i + 1] === arg) &&
+          input.args.at(-2) === "--" && Boolean(input.args.at(-1));
         if (
           readOnly &&
           !(
+            scopedStatus ||
             input.args[0] === "diff" ||
             (input.args[0] === "--no-optional-locks" &&
               input.args[1] === "status")
@@ -150,7 +158,7 @@ export function createNativeGitBinding(
         const args =
           readOnly && input.args[0] === "diff"
             ? ["diff", "--no-textconv", "--no-ext-diff", ...input.args.slice(1)]
-            : input.args;
+            : scopedStatus ? input.args.slice(1) : input.args;
         const settling = input.settling === true;
         const signal = readOnly
           ? AbortSignal.any([

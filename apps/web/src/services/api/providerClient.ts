@@ -44,6 +44,7 @@ export interface ProviderModelOption {
   id: string;
   name: string;
   provider?: string;
+  releasedAt?: string;
   availability?: ProviderModelAvailability;
   unavailableReason?: string;
   inputModalities?: BYOKModelInputModality;
@@ -164,6 +165,7 @@ export class ProviderApiClient {
         id: model.id,
         name: model.name,
         provider: model.providerId,
+        releasedAt: model.releasedAt,
         availability: model.availability,
         unavailableReason: model.unavailableReason,
         inputModalities: model.inputModalities,

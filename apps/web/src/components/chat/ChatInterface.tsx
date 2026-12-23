@@ -388,7 +388,7 @@ export function ChatInterface({
   }, [conversationTurns, debugEvents, mode, modelLabel]);
   const {
     pendingApproval,
-    matchingInChatOption,
+    grantOptions,
     decisions: displayedApprovalDecisions,
     busyDecision: approvalBusyDecision,
     error: approvalError,
@@ -448,8 +448,8 @@ export function ChatInterface({
     messages,
     runId,
     isLoading: activeTurn.isTransportPending,
-    summaryStatus: null,
-    turnDiff: lifecycleProjection?.turnDiff ?? null,
+    summaryStatus: lifecycleProjection?.terminal?.state ?? null,
+    turnDiff: displayedProjection?.turnDiff ?? null,
     artifactIdentity: conversationScope,
   });
   const recoveryAdvice = getProviderRecoveryAdvice(error, scopeRecoveryError);
@@ -541,6 +541,7 @@ export function ChatInterface({
       scopeKey: JSON.stringify([sessionId, runId, conversationScope.threadId]) },
     composer: { input, messages, onChange: handleInputChangeWrapper, disabled: Boolean(workspaceControlsDisabledReason) },
   } : undefined;
+  const resumeNotice = resumeUnavailableMessage(activeTurn.projection, Boolean(conversationScope));
   const renderComposerControls = (layout: ComposerLayout) => (
     <TurnControls client={questionClient} scope={acceptingFollowUps && !mutationUnavailableReason &&
       mode !== "plan" ? conversationScope : null}>
@@ -570,7 +571,7 @@ export function ChatInterface({
       continuation={continuationRecovery}
       approval={{
         pending: pendingApproval,
-        matchingInChatOption,
+        grantOptions,
         decisions: displayedApprovalDecisions,
         busyDecision: approvalBusyDecision,
         error: approvalError,
@@ -623,10 +624,7 @@ export function ChatInterface({
           (activeTurn.projection.workspaceSnapshotState === "captured" &&
             activeTurn.projection.resumeSnapshotAvailable === true)),
       )}
-      resumeUnavailableMessage={resumeUnavailableMessage(
-        activeTurn.projection,
-        Boolean(conversationScope),
-      )}
+      resumeUnavailableMessage={resumeNotice}
       onResume={async () => {
         if (!isMutationAllowed()) return false;
         const projection = activeTurn.projection;
@@ -693,6 +691,7 @@ export function ChatInterface({
 
   return (
     <ChatInterfaceView
+      sidebarChatId={sessionId}
       ref={scrollRef}
       showHeroComposer={showHeroComposer}
       showProjectChip={false}
@@ -706,6 +705,7 @@ export function ChatInterface({
         Boolean(conversationScope) && canStop
       }
       renderComposer={renderComposerControls}
+      composerShowsResumeNotice={Boolean(resumeNotice)}
       debugPanel={
         showDebugPanel ? <ChatDebugPanel events={debugEvents} /> : null
       }

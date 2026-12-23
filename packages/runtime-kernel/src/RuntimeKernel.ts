@@ -12,6 +12,7 @@ import {
   LifecycleEventSchema,
   LifecycleTransitionError,
   type LifecycleEvent,
+  type UsageCostSnapshot,
   type Run,
   type Turn,
   type ResumeWorkspaceUnavailableReason,
@@ -52,6 +53,7 @@ import {
 import { WorkspaceCoordinator } from "./WorkspaceCoordinator.js";
 
 const DEFAULT_MAX_TOOL_CALLS = 32;
+const MAX_CONCURRENT_FILE_READS = 4;
 const systemClock: RuntimeKernelClock = { now: () => new Date().toISOString() };
 
 export interface RuntimeKernelDependencies {
@@ -120,7 +122,7 @@ export class RuntimeKernel {
     Awaited<ReturnType<ContextAssemblyPort["assemble"]>>
   >();
   private readonly compactions = new Map<string, Promise<boolean>>();
-  private readonly compactionSizes = new Map<string, number>();
+  private readonly nextCompactionAt = new Map<string, number>();
   private readonly executionControllers = new Map<string, AbortController>();
 
   constructor(private readonly dependencies: RuntimeKernelDependencies) {
@@ -483,7 +485,7 @@ export class RuntimeKernel {
     } finally {
       this.activeContexts.delete(turn.id);
       this.compactions.delete(turn.id);
-      this.compactionSizes.delete(turn.id);
+      this.nextCompactionAt.delete(turn.id);
       this.approvalCoordinators.delete(turn.id);
     }
   }
@@ -687,9 +689,18 @@ export class RuntimeKernel {
         await this.maybeAutomaticallyCompact(prepared, refreshed);
         return this.activeContexts.get(turn.id) ?? refreshed;
       };
-      let dispatchedContext = await refreshContext();
+      // Tool siblings belong to the same inference. They still cross every
+      // dispatch boundary, but only the next inference needs a new projection.
+      const queuedContext = this.requireNativePorts().provider.hasQueuedToolCalls?.()
+        ? this.activeContexts.get(turn.id)
+        : undefined;
+      let dispatchedContext = queuedContext ?? await refreshContext();
       let previewId: ProviderStepItemId | undefined;
       const providerInput = {
+        onIntermediateUsage: async (usage: UsageCostSnapshot) => {
+          prepared.executionSignal.throwIfAborted();
+          await prepared.lifecycle.updateUsage(usage);
+        },
         onVisibleDelta: (delta: string) => {
           previewId ??= ItemIdSchema.parse(`itm_${turn.id.slice(4)}_preview_${++previewNumber}`);
           return prepared.lifecycle.appendPreview(previewId, delta, prepared.executionSignal);
@@ -865,6 +876,39 @@ export class RuntimeKernel {
       if (!toolScope) {
         throw new RuntimeKernelError("tool_policy_denied", "Select a project before using repository tools.");
       }
+      const { worker, provider } = this.requireNativePorts();
+      const firstPath = step.content.input.path;
+      if (workspace && worker.leasedFileReads && !this.dependencies.hooks &&
+          step.content.toolName === "read_file" && step.content.callBatchId &&
+          typeof firstPath === "string" && firstPath) {
+        // Reserve a contiguous window before dispatch. Drain every sibling via
+        // the normal provider so cost, cancellation and identity checks still run.
+        const reads = [step];
+        const paths = new Set([firstPath]);
+        while (reads.length < MAX_CONCURRENT_FILE_READS && toolCallCount + 1 < this.maxToolCalls &&
+               !prepared.lifecycle.hasPendingThreadInputs()) {
+          const path = provider.queuedFileReadPath?.();
+          if (!path || paths.has(path)) break;
+          const next = await provider.generateNext(providerInput);
+          prepared.executionSignal.throwIfAborted();
+          if (next.kind !== "tool_call" || next.content.toolName !== "read_file" ||
+              next.content.input.path !== path || next.content.callBatchId !== step.content.callBatchId ||
+              next.userInput || next.commentary || next.reasoning || next.usage ||
+              dispatched.has(next.content.toolCallId)) {
+            throw new RuntimeKernelError("invalid_tool_input", "Invalid queued file read");
+          }
+          paths.add(path);
+          dispatched.add(next.content.toolCallId);
+          reads.push(next);
+          toolCallCount += 1;
+        }
+        if (reads.length > 1) {
+          toolResults.push(...await tools.executeFileReads(
+            run, runAttemptId, turn, workspace, reads, prepared.executionSignal,
+          ));
+          continue;
+        }
+      }
       toolResults.push(
         await tools.execute(
           run,
@@ -923,11 +967,29 @@ export class RuntimeKernel {
     if (
       !budget ||
       budget.utilizationPercent < budget.automaticCompactionThresholdPercent ||
-      budget.tokensUsed <= (this.compactionSizes.get(prepared.turn.id) ?? 0)
+      budget.tokensUsed < (this.nextCompactionAt.get(prepared.turn.id) ?? 1)
     ) {
       return;
     }
+    // The prefix cannot shrink through historical tool excerpts. Manual
+    // requests and the provider's single overflow recovery still run directly.
+    const fixed = (budget.systemTokens ?? 0) + (budget.toolDefinitionTokens ?? 0) + (budget.skillTokens ?? 0);
+    if (fixed >= budget.effectiveInputBudget) return;
     await this.runCompaction(prepared, context, "automatic");
+  }
+
+  private deferCompaction(
+    turnId: string,
+    budget: { tokensUsed: number; effectiveInputBudget: number },
+    reduced: boolean,
+  ): void {
+    // Limit repeated attempts above the warning threshold. Reconsider on
+    // crossing the input budget even if a small turn has barely grown.
+    const { tokensUsed, effectiveInputBudget } = budget;
+    const growth = Math.ceil(effectiveInputBudget * (reduced ? 0.01 : 0.025));
+    const next = tokensUsed + Math.max(1, Math.min(2_048, growth));
+    this.nextCompactionAt.set(turnId,
+      tokensUsed < effectiveInputBudget ? Math.min(next, effectiveInputBudget) : next);
   }
 
   private async runCompaction(
@@ -998,11 +1060,11 @@ export class RuntimeKernel {
         (before?.measurementSource === "estimate" &&
           (!after || after.tokensUsed >= before.tokensUsed))
       ) {
-        if (before) this.compactionSizes.set(prepared.turn.id, before.tokensUsed);
+        if (before) this.deferCompaction(prepared.turn.id, before, false);
         await prepared.lifecycle.settleContextCompaction({
           ...base,
           phase: "failed",
-          error: "No smaller context could preserve the required evidence.",
+          error: "Compaction could not recover enough space while preserving required evidence.",
         });
         return false;
       }
@@ -1014,7 +1076,7 @@ export class RuntimeKernel {
         summary: result.summary,
       });
       this.activeContexts.set(prepared.turn.id, result.context);
-      if (after) this.compactionSizes.set(prepared.turn.id, after.tokensUsed);
+      if (after) this.deferCompaction(prepared.turn.id, after, true);
       return true;
     } catch (error) {
       await prepared.lifecycle.settleContextCompaction({

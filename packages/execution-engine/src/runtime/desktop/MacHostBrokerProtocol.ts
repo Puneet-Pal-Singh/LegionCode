@@ -84,6 +84,40 @@ export function macHostNumber(fields: ReadonlyMap<string, Buffer>, key: string):
   if (!/^(?:0|[1-9][0-9]{0,19})$/u.test(value)) throw new MacHostBrokerError("invalid_response", true);
   return BigInt(value);
 }
+
+/** Only for an authenticated, closed original command. Check all overlapping
+ * bytes against its already verified live prefix before appending the tail. */
+export function macHostCommandStream(fields: ReadonlyMap<string, Buffer>, channel: "stdout" | "stderr") {
+  const prefix = fields.get(channel);
+  if (!prefix || prefix.length > 32 * 1024) throw new MacHostBrokerError("command_output_invalid", true);
+  const packet = fields.get(channel + "Tail");
+  if (!packet) {
+    const partial = prefix.length === 32 * 1024 && macHostText(fields, "truncated", 5) === "true";
+    return {
+      bytes: prefix.length,
+      text: new TextDecoder().decode(prefix, { stream: true }) + (partial ? "\n[… broker output limit reached …]" : ""),
+    };
+  }
+  if (prefix.length !== 32 * 1024 || packet.length !== 8 + 16 * 1024 ||
+      macHostText(fields, "truncated", 5) !== "true")
+    throw new MacHostBrokerError("command_tail_invalid", true);
+  const bytes = Number(packet.readBigUInt64BE());
+  if (!Number.isSafeInteger(bytes) || bytes <= prefix.length)
+    throw new MacHostBrokerError("command_byte_count_invalid", true);
+  const tail = packet.subarray(8);
+  const overlap = prefix.length + tail.length - bytes;
+  if (overlap >= 0) {
+    if (!prefix.subarray(prefix.length - overlap).equals(tail.subarray(0, overlap)))
+      throw new MacHostBrokerError("command_tail_prefix_changed", true);
+    return { bytes, text: Buffer.concat([prefix, tail.subarray(overlap)]).toString("utf8") };
+  }
+  let start = 0;
+  while (start < tail.length && (tail[start]! & 0xc0) === 0x80) start++;
+  return {
+    bytes,
+    text: new TextDecoder().decode(prefix, { stream: true }) + "\n[… output omitted …]\n" + tail.toString("utf8", start),
+  };
+}
 export function macHostScopeDigest(attempt: LocalTurnAttemptIdentity): string {
   const hash = createHash("sha256");
   for (const key of ["workspaceId", "threadId", "runId", "turnId", "runAttemptId"] as const) hash.update(attempt[key]).update("\0");

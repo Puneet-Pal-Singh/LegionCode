@@ -1,3 +1,4 @@
+import { pullRequestReadiness, readinessQuery } from "./PullRequestReadiness";
 import { z } from "zod";
 import type { Sandbox } from "../ports/Sandbox";
 import type { IPlugin, LogCallback, PluginResult } from "../interfaces/types";
@@ -32,6 +33,7 @@ const GitHubPayloadSchema = z.object({
   mergedLimit: z.number().int().min(1).max(20).optional(),
   page: z.number().int().min(1).max(PULL_REQUEST_MAX_PAGES).optional(),
   perPage: z.number().int().min(1).max(100).optional(),
+  bodyOffset: z.number().int().min(0).max(1_000_000).optional(),
   fileOffset: z.number().int().min(0).max(299).optional(),
   fileLimit: z.number().int().min(1).max(100).optional(),
   fileName: z.string().min(1).max(1_000).optional(),
@@ -45,10 +47,6 @@ const GitHubPayloadSchema = z.object({
 });
 
 type GitHubPayload = z.infer<typeof GitHubPayloadSchema>;
-
-interface GitHubRequestInit {
-  method?: "GET";
-}
 
 export class GitHubPlugin implements IPlugin {
   name = "github";
@@ -410,12 +408,23 @@ export class GitHubPlugin implements IPlugin {
       };
     }
 
+    const page = payload.page ?? 1;
+    const perPage = 20;
+    const readiness = page === 1
+      ? await this.requestGitHub<unknown>(token, "/graphql", {
+          query: readinessQuery,
+          variables: { owner: payload.owner, repo: payload.repo, number },
+        }).then(
+          (data) => pullRequestReadiness(data, headSha, readString(toRecord(pr.base)?.sha)),
+          () => ({ coverage: "Review and required context data unavailable. Verify separately." }),
+        )
+      : undefined;
     const checks = await this.requestGitHub<{
       total_count?: unknown;
       check_runs?: unknown;
     }>(
       token,
-      `/repos/${payload.owner}/${payload.repo}/commits/${headSha}/check-runs`,
+      `/repos/${payload.owner}/${payload.repo}/commits/${headSha}/check-runs?per_page=${perPage}&page=${page}`,
     );
 
     const checkRuns = Array.isArray(checks.check_runs)
@@ -433,11 +442,21 @@ export class GitHubPlugin implements IPlugin {
           }))
       : [];
 
+    const hasMore = typeof checks.total_count === "number"
+      ? page * perPage < checks.total_count
+      : checkRuns.length === perPage;
     return {
       success: true,
       output: JSON.stringify({
         pullRequestNumber: number,
         headSha,
+        baseSha: readString(toRecord(pr.base)?.sha),
+        page,
+        nextPage: hasMore && page < 20 ? page + 1 : null,
+        truncated: hasMore,
+        readiness,
+        coverage: "Check runs for this head. See page one for required contexts and review state. Missing required checks can still block merging.",
+
         totalCount:
           typeof checks.total_count === "number"
             ? checks.total_count
@@ -529,6 +548,10 @@ export class GitHubPlugin implements IPlugin {
       output: JSON.stringify({
         number: readNumber(issue.number),
         title: readString(issue.title),
+        ...issueBodyPage(issue.body, payload.bodyOffset ?? 0),
+        stateReason: readString(issue.state_reason),
+        closedAt: readString(issue.closed_at),
+        commentCount: readNumber(issue.comments),
         state: readString(issue.state),
         htmlUrl: readString(issue.html_url),
         author: readString((toRecord(issue.user) ?? {}).login),
@@ -553,6 +576,18 @@ export class GitHubPlugin implements IPlugin {
       token,
       `/repos/${payload.owner}/${payload.repo}/actions/runs/${actionsRunId}`,
     );
+    const attempt = readNumber(run.run_attempt);
+    // A retry can start between requests. Never combine evidence from
+    // different attempts, or expose names of private runners.
+    const inspectJobs = attempt && Number.isSafeInteger(attempt) && attempt > 0 &&
+      run.conclusion !== "success";
+    const jobs = inspectJobs
+      ? await this.requestGitHub<unknown>(
+          token,
+          `/repos/${payload.owner}/${payload.repo}/actions/runs/${actionsRunId}/attempts/${attempt}/jobs?per_page=25`,
+        ).then((data) => jobEvidence(data, actionsRunId, attempt, readString(run.head_sha)),
+          () => ({ coverage: "Job evidence unavailable. Runner assignment is unknown." }))
+      : undefined;
 
     return {
       success: true,
@@ -566,6 +601,8 @@ export class GitHubPlugin implements IPlugin {
         headBranch: readString(run.head_branch),
         headSha: readString(run.head_sha),
         runNumber: readNumber(run.run_number),
+        attempt,
+        jobs,
         createdAt: readString(run.created_at),
         updatedAt: readString(run.updated_at),
       }),
@@ -614,7 +651,7 @@ export class GitHubPlugin implements IPlugin {
   private async requestGitHub<T>(
     token: string,
     path: string,
-    init: GitHubRequestInit = {},
+    graph?: { query: typeof readinessQuery; variables: { owner: string; repo: string; number: number } },
   ): Promise<T> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
@@ -623,9 +660,12 @@ export class GitHubPlugin implements IPlugin {
     let response: Response;
     try {
       response = await fetch(`https://api.github.com${path}`, {
-        method: init.method ?? "GET",
+        method: graph ? "POST" : "GET",
+        redirect: "error",
+        ...(graph && { body: JSON.stringify(graph) }),
         signal: controller.signal,
         headers: {
+          ...(graph && { "Content-Type": "application/json" }),
           Authorization: `Bearer ${token}`,
           Accept: "application/vnd.github+json",
           "User-Agent": "LegionCode-GitHub-Connector/0.1.0",
@@ -663,7 +703,6 @@ export class GitHubPlugin implements IPlugin {
   private async requestGitHubText(
     token: string,
     path: string,
-    init: GitHubRequestInit = {},
   ): Promise<string> {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
@@ -672,7 +711,7 @@ export class GitHubPlugin implements IPlugin {
     let response: Response;
     try {
       response = await fetch(`https://api.github.com${path}`, {
-        method: init.method ?? "GET",
+        method: "GET",
         signal: controller.signal,
         headers: {
           Authorization: `Bearer ${token}`,
@@ -725,6 +764,27 @@ export class GitHubPlugin implements IPlugin {
   }
 }
 
+// Preserve whitespace and never split a Unicode code point. Count JSON
+// escaping as part of the gateway budget, leaving room for issue metadata.
+function issueBodyPage(value: unknown, bodyOffset: number) {
+  const text = typeof value === "string" ? value : "";
+  if (bodyOffset > text.length || /[\uDC00-\uDFFF]/u.test(text.charAt(bodyOffset))) {
+    throw new Error("Invalid issue body offset. Read the issue from the beginning.");
+  }
+  let end = bodyOffset;
+  let remaining = 12_000;
+  for (const character of text.slice(bodyOffset)) {
+    remaining -= Buffer.byteLength(JSON.stringify(character)) - 2;
+    if (remaining < 0) break;
+    end += character.length;
+  }
+  return {
+    body: text.slice(bodyOffset, end),
+    bodyOffset,
+    nextBodyOffset: end < text.length ? end : null,
+  };
+}
+
 function validateRepositorySegments(owner: string, repo: string): void {
   if (!SAFE_SEGMENT_REGEX.test(owner)) {
     throw new Error("GitHub owner contains unsupported characters.");
@@ -739,6 +799,33 @@ function requireNumber(value: number | undefined, label: string): number {
     throw new Error(`${label} must be a positive integer.`);
   }
   return value;
+}
+
+function jobEvidence(data: unknown, run: number, attempt: number, head?: string) {
+  const response = toRecord(data);
+  const entries = response?.jobs;
+  const count = readNumber(response?.total_count);
+  const unavailable = { coverage: "Incomplete job data. Runner assignment is unknown." };
+  if (!head || !Array.isArray(entries) || entries.length > 25 ||
+      count === undefined || count < entries.length) return unavailable;
+  const items = [];
+  for (const item of entries) {
+    const job = toRecord(item);
+    if (!job || job.run_id !== run || job.head_sha !== head ||
+        (job.run_attempt !== undefined && job.run_attempt !== attempt)) return unavailable;
+    const runner = readNumber(job.runner_id);
+    items.push({
+      id: readNumber(job.id),
+      name: readString(job.name)?.slice(0, 160),
+      status: readString(job.status),
+      conclusion: readString(job.conclusion),
+      runnerAssigned: runner && runner > 0 ? true : job.status === "queued" && job.runner_id === null ? false : null,
+      createdAt: readString(job.created_at),
+      startedAt: readString(job.started_at),
+      completedAt: readString(job.completed_at),
+    });
+  }
+  return { items, totalCount: count, truncated: count > items.length };
 }
 
 function toRecord(value: unknown): Record<string, unknown> | null {
@@ -790,6 +877,7 @@ function mapPullRequestMetadata(pr: Record<string, unknown>) {
     headSha: readString(head.sha),
     headRepository: readString((toRecord(head.repo) ?? {}).full_name),
     baseRef: readString(base.ref),
+    baseSha: readString(base.sha),
     baseRepository: readString((toRecord(base.repo) ?? {}).full_name),
     author: readString((toRecord(pr.user) ?? {}).login),
     body: readString(pr.body),

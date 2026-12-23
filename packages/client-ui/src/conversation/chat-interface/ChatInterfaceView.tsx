@@ -1,3 +1,5 @@
+import { useThreadNavigation } from "../../navigation/ThreadNavigation.js";
+import { hasDeliveredAnswer } from "../workflow/workflowPresentation.js";
 import { useSummaryConversation } from "../../workspace/SummaryContent.js";
 import { HandoffHistory, readHandoffHistory } from "../../harness/handoffHistory.js";
 import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
@@ -11,9 +13,10 @@ import type { ChatMessageProps } from "../ChatMessage.js";
 import type { ChatMessageMetadata } from "../chat-message/types.js";
 
 import { conversationDateMarkers } from "./conversationDateMarkers.js";
-import { Fragment, forwardRef, useEffect, useMemo, type ReactNode } from "react";
+import { Fragment, forwardRef, useEffect, useMemo, useState, type ReactNode } from "react";
 import { warmMarkdown } from "../../DeferredMarkdown.js";
 import {
+  ConversationNoticeMarker,
   ConversationTimeMarker,
   ConversationTerminalMarker,
 } from "../workflow/ConversationMarker.js";
@@ -29,6 +32,7 @@ import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { EditArtifactIdentity } from "@repo/shared-types";
 import type { LifecycleProjection } from "@legioncode/sdk";
 import { buildLifecycleTerminalViewModel } from "./LifecycleTerminalViewModel.js";
+import { workspaceSnapshotNotice } from "./workspace-snapshot-status.js";
 import {
   useCompletedTurnReview,
   type CompletedTurnReview,
@@ -38,10 +42,9 @@ import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
-import { WorkflowTimeline } from "../workflow/WorkflowTimeline.js";
 import { WorkflowImageRow } from "../workflow/WorkflowImageRow.js";
-import { groupToolActivity, lifecyclePhaseLabel } from "@legioncode/sdk";
-import { CanonicalWorkflowSurface } from "../workflow/CanonicalWorkflowSurface.js";
+import { lifecyclePhaseLabel } from "@legioncode/sdk";
+import { CanonicalWorkflowSurface, type TurnDisclosure } from "../workflow/CanonicalWorkflowSurface.js";
 import { PendingWorkflowSurface } from "../workflow/PendingWorkflowSurface.js";
 import {
   resolveChangedFilesSummary,
@@ -53,6 +56,7 @@ import { ChevronDown, Cloud, Folder } from "lucide-react";
 
 export interface ChatInterfaceViewProps {
   summaryActive?: boolean;
+  sidebarChatId?: string;
   workspaceId: string | null;
   threadId: string | null;
   runAttemptId: string | null;
@@ -78,6 +82,9 @@ export interface ChatInterfaceViewProps {
     onRetry: () => void;
   } | null;
   canStopPendingTurn?: boolean;
+  composerShowsResumeNotice?: boolean;
+  /** Local-only output. It never becomes part of the saved or shared transcript. */
+  renderTurnSupplement?: (projection: LifecycleProjection) => ReactNode;
   renderComposer: (layout: "docked" | "hero") => ReactNode;
   debugPanel?: ReactNode;
   resolveHydratedImageSource: ChatMessageProps["resolveHydratedImageSource"];
@@ -141,6 +148,20 @@ export const ChatInterfaceView = forwardRef<
     return () => hydrationStatus === "readable" || hydrationStatus === "partial"
       ? readHandoffHistory(chatEntries) : [];
   }, [props.chatEntries, props.hydrationStatus]);
+  const navigation = useThreadNavigation();
+  const { sidebarChatId, hydrationStatus, chatEntries } = props;
+  useEffect(() => {
+    if (!navigation || !sidebarChatId || hydrationStatus === "loading") return;
+    const replies = navigation.replies;
+    replies.delete(sidebarChatId);
+    if (hydrationStatus !== "readable" && hydrationStatus !== "partial") return;
+    const last = chatEntries.at(-1);
+    if (!last) return;
+    const answer = readHandoffHistory([last]).find(message => message.role === "assistant");
+    if (!answer) return;
+    if (replies.size >= 64) replies.delete(replies.keys().next().value!);
+    replies.set(sidebarChatId, answer.text.trim().slice(0, 240).replace(/\s+/gu, " "));
+  }, [navigation, sidebarChatId, hydrationStatus, chatEntries]);
   const preparingTranscript = props.hydrationStatus === "loading" || props.canStopPendingTurn;
   useEffect(() => {
     if (preparingTranscript) warmMarkdown();
@@ -242,6 +263,25 @@ export const ChatInterfaceView = forwardRef<
 
 function Transcript(props: ChatInterfaceViewProps) {
   const showTimeMarkers = useDevicePreference("showTimeMarkers");
+  const expandWorkflow = useDevicePreference("expandWorkflow");
+  const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  // A steer inserts a message inside a turn. Every slice shares the original
+  // turn's control. A queued prompt accepted as a new turn gets its own.
+  const disclosure = useMemo(() => {
+    // Reuse controls for settled slices without retaining old live projections.
+    const controls = new WeakMap<LifecycleProjection, { head: TurnDisclosure; tail: TurnDisclosure }>();
+    return (projection: LifecycleProjection, first: boolean) => {
+      let pair = controls.get(projection);
+      if (!pair) {
+        const { turnId } = projection;
+        const expanded = overrides.get(turnId) ?? expandWorkflow;
+        const onToggle = () => setOverrides(current => new Map(current).set(turnId, !expanded));
+        pair = { head: { first: true, expanded, onToggle }, tail: { first: false, expanded, onToggle } };
+        controls.set(projection, pair);
+      }
+      return first ? pair.head : pair.tail;
+    };
+  }, [overrides, expandWorkflow]);
   const dateMarkers = useMemo(
     () => showTimeMarkers ? conversationDateMarkers(props.chatEntries) : null,
     [showTimeMarkers, props.chatEntries],
@@ -253,6 +293,7 @@ function Transcript(props: ChatInterfaceViewProps) {
           return (
             <TurnWorkflowEntry
               key={entry.key}
+              turnDisclosure={entry.activityStart === undefined ? undefined : disclosure(entry.projection, false)}
               entry={entry}
               props={props}
             />
@@ -262,11 +303,12 @@ function Transcript(props: ChatInterfaceViewProps) {
         const changes = resolveMessageChangedFilesSummary(props, entry.message.id);
         return (
           <Fragment key={entry.message.id}>
-            {entry.precedingActivity ? (
-              <WorkflowTimeline
-                segments={groupToolActivity(entry.precedingActivity, entry.projection?.turnDiff)}
-                turnDiff={entry.projection?.turnDiff ?? null}
-                showThinkingState={false}
+            {entry.precedingActivity && entry.projection ? (
+              <CanonicalWorkflowSurface
+                projection={entry.projection}
+                turnDisclosure={disclosure(entry.projection, Boolean(entry.firstActivitySlice))}
+                precedingActivity={entry.precedingActivity}
+                live={false}
                 onArtifactOpen={props.onArtifactOpen}
               />
             ) : null}
@@ -278,7 +320,7 @@ function Transcript(props: ChatInterfaceViewProps) {
               loadArtifactContent={hasArtifacts ? props.loadArtifactContent : undefined}
               message={entry.message}
               metadata={props.messageMetadataById[entry.message.id]}
-              onArtifactOpen={hasArtifacts ? props.onArtifactOpen : undefined}
+              onArtifactOpen={entry.message.role === "assistant" ? props.onArtifactOpen : undefined}
               onReviewOpen={changes ? props.onReviewOpen : undefined}
               changedFilesSummary={changes}
               hookAudits={entry.projection?.hookAudits}
@@ -344,7 +386,9 @@ function resolveUserMessageEdit(
 function TurnWorkflowEntry({
   entry,
   props,
+  turnDisclosure,
 }: {
+  turnDisclosure?: TurnDisclosure;
   entry: Extract<ChatInterfaceEntry, { kind: "workflow" }>;
   props: ChatInterfaceViewProps;
 }) {
@@ -354,6 +398,9 @@ function TurnWorkflowEntry({
     : null;
   const isCurrentTurn = props.lifecycleProjection?.turnId === turnId;
   const terminal = entry.projection.terminal;
+  // Web can already expose the current interruption next to its resume control.
+  const snapshotNotice = isCurrentTurn && props.composerShowsResumeNotice && terminal?.state === "interrupted"
+    ? null : workspaceSnapshotNotice(entry.projection);
   const terminalViewModel = useMemo(
     () => buildLifecycleTerminalViewModel(entry.projection),
     [entry.projection],
@@ -384,11 +431,6 @@ function TurnWorkflowEntry({
       }
       className="space-y-3"
     >
-      {entry.historyStatus === "revised" ? (
-        <span className="text-[10px] font-medium uppercase tracking-wide text-zinc-500">
-          Earlier workflow · revised
-        </span>
-      ) : null}
       {entry.workflowHistory?.length ? (
         <div
           aria-label={`Earlier workflow activity (${entry.workflowHistory.length} attempts)`}
@@ -419,6 +461,7 @@ function TurnWorkflowEntry({
         live={(isCurrentTurn || props.outgoingMessage?.stream === entry.projection) &&
           !props.lifecycleProjection?.recovery && props.continuation?.status !== "stopped"}
         activityStart={entry.activityStart}
+        turnDisclosure={turnDisclosure}
         imageActivity={entry.processedAttachmentInput && (
           <WorkflowImageRow
             message={entry.processedAttachmentInput}
@@ -463,6 +506,8 @@ function TurnWorkflowEntry({
             hookAudits={entry.projection.hookAudits}
             metadata={metadata}
           />
+          {props.renderTurnSupplement?.(entry.projection)}
+          {snapshotNotice ? <ConversationNoticeMarker message={snapshotNotice} /> : null}
         </div>
       ) : null}
     </section>
@@ -530,9 +575,14 @@ function TerminalMessage(
   };
 
   if (terminal.state !== "completed") {
+    // Keep specific recovery information even when an answer was delivered.
+    const redundant = hasDeliveredAnswer(props.projection) && (
+      terminal.content.trim() === "The request could not be completed." ||
+      terminal.content.trim() === props.projection.assistantText.trim()
+    );
     return (
       <>
-        {terminal.state !== "interrupted" ? (
+        {terminal.state !== "interrupted" && !redundant ? (
           <ConversationTerminalMarker interrupted={false} content={terminal.content} />
         ) : null}
         {!props.projection.assistantText.trim() && props.hookAudits.length > 0 ? (
@@ -552,6 +602,7 @@ function TerminalMessage(
   return (
     <ChatMessage
       message={message}
+      onArtifactOpen={props.onArtifactOpen}
       changedFilesSummary={
         props.projection.workspaceSnapshotState === "unavailable"
           ? undefined

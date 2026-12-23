@@ -5,7 +5,7 @@ import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
 import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
 import type { CloudInspection, CloudInspectionResult } from "@repo/platform-protocol";
-import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass } from "./SummaryRows.js";
+import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, summarySectionsClass } from "./SummaryRows.js";
 import { CloudDesktop } from "./CloudDesktop.js";
 
 const ChangesReview = lazy(() => import("./CloudChangesReview.js"));
@@ -110,7 +110,7 @@ export function InspectionMenu({ close, children, branch }: {
   if (!controller) return null;
   const repos = data?.repositories.length ? data.repositories : controller.preview ? [] : [controller.repository];
   const row = summaryRowClass + " " + summaryActionClass;
-  return <div className="space-y-4 p-2 [&_section>button]:min-h-9 [&_section>button]:gap-3">
+  return <div className={summarySectionsClass}>
     {repos.length > 0 && <section>
       <SectionHeading>Changes</SectionHeading>
       {repos.map((fullName, index) => {

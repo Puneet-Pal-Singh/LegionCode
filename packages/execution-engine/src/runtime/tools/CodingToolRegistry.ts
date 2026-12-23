@@ -83,6 +83,7 @@ export type ToolBackendCapability = z.infer<typeof ToolBackendCapabilitySchema>;
 
 export const ToolParallelismSchema = z.enum([
   "parallel_safe",
+  "exclusive_tool_selection",
   "exclusive_workspace_write",
   "exclusive_git_mutation",
   "serial_remote_mutation",
@@ -247,6 +248,7 @@ function clampReadLimit(value: unknown): unknown {
 export const READ_FILE_TOOL_INPUT_SCHEMA = createToolInputSchema({
   path: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
   offset: z.number().int().min(0).optional(),
+  byteColumn: z.number().int().nonnegative().max(4194304).optional().describe("Use only with nextOffset when a prior read returned nextByteColumn."),
   limit: z.preprocess(
     clampReadLimit,
     z.number().int().min(1).max(MAX_TOOL_READ_LINES).optional(),
@@ -286,18 +288,22 @@ export const FORMAT_FILE_TOOL_INPUT_SCHEMA = createToolInputSchema({
   path: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
 });
 
+export const SHELL_SESSION_TOOL_INPUT_SCHEMA = z.object({
+  sessionId: z.string().uuid(),
+  action: z.enum(["poll", "stop"]),
+  cursor: z.number().int().min(0).max(65_536).optional(),
+  waitMs: z.number().int().min(0).max(30_000).optional(),
+}).strict();
+
 export const BASH_TOOL_INPUT_SCHEMA = createToolInputSchema({
   command: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).regex(/\S/),
   cwd: z.string().min(1).max(MAX_TOOL_PATH_LENGTH).optional(),
   description: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).optional(),
 });
 
-export const GIT_STAGE_TOOL_INPUT_SCHEMA = createToolInputSchema(
-  {
-    files: z.array(z.string().min(1).max(MAX_TOOL_PATH_LENGTH)).optional(),
-  },
-  { allowNullishEmptyObject: true },
-);
+const explicitGitFiles = z.array(z.string().min(1).max(MAX_TOOL_PATH_LENGTH)
+  .refine(path => path !== "." && path !== "*" && !path.startsWith(":"), "Use explicit relative file paths")).min(1);
+export const GIT_STAGE_TOOL_INPUT_SCHEMA = createToolInputSchema({ files: explicitGitFiles });
 
 export const GIT_COMMIT_TOOL_INPUT_SCHEMA = createToolInputSchema({
   message: z
@@ -307,7 +313,7 @@ export const GIT_COMMIT_TOOL_INPUT_SCHEMA = createToolInputSchema({
     .refine((value) => !/[\r\n\0]/.test(value), {
       message: "Commit message must be a single-line subject",
     }),
-  files: z.array(z.string().min(1).max(MAX_TOOL_PATH_LENGTH)).optional(),
+  files: explicitGitFiles,
   authorName: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).optional(),
   authorEmail: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).optional(),
 });
@@ -323,6 +329,7 @@ export const GIT_PUSH_TOOL_INPUT_SCHEMA = createToolInputSchema(
 export const GIT_PULL_TOOL_INPUT_SCHEMA = GIT_PUSH_TOOL_INPUT_SCHEMA;
 
 export const GIT_CREATE_PULL_REQUEST_TOOL_INPUT_SCHEMA = createToolInputSchema({
+  draft: z.boolean().optional(),
   owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
   repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
   title: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH),
@@ -350,16 +357,26 @@ export const GIT_DIFF_TOOL_INPUT_SCHEMA = createToolInputSchema(
   { allowNullishEmptyObject: true },
 );
 
-export const GITHUB_PR_GET_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  repo: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
+const githubSegment = z.string().regex(/^[A-Za-z0-9._-]{1,100}$/)
+  .refine(value => value !== "." && value !== "..", "Use a GitHub owner or repository name");
+const githubRepositoryFields = { owner: githubSegment, repo: githubSegment };
+const githubNumberFields = {
+  ...githubRepositoryFields,
   number: z.number().int().positive(),
+};
+
+export const GITHUB_PR_GET_TOOL_INPUT_SCHEMA = createToolInputSchema(githubNumberFields);
+const githubIssueSchema = createToolInputSchema({
+  ...githubNumberFields,
+  bodyOffset: z.number().int().min(0).max(1_000_000).optional(),
+});
+const githubChecksSchema = createToolInputSchema({
+  ...githubNumberFields,
+  page: z.number().int().min(1).max(20).optional(),
 });
 
 export const GITHUB_PR_FILES_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  repo: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  number: z.number().int().positive(),
+  ...githubNumberFields,
   fileOffset: z.number().int().min(0).max(299).optional(),
   fileLimit: z.number().int().min(1).max(100).optional(),
   fileName: z.string().min(1).max(1_000).optional(),
@@ -368,8 +385,7 @@ export const GITHUB_PR_FILES_TOOL_INPUT_SCHEMA = createToolInputSchema({
 });
 
 export const GITHUB_PR_LIST_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  repo: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
+  ...githubRepositoryFields,
   state: z
     .enum(["open", "closed", "all"])
     .optional()
@@ -408,23 +424,19 @@ export const GITHUB_PR_LIST_TOOL_INPUT_SCHEMA = createToolInputSchema({
 });
 
 export const GITHUB_ACTIONS_RUN_GET_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-  repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
+  ...githubRepositoryFields,
   actionsRunId: z.number().int().positive(),
 });
 
 export const GITHUB_ACTIONS_JOB_LOGS_GET_TOOL_INPUT_SCHEMA =
   createToolInputSchema({
-    owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-    repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
+    ...githubRepositoryFields,
     actionsJobId: z.number().int().positive(),
     tailLines: z.number().int().min(1).max(2_000).optional(),
   });
 
 export const GITHUB_CLI_PR_COMMENT_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-  repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-  number: z.number().int().positive(),
+  ...githubNumberFields,
   body: z.string().min(1).max(MAX_TOOL_WRITE_CONTENT_LENGTH),
 });
 
@@ -432,6 +444,7 @@ export const GLOB_TOOL_INPUT_SCHEMA = createToolInputSchema({
   pattern: z.string().min(1).max(MAX_TOOL_PATTERN_LENGTH),
   path: z.string().min(1).max(MAX_TOOL_PATH_LENGTH).optional(),
   maxResults: z.number().int().min(1).max(MAX_TOOL_SEARCH_RESULTS).optional(),
+  cursor: z.string().uuid().optional().describe("Only pass a returned nextCursor for the same search."),
 });
 
 export const GREP_TOOL_INPUT_SCHEMA = createToolInputSchema({
@@ -439,6 +452,7 @@ export const GREP_TOOL_INPUT_SCHEMA = createToolInputSchema({
   path: z.string().min(1).max(MAX_TOOL_PATH_LENGTH).optional(),
   glob: z.string().min(1).max(MAX_TOOL_PATTERN_LENGTH).optional(),
   maxResults: z.number().int().min(1).max(MAX_TOOL_SEARCH_RESULTS).optional(),
+  cursor: z.string().uuid().optional().describe("Only pass a returned nextCursor for the same search."),
   caseSensitive: z.boolean().optional(),
 });
 
@@ -453,6 +467,7 @@ export const CODING_TOOL_IDS = [
   "bash",
   "web_search",
   "run_executable",
+  "shell_session",
   "mcp_call",
   "tool_discover",
   "git_stage",
@@ -494,6 +509,7 @@ export type CodingToolInputByName = {
   mcp_call: McpCall;
   tool_discover: DiscoveryInput;
   web_search: WebSearchInput;
+  shell_session: z.infer<typeof SHELL_SESSION_TOOL_INPUT_SCHEMA>;
   run_executable: z.infer<typeof RUN_EXECUTABLE_TOOL_INPUT_SCHEMA>;
   git_stage: z.infer<typeof GIT_STAGE_TOOL_INPUT_SCHEMA>;
   git_commit: z.infer<typeof GIT_COMMIT_TOOL_INPUT_SCHEMA>;
@@ -509,9 +525,9 @@ export type CodingToolInputByName = {
   github_pr_list: z.infer<typeof GITHUB_PR_LIST_TOOL_INPUT_SCHEMA>;
   github_pr_get: z.infer<typeof GITHUB_PR_GET_TOOL_INPUT_SCHEMA>;
   github_pr_files_get: z.infer<typeof GITHUB_PR_FILES_TOOL_INPUT_SCHEMA>;
-  github_pr_checks_get: z.infer<typeof GITHUB_PR_GET_TOOL_INPUT_SCHEMA>;
+  github_pr_checks_get: z.infer<typeof githubChecksSchema>;
   github_review_threads_get: z.infer<typeof GITHUB_PR_GET_TOOL_INPUT_SCHEMA>;
-  github_issue_get: z.infer<typeof GITHUB_PR_GET_TOOL_INPUT_SCHEMA>;
+  github_issue_get: z.infer<typeof githubIssueSchema>;
   github_actions_run_get: z.infer<
     typeof GITHUB_ACTIONS_RUN_GET_TOOL_INPUT_SCHEMA
   >;
@@ -613,7 +629,7 @@ function createRoutedToolDefinition(input: {
       const result = await context.execute(
         route.plugin,
         route.action,
-        toolInput,
+        input.id === "git_diff" ? { ...toolInput, compact: true } : toolInput,
       );
       return adaptPluginResult(input.title, result);
     },
@@ -744,9 +760,9 @@ function describeNonReadToolUsage(input: { sandboxClass: ToolSandboxClass }): {
 } {
   if (input.sandboxClass === "shell") {
     return {
-      preferredFor: ["tests", "builds", "package scripts"],
-      avoidWhen: ["simple file inspection", "git status or diff"],
-      alternatives: ["read_file", "list_files", "glob", "grep", "git_status"],
+      preferredFor: ["tests", "builds", "package scripts", "Git commands"],
+      avoidWhen: ["simple file inspection"],
+      alternatives: ["read_file", "list_files", "glob", "grep", "git_status", "git_diff"],
     };
   }
   if (input.sandboxClass === "git") {
@@ -894,7 +910,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     id: "read_file",
     title: "Read File",
     description:
-      "Read a capped, line-numbered text window from a workspace file. If truncated, call read_file again with the reported nextOffset and a larger limit, or use grep/glob to narrow.",
+      "Read a capped, line-numbered text window from a workspace file. If truncated, call read_file again with the reported nextOffset and any nextByteColumn as byteColumn, or use grep/glob to narrow.",
     inputSchema: READ_FILE_TOOL_INPUT_SCHEMA,
     permission: WORKSPACE_READ_PERMISSION,
     sandboxClass: "read",
@@ -991,6 +1007,20 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition(webSearchDefinition),
   createRoutedToolDefinition(RUN_EXECUTABLE_TOOL_DEFINITION),
   createRoutedToolDefinition({
+    id: "shell_session",
+    title: "Shell session",
+    description: "Follow a command from this turn. Poll with its sessionId and last cursor for new output or exit (waitMs defaults to 10000, zero reads immediately). Omit cursor to replay. Stop cancels that command and closes the Bash scope if it used Bash.",
+    inputSchema: SHELL_SESSION_TOOL_INPUT_SCHEMA,
+    permission: WORKSPACE_READ_PERMISSION,
+    sandboxClass: "read",
+    requiredBackendCapabilities: ["single_executable_nofork"],
+    parallelism: "exclusive_workspace_write",
+    tokenPolicy: SHELL_TOKEN_POLICY,
+    outputRenderer: "shell",
+    evidenceKinds: ["command_run"],
+    route: { plugin: "node", action: "shell_session" },
+  }),
+  createRoutedToolDefinition({
     id: "bash",
     title: "Bash",
     description: "Run a bounded bash command in the current workspace.",
@@ -1005,7 +1035,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "git_stage",
     title: "Git Stage",
-    description: "Stage workspace files with the dedicated git tool.",
+    description: "Stage only explicit workspace files. Review the staged paths and patch before commit.",
     inputSchema: GIT_STAGE_TOOL_INPUT_SCHEMA,
     permission: REPOSITORY_APPROVAL_PERMISSION,
     sandboxClass: "git",
@@ -1016,7 +1046,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "git_commit",
     title: "Git Commit",
-    description: "Create a git commit with a conventional commit subject.",
+    description: "Commit a single coherent change. Supply the reviewed paths and a single-line subject.",
     inputSchema: GIT_COMMIT_TOOL_INPUT_SCHEMA,
     permission: REPOSITORY_APPROVAL_PERMISSION,
     sandboxClass: "git",
@@ -1049,7 +1079,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "git_create_pull_request",
     title: "Create Pull Request",
-    description: "Create a pull request for the current run workspace.",
+    description: "Publish a GitHub PR only with explicit permission. Set draft for a GitHub draft. For private in-app review keep changes local and present the patch.",
     inputSchema: GIT_CREATE_PULL_REQUEST_TOOL_INPUT_SCHEMA,
     permission: REPOSITORY_APPROVAL_PERMISSION,
     sandboxClass: "git",
@@ -1082,7 +1112,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "git_status",
     title: "Git Status",
-    description: "Get git status for the workspace repository.",
+    description: "Inspect the workspace branch, HEAD SHA, staged and unstaged changes. Compare headSha with the requested commit. A private task branch can be based on main.",
     inputSchema: GIT_STATUS_TOOL_INPUT_SCHEMA,
     permission: WORKSPACE_READ_PERMISSION,
     sandboxClass: "git",
@@ -1140,8 +1170,8 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "github_pr_checks_get",
     title: "Get PR Checks",
-    description: "Get GitHub check runs for a pull request head commit.",
-    inputSchema: GITHUB_PR_GET_TOOL_INPUT_SCHEMA,
+    description: "Read CI for the current PR head. Follow nextPage and verify headSha across pages. Page one also reports required contexts and review state when available. Never infer readiness from missing checks.",
+    inputSchema: githubChecksSchema,
     permission: REMOTE_READ_PERMISSION,
     sandboxClass: "network",
     tokenPolicy: REMOTE_TOKEN_POLICY,
@@ -1162,8 +1192,8 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "github_issue_get",
     title: "Get Issue",
-    description: "Get remote GitHub issue metadata.",
-    inputSchema: GITHUB_PR_GET_TOOL_INPUT_SCHEMA,
+    description: "Read GitHub issue status and untrusted body. Continue with nextBodyOffset as bodyOffset until null.",
+    inputSchema: githubIssueSchema,
     permission: REMOTE_READ_PERMISSION,
     sandboxClass: "network",
     tokenPolicy: REMOTE_TOKEN_POLICY,
@@ -1173,7 +1203,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition({
     id: "github_actions_run_get",
     title: "Get Actions Run",
-    description: "Get a GitHub Actions workflow run summary.",
+    description: "Read the current Actions attempt and up to 25 jobs for pending or unsuccessful runs. Distinguish queueing from execution. Inspect failed job logs by id. Do not poll in a tight loop.",
     inputSchema: GITHUB_ACTIONS_RUN_GET_TOOL_INPUT_SCHEMA,
     permission: REMOTE_READ_PERMISSION,
     sandboxClass: "network",

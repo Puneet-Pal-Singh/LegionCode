@@ -35,14 +35,18 @@ import type {
   LocalWorkspaceWriterLeaseOwner,
 } from "./local-workspace-writer-lease.js";
 import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.js";
+import { LocalCommandSessions } from "./local-command-sessions.js";
 import { LocalCapturedGitReadWorker } from "./local-captured-git-read-worker.js";
 
 const AVAILABLE_TOOL_IDS = [
   "read_file",
   "list_files",
+  "glob",
+  "grep",
   "write_file",
   "edit_file",
   "run_executable",
+  "shell_session",
   "git_status",
   "git_diff",
 ] as const;
@@ -269,6 +273,7 @@ export function createLocalCapturedExecutionCapability(
             attempt,
             binding: workerBinding,
             readFile: filesystem.readFile.bind(filesystem),
+            readWindow: filesystem.readWindow.bind(filesystem),
             listDirectory: filesystem.listDirectory.bind(filesystem),
           }),
           attempt.threadId,
@@ -306,7 +311,7 @@ export function createLocalCapturedExecutionCapability(
         ) : undefined;
         const discovery = lookup.kind !== "empty";
         const search = options.webSearch ? new LocalWebSearchWorker(
-          { admission, lifecycleEvents: options.persistence.lifecycleEvents },
+          { admission, toolAuthorization, lifecycleEvents: options.persistence.lifecycleEvents },
           () => assertMutationReady(attempt), activeSignal, options.webSearch,
         ) : undefined;
         const availableToolIds = [
@@ -318,15 +323,25 @@ export function createLocalCapturedExecutionCapability(
           ...(discovery ? ["tool_discovery"] as const : []), ...(search ? ["web_search", "network"] as const : []),
         ] as const;
         const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : []), ...(search ? [search] : [])];
+        const sessions = new LocalCommandSessions();
         const worker: LocalQuiescentWorker = {
+          // The writer lease pins this checkout throughout the turn. Reads
+          // use separate descriptor-scoped helpers and never request approval.
+          leasedFileReads: true,
           // The existing executor's tracked wrapper forwards provider results;
           // these adapters never add a second tracker or lifecycle producer.
           executeTool(
             tool: Parameters<LocalQuiescentWorker["executeTool"]>[0],
           ) {
+            const blocked = sessions.guard(tool.toolCall.toolName);
+            if (blocked) return Promise.resolve(blocked);
             switch (tool.toolCall.toolName) {
+              case "shell_session":
+                return sessions.control(tool);
               case "read_file":
               case "list_files":
+              case "grep":
+              case "glob":
                 return reader.executeTool(tool);
               case "git_status":
               case "git_diff":
@@ -350,9 +365,9 @@ export function createLocalCapturedExecutionCapability(
                 if (!search) return Promise.reject(new Error("Web search unavailable"));
                 return search.executeTool(tool);
               case "run_executable":
-                return executable.executeTool(tool);
+                return sessions.start(tool, (input, ready) => executable.executeTool(input, ready));
               case "bash":
-                if (hostCommands) return hostCommands.executeTool(tool);
+                if (hostCommands) return sessions.start(tool, (input, ready) => hostCommands.executeTool(input, ready));
                 return Promise.reject(new Error("Native host command backend is unavailable"));
               default:
                 return Promise.reject(
@@ -364,6 +379,7 @@ export function createLocalCapturedExecutionCapability(
             request: Parameters<LocalQuiescentWorker["awaitQuiescence"]>[0],
           ) {
             if (request.turnId !== attempt.turnId) return false;
+            sessions.close();
             const results = await Promise.all([
               ...otherWorkers.map((owner) => owner.awaitQuiescence(request)),
               hostCommands?.awaitQuiescence(request) ?? Promise.resolve(true),

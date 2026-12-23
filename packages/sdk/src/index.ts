@@ -184,6 +184,7 @@ export {
   parseConversationHistoryPage,
   projectConversationHistoryMessages,
   readConversationHistory,
+  readConversationHistoryItems,
   type ConversationHistoryContentPart,
   type ConversationHistoryDisplayRecord,
   type ConversationHistoryPartKind,
@@ -348,6 +349,7 @@ export {
 } from "./workflow/approval-presentation.js";
 export {
   groupToolActivity,
+  isCollapsibleOperation,
   checkoutGitCommand,
   toolIntegrationName,
   buildSegmentTitle,

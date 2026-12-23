@@ -4,12 +4,14 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { constants as osConstants } from "node:os";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
+import { CommandStream } from "./CommandOutput.js";
 import {
   buildSingleProcessMacSandbox,
   SingleProcessMacCapabilityError,
 } from "./SingleProcessMacSandbox.js";
 import type { SingleExecutableProcessInput } from "./SingleExecutableProcess.js";
 import { gitConfigurationHome } from "./GitConfigurationHome.js";
+import { CommandScratchError, prepareCommandEnvironment, SYSTEM_PATH } from "./LocalCommandEnvironment.js";
 import { parseNativeGitMetadataIdentity } from "./NativeFilesystemBridge.js";
 
 const OUTPUT_BYTES = 64 * 1024;
@@ -45,6 +47,7 @@ function isWorkspaceReviewInventory(input: SingleExecutableProcessInput): boolea
 }
 
 type Receipt = {
+  preStart: boolean;
   pid: number;
   exitCode: number | null;
   signal: string | null;
@@ -388,6 +391,12 @@ export class GuardianProcess {
       }
     }
     input.signal.throwIfAborted();
+    let scratch: ReturnType<typeof prepareCommandEnvironment> | undefined;
+    try {
+      if (!privateGit) scratch = prepareCommandEnvironment(input.sandbox.filesystemRoot);
+    } catch (error) {
+      throw new CommandScratchError("setup", error);
+    }
     this.guardian = spawn(
       input.processHelperPath,
       [
@@ -413,17 +422,15 @@ export class GuardianProcess {
             ]
           : []),
         "--profile",
-        sandbox.profile,
+        scratch ? sandbox.profile + "\n" + scratch.profile : sandbox.profile,
         "--",
         input.executable,
         ...args,
       ],
       {
         detached: true,
-        env: {
-          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-          HOME: input.sandbox.filesystemRoot,
-          TMPDIR: input.sandbox.filesystemRoot,
+        env: scratch?.env ?? {
+          PATH: SYSTEM_PATH,
           LANG: "C.UTF-8",
           ...gitEnvironment,
         },
@@ -472,6 +479,11 @@ export class GuardianProcess {
     this.result = new Promise((resolve, reject) => {
       let stdout: Buffer = Buffer.alloc(0);
       let stderr: Buffer = Buffer.alloc(0);
+      // Private Git protocols require byte-exact data or explicit rejection.
+      const output = privateGit ? null : {
+        stdout: new CommandStream(OUTPUT_BYTES),
+        stderr: new CommandStream(OUTPUT_BYTES),
+      };
       const packChunks: Buffer[] = [];
       let packBytes = 0;
       let truncated = false;
@@ -479,6 +491,7 @@ export class GuardianProcess {
       let statusBytes = 0;
       let settled = false;
       let inputFailure: Error | undefined;
+      let progressFailed = false;
       let inputSettled = gitStdin === undefined;
       const rejectUncertain = (message: string, cause?: unknown) => {
         this.uncertain = true;
@@ -507,6 +520,17 @@ export class GuardianProcess {
           return;
         }
         settled = true;
+        // Never remove files while the process might still be running.
+        try {
+          scratch?.dispose();
+        } catch (error) {
+          reject(new CommandScratchError("cleanup", error));
+          return;
+        }
+        if (progressFailed) {
+          reject(new Error("Command output observer failed"));
+          return;
+        }
         if (inputFailure) {
           reject(
             new SingleProcessMacCapabilityError(
@@ -521,9 +545,14 @@ export class GuardianProcess {
         resolve({
           exitCode: this.receipt.exitCode,
           signal: this.receipt.signal,
-          stdout: input.exactGitStdout ? "" : stdout.toString("utf8"),
-          stderr: stderr.toString("utf8"),
-          truncated,
+          stdout: input.exactGitStdout ? "" : output?.stdout.text() ?? stdout.toString("utf8"),
+          stderr: output?.stderr.text() ?? stderr.toString("utf8"),
+          ...(output ? {
+            preStart: this.receipt.preStart,
+            stdoutBytes: output.stdout.bytes,
+            stderrBytes: output.stderr.bytes,
+          } : {}),
+          truncated: truncated || Boolean(output?.stdout.truncated || output?.stderr.truncated),
           timedOut: this.receipt.timedOut,
           outputClosed: false,
         });
@@ -537,6 +566,17 @@ export class GuardianProcess {
           : target;
       };
       stdoutStream.on("data", (chunk: Buffer) => {
+        if (output) {
+          output.stdout.append(chunk);
+          if (input.onStdout && !progressFailed) {
+            try { input.onStdout(chunk); }
+            catch {
+              progressFailed = true;
+              this.stop();
+            }
+          }
+          return;
+        }
         if (reviewedPack) {
           if (chunk.length > REVIEWED_PACK_BYTES - packBytes) {
             truncated = true;
@@ -550,6 +590,7 @@ export class GuardianProcess {
         stdout = append(stdout, chunk, stdoutLimit);
       });
       stderrStream.on("data", (chunk: Buffer) => {
+        if (output) return output.stderr.append(chunk);
         stderr = append(stderr, chunk, OUTPUT_BYTES);
       });
       status.on("data", (chunk: Buffer) => {
@@ -744,6 +785,7 @@ export class GuardianProcess {
       )
         throw new Error("Invalid guardian exit status");
       this.receipt = {
+        preStart,
         pid: record.pid,
         exitCode: record.exitCode,
         signal: null,
@@ -764,6 +806,7 @@ export class GuardianProcess {
     )?.[0];
     if (!signal) throw new Error("Unknown guardian terminal signal");
     this.receipt = {
+      preStart,
       pid: record.pid,
       exitCode: null,
       signal,

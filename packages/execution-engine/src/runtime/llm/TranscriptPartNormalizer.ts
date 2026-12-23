@@ -280,8 +280,11 @@ function buildTextPart(
 /** A text delta is not necessarily public. Hold any prefix which could
  * still become a quarantined opening, a tool payload, or a split tag.
  * Only the complete normalizer may resume after an ambiguous segment. */
-export function visibleStreamPrefix(raw: string): string {
-  const text = raw.split("<", 1)[0]!.replaceAll("\r\n", "\n").trim()
+export function visibleStreamPrefix(raw: string, typed = false): string {
+  // A comparison or JSX element on a native output channel is ordinary
+  // text. Hold back incomplete private markers until the next delta.
+  const prefix = typed ? beforePrivateMarker(raw) : raw.split("<", 1)[0]!;
+  const text = prefix.replaceAll("\r\n", "\n").trim()
     .replace(/[\uD800-\uDBFF]$/, "");
   if (!text || text.startsWith("{") || text.startsWith("[")) return "";
   const opening = text.toLowerCase().replace(/^[-*•]\s*/, "");
@@ -293,6 +296,19 @@ export function visibleStreamPrefix(raw: string): string {
   if (reserved.some(word => word.startsWith(opening) || opening.startsWith(word))) return "";
   const parts = parseLegacyProviderText(text);
   return parts.length === 1 && parts[0]?.kind === "visible_text" ? parts[0].text : "";
+}
+
+const privateTags = ["analysis", "thinking", "think", "reasoning", "internal"];
+const privateMarkers = [...privateTags, "tool_call", "tool", "function_call"].map(tag => "<" + tag);
+
+function beforePrivateMarker(raw: string): string {
+  const first = raw.search(/<(?:analysis|thinking|think|reasoning|internal|tool_call|tool|function_call)\b/iu);
+  if (first >= 0) return raw.slice(0, first);
+  const last = raw.lastIndexOf("<");
+  if (last >= 0 && privateMarkers.some(marker => marker.startsWith(raw.slice(last).toLowerCase()))) {
+    return raw.slice(0, last);
+  }
+  return raw;
 }
 
 function parseLegacyProviderText(
@@ -399,7 +415,7 @@ function parseTaggedSegments(
   text: string;
   reason?: string;
 }> {
-  const tags = ["analysis", "thinking", "reasoning", "internal"];
+  const tags = privateTags;
   const parts: Array<{
     kind: "visible_text" | "reasoning";
     text: string;
@@ -413,7 +429,11 @@ function parseTaggedSegments(
     if (visible) parts.push({ kind: "visible_text", text: visible });
     const close = `</${start.tag}>`;
     const end = text.toLowerCase().indexOf(close, start.end);
-    if (end < 0) return [];
+    if (end < 0) {
+      // A cancelled or truncated response can end inside a private tag.
+      parts.push({ kind: "reasoning", text: text.slice(start.index), reason: "legacy_provider_tag_quarantine" });
+      return parts;
+    }
     const reasoning = text.slice(start.end, end).trim();
     if (reasoning)
       parts.push({

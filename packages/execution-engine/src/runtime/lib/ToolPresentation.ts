@@ -150,6 +150,15 @@ const TOOL_PRESENTERS: Record<
     const target = `${server} / ${tool}`;
     return { description: `Call ${target}`, displayText: `Calling ${target}`, summary: `MCP · ${target}` };
   },
+  shell_session: (input) => {
+    const { action } = validateToolPresentationInput("shell_session", input);
+    const stop = action === "stop";
+    return {
+      description: stop ? "Stop command" : "Read command output",
+      displayText: stop ? "Stopping command" : "Checking command output",
+      summary: stop ? "Stop command" : "Command output",
+    };
+  },
   run_executable: (input) =>
     presentRunExecutable(
       validateToolPresentationInput("run_executable", input),
@@ -410,10 +419,11 @@ function presentGitPull(
 function presentGitCreatePullRequest(
   input: ToolPresentationInputByName["git_create_pull_request"],
 ): ToolPresentation {
+  const kind = input.draft ? "draft pull request" : "pull request";
   return {
-    description: `Create pull request ${input.title}`,
-    displayText: "Creating pull request",
-    summary: `Creating a pull request for ${input.owner}/${input.repo} with title "${input.title}".`,
+    description: `Create ${kind} ${input.title}`,
+    displayText: `Creating ${kind}`,
+    summary: `Creating a ${kind} for ${input.owner}/${input.repo} with title "${input.title}".`,
   };
 }
 

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { TurnDiffPayloadSchema, type TurnDiffPayload } from "./artifacts.js";
 import { EventSequenceSchema, type EventSequence } from "./common.js";
 import { ApprovalDecisionSchema } from "./events.js";
-import { LifecycleEventSchema, LifecycleOperationBackendSchema, type LifecycleEvent } from "./lifecycle.js";
+import { ApprovalGrantScopeSchema, LifecycleEventSchema, LifecycleOperationBackendSchema, type LifecycleEvent } from "./lifecycle.js";
 import { ApprovalIdSchema, EventIdSchema, TurnIdSchema, UserIdSchema, WorkspaceIdSchema, RunIdSchema, ThreadIdSchema, RunAttemptIdSchema } from "./ids.js";
 
 const MAX_LIFECYCLE_REPLAY_LIMIT = 1_000;
@@ -94,7 +94,7 @@ export const SubmitLifecycleApprovalRequestSchema = z.object({
   turnId: TurnIdSchema,
   approvalId: ApprovalIdSchema,
   decision: ApprovalDecisionSchema,
-  grantScope: z.enum(["once", "matching_in_chat"]).optional(),
+  grantScope: ApprovalGrantScopeSchema.or(z.literal("once")).optional(),
   decidedBy: UserIdSchema.nullable(),
   reason: z.string().min(1).max(2_000).nullable(),
   backend: LifecycleOperationBackendSchema.optional(),

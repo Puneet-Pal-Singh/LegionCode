@@ -263,10 +263,6 @@ function ChatInputBarView({
   const canSwitchToBuild = Boolean(onModeChange) &&
     (!availableModes || availableModes.includes("build"));
   useSummaryComposer(viewActive && !isHidden && (!isComposerActiveRun || onFollowUpSubmit) ? {
-    createOutput: () => {
-      onChange((input.trim() ? input + "\n" : "") + "Create an output file for ");
-      requestAnimationFrame(() => textareaRef.current?.focus());
-    },
     addSource: attachmentsAvailable ? () => imageInputRef.current?.click() : undefined,
   } : null);
   const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
@@ -596,8 +592,6 @@ function ChatInputBarView({
   const modelPicker = renderModelPicker && (!isHidden || controls?.dock) && (
     <ComposerSnapshot.Provider value={composerSnapshot}>
       <div className={controls?.dock ? "order-last flex min-w-0 items-center gap-1.5" : "contents"}>
-        {isComposerActiveRun && <span className="shrink-0 text-xs text-zinc-400"
-          title="The current turn keeps its original model.">Next turn</span>}
         {renderModelPicker(() => {
           if (!isComposerActiveRun) showSwitchWarning(IDLE_SWITCH_WARNING);
         })}

@@ -15,7 +15,7 @@ const DesktopHostedWorkspace = lazy(async () => ({
 /** Placement is a view choice. Mounted controllers retain their original request custody. */
 export function DesktopHost() {
   const account = useDesktopHostedAccount();
-  const { snapshot, busy, refresh, perform, error } = account;
+  const { snapshot, busy, perform, error } = account;
   const [provider, setProvider] = useState<"github" | "google" | null>(null);
   if (provider) return <BrowserSignIn provider={provider}
     reopen={() => void window.desktop.hostedAccount({ operation: "reopen-login" })}
@@ -26,7 +26,11 @@ export function DesktopHost() {
     <button onClick={() => void perform("disconnect")}>Retry sign-out</button>
   </section></main>;
   if (!snapshot?.account || !["signed_in", "offline"].includes(snapshot.state)) {
-    return <Welcome desktop busy={busy} error={error} retry={() => void refresh()} login={choice => {
+    const canResume = snapshot?.state === "saved" || snapshot?.state === "unavailable";
+    return <Welcome desktop busy={busy}
+      resume={canResume ? () => void perform("resume") : undefined}
+      error={error ?? (snapshot?.state === "unavailable" ? "Couldn’t open your saved session." : null)}
+      retry={() => void perform("resume")} login={choice => {
       setProvider(choice);
       void perform(choice === "github" ? "connect" : "google").finally(() => setProvider(null));
     }} />;

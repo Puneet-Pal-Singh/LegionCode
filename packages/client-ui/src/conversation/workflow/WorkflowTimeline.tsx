@@ -1,7 +1,9 @@
+import { gitCommandOutput } from "./gitCommandOutput.js";
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
+import { activityRows } from "./activityRows.js";
 import { WorkflowRequestRow } from "./WorkflowRequestRow.js";
 import { WebSearchSources } from "./WebSearchSources.js";
-import { memo, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { memo, useId, useRef, useState, type ReactNode } from "react";
 import {
   BookOpen,
   Check,
@@ -36,7 +38,6 @@ import { useViewportPopoverPosition } from "../../hooks/useViewportPopoverPositi
 import { cn } from "../../classnames.js";
 import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
 import { itemDisplayText } from "./workflowPresentation.js";
-import type { TurnDiffPayload } from "@legioncode/sdk";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { parseReadFileOutput } from "@legioncode/sdk";
 import { EditCounts, fileName, InlineEditPreview, ToolResult } from "./WorkflowToolDetails.js";
@@ -60,7 +61,6 @@ function FilePathHint({ anchor, id, path }: {
 
 interface WorkflowTimelineProps {
   segments: readonly ToolActivitySegment[];
-  turnDiff: TurnDiffPayload | null;
   showThinkingState: boolean;
   streamingAnswer?: boolean;
   onArtifactOpen?: ArtifactOpenHandler;
@@ -68,7 +68,6 @@ interface WorkflowTimelineProps {
 
 export const WorkflowTimeline = memo(function WorkflowTimeline({
   segments,
-  turnDiff,
   showThinkingState,
   streamingAnswer,
   onArtifactOpen,
@@ -87,7 +86,6 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
           <WorkflowSegment
             key={segment.key}
             segment={segment}
-            turnDiff={turnDiff}
             onArtifactOpen={onArtifactOpen}
           />
         ),
@@ -98,7 +96,6 @@ export const WorkflowTimeline = memo(function WorkflowTimeline({
           title={activeTrace.title}
           state={activeTrace.state}
           children={activeTrace.children}
-          turnDiff={turnDiff}
           onArtifactOpen={onArtifactOpen}
         />
       ) : null}
@@ -110,18 +107,16 @@ function ActiveWorkflowTrace({
   title,
   state,
   children,
-  turnDiff,
   onArtifactOpen,
 }: {
   title: string;
   state: ActiveWorkflowTraceProjection["state"];
   children: readonly WorkflowItem[];
-  turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
   const running = children.find(item => item.status === "active" &&
     (item.kind === "tool_call" || item.kind === "command_execution" || item.kind === "file_change"));
-  const lastTool = children.at(-1);
+  const lastTool = children.filter(item => item.kind !== "approval_request").at(-1);
   return (
     <ActivityDisclosure
       title={title}
@@ -140,37 +135,18 @@ function ActiveWorkflowTrace({
       titleTestId="active-workflow-title"
       state={state}
     >
-      {() => children.map((item) => (
-        <WorkflowItemRow
-          key={item.itemId}
-          item={item}
-          turnDiff={turnDiff}
-          nested
-          onArtifactOpen={onArtifactOpen}
-        />
-      ))}
+      {() => <ActivityRows items={children} onArtifactOpen={onArtifactOpen} />}
     </ActivityDisclosure>
   );
 }
 
 function WorkflowSegment({
   segment,
-  turnDiff,
   onArtifactOpen,
 }: {
   segment: ToolActivitySegment;
-  turnDiff: TurnDiffPayload | null;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const followRef = useRef(true);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport || !followRef.current) return;
-    viewport.scrollTop = viewport.scrollHeight;
-  }, [segment.children.length]);
-
   const commentary =
     segment.children.length === 1 && segment.children[0]?.kind === "commentary"
       ? segment.children[0]
@@ -224,42 +200,19 @@ function WorkflowSegment({
         segment.isActive || segment.reasoning || segment.children.length > 1 ? (
           <ActivityDisclosure
             title={buildSegmentTitle(segment)}
-            icon={toolIcon(segment.children.find(item => item.status === "active") ?? segment.children[0])}
+            icon={toolIcon(segment.children.find(item => item.status === "active") ?? segment.children.find(item => item.kind !== "approval_request"))}
             active={segment.isActive}
             hasChildren
             defaultExpanded={false}
           >
             {() => (
-              <div
-                ref={viewportRef}
-                onScroll={(event) => {
-                  const viewport = event.currentTarget;
-                  followRef.current =
-                    viewport.scrollHeight -
-                      viewport.scrollTop -
-                      viewport.clientHeight <
-                    24;
-                }}
-                className="max-h-[60dvh] overflow-y-auto px-1"
-              >
-                {segment.children.map((item) => (
-                  <WorkflowItemRow
-                    key={item.itemId}
-                    item={item}
-                    turnDiff={turnDiff}
-                    nested
-                    onArtifactOpen={onArtifactOpen}
-                  />
-                ))}
+              <div className="px-1">
+                <ActivityRows items={segment.children} onArtifactOpen={onArtifactOpen} />
               </div>
             )}
           </ActivityDisclosure>
         ) : (
-          <WorkflowItemRow
-            item={segment.children[0]!}
-            turnDiff={turnDiff}
-            onArtifactOpen={onArtifactOpen}
-          />
+          <ActivityRows items={segment.children} onArtifactOpen={onArtifactOpen} nested={false} />
         )
       ) : null}
     </div>
@@ -335,16 +288,76 @@ function ActivityDisclosure({
   );
 }
 
+function ActivityRows({ items, onArtifactOpen, nested = true }: {
+  items: readonly WorkflowItem[];
+  onArtifactOpen?: ArtifactOpenHandler;
+  nested?: boolean;
+}) {
+  return activityRows(items).map(row => {
+    const first = row.items[0];
+    if (row.kind === "approval") {
+      return (
+        <ActivityDisclosure key={first.itemId} active={false} hasChildren icon={Hand}
+          title={row.items.length === 1 ? "1 approval" : `${row.items.length} approvals`}>
+          {() => row.items.map(receipt => <WorkflowRequestRow key={receipt.itemId} item={receipt} className={WORKFLOW_CADENCE} />)}
+        </ActivityDisclosure>
+      );
+    }
+    if (row.kind === "search" || row.kind === "list") {
+      const list = row.kind === "list";
+      const targets = new Set(row.items.map(item => list ? item.filePath || item.inputSummary || "."
+        : [item.inputSummary, item.filePath].filter(Boolean).join(" in ")));
+      const label = list ? "Listed files" : "Searched files";
+      const detail = [...targets].join(", ");
+      return (
+        <div key={first.itemId} className={cn(WORKFLOW_CADENCE, "flex items-center gap-2.5 text-zinc-400")}>
+          <WorkflowStatusIcon item={first} />
+          <span className="truncate" title={detail}>
+            {label}{detail && detail !== "." && targets.size <= 3 ? ` ${list ? "in" : "for"} ${detail}` : ""}
+          </span>
+        </div>
+      );
+    }
+    return <WorkflowItemRow key={first.itemId} item={first} operations={row.items} nested={nested}
+      onArtifactOpen={onArtifactOpen} />;
+  });
+}
+
+function openRead(item: WorkflowItem, open: ArtifactOpenHandler) {
+  if (!item.filePath) return;
+  const parsed = parseReadFileOutput(item.outputContent ?? "");
+  open(item.filePath, parsed?.content ?? item.outputContent ?? "", {
+    refreshFromWorkspace: parsed?.returnedLines === 0 || !item.outputContent?.trim(),
+    startingLineNumber: parsed ? parsed.offset + 1 : 1,
+  });
+}
+
+function ReadRanges({ items, onArtifactOpen }: {
+  items: readonly WorkflowItem[];
+  onArtifactOpen?: ArtifactOpenHandler;
+}) {
+  return <div className="ml-6 flex flex-wrap gap-3 text-[length:var(--lc-text-meta)] text-zinc-400">
+    {items.map((item, index) => {
+      const range = parseReadFileOutput(item.outputContent ?? "");
+      const label = range?.returnedLines ? `Lines ${range.offset + 1}–${range.offset + range.returnedLines}` : `Read ${index + 1}`;
+      return onArtifactOpen ? (
+        <button key={item.itemId} type="button" onClick={() => openRead(item, onArtifactOpen)}
+          className="underline decoration-dotted underline-offset-2 hover:text-white">{label}</button>
+      ) : (
+        <details key={item.itemId}><summary>{label}</summary><ToolResult content={range?.content ?? item.outputContent ?? "No saved excerpt."} /></details>
+      );
+    })}
+  </div>;
+}
+
 const WorkflowItemRow = memo(function WorkflowItemRow({
   item,
-  turnDiff,
-  reasoning = false,
+  operations,
   onArtifactOpen,
   nested = false,
 }: {
   item: WorkflowItem;
-  turnDiff: TurnDiffPayload | null;
-  reasoning?: boolean;
+  operations: readonly WorkflowItem[];
   onArtifactOpen?: ArtifactOpenHandler;
   nested?: boolean;
 }) {
@@ -370,9 +383,9 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
   const edited = item.toolFamily === "edit" && item.status === "completed" && Boolean(item.filePath);
   const file = item.filePath && (edited || (item.toolFamily === "read" && item.status === "completed" && item.toolName !== "list_files"))
     ? fileName(item.filePath) : null;
-  const label = reasoning
-    ? (item.safeSummary ?? "Thinking")
-    : resolveItemLabel(item);
+  const git = checkoutGitCommand(item);
+  const label = resolveItemLabel(item, git);
+  const grouped = operations.length > 1;
   const isWebSearch = item.toolFamily === "web" && item.toolName === "web_search";
   const sourceCount = item.webSearchResults?.length;
   const sourcesLabel = sourceCount === undefined
@@ -389,8 +402,8 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
       value !== label &&
       values.indexOf(value) === index,
   );
-  const opensFile = Boolean(file && !edited && onArtifactOpen);
-  const command = item.toolFamily === "shell";
+  const opensFile = Boolean(file && !edited && !grouped && onArtifactOpen);
+  const command = item.toolFamily === "shell" || Boolean(git);
   const result = item.outputContent || detailLines.join("\n") || "No recorded output.";
 
   return (
@@ -419,22 +432,8 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
             }
             onClick={() => {
               setShowPath(false);
-              if (
-                opensFile &&
-                item.filePath &&
-                onArtifactOpen
-              ) {
-                const parsed = parseReadFileOutput(item.outputContent ?? "");
-                onArtifactOpen(
-                  item.filePath,
-                  parsed?.content ?? item.outputContent ?? "",
-                  {
-                    refreshFromWorkspace:
-                      parsed?.returnedLines === 0 ||
-                      !item.outputContent?.trim(),
-                    startingLineNumber: parsed ? parsed.offset + 1 : 1,
-                  },
-                );
+              if (opensFile && onArtifactOpen) {
+                openRead(item, onArtifactOpen);
                 return;
               }
               setExpanded((current) => !current);
@@ -445,8 +444,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
               "truncate",
               item.status === "active" && "turn-lifecycle-shimmer",
             )}>
-              {edited && expanded ? item.editChange === "created" ? "Created file" : "Edited file"
-                : file ? <>
+              {file ? <>
                   {label.slice(0, -file.length)}
                   <span ref={filename} onMouseEnter={() => setShowPath(true)} onMouseLeave={() => setShowPath(false)}
                     className="underline decoration-1 decoration-dotted decoration-zinc-500/60 underline-offset-2 hover:decoration-zinc-400">
@@ -456,7 +454,10 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
                 </>
                 : label}
             </span>
-            {edited && !expanded && <EditCounts item={item} />}
+            {grouped && !edited && <span className="ml-2 shrink-0 text-[length:var(--lc-text-meta)] tabular-nums text-zinc-500">
+              {operations.length} reads
+            </span>}
+            {edited && !expanded && <EditCounts operations={operations} />}
             {item.status === "declined" ||
             item.status === "interrupted" ? (
               <span className="ml-2 shrink-0">{item.status}</span>
@@ -487,17 +488,16 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
           </div>
         )}
       </div>
-      {expanded && edited ? (
-        <InlineEditPreview item={item} turnDiff={turnDiff} />
-      ) : null}
+      {expanded && edited && <InlineEditPreview operations={operations} />}
+      {expanded && grouped && !edited && <ReadRanges items={operations} onArtifactOpen={onArtifactOpen} />}
       {expanded && item.webSearchResults && (
         <WebSearchSources results={item.webSearchResults} />
       )}
-      {expanded &&
-      command ? (
-        <InlineShellOutput item={item} />
-      ) : null}
-      {expanded && !item.webSearchResults && !edited && !command && <ToolResult content={result} />}
+      {expanded && command && <InlineShellOutput item={item} git={git} />}
+      {expanded && !grouped && !item.webSearchResults && !edited && !command && (
+        <ToolResult content={item.status === "failed" && item.outputSummary ? item.outputSummary : result}
+          failed={item.status === "failed"} />
+      )}
       {item.kind === "plan" && item.planSteps.length > 0 ? (
         <div className="ml-6 text-zinc-500">
           {item.planSteps.filter((step) => step.status === "completed").length}/
@@ -508,8 +508,10 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
   );
 });
 
-function InlineShellOutput({ item }: { item: WorkflowItem }) {
-  const output = item.outputContent || item.outputSummary || item.detail || item.text;
+function InlineShellOutput({ item, git }: { item: WorkflowItem; git: string | null }) {
+  const command = git ?? item.command;
+  const output = git ? gitCommandOutput(item) : item.outputContent || item.outputSummary || item.text;
+  const error = item.status === "failed" && item.outputSummary !== output ? item.outputSummary : null;
 
   return (
     <div
@@ -517,45 +519,47 @@ function InlineShellOutput({ item }: { item: WorkflowItem }) {
       aria-label="Command details"
       className="mt-2 overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2 text-[length:var(--lc-text-meta)] leading-relaxed text-zinc-400"
     >
-      <div className="mb-2">{item.toolName === "bash" ? "bash" : item.toolName === "run_executable" ? "Executable" : "Shell"}</div>
+      {item.workingDirectory && <div className="mb-2">Working directory · <code>{item.workingDirectory}</code></div>}
       <div tabIndex={0} className="max-h-60 overflow-auto whitespace-pre-wrap break-words font-mono">
-        {item.command && (
-          <div className="text-zinc-200">
+        {command ? (
+          <div className="text-zinc-200" title={git ? "Git service command equivalent" : undefined}>
             <span className="mr-2 text-zinc-400">$</span>
-            {item.command}
+            {command}
           </div>
-        )}
+        ) : item.toolName !== "shell_session" && <div>Command unavailable</div>}
         {output && <pre className="mt-1 whitespace-pre-wrap break-words">{output}</pre>}
+        {error && <pre className="mt-1 whitespace-pre-wrap break-words text-red-300">{error}</pre>}
+        {item.outputTruncated && <div>Output truncated</div>}
       </div>
       <div className="mt-2 flex items-center justify-end gap-1 capitalize">
-        {item.status === "completed" ? <><Check aria-hidden="true" className="size-4" />Success</> : item.status}
+        {item.exitCode !== undefined && <span className="mr-auto normal-case">Exit code {item.exitCode}</span>}
+        {item.commandStatus === "running" ? "Continued in session" :
+          item.commandStatus === "stopping" ? "Stop requested" :
+          item.commandStatus === "stopped" ? "Stopped" :
+          item.status === "completed" ? <><Check aria-hidden="true" className="size-4" />Success</> : item.status}
       </div>
     </div>
   );
 }
 
-function resolveItemLabel(item: WorkflowItem): string {
-  const git = checkoutGitCommand(item);
-  if (git) {
-    if (item.status === "active") return `Running ${git}`;
-    if (item.status === "completed") return `Ran ${git}`;
-    return `${git} · ${item.status}`;
-  }
+function resolveItemLabel(item: WorkflowItem, git: string | null): string {
   const target = item.filePath && item.status === "completed" ? fileName(item.filePath) : item.filePath ?? item.inputSummary;
   const integration = toolIntegrationName(item);
   if (integration) {
-    const action = item.toolFamily === "mcp" ? item.inputSummary?.split(" / ")[1]?.replaceAll("_", " ") : item.safeSummary;
-    return `${integration} · ${action || "Integration"}${item.status === "failed" ? " failed" : ""}`;
+    const action = item.toolFamily === "mcp" ? item.inputSummary?.split(" / ")[1]?.replaceAll("_", " ")
+      : item.safeSummary || item.toolName?.replace(/^github_/u, "").replaceAll("_", " ");
+    const subject = item.integrationTarget ? " " + item.integrationTarget : "";
+    return `${integration} · ${action || "Integration"}${subject}${item.status === "failed" ? " failed" : ""}`;
   }
   if (item.status === "declined" || item.status === "interrupted") {
-    return item.toolFamily === "edit" && target ? `Edit ${target}` : item.command || item.safeSummary || "Tool call";
+    return item.toolFamily === "edit" && target ? `Edit ${target}` : git || item.command || item.safeSummary || "Tool call";
   }
   if (item.toolName === "list_files") {
     const directory = target && target !== "." ? ` in ${target}` : "";
     return item.status === "failed" ? `Listing failed${directory}` :
       `${item.status === "active" ? "Listing" : "Listed"} files${directory}`;
   }
-  if (item.status === "failed" && item.toolFamily !== "shell") {
+  if (item.status === "failed" && item.toolFamily !== "shell" && !git) {
     const action = item.toolFamily === "read" ? "Read" : item.toolFamily === "edit" ? "Edit"
       : item.toolFamily === "search" ? "Search" : "Tool";
     const subject = target || item.safeSummary || item.toolName;
@@ -570,8 +574,20 @@ function resolveItemLabel(item: WorkflowItem): string {
     }
     return `${item.status === "active" ? "Editing" : "Edited"} ${target}`;
   }
-  if (item.toolFamily === "shell") {
-    const command = item.command?.trim() || item.inputSummary;
+  if (item.toolFamily === "shell" || git) {
+    if (item.toolName === "shell_session") {
+      if (item.status === "failed") return "Command session failed";
+      switch (item.commandStatus) {
+        case "stopped": return "Stopped command";
+        case "stopping": return "Stopping command";
+        case "exited": return "Command finished";
+        case "running": return "Checked command output";
+        default: return item.inputSummary || "Check command output";
+      }
+    }
+    const command = git || item.commandLabel || item.command?.trim() ||
+      (item.toolName === "run_executable" ? null : item.inputSummary);
+    if (item.commandStatus === "running") return `Started ${command || "command"}`;
     if (item.status === "failed") return command ? `Command failed (${command})` : "Command failed";
     return `${item.status === "active" ? "Running" : "Ran"} ${command || "command"}`;
   }

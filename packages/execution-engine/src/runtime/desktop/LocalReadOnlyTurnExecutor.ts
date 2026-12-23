@@ -633,6 +633,7 @@ function trackCapturedWorker(
   if (!tracker) return worker;
   return {
     executionCapability: worker.executionCapability,
+    leasedFileReads: worker.leasedFileReads,
     awaitQuiescence: (input) => worker.awaitQuiescence(input),
     executeTool: async (input) => {
       tracker.recordToolStarted(input.toolCall);

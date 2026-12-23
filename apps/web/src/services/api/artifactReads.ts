@@ -37,14 +37,14 @@ export async function getEditArtifactReviewSourceByMessageWithStatus(input: {
   runId: string;
   assistantMessageId: string;
   identity: EditArtifactIdentity;
-}): Promise<ArtifactReviewLookupResult | { source: null; status: 404 }> {
+}, signal?: AbortSignal): Promise<ArtifactReviewLookupResult | { source: null; status: 404 }> {
   logClientEvent("artifact/lookup", "requested", {
     runId: input.runId,
     assistantMessageId: input.assistantMessageId,
   });
   let result: ArtifactReviewLookupResult | { source: null; status: 404 };
   try {
-    result = await createHostedAppServerClient({ timeoutMs: null, maxResponseBytes: null })
+    result = await createHostedAppServerClient({ signal, timeoutMs: null, maxResponseBytes: null })
       .getEditArtifactReviewSourceByMessage(input);
   } catch (error) {
     if (getAppServerStatus(error) !== 404) throw error;

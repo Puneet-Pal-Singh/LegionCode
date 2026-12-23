@@ -1,7 +1,7 @@
 import { MAX_TOOL_READ_LINES } from "../tools/CodingToolRegistry.js";
 
 const MAX_OUTPUT_BYTES = 48 * 1024;
-const MAX_LINE_BYTES = 2000;
+const MAX_LINE_BYTES = 16384;
 
 /** One canonical line-window formatter for both descriptor-backed read adapters. */
 export function formatLocalReadFile(input: {
@@ -9,6 +9,10 @@ export function formatLocalReadFile(input: {
   readonly content: string;
   readonly offset?: number;
   readonly limit?: number;
+  readonly byteColumn?: number;
+  /** Present when the native helper already selected the window. */
+  readonly totalLines?: number;
+  readonly partial?: boolean;
 }) {
   if (input.content.includes("\0"))
     throw new Error("Binary files are unavailable in text reads");
@@ -22,25 +26,37 @@ export function formatLocalReadFile(input: {
   const selected: string[] = [];
   let bytes = 0;
   let shortenedLine = false;
-  for (const line of lines.slice(offset, offset + limit)) {
-    const encoded = Buffer.from(line);
-    const shortened = encoded.length > MAX_LINE_BYTES;
-    const display = shortened
-      ? encoded.subarray(0, MAX_LINE_BYTES).toString("utf8") +
-        " [line truncated]"
-      : line;
-    const numbered = `${offset + selected.length + 1}: ${display}`;
+  const column = input.byteColumn ?? 0;
+  const totalLines = input.totalLines ?? lines.length;
+  const window = input.totalLines !== undefined ? lines : lines.slice(offset, offset + limit);
+  let nextByteColumn = 0;
+  if (column && !window.length) throw new Error("Missing continuation line");
+  for (const [i, line] of window.entries()) {
+    let encoded = Buffer.from(line);
+    if (i === 0 && column && input.totalLines === undefined) {
+      if (column >= encoded.length || (encoded[column]! & 0xc0) === 0x80)
+        throw new Error("Invalid UTF-8 continuation column");
+      encoded = encoded.subarray(column);
+    }
+    let end = Math.min(MAX_LINE_BYTES, encoded.length);
+    while (end < encoded.length && end > 0 && (encoded[end]! & 0xc0) === 0x80) end--;
+    const shortened = end < encoded.length || (input.partial && i === window.length - 1);
+    const numbered = `${offset + i + 1}: ${encoded.subarray(0, end).toString("utf8")}`;
     const size = Buffer.byteLength(numbered) + 1;
     if (bytes + size > MAX_OUTPUT_BYTES) break;
     bytes += size;
-    shortenedLine ||= shortened;
     selected.push(numbered);
+    if (shortened) {
+      shortenedLine = true;
+      nextByteColumn = (i === 0 ? column : 0) + end;
+      break;
+    }
   }
-  const nextOffset = offset + selected.length;
-  const truncated = nextOffset < lines.length;
-  const header = `[read_file] path=${input.path} offset=${offset} limit=${limit} returnedLines=${selected.length} totalLines=${lines.length} truncated=${truncated}${truncated ? ` nextOffset=${nextOffset}` : ""}`;
+  const nextOffset = offset + selected.length - Number(shortenedLine);
+  const truncated = nextOffset < totalLines;
+  const header = `[read_file] path=${input.path} offset=${offset} limit=${limit} returnedLines=${selected.length} totalLines=${totalLines} truncated=${truncated}${truncated ? ` nextOffset=${nextOffset}` : ""}${shortenedLine ? ` nextByteColumn=${nextByteColumn}` : ""}`;
   return {
     output: [header, ...selected].join("\n"),
-    metadata: { truncated, shortenedLine, nextOffset },
+    metadata: { truncated, shortenedLine, nextOffset, nextByteColumn },
   };
 }

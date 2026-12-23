@@ -19,7 +19,6 @@ export function DesktopApproval({ client, admission, projection, canStop, onStop
   const [stopError, setStopError] = useState<string | null>(null);
   const approval = projection.pendingApproval;
   if (!approval || projection.terminal) return null;
-  const matching = approval.options.find((option) => option.id === "allow_matching_in_chat") ?? null;
   const decisions = approval.options.flatMap((option): ApprovalDecisionKind[] => {
     switch (option.id) {
       case "approve": case "allow_once": return ["allow_once"];
@@ -40,24 +39,24 @@ export function DesktopApproval({ client, admission, projection, canStop, onStop
       char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0")) : presentation.command;
   const busyDecision: ApprovalDecisionKind | null = command.delivery
     ? command.delivery.decision === "approved"
-      ? command.delivery.grantScope === "matching_in_chat" ? "allow_persistent_rule" : "allow_once"
+      ? command.delivery.grantScope && command.delivery.grantScope !== "once" ? "allow_persistent_rule" : "allow_once"
       : command.delivery.decision === "denied" ? "deny" : "abort"
     : null;
 
-  return <ApprovalDock
+  return <ApprovalDock key={approval.approvalId}
     question={question}
     categoryLabel={presentation?.available ? presentation.execution.kind === "files" ? "File change" : "Terminal" : isMcp ? "MCP tool" : "Local action"}
     title={isMcp ? "Approve once to send these arguments to the tool." : presentation.title}
     command={details}
-    matchingInChatOption={matching}
+    grantOptions={approval.options}
     decisions={decisions}
     busyDecision={busyDecision}
     error={command.error ?? stopError ?? (decisions.length === 0 ? "This runtime request has no supported decision option. Stop remains available." : null)}
-    onResolve={(decision) => {
+    onResolve={(decision, scope) => {
       setStopError(null);
       return command.resolve(
         decision === "deny" ? "denied" : decision === "abort" ? "cancelled" : "approved",
-        decision === "allow_persistent_rule" ? "matching_in_chat" : undefined,
+        decision === "allow_persistent_rule" ? scope : undefined,
       );
     }}
     onStop={() => {

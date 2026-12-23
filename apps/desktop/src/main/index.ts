@@ -21,11 +21,11 @@ import { DesktopTerminalTransport } from "./desktop-terminal-transport";
 import { TERMINAL_COMMAND_CHANNEL } from "../shared/desktop-terminal";
 import { app, BrowserWindow, dialog, ipcMain, session, shell } from "electron";
 import { execFile } from "node:child_process";
-import { hostname, homedir } from "node:os";
+import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   ProviderIdSchema,
@@ -78,6 +78,7 @@ import { manageHostedHooks } from "./hooks/hosted-hooks";
 import { DesktopHostedAccount } from "./hosted-account";
 import { resolveDesktopNativeHostBrokerConfiguration } from "./native-host-broker-composition";
 import { DesktopNativeHostSetup } from "./native-host-setup";
+import { nativeHostInstallation, nativeSetupGuidance } from "./native-host-installation";
 import { DesktopHostedAppServer } from "./hosted-app-server";
 import { CANCEL_HOSTED_DRAFT, HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, type HostedRequestScope } from "../shared/hosted-request";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema } from "../shared/hosted-account";
@@ -198,12 +199,29 @@ function requestFolder(path?: string) {
   owner?.webContents.send(WORKSPACE_OPEN_REQUESTED_CHANNEL);
 }
 
+// A comparison can briefly own a hidden BrowserWindow. Never raise that
+// window or use it as the parent of a setup prompt on a second launch.
+function desktopWindow(): BrowserWindow | undefined {
+  const windows = BrowserWindow.getAllWindows().filter(win =>
+    !win.isDestroyed() && !win.webContents.isDestroyed() && expectedRendererUrls.has(win.webContents.id));
+  return windows.find(win => win.webContents.id === activeRenderer) ?? windows[0];
+}
+
+function revealDesktopWindow(): void {
+  if (!isPrimaryInstance || isQuitting || shutdownPromise || !app.isReady()) return;
+  const window = desktopWindow();
+  if (!window) return;
+  if (process.platform === "darwin" && app.isHidden()) app.show();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+app.on("activate", revealDesktopWindow);
 app.on("open-url", (event, url) => {
   if (url !== "legioncode://open" || isQuitting || shutdownPromise) return;
   event.preventDefault();
-  const main = BrowserWindow.getAllWindows().find(win => expectedRendererUrls.has(win.webContents.id));
-  main?.show();
-  main?.focus();
+  revealDesktopWindow();
 });
 app.on("open-file", (event, path) => {
   event.preventDefault();
@@ -213,13 +231,7 @@ app.on("second-instance", (_event, argv) => {
   if (!isPrimaryInstance || isQuitting || shutdownPromise) return;
   const path = requestedWorkspace(argv);
   if (path) requestFolder(path);
-  const window = BrowserWindow.getAllWindows().find(
-    (candidate) => !candidate.isDestroyed() && !candidate.webContents.isDestroyed(),
-  );
-  if (!window) return;
-  if (window.isMinimized()) window.restore();
-  window.show();
-  window.focus();
+  revealDesktopWindow();
 });
 
 async function providerRequestHeaders(
@@ -333,7 +345,8 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
   if (openingProfile) return openingProfile;
   const controller = hostedAccount;
   const operation = async (): Promise<HostedAccountSnapshot> => {
-    const result = command.operation === "status" ? await controller.status()
+    const result = command.operation === "status" || command.operation === "resume"
+      ? await controller.status(command.operation)
       : command.operation === "delete-account" ? await controller.disconnect(command)
       : command.operation === "disconnect" ? await controller.disconnect()
       : await controller.connect(parent, command.operation);
@@ -370,15 +383,13 @@ async function openDesktopFile(path: string, target: "finder" | "vscode") {
   else await shell.openExternal(`vscode://file${pathToFileURL(path).pathname}`);
 }
 
-// Only display a home-relative hint for a verified grant. Never accept a path from the renderer.
+// The project hover card may display the granted folder. Never accept a path from the renderer.
 handleNativeInvoke(PROJECT_DISPLAY_PATH_CHANNEL, async (event, value) => {
   const workspaceId = ProjectDisplayId.parse(value);
   const folder = await localAppServer.resolveWorkspaceFile({ workspaceId, path: "." });
   assertTrustedDesktopFrame(event);
   if (isQuitting || shutdownPromise || event.sender.id !== activeRenderer) throw new Error("Project unavailable");
-  const path = relative(homedir(), folder);
-  return ProjectDisplayPath.parse(!path ? "~" : isAbsolute(path) || path === ".." || path.startsWith(".." + sep)
-    ? basename(folder) : "~" + sep + path);
+  return ProjectDisplayPath.parse(folder);
 });
 
 handleNativeInvoke(WORKSPACE_OPEN_FILE_CHANNEL, async (event, value) => {
@@ -815,6 +826,20 @@ handleNativeInvoke(BUILD_INFO_CHANNEL, async () => ({
   machineName: await machineName,
 }));
 
+function nativeBundlePath(): string | undefined {
+  return app.isPackaged ? realpathSync(join(process.resourcesPath, "..", "..")) : undefined;
+}
+
+async function setupLocalExecution(): Promise<void> {
+  if (nativeHostSetup) return nativeHostSetup.run();
+  const installation = await nativeHostInstallation(nativeBundlePath());
+  const detail = nativeSetupGuidance(installation, app.isPackaged)
+    ?? (activeProfile ? "Check the bundled Native helpers and permissions on the local workspace writer directory."
+      : "Sign in and open a local profile before starting setup.");
+  if (!isQuitting && !shutdownPromise)
+    await dialog.showMessageBox({ type: "info", title: "Local execution", message: "Set up local execution", detail });
+}
+
 function installMenu() {
   installDesktopApplicationMenu(() => {
     const window = BrowserWindow.getFocusedWindow();
@@ -822,8 +847,8 @@ function installMenu() {
     const expectedRendererUrl = expectedRendererUrls.get(window.webContents.id);
     if (!expectedRendererUrl || window.webContents.getURL() !== expectedRendererUrl) return;
     requestFolder();
-  }, nativeHostSetup ? () => {
-    void nativeHostSetup?.run().catch((error: unknown) => {
+  }, process.platform === "darwin" ? () => {
+    void setupLocalExecution().catch((error: unknown) => {
       if (!isQuitting && !shutdownPromise) dialog.showErrorBox("Local execution setup incomplete",
         error instanceof Error ? error.message : "Local execution setup could not complete.");
     });
@@ -835,6 +860,16 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
     profileDirectory(), localAppServer, new LocalPublicationCredentials(hostedAccount),
   );
   providerCredentialStore = new DesktopProviderCredentialStore(profileDirectory());
+  // Older installs can exceed the new budget. Trim only disposable Chromium
+  // caches, off the launch path. Cookies and browser storage stay intact.
+  const rendererSession = session.defaultSession;
+  void rendererSession.getCacheSize().then(async (size) => {
+    if (size <= diskCacheBytes * 2 || isQuitting) return;
+    await Promise.all([
+      rendererSession.clearCache(),
+      rendererSession.clearCodeCaches({ urls: [] }),
+    ]);
+  }).catch(() => console.warn("Could not trim desktop renderer caches"));
   const appData = realpathSync(app.getPath("appData"));
   let nativeWriterFenceDirectory: string | undefined;
   if (process.platform === "darwin") {
@@ -866,20 +901,23 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
   const nativeProcessHelperPath = resolveHelper("legioncode-process-helper");
   const bridgePath = resolveHelper("legioncode-host-broker");
   const inspectorPath = resolveHelper("legioncode-native-installer");
+  const bundlePath = process.platform === "darwin" ? nativeBundlePath() : undefined;
   resolveLocalHostConfiguration = async () => {
-    const nativeHostBroker = await resolveDesktopNativeHostBrokerConfiguration(bridgePath);
+    const nativeHostBroker = bundlePath && await nativeHostInstallation(bundlePath) === "configured"
+      ? await resolveDesktopNativeHostBrokerConfiguration(bridgePath)
+      : undefined;
     return {
       protectedHostRoots: [...new Set(protectedHostRoots)], nativeWriterFenceDirectory,
       nativeFilesystemHelperPath, nativeProcessHelperPath,
       ...(nativeHostBroker === undefined ? {} : { nativeHostBroker }),
     };
   };
-  if (process.platform === "darwin" && app.isPackaged && bridgePath && inspectorPath && nativeWriterFenceDirectory) {
+  if (bundlePath && bridgePath && inspectorPath && nativeWriterFenceDirectory) {
     nativeHostSetup = new DesktopNativeHostSetup({
-      bundlePath: realpathSync(join(process.resourcesPath, "..", "..")),
+      bundlePath,
       bridgePath, inspectorPath, namespacePath: nativeWriterFenceDirectory,
       resolvePreparedCodex: () => resolvePreparedCodexExecutable(profileDirectory()),
-      getWindow: () => BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0],
+      getWindow: desktopWindow,
       canContinue: () => !isQuitting && !shutdownPromise && !localRuntimeRestart,
       stopLocalRuntime: async () => {
         await desktopStartup;
@@ -896,16 +934,6 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
 
 desktopStartup = app.whenReady().then(async () => {
   if (!isPrimaryInstance) return;
-  // Older installs can exceed the new budget. Trim only disposable Chromium
-  // caches, off the launch path. Cookies and browser storage stay intact.
-  const rendererSession = session.defaultSession;
-  void rendererSession.getCacheSize().then(async (size) => {
-    if (size <= diskCacheBytes * 2 || isQuitting) return;
-    await Promise.all([
-      rendererSession.clearCache(),
-      rendererSession.clearCodeCaches({ urls: [] }),
-    ]);
-  }).catch(() => console.warn("Could not trim desktop renderer caches"));
   hostedAccount = new DesktopHostedAccount();
   hostedAppServer = new DesktopHostedAppServer(hostedAccount);
   const folder = requestedWorkspace(process.argv);

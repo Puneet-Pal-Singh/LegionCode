@@ -141,17 +141,17 @@ export class LocalApprovalService {
     )
       throw conflict("Approval is no longer active");
     if (
-      request.grantScope === "matching_in_chat" &&
-      request.decision !== "approved"
+      request.grantScope && request.grantScope !== "once" &&
+      (request.decision !== "approved" || request.decidedBy !== thread.userId)
     ) {
-      throw conflict("A reusable approval scope requires an approved decision");
+      throw conflict("A reusable approval requires a decision by the workspace owner");
     }
     try {
       await this.options.resolveApproval(request.turnId, request.approvalId, {
         decision: request.decision,
         decidedBy: request.decidedBy,
         reason: request.reason,
-        ...(request.grantScope === "matching_in_chat"
+        ...(request.grantScope && request.grantScope !== "once"
           ? { grantScope: request.grantScope }
           : {}),
       });
@@ -190,10 +190,7 @@ export class LocalApprovalService {
     event: DecisionEvent,
     request: SubmitLifecycleApprovalRequest,
   ): DecisionEvent {
-    const scope =
-      request.grantScope === "matching_in_chat"
-        ? request.grantScope
-        : undefined;
+    const scope = request.grantScope === "once" ? undefined : request.grantScope;
     if (
       event.payload.status !== request.decision ||
       event.payload.grantScope !== scope ||

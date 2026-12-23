@@ -48,8 +48,9 @@ export function FileOptionsMenu({
   }
 
   const options: FileAction[] = [];
+  const format = /\.html?$/i.test(path) ? "HTML" : "Markdown";
   if (onRichPreviewChange) options.push({
-    label: richPreview ? "Show Markdown source" : "Show Markdown preview",
+    label: richPreview ? `Show ${format} source` : `Show ${format} preview`,
     icon: richPreview ? CodeXml : BookOpen, onClick: () => onRichPreviewChange(!richPreview),
   });
   if (content !== undefined) options.push({

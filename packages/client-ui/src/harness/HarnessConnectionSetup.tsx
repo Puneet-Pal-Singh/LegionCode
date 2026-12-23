@@ -1,7 +1,6 @@
 import { AgentProviderDialog } from "./AgentProviderDialog.js";
 import { AgentProviderKey } from "./AgentProviderKey.js";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
-import { Check } from "lucide-react";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -227,12 +226,15 @@ export function HarnessConnectionSetup({
     !provider.credentials.some(c => c.providerId === id) && !choices.some(c => c.provider === id));
   const canAdd = active && provider?.credentialStorage === "cloud" && placement === "cloud" &&
     inventory && inventory.availability !== "unavailable" && available.length > 0;
-  const selection = choices.find((option) => option.connectionId === selected);
+  const selection = choices.length === 1 ? choices[0] : choices.find(option => option.connectionId === selected);
+  function accountLabel(option: HarnessConnectionOption) {
+    const name = provider?.catalog.find(p => p.providerId === option.provider)?.displayName ?? option.provider;
+    return [name, option.label, authLabels[option.authKind]].join(" · ");
+  }
 
 
   return (
-    <div className="lc-agent-auth">
-      <h3>Authentication</h3>
+    <>
       {!result ? (
         <p role="status">Loading saved connections…</p>
       ) : null}
@@ -259,30 +261,31 @@ export function HarnessConnectionSetup({
       </> : <div className="lc-agent-buttons">
         <button type="button" className="lc-key-action" disabled={locked} onClick={() => setAddingKey(true)}>{harness === "opencode" ? "Add provider" : "Add API key"}</button>
       </div>)}
-      {choices.length > 0 && !(canAdd && addingKey) && <div role="group" aria-label="Account" className="lc-agent-options">
-        {choices.map(option => {
-          const chosen = selection?.connectionId === option.connectionId;
-          return <button type="button" key={option.connectionId} disabled={locked} aria-pressed={chosen}
-            className="lc-agent-option" onClick={() => setSelected(option.connectionId)}>
-            <ProviderIcon providerId={option.provider} />
-            <span><strong>{option.label}</strong>
-              <small>{option.provider} · {authLabels[option.authKind]}</small></span>
-            {chosen && <Check size={16} aria-hidden />}
-          </button>;
-        })}
-      </div>}
-      {choices.length > 0 && !(canAdd && addingKey) ? (
-        <button
-          type="button"
-          className="lc-key-action lc-agent-primary"
-          disabled={locked || !selection}
-          onClick={() => {
-            if (selection) onConfigure({ harness, connectionId: selection.connectionId });
-          }}
-        >
-          Connect to workspace
-        </button>
-      ) : null}
-    </div>
+      {choices.length > 0 && !(canAdd && addingKey) && (
+        <div className="lc-agent-method">
+          {choices.length === 1 && selection ? (
+            <div className="lc-agent-brand">
+              <ProviderIcon providerId={selection.provider} />
+              <div><h3>{accountLabel(selection)}</h3><p>Saved in Cloud. Connect to check available models.</p></div>
+            </div>
+          ) : (
+            <select aria-label="Saved account" className="lc-key-action" disabled={locked}
+              value={selection?.connectionId ?? ""} onChange={event => setSelected(event.target.value)}>
+              <option value="">Choose an account</option>
+              {choices.map(option => <option key={option.connectionId} value={option.connectionId}>
+                {accountLabel(option)}
+              </option>)}
+            </select>
+          )}
+          <button type="button" className="lc-key-action lc-agent-primary shrink-0"
+            disabled={locked || !selection}
+            onClick={() => {
+              if (selection) onConfigure({ harness, connectionId: selection.connectionId });
+            }}>
+            Connect to workspace
+          </button>
+        </div>
+      )}
+    </>
   );
 }

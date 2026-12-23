@@ -15,6 +15,7 @@ export type ChatInterfaceEntry =
       message: Message;
       projection?: LifecycleProjection;
       precedingActivity?: LifecycleProjection["items"];
+      firstActivitySlice?: boolean;
       editTargetTurnId?: string;
       editTargetTerminal?: boolean;
       editUnavailable?: boolean;
@@ -78,6 +79,7 @@ function indexTranscript(
   return { canonicalBoundsByTurnId, bounded, boundsByTurnId, workflowAnchorByTurnId,
     rootPromptByTurnId, firstByTurnId, repeated,
     plainRows: new WeakMap<ConversationTurn, ChatInterfaceEntry[]>(),
+    splitRows: new WeakMap<LifecycleProjection, Map<ConversationTurn, ChatInterfaceEntry[]>>(),
     rows: new WeakMap<LifecycleProjection, ChatInterfaceEntry[]>() };
 }
 
@@ -93,7 +95,7 @@ export function buildChatEntries(
     indexes.set(conversationTurns, index);
   }
   const { bounded, boundsByTurnId, workflowAnchorByTurnId, rootPromptByTurnId,
-    firstByTurnId, repeated, plainRows, rows } = index;
+    firstByTurnId, repeated, plainRows, splitRows, rows } = index;
   const entries: ChatInterfaceEntry[] = [];
   const emittedWorkflowTurnIds = new Set<string>();
   let hasBranches = false;
@@ -113,13 +115,16 @@ export function buildChatEntries(
     const projection = turnId ? projectionsByTurnId[turnId] : undefined;
     const hasWorkflow = Boolean(turnId && projection && projection.lastSequence > 0 &&
       workflowAnchorByTurnId.has(turnId));
-    // A steer can split one workflow across multiple user rows. Those
-    // boundaries always take the full ordered pass below.
-    const reusable = projection && turnId && projection.turnId === turnId &&
-      !repeated.has(turnId) && !conversationTurn.steer ? projection : null;
-    const cached = !projection ? plainRows.get(conversationTurn) : reusable && rows.get(reusable);
+    // Each steer splits the same projection at a different sequence. Cache
+    // all its slices together after one ordered pass over this transcript.
+    const reusable = projection && turnId && projection.turnId === turnId ? projection : null;
+    const split = reusable && (repeated.has(reusable.turnId) || Boolean(conversationTurn.steer));
+    const cached = !projection ? plainRows.get(conversationTurn) : reusable &&
+      (split ? splitRows.get(reusable)?.get(conversationTurn) : rows.get(reusable));
     if (cached) {
-      if (hasWorkflow && turnId) emittedWorkflowTurnIds.add(turnId);
+      if (hasWorkflow && turnId && workflowAnchorByTurnId.get(turnId) === conversationTurn) {
+        emittedWorkflowTurnIds.add(turnId);
+      }
       if (entriesByTurn) entriesByTurn.set(conversationTurn, cached);
       else entries.push(...cached);
       continue;
@@ -127,6 +132,7 @@ export function buildChatEntries(
     const turnEntries: ChatInterfaceEntry[] = [];
     if (conversationTurn.userMessage) {
       const boundary = conversationTurn.steer;
+      const firstActivitySlice = turnId && !offsets.has(turnId);
       let precedingActivity: LifecycleProjection["items"] | undefined;
       if (turnId && hasWorkflow && projection && boundary &&
           projection.runtimeAttempt?.threadId === boundary.threadId &&
@@ -134,13 +140,14 @@ export function buildChatEntries(
         const from = offsets.get(turnId) ?? 0;
         let to = from;
         while (to < projection.items.length && projection.items[to]!.sequence < boundary.acceptedSequence) to++;
-        if (to > from) precedingActivity = projection.items.slice(from, to);
+        // Even a steer accepted before the first operation anchors the full-turn timer.
+        precedingActivity = projection.items.slice(from, to);
         offsets.set(turnId, to);
       }
       turnEntries.push({
         kind: "message",
         message: conversationTurn.userMessage,
-        ...(precedingActivity ? { precedingActivity } : {}),
+        ...(precedingActivity ? { precedingActivity, firstActivitySlice: Boolean(firstActivitySlice) } : {}),
         ...(projection ? { projection } : {}),
         ...(projection?.revisionOfTurnId ? { historyStatus: "edited" } : {}),
         ...(turnId && rootPromptByTurnId.get(turnId) !== conversationTurn.userMessage.id
@@ -186,7 +193,14 @@ export function buildChatEntries(
         });
       }
     }
-    if (reusable) rows.set(reusable, turnEntries);
+    if (reusable && split) {
+      let slices = splitRows.get(reusable);
+      if (!slices) {
+        slices = new Map();
+        splitRows.set(reusable, slices);
+      }
+      slices.set(conversationTurn, turnEntries);
+    } else if (reusable) rows.set(reusable, turnEntries);
     else if (!projection) plainRows.set(conversationTurn, turnEntries);
     if (entriesByTurn) entriesByTurn.set(conversationTurn, turnEntries);
     else entries.push(...turnEntries);
@@ -462,6 +476,38 @@ function createWorkflowEntry(
     turnId: projection.turnId,
     projection,
   };
+}
+
+// During a cold open the saved transcript can beat workflow replay. Avoid
+// painting commentary as standalone answers and moving the final answer
+// down the page. Only fold progress with a matching saved final in this
+// slice. Replay (or its error path) restores the full source transcript.
+export function previewSavedAnswers(
+  turns: Transcript,
+  projections: Readonly<Record<string, LifecycleProjection>>,
+  activeTurnId: string | undefined,
+): Transcript {
+  let result: Transcript | undefined;
+  for (const [index, turn] of turns.entries()) {
+    const messages = turn.assistantMessages;
+    if (!turn.turnId || activeTurnId === turn.turnId || projections[turn.turnId] || !messages || messages.length < 2) continue;
+    const final = representativeAssistant(messages);
+    if (!final?.content.trim() || readMessageMetadata(final)?.phase !== "final_answer") continue;
+    const attempt = savedAttempt(final);
+    if (!attempt) continue;
+    const visible = messages.filter(message => message.toolInvocations?.length ||
+      readMessageMetadata(message)?.phase !== "commentary" || savedAttempt(message) !== attempt);
+    if (visible.length === messages.length) continue;
+    result ??= turns.slice();
+    result[index] = { ...turn, assistantMessages: visible };
+  }
+  return result ?? turns;
+}
+
+function savedAttempt(message: Message) {
+  const identity = readMessageMetadata(message)?.canonicalIdentity;
+  return identity && typeof identity === "object" && "runAttemptId" in identity &&
+    typeof identity.runAttemptId === "string" ? identity.runAttemptId : null;
 }
 
 function representativeAssistant(messages: Message[]): Message | undefined {

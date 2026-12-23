@@ -149,7 +149,7 @@ export interface RunPlanArtifactTask {
   description: string;
   dependsOn: string[];
   expectedOutput?: string;
-  executionKind: "read" | "mutating";
+  executionKind: "read" | "mutating" | "proposal";
 }
 
 export interface RunPlanHandoff {
@@ -164,6 +164,11 @@ export interface RunPlanArtifact {
   summary: string;
   estimatedSteps: number;
   reasoning?: string;
+  /** Proposals persist their evidence alongside the ordered steps. Older runs lack these fields. */
+  affectedPaths?: string[];
+  evidence?: string[];
+  uncertainties?: string[];
+  completionConditions?: string[];
   tasks: RunPlanArtifactTask[];
   handoff: RunPlanHandoff;
 }

@@ -131,6 +131,7 @@ export interface CreatePullRequestPayload {
 }
 
 export interface CreatePullRequestFromRunPayload {
+  draft?: boolean;
   owner: string;
   repo: string;
   title: string;
@@ -139,6 +140,7 @@ export interface CreatePullRequestFromRunPayload {
 }
 
 export interface GitPullRequestSummary {
+  draft?: boolean;
   number: number;
   title: string;
   url: string;
@@ -153,6 +155,7 @@ export interface GitPullRequestMutationResult {
 }
 
 export interface GitStatusReady {
+  headSha?: string | null;
   files: FileStatus[];
   comparisonBase?: string;
   comparisonSnapshot?: string;

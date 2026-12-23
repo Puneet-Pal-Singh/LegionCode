@@ -6,6 +6,7 @@ import {
   type LocalTurnConfiguration,
   mergeLifecycleProjections,
   replayConversationLifecycleProjection,
+  readConversationHistoryItems,
   settledTurnCache,
   type AppServerClient,
   type LifecycleProjection,
@@ -16,7 +17,7 @@ import { beginReplyTiming, useConversationTurnLifecycle } from "@legioncode/clie
 import { ChatImageAttachmentRefSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { readDesktopHistoryWindow, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
+import { readDesktopHistoryWindow, retryDesktopDelivery, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
 const REPLAY_CONCURRENCY = 2;
 // IPC sends outlive their view. A rapid return to the same chat should
 // read history after its start settles, without delaying any other chat.
@@ -147,10 +148,10 @@ export function useDesktopConversation(
       const receipt = pending && history.find((item) => item.clientRequestId === pending.clientRequestId);
       if (pending && receipt) {
         assertReceiptMatchesPrompt(receipt, pending);
-        if (pending.queuedSource) {
-          try { admissionConfirmed.current?.(receipt); }
-          catch { console.warn("Side chat queue refresh could not be started"); }
-        }
+        // An acknowledged prompt recovered from history owns the same turn
+        // as a direct receipt, including any pending preview comparison.
+        try { admissionConfirmed.current?.(receipt); }
+        catch { console.warn("Confirmed Thread metadata refresh could not be started"); }
         pendingRequest.current = null;
         setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt, imageIds: pendingImageIds.current });
         setError(null);
@@ -218,28 +219,28 @@ export function useDesktopConversation(
         saved.runtimeAttempt?.threadId !== item.turn.threadId;
     }).reverse();
     setReplayError(null);
-    void (async () => {
-      for (let offset = 0; offset < history.length; offset += REPLAY_CONCURRENCY) {
-        if (controller.signal.aborted) return;
-        const batch: Record<string, LifecycleProjection> = {};
-        await Promise.all(history.slice(offset, offset + REPLAY_CONCURRENCY).map(async (admission) => {
-          try {
-            const projection = await replayConversationLifecycleProjection({
-              turnId: admission.turn.id, lifecycleClient, signal: controller.signal,
-            });
-            if (controller.signal.aborted || !projection) return;
-            completed.remember(projection);
-            batch[admission.turn.id] = projection;
-          } catch (error: unknown) {
-            if (controller.signal.aborted) return;
-            setReplayError(error instanceof Error ? error.message : "An earlier turn's lifecycle could not be loaded.");
-          }
-        }));
-        if (!controller.signal.aborted && Object.keys(batch).length) {
-          setProjections((current) => mergeLifecycleProjections(current, batch, null));
+    void readConversationHistoryItems(history, {
+      concurrency: REPLAY_CONCURRENCY,
+      signal: controller.signal,
+      read: (admission, signal) => replayConversationLifecycleProjection({
+        turnId: admission.turn.id, lifecycleClient, signal,
+      }),
+      publish: (admission, result) => {
+        if (result.status === "rejected") {
+          setReplayError(result.reason instanceof Error ? result.reason.message : "An earlier turn's lifecycle could not be loaded.");
+          return;
         }
-      }
-    })();
+        const projection = result.value;
+        if (!projection) return;
+        if (projection.runtimeAttempt && (projection.runtimeAttempt.threadId !== admission.turn.threadId ||
+            projection.runtimeAttempt.runAttemptId !== admission.runAttemptId)) {
+          setReplayError("Saved workflow belongs to a different attempt.");
+          return;
+        }
+        completed.remember(projection);
+        setProjections(current => mergeLifecycleProjections(current, { [admission.turn.id]: projection }, null));
+      },
+    });
     return () => controller.abort();
   }, [admissions, enabled, scopeMatches, followsLatest, latest?.turn.id, lifecycleClient, completed]);
 
@@ -357,7 +358,9 @@ export function useDesktopConversation(
     const starts = localStarts.get(client) ?? new Map<Thread["id"], Promise<void>>();
     localStarts.set(client, starts);
     try {
-      const starting = client.startTurn(request);
+      const starting = retryingUnconfirmedRequest
+        ? retryDesktopDelivery(client, thread, latest, request, controller.signal)
+        : client.startTurn(request);
       starts.set(thread.id, starting.then(() => undefined, () => undefined));
       const admission = await starting;
       assertScope(admission, thread);

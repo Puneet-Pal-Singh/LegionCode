@@ -4,7 +4,7 @@ import { Archive, Folder, FolderPlus, MessageCircle, Settings, SquarePen, type L
 import { sections, type SettingsSection } from "../settings/settingsCatalog.js";
 import type { ThreadSidebarProps } from "./ThreadSidebar.js";
 
-type Props = Pick<ThreadSidebarProps, "model" | "platform" | "recentWorkspaceSelectionId" |
+type Props = Pick<ThreadSidebarProps, "projectRepositories" | "model" | "platform" | "recentWorkspaceSelectionId" |
   "onSelect" | "onCreate" | "onAddWorkspace" | "onOpenSettings"> & {
   onProject?: (id: string) => void;
   dismiss: () => void;
@@ -31,7 +31,7 @@ function Highlight({ text, query }: { text: string; query: string }) {
 }
 
 export function ThreadSearchDialog({
-  model, platform, recentWorkspaceSelectionId, onSelect, onProject, onCreate, onAddWorkspace, onOpenSettings, dismiss,
+  projectRepositories, model, platform, recentWorkspaceSelectionId, onSelect, onProject, onCreate, onAddWorkspace, onOpenSettings, dismiss,
 }: Props) {
   const desktop = platform === "desktop";
   const [filter, setFilter] = useState<Filter>(desktop ? "All" : "Chats");
@@ -69,12 +69,14 @@ export function ThreadSearchDialog({
   }
   if ((filter === "Projects" || (query && filter === "All")) && onProject) {
     add("Projects", model.workspaceGroups.flatMap(group => {
-      if (group.workspaceSelectionId === recentWorkspaceSelectionId || !group.label || !matches(group.label)) return [];
-      return [{ icon: Folder, label: group.label, run: () => onProject(group.workspaceSelectionId) }];
+      const detail = projectRepositories?.get(group.workspaceSelectionId);
+      if (group.workspaceSelectionId === recentWorkspaceSelectionId || !group.label ||
+          (!matches(group.label) && !matches(detail ?? ""))) return [];
+      return [{ icon: Folder, label: group.label, detail, run: () => onProject(group.workspaceSelectionId) }];
     }));
   }
   if (filter === "Chats" || filter === "All") {
-    add("Chats", threads.filter(item => matches(item.title) || matches(item.workspaceLabel ?? "")).map((item, index) => ({
+    add("Chats", threads.filter(item => matches(item.title) || matches(item.workspaceLabel ?? "") || matches(projectRepositories?.get(item.workspaceSelectionId) ?? "")).map((item, index) => ({
       icon: item.isArchived ? Archive : MessageCircle,
       label: item.title,
       unread: item.isUnread && !item.isSelected,

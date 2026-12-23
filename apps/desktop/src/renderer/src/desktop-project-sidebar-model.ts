@@ -1,6 +1,6 @@
 import {
   projectSidebarTerminalTurn, projectThreadSidebar, type ProjectThreadSidebarInput,
-  type ThreadSidebarWorkspaceInput,
+  type ThreadSidebarWorkspaceInput, type ThreadSidebarItem,
 } from "@legioncode/sdk";
 import { ThreadIdSchema } from "@repo/platform-protocol";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
@@ -13,18 +13,22 @@ export interface LocalProjects extends ProjectThreadSidebarInput {
 
 export const desktopRecents = "cloud:no-project";
 
-/** Group only an unambiguous pair. Each row keeps its original workspace,
- * selection and placement, including in search, pinned and archived views. */
+/** Folder identity owns navigation. A repository match can group chats,
+ * but only a one-to-one match can authorize handoff routing. */
 export function desktopProjectSidebar(
   local: LocalProjects | null, hosted: DesktopCloudProjects["sessions"], location: Location,
   setupChatIds: ReadonlySet<string>,
 ) {
   const localToCloud = new Map<string, string>();
   const cloudToLocal = new Map<string, string>();
-  const localRepositories = new Map<string, string | null>();
+  const repositoryByWorkspace = new Map<string, string>();
+  const localRepositories = new Map<string, string[]>();
   for (const [id, repository] of local?.repositories ?? []) {
     const key = repository.toLowerCase();
-    localRepositories.set(key, localRepositories.has(key) ? null : id);
+    repositoryByWorkspace.set(id, repository);
+    const roots = localRepositories.get(key);
+    if (roots) roots.push(id);
+    else localRepositories.set(key, [id]);
   }
   const cloudRepositories = new Map<string, string | null>();
   const workspaces = new Map<string, ThreadSidebarWorkspaceInput>();
@@ -43,18 +47,30 @@ export function desktopProjectSidebar(
     const groupId = "cloud:workspace:" + workspace.id;
     cloudTargets.set(groupId, workspace.id);
     if (repository.provider === "github" && key === repository.fullName.toLowerCase()) {
+      repositoryByWorkspace.set(groupId, repository.fullName);
       cloudRepositories.set(key, cloudRepositories.has(key) ? null : workspace.id);
     }
     workspaces.set(groupId, { workspaceSelectionId: groupId, workspaceId: null,
       label: workspace.name.trim() && workspace.name !== repository.fullName ? workspace.name.trim() : repository.name,
       placement: "hosted" });
   }
+  // Show each hosted chat once. Prefer a matching folder name, then stable
+  // identity so selecting another clone or sorting by activity cannot move it.
+  const displayParent = new Map<string, string>();
+  const hostedGroup = new Map<string, string>();
   for (const [repository, cloudId] of cloudRepositories) {
-    const localId = localRepositories.get(repository);
-    if (localId && cloudId) {
+    const roots = localRepositories.get(repository)?.filter(id => workspaces.has(id));
+    if (!roots?.length || !cloudId) continue;
+    const name = repository.split("/")[1];
+    roots.sort();
+    const localId = roots.find(id => workspaces.get(id)?.label?.toLowerCase() === name) ?? roots[0]!;
+    const groupId = "cloud:workspace:" + cloudId;
+    displayParent.set(groupId, localId);
+    hostedGroup.set(localId, groupId);
+    if (location === "cloud") cloudTargets.set(localId, cloudId);
+    if (roots.length === 1) {
       localToCloud.set(localId, cloudId);
       cloudToLocal.set(cloudId, localId);
-      if (location === "cloud") cloudTargets.set(localId, cloudId);
     }
   }
   const cloudSessions = new Set<string>();
@@ -80,6 +96,7 @@ export function desktopProjectSidebar(
         ? { id: item.waitingForInputTurnId, needsInput: true }
         : projectSidebarTerminalTurn(item.lastTerminalTurn) ?? (item.lastTerminalTurnId
           ? { id: item.lastTerminalTurnId, isTerminal: true as const } : undefined),
+      activityContext: item.activityContext,
       activityReview: item.activityReview,
     };
   });
@@ -92,27 +109,28 @@ export function desktopProjectSidebar(
   });
 
   const groups = new Map(model.workspaceGroups.map(group => [group.workspaceSelectionId, group]));
+  // Preserve the actual session id, workspace and placement. The display
+  // selection is shared by search, drag, pin and project-level actions.
+  function inProject(item: ThreadSidebarItem) {
+    const id = displayParent.get(item.workspaceSelectionId);
+    const parent = id && groups.get(id);
+    return parent ? { ...item, workspaceSelectionId: parent.workspaceSelectionId, workspaceLabel: parent.label } : item;
+  }
   const workspaceGroups = model.workspaceGroups.filter(group => {
+    if (displayParent.has(group.workspaceSelectionId)) return false;
     const cloudId = cloudTargets.get(group.workspaceSelectionId);
-    if (group.placement !== "hosted" || !cloudId) return true;
-    if (setupProjects.has(cloudId) && !group.threads.length) return false;
-    return !cloudToLocal.has(cloudId);
+    return group.placement !== "hosted" || !cloudId || !setupProjects.has(cloudId) || group.threads.length > 0;
   }).map(group => {
-    const cloudId = localToCloud.get(group.workspaceSelectionId);
-    const other = cloudId && groups.get("cloud:workspace:" + cloudId);
+    const id = hostedGroup.get(group.workspaceSelectionId);
+    const other = id && groups.get(id);
     if (!other) return group;
-    return { ...group, threads: [...group.threads, ...other.threads].sort((a, b) =>
+    return { ...group, threads: [...group.threads, ...other.threads.map(inProject)].sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt) || a.selectionId.localeCompare(b.selectionId)) };
   });
-  // Pinned chats live outside workspaceGroups. Count them under the same
-  // unambiguous local folder as their unpinned Cloud neighbours.
-  const pinned = model.pinned.map(item => {
-    const cloudId = cloudTargets.get(item.workspaceSelectionId);
-    const localId = cloudId && cloudToLocal.get(cloudId);
-    return localId ? { ...item, workspaceSelectionId: localId } : item;
-  });
   return {
-    model: { ...model, workspaceGroups, pinned }, localToCloud, cloudToLocal, cloudSessions, cloudTargets,
+    repositoryByWorkspace,
+    model: { ...model, workspaceGroups, pinned: model.pinned.map(inProject), archived: model.archived.map(inProject) },
+    localToCloud, cloudToLocal, cloudSessions, cloudTargets,
     selectedLocal: local?.selectedWorkspace ?? null,
     selectedCloud: hosted.selectedSession ? hosted.selectedSession.workspaceId : hosted.workspaceSelection?.workspaceId ?? null,
   };
