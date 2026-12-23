@@ -1,3 +1,4 @@
+import { MenuItem } from "../MenuItem.js";
 import { Check, type LucideIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -53,13 +54,13 @@ export function SidebarChoiceMenu<T extends string>({
         items[next]?.focus();
       }}>
       <div className="px-2 py-1 text-sm text-zinc-500">{heading}</div>
-      {options.map(option => <button key={option.value} type="button" role="menuitemradio"
+      {options.map(option => <MenuItem key={option.value} role="menuitemradio"
         aria-checked={value === option.value} tabIndex={-1}
         onClick={() => { setOpen(false); trigger.current?.focus(); onChange(option.value); }}
-        className="ui-popover-item justify-between">
+        className="justify-between">
         {option.label}
         {value === option.value && <Check size={14} aria-hidden="true" />}
-      </button>)}
+      </MenuItem>)}
     </div>, document.body)}
   </>;
 }

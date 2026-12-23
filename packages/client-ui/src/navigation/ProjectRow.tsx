@@ -1,3 +1,5 @@
+import { MenuItem } from "../MenuItem.js";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../actionStyles.js";
 import { useThreadNavigation } from "./ThreadNavigation.js";
 import { SectionMenu, type SectionActions } from "./SectionMenu.js";
 import type { ThreadSidebarItem } from "@legioncode/sdk";
@@ -32,8 +34,7 @@ interface Props {
 }
 type View = "preview" | "menu" | "settings" | "remove" | "archive";
 const iconButton = "grid size-7 shrink-0 place-items-center rounded-full text-zinc-400 hover:bg-white/10 hover:text-zinc-100 focus-visible:bg-white/10";
-const action = "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-white/[.08] focus-visible:bg-white/[.08] disabled:opacity-40";
-const divider = "mx-2 my-1 border-t border-white/10";
+const divider = "ui-muted-divider mx-2 my-1 border-t";
 
 export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCreate, onArchive, onRemove }: Props) {
   const [view, setView] = useState<View | null>(null);
@@ -106,10 +107,10 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
   };
   const reveal = project.onReveal;
   const option = (Icon: LucideIcon, title: string, select: () => void, disabled = false, key?: string) =>
-    <button type="button" className={action} disabled={busy || disabled} onClick={select} data-key={key}>
+    <MenuItem role="button" disabled={busy || disabled} onClick={select} data-key={key}>
       <Icon size={16} strokeWidth={1.65} aria-hidden="true" />{title}
       {key && <span className="ml-auto text-xs text-zinc-500">{key}</span>}
-    </button>;
+    </MenuItem>;
   return <div ref={row} data-sidebar-project="" data-sidebar-title={label} className={`group/project flex h-11 items-center rounded-xl pr-1 hover:bg-zinc-800/40 ${view ? "bg-zinc-800/40" : ""}`}
     onMouseLeave={leave} onMouseEnter={cancel}
     onKeyDown={event => {
@@ -138,8 +139,9 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
         onClick={() => { close(); onCreate(); }}><SquarePen size={15} strokeWidth={1.65} /></button>}
     </div>
     {view && createPortal(<div key={preview ? "preview" : "actions"} ref={panel} id={id} role="dialog" aria-label={label + (preview ? " details" : " project actions")}
-      style={preview ? { position: "fixed", width: 350 } : position}
-      className="z-[130] max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[rgb(var(--lc-composer-rgb))] p-1.5 text-[length:var(--lc-text-body)] text-zinc-100 shadow-xl shadow-black/30"
+      // The fixed section submenu is positioned against the viewport.
+      style={preview ? { position: "fixed", width: 350 } : view === "menu" ? { ...position, backdropFilter: "none" } : position}
+      className="z-[130] max-h-[calc(100dvh-16px)] max-w-[calc(100vw-16px)] overflow-y-auto ui-surface-popover p-1.5"
       onMouseEnter={cancel} onMouseLeave={leave}
       onKeyDown={event => {
         if (event.altKey || event.metaKey || event.ctrlKey || view !== "menu") return;
@@ -182,12 +184,12 @@ export function ProjectRow({ label, project, expanded, buttonRef, onToggle, onCr
         if (view === "remove" && onRemove) void run(onRemove);
       }}>
         {view === "settings" ? <label className="block">Project name
-          <input name="name" required maxLength={80} defaultValue={label} pattern=".*\S.*" className="mt-2 block w-full rounded-lg border border-white/15 bg-black/20 p-2" />
+          <input name="name" required maxLength={80} defaultValue={label} pattern=".*\S.*" className="ui-input mt-2 block w-full p-2" />
         </label> : view === "remove" ? <p>Remove {label} from Projects?</p> :
           <p>Archive {archivable.length} chats in {label}? Pinned and active chats stay here.</p>}
         <div className="flex justify-end gap-2">
-          <button type="button" disabled={busy} className="rounded-lg px-2 py-1 hover:bg-white/10" onClick={close}>Cancel</button>
-          <button type="submit" disabled={busy} className="rounded-lg bg-white px-2 py-1 text-black">{view === "settings" ? "Save" : view === "archive" ? "Archive" : "Remove"}</button>
+          <button type="button" disabled={busy} className={SECONDARY_BUTTON} onClick={close}>Cancel</button>
+          <button type="submit" disabled={busy} className={PRIMARY_BUTTON}>{view === "settings" ? "Save" : view === "archive" ? "Archive" : "Remove"}</button>
         </div>
       </form>}
       {error && <p role="alert" className="px-2 py-1 text-red-300">{error}</p>}

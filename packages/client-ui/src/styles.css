@@ -413,7 +413,8 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
     @apply border-zinc-800/80;
   }
 
-  .ui-overlay {
+  .ui-overlay,
+  dialog.ui-surface-modal::backdrop {
     @apply bg-black/78 backdrop-blur-sm;
   }
 
