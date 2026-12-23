@@ -1150,8 +1150,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           }
           topBar={
             <WorkspaceTopBar
-              title={pendingChat?.title ?? (selectedThread?.activeLeafItemId || selectedThread?.activeRunId || selectedThread?.lastTerminalTurnId ? selectedThread.title : "New thread")}
-              threadActions={active && selectedThread && (selectedThread.activeLeafItemId || selectedThread.activeRunId || selectedThread.lastTerminalTurnId) ? {
+              title={pendingChat?.title ?? selectedThread?.title ?? "New thread"}
+              threadActions={active && !pendingAction && selectedThread ? {
                 id: selectedThread.id, platform: "desktop", pinned: Boolean(selectedThread.pinnedAt),
                 unavailable: threadMutationUnavailableReason(selectedThread.id),
                 rename: title => renameThread(selectedThread.id, title),

@@ -1,3 +1,4 @@
+import { InlineThreadTitle } from "./InlineThreadTitle.js";
 import { ActivityProjectMark, ActivityHarnessMark, activityHarnessName } from "./ActivityMarks.js";
 import { ProjectRow, type ProjectActions } from "./ProjectRow.js";
 import { layoutRect, layoutViewport } from "../layoutGeometry.js";
@@ -322,17 +323,9 @@ function ThreadSidebarRow({
   const previewTimerRef = useRef<number | null>(null);
   const pendingCardFocusRef = useRef(false);
   const suppressPreviewOnFocusRef = useRef(false);
-  const renameGenerationRef = useRef(0);
-  const currentSelectionIdRef = useRef(item.selectionId);
-  currentSelectionIdRef.current = item.selectionId;
-  const renameInputRef = useRef<HTMLInputElement>(null);
-  const renameButtonRef = useRef<HTMLButtonElement>(null);
   const [isRenaming, setIsRenaming] = useState(false);
-  const [renameDraft, setRenameDraft] = useState(item.title);
-  const [isRenamePending, setIsRenamePending] = useState(false);
-  const [renameError, setRenameError] = useState<string | null>(null);
   const [actionsOpen, setActionsOpen] = useState(false);
-  const isDetailsOpen = !actionsOpen && previewSelectionId === item.selectionId;
+  const isDetailsOpen = !isRenaming && !actionsOpen && previewSelectionId === item.selectionId;
   const [detailsPosition, setDetailsPosition] = useState<{ left: number; top: number } | null>(null);
   const detailsId = `thread-details-${item.selectionId}`;
   const metadataId = `thread-row-metadata-${item.selectionId}`;
@@ -359,81 +352,12 @@ function ThreadSidebarRow({
     if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
   }, []);
 
-  useEffect(() => () => {
-    renameGenerationRef.current += 1;
-  }, [item.selectionId]);
-
-  useEffect(() => {
-    if (
-      !isRenaming ||
-      !isDetailsOpen ||
-      currentSelectionIdRef.current !== item.selectionId
-    ) {
-      return;
-    }
-    if (isRenamePending) {
-      detailsRef.current?.focus();
-      return;
-    }
-    renameInputRef.current?.focus();
-  }, [isDetailsOpen, isRenamePending, isRenaming, item.selectionId]);
-
-  function cancelRename(): void {
-    if (isRenamePending) return;
-    setRenameError(null);
-    setRenameDraft(item.title);
-    setIsRenaming(false);
-    requestAnimationFrame(() => renameButtonRef.current?.focus());
-  }
-
   function beginRename(): void {
-    if (mutationUnavailableReason) return;
-    if (previewTimerRef.current !== null) {
-      window.clearTimeout(previewTimerRef.current);
-      previewTimerRef.current = null;
-    }
-    setRenameDraft(item.title);
-    setRenameError(null);
+    if (!onRenameSession || mutationUnavailableReason) return;
+    if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
+    pendingCardFocusRef.current = false;
+    onPreviewClose(item.selectionId);
     setIsRenaming(true);
-  }
-
-  async function saveRename(): Promise<void> {
-    if (mutationUnavailableReason) {
-      setRenameError(mutationUnavailableReason);
-      return;
-    }
-    const title = renameDraft.trim().slice(0, 80);
-    if (!title || !onRenameSession || isRenamePending) return;
-    if (title === item.title) {
-      cancelRename();
-      return;
-    }
-    const targetSelectionId = item.selectionId;
-    const generation = ++renameGenerationRef.current;
-    setIsRenamePending(true);
-    setRenameError(null);
-    try {
-      await onRenameSession(targetSelectionId, title);
-      if (
-        renameGenerationRef.current === generation &&
-        currentSelectionIdRef.current === targetSelectionId
-      ) {
-        setIsRenaming(false);
-      }
-    } catch (error) {
-      if (
-        renameGenerationRef.current === generation &&
-        currentSelectionIdRef.current === targetSelectionId
-      ) {
-        setRenameError(
-          error instanceof Error ? error.message : "Could not rename chat",
-        );
-      }
-    } finally {
-      if (renameGenerationRef.current === generation) {
-        setIsRenamePending(false);
-      }
-    }
   }
 
   function ownsPreviewTarget(target: EventTarget | null): boolean {
@@ -454,7 +378,7 @@ function ThreadSidebarRow({
   }
 
   function keepPreviewOpen(): void {
-    if (actionsOpen) return;
+    if (actionsOpen || isRenaming) return;
     if (previewTimerRef.current !== null) window.clearTimeout(previewTimerRef.current);
     previewTimerRef.current = null;
     onPreviewOpen(item.selectionId);
@@ -517,7 +441,7 @@ function ThreadSidebarRow({
       window.removeEventListener("scroll", updatePosition, true);
       document.removeEventListener("keydown", closeOnEscape);
     };
-  }, [isDetailsOpen, isRenaming, renameError, item.selectionId, item.title, workspaceLabel, relativeTime, pullRequestResult, pullRequestUnavailableReason, onPreviewClose]);
+  }, [isDetailsOpen, item.selectionId, item.title, workspaceLabel, relativeTime, pullRequestResult, pullRequestUnavailableReason, onPreviewClose]);
 
   const mutationReasonId = mutationUnavailableReason ? `thread-mutation-unavailable-${item.selectionId}` : undefined;
   const organizeReasonId = organizeUnavailableReason ? `thread-organize-unavailable-${item.selectionId}` : undefined;
@@ -526,7 +450,7 @@ function ThreadSidebarRow({
   const activityAction = item.activityRun?.id ? onSettle ?? onRestore : undefined;
   const ActivityActionIcon = onSettle ? Check : RotateCcw;
   const activityActionLabel = onSettle ? "Settle" : "Move to Done";
-  const moreActions = (chatLinks || sections) && !archived && !activitySection;
+  const moreActions = (onRenameSession || chatLinks || sections) && !archived;
   const actionSlots = archived ? Number(Boolean(onUnarchive)) : Number(Boolean(pinAction)) + Number(Boolean(moreActions || onArchive));
   const compact = !activitySection || compactRows;
   const actionGutter = confirming ? 100 : Math.max(actionSlots * 26, indicatorSlots * 20) + (activityAction ? 26 : 0);
@@ -559,6 +483,19 @@ function ThreadSidebarRow({
     : status === "paused" ? "paused"
     : status === "failed" ? "failed"
     : "";
+
+  if (isRenaming && onRenameSession) {
+    return <li ref={rowRef} className={`flex min-h-11 min-w-0 items-center pr-1 ${indent}`}>
+      <InlineThreadTitle sidebar title={item.title} save={title => onRenameSession(item.selectionId, title)}
+        finish={restoreFocus => {
+          setIsRenaming(false);
+          if (restoreFocus) requestAnimationFrame(() => {
+            suppressPreviewOnFocusRef.current = true;
+            rowRefs.get(item.selectionId)?.focus({ preventScroll: true });
+          });
+        }} />
+    </li>;
+  }
 
   return (
     <li
@@ -599,6 +536,12 @@ function ThreadSidebarRow({
         tabIndex={focusedIndex === index ? 0 : -1}
         onFocus={() => onFocus(index)}
         onKeyDown={(event) => {
+          if (event.key === "F2" && onRenameSession && !mutationUnavailableReason) {
+            event.preventDefault();
+            event.stopPropagation();
+            beginRename();
+            return;
+          }
           if (event.key === "ArrowRight" && pullRequestUnavailableReason === undefined && (pullRequestResult === undefined || (pullRequestResult.status === "available" && pullRequestResult.pullRequests.length > 0))) {
             event.preventDefault();
             event.stopPropagation();
@@ -686,12 +629,12 @@ function ThreadSidebarRow({
             </button>
           ) : null}
           {moreActions ? (
-            <ThreadActionsMenu sidebar title={item.title} onToggle={open => {
+            <ThreadActionsMenu sidebar title={item.title} onStartRename={beginRename} onToggle={open => {
               setActionsOpen(open);
               if (open) onPreviewClose(item.selectionId);
             }} actions={{
               id: item.selectionId, platform: chatLinks ? "web" : "desktop", pinned: item.isPinned, sections,
-              unavailable: mutationUnavailableReason, link: chatLinks?.get(item.selectionId),
+              unavailable: mutationUnavailableReason, organizeUnavailable: organizeUnavailableReason, link: chatLinks?.get(item.selectionId),
               rename: onRenameSession ? title => onRenameSession(item.selectionId, title) : undefined,
               togglePin: pinAction ? () => pinAction(item.selectionId) : undefined,
               archive: onArchive ? () => onArchive(item.selectionId) : undefined,
@@ -788,64 +731,13 @@ function ThreadSidebarRow({
               style={detailsPosition ?? { left: 0, top: 0, visibility: "hidden" }}
             >
               <div className="flex min-w-0 items-start justify-between gap-2">
-                {isRenaming ? (
-                  <form
-                    className="min-w-0 flex-1"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void saveRename();
-                    }}
-                  >
-                    <label className="sr-only" htmlFor={`rename-${item.selectionId}`}>
-                      Rename {item.title}
-                    </label>
-                    <input
-                      id={`rename-${item.selectionId}`}
-                      ref={renameInputRef}
-                      maxLength={80}
-                      value={renameDraft}
-                      disabled={isRenamePending || Boolean(mutationUnavailableReason)}
-                      title={mutationUnavailableReason}
-                      aria-describedby={mutationReasonId}
-                      onChange={(event) => setRenameDraft(event.currentTarget.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") {
-                          event.preventDefault();
-                          event.stopPropagation();
-                          if (!isRenamePending) {
-                            setRenameDraft(item.title);
-                            setRenameError(null);
-                            setIsRenaming(false);
-                          }
-                          pendingCardFocusRef.current = false;
-                          suppressPreviewOnFocusRef.current = true;
-                          onPreviewClose(item.selectionId);
-                          rowRefs.get(item.selectionId)?.focus();
-                        }
-                      }}
-                      className="h-7 w-full min-w-0 rounded border border-zinc-700 bg-zinc-950 px-2 text-sm text-zinc-100 outline-none focus:border-zinc-500"
-                    />
-                    {renameError ? (
-                      <p role="alert" className="mt-1 text-xs text-red-300">
-                        {renameError}
-                      </p>
-                    ) : null}
-                    {isRenamePending ? (
-                      <p role="status" className="mt-1 text-[length:var(--lc-text-meta)] text-zinc-500">
-                        Saving…
-                      </p>
-                    ) : null}
-                  </form>
-                ) : (
                   <div className="flex min-w-0 items-center gap-2">
                     <span className="truncate text-[length:var(--lc-text-body)] font-normal" title={item.title}>{item.title}</span>
                     {!activitySection && item.placement === "local" && <Laptop size={15} className="shrink-0 text-zinc-400" aria-label="Local" />}
                   </div>
-                )}
                 <div className="flex shrink-0 items-center gap-1">
-                  {!isRenaming && onRenameSession ? (
+                  {onRenameSession ? (
                     <button
-                      ref={renameButtonRef}
                       type="button"
                       aria-label={`Rename ${item.title}`}
                       title={mutationUnavailableReason ?? `Rename ${item.title}`}
