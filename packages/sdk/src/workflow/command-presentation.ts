@@ -42,3 +42,38 @@ export function executablePresentation(
     workingDirectory: typeof cwd === "string" && cwd !== "." ? quoteArg(cwd.slice(0, 500)) : undefined,
   };
 }
+
+// A display equivalent for service-backed Git operations. Keep these separate
+// from the recorded shell command and never display credentials or authors.
+export function gitCommandLabel(name: string | null, input: Record<string, unknown>): string | undefined {
+  const branch = typeof input.branch === "string" && input.branch ? input.branch : undefined;
+  const remote = typeof input.remote === "string" && /^[\w.-]+$/u.test(input.remote) ? input.remote : undefined;
+  const files = Array.isArray(input.files) ? input.files : [];
+  const paths = files.length ? ["--", ...files.slice(0, 200), ...(files.length > 200 ? ["…"] : [])] : [];
+  let args: unknown[];
+  switch (name) {
+    case "git_status": return "git status";
+    case "git_diff":
+      args = ["diff", ...(input.staged === true ? ["--cached"] : []),
+        ...(typeof input.path === "string" && input.path ? ["--", input.path] : [])];
+      break;
+    case "git_stage": args = ["add", ...paths]; break;
+    case "git_commit":
+      args = ["commit", "--only", ...(typeof input.message === "string" ? ["-m", input.message] : []), ...paths];
+      break;
+    case "git_pull":
+    case "git_push": {
+      const push = name === "git_push";
+      args = push ? ["push", "-u"] : ["pull", "--ff-only"];
+      args.push(remote ?? (input.remote ? "…" : "origin"));
+      if (branch) args.push(push ? "HEAD:" + branch : branch);
+      break;
+    }
+    case "git_branch_create":
+    case "git_branch_switch":
+      args = ["checkout", ...(name === "git_branch_create" ? ["-b"] : []), branch ?? "…"];
+      break;
+    default: return undefined;
+  }
+  return executablePresentation({ executable: "git", args }, null).commandLabel;
+}

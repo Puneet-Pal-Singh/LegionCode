@@ -1,3 +1,4 @@
+import { ActivityContextSchema } from "./conversation.js";
 import { z } from "zod";
 import { RunIdSchema } from "./ids.js";
 import { TurnIdSchema } from "./ids.js";
@@ -89,6 +90,7 @@ export const HostedSessionSchema = z.object({
   titleStatus: z.enum(["pending", "ready", "failed"]).optional(),
   lastTerminalTurnId: TurnIdSchema.nullable().optional(),
   lastTerminalTurn: HostedSessionTerminalTurnSchema.nullable().optional(),
+  activityContext: ActivityContextSchema.optional(),
   waitingForInputTurnId: TurnIdSchema.nullable().optional(),
   activityReview: HostedSessionActivityReviewSchema.nullable().optional(),
   lastAcknowledgedTerminalTurnId: TurnIdSchema.nullable().optional(),

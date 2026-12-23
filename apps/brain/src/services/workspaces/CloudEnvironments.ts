@@ -1,6 +1,6 @@
 import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFactory";
 import { SecretVault, retainSecrets, sealSecrets, resolveSecrets } from "./CloudSecrets";
-import { CloudFilesystemSnapshotSchema, type CloudAccess, type CloudFilesystemSnapshot } from "@repo/platform-protocol";
+import { ActivityContextSchema, CloudFilesystemSnapshotSchema, type CloudAccess, type CloudFilesystemSnapshot } from "@repo/platform-protocol";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
   CloudEnvironmentCatalogSchema,
@@ -37,8 +37,62 @@ async function readCatalog(env: Env, userId: string) {
   return { bucket, key, etag: object?.etag, catalog, vault: SecretVault.parse(sealed ?? {}) };
 }
 
+function chatPrefix(userId: string) {
+  return "cloud-environments/" + encodeURIComponent(userId) + "/chats/";
+}
+
 export function chatSnapshotKey(userId: string, sessionId: string) {
-  return "cloud-environments/" + encodeURIComponent(userId) + "/chats/" + encodeURIComponent(sessionId) + ".json";
+  return chatPrefix(userId) + encodeURIComponent(sessionId) + ".json";
+}
+
+// List only object metadata in the authenticated account. A project default
+// can change after a run, so it cannot identify a chat's pinned environment.
+export async function chatEnvironmentNames(env: Env, userId: string, sessionIds: string[]) {
+  const names = new Map<string, string>();
+  const bucket = env.EDIT_ARTIFACTS;
+  if (!bucket || !sessionIds.length) return names;
+  const pending = new Map(sessionIds.map(id => [chatSnapshotKey(userId, id), id]));
+  const setups = new Map<string, string>();
+  try {
+    let cursor: string | undefined;
+    do {
+      // The base Workers declarations predate the metadata option.
+      const options: R2ListOptions & { include: "customMetadata"[] } = {
+        prefix: chatPrefix(userId), include: ["customMetadata"], ...(cursor ? { cursor } : {}),
+      };
+      const page = await bucket.list(options);
+      for (const object of page.objects) {
+        const id = pending.get(object.key);
+        if (!id) continue;
+        pending.delete(object.key);
+        const metadata = object.customMetadata;
+        // The default checkout is explicitly pinned as JSON null.
+        if (object.size === JSON.stringify(null).length) {
+          names.set(id, "Default environment");
+        } else if (metadata?.name) {
+          try {
+            const parsed = ActivityContextSchema.shape.environmentName.safeParse(decodeURIComponent(metadata.name));
+            if (parsed.success && parsed.data) names.set(id, parsed.data);
+          } catch { /* Invalid legacy label. Keep the generic Cloud indicator. */ }
+        } else if (metadata?.setupEnvironmentId) {
+          setups.set(id, metadata.setupEnvironmentId);
+        }
+      }
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor && pending.size);
+    if (setups.size) {
+      const { environments } = await readCloudEnvironments(env, userId);
+      const drafts = new Map(environments.map(entry => [entry.id, entry.draft.name]));
+      for (const [id, setup] of setups) {
+        const name = drafts.get(setup);
+        if (name) names.set(id, name);
+      }
+    }
+  } catch {
+    // Storage degradation must not take down the session list or review controls.
+    console.warn("Cloud activity environment labels unavailable");
+  }
+  return names;
 }
 
 export async function readCloudEnvironments(env: Env, userId: string) {
@@ -127,7 +181,7 @@ export async function changeCloudEnvironment(
         const snapshot = await buildEnvironment(env, userId, { name: draft.name, repositories: draft.repositories, installScript: "", startInstructions: "" }, branch);
         const sameRevision = (await bucket.head(key))?.etag === etag;
         const written = sameRevision && await bucket.put(chatSnapshotKey(userId, change.sessionId), JSON.stringify(snapshot),
-          { onlyIf: { etagDoesNotMatch: "*" }, customMetadata: { setupEnvironmentId: existing.id } });
+          { onlyIf: { etagDoesNotMatch: "*" }, customMetadata: { setupEnvironmentId: existing.id, name: encodeURIComponent(draft.name) } });
         if (!written) {
           await bucket.delete(archivePrefix(userId) + snapshot.id + ".tar.zst");
           throw conflict("The draft changed or that chat already has a checkout. Reload to create a new setup chat.");

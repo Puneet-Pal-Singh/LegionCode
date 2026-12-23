@@ -173,7 +173,7 @@ export class LocalPersistence {
       const admissions = this.admissions;
       if (!admissions) throw new LocalPersistenceError("unavailable", "Local activity reviews are unavailable");
       const thread = readLocalOwnedThread(this.database, scope, false);
-      const activity = admissions.readThreadActivity(scope) ?? readLocalPlatformThreadActivity(this.database, scope);
+      const activity = admissions.readThreadActivity(scope)?.activity ?? readLocalPlatformThreadActivity(this.database, scope);
       if (thread.status === "archived" || !activity || !("outcome" in activity) || activity.turnId !== terminalTurnId) return false;
       this.appendPlatformWithin({
         threadId: thread.id,

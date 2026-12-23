@@ -121,7 +121,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     target.appendChild(mount);
     return () => mount.remove();
   }, [visible, target, mount]);
-  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 6, preferredWidth: props.location.kind === "cloud" ? 360 : 288, minWidth: 230, keepTriggerVisible: true });
+  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 6, preferredWidth: 288, minWidth: 230, keepTriggerVisible: true });
   const branchPanelPosition = useViewportPopoverPosition(
     isBranchOpen, branchTriggerRef, branchPanelRef,
   );
@@ -301,7 +301,6 @@ function EnvironmentPanel({
       aria-label="Environment summary"
       className={cn(
         "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain p-[6px]",
-        props.location.kind === "cloud" && !inline && "!rounded-[20px] !bg-[#242424]",
         inline ? "w-full" : "fixed left-0 top-0 z-[120]",
       )}
       style={panelPosition}
@@ -358,13 +357,13 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
   const inspector = useContext(InspectionContext);
   if (!local && inspector) {
     return <InspectionMenu close={props.onClose} branch={branch}>
-      {openReview && <SummaryButton icon={<FileDiff size={16} />} label="Saved turn review" onClick={openReview}
+      {openReview && <SummaryButton icon={<FileDiff size={16} />} label="Review changes" onClick={openReview}
         detail={showTotals ? <ChangeStats {...totals} /> : undefined} />}
       {repo && branchEnabled && <BranchAction repo={repo} branch={branch} onToggle={onOpenBranch}
         enabled expanded={props.isBranchOpen} readOnly={props.readOnlyBranch} triggerRef={props.branchTriggerRef} />}
       {onOpenCommit && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16}/>} label="Commit or push" onClick={onOpenCommit}/>}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
-      <SummaryFiles cloud savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
+      <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;
   }
   return (

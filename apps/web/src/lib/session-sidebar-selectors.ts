@@ -112,6 +112,7 @@ export function projectAgentSessionsForSidebar({
           : projectSidebarTerminalTurn(session.lastTerminalTurn) ?? (session.lastTerminalTurn === undefined && session.lastTerminalTurnId
             ? { id: session.lastTerminalTurnId, isTerminal: true as const }
             : undefined),
+        activityContext: session.activityContext,
         activityReview: session.activityReview,
         isUnread: selectSessionUnread(session),
       };

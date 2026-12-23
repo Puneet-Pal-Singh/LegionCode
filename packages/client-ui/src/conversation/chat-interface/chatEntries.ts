@@ -478,6 +478,38 @@ function createWorkflowEntry(
   };
 }
 
+// During a cold open the saved transcript can beat workflow replay. Avoid
+// painting commentary as standalone answers and moving the final answer
+// down the page. Only fold progress with a matching saved final in this
+// slice. Replay (or its error path) restores the full source transcript.
+export function previewSavedAnswers(
+  turns: Transcript,
+  projections: Readonly<Record<string, LifecycleProjection>>,
+  activeTurnId: string | undefined,
+): Transcript {
+  let result: Transcript | undefined;
+  for (const [index, turn] of turns.entries()) {
+    const messages = turn.assistantMessages;
+    if (!turn.turnId || activeTurnId === turn.turnId || projections[turn.turnId] || !messages || messages.length < 2) continue;
+    const final = representativeAssistant(messages);
+    if (!final?.content.trim() || readMessageMetadata(final)?.phase !== "final_answer") continue;
+    const attempt = savedAttempt(final);
+    if (!attempt) continue;
+    const visible = messages.filter(message => message.toolInvocations?.length ||
+      readMessageMetadata(message)?.phase !== "commentary" || savedAttempt(message) !== attempt);
+    if (visible.length === messages.length) continue;
+    result ??= turns.slice();
+    result[index] = { ...turn, assistantMessages: visible };
+  }
+  return result ?? turns;
+}
+
+function savedAttempt(message: Message) {
+  const identity = readMessageMetadata(message)?.canonicalIdentity;
+  return identity && typeof identity === "object" && "runAttemptId" in identity &&
+    typeof identity.runAttemptId === "string" ? identity.runAttemptId : null;
+}
+
 function representativeAssistant(messages: Message[]): Message | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     if (readMessageMetadata(messages[i]!)?.phase === "final_answer") return messages[i];

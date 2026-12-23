@@ -11,6 +11,7 @@
  */
 
 import { z } from "zod";
+import { modelRelease } from "./modelRelease.js";
 import {
   ReasoningEffortSchema,
   type BYOKDiscoveredProviderModel,
@@ -32,6 +33,7 @@ let sharedCatalogCache: {
 let sharedCatalogFetchPromise: Promise<ModelDevCatalog | null> | null = null;
 
 const ModelDevModelSchema = z.object({
+  release_date: z.string().optional().catch(undefined),
   name: z.string().min(1).optional(),
   provider: z
     .object({
@@ -109,6 +111,7 @@ export interface ModelDevCatalog {
 }
 
 export interface ModelDevModel {
+  release_date?: string;
   name?: string;
   provider?: { npm?: string; api?: string };
   limit?: { context?: number; input?: number; output?: number };
@@ -316,6 +319,7 @@ export function enrichModelFromModelDev(
   }
 
   const next: BYOKDiscoveredProviderModel = { ...model };
+  if (!next.releasedAt) next.releasedAt = modelRelease(entry.release_date);
   let metadataChanged = false;
   if (
     entry.name &&

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import type { ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
+import { useMemo, useState } from "react";
 import { useAppAccount } from "../account/AccountProvider.js";
 
 interface Preference { pinned?: boolean; alias?: string }
@@ -18,14 +19,33 @@ function read(key: string | undefined) {
   return result;
 }
 
-export function useProjectPreferences() {
+export function useProjectPreferences(source: ThreadSidebarReadModel) {
   const account = useAppAccount()?.user.id;
   const key = account ? "legioncode.sidebar.projects:" + account : undefined;
   const [state, setState] = useState(() => ({ key, values: read(key) }));
   if (state.key !== key) setState({ key, values: read(key) });
-  function update(id: string, change: Preference) {
+  // Apply names once for project rows, search, Activity and pinned chats.
+  // Checkout identity and the canonical name stay untouched.
+  const model = useMemo(() => {
+    if (!state.values.size) return source;
+    function labelChat(item: ThreadSidebarItem) {
+      const alias = state.values.get(item.workspaceSelectionId)?.alias;
+      return alias ? { ...item, workspaceLabel: alias } : item;
+    }
+    return {
+      ...source,
+      pinned: source.pinned.map(labelChat),
+      archived: source.archived.map(labelChat),
+      workspaceGroups: source.workspaceGroups.map(group => {
+        const alias = state.values.get(group.workspaceSelectionId)?.alias;
+        return alias ? { ...group, label: alias, threads: group.threads.map(labelChat) } : group;
+      }),
+    };
+  }, [source, state.values]);
+  function rename(id: string, name: string) {
+    const original = source.workspaceGroups.find(group => group.workspaceSelectionId === id)?.label;
     const values = new Map(state.values);
-    const next = { ...values.get(id), ...change };
+    const next = { ...values.get(id), alias: name === original ? undefined : name };
     if (!next.alias && !next.pinned) values.delete(id);
     else values.set(id, next);
     setState({ key, values });
@@ -34,5 +54,5 @@ export function useProjectPreferences() {
       catch { console.warn("Project preferences will reset when the sidebar reloads."); }
     }
   }
-  return { values: state.values, update };
+  return { model, values: state.values, rename };
 }

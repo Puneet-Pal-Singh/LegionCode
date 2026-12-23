@@ -44,8 +44,6 @@ import {
   type WriteFilePreflight,
 } from "./WriteFilePrecondition.js";
 
-const GIT_COMMIT_IDENTITY_CONFIG_SEGMENT_PATTERN =
-  /\bgit(?:\s+-C\s+\S+)?\s+config\b.*\buser\.(?:name|email)\b/i;
 const INTERNAL_RUNTIME_FEATURE_FLAGS_KEY = "__runtimeFeatureFlags";
 
 export async function executeAgenticLoopTool(
@@ -402,20 +400,6 @@ async function executeBashTool(
     );
   }
 
-  if (isGitCommitIdentityConfigShellCommand(command)) {
-    return buildFailureResult(
-      taskId,
-      "Do not run git config user.name/user.email through bash in agent flow. Use git_commit with authorName and authorEmail, or retry commit from the Git commit dialog so OAuth-backed identity is used.",
-    );
-  }
-
-  if (isGitShellCommand(command)) {
-    return buildFailureResult(
-      taskId,
-      "Do not run git commands through bash in agent flow. Use dedicated git_* tools (git_status, git_diff, git_stage, git_commit, git_push, git_branch_switch, git_branch_create, git_pull, git_fetch) so approval, recovery, and branch-safety handling remain deterministic.",
-    );
-  }
-
   const shellState = createShellState({
     command,
     cwd,
@@ -470,14 +454,6 @@ async function executeGitStageTool(
   taskId: string,
   taskInput: TaskInput,
 ): Promise<TaskResult> {
-  const changeEvidence = await readGitChangeEvidence(executionService);
-  if (changeEvidence === "no_changes") {
-    return buildFailureResult(
-      taskId,
-      "I couldn't stage changes because there are no modified files in this workspace yet.",
-    );
-  }
-
   const validatedInput = validateCodingToolInput("git_stage", taskInput);
   const payload: Record<string, unknown> = {};
   if (validatedInput.files && validatedInput.files.length > 0) {
@@ -513,14 +489,6 @@ async function executeGitCommitTool(
   taskInput: TaskInput,
 ): Promise<TaskResult> {
   const validatedInput = validateCodingToolInput("git_commit", taskInput);
-  const changeEvidence = await readGitChangeEvidence(executionService);
-  if (changeEvidence === "no_changes") {
-    return buildFailureResult(
-      taskId,
-      "I couldn't create a commit because there are no staged or modified files yet.",
-    );
-  }
-
   const payload: Record<string, unknown> = {
     message: validatedInput.message.trim(),
   };
@@ -556,60 +524,6 @@ async function executeGitCommitTool(
       commitIdentityVerified: commitIdentityEvidence.verified,
     }),
   });
-}
-
-async function readGitChangeEvidence(
-  executionService: RuntimeExecutionService,
-): Promise<"changes_present" | "no_changes" | "unknown"> {
-  const gitStatusResult = await executeGatewayPlugin(
-    executionService,
-    "git_status",
-    {},
-  );
-  const failure = extractExecutionFailure(gitStatusResult);
-  if (failure) {
-    return "unknown";
-  }
-
-  const parsed = parseGitStatusPayload(formatExecutionResult(gitStatusResult));
-  if (!parsed) {
-    return "unknown";
-  }
-
-  const hasChanges =
-    parsed.hasStaged || parsed.hasUnstaged || parsed.files.length > 0;
-  return hasChanges ? "changes_present" : "no_changes";
-}
-
-function parseGitStatusPayload(
-  formattedResult: string,
-): { files: unknown[]; hasStaged: boolean; hasUnstaged: boolean } | null {
-  try {
-    const parsed = JSON.parse(formattedResult) as unknown;
-    if (!parsed || typeof parsed !== "object") {
-      return null;
-    }
-
-    const files = Array.isArray((parsed as { files?: unknown }).files)
-      ? ((parsed as { files: unknown[] }).files ?? [])
-      : [];
-    const hasStaged =
-      typeof (parsed as { hasStaged?: unknown }).hasStaged === "boolean"
-        ? ((parsed as { hasStaged: boolean }).hasStaged ?? false)
-        : false;
-    const hasUnstaged =
-      typeof (parsed as { hasUnstaged?: unknown }).hasUnstaged === "boolean"
-        ? ((parsed as { hasUnstaged: boolean }).hasUnstaged ?? false)
-        : false;
-
-    return {
-      files,
-      hasStaged,
-      hasUnstaged,
-    };
-  } catch {
-    return null;
-  }
 }
 
 async function executeGitPushTool(
@@ -1239,31 +1153,6 @@ async function readExistingFileContent(
     return classifyWriteFilePreflightFailure(failure);
   }
   return { kind: "present", content: formatExecutionResult(result) };
-}
-
-function isGitCommitIdentityConfigShellCommand(command: string): boolean {
-  const commandSegments = splitShellCommandSegments(command);
-  return commandSegments.some((segment) =>
-    GIT_COMMIT_IDENTITY_CONFIG_SEGMENT_PATTERN.test(segment),
-  );
-}
-
-function isGitShellCommand(command: string): boolean {
-  const commandSegments = splitShellCommandSegments(command);
-  return commandSegments.some((segment) => {
-    const withoutEnvAssignments = segment.replace(
-      /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)*/,
-      "",
-    );
-    return /^git(?:\s|$)/i.test(withoutEnvAssignments.trim());
-  });
-}
-
-function splitShellCommandSegments(command: string): string[] {
-  return command
-    .split(/&&|\|\||;|\|/)
-    .map((segment) => segment.trim())
-    .filter((segment) => segment.length > 0);
 }
 
 function buildWriteActivityMetadata(

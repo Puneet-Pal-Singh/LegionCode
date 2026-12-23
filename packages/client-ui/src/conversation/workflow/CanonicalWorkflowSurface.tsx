@@ -5,9 +5,9 @@ import {
   type TurnWorkflowProjection,
 } from "@legioncode/sdk";
 import { useDevicePreference } from "../../settings/devicePreferences.js";
+import { settledEdits, WorkflowEdits } from "./workflowEdits.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
-import { TurnDetails } from "./TurnDetails.js";
 import {
   formatTurnDuration,
   resolveWorkflowTitle,
@@ -44,7 +44,14 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const [override, setOverride] = useState<boolean>();
   const expanded = turnDisclosure?.expanded ?? override ?? expandWorkflow;
   const items = precedingActivity ?? projection.items;
-  const activity = useMemo(() => groupToolActivity(items, activityStart), [items, activityStart]);
+  const edits = useMemo(() => settledEdits(projection), [projection]);
+  const activity = useMemo(() => {
+    if (!edits?.size) return groupToolActivity(items, activityStart);
+    return groupToolActivity(items.slice(activityStart).filter(item => {
+      const edit = edits.get(item.itemId);
+      return !edit || edit.operations[0]?.itemId === item.itemId;
+    }));
+  }, [items, activityStart, edits]);
   const hasTools = Boolean(terminal) && projection.items.some(isCollapsibleOperation);
   const collapsible = Boolean(terminal && (hasTools || terminal.state !== "completed"));
   const showSummary = collapsible && (!turnDisclosure || turnDisclosure.first);
@@ -66,9 +73,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const title = resolveWorkflowTitle(projection, duration);
 
   const canExpand = hasTools || activity.length > visible.length;
-  const showDetails = terminal && (!turnDisclosure || turnDisclosure.first) &&
-    (showSummary ? expanded || !canExpand : Boolean(projection.usage));
-  if (!showLive && !showSummary && !showDetails && !imageActivity && !segments.length) return null;
+  if (!showLive && !showSummary && !imageActivity && !segments.length) return null;
 
   return (
     <section
@@ -85,15 +90,16 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         collapsible={canExpand}
         onToggle={turnDisclosure?.onToggle ?? (() => setOverride(!expanded))}
       /> : null}
-      {showDetails ? <TurnDetails projection={projection} /> : null}
       {imageActivity}
       {showLive || segments.length > 0 ? (
-        <WorkflowDisclosure
-          showThinkingState={showLive}
-          streamingAnswer={Boolean(projection.assistantText.trim())}
-          segments={segments}
-          onArtifactOpen={onArtifactOpen}
-        />
+        <WorkflowEdits.Provider value={edits}>
+          <WorkflowDisclosure
+            showThinkingState={showLive}
+            streamingAnswer={Boolean(projection.assistantText.trim())}
+            segments={segments}
+            onArtifactOpen={onArtifactOpen}
+          />
+        </WorkflowEdits.Provider>
       ) : null}
     </section>
   );

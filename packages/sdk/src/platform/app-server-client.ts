@@ -451,18 +451,21 @@ export function createAppServerClient(
       method: "handoff/reviewed", params,
     }, AppServerResultSchemas["handoff/reviewed"]),
     listSessions: async (params) => {
-      const list = (includeActivity: boolean) => request(options, {
-        method: "session/list", params: includeActivity ? { includeActivity } : {},
+      const list = (fields: { includeActivity?: boolean; includeActivityContext?: boolean }) => request(options, {
+        method: "session/list", params: fields,
       }, AppServerResultSchemas["session/list"]);
-      const includeActivity = params?.includeActivity === true;
-      try {
-        return (await list(includeActivity)).sessions;
-      } catch (error) {
-        if (!includeActivity || !(error instanceof AppServerClientError) ||
-          error.serverCode !== "invalid_request") throw error;
-        // Older servers only accept an empty list request.
-        return (await list(false)).sessions;
+      // Strict older servers reject unknown request fields. Keep their activity
+      // receipts even when they cannot describe the execution environment yet.
+      if (params?.includeActivity) {
+        for (const fields of [{ includeActivity: true, includeActivityContext: true }, { includeActivity: true }]) {
+          try {
+            return (await list(fields)).sessions;
+          } catch (error) {
+            if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
+          }
+        }
       }
+      return (await list({})).sessions;
     },
     listArchivedSessions: async () => (await request(options, { method: "session/archived", params: {} }, AppServerResultSchemas["session/archived"])).sessions,
     getSessionWorkspaceContext: async (sessionId, runId, signal) => request(options, {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modelRelease } from "../modelRelease.js";
 import type {
   BYOKDiscoveredProviderModel,
 } from "@repo/shared-types";
@@ -45,6 +46,7 @@ const OpenCodeGoModelsSchema = z.union([
 ]);
 
 type OpenCodeGoModelPayload = {
+  created?: unknown;
   id: string;
   name?: string;
   description?: string;
@@ -178,6 +180,7 @@ function normalizeOpenCodeGoModel(
 ): BYOKDiscoveredProviderModel {
   return {
     id: model.id,
+    releasedAt: modelRelease(model.created),
     name: model.name ?? model.id,
     providerId: OPENCODE_GO_PROVIDER_ID,
     description: model.description,

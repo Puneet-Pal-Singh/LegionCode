@@ -760,9 +760,9 @@ function describeNonReadToolUsage(input: { sandboxClass: ToolSandboxClass }): {
 } {
   if (input.sandboxClass === "shell") {
     return {
-      preferredFor: ["tests", "builds", "package scripts"],
-      avoidWhen: ["simple file inspection", "git status or diff"],
-      alternatives: ["read_file", "list_files", "glob", "grep", "git_status"],
+      preferredFor: ["tests", "builds", "package scripts", "Git commands"],
+      avoidWhen: ["simple file inspection"],
+      alternatives: ["read_file", "list_files", "glob", "grep", "git_status", "git_diff"],
     };
   }
   if (input.sandboxClass === "git") {

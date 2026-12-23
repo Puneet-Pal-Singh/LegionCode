@@ -96,6 +96,7 @@ export function desktopProjectSidebar(
         ? { id: item.waitingForInputTurnId, needsInput: true }
         : projectSidebarTerminalTurn(item.lastTerminalTurn) ?? (item.lastTerminalTurnId
           ? { id: item.lastTerminalTurnId, isTerminal: true as const } : undefined),
+      activityContext: item.activityContext,
       activityReview: item.activityReview,
     };
   });

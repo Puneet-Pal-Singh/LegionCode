@@ -16,6 +16,7 @@ import {
   WorkspaceFrame,
   WorkspaceSummaryLayout,
   WorkspaceTopBar,
+  type DeviceAgentRequest,
   type SettingsSection,
   type SetupChat,
   useChatImageAttachmentDraft,
@@ -145,6 +146,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     useState<ThreadLoadState>("loading");
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
   // Keep the harness portal mounted after the first visit, even while hidden.
+  const [deviceAgent, setDeviceAgent] = useState<DeviceAgentRequest>();
   const [settingsTarget, setSettingsTarget] = useState<SettingsSection | null>();
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
@@ -322,8 +324,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const sidebarThreads = useMemo(() => {
     const metadata = new Map((projects.navigation?.threads ?? []).map((thread) => [thread.id, thread]));
     for (const thread of threads) {
-      const navigationActivity = metadata.get(thread.id)?.activity;
-      metadata.set(thread.id, navigationActivity ? { ...thread, activity: navigationActivity } : thread);
+      const navigation = metadata.get(thread.id);
+      metadata.set(thread.id, navigation?.activity
+        ? { ...thread, activity: navigation.activity, activityContext: navigation.activityContext }
+        : thread);
     }
     return [...metadata.values()];
   }, [projects.navigation, threads]);
@@ -384,7 +388,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     ? ["branch-changes", "git-changes", "latest-turn"] : ["latest-turn"];
   if (savedReview.manualSelection) availableReviewScopes.push("turn-diff");
 
-  useEffect(() => { setSettingsTarget((target) => target === undefined ? undefined : null); }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
+  useEffect(() => {
+    setDeviceAgent(undefined);
+    setSettingsTarget(target => target === undefined ? undefined : null);
+  }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
   useEffect(() => { setCommitOpen(false); }, [
     appServerClient, sdkReady, workspace?.workspaceId,
     workspace?.grantedAt, workspace?.readiness,
@@ -711,14 +718,19 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   }
 
   async function setThreadActivityReview(threadId: string, terminalTurnId: string, settled: boolean): Promise<void> {
-    const unavailableReason = threadMutationUnavailableReason(threadId);
+    const unavailableReason = threadMutationUnavailableReason(threadId, "organize");
     if (unavailableReason) throw new Error(unavailableReason);
-    const thread = threads.find((item) => item.id === threadId);
+    const thread = sidebarThreads.find((item) => item.id === threadId);
     if (!thread || !appServerClient) throw new Error("Load this project's tasks before changing them.");
     const scope = threadScope.current;
     const updated = await appServerClient.setThreadActivityReview({
       threadId: thread.id, terminalTurnId, settled,
     });
+    if (updated.id !== thread.id || updated.workspaceId !== thread.workspaceId ||
+        (settled ? updated.activityReview?.turnId !== terminalTurnId : updated.activityReview != null)) {
+      throw new Error("The local review no longer matches this turn.");
+    }
+    projects.applyReview(updated);
     if (scope !== threadScope.current) return;
     setThreads((current) => current.map((item) => item.id === updated.id
       ? { ...item, activityReview: updated.activityReview }
@@ -726,7 +738,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     setSelectedThread((current) => current?.id === updated.id
       ? { ...current, activityReview: updated.activityReview }
       : current);
-    await refreshThreads();
   }
 
   const [projectSourcesOpen, setProjectSourcesOpen] = useState<false | "new-project" | "git-url">(false);
@@ -1111,6 +1122,11 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               loadState={projects.status === "loading" && !bootstrapError ? "loading" : "ready"}
               canManageWorkspace={(id) => sdkReady && !workspaceBusy && Boolean(projects.navigation?.projects.some((project) => project.workspaceId === id))}
               onRemoveWorkspace={removeProject}
+              onOpenDeviceAgent={request => {
+                closeCompactSidebar();
+                setDeviceAgent(request);
+                setSettingsTarget("agents");
+              }}
               onOpenSettings={(section = "general") => {
                 closeCompactSidebar();
                 setSettingsTarget(section);
@@ -1437,6 +1453,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       )}
       {settingsTarget !== undefined && <Suspense fallback={null}>
         <DesktopSettingsDialog
+          deviceAgent={settingsTarget === "agents" ? deviceAgent : undefined}
           onChooseRepository={() => navigation.open("cloud", { kind: "picker" })}
           localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
             project: workspace.displayName,
@@ -1450,6 +1467,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
             } : undefined}
           onOpenCloud={onPlacementChange ? () => {
             setSettingsTarget(null);
+            setDeviceAgent(undefined);
             setProviderRevision(value => value + 1);
             onPlacementChange("cloud");
           } : undefined}
@@ -1458,6 +1476,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           onUnarchiveThread={(id) => organizeThread(id, "unarchiveThread")}
           onClose={() => {
             setSettingsTarget(null);
+            setDeviceAgent(undefined);
             setProviderRevision((value) => value + 1);
           }}
           client={appServerClient}

@@ -3,10 +3,15 @@ import { prepareAgentHandoff, type HandoffMessage, type HandoffMode } from "@leg
 import { readDevicePreferences } from "../settings/devicePreferences.js";
 import { harnessControlClass } from "./HarnessConnectionSetup.js";
 
-export function useHandoffPreview(history: readonly HandoffMessage[], prompt: string, destination: "local" | "cloud" = "local") {
+export function useHandoffPreview(
+  history: readonly HandoffMessage[],
+  prompt: string,
+  destination: "local" | "cloud" = "local",
+  initialMode?: HandoffMode,
+) {
   const [settings] = useState(readDevicePreferences);
-  const [mode, setMode] = useState<HandoffMode>(destination === "cloud" && settings.cloudDraftHistory !== "inherit"
-    ? settings.cloudDraftHistory : settings.handoffHistory);
+  const [mode, setMode] = useState<HandoffMode>(initialMode ?? (destination === "cloud" && settings.cloudDraftHistory !== "inherit"
+    ? settings.cloudDraftHistory : settings.handoffHistory));
   const prepared = useMemo(() => prepareAgentHandoff(history, prompt, {
     mode, bytes: Number(settings.handoffBudget), activity: settings.handoffActivity,
   }), [history, prompt, mode, settings]);

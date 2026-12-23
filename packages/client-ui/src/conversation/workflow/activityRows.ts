@@ -12,10 +12,11 @@ function rowKind(item: WorkflowItem): RowKind {
   return "single";
 }
 
-// Compress only within a consecutive run of one kind. A write invalidates a
-// read, and a failed or pending operation must remain visible in sequence.
+// Live edits share a row within this parent even with intervening tools.
+// Reads must start a new group after writes. Pending and failed calls stand alone.
 export function activityRows(items: readonly WorkflowItem[]): ActivityRow[] {
   const rows: ActivityRow[] = [];
+  const edits = new Map<string, ActivityRow>();
   const byTarget = new Map<string, ActivityRow>();
   let previous: RowKind | undefined;
   let receipts: ActivityRow | undefined;
@@ -29,12 +30,13 @@ export function activityRows(items: readonly WorkflowItem[]): ActivityRow[] {
     if (kind !== previous) byTarget.clear();
     previous = kind;
     const target = kind === "read" || kind === "edit" ? item.filePath! : kind;
-    const existing = kind !== "single" && byTarget.get(target);
+    const groups = kind === "edit" ? edits : byTarget;
+    const existing = kind !== "single" && groups.get(target);
     if (existing) existing.items.push(item);
     else {
       const row: ActivityRow = { kind, items: [item] };
       rows.push(row);
-      byTarget.set(target, row);
+      groups.set(target, row);
     }
   }
   if (receipts) rows.push(receipts);

@@ -1,3 +1,4 @@
+import { gitCommandLabel } from "./command-presentation.js";
 import type {
   WorkflowItem,
   WorkflowItemKind,
@@ -163,12 +164,11 @@ function deriveFamilyLabels(children: readonly WorkflowItem[]): readonly string[
   return [...labels];
 }
 
-// Structured checkout reads have their own results and permission model.
+// Preserve canonical tool identity and permissions. The command label is
+// presentation-only and can also be derived from older saved Git reads.
 export function checkoutGitCommand(item: WorkflowItem): string | null {
-  if (item.toolFamily !== "git") return null;
-  if (item.toolName === "git_status") return "git status";
-  if (item.toolName === "git_diff") return "git diff";
-  return null;
+  if (!item.toolName?.startsWith("git_")) return null;
+  return item.commandLabel ?? gitCommandLabel(item.toolName, { staged: item.staged, path: item.filePath }) ?? null;
 }
 
 function getItemFamilyLabel(item: WorkflowItem): string {
@@ -182,6 +182,7 @@ function getItemFamilyLabel(item: WorkflowItem): string {
   }
   if (item.toolName === "multi_edit") return "multi_edit";
   if (toolIntegrationName(item)) return "integration";
+  if (checkoutGitCommand(item)) return "shell";
   if (item.toolFamily === "generic") return "tool calls";
   if (item.toolName === "list_files") return "list";
   return item.toolFamily ?? "tool calls";
@@ -474,7 +475,7 @@ function humanizeToolName(value: string | null): string | null {
 }
 
 export function toolIntegrationName(item: WorkflowItem): string | null {
-  if (item.toolName?.startsWith("github_")) return "GitHub";
+  if (item.toolName?.startsWith("github_") || item.toolName === "git_create_pull_request") return "GitHub";
   if (item.toolName?.startsWith("cloud_environment_")) return "Cloud Environment";
   if (item.toolFamily !== "mcp") return null;
   const server = item.inputSummary?.split(" / ", 1)[0]?.trim();

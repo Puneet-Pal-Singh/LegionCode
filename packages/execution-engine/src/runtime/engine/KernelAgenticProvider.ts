@@ -304,7 +304,10 @@ export class KernelAgenticProvider implements ProviderPort {
       workspaceBootstrap: this.options.workspaceHints?.workspaceBootstrap,
     });
     return buildAgenticLoopSystemPrompt({
-      workspaceContext: [this.options.workspaceReadiness, workspace].filter(Boolean).join("\n"),
+      workspaceContext: [
+        this.options.workspaceReadiness,
+        workspace,
+      ].filter(Boolean).join("\n"),
       finalSynthesisOnly: false,
       planMode: this.options.input.mode === "plan",
       tools,

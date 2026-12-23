@@ -313,7 +313,7 @@
   }
 }
 
-.lc-sidebar-panel :is(button, input):focus-visible { outline: 1px solid var(--lc-color-focus); outline-offset: -2px; }
+.lc-sidebar-panel :is(button, input):not(.lc-sidebar-search input):focus-visible { outline: 1px solid var(--lc-color-focus); outline-offset: -2px; }
 
 .lc-sidebar-panel.web-sidebar-panel .lc-sidebar-tab-panel aside {
   min-width: min(136px, 45%);

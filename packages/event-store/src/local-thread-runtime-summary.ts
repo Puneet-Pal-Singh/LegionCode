@@ -23,6 +23,7 @@ export type LocalThreadRuntimeScope = {
 };
 export type LocalThreadRuntimeSummary = {
   latestAdmissionRunId: RunId;
+  activityContext: NonNullable<Thread["activityContext"]>;
   activeLeafItemId: ItemId;
   lastTerminalTurnId: TurnId | null;
   activity: NonNullable<Thread["activity"]>;
@@ -58,12 +59,20 @@ function projectActivityEvent(event: LifecycleEvent): ThreadActivity | undefined
   };
 }
 
+function admissionContext(admission: TurnAdmission): NonNullable<Thread["activityContext"]> {
+  return { harness: admission.run.harnessSelection?.selection?.harness ?? "native" };
+}
+
 /** The sidebar reads only the latest admission's last activity transition. */
 export function readLocalThreadActivity(
   database: Database.Database,
   scope: LocalThreadRuntimeScope,
   admission: TurnAdmission,
-): ThreadActivity {
+) {
+  return { activity: latestActivity(database, scope, admission), activityContext: admissionContext(admission) };
+}
+
+function latestActivity(database: Database.Database, scope: LocalThreadRuntimeScope, admission: TurnAdmission): ThreadActivity {
   if (admission.run.threadId !== scope.threadId || admission.run.userId !== scope.userId ||
       admission.run.workspaceId !== scope.workspaceId) throw corrupt();
   const row = database.prepare(`SELECT * FROM events
@@ -166,6 +175,7 @@ export function readLocalThreadRuntimeSummary(
     }
     summary = {
       latestAdmissionRunId: admission.run.id,
+      activityContext: admissionContext(admission),
       activeLeafItemId: settled && assistantLeaf && assistantSequence > acceptedSequence ? assistantLeaf : userLeaf,
       lastTerminalTurnId,
       activity: sidebarActivity,

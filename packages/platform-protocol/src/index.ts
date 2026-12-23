@@ -226,6 +226,8 @@ export {
   ThreadItemSchema,
   ThreadItemStatusSchema,
   ThreadItemTypeSchema,
+  ActivityContextSchema,
+  type ActivityContext,
   ThreadActivityReviewSchema,
   ThreadTerminalActivitySchema,
   ThreadSchema,

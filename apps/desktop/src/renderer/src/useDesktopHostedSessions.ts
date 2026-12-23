@@ -356,6 +356,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
       if (session.id !== id || session.userId !== owner.accountId) throw new Error("The updated cloud task belongs to another account or conversation.");
       publish(owner, { sessions: state.current.sessions.map((item) => item.id === id ? {
         ...session,
+        activityContext: item.activityContext,
         lastTerminalTurn: item.lastTerminalTurn,
         activityReview: item.activityReview,
         waitingForInputTurnId: item.waitingForInputTurnId,
@@ -375,7 +376,9 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
       }
       const receipt = await owner.client.setSessionActivityReview(id, terminalTurnId, settled);
       if (!current(owner, lifetime)) throw new Error("The hosted account changed during the task update.");
-      if (receipt.sessionId !== id) throw new Error("The activity review did not match this conversation.");
+      if (receipt.sessionId !== id || (settled ? receipt.activityReview?.turnId !== terminalTurnId : receipt.activityReview !== null)) {
+        throw new Error("The activity review did not match this turn.");
+      }
       publish(owner, { sessions: state.current.sessions.map((item) => item.id === id
         ? { ...item, activityReview: receipt.activityReview }
         : item) });

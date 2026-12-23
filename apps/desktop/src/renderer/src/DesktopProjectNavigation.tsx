@@ -1,12 +1,11 @@
 import { WorkspaceIdSchema } from "@repo/platform-protocol";
 import type { ReviewedHandoff } from "./useDesktopHandoff";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps } from "@legioncode/client-ui";
+import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps, type DeviceAgentRequest } from "@legioncode/client-ui";
 import { desktopRecents, desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
-import { useProjectCheckoutLabels } from "./useProjectCheckoutLabels";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
-type Destination = { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
+type Destination = { kind: "agent-settings"; request: DeviceAgentRequest } | { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
 type Pending = { owner: string | null; location: Location; destination: Destination };
 type Actions = Omit<ThreadSidebarProps, "model">;
 
@@ -22,7 +21,6 @@ export function useDesktopProjectNavigationShell(
   const lists = useMemo(() => desktopProjectSidebar(local, sessions, location, setupChatIds), [
     local, location, setupChatIds, sessions.selectedSession, sessions.workspaceSelection, sessions.sessions, sessions.workspaces,
   ]);
-  const checkouts = useProjectCheckoutLabels(lists.model.workspaceGroups, lists.repositoryByWorkspace);
   const pending = useRef<Pending | null>(null);
   const open = (next: Location, destination?: Destination) => {
     pending.current = destination ? { location: next, destination, owner: cloud.accountKey } : null;
@@ -39,7 +37,7 @@ export function useDesktopProjectNavigationShell(
       open(next, { kind: "picker" });
     } else open(next);
   };
-  return { cloud, lists, checkouts, transfer, setTransfer, setLocal, localActions, location, pending, open, switchLocation };
+  return { cloud, lists, transfer, setTransfer, setLocal, localActions, location, pending, open, switchLocation };
 }
 
 export const DesktopNavigation = createContext<ReturnType<typeof useDesktopProjectNavigationShell> | null>(null);
@@ -52,8 +50,12 @@ export function useProjectNavigation() {
 
 /** Activate a view before invoking its commands so grant and draft checks
  * run against the destination controller, never a stale hidden callback. */
-export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Actions & { location: Location; onNewProject?: () => void }) {
-  const { cloud, lists, checkouts, location: active, localActions, pending, open } = useProjectNavigation();
+export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgent, ...actions }: Actions & {
+  location: Location;
+  onNewProject?: () => void;
+  onOpenDeviceAgent?: (request: DeviceAgentRequest) => void;
+}) {
+  const { cloud, lists, location: active, localActions, pending, open } = useProjectNavigation();
   const { sessions } = cloud;
   useLayoutEffect(() => {
     if (location === "local") localActions.current = actions;
@@ -66,6 +68,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     if (request.owner !== cloud.accountKey) return;
     const destination = request.destination;
     if (destination.kind === "thread") actions.onSelect(destination.id);
+    else if (destination.kind === "agent-settings") onOpenDeviceAgent?.(destination.request);
     else if (destination.kind === "picker") actions.onAddWorkspace?.();
     else actions.onCreate?.(destination.id);
   });
@@ -115,7 +118,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     else open(next, { kind: "project", id: target ?? workspaceId });
   };
   return <ThreadSidebar {...actions} onAddWorkspace={onNewProject ?? actions.onAddWorkspace} model={lists.model} collapsibleProjects retainWorkspaceGroups
-    projectCheckouts={checkouts}
+    projectRepositories={lists.repositoryByWorkspace}
     recentWorkspaceSelectionId={desktopRecents}
     pullRequestsBySessionId={requests.pullRequestsBySessionId}
     onVisibleSelectionChange={requests.handleVisibleSessionChange}
@@ -129,7 +132,11 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     onPin={(id, source) => owner(id)?.onPin?.(id, source)} onUnpin={(id, source) => owner(id)?.onUnpin?.(id, source)}
     onArchive={id => owner(id)?.onArchive?.(id)} onUnarchive={id => owner(id)?.onUnarchive?.(id)}
     onRenameSession={async (id, title) => { await owner(id)?.onRenameSession?.(id, title); }}
-    onActivityReview={async (id, turn, settled) => { await owner(id)?.onActivityReview?.(id, turn, settled); }}
+    onActivityReview={async (id, turn, settled) => {
+      const review = owner(id)?.onActivityReview;
+      if (!review) throw new Error("This chat is unavailable for review.");
+      await review(id, turn, settled);
+    }}
     threadMutationUnavailableReason={(id, action) => owner(id)?.threadMutationUnavailableReason?.(id, action)}
   />;
 }

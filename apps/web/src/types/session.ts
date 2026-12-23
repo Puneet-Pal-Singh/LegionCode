@@ -63,6 +63,7 @@ export interface AgentSession {
   lastTerminalTurnId?: string | null;
   lastTerminalTurn?: HostedSession["lastTerminalTurn"];
   waitingForInputTurnId?: HostedSession["waitingForInputTurnId"];
+  activityContext?: HostedSession["activityContext"];
   activityReview?: HostedSession["activityReview"];
   lastAcknowledgedTerminalTurnId?: string | null;
 

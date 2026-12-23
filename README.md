@@ -28,7 +28,11 @@ Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your 
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
-Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Each local folder gets one project row. Folders with the same name get a short hint. If one GitHub Cloud project matches several checkouts, its chats appear once under a matching folder name, with a stable checkout ID breaking ties. Automatic handoff still requires a unique match. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
+Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Each local folder gets one project row. Folders with the same name get a short hint. If one GitHub Cloud project matches several checkouts, its chats appear once under a matching folder name, with a stable checkout ID breaking ties. Automatic handoff still requires a unique match. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
+
+In **Activity**, the project initials and name appear above the chat title. A laptop or cloud icon identifies the device or saved Cloud environment below it. Hover over the mark on the right to see which harness ran the chat. Older chats may only show **Cloud** when the environment is unknown. Enable **Compact activity rows** in Settings for a single line.
+
+**Settle all** moves finished chats from **Done** to **Settled**, including those under **Show more**. If only some chats are eligible, the button shows the number you can settle. Working chats stay in place. To bring a chat back, expand **Settled** and choose **Move to Done**.
 
 Drag the right edge of **Projects** to resize the sidebar. Double-click the divider to reset it, or focus it and use the arrow keys. Hover over a project to see its location and chat counts. The pencil starts a chat. Open **…** to pin the project, edit its displayed name, mark chats as read or archive inactive, unpinned chats. Desktop display names stay on this device. **Reveal in Finder** opens the verified local folder.
 
@@ -90,7 +94,7 @@ To continue from Web, open **Share a read-only copy on Web** in the Desktop hand
 
 When you choose a model in a Cloud chat, Web and Desktop remember it for new chats in that workspace. A chat with its own selection keeps it. Local model choices stay on this computer.
 
-When you open the model picker, connected providers appear under **LegionCode** below Favorites. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
+When you open the model picker, connected providers appear under **LegionCode** below Favorites. Each provider lists dated models newest first. Models without dates follow, ordered by version when the model ID includes one. Select a provider icon to filter the list. Select it again or collapse the group to show all providers. Choose **Manage models** to show or hide models for each provider. Coding agents keep their own connections.
 
 On Web and Desktop, choose **+** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
 
@@ -142,7 +146,11 @@ Choose your name in the menu to open **Settings → Account**. Review your name 
 
 To permanently delete your LegionCode account, stop any active Cloud tasks. In **Settings → Account**, expand **Advanced settings**, choose **Delete**, type `DELETE`, then choose **Delete account**. This ends all hosted sessions and removes Cloud chats and workspaces. Cloud file cleanup runs separately and retries on the daily schedule. Local files stay on disk. A new account gets a separate local profile and cannot reopen the old profile’s history.
 
-Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. In a cloud workspace, select a saved account and choose **Connect to workspace**.
+Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. Under **Coding agents → Codex → Authentication**, choose **ChatGPT**, **CLI** or **API key**. Claude Code and Antigravity offer **CLI** and **API key**. OpenCode uses its provider chooser. Desktop shows the same device profile from Local and Cloud chats. Choose **Advanced** to manage agent preferences. For interactive CLI sign-in, choose **Open local settings** from a Cloud chat and use a local project.
+
+For Cloud drafts, expand **Cloud workspace** under the agent in Desktop. On Web, select **API key** where offered. Choose **Connect to workspace** to use a saved Cloud account. If several accounts are saved, choose one first. Opening the tab never connects an account automatically.
+
+Choose **Cloud draft** in the model picker footer to start a draft. In **Coding agents**, expand **Cloud draft settings** to choose which agent to list first. Each agent can start drafts without chat history or require review before sending. A review requirement in **Handoffs** applies to all agents. Once connected, open **Check model availability** and choose **Check models** to set a default draft model. These preferences stay on this device. If an account lacks the saved model, choose a model when drafting.
 
 On Desktop, open **Coding agents**. If a CLI is missing, follow its installation guide or choose an existing executable, then refresh. Open a local project to use interactive CLI sign-in.
 

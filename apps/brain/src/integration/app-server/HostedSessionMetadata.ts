@@ -9,6 +9,7 @@ import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
 import { withSessionReadReceiptRepository } from "../../services/sessions/SessionReadReceiptPersistenceFactory";
 import { withWorkspaceRepository } from "../../services/workspaces/WorkspacePersistenceFactory";
 import { readPersistedThreadTitleScope, ThreadTitleService } from "../../services/thread-titles";
+import { chatEnvironmentNames } from "../../services/workspaces/CloudEnvironments";
 import { createPersistedSession } from "./HostedSessionCreation";
 
 /** Bound only to a cookie-verified principal by the hosted controller. */
@@ -50,7 +51,7 @@ export function composeHostedSessionMetadata(
     }),
     list: (params) => unavailableOnFailure(async () => {
       const listed = await withTranscriptRepository(env, (repository) => repository.listSessions(userId));
-      return { ...listed, sessions: await attachReadStates(env, userId, listed.sessions, params?.includeActivity) };
+      return { ...listed, sessions: await attachReadStates(env, userId, listed.sessions, params?.includeActivity, params?.includeActivityContext) };
     }),
     listArchived: () => unavailableOnFailure(async () => {
       const sessions = await withTranscriptRepository(env, (repository) => repository.listArchivedSessions(userId));
@@ -213,16 +214,22 @@ async function attachReadStates(
   userId: string,
   sessions: SessionRecord[],
   includeActivity = false,
+  includeActivityContext = false,
 ): Promise<SessionRecord[]> {
   if (sessions.length === 0) return sessions;
-  const states = await withSessionReadReceiptRepository(env, (repository) =>
-    repository.listReadStates(userId, sessions.map(({ id }) => id), { includeActivity }),
-  );
+  const ids = sessions.map(({ id }) => id);
+  const [states, names] = await Promise.all([
+    withSessionReadReceiptRepository(env, repository => repository.listReadStates(userId, ids, { includeActivity })),
+    includeActivity && includeActivityContext ? chatEnvironmentNames(env, userId, ids) : undefined,
+  ]);
   const bySession = new Map(states.map((state) => [state.sessionId, state]));
-  return sessions.map(({ waitingForInputTurnId, ...session }) => {
+  return sessions.map(({ waitingForInputTurnId, activityContext, ...session }) => {
     const state = bySession.get(session.id);
     return {
       ...session,
+      ...(names && (activityContext || names.has(session.id)) ? {
+        activityContext: { ...activityContext, environmentName: names.get(session.id) },
+      } : {}),
       lastTerminalTurnId: state?.lastTerminalTurnId ?? null,
       ...(includeActivity ? {
         waitingForInputTurnId: waitingForInputTurnId ?? null,

@@ -377,8 +377,8 @@ export class RuntimeKernelNativeRunner {
         workspaceReadiness: [
           `Private Cloud checkout. Authorized base commit ${protocol.manifest.baseSha}.`,
           this.dependencies.ownsNativeCommands
-            ? `The signed checkout owner verified private branch ${protocol.manifest.workingBranch} at the authorized base on admission. Interactive Git and GitHub tools cannot supply signed command receipts here. Use file tools and the final review diff. Do not claim a clean worktree or publication without independent evidence.`
-            : "The task branch is isolated. Verify the current branch and HEAD with git_status before changing files.",
+            ? `The signed checkout owner verified private branch ${protocol.manifest.workingBranch} at the authorized base on admission. Dedicated Git and GitHub tools are unavailable here. Permitted Git commands can use the signed Bash worker when available. The final review diff records workspace changes. Do not claim a clean worktree or publication without independent evidence.`
+            : "The task branch is isolated. Compare the observed HEAD with the authorized base when checking the checkout.",
           buildTools.available.has("bash")
             ? "This checkout has a bounded Bash worker. Check the project runtime and dependencies before relying on a build."
             : "No Bash worker is available for this checkout. Shell commands require a signed command-capable Cloud checkout. Continue permitted file work and flag unavailable checks.",
