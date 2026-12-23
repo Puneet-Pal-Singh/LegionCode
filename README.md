@@ -62,7 +62,7 @@ Use the pencil beside a section name to start a chat in that section, even when 
 
 Section names and order, Cloud chat placements and linked repository placements and pins sync between Web and Desktop. Local chat and unlinked folder placements stay on this device.
 
-In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Hover over a chat to see its project, environment and linked pull requests. The card previews a reply already loaded in this window or shows the chat status and age. Open Search in the sidebar header with **⌘K** or **Ctrl+K**. Web starts with Chats and Desktop starts with All. Search chat titles and project names, open settings or run an action. Use the arrow keys and Enter to select a result, or Escape to close.
+In **By projects**, pinned chats appear above your folders. Expand a folder to see its chats. Desktop keeps your place and expanded groups when you switch between Local and Cloud chats in the same window. Hover over a chat to see its project, environment and linked pull requests. The card previews a reply already loaded in this window or shows the chat status and age. Open Search in the sidebar header with **⌘K** or **Ctrl+K**. Web starts with Chats and Desktop starts with All. Search chat titles and project names, open settings or run an action. Use the arrow keys and Enter to select a result, or Escape to close.
 
 Choose **Rename** from the chat title or sidebar menu, or focus a title and press **F2**. Press **Enter** or click away to save. **Escape** cancels. You can rename, pin and archive a saved Desktop chat without reopening its folder. Reading files and running tools still require project access.
 

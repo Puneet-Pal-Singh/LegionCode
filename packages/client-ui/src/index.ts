@@ -16,6 +16,7 @@ export { WorkspaceFrame, type WorkspaceFrameProps } from "./workspace/WorkspaceF
 export { WorkspaceSummaryLayout } from "./workspace/WorkspaceSummaryLayout.js";
 export { WorkspaceTopBar, type WorkspaceTopBarProps } from "./workspace/WorkspaceTopBar.js";
 export { useSessionPullRequests } from "./navigation/useSessionPullRequests.js";
+export { ThreadSidebarSession } from "./navigation/ThreadSidebarSession.js";
 export { ThreadSidebar, SidebarSettingsButton, type ThreadSidebarProps } from "./navigation/ThreadSidebar.js";
 export {
   ConnectProviderChooser,

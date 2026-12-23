@@ -1,5 +1,5 @@
 import type { SidebarPreferences, SidebarResult, ThreadSidebarItem, ThreadSidebarPlacement } from "@legioncode/sdk";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { useAppAccount } from "../account/AccountProvider.js";
 import { chatKey, orderSidebarChats, positionChats, sidebarSectionOrder } from "./sidebarPlacement.js";
 
@@ -25,7 +25,10 @@ function deviceLayout(key: string): SidebarPreferences {
 
 export type CreateSectionChat = (place: (selectionId: string, placement: ThreadSidebarPlacement) => void) => void | Promise<void>;
 
-export function useSidebarSections(visible: boolean) {
+export function useSidebarSections(visible: boolean, { collapsed, setCollapsed }: {
+  collapsed: Set<string>;
+  setCollapsed: Dispatch<SetStateAction<Set<string>>>;
+}) {
   const account = useAppAccount();
   const owner = account?.user.id;
   const sync = !!owner && !!account?.user.cloudAccess;
@@ -182,7 +185,6 @@ export function useSidebarSections(visible: boolean) {
   }
 
   const [creating, setCreating] = useState<{ key: string; move: (name: string) => void }>();
-  const [collapsed, setCollapsed] = useState(new Set<string>());
   function menu(id: string, project: boolean, afterMove?: () => void) {
     const move = async (name: string | null) => {
       if (!await save(id, name, project ? false : undefined) || client.current?.user.id !== owner) return;
