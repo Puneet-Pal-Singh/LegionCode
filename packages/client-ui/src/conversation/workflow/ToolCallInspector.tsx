@@ -1,3 +1,4 @@
+import { redactIntegrationValue } from "@legioncode/sdk";
 import type { integrationInvocation, WorkflowItem } from "@legioncode/sdk";
 import { Check, CodeXml, Copy, Paperclip } from "lucide-react";
 import { useState } from "react";
@@ -16,25 +17,16 @@ export function AttachedPullRequest({ attachment }: { attachment: { label: strin
   );
 }
 
-const sensitive = /password|secret|token|authorization|cookie|api[-_]?key|private[-_]?key|credentials?|headers/i;
-function scrub(text: string) {
-  return text.replace(/\b(?:gh[pousr]_|github_pat_|sk-)[a-z\d_-]+/gi, "[redacted]")
-    .replace(/\b(?:Bearer|Basic)\s+[^\s",]+/gi, "[redacted]")
-    .replace(/(https?:\/\/)[^/\s]+@/gi, "$1[redacted]@")
-    .replace(/((?:password|secret|token|authorization|cookie|api[-_]?key)["']?\s*[:=]\s*)[^\n]+/gi, "$1[redacted]");
-}
-
 // Start with the bounded public projection. Never serialize the transport or the lifecycle envelope.
 function recordedOutput(item: WorkflowItem) {
   const content = item.outputContent ?? item.outputSummary;
   if (!content) return null;
   if (!item.outputTruncated && /^\s*[[{]/u.test(content) && (content.match(/[[{]/gu)?.length ?? 0) <= 256) {
     try {
-      return JSON.parse(content, (key, value: unknown) =>
-        sensitive.test(key) ? "[redacted]" : typeof value === "string" ? scrub(value) : value);
+      return JSON.parse(content, redactIntegrationValue);
     } catch { /* Plain text or an incomplete saved excerpt. */ }
   }
-  return scrub(content);
+  return redactIntegrationValue("", content);
 }
 
 type Invocation = NonNullable<ReturnType<typeof integrationInvocation>>;

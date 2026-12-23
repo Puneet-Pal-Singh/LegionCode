@@ -1,3 +1,4 @@
+export { redactIntegrationValue } from "./workflow/integration-output.js";
 export { deleteHostedAccount, type AccountDeletionResult } from "./platform/account-deletion.js";
 export { prepareAgentHandoff, quoteAgentReply, type HandoffMessage, type HandoffMode, type HandoffOptions } from "./workflow/agent-handoff.js";
 export {

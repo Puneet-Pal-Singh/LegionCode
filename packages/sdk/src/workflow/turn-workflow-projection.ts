@@ -871,6 +871,8 @@ function readToolDetails(
   const command = metadata ?? readRecord(readRecord(payload.failure)?.details);
   const activity = readRecord(metadata?.activity) ?? metadata;
   const toolName = name ?? readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160);
+  // A complete MCP result can include both text blocks and structured content.
+  const contentLimit = toolName === "mcp_call" ? 32_000 : MAX_TOOL_OUTPUT_CONTENT_LENGTH;
   const commandStatus = typeof metadata?.sessionId === "string" ? metadata.status : undefined;
   const shellOutput = toolName === "run_executable" || toolName === "bash" || toolName === "shell_session"
     ? (typeof result?.content === "string" && result.content) ||
@@ -908,10 +910,11 @@ function readToolDetails(
     exitCode: typeof command?.exitCode === "number" && Number.isSafeInteger(command.exitCode) ? command.exitCode : undefined,
     outputTruncated: command?.truncated === true ||
       (shellOutput?.length ?? 0) > MAX_TOOL_OUTPUT_CONTENT_LENGTH ||
-      (typeof result?.content === "string" && result.content.length > MAX_TOOL_OUTPUT_CONTENT_LENGTH),
+      (typeof result?.content === "string" && (result.content.length > contentLimit ||
+        (toolName === "mcp_call" && result.content.endsWith("\n[truncated]")))),
     outputContent: shellOutput ? boundedCommandOutput(shellOutput)
       : typeof result?.content === "string" && result.content.length > 0
-      ? result.content.slice(0, MAX_TOOL_OUTPUT_CONTENT_LENGTH)
+      ? result.content.slice(0, contentLimit)
       : readBoundedString(result?.output, MAX_TOOL_OUTPUT_CONTENT_LENGTH),
     diffPreview: readBoundedString(activity?.diffPreview, 16_000),
     additions: readFiniteNumber(activity?.additions),
