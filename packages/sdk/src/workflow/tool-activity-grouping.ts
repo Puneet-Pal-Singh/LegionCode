@@ -181,6 +181,7 @@ function getItemFamilyLabel(item: WorkflowItem): string {
       break;
   }
   if (item.toolName === "multi_edit") return "multi_edit";
+  if (pullRequestAttachment(item)) return "artifact";
   if (toolIntegrationName(item)) return "integration";
   if (checkoutGitCommand(item)) return "shell";
   if (item.toolFamily === "generic") return "tool calls";
@@ -474,6 +475,22 @@ function humanizeToolName(value: string | null): string | null {
   return normalized.charAt(0).toUpperCase() + normalized.slice(1);
 }
 
+/** Only a successful explicit verification for this exact target can create a link. */
+export function pullRequestAttachment(item: WorkflowItem) {
+  if (item.toolName !== "github_pr_attach" || item.status !== "completed" ||
+      item.outputTruncated || !item.outputContent || !item.integrationTarget) return null;
+  const target = /^([a-z0-9_.-]{1,100})\/([a-z0-9_.-]{1,100})#([1-9]\d*)$/i.exec(item.integrationTarget);
+  if (!target || target.slice(1, 3).some(part => part === "." || part === "..")) return null;
+  const url = `https://github.com/${target[1]}/${target[2]}/pull/${target[3]}`;
+  try {
+    const result = JSON.parse(item.outputContent);
+    if (result?.artifact?.kind === "github_pull_request" && result.artifact.url === url &&
+        result.url === url && result.number === Number(target[3]) && Number.isSafeInteger(result.number))
+      return { label: item.integrationTarget, url };
+  } catch { /* Older or incomplete results remain inspectable as text. */ }
+  return null;
+}
+
 export function toolIntegrationName(item: WorkflowItem): string | null {
   if (item.toolName?.startsWith("github_") || item.toolName === "git_create_pull_request") return "GitHub";
   if (item.toolName?.startsWith("cloud_environment_")) return "Cloud Environment";
@@ -487,6 +504,8 @@ export function toolIntegrationName(item: WorkflowItem): string | null {
 
 function toActivityPhrase(label: string, count: number, integrations: readonly string[]): string {
   switch (label.toLowerCase()) {
+    case "artifact":
+      return count === 1 ? "attached artifact" : `attached ${count} artifacts`;
     case "integration":
       return `used ${integrations.join(" and ")} integration${integrations.length > 1 ? "s" : ""}`;
     case "list":

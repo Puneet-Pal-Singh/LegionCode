@@ -351,6 +351,7 @@ export {
   groupToolActivity,
   isCollapsibleOperation,
   checkoutGitCommand,
+  pullRequestAttachment,
   toolIntegrationName,
   buildSegmentTitle,
   buildActiveWorkflowTrace,
