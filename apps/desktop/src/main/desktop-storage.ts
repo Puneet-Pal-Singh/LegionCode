@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, opendir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { isAbsolute, join, sep } from "node:path";
 import { profileDirectory } from "./account-profile";
-import { privateFolder, storageHome, type StorageHome } from "./storage-home";
+import { privateFolder, publishFile, storageHome, type StorageHome } from "./storage-home";
 import { storeOutput } from "./storage-output";
 import { StorageArea, StorageCommand, type StorageResponse } from "../shared/storage";
 
@@ -42,6 +42,7 @@ async function usage(root: string) {
     try {
       if (await realpath(directory) !== directory) { partial = true; continue; }
       for await (const entry of await opendir(directory)) {
+        if (entry.name === ".DS_Store") continue;
         if (--remaining <= 0) { partial = true; break; }
         const path = join(directory, entry.name);
         if (entry.isDirectory()) queue.push(path);
@@ -76,7 +77,13 @@ export async function desktopStorage(owner: string, window: BrowserWindow, value
   const home = await storageHome(owner);
   check();
   if (command.action === "save") {
-    const path = await storeOutput(home, command);
+    const path = await storeOutput(home, command).catch(async error => {
+      // A single daily diagnostic. No file paths, identifiers or prompt content.
+      const day = new Date().toISOString().slice(0, 10);
+      await publishFile(home.paths.logs, day + "-save.log", Buffer.from("Output save failed. Check permissions and free space.\n"), home.paths.tmp)
+        .catch(() => console.warn("Storage diagnostic unavailable"));
+      throw error;
+    });
     check();
     if (command.reveal) shell.showItemInFolder(path);
     return { path };

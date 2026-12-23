@@ -58,11 +58,12 @@ export async function storageHome(owner: string): Promise<StorageHome> {
 }
 
 // Publish complete content only. Never follow or replace an existing file.
-export async function publishFile(directory: string, name: string, bytes: Buffer) {
+export async function publishFile(directory: string, name: string, bytes: Buffer, scratch = directory) {
   if (!/^[a-z0-9_-][a-z0-9_.-]{0,179}$/i.test(name)) throw new Error("Invalid storage filename");
   await ensurePrivate(directory);
   const target = join(directory, name);
-  const pending = join(directory, ".pending-" + randomUUID());
+  if (scratch !== directory) await ensurePrivate(scratch);
+  const pending = join(scratch, "lc-" + randomUUID() + ".tmp");
   const handle = await open(pending, "wx", 0o600);
   try {
     try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }

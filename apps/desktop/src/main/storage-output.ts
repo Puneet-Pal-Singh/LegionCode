@@ -32,5 +32,5 @@ export async function storeOutput(home: StorageHome, input: Save) {
   const thread = await privateFolder(folder, digest(input.thread).slice(0, 24));
   const message = await privateFolder(thread, digest(input.message).slice(0, 24));
   const version = await privateFolder(message, digest(bytes).slice(0, 24));
-  return publishFile(version, name, bytes);
+  return publishFile(version, name, bytes, home.paths.tmp);
 }
