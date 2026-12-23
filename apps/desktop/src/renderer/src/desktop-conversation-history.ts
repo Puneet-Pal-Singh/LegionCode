@@ -3,11 +3,43 @@ import {
   type AppServerClient,
   type LocalThreadHistoryParams,
   type LocalThreadHistoryMessagesWindow,
+  type LocalTurnStartParams,
   type ConversationHistoryMessage,
 } from "@legioncode/sdk";
 import type { EventCursor, Thread, TurnAdmission } from "@repo/platform-protocol";
 
 export const DESKTOP_HISTORY_PAGE_SIZE = 25;
+
+/** A lost IPC response can arrive after the runtime has admitted this prompt.
+ * Only resend the original request if the latest admission still matches the
+ * terminal turn the composer observed, including an initially empty thread. */
+export async function retryDesktopDelivery(
+  client: Pick<AppServerClient, "getThreadHistoryPage" | "startTurn">,
+  thread: Thread,
+  latest: TurnAdmission | null,
+  request: LocalTurnStartParams,
+  signal: AbortSignal,
+): Promise<TurnAdmission> {
+  signal.throwIfAborted();
+  if (request.workspaceId !== thread.workspaceId || request.threadId !== thread.id) {
+    throw new Error("The draft belongs to another conversation.");
+  }
+  const page = await client.getThreadHistoryPage({
+    workspaceId: thread.workspaceId, threadId: thread.id, latest: true, limit: 1, messageLimit: 1,
+  }, signal);
+  signal.throwIfAborted();
+  const receipt = page.admissions.at(-1);
+  if (receipt) {
+    assertDesktopAdmissionScope(receipt, thread);
+    if (receipt.clientRequestId === request.clientRequestId) return receipt;
+  }
+  if (receipt?.turn.id !== latest?.turn.id || receipt?.runAttemptId !== latest?.runAttemptId ||
+      (!receipt && page.hasEarlier)) {
+    throw new Error("New activity arrived. Check saved history before retrying.");
+  }
+  return client.startTurn(request);
+}
+
 export interface DesktopHistoryWindow {
   readonly admissions: TurnAdmission[];
   readonly messages: ConversationHistoryMessage[];

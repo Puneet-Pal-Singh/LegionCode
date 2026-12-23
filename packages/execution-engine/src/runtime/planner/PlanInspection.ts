@@ -1,3 +1,4 @@
+import type { ToolCallItemContent } from "@repo/platform-protocol";
 import type { CoreMessage, CoreTool } from "ai";
 import {
   PLAN_INSPECTION_TOOLS,
@@ -61,6 +62,7 @@ export function structuredPlanProvider(
     output: string;
   }>,
 ): ProviderPort {
+  const calls = new Map<string, ToolCallItemContent>();
   return {
     enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
     hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),
@@ -73,6 +75,7 @@ export function structuredPlanProvider(
       if (step.kind === "tool_call") {
         if (!isPlanInspectionTool(step.content.toolName))
           throw new Error("Tool unavailable in Plan");
+        calls.set(step.content.toolCallId, step.content);
         // Only the structured answer is a user-facing assistant item.
         return {
           kind: step.kind,
@@ -84,13 +87,7 @@ export function structuredPlanProvider(
       }
       if (inspector.buildResult().stopReason === "budget_exceeded")
         throw new Error("Plan inspection exceeded its budget");
-      const evidence = input.toolResults
-        .filter(
-          (result) =>
-            !result.failure && typeof result.output.content === "string",
-        )
-        .slice(-6)
-        .map((result) => String(result.output.content).slice(0, 1500));
+      const evidence = selectPlanEvidence(input, calls, step.output);
       const findings = [step.output, ...evidence].join("\n\n");
       // Inspection and proposal generation are separate billed requests.
       // Keep their measurements distinct even when Stop interrupts synthesis.
@@ -106,4 +103,52 @@ export function structuredPlanProvider(
       return { kind: "complete", ...answer, usage };
     },
   };
+}
+
+// Keep the exact source call and flag incomplete observations. The manifest
+// identifies the checkout, but does not prove that a file was unmodified.
+function selectPlanEvidence(
+  input: Parameters<ProviderPort["generateNext"]>[0],
+  calls: ReadonlyMap<string, ToolCallItemContent>,
+  summary: string,
+): string[] {
+  const query = (input.context.instructions + "\n" + summary).toLowerCase();
+  const terms = [...new Set(query.match(/[\p{L}\p{N}_-]{4,}/gu))].slice(0, 64);
+  const distinct = new Map<string, { score: number; text: string; index: number }>();
+  for (const [index, result] of input.toolResults.entries()) {
+    const call = calls.get(result.toolCallId);
+    if (!call) continue;
+    const { path, offset, byteColumn, pattern } = call.input;
+    const metadata = result.output.metadata;
+    const partial = result.output.partial === true || result.output.truncated === true ||
+      (metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+        (metadata.truncated === true || metadata.partial === true));
+    const content = result.failure?.message ?? result.output.content;
+    if (typeof content !== "string") continue;
+    const source = JSON.stringify({
+      tool: call.toolName, path, offset, byteColumn,
+      pattern: typeof pattern === "string" ? pattern.slice(0, 200) : undefined,
+      checkoutHead: input.workspace?.headSha,
+      status: result.failure?.code ?? (partial ? "partial" : "observed"),
+    });
+    const excerpt = content.slice(0, Math.max(160, 1460 - source.length - result.toolCallId.length));
+    const lower = excerpt.toLowerCase();
+    const key = JSON.stringify([source, pattern, content]);
+    const named = typeof path === "string" && path.length > 1 && query.includes(path.toLowerCase());
+    const score = (named ? 100 : 0) + (result.failure || partial ? 8 : 0) +
+      terms.filter(term => lower.includes(term)).length;
+    distinct.set(key, {
+      index, score,
+      text: [result.toolCallId, source, excerpt, content.length > excerpt.length ? "[excerpt]" : ""]
+        .filter(Boolean).join("\n"),
+    });
+  }
+  const selected = [...distinct.values()]
+    .sort((a, b) => b.score - a.score || b.index - a.index)
+    .slice(0, 6)
+    .sort((a, b) => a.index - b.index);
+  const evidence = selected.map(item => item.text);
+  if (distinct.size > selected.length)
+    evidence.push(`[${distinct.size - selected.length} additional observations omitted]`);
+  return evidence;
 }

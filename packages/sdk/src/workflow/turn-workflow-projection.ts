@@ -81,6 +81,7 @@ export interface WorkflowItem {
   readonly command: string | null;
   readonly commandLabel?: string;
   readonly workingDirectory?: string;
+  readonly commandStatus?: "running" | "stopping" | "stopped" | "exited";
   readonly exitCode?: number;
   readonly outputTruncated?: boolean;
   readonly staged?: boolean;
@@ -357,11 +358,8 @@ function applyKnownEvent(
       };
     case "assistant_message.delta":
       return {
-        ...appendItemText(
-          projection,
-          requireItemId(event),
-          readTextPayload(readPayload(event)),
-        ),
+        // A delta may consist entirely of a word separator or Markdown indentation.
+        ...appendItemText(projection, requireItemId(event), event.payload.delta ?? readTextPayload(event.payload)),
         phase: "working",
       };
     case "reasoning.summary_delta":
@@ -834,6 +832,7 @@ type WorkflowToolDetails = Pick<
   | "command"
   | "commandLabel"
   | "workingDirectory"
+  | "commandStatus"
   | "exitCode"
   | "outputTruncated"
   | "staged"
@@ -868,7 +867,8 @@ function readToolDetails(
   const command = metadata ?? readRecord(readRecord(payload.failure)?.details);
   const activity = readRecord(metadata?.activity) ?? metadata;
   const toolName = name ?? readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160);
-  const shellOutput = toolName === "run_executable" || toolName === "bash"
+  const commandStatus = typeof metadata?.sessionId === "string" ? metadata.status : undefined;
+  const shellOutput = toolName === "run_executable" || toolName === "bash" || toolName === "shell_session"
     ? (typeof result?.content === "string" && result.content) ||
       (typeof result?.output === "string" && result.output) || undefined
     : undefined;
@@ -884,6 +884,8 @@ function readToolDetails(
       readBoundedString(activity?.filePath, 500),
     command: readBoundedString(input?.command, 4_000),
     ...(toolName === "run_executable" ? executablePresentation(input, readDisplayInput(payload)) : {}),
+    commandStatus: commandStatus === "running" || commandStatus === "stopping" ||
+      commandStatus === "stopped" || commandStatus === "exited" ? commandStatus : undefined,
     exitCode: typeof command?.exitCode === "number" && Number.isSafeInteger(command.exitCode) ? command.exitCode : undefined,
     outputTruncated: command?.truncated === true ||
       (shellOutput?.length ?? 0) > MAX_TOOL_OUTPUT_CONTENT_LENGTH ||
@@ -909,6 +911,7 @@ function mergeToolDetails(
     command: next.command ?? current.command,
     commandLabel: next.commandLabel ?? current.commandLabel,
     workingDirectory: next.workingDirectory ?? current.workingDirectory,
+    commandStatus: next.commandStatus ?? current.commandStatus,
     exitCode: next.exitCode ?? current.exitCode,
     outputTruncated: next.outputTruncated || current.outputTruncated,
     staged: next.staged ?? current.staged,

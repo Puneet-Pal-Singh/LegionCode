@@ -143,6 +143,7 @@ export async function prepareLocalCapturedExecution(
   };
   const worker: LocalQuiescentWorker = {
     executionCapability: "guarded_mutation",
+    leasedFileReads: supplied.worker.leasedFileReads,
     awaitQuiescence: async (input) => {
       if (
         input.turnId !== expected.turnId ||

@@ -442,9 +442,7 @@ export class RuntimeKernelNativeRunner {
           })
         : undefined,
       ...(planMode ? { artifactCapture: "omitted_read_only" as const } : {}),
-      ...createNativeContextPorts(input.input, agenticProvider, agenticProvider.requestTools, {
-        workspaceHints: run.metadata,
-      }),
+      ...createNativeContextPorts(input.input, agenticProvider),
       provider,
       worker,
       toolAuthorization: new RegistryToolAuthorization(

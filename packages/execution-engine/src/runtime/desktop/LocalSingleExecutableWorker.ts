@@ -23,7 +23,7 @@ import {
 } from "./SingleExecutableProcess.js";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
 import { CommandScratchError, installedExecutableIssue } from "./LocalCommandEnvironment.js";
-import { presentCommandOutput } from "./CommandOutput.js";
+import { CommandProgress, presentCommandOutput } from "./CommandOutput.js";
 
 type ExecutionInput = Parameters<WorkerProtocolPort["executeTool"]>[0];
 
@@ -104,7 +104,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
     });
   }
 
-  executeTool(input: ExecutionInput): Promise<WorkerToolResult> {
+  executeTool(input: ExecutionInput, onLaunch?: () => void): Promise<WorkerToolResult> {
     let captured: ExecutionInput;
     try {
       captured = {
@@ -117,7 +117,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
       return Promise.resolve(failure(error));
     }
     const operation = this.tail
-      .then(() => this.execute(captured))
+      .then(() => this.execute(captured, onLaunch))
       .catch((error: unknown) => {
         if (this.closureUnknown) return failure(error, true);
         if (this.stopped.signal.aborted || captured.signal?.aborted)
@@ -180,7 +180,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
     }
   }
 
-  private async execute(input: ExecutionInput): Promise<WorkerToolResult> {
+  private async execute(input: ExecutionInput, onLaunch?: () => void): Promise<WorkerToolResult> {
     if (this.closureUnknown)
       throw new Error("Executable physical closure requires reconciliation");
     this.stopped.signal.throwIfAborted();
@@ -214,8 +214,13 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
           authority.signal,
           ...(input.signal ? [input.signal] : []),
         ]);
-        const abort = () =>
-          this.stop(this.identity.turnId, "Local executable interrupted");
+        // A session stop belongs to this invocation. The guardian observes
+        // the same signal. Only a turn stop permanently closes intake.
+        let active: SingleProcessMacExecution | undefined;
+        const abort = () => {
+          try { active?.stop(); }
+          catch { this.markUnknown(authority); }
+        };
         signal.addEventListener("abort", abort, { once: true });
         try {
           signal.throwIfAborted();
@@ -262,9 +267,21 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
           const issue = installedExecutableIssue(parsed.executable);
           if (issue) return commandFailure(issue);
           let execution: SingleProcessMacExecution;
+          const progress = new CommandProgress();
+          const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
           try {
             execution = executeSingleProcessMac({
               executable: parsed.executable,
+              onStdout: (chunk) => {
+                if (!input.onOutput || signal.aborted || !progress.accepting) return;
+                const part = progress.append(decoder.decode(chunk, { stream: true }));
+                // The coordinator serializes these appends and drains them even
+                // on Stop. Keep draining process pipes while storage catches up.
+                if (part) void input.onOutput(part).catch(() => {
+                  try { execution.stop(); }
+                  catch { this.markUnknown(authority); }
+                });
+              },
               args: parsed.args,
               cwd: parsed.cwd ?? ".",
               cwdFd: rootFd,
@@ -280,7 +297,9 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
             });
             // Keep the returned handle even if registration throws after spawn.
             this.processes.set(execution, authority);
+            active = execution;
             authority.trackProcess(execution);
+            onLaunch?.();
           } catch (error) {
             if (error instanceof CommandScratchError && error.phase === "setup")
               return commandFailure("command_setup_failed");
@@ -306,13 +325,14 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
                 reason:
                   "Local executable interrupted after verified process closure",
               };
-            const output = presentCommandOutput(result);
+            const output = presentCommandOutput(result, true);
+            const remaining = progress.finish(output.content);
+            if (remaining) await input.onOutput?.(remaining);
             if (
               result.timedOut ||
               result.exitCode !== 0 ||
               result.signal !== null
             ) {
-              if (output.content) await input.onOutput?.(output.content);
               return commandFailure(outcome(parsed.executable, result), output.metadata);
             }
             return { kind: "completed", output };

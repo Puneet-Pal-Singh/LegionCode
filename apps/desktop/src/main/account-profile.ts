@@ -1,3 +1,4 @@
+import { hasProtectedStorage } from "./protected-storage";
 import { app, dialog, safeStorage, type BrowserWindow } from "electron";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -11,27 +12,35 @@ type Account = NonNullable<HostedAccountSnapshot["account"]>;
 const root = () => realpathSync(app.getPath("userData"));
 const offlinePath = () => join(root(), "offline-" + DESKTOP_HOSTED_TARGET.target + ".bin");
 
-export function forgetOfflineAccount() {
-  rmSync(offlinePath(), { force: true });
+// Only a hint for the welcome screen. Never infer identity from files on disk.
+export function hasSavedSession() {
+  const partition = DESKTOP_HOSTED_TARGET.partition.slice("persist:".length);
+  return existsSync(offlinePath()) ||
+    existsSync(join(app.getPath("sessionData"), "Partitions", partition, "Cookies"));
 }
 
-function hasProtectedStorage() {
-  return safeStorage.isEncryptionAvailable() &&
-    (process.platform !== "linux" || safeStorage.getSelectedStorageBackend() !== "basic_text");
+let savedSnapshot: string | undefined;
+
+export function forgetOfflineAccount() {
+  savedSnapshot = undefined;
+  rmSync(offlinePath(), { force: true });
 }
 
 export function rememberOfflineAccount(account: Account) {
   const path = offlinePath();
+  const snapshot = JSON.stringify({
+    ...account, cloudAccess: false, githubScopes: [], commitIdentity: undefined,
+  });
+  if (snapshot === savedSnapshot && existsSync(path)) return;
   if (!hasProtectedStorage()) {
     forgetOfflineAccount();
     return;
   }
-  const encrypted = safeStorage.encryptString(JSON.stringify({
-    ...account, cloudAccess: false, githubScopes: [], commitIdentity: undefined,
-  }));
+  const encrypted = safeStorage.encryptString(snapshot);
   const temporary = path + "." + crypto.randomUUID();
   writeFileSync(temporary, encrypted, { mode: 0o600, flag: "wx" });
   renameSync(temporary, path);
+  savedSnapshot = snapshot;
 }
 
 export function offlineAccount() {

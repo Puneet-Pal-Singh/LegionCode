@@ -132,8 +132,6 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     const matcherKey = await createGrantMatcherKey(
       resolved.definition.id,
       resolved.toolCall.input,
-      input.run,
-      this.authenticatedOwnerUserId,
     );
     const toolId = resolved.definition.id;
     const grants = !singleUse && this.grants?.supportsTool?.(toolId) !== false &&
@@ -160,7 +158,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       return { status: "authorized", toolCall: resolved.toolCall };
     }
     const missing = resource.targets.filter((_, index) => !covered[index]);
-    const lifetime = grants.workspaceGrantedAt && !revision ? "this workspace" : "this run";
+    const lifetime = grants.workspaceGrantedAt && !revision ? "this chat and workspace" : "this run";
     const duration = `Up to ${grantMinutes} minutes in ${lifetime} with these permissions.`;
     return mapAskDecision(decision, resolved, input, matcherKey, {
       keys: keys.filter((_, index) => !covered[index]),
@@ -251,6 +249,9 @@ function buildSafeInputSummary(
     return { inputSummary: `${record.server} / ${record.tool}` };
   }
   if (definition.id === "web_search") return { inputSummary: String(record.query) };
+  if (definition.id === "shell_session") {
+    return { inputSummary: record.action === "stop" ? "Stop command" : "Check command output" };
+  }
   if (definition.id === "run_executable") {
     return {
       inputSummary: JSON.stringify({
@@ -317,7 +318,7 @@ function mapAskDecision(
         }] : []),
         ...(grant?.workspaceEditKey ? [{
           id: "allow_workspace_edits_in_chat",
-          label: "Allow small workspace edits in this chat",
+          label: "Allow small workspace edits",
           description: `Small replacements in other code and text files too. Sensitive or whole-file changes still ask. ${grant.duration}`,
         }] : []),
         { id: "deny", label: "Deny", description: null },
@@ -340,6 +341,11 @@ function mapAskDecision(
 }
 
 function approvalQuestion(definition: ToolDefinition, input: Record<string, unknown>, prompt: string) {
+  if (definition.route.plugin === "github" || definition.route.plugin === "github_cli") {
+    const target = input.actionsRunId ?? input.actionsJobId ?? input.number;
+    const reference = typeof target === "number" ? `#${target}` : "";
+    return `Allow “${definition.title}” for ${input.owner}/${input.repo}${reference} on GitHub?`;
+  }
   if (definition.id === "mcp_call") return `${prompt}\n${JSON.stringify(input)}`;
   if (definition.id === "web_search") {
     return `Send this search query to Exa (${new URL(WEB_SEARCH_ENDPOINT).hostname})?\n${JSON.stringify(input.query)}`;
@@ -408,35 +414,11 @@ function buildApprovalExecutionPresentation(
 export async function createGrantMatcherKey(
   toolId: string,
   input: Record<string, unknown>,
-  run?: AuthorizationInput["run"],
-  authenticatedOwnerUserId?: string,
 ): Promise<string> {
-  if (
-    isGitHubPrReadTool(toolId) &&
-    run &&
-    hasAuthenticatedGrantIdentity(run, authenticatedOwnerUserId)
-  ) {
-    const owner = readString(input.owner)?.toLocaleLowerCase("en-US");
-    const repo = readString(input.repo)?.toLocaleLowerCase("en-US");
-    if (owner && repo) {
-      return `grant:v2:github_pr_read:user=${run.userId}:thread=${run.threadId}:workspace=${run.workspaceId}:repo=${owner}/${repo}`;
-    }
-  }
   // The model's explanation is not executed. Keep all other fields byte-exact.
   const matchingInput = { ...input };
   if (toolId === "bash" || toolId === "run_executable") delete matchingInput.description;
   return `input:${toolId}:sha256:${await digest(stableJson(matchingInput))}`;
-}
-
-const GITHUB_PR_READ_TOOL_IDS = new Set([
-  "github_pr_list",
-  "github_pr_get",
-  "github_pr_files_get",
-  "github_pr_checks_get",
-]);
-
-function isGitHubPrReadTool(toolId: string): boolean {
-  return GITHUB_PR_READ_TOOL_IDS.has(toolId);
 }
 
 function hasAuthenticatedGrantIdentity(

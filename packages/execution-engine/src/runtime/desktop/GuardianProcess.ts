@@ -491,6 +491,7 @@ export class GuardianProcess {
       let statusBytes = 0;
       let settled = false;
       let inputFailure: Error | undefined;
+      let progressFailed = false;
       let inputSettled = gitStdin === undefined;
       const rejectUncertain = (message: string, cause?: unknown) => {
         this.uncertain = true;
@@ -524,6 +525,10 @@ export class GuardianProcess {
           scratch?.dispose();
         } catch (error) {
           reject(new CommandScratchError("cleanup", error));
+          return;
+        }
+        if (progressFailed) {
+          reject(new Error("Command output observer failed"));
           return;
         }
         if (inputFailure) {
@@ -561,7 +566,17 @@ export class GuardianProcess {
           : target;
       };
       stdoutStream.on("data", (chunk: Buffer) => {
-        if (output) return output.stdout.append(chunk);
+        if (output) {
+          output.stdout.append(chunk);
+          if (input.onStdout && !progressFailed) {
+            try { input.onStdout(chunk); }
+            catch {
+              progressFailed = true;
+              this.stop();
+            }
+          }
+          return;
+        }
         if (reviewedPack) {
           if (chunk.length > REVIEWED_PACK_BYTES - packBytes) {
             truncated = true;

@@ -61,7 +61,6 @@ export async function assertLocalToolApproved(options: LocalToolApprovalOptions)
   const matcherKey = await createGrantMatcherKey(
     input.toolCall.toolName,
     parsed,
-    run,
   );
   const metadata = request.payload.metadata;
   if (

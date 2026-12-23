@@ -1,5 +1,5 @@
 import { sandboxCapacityNotice } from "../../lib/provider-recovery";
-import { WorkspaceSummaryLayout } from "@legioncode/client-ui";
+import { WorkspaceSummaryLayout, type ArtifactOpenHandler } from "@legioncode/client-ui";
 import {
   useRef,
   useEffect,
@@ -483,6 +483,20 @@ export function Workspace({
   });
   const handleFullscreenFileClick = (path: string) => handleFileClick(path, openFileTab);
   const handleFullscreenGitHubFileSelect = (path: string) => handleGitHubFileSelect(path, openFileTab);
+  // These handlers reach every memoized reply and workflow. Keep them stable
+  // while the active reply streams, and rebind when the checkout changes.
+  const openTranscriptArtifact = useCallback<ArtifactOpenHandler>((path, content, options) => {
+    if (options?.refreshFromWorkspace) {
+      void handleFileClick(path);
+      return;
+    }
+    rememberSavedPreview();
+    handleOpenFileTab({ path, content, startingLineNumber: options?.startingLineNumber });
+  }, [handleFileClick, rememberSavedPreview, handleOpenFileTab]);
+  const openTranscriptReview = useCallback(() => {
+    openChanges();
+    setIsRightSidebarOpen(true);
+  }, [openChanges, setIsRightSidebarOpen]);
 
   // Composed orchestration hooks
   const { handleStopRun } = useStatusSync({
@@ -600,22 +614,8 @@ export function Workspace({
               projectName={repository.split("/").filter(Boolean).at(-1)}
               onProjectClick={onOpenRepositoryPicker}
               onPresentationReadyChange={setIsConversationSurfaceReady}
-              onArtifactOpen={(path, content, options) => {
-                if (options?.refreshFromWorkspace) {
-                  void handleFileClick(path);
-                  return;
-                }
-                rememberSavedPreview();
-                handleOpenFileTab({
-                  path,
-                  content,
-                  startingLineNumber: options?.startingLineNumber,
-                });
-              }}
-              onReviewOpen={() => {
-                openChanges();
-                setIsRightSidebarOpen(true);
-              }}
+              onArtifactOpen={openTranscriptArtifact}
+              onReviewOpen={openTranscriptReview}
               onContextOpen={(budget, usage) => {
                 openContextTab(budget, usage, {
                   title: sessionTitle ?? sessionId,

@@ -2,7 +2,7 @@ import { ToolCallItemContentSchema, RunSchema, TurnSchema, RunAttemptIdSchema } 
 import type { RuntimeKernelDependencies, StartTurnInput, ToolAuthorizationPort, WorkerProtocolPort, WorkerToolResult } from "@repo/runtime-kernel";
 import { BASH_TOOL_INPUT_SCHEMA } from "../tools/CodingToolRegistry.js";
 import { assertLocalToolAuthorized } from "./LocalToolApproval.js";
-import { presentCommandOutput, redactCommandText } from "./CommandOutput.js";
+import { CommandProgress, presentCommandOutput } from "./CommandOutput.js";
 import type { LocalTurnAttemptIdentity } from "./LocalReadOnlyTurnExecutor.js";
 import { MacHostBrokerClient, type MacHostCommandAttempt, type MacHostCommandResource } from "./MacHostBrokerClient.js";
 import { MacHostBrokerError, macHostMetadataFields, macHostMetadataDigest } from "./MacHostBrokerProtocol.js";
@@ -64,13 +64,13 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
       !this.commandReceived && !this.stopped.signal.aborted && !this.unknown &&
       this.pending.size === 0 && this.resource === null && this.authority === null;
   }
-  executeTool(input: Input): Promise<WorkerToolResult> {
+  executeTool(input: Input, onLaunch?: () => void): Promise<WorkerToolResult> {
     this.commandReceived = true;
     let captured: Input;
     try { captured = { ...input, workspace: { ...input.workspace }, toolCall: ToolCallItemContentSchema.parse(input.toolCall),
       approval: input.approval ? { ...input.approval } : null }; }
     catch { return Promise.resolve(this.failure("invalid_tool_input", false)); }
-    const operation = this.tail.then(() => this.execute(captured)).catch((error: unknown) => {
+    const operation = this.tail.then(() => this.execute(captured, onLaunch)).catch((error: unknown) => {
       if (error instanceof MacHostBrokerError && error.outcomeUnknown) this.markUnknown();
       if (!this.unknown && (this.stopped.signal.aborted || captured.signal?.aborted))
         return { kind: "cancelled" as const, reason: "Local host command interrupted" };
@@ -99,7 +99,7 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
       return await Promise.race([proof, new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), input.timeoutMs); })]);
     } finally { if (timer !== undefined) clearTimeout(timer); }
   }
-  private async execute(input: Input): Promise<WorkerToolResult> {
+  private async execute(input: Input, onLaunch?: () => void): Promise<WorkerToolResult> {
     if (this.unknown || this.stopped.signal.aborted) return this.failure("attempt_unavailable", true);
     if (input.toolCall.toolName !== "bash") return this.failure("tool_outside_host_backend", false);
     const validation = BASH_TOOL_INPUT_SCHEMA.safeParse(input.toolCall.input);
@@ -140,30 +140,15 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
             authority.trackHostResource(this.resource);
           } catch (error) { this.markUnknown(); if (this.resource) void this.resource.seal().catch(() => undefined); throw error; }
         } else if (this.authority !== authority) throw new MacHostBrokerError("writer_authority_changed", true);
-        // Stream only complete redacted stdout lines within the final head
-        // budget. Reserve stderr and the tail for the settled result.
-        let pending = "", display = "", displayCapped = false, outputOpen = true;
+        const progress = new CommandProgress();
+        let outputOpen = true;
         const onOutput = async (delta: string, channel: "stdout" | "stderr") => {
           if (!outputOpen) throw new Error("Host command output admission is sealed");
-          if (displayCapped || channel !== "stdout") return;
-          pending += delta;
-          if (pending.includes("-----BEGIN") || pending.length > 16 * 1024) {
-            displayCapped = true;
-            return;
-          }
-          const end = pending.lastIndexOf("\n") + 1;
-          const admitted = redactCommandText(pending.slice(0, end)).replace(/\/(?:Users|home)\/[^/\s]+/gu, "~");
-          pending = pending.slice(end);
-          if (Buffer.byteLength(display + admitted) > 4000) {
-            displayCapped = true;
-            return;
-          }
-          if (!admitted) return;
-          display += admitted;
-          await input.onOutput?.(admitted);
+          const part = channel === "stdout" && progress.append(delta);
+          if (part) await input.onOutput?.(part);
         };
         let result: Awaited<ReturnType<MacHostCommandAttempt["execute"]>>;
-        try { result = await this.resource.execute(input.toolCall.toolCallId, parsed.command, cwd, metadataLayout, onOutput); }
+        try { result = await this.resource.execute(input.toolCall.toolCallId, parsed.command, cwd, metadataLayout, onOutput, onLaunch); }
         finally { outputOpen = false; }
         if (!signal.aborted) {
           const after = await authority.readMetadataLayout({ signal, purpose: "mutation" });
@@ -173,7 +158,7 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
         }
         if (signal.aborted) return { kind: "cancelled", reason: "Local command stopped after verified UID and output closure" };
         const output = presentCommandOutput(result, true);
-        const remaining = output.content.startsWith(display) ? output.content.slice(display.length) : output.content;
+        const remaining = progress.finish(output.content);
         if (remaining) await input.onOutput?.(remaining);
         if (result.exitCode !== 0 || result.signal !== null || result.timedOut) return { kind: "failed",
           disposition: "recoverable", failure: {

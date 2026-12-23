@@ -83,6 +83,7 @@ export type ToolBackendCapability = z.infer<typeof ToolBackendCapabilitySchema>;
 
 export const ToolParallelismSchema = z.enum([
   "parallel_safe",
+  "exclusive_tool_selection",
   "exclusive_workspace_write",
   "exclusive_git_mutation",
   "serial_remote_mutation",
@@ -287,6 +288,13 @@ export const FORMAT_FILE_TOOL_INPUT_SCHEMA = createToolInputSchema({
   path: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
 });
 
+export const SHELL_SESSION_TOOL_INPUT_SCHEMA = z.object({
+  sessionId: z.string().uuid(),
+  action: z.enum(["poll", "stop"]),
+  cursor: z.number().int().min(0).max(65_536).optional(),
+  waitMs: z.number().int().min(0).max(30_000).optional(),
+}).strict();
+
 export const BASH_TOOL_INPUT_SCHEMA = createToolInputSchema({
   command: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).regex(/\S/),
   cwd: z.string().min(1).max(MAX_TOOL_PATH_LENGTH).optional(),
@@ -349,9 +357,11 @@ export const GIT_DIFF_TOOL_INPUT_SCHEMA = createToolInputSchema(
   { allowNullishEmptyObject: true },
 );
 
+const githubSegment = z.string().regex(/^[A-Za-z0-9._-]{1,100}$/)
+  .refine(value => value !== "." && value !== "..", "Use a GitHub owner or repository name");
+const githubRepositoryFields = { owner: githubSegment, repo: githubSegment };
 const githubNumberFields = {
-  owner: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  repo: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
+  ...githubRepositoryFields,
   number: z.number().int().positive(),
 };
 
@@ -366,9 +376,7 @@ const githubChecksSchema = createToolInputSchema({
 });
 
 export const GITHUB_PR_FILES_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  repo: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  number: z.number().int().positive(),
+  ...githubNumberFields,
   fileOffset: z.number().int().min(0).max(299).optional(),
   fileLimit: z.number().int().min(1).max(100).optional(),
   fileName: z.string().min(1).max(1_000).optional(),
@@ -377,8 +385,7 @@ export const GITHUB_PR_FILES_TOOL_INPUT_SCHEMA = createToolInputSchema({
 });
 
 export const GITHUB_PR_LIST_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
-  repo: z.string().regex(/^[A-Za-z0-9._-]{1,100}$/),
+  ...githubRepositoryFields,
   state: z
     .enum(["open", "closed", "all"])
     .optional()
@@ -417,23 +424,19 @@ export const GITHUB_PR_LIST_TOOL_INPUT_SCHEMA = createToolInputSchema({
 });
 
 export const GITHUB_ACTIONS_RUN_GET_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-  repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
+  ...githubRepositoryFields,
   actionsRunId: z.number().int().positive(),
 });
 
 export const GITHUB_ACTIONS_JOB_LOGS_GET_TOOL_INPUT_SCHEMA =
   createToolInputSchema({
-    owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-    repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
+    ...githubRepositoryFields,
     actionsJobId: z.number().int().positive(),
     tailLines: z.number().int().min(1).max(2_000).optional(),
   });
 
 export const GITHUB_CLI_PR_COMMENT_TOOL_INPUT_SCHEMA = createToolInputSchema({
-  owner: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-  repo: z.string().min(1).max(MAX_TOOL_PATH_LENGTH),
-  number: z.number().int().positive(),
+  ...githubNumberFields,
   body: z.string().min(1).max(MAX_TOOL_WRITE_CONTENT_LENGTH),
 });
 
@@ -464,6 +467,7 @@ export const CODING_TOOL_IDS = [
   "bash",
   "web_search",
   "run_executable",
+  "shell_session",
   "mcp_call",
   "tool_discover",
   "git_stage",
@@ -505,6 +509,7 @@ export type CodingToolInputByName = {
   mcp_call: McpCall;
   tool_discover: DiscoveryInput;
   web_search: WebSearchInput;
+  shell_session: z.infer<typeof SHELL_SESSION_TOOL_INPUT_SCHEMA>;
   run_executable: z.infer<typeof RUN_EXECUTABLE_TOOL_INPUT_SCHEMA>;
   git_stage: z.infer<typeof GIT_STAGE_TOOL_INPUT_SCHEMA>;
   git_commit: z.infer<typeof GIT_COMMIT_TOOL_INPUT_SCHEMA>;
@@ -1001,6 +1006,20 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition(discoveryDefinition),
   createRoutedToolDefinition(webSearchDefinition),
   createRoutedToolDefinition(RUN_EXECUTABLE_TOOL_DEFINITION),
+  createRoutedToolDefinition({
+    id: "shell_session",
+    title: "Shell session",
+    description: "Follow a command from this turn. Poll with its sessionId and last cursor for new output or exit (waitMs defaults to 10000, zero reads immediately). Omit cursor to replay. Stop cancels that command and closes the Bash scope if it used Bash.",
+    inputSchema: SHELL_SESSION_TOOL_INPUT_SCHEMA,
+    permission: WORKSPACE_READ_PERMISSION,
+    sandboxClass: "read",
+    requiredBackendCapabilities: ["single_executable_nofork"],
+    parallelism: "exclusive_workspace_write",
+    tokenPolicy: SHELL_TOKEN_POLICY,
+    outputRenderer: "shell",
+    evidenceKinds: ["command_run"],
+    route: { plugin: "node", action: "shell_session" },
+  }),
   createRoutedToolDefinition({
     id: "bash",
     title: "Bash",

@@ -52,6 +52,11 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
         "Use workspace readiness and project scripts. Verify missing prerequisites before guessing executable paths. Distinguish launch failures, denials, timeouts and process exits. Report the relevant diagnostic without raw tool JSON. Never repeat a denied operation.",
       );
     }
+    if (ids.includes("shell_session")) {
+      sections.push(
+        "Long local commands return a sessionId and cursor after five seconds. Running is not success. Read independent source files while waiting. Use shell_session poll with the last cursor until exit, or stop the command. Do this before editing, starting another command or finishing the turn. Sessions close at turn end. Do not rerun a running command or redirect it to a log for polling.",
+      );
+    }
     if (ids.includes("git_status")) {
       sections.push(
         "Before editing, check repository, branch, actual HEAD and relevant staged, unstaged and untracked work. Compare any pinned base by SHA. An isolated task branch can start at the requested commit. Recheck after handoffs or interruption.",

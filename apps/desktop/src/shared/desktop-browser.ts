@@ -23,6 +23,15 @@ export const BrowserUrlSchema = z.string().max(4_096).refine((value) => {
   }
 }, "Enter a web address using HTTP or HTTPS.");
 
+// Only a canonical, unauthenticated loopback URL from the open preview tab.
+export const LocalPreviewUrlSchema = BrowserUrlSchema.refine((value) => {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return url.protocol === "http:" && Number(url.port) >= 1024 &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+    value === url.origin + url.pathname;
+});
+
 const localAddress = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?=$|[:/?#])/i;
 const explicitWebUrl = /^https?:\/\//i;
 const domainAddress = /^(?:[a-z\d-]+\.)+[a-z\d-]+(?=$|[:/?#])/i;
@@ -68,6 +77,7 @@ export const BrowserCommandSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("find"), id, query: z.string().min(1).max(256), direction: z.enum(["start", "previous", "next"]) }).strict(),
   z.object({ operation: z.literal("stop-find"), id }).strict(),
   z.object({ operation: z.literal("capture"), id }).strict(),
+  z.object({ operation: z.literal("compare-preview"), id, url: LocalPreviewUrlSchema }).strict(),
   z.object({ operation: z.literal("inspect-element"), id, point: BrowserPointSchema, url: BrowserUrlSchema }).strict(),
   z.object({ operation: z.literal("save-screenshot"), id, png: BrowserScreenshotSchema }).strict(),
   z.object({ operation: z.literal("copy-screenshot-path"), id }).strict(),

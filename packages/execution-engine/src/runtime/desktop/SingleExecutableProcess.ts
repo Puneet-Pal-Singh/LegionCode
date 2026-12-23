@@ -14,6 +14,8 @@ export type SingleExecutableProcessInput = {
   args: readonly string[];
   cwd: string;
   signal: AbortSignal;
+  /** Data only for user command progress. Never invoked by private Git profiles. */
+  onStdout?: (chunk: Buffer) => void;
   sandbox: SingleProcessMacSandbox;
   /** Trusted packaged guardian path supplied only by the private runtime composition. */
   processHelperPath: string;

@@ -256,6 +256,12 @@ export class KernelAgenticProvider implements ProviderPort {
     return this.pendingToolCalls.length > 0;
   }
 
+  queuedFileReadPath(): string | undefined {
+    const next = this.pendingToolCalls[0];
+    if (next?.toolName !== "read_file" || typeof next.args.path !== "string") return;
+    return next.args.path;
+  }
+
   hasPendingThreadInputs(): boolean {
     return this.threadInputBuffer.hasPending();
   }
@@ -277,9 +283,32 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   get requestTools(): Readonly<Record<string, CoreTool>> {
-    return this.options.maxToolCalls === 0
-      ? {}
-      : { ...this.options.tools, request_user_input: nativeQuestionTool };
+    if (this.options.maxToolCalls === 0) return {};
+    const tools: Record<string, CoreTool> = {
+      ...this.options.tools,
+      request_user_input: nativeQuestionTool,
+    };
+    // Keep equivalent selections byte-stable across discovery order changes.
+    return Object.fromEntries(Object.keys(tools).sort().map(key => [key, tools[key]!]));
+  }
+
+  requestSystem(
+    tools: Readonly<Record<string, CoreTool>>,
+    prompt: string,
+    repositoryContext = this.options.input.repositoryContext,
+  ): string {
+    const workspace = buildAgenticLoopWorkspaceContext({
+      repositoryContext,
+      prompt,
+      continuation: this.options.workspaceHints?.continuation,
+      workspaceBootstrap: this.options.workspaceHints?.workspaceBootstrap,
+    });
+    return buildAgenticLoopSystemPrompt({
+      workspaceContext: [this.options.workspaceReadiness, workspace].filter(Boolean).join("\n"),
+      finalSynthesisOnly: false,
+      planMode: this.options.input.mode === "plan",
+      tools,
+    });
   }
 
   private stopAtLimit(
@@ -406,22 +435,11 @@ export class KernelAgenticProvider implements ProviderPort {
               maxOutputTokens: this.outputBudget.maxOutputTokens,
               onVisibleDelta,
               messages,
-              system: buildAgenticLoopSystemPrompt({
-                workspaceContext: [this.options.workspaceReadiness, buildAgenticLoopWorkspaceContext({
-                  repositoryContext:
-                    readContextRecord(
-                      providerContext.metadata,
-                      "repositoryContext",
-                    ) ?? this.options.input.repositoryContext,
-                  prompt: providerContext.instructions,
-                  continuation: this.options.workspaceHints?.continuation,
-                  workspaceBootstrap:
-                    this.options.workspaceHints?.workspaceBootstrap,
-                })].filter(Boolean).join("\n"),
-                finalSynthesisOnly: false,
-                planMode: this.options.input.mode === "plan",
+              system: this.requestSystem(
                 tools,
-              }),
+                providerContext.instructions,
+                readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
+              ),
               tools: Object.keys(tools).length ? tools : undefined,
               model: this.options.input.modelId,
               providerId: this.options.input.providerId,
@@ -771,7 +789,7 @@ export class KernelAgenticProvider implements ProviderPort {
     this.consumedToolResults = results.length;
     for (const result of nextResults) {
       const toolName = this.findToolName(result.toolCallId);
-      const excerpt = (toolName === "run_executable" || toolName === "bash") &&
+      const excerpt = (toolName === "run_executable" || toolName === "bash" || toolName === "shell_session") &&
         typeof result.output.content === "string" ? result.output.content : "";
       this.currentBatchResults.push({
         toolId: this.findProviderToolCallId(result.toolCallId),

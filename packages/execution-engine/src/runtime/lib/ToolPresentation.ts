@@ -150,6 +150,15 @@ const TOOL_PRESENTERS: Record<
     const target = `${server} / ${tool}`;
     return { description: `Call ${target}`, displayText: `Calling ${target}`, summary: `MCP · ${target}` };
   },
+  shell_session: (input) => {
+    const { action } = validateToolPresentationInput("shell_session", input);
+    const stop = action === "stop";
+    return {
+      description: stop ? "Stop command" : "Read command output",
+      displayText: stop ? "Stopping command" : "Checking command output",
+      summary: stop ? "Stop command" : "Command output",
+    };
+  },
   run_executable: (input) =>
     presentRunExecutable(
       validateToolPresentationInput("run_executable", input),

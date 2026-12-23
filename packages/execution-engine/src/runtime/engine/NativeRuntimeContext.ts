@@ -1,4 +1,4 @@
-import type { CoreMessage, CoreTool } from "ai";
+import type { CoreMessage } from "ai";
 import {
   CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
   ContextBudgetSnapshotSchema,
@@ -9,13 +9,8 @@ import type {
   ContextCompactionPort,
 } from "@repo/runtime-kernel";
 import { estimateRequest } from "../llm/RequestAccounting.js";
-import { buildAgenticLoopWorkspaceContext } from "./RunContinuationContext.js";
-import type {
-  KernelAgenticProvider,
-  KernelAgenticProviderOptions,
-} from "./KernelAgenticProvider.js";
+import type { KernelAgenticProvider } from "./KernelAgenticProvider.js";
 import type { RunInput } from "../types.js";
-import { buildAgenticLoopSystemPrompt } from "./AgenticLoop.js";
 import {
   buildProviderContextMessages,
   compactionMarker,
@@ -26,41 +21,41 @@ export function createNativeContextPorts(
   input: RunInput,
   provider: Pick<
     KernelAgenticProvider,
-    "readContextMessages" | "readTaskContextProjection" | "outputBudget"
+    "readContextMessages" | "readTaskContextProjection" | "outputBudget" |
+    "requestTools" | "requestSystem"
   >,
-  tools: Readonly<Record<string, CoreTool>>,
-  {
-    skills,
-    workspaceHints,
-  }: {
-    skills?: string;
-    workspaceHints?: KernelAgenticProviderOptions["workspaceHints"];
-  },
+  skills?: string,
 ) {
-  // Both projections use the same route, system prompt, tool schemas and
-  // out-of-transcript skill prefix as the native provider request.
+  // A discovery can activate additional schemas during this same turn.
+  // Keep one count per live selection, with no cross-turn request state.
+  let countedTools: KernelAgenticProvider["requestTools"] | undefined;
+  let prefix: ReturnType<typeof estimateRequest> | undefined;
+  const route = {
+    providerId: input.providerId,
+    providerTransport: input.providerTransport,
+    model: input.modelId,
+  };
   function measure(messages: readonly CoreMessage[]) {
-    return estimateRequest({
-      providerId: input.providerId,
-      providerTransport: input.providerTransport,
-      model: input.modelId,
-      tools,
-      messages: skills
-        ? [{ role: "user", content: skills }, ...messages]
-        : messages,
-      skillPrefix: skills ? true : undefined,
-      system: buildAgenticLoopSystemPrompt({
+    const tools = provider.requestTools;
+    if (!prefix || !countedTools ||
+        Object.keys(tools).length !== Object.keys(countedTools).length ||
+        Object.keys(tools).some(id => tools[id] !== countedTools?.[id])) {
+      prefix = estimateRequest({
+        ...route,
         tools,
-        finalSynthesisOnly: false,
-        planMode: input.mode === "plan",
-        workspaceContext: buildAgenticLoopWorkspaceContext({
-          repositoryContext: input.repositoryContext,
-          prompt: input.prompt,
-          continuation: workspaceHints?.continuation,
-          workspaceBootstrap: workspaceHints?.workspaceBootstrap,
-        }),
-      }),
-    });
+        system: provider.requestSystem(tools, input.prompt),
+        messages: skills ? [{ role: "user", content: skills }] : [],
+        skillPrefix: skills ? true : undefined,
+      });
+      countedTools = tools;
+    }
+    const history = estimateRequest({ ...route, messages });
+    return {
+      ...prefix,
+      conversationTokens: history.conversationTokens,
+      attachmentTokens: history.attachmentTokens,
+      inputTokens: prefix.inputTokens + history.inputTokens,
+    };
   }
 
   function snapshot(
@@ -152,7 +147,11 @@ export function createNativeContextPorts(
         input.prompt,
         taskContext.activeTaskStartIndex,
       );
-      if (candidate.inputTokens >= before.inputTokens) {
+      const budget = context.budgetSnapshot?.effectiveInputBudget;
+      const minimumGain = mode === "automatic" && !overflow && budget && before.inputTokens < budget
+        ? Math.min(512, Math.ceil(budget * 0.005))
+        : 1;
+      if (before.inputTokens - candidate.inputTokens < minimumGain) {
         // A manual request can checkpoint progress on an already compacted
         // transcript. Never replace the current input or retry on a no-op.
         if (mode === "manual" && typeof previous === "string") {

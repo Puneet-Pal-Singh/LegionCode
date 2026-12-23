@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
+import { INSTALLED_INSTALLER } from "./native-host-installation";
 
-const INSTALLED_INSTALLER = "/Library/PrivilegedHelperTools/dev.legioncode.desktop.native-host-installer";
 const MAX_OUTPUT_BYTES = 4_096;
 const INSPECTION_TIMEOUT_MS = 30_000;
 const activeInvocations = new Set<ChildProcess>();
@@ -20,7 +20,7 @@ const configureFailures = new Map<number, string>([
 const CONFIGURE_SCRIPT = `on run argv
   set argumentCount to count of argv
   if argumentCount is not 7 and argumentCount is not 6 and argumentCount is not 5 then error "Invalid native setup invocation"
-  if (item 1 of argv) is not "/Library/PrivilegedHelperTools/dev.legioncode.desktop.native-host-installer" then error "Invalid native setup helper"
+  if (item 1 of argv) is not "${INSTALLED_INSTALLER}" then error "Invalid native setup helper"
   set operationName to item 2 of argv
   if operationName is "--configure" then
     if argumentCount is not 6 and argumentCount is not 7 then error "Invalid native configure invocation"

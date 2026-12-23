@@ -121,7 +121,7 @@ export function createLocalNativeProviderPorts(options: {
     maxToolCalls: executionBudget.maxToolCalls,
     availableToolIds: Object.keys(provider.requestTools),
     toolTracker: provider,
-    ...createNativeContextPorts(input, provider, provider.requestTools, { skills }),
+    ...createNativeContextPorts(input, provider, skills),
   };
 }
 

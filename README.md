@@ -24,11 +24,11 @@ https://github.com/user-attachments/assets/63b74e6a-b3c3-48ca-aae9-7ad1ac99cce8
 
 ### Sign in
 
-Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. Desktop can reopen your local profile offline when your operating system supports protected storage.
+Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. On macOS, choose **Continue with saved session** to use a previous sign-in. macOS may ask for Keychain access at that point. Desktop can reopen your local profile offline when your operating system supports protected storage.
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
-Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Desktop groups a local checkout with a Cloud project when they have a unique matching GitHub repository. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
+Desktop shows local and Cloud chats together in Projects. Each chat takes one line. Hover over a chat to check where it runs. Activity shows the project above the title and the device or Cloud below it. Enable **Compact activity rows** in Settings for a single line. Each local folder gets one project row. Folders with the same name get a short hint. If one GitHub Cloud project matches several checkouts, its chats appear once under a matching folder name, with a stable checkout ID breaking ties. Automatic handoff still requires a unique match. The location menu below the composer switches where you work. Local chats and uncommitted changes stay on your computer. Sign in to the same account on Web to see Cloud chats.
 
 Drag the right edge of **Projects** to resize the sidebar. Double-click the divider to reset it, or focus it and use the arrow keys. Hover over a project to see its location and chat counts. The pencil starts a chat. Open **…** to pin the project, edit its displayed name, mark chats as read or archive inactive, unpinned chats. Desktop display names stay on this device. **Reveal in Finder** opens the verified local folder.
 
@@ -100,15 +100,33 @@ New LegionCode Native chats start with **Approve for me**. Previously selected m
 
 Open the arrow beside **Allow once** to see the available scopes. You can allow small replacements in specific files or choose small edits across the workspace. Reuse lasts up to 30 minutes within the displayed chat and workspace or run. A different operation or changed permissions can require another decision. For search and command requests, read the scope shown before approving. A grant for one query or command does not cover new arguments.
 
+When a GitHub API tool asks for approval, check the repository and target. You can allow additional pages of the same issue, repeated status checks for one Actions run, or pull request reads across that repository, including patches and checks. These permissions do not cover job logs, GitHub CLI calls or changes on GitHub.
+
 To run Cloud tasks in parallel on Web, open a browser tab for each task and click the pencil beside the project in each tab. Reloading a tab restores its selected chat. A fresh tab skips other tabs’ empty drafts when choosing a conversation.
 
 During a turn, **Thinking** updates in place with the current activity. Expand the row to inspect tool calls. Hover over a file name to see its path. After the turn, expand **Worked for** to review activity across accepted steering messages. Collapse it to keep the conversation and final answer visible. Open **Turn details** for recorded tool calls, requests, wait times and available usage estimates.
 
-You can ask for a private Markdown report, a static HTML preview or a reviewable patch. Open a report or patch from the reply in the sidebar or download a copy. Inline HTML previews block scripts and external resources. A before-and-after comparison requires actual images. If the agent cannot run the app or capture the screen, attach screenshots from the two versions.
+You can ask for a private Markdown report, a static HTML preview or a reviewable patch. Open a report or patch from the reply in the sidebar or download a copy. Inline HTML previews block scripts and external resources.
+
+For a Desktop comparison, open a running local preview such as `http://localhost:3000/` in **Browser** from an existing idle Local chat. Choose **Compare next turn**, wait for the first screenshot, then send the change. Keep the tab, chat and server open. After a successful turn Desktop captures the same page again. Both images use a fresh 1280 × 800 view with no signed-in cookies, redirects or external assets. Use a loopback HTTP address with a port of 1024 or higher and no query or fragment.
+
+The pair stays in memory until you leave the chat, dismiss it or replace it. Choose **Attach both** to add the images to a draft for a model that accepts images. For a page requiring sign-in or a native app, attach your own screenshots.
 
 A private PR draft in chat stays in the conversation. Creating a draft on GitHub publishes it to the repository. If publication is interrupted, check the remote branch and open PRs before retrying. When the GitHub connection provides review and check data, ask for required checks and unresolved threads on the current PR head.
 
 A failed read or invalid tool input appears in the workflow and the model can continue with another action. When the agent asks for a decision, choose an option, type a reply, or skip an optional question. Answering a question never grants tool permissions.
+
+### Desktop commands on macOS
+
+Check the **Build** entry in the local environment details before starting a build. **Single executable** can run a version check or a Git inspection with your account’s file and network access. Each command uses a temporary home directory and cannot start child processes. Finding Node or the GitHub CLI does not confirm that a project can build or that GitHub is signed in.
+
+For scripts that launch child processes, install the Native setup PKG on a clean Mac. The standalone app lacks the system service. Open the installed Desktop app, choose **File → Set Up Local Execution…** and complete verification. Look for **Shell commands and subprocesses**. Bash uses a separate Node and npm installation, an isolated home, read-only Git metadata and no network access. Check that project dependencies are available first.
+
+For a local development package, run `corepack pnpm --filter @legioncode/desktop package:native-setup` on macOS. The build writes an unsigned PKG under `apps/desktop/release/`. Building it leaves system services unchanged.
+
+In Desktop Local Build, a command still running after five seconds returns a session ID. The agent can check new output or stop the same command with `shell_session` while retaining the original approval. File reads remain available. Wait for the command to finish before editing or starting another command. Stopping Bash closes Bash for the rest of the turn. Sessions end with the turn and keep the original command deadlines.
+
+Expand a command in the conversation to review the invocation and output. Long commands can show early lines while they run. If output is shortened, check the end for the final diagnostic and exit status. An accepted permission only confirms the decision. Check the command result before relying on it.
 
 ### Cloud
 
@@ -133,7 +151,7 @@ On Desktop, open **Coding agents**. If a CLI is missing, follow its installation
 - **OpenCode** lists providers and models separately. Choose **Add provider**, search and expand a row to connect. The list depends on the installed CLI or cloud workspace.
 - **Antigravity** supports Google sign-in through the CLI and a saved Gemini key. Key-based sessions use a separate local profile.
 
-Desktop saves provider keys in an unencrypted local database protected by OS file permissions. Confirm the executable before linking a key. New sessions and tools run by the CLI can use it. OpenCode also uses linked keys to discover models. If a key or executable changes, unlink and reconnect it. Unlinking leaves the key in **Providers** and does not end running sessions. Cloud key storage requires separate consent.
+Desktop encrypts provider keys and connection settings using your system credential store. The first time Desktop opens an older key database, it encrypts the existing entries together. If the credential store is locked, unlock it and retry. The original entries stay unchanged until the upgrade succeeds. Confirm the executable before linking a key. New sessions and tools run by the CLI can use it. OpenCode also uses linked keys to discover models. If a key or executable changes, unlink and reconnect it. Unlinking leaves the key in **Providers** and does not end running sessions. Cloud key storage requires separate consent.
 
 Use **Git & worktrees** to connect or disconnect GitHub repository access separately from sign-in. In **Settings → Cloud & usage**, check the connection, edit the project name and starting branch for future tasks, or copy a project command. Repository picker and cloud draft preferences apply on this device. **Git & worktrees** includes draft defaults and, on Desktop, controls for switching between linked worktrees.
 

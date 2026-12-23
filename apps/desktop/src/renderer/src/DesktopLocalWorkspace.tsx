@@ -1,3 +1,4 @@
+import { PreviewComparison, usePreviewComparison } from "./DesktopPreviewComparison";
 import { DesktopSavedReads } from "./DesktopSavedRead";
 import { DesktopBranchPanel, localBranchSource } from "./DesktopBranchPicker";
 import { DesktopFileOpenActions } from "./DesktopFileOpenActions";
@@ -963,6 +964,12 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     ? localBranchSource(() => appServerClient.listGitComparisonRefs({ workspaceId: branchWorkspace }))
     : null, [appServerClient, branchWorkspace, workspace?.grantedAt, workspace?.branch]);
 
+  const previewComparison = usePreviewComparison(
+    build && environment && active && sdkReady && selectedThread?.status === "active" && workspace?.readiness === "ready" &&
+    selectedThread.workspaceId === workspace.workspaceId && !workspaceUnconfirmed && !projects.intent
+      ? JSON.stringify([cloud.accountKey, workspace.workspaceId, workspace.grantedAt, selectedThread.id]) : null,
+  );
+
   if (!build || !environment) {
     return <ClientShellLoading label="Loading Desktop" />;
   }
@@ -1087,6 +1094,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         environment={environment.status === "ready" ? undefined : environment}
         onEnvironmentRetry={() => void window.desktop.restartEnvironment()}
       >
+        <PreviewComparison.Provider value={previewComparison}>
         <DesktopSavedReads scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
         <WorkspaceFrame
           className="desktop-workspace-frame"
@@ -1307,6 +1315,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 if (renderedThreadScope !== threadScope.current ||
                     admission.run.workspaceId !== workspace.workspaceId ||
                     admission.turn.threadId !== selectedThread.id) return;
+                previewComparison?.admit(admission);
                 // The first accepted turn can precede the updated thread listing.
                 setConfirmedSummaryKey(reviewSourceKey);
                 void refreshThreads();
@@ -1380,6 +1389,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           </WorkspaceSummaryLayout>
         </WorkspaceFrame>
         </DesktopSavedReads>
+        </PreviewComparison.Provider>
       </ClientShell>
       {canBrowseWorktrees && worktreePickerScope === renderedThreadScope && workspace && appServerClient ? (
         <DesktopLinkedWorktreePicker

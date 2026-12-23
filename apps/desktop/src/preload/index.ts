@@ -109,6 +109,9 @@ const desktopApi: DesktopApi = {
     await ipcRenderer.invoke(OPEN_FILE_COPY_CHANNEL, DesktopOpenFileCopySchema.parse(command)),
   ),
   browser: async (command) => { await ipcRenderer.invoke(BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse(command)); },
+  captureLocalPreview: async (id, url) => BrowserScreenshotSchema.parse(await ipcRenderer.invoke(
+    BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "compare-preview", id, url }),
+  )),
   captureBrowser: async (id) => BrowserScreenshotSchema.parse(await ipcRenderer.invoke(
     BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "capture", id }),
   )),
