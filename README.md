@@ -118,7 +118,7 @@ To run Cloud tasks in parallel on Web, open a browser tab for each task and clic
 
 During a turn, **Thinking** updates in place with the current activity. Expand the row to inspect tool calls. Hover over a file name to see its path. After the turn, expand **Worked for** to review activity across accepted steering messages. Collapse it to keep the conversation and final answer visible. Open **Turn details** for recorded tool calls, requests, wait times and available usage estimates.
 
-You can ask for a private Markdown report, a static HTML preview or a reviewable patch. Open a report or patch from the reply in the sidebar or download a copy. Inline HTML previews block scripts and external resources.
+You can ask for a private Markdown report, a static HTML preview or a reviewable patch. Select the report or patch filename to open the saved content in the sidebar. Hover over the patch link or focus it with the keyboard to reveal the download button. Inline HTML previews block scripts and external resources.
 
 For a Desktop comparison, open a running local preview such as `http://localhost:3000/` in **Browser** from an existing idle Local chat. Choose **Compare next turn**, wait for the first screenshot, then send the change. Keep the tab, chat and server open. After a successful turn Desktop captures the same page again. Both images use a fresh 1280 × 800 view with no signed-in cookies, redirects or external assets. Use a loopback HTTP address with a port of 1024 or higher and no query or fragment.
 
