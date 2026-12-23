@@ -1,3 +1,4 @@
+import { useThreadNavigation } from "./ThreadNavigation.js";
 import { InlineThreadTitle } from "./InlineThreadTitle.js";
 import { ActivityProjectMark, ActivityHarnessMark, activityHarnessName } from "./ActivityMarks.js";
 import { ProjectRow, type ProjectActions } from "./ProjectRow.js";
@@ -327,6 +328,8 @@ function ThreadSidebarRow({
   const [actionsOpen, setActionsOpen] = useState(false);
   const isDetailsOpen = !isRenaming && !actionsOpen && previewSelectionId === item.selectionId;
   const [detailsPosition, setDetailsPosition] = useState<{ left: number; top: number } | null>(null);
+  const navigation = useThreadNavigation();
+  const reply = isDetailsOpen ? navigation?.replies.get(item.selectionId) : undefined;
   const detailsId = `thread-details-${item.selectionId}`;
   const metadataId = `thread-row-metadata-${item.selectionId}`;
   const pullRequestStates = pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available"
@@ -721,7 +724,7 @@ function ThreadSidebarRow({
               role="dialog"
               aria-label={`${item.title} details`}
               tabIndex={-1}
-              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-96 max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[rgb(var(--lc-composer-rgb))] p-2.5 text-zinc-200 shadow-xl shadow-black/30 outline-none"
+              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-[360px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[#262626] p-4 text-zinc-200 shadow-xl shadow-black/30 outline-none"
               onMouseEnter={keepPreviewOpen}
               onMouseLeave={handlePreviewMouseLeave}
               onFocusCapture={keepPreviewOpen}
@@ -731,10 +734,7 @@ function ThreadSidebarRow({
               style={detailsPosition ?? { left: 0, top: 0, visibility: "hidden" }}
             >
               <div className="flex min-w-0 items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-[length:var(--lc-text-body)] font-normal" title={item.title}>{item.title}</span>
-                    {!activitySection && item.placement === "local" && <Laptop size={15} className="shrink-0 text-zinc-400" aria-label="Local" />}
-                  </div>
+                <span dir="auto" className="min-w-0 break-words font-medium text-zinc-100">{item.title}</span>
                 <div className="flex shrink-0 items-center gap-1">
                   {onRenameSession ? (
                     <button
@@ -749,30 +749,30 @@ function ThreadSidebarRow({
                       <Pencil size={13} aria-hidden="true" />
                     </button>
                   ) : null}
-                  <span className="shrink-0 text-xs tabular-nums text-zinc-400">{relativeTime}</span>
                   {unread && <span className="size-2 rounded-full bg-sky-500" aria-label="Unread" />}
                 </div>
               </div>
-              <div className="mt-2.5 flex min-w-0 items-center gap-2 text-[length:var(--lc-text-body)] text-zinc-300">
-                {activitySection ? <ActivityProjectMark label={workspaceLabel} /> : item.placement === "hosted"
-                  ? <Cloud size={16} className="shrink-0 text-zinc-400" aria-label="Cloud" />
-                  : <Folder size={16} className="shrink-0 text-zinc-400" aria-hidden="true" />}
-                <span className="truncate">{workspaceLabel}</span>
-              </div>
-              {activitySection && placementLabel && (
-                <div className="mt-1.5 flex items-center gap-2 text-xs text-zinc-400">
-                  <PlacementIcon size={14} aria-hidden className="shrink-0" />
+              <p dir="auto" className="mt-2 line-clamp-2 break-words text-sm leading-6 text-zinc-400">
+                {reply ?? [STATUS_VISUALS[outcome]?.label ?? "Last updated", relativeTime].join(" · ")}
+              </p>
+              <div className="-mx-4 mt-3 space-y-2.5 border-t border-white/10 px-4 pt-3 text-sm text-zinc-400">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Folder size={16} aria-hidden className="shrink-0" />
+                  <span className="min-w-0 break-words">{workspaceLabel}</span>
+                </div>
+                {placementLabel && <div className="flex items-center gap-2">
+                  <PlacementIcon size={16} aria-hidden className="shrink-0" />
                   <span className="min-w-0 flex-1 break-words">{placementTitle}</span>
                   {harnessName && <span className="shrink-0">{harnessName}</span>}
-                </div>
-              )}
+                </div>}
+              </div>
               {pullRequestUnavailableReason !== undefined ? null : pullRequestResult?.status === "available" && pullRequestResult.pullRequests.length > 0 ? (
                 <div className="-mx-1 mt-2 space-y-1">
                   {pullRequestResult.pullRequests.map((pullRequest) => (
                     <a key={`${pullRequest.url}`} href={pullRequest.url} target="_blank" rel="noreferrer" title={`#${pullRequest.number} · ${pullRequest.title}`}
                       className="flex min-w-0 items-center gap-2 rounded-md px-1 py-0.5 text-[length:var(--lc-text-body)] text-zinc-300 hover:bg-white/10 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-zinc-500">
                       <PullRequestMark state={pullRequest.state} />
-                      <span className="truncate">{pullRequest.title}</span>
+                      <span className="line-clamp-2 break-words">{pullRequest.title}</span>
                       <span className="sr-only">#{pullRequest.number}{pullRequest.draft ? " Draft" : ""}</span>
                     </a>
                   ))}

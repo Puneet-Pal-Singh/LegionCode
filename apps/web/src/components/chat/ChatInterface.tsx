@@ -691,6 +691,7 @@ export function ChatInterface({
 
   return (
     <ChatInterfaceView
+      sidebarChatId={sessionId}
       ref={scrollRef}
       showHeroComposer={showHeroComposer}
       showProjectChip={false}
