@@ -388,7 +388,7 @@ export function ChatInterface({
   }, [conversationTurns, debugEvents, mode, modelLabel]);
   const {
     pendingApproval,
-    matchingInChatOption,
+    grantOptions,
     decisions: displayedApprovalDecisions,
     busyDecision: approvalBusyDecision,
     error: approvalError,
@@ -448,8 +448,8 @@ export function ChatInterface({
     messages,
     runId,
     isLoading: activeTurn.isTransportPending,
-    summaryStatus: null,
-    turnDiff: lifecycleProjection?.turnDiff ?? null,
+    summaryStatus: lifecycleProjection?.terminal?.state ?? null,
+    turnDiff: displayedProjection?.turnDiff ?? null,
     artifactIdentity: conversationScope,
   });
   const recoveryAdvice = getProviderRecoveryAdvice(error, scopeRecoveryError);
@@ -570,7 +570,7 @@ export function ChatInterface({
       continuation={continuationRecovery}
       approval={{
         pending: pendingApproval,
-        matchingInChatOption,
+        grantOptions,
         decisions: displayedApprovalDecisions,
         busyDecision: approvalBusyDecision,
         error: approvalError,

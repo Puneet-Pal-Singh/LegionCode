@@ -162,6 +162,7 @@ export class GoogleAdapter implements ProviderAdapter {
           finishReason: undefined,
           yieldedChunk: {
             type: "text",
+            visibility: "visible_text",
             content: chunk.textDelta ?? "",
           },
         };

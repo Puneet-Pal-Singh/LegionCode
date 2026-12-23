@@ -1,4 +1,5 @@
 import { selectLocalCapturedTools } from "./LocalCapturedExecution.js";
+import { commandReadiness } from "./LocalCommandEnvironment.js";
 import type { LocalCapturedExecutionPorts } from "./LocalTurnExecutionCapability.js";
 import { buildProviderContextMessages, summarizeConversationForCompaction } from "../engine/NativeProviderContextMessages.js";
 import type { CoreMessage, CoreTool } from "ai";
@@ -69,17 +70,23 @@ export function createLocalNativeProviderPorts(options: {
   const tools: Record<string, CoreTool> = options.execution
     ? { ...selectLocalCapturedTools(options.execution) }
     : {};
-  if (!options.execution) {
-    const registry = planTools();
-    for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
-      const tool = registry[id];
-      if (!tool || tool.type === "provider-defined") throw new Error("Registered local read tool is unavailable");
-      tools[id] = id === "grep"
-        ? { ...tool, description: "Search for literal text in workspace files. Optional glob supports *, ? and ** segments." }
-        : id === "glob"
-          ? { ...tool, description: "Find workspace files using *, ? and ** path segments." }
-          : tool;
-    }
+  const shell = tools.bash;
+  if (shell && shell.type !== "provider-defined") {
+    tools.bash = {
+      ...shell,
+      description: "Run a bounded Bash command with child processes in the approved workspace sandbox. Prefer this for Node and npm scripts. Use a relative cwd and at most 500 UTF-8 bytes per command.",
+    };
+  }
+  const reads = options.execution ? tools : planTools();
+  for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
+    const tool = reads[id];
+    if (!tool && options.execution) continue;
+    if (!tool || tool.type === "provider-defined") throw new Error("Registered local read tool is unavailable");
+    tools[id] = id === "grep"
+      ? { ...tool, description: "Search for literal text in workspace files. Optional glob supports *, ? and ** segments." }
+      : id === "glob"
+        ? { ...tool, description: "Find workspace files using *, ? and ** path segments." }
+        : tool;
   }
   // Only the original user input is eligible for history and compaction.
   // Send the reference as user-level data, including on retries after compaction.
@@ -103,6 +110,7 @@ export function createLocalNativeProviderPorts(options: {
     messages: options.messages,
     settledCallIds: options.settledCallIds,
     tools,
+    ...(tools.run_executable ? { workspaceReadiness: commandReadiness(Boolean(shell)) } : {}),
     llmGateway: gateway,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,

@@ -238,6 +238,33 @@ export class ConversationHistoryReadError extends Error {
   }
 }
 
+/** Read in priority order. Keep the active turn's live connection separate.
+ * A slow earlier turn must never hold a completed sibling behind a batch. */
+export async function readConversationHistoryItems<Item, Result>(
+  items: readonly Item[],
+  options: {
+    concurrency: 1 | 2 | 3 | 4;
+    signal: AbortSignal;
+    read: (item: Item, signal: AbortSignal) => Promise<Result>;
+    publish: (item: Item, result: PromiseSettledResult<Result>) => void;
+  },
+): Promise<void> {
+  let next = 0;
+  async function readNext() {
+    while (!options.signal.aborted && next < items.length) {
+      const item = items[next++]!;
+      let result: PromiseSettledResult<Result>;
+      try {
+        result = { status: "fulfilled", value: await options.read(item, options.signal) };
+      } catch (reason) {
+        result = { status: "rejected", reason };
+      }
+      if (!options.signal.aborted) options.publish(item, result);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(items.length, options.concurrency) }, readNext));
+}
+
 export async function readConversationHistory<TMessage>(
   readPage: (
     cursor: string | null,

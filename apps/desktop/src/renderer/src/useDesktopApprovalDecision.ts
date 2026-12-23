@@ -32,7 +32,7 @@ export function useDesktopApprovalDecision(
     if (!controller || controller.signal.aborted || !approval || projection.terminal || projection.turnId !== admission.turn.id) return;
     if (request.current) return request.current;
     const optionId = decision === "approved"
-      ? grantScope === "matching_in_chat" ? "allow_matching_in_chat"
+      ? grantScope && grantScope !== "once" ? `allow_${grantScope}`
         : approval.options.some((option) => option.id === "allow_once") ? "allow_once" : "approve"
       : decision === "denied" ? "deny" : "cancel";
     if (!approval.options.some((option) => option.id === optionId || (decision === "cancelled" && option.id === "abort"))) {
@@ -50,7 +50,7 @@ export function useDesktopApprovalDecision(
       if (receipt.type !== "approval.decided" || receipt.approvalId !== approval.approvalId ||
         receipt.turnId !== admission.turn.id || receipt.threadId !== admission.turn.threadId ||
         receipt.runAttemptId !== admission.runAttemptId || receipt.payload.status !== decision ||
-        (grantScope === "matching_in_chat" && receipt.payload.grantScope !== grantScope)) {
+        receipt.itemId !== approval.itemId || receipt.payload.grantScope !== (grantScope === "once" ? undefined : grantScope)) {
         throw new Error("Approval receipt does not match the admitted request");
       }
       refresh();

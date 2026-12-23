@@ -2,6 +2,7 @@ import { ToolCallItemContentSchema, RunSchema, TurnSchema, RunAttemptIdSchema } 
 import type { RuntimeKernelDependencies, StartTurnInput, ToolAuthorizationPort, WorkerProtocolPort, WorkerToolResult } from "@repo/runtime-kernel";
 import { BASH_TOOL_INPUT_SCHEMA } from "../tools/CodingToolRegistry.js";
 import { assertLocalToolAuthorized } from "./LocalToolApproval.js";
+import { presentCommandOutput, redactCommandText } from "./CommandOutput.js";
 import type { LocalTurnAttemptIdentity } from "./LocalReadOnlyTurnExecutor.js";
 import { MacHostBrokerClient, type MacHostCommandAttempt, type MacHostCommandResource } from "./MacHostBrokerClient.js";
 import { MacHostBrokerError, macHostMetadataFields, macHostMetadataDigest } from "./MacHostBrokerProtocol.js";
@@ -101,9 +102,22 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
   private async execute(input: Input): Promise<WorkerToolResult> {
     if (this.unknown || this.stopped.signal.aborted) return this.failure("attempt_unavailable", true);
     if (input.toolCall.toolName !== "bash") return this.failure("tool_outside_host_backend", false);
-    const parsed = BASH_TOOL_INPUT_SCHEMA.parse(input.toolCall.input);
-    await assertLocalToolAuthorized({ admission: this.admission, lifecycleEvents: this.options.lifecycleEvents,
-      toolAuthorization: this.options.toolAuthorization, input, schema: BASH_TOOL_INPUT_SCHEMA });
+    const validation = BASH_TOOL_INPUT_SCHEMA.safeParse(input.toolCall.input);
+    if (!validation.success) return this.failure("invalid_tool_input", false);
+    const parsed = validation.data;
+    const cwd = parsed.cwd ?? ".";
+    if (Buffer.byteLength(parsed.command) > 500 || parsed.command.includes("\0") ||
+        Buffer.byteLength(cwd) >= 500 || cwd.includes("\0") ||
+        (cwd !== "." && cwd.split("/").some(part => !part || part === "." || part === "..")))
+      return this.failure("invalid_tool_input", false);
+    try {
+      await assertLocalToolAuthorized({ admission: this.admission, lifecycleEvents: this.options.lifecycleEvents,
+        toolAuthorization: this.options.toolAuthorization, input, schema: BASH_TOOL_INPUT_SCHEMA });
+    } catch {
+      input.signal?.throwIfAborted();
+      this.stopped.signal.throwIfAborted();
+      return this.failure("authorization_denied", false);
+    }
     return this.options.lease.withMutationAuthority(this.identity.workspaceId, async (authority) => {
       if (Object.keys(this.identity).some((key) => authority.attempt[key as keyof LocalTurnAttemptIdentity] !== this.identity[key as keyof LocalTurnAttemptIdentity]) ||
           authority.filesystemRoot !== input.workspace.filesystemRoot) throw new MacHostBrokerError("writer_attempt_changed", false);
@@ -126,23 +140,30 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
             authority.trackHostResource(this.resource);
           } catch (error) { this.markUnknown(); if (this.resource) void this.resource.seal().catch(() => undefined); throw error; }
         } else if (this.authority !== authority) throw new MacHostBrokerError("writer_authority_changed", true);
-        let display = "", displayBytes = 0, displayCapped = false, outputOpen = true;
-        const onOutput = async (delta: string) => {
+        // Stream only complete redacted stdout lines within the final head
+        // budget. Reserve stderr and the tail for the settled result.
+        let pending = "", display = "", displayCapped = false, outputOpen = true;
+        const onOutput = async (delta: string, channel: "stdout" | "stderr") => {
           if (!outputOpen) throw new Error("Host command output admission is sealed");
-          if (displayCapped) return;
-          const bytes = Buffer.from(delta, "utf8");
-          const remaining = 20000 - displayBytes;
-          const admitted = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true }).decode(bytes.subarray(0, remaining), { stream: true });
-          if (bytes.length > remaining) displayCapped = true;
+          if (displayCapped || channel !== "stdout") return;
+          pending += delta;
+          if (pending.includes("-----BEGIN") || pending.length > 16 * 1024) {
+            displayCapped = true;
+            return;
+          }
+          const end = pending.lastIndexOf("\n") + 1;
+          const admitted = redactCommandText(pending.slice(0, end)).replace(/\/(?:Users|home)\/[^/\s]+/gu, "~");
+          pending = pending.slice(end);
+          if (Buffer.byteLength(display + admitted) > 4000) {
+            displayCapped = true;
+            return;
+          }
           if (!admitted) return;
           display += admitted;
-          displayBytes += Buffer.byteLength(admitted, "utf8");
-          // The runtime callback acknowledges only after canonical persistence.
-          // The bounded display remains separate from the final model result.
           await input.onOutput?.(admitted);
         };
         let result: Awaited<ReturnType<MacHostCommandAttempt["execute"]>>;
-        try { result = await this.resource.execute(input.toolCall.toolCallId, parsed.command, parsed.cwd ?? ".", metadataLayout, onOutput); }
+        try { result = await this.resource.execute(input.toolCall.toolCallId, parsed.command, cwd, metadataLayout, onOutput); }
         finally { outputOpen = false; }
         if (!signal.aborted) {
           const after = await authority.readMetadataLayout({ signal, purpose: "mutation" });
@@ -151,26 +172,25 @@ export class LocalHostCommandWorker implements WorkerProtocolPort {
             throw new MacHostBrokerError("metadata_layout_changed", true);
         }
         if (signal.aborted) return { kind: "cancelled", reason: "Local command stopped after verified UID and output closure" };
-        const raw = Buffer.from(result.stdout + (result.stderr ? `\n[stderr]\n${result.stderr}` : ""));
-        const maximum = 20000;
-        const output = { content: new TextDecoder().decode(raw.subarray(0, maximum), { stream: true }), metadata: {
-          exitCode: result.exitCode, signal: result.signal, timedOut: result.timedOut,
-          truncated: result.truncated || raw.length > maximum,
-        } };
+        const output = presentCommandOutput(result, true);
+        const remaining = output.content.startsWith(display) ? output.content.slice(display.length) : output.content;
+        if (remaining) await input.onOutput?.(remaining);
         if (result.exitCode !== 0 || result.signal !== null || result.timedOut) return { kind: "failed",
           disposition: "recoverable", failure: {
             code: result.timedOut ? "command_timed_out" : "command_failed", message: "The local project command did not succeed",
-            retryable: false, correlationId: null, details: output,
+            retryable: false, correlationId: null, details: output.metadata,
           } };
         return { kind: "completed", output,
-          events: display ? [{ type: "tool_output_delta", delta: display }] : [] };
+          events: output.content ? [{ type: "tool_output_delta", delta: output.content }] : [] };
       } finally { signal.removeEventListener("abort", abort); }
     });
   }
   private markUnknown(): void { this.unknown = true; this.authority?.markUnknown(); }
   private failure(reason: string, uncertain: boolean): WorkerToolResult {
     return { kind: "failed", disposition: uncertain ? "terminal" : "recoverable", failure: {
-      code: uncertain ? "internal_error" : "policy_denied", message: "Local host execution: " + reason,
+      code: uncertain ? "internal_error" : reason === "authorization_denied" ? "policy_denied" :
+        reason === "invalid_tool_input" ? "validation_failed" : "worker_unavailable",
+      message: "Local host execution: " + reason,
       retryable: false, correlationId: null, details: null,
     } };
   }

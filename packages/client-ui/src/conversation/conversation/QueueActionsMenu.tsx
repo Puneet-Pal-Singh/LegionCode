@@ -6,7 +6,7 @@ import { shouldIgnoreGlobalKeyDown } from "../../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { getVisibleViewportBounds, useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
 
-const itemStyle = "lc-queue-action flex min-h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50";
+const itemStyle = "lc-queue-action flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50";
 
 export function QueueActionsMenu({ queuingEnabled, editDisabled, onEdit, onOpenSideChat, onUseSelectedModel, onQueuingChange, disabled = false }: {
   queuingEnabled: boolean;
@@ -91,7 +91,7 @@ export function QueueActionsMenu({ queuingEnabled, editDisabled, onEdit, onOpenS
         <div
           ref={menuRef}
           role="menu"
-          className="fixed z-50 w-max ui-surface-popover min-w-44 overflow-y-auto overscroll-contain p-1.5"
+          className="lc-queue-menu fixed z-50 w-max ui-surface-popover min-w-48 overflow-y-auto overscroll-contain p-1.5"
           style={position}
           onKeyDown={onKeyDown}
           onBlur={(event) => {

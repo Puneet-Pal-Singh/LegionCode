@@ -1,4 +1,5 @@
 import type { ApprovalDecisionKind } from "@repo/shared-types";
+import type { ApprovalGrantScope } from "@repo/platform-protocol";
 import type { WorkflowApprovalOption } from "@legioncode/sdk";
 import { FilePenLine, Hand, Square, SquareTerminal } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
@@ -12,17 +13,17 @@ interface ApprovalDockProps {
   categoryLabel: string;
   title?: string;
   command?: string;
-  matchingInChatOption: WorkflowApprovalOption | null;
+  grantOptions: readonly WorkflowApprovalOption[];
   decisions: ApprovalDecisionKind[];
   busyDecision: ApprovalDecisionKind | null;
   error: string | null;
-  onResolve: (decision: ApprovalDecisionKind) => Promise<void>;
+  onResolve: (decision: ApprovalDecisionKind, scope?: ApprovalGrantScope) => Promise<void>;
   onStop: () => void;
   canStop: boolean;
 }
 
 export function ApprovalDock({
-  question, categoryLabel, title, command, matchingInChatOption, decisions,
+  question, categoryLabel, title, command, grantOptions, decisions,
   busyDecision, error, onResolve, onStop, canStop,
 }: ApprovalDockProps) {
   const panel = useRef<HTMLElement>(null);
@@ -71,7 +72,7 @@ export function ApprovalDock({
       </div>
       {error && <p role="alert" className="max-h-16 shrink-0 overflow-y-auto break-words text-[length:var(--lc-text-meta)] text-red-300">{error}</p>}
       <ApprovalActions decisions={decisions} busyDecision={busyDecision} onResolve={onResolve}
-        matchingInChatOption={matchingInChatOption} />
+        grantOptions={grantOptions} />
     </section>
   );
 }

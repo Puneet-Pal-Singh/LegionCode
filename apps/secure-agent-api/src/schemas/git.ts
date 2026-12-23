@@ -22,7 +22,11 @@ export const GitTools: ToolDefinition[] = [
       "View changes made to the codebase. Essential before committing.",
     parameters: {
       type: "object",
-      properties: {},
+      properties: {
+        path: { type: "string", description: "Optional repository-relative file" },
+        staged: { type: "boolean", description: "Compare index to HEAD" },
+        compact: { type: "boolean", description: "Return a unified patch with three context lines" },
+      },
       required: [],
     },
   },

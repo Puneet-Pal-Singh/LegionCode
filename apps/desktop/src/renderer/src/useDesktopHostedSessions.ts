@@ -9,6 +9,7 @@ import {
   type HostedWorkspaceSelection,
   type HostedWorkspaceSelectRequest,
 } from "@legioncode/sdk";
+import { DEFAULT_PRODUCT_MODE, PRODUCT_MODES } from "@repo/shared-types";
 import { HostedSessionParamsSchema } from "@repo/platform-protocol";
 import { cloudSessionPollMs, createSetupLaunch, type SetupChat, shouldRetainCurrentTitleProjection, useForegroundRefresh, usePendingTitleProjectionRefresh } from "@legioncode/client-ui";
 import type { DesktopHostedComposerDraft } from "./DesktopHostedComposer";
@@ -74,7 +75,7 @@ const emptySnapshot: Snapshot = {
   mutating: false, pendingCreation: false, error: null, navigationError: null,
 };
 
-const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: "ask_always" };
+const emptyDraft: DesktopHostedComposerDraft = { input: "", mode: "build", productMode: DEFAULT_PRODUCT_MODE };
 
 /** Hosted metadata only. Session UUIDs never stand in for canonical Thread IDs. */
 export function useDesktopCloudProjects(account: HostedAccountSnapshot | null, version: string | undefined, active: boolean, visited: boolean) {
@@ -101,7 +102,7 @@ export function useDesktopCloudProjects(account: HostedAccountSnapshot | null, v
     const created = await sessions.createSession({ setupSessionId: sessionId, title,
       workspace: { workspaceId, repositoryFullName: repository } });
     const key = draftKeyFor(created.id, workspaceId);
-    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, input: prompt, setupLaunch: createSetupLaunch(prompt, repository) } }));
+    setDrafts(previous => ({ ...previous, [key]: { ...emptyDraft, productMode: PRODUCT_MODES.ASK_ALWAYS, input: prompt, setupLaunch: createSetupLaunch(prompt, repository) } }));
   };
   const projectItems = useMemo(() => sessions.workspaces
     .filter(({ workspace, repository }) => workspace.status === "active" && workspace.repoId === repository.id)

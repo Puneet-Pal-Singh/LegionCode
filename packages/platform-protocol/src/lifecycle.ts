@@ -148,7 +148,7 @@ export const ApprovalStatusSchema = z.enum([
 ]);
 export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
 
-export const ApprovalGrantScopeSchema = z.enum(["matching_in_chat"]);
+export const ApprovalGrantScopeSchema = z.enum(["matching_in_chat", "workspace_edits_in_chat"]);
 export type ApprovalGrantScope = z.infer<typeof ApprovalGrantScopeSchema>;
 
 export const ItemKindSchema = z.enum([

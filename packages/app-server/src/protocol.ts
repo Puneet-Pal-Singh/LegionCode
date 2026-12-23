@@ -256,6 +256,7 @@ const GitStatusResponseSchema = z.union([
     files: z.array(GitFileStatusSchema), ahead: z.number(), behind: z.number(),
     branch: z.string(), comparisonBase: z.string().optional(), comparisonSnapshot: z.string().uuid().optional(), comparisonTruncated: z.boolean().optional(),
     lineCountsPartial: z.literal(true).optional(), repoIdentity: z.string().nullable().optional(),
+    headSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable().optional(),
     commitIdentity: GitCommitIdentitySchema.nullable().optional(),
     hasStaged: z.boolean(), hasUnstaged: z.boolean(), gitAvailable: z.literal(true),
   }).strict(),
@@ -277,6 +278,7 @@ const GitMutationSuccessSchema = z.object({ success: z.literal(true) }).strict()
 const GitBranchResultSchema = z.object({ success: z.literal(true), branch: z.string() }).strict();
 const GitPushResultSchema = z.object({ success: z.literal(true), branch: z.string(), remote: z.string() }).strict();
 const GitPullRequestResultSchema = z.object({ success: z.literal(true), pullRequest: z.object({
+  draft: z.boolean().optional(),
   number: z.number(), title: z.string(), url: z.string(), state: z.enum(["open", "closed"]), head: z.string(), base: z.string(),
 }).strict() }).strict();
 const GitCommitRequestSchema = z.object({
@@ -707,7 +709,7 @@ const GitPushParamsSchema = GitRequestContextSchema.extend({
 const GitPullRequestParamsSchema = GitRequestContextSchema.extend({
   payload: z.object({
     owner: z.string().min(1), repo: z.string().min(1), title: z.string().min(1),
-    body: z.string().optional(), base: z.string().min(1).optional(),
+    body: z.string().optional(), base: z.string().min(1).optional(), draft: z.boolean().optional(),
   }).strict(),
 }).strict();
 
@@ -959,6 +961,11 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
 export type AppServerRequest = z.infer<typeof AppServerRequestSchema>;
 export type AppServerMethod = z.infer<typeof AppServerMethodSchema>;
 
+const ApprovalReceiptSchema: z.ZodType<LifecycleEvent, z.ZodTypeDef, unknown> = LifecycleEventSchema.refine(
+  (event) => event.type === "approval.decided",
+  "Expected a recorded approval decision",
+);
+
 const UserInputReceiptSchema: z.ZodType<LifecycleEvent, z.ZodTypeDef, unknown> = LifecycleEventSchema.refine(
   (event) => event.type === "user_input.responded",
   "Expected a recorded user input response",
@@ -1014,7 +1021,7 @@ export const AppServerResultSchemas = {
   "turn/lifecycleEvents": ReplayLifecycleEventsResponseSchema,
   "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/diff": GetTurnDiffResponseSchema,
-  "turn/approval": LifecycleEventSchema,
+  "turn/approval": ApprovalReceiptSchema,
   "turn/userInput": UserInputReceiptSchema,
   "turn/permissions": TurnPermissionsResultSchema,
   "turn/compact": CompactTurnResponseSchema,

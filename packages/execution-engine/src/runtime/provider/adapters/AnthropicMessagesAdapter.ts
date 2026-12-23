@@ -86,7 +86,7 @@ export class AnthropicMessagesAdapter implements ProviderAdapter {
       if (chunk.type === "error") throw chunk.error;
       if (chunk.type === "text-delta") {
         fullText += chunk.textDelta;
-        yield { type: "text", content: chunk.textDelta };
+        yield { type: "text", visibility: "visible_text", content: chunk.textDelta };
       }
       if (chunk.type === "tool-call") {
         yield {

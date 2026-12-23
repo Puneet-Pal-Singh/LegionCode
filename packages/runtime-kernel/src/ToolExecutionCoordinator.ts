@@ -22,12 +22,24 @@ import type {
 } from "./types.js";
 import { mapWorkerResultEvents } from "./WorkerResultEventMapper.js";
 
+function steeringCancellation(): ProtocolError {
+  return toPublicProtocolError({
+    code: "command_cancelled",
+    retryable: false,
+    details: { reason: "steering_received" },
+  });
+}
+
 function failedToolResult(
   toolCallId: ToolCallItemContent["toolCallId"],
   failure: ProtocolError,
+  commandOutput?: string,
 ): ToolResult {
   const { code, message, details, retryable } = failure;
-  return { toolCallId, output: { error: { code, message, details, retryable } }, failure };
+  return { toolCallId, output: {
+    error: { code, message, details, retryable },
+    ...(commandOutput ? { content: commandOutput } : {}),
+  }, failure };
 }
 
 export class ToolExecutionCoordinator {
@@ -115,6 +127,11 @@ export class ToolExecutionCoordinator {
     authorization: Exclude<ToolAuthorizationResult, { status: "rejected" }>,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
+    if (this.lifecycle.hasPendingThreadInputs()) {
+      const failure = steeringCancellation();
+      await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
+      return failedToolResult(toolCall.toolCallId, failure);
+    }
     const approval =
       authorization.status === "approval_required"
         ? await this.requestToolApproval(
@@ -145,7 +162,10 @@ export class ToolExecutionCoordinator {
         throw this.workerFailure(failure);
       }
       await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
-      return failedToolResult(toolCall.toolCallId, failure);
+      // Only the same call's persisted, bounded output can accompany the
+      // model result. Never relay untrusted error.details or provider prose.
+      const command = toolCall.toolName === "run_executable" || toolCall.toolName === "bash";
+      return failedToolResult(toolCall.toolCallId, failure, command ? liveOutput.persistedPrefix() : undefined);
     }
     if (signal?.aborted || this.lifecycle.isTerminal) {
       throw new LifecycleTransitionError(
@@ -288,6 +308,11 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
   ): Promise<WorkerToolResult> {
     if (signal?.aborted) throw new RuntimeKernelError("turn_cancelled", "Turn stopped before worker dispatch");
+    // A steer can arrive during approval. Pair each outstanding call with
+    // a settled result, including worker retries, before asking the model again.
+    if (this.lifecycle.hasPendingThreadInputs()) {
+      return { kind: "failed", disposition: "recoverable", failure: steeringCancellation() };
+    }
     let dispatchOpen = true;
     try {
       if (!("filesystemRoot" in workspace)) {

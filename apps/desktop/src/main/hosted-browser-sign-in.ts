@@ -34,10 +34,17 @@ export async function signInThroughBrowser(options: SignInOptions): Promise<bool
     }
     if (result === "cancelled" || window.isDestroyed()) return false;
     const providerName = options.provider === "github" ? "GitHub" : "Google";
+    const target = DESKTOP_HOSTED_TARGET.target;
+    const unavailable = result !== "failed";
+    const availabilityDetail = result === "unreachable"
+      ? `Desktop could not reach the ${target} sign-in service. Check your connection and try again.`
+      : result === "unavailable"
+        ? `${providerName} sign-in is not ready on the ${target} service. Try again later.`
+        : `The ${target} service did not confirm browser sign-in support. Check your Desktop build and service version.`;
     const { response } = await dialog.showMessageBox(window, {
       type: "warning",
-      message: result === "unavailable" ? providerName + " sign-in is unavailable" : "Account access could not be confirmed",
-      detail: result === "unavailable" ? "Check your connection or try again later." :
+      message: unavailable ? providerName + " sign-in is unavailable" : "Account access could not be confirmed",
+      detail: unavailable ? availabilityDetail :
         options.intent === "login" ? "Try signing in again in your default browser." :
         "Sign in to the same LegionCode account on the web first. If this identity belongs to another account, use your original sign-in or contact support.",
       buttons: ["Try Again", "Cancel"],
@@ -49,7 +56,7 @@ export async function signInThroughBrowser(options: SignInOptions): Promise<bool
   return false;
 }
 
-async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "cancelled" | "failed" | "unavailable"> {
+async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "cancelled" | "failed" | "unavailable" | "unreachable" | "incompatible"> {
   const { hostedSession, intent, window } = options;
   const cancelled = new AbortController();
   const closeDialog = new AbortController();
@@ -67,9 +74,10 @@ async function waitForBrowser(options: SignInOptions): Promise<"signed-in" | "ca
       signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
     }).catch(() => null);
     signal.throwIfAborted();
-    if (availability?.status !== 204 || availability.headers.get("X-LegionCode-Desktop-Login") !== "ready") {
-      return "unavailable";
-    }
+    if (!availability) return "unreachable";
+    const readiness = availability.headers.get("X-LegionCode-Desktop-Login");
+    if (availability.status === 503 || readiness === "unavailable") return "unavailable";
+    if (availability.status !== 204 || readiness !== "ready") return "incompatible";
     const state = randomBytes(32).toString("base64url");
     const verifier = randomBytes(32).toString("base64url");
     const challenge = createHash("sha256").update(verifier).digest("base64url");

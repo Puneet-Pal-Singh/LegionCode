@@ -203,6 +203,8 @@ function containsPlanningError(message: string): boolean {
     message.includes("PLAN_SCHEMA_MISMATCH") ||
     message.includes("PLAN_GENERATION_TIMEOUT") ||
     message.includes("did not match schema") ||
+    message.includes("could not produce a valid proposal") ||
+    message.includes("Planning timed out before the proposal was ready") ||
     message.includes("failed to produce a valid structured execution plan") ||
     message.includes(
       "Planning timed out before executable tasks could be generated",

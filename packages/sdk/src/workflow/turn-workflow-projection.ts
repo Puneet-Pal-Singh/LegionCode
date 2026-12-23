@@ -1,3 +1,4 @@
+import { executablePresentation } from "./command-presentation.js";
 import { editExcerpt } from "./edit-excerpt.js";
 import {
   ContextBudgetSnapshotSchema,
@@ -28,7 +29,8 @@ import {
 } from "./workflow-request-projection.js";
 import { updateItem, upsertItem } from "./workflow-item-operations.js";
 
-const MAX_TOOL_OUTPUT_CONTENT_LENGTH = 16_000;
+// Keep both ends of the local worker’s 16 KiB excerpt, including trailing stderr.
+const MAX_TOOL_OUTPUT_CONTENT_LENGTH = 16 * 1024;
 
 export type WorkflowTerminalState = "completed" | "failed" | "interrupted";
 
@@ -77,6 +79,12 @@ export interface WorkflowItem {
   readonly toolName: string | null;
   readonly filePath: string | null;
   readonly command: string | null;
+  readonly commandLabel?: string;
+  readonly workingDirectory?: string;
+  readonly exitCode?: number;
+  readonly outputTruncated?: boolean;
+  readonly staged?: boolean;
+  readonly integrationTarget?: string;
   readonly outputContent: string | null;
   readonly webSearchResults?: readonly WebSearchResult[];
   readonly editExcerpt?: ReturnType<typeof editExcerpt>;
@@ -94,6 +102,9 @@ export interface WorkflowItem {
 export interface WorkflowRequest {
   readonly form?: UserInputRequest;
   readonly requestId: string;
+  /** Request boundaries can be narrower than the enclosing item's lifetime. */
+  readonly requestedAt?: string;
+  readonly settledAt?: string;
   readonly questions: readonly WorkflowRequestQuestion[];
   readonly answers: readonly WorkflowRequestAnswer[];
   readonly state:
@@ -528,7 +539,7 @@ function updateItemFromPayload(
     detail: readDisplayDetail(payload) ?? item.detail,
     inputSummary: readString(payload, "inputSummary") ?? item.inputSummary,
     outputSummary: readString(payload, "outputSummary") ?? item.outputSummary,
-    ...mergeToolDetails(item, readToolDetails(payload)),
+    ...mergeToolDetails(item, readToolDetails(payload, item.toolName)),
     compactionPhase: readCompactionPhase(payload) ?? item.compactionPhase,
     planSteps: readPlanSteps(payload).length
       ? readPlanSteps(payload)
@@ -597,12 +608,11 @@ function handleToolCallEvent(
     };
   }
   if (eventType === "tool_call.input_delta") {
-    const details = readToolDetails(payload);
     return updateItem(projection, itemId, (item) => ({
       ...item,
       inputSummary: appendBounded(item.inputSummary, readTextPayload(payload)),
       editExcerpt: item.toolName === "edit_file" ? editExcerpt(readRecord(payload.input) ?? {}) : undefined,
-      ...mergeToolDetails(item, details),
+      ...mergeToolDetails(item, readToolDetails(payload, item.toolName)),
     }));
   }
   if (eventType === "tool_call.output_delta") {
@@ -610,11 +620,9 @@ function handleToolCallEvent(
       if (item.toolFamily === "shell" && typeof payload.output === "string") {
         return {
           ...item,
-          outputContent: appendBounded(
-            item.outputContent,
-            payload.output,
-            MAX_TOOL_OUTPUT_CONTENT_LENGTH,
-          ),
+          outputTruncated: item.outputTruncated ||
+            (item.outputContent?.length ?? 0) + payload.output.length > MAX_TOOL_OUTPUT_CONTENT_LENGTH,
+          outputContent: boundedCommandOutput((item.outputContent ?? "") + payload.output),
         };
       }
       return {
@@ -635,12 +643,11 @@ function handleToolCallEvent(
   const status = statusMap[eventType] ?? "completed";
   const resultText =
     eventType === "tool_call.completed" ? readTextPayload(payload) : "";
-  const details = readToolDetails(payload);
   return updateItem(projection, itemId, (item) => ({
     ...item,
     status,
     text: resultText || item.text,
-    ...mergeToolDetails(item, details),
+    ...mergeToolDetails(item, readToolDetails(payload, item.toolName)),
     ...(status === "failed" ? {
       outputSummary: readBoundedString(readRecord(payload.failure)?.message, 500) ?? item.outputSummary,
     } : {}),
@@ -825,6 +832,12 @@ type WorkflowToolDetails = Pick<
   | "toolName"
   | "filePath"
   | "command"
+  | "commandLabel"
+  | "workingDirectory"
+  | "exitCode"
+  | "outputTruncated"
+  | "staged"
+  | "integrationTarget"
   | "outputContent"
   | "diffPreview"
   | "additions"
@@ -832,21 +845,51 @@ type WorkflowToolDetails = Pick<
   | "editChange"
 >;
 
+// Apply the same limit to streaming, terminal and replayed command results.
+// Keep a fixed prefix on each append so repeated truncation leaves one gap.
+function boundedCommandOutput(text: string): string {
+  if (text.length <= MAX_TOOL_OUTPUT_CONTENT_LENGTH) return text;
+  const gap = "\n[… output omitted …]\n";
+  const prefix = MAX_TOOL_OUTPUT_CONTENT_LENGTH / 2;
+  const head = text.slice(0, prefix).replace(/[\uD800-\uDBFF]$/u, " ");
+  const tail = text.slice(-(MAX_TOOL_OUTPUT_CONTENT_LENGTH - prefix - gap.length))
+    .replace(/^[\uDC00-\uDFFF]/u, "");
+  return head + gap + tail;
+}
+
 function readToolDetails(
   payload: Record<string, unknown>,
+  name?: string | null,
 ): WorkflowToolDetails {
   const display = readRecord(payload.display);
   const input = readRecord(payload.input);
   const result = readRecord(payload.result);
   const metadata = readRecord(result?.metadata);
+  const command = metadata ?? readRecord(readRecord(payload.failure)?.details);
   const activity = readRecord(metadata?.activity) ?? metadata;
+  const toolName = name ?? readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160);
+  const shellOutput = toolName === "run_executable" || toolName === "bash"
+    ? (typeof result?.content === "string" && result.content) ||
+      (typeof result?.output === "string" && result.output) || undefined
+    : undefined;
+  const repo = toolName?.startsWith("github_") && typeof input?.owner === "string" && typeof input.repo === "string"
+    ? [input.owner, input.repo].filter(part => /^[a-z0-9_.-]{1,100}$/iu.test(part)) : [];
+  const issue = input?.issueNumber ?? input?.pullNumber ?? input?.number;
   return {
-    toolName: readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160),
+    toolName,
+    integrationTarget: repo.length === 2 ? repo.join("/") + (Number.isSafeInteger(issue) ? "#" + String(issue) : "") : undefined,
+    staged: toolName === "git_diff" && typeof input?.staged === "boolean" ? input.staged : undefined,
     filePath:
       readBoundedString(input?.path, 500) ??
       readBoundedString(activity?.filePath, 500),
     command: readBoundedString(input?.command, 4_000),
-    outputContent: typeof result?.content === "string" && result.content.length > 0
+    ...(toolName === "run_executable" ? executablePresentation(input, readDisplayInput(payload)) : {}),
+    exitCode: typeof command?.exitCode === "number" && Number.isSafeInteger(command.exitCode) ? command.exitCode : undefined,
+    outputTruncated: command?.truncated === true ||
+      (shellOutput?.length ?? 0) > MAX_TOOL_OUTPUT_CONTENT_LENGTH ||
+      (typeof result?.content === "string" && result.content.length > MAX_TOOL_OUTPUT_CONTENT_LENGTH),
+    outputContent: shellOutput ? boundedCommandOutput(shellOutput)
+      : typeof result?.content === "string" && result.content.length > 0
       ? result.content.slice(0, MAX_TOOL_OUTPUT_CONTENT_LENGTH)
       : readBoundedString(result?.output, MAX_TOOL_OUTPUT_CONTENT_LENGTH),
     diffPreview: readBoundedString(activity?.diffPreview, 16_000),
@@ -864,6 +907,12 @@ function mergeToolDetails(
     toolName: next.toolName ?? current.toolName,
     filePath: next.filePath ?? current.filePath,
     command: next.command ?? current.command,
+    commandLabel: next.commandLabel ?? current.commandLabel,
+    workingDirectory: next.workingDirectory ?? current.workingDirectory,
+    exitCode: next.exitCode ?? current.exitCode,
+    outputTruncated: next.outputTruncated || current.outputTruncated,
+    staged: next.staged ?? current.staged,
+    integrationTarget: next.integrationTarget ?? current.integrationTarget,
     outputContent: next.outputContent ?? current.outputContent,
     diffPreview: next.diffPreview ?? current.diffPreview,
     additions: next.additions ?? current.additions,

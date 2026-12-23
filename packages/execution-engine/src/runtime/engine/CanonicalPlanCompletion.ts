@@ -4,7 +4,8 @@ import {
 } from "@repo/platform-protocol";
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import type { RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
-import { PlanSchema, type Plan } from "../planner/index.js";
+import type { Plan } from "../planner/index.js";
+import { PlanProposalSchema } from "../planner/PlanProposal.js";
 import { Run } from "../run/index.js";
 import { buildPlanModeResponse, persistPlanArtifact } from "./RunPlanModePolicy.js";
 
@@ -24,7 +25,7 @@ export interface CanonicalPlanCompletion {
 }
 
 export function capturePlanCompletion(run: Run, value: Plan): CapturedPlanCompletion {
-  const plan = PlanSchema.parse(value);
+  const plan = PlanProposalSchema.parse(value);
   const artifact = persistPlanArtifact(run, plan);
   return Object.freeze({
     plan: JSON.stringify(plan), artifact: JSON.stringify(artifact), output: buildPlanModeResponse(artifact),
@@ -90,7 +91,7 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
   if (terminal.type === "turn.completed") {
     const captured = input.captured;
     if (!captured) throw invalid();
-    const plan = PlanSchema.parse(JSON.parse(captured.plan));
+    const plan = PlanProposalSchema.parse(JSON.parse(captured.plan));
     const artifact = run.metadata.planArtifact;
     if (!artifact || JSON.stringify(artifact) !== captured.artifact || !Number.isFinite(Date.parse(artifact.createdAt))) throw invalid();
     // Reuse the plan/artifact owner to verify all task and handoff fields.

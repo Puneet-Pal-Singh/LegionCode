@@ -11,7 +11,7 @@ import type {
   ProductMode,
   RunMode,
 } from "@repo/shared-types";
-import type { WorkflowApprovalOption } from "@legioncode/sdk";
+import type { WorkflowApprovalOption, SubmitLifecycleApprovalRequest } from "@legioncode/sdk";
 import type { ProviderId } from "../../../types/provider";
 import type { ChatSubmitAttachments } from "@legioncode/client-ui";
 import type { ReviewCommentDraft } from "@legioncode/client-ui";
@@ -35,11 +35,11 @@ interface ChatComposerControlsProps {
   } | null;
   approval: {
     pending: ApprovalRequest | null;
-    matchingInChatOption: WorkflowApprovalOption | null;
+    grantOptions: readonly WorkflowApprovalOption[];
     decisions: ApprovalDecisionKind[];
     busyDecision: ApprovalDecisionKind | null;
     error: string | null;
-    onResolve: (decision: ApprovalDecisionKind) => Promise<void>;
+    onResolve: (decision: ApprovalDecisionKind, scope?: SubmitLifecycleApprovalRequest["grantScope"]) => Promise<void>;
   };
   input: string;
   onInputChange: (value: string) => void;
@@ -116,7 +116,7 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
             categoryLabel={buildApprovalCategoryLabel(props.approval.pending)}
             title={props.approval.pending.title}
             command={props.approval.pending.command}
-            matchingInChatOption={props.approval.matchingInChatOption}
+            grantOptions={props.approval.grantOptions}
             decisions={props.approval.decisions}
             busyDecision={props.approval.busyDecision}
             error={props.approval.error}

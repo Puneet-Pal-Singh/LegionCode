@@ -82,6 +82,7 @@ export function ChatImageGallery({
                   </span>
                 )}
               </button>
+              {viewed && images.length > 1 && <figcaption className="mt-1 text-xs text-zinc-400">{image.name}</figcaption>}
               {onRemove && (
                 <>
                   <figcaption className="mt-1 truncate px-0.5 text-[11px] leading-4 text-zinc-400">{image.name}</figcaption>

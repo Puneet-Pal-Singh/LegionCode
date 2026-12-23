@@ -15,6 +15,7 @@ export type ChatInterfaceEntry =
       message: Message;
       projection?: LifecycleProjection;
       precedingActivity?: LifecycleProjection["items"];
+      firstActivitySlice?: boolean;
       editTargetTurnId?: string;
       editTargetTerminal?: boolean;
       editUnavailable?: boolean;
@@ -127,6 +128,7 @@ export function buildChatEntries(
     const turnEntries: ChatInterfaceEntry[] = [];
     if (conversationTurn.userMessage) {
       const boundary = conversationTurn.steer;
+      const firstActivitySlice = turnId && !offsets.has(turnId);
       let precedingActivity: LifecycleProjection["items"] | undefined;
       if (turnId && hasWorkflow && projection && boundary &&
           projection.runtimeAttempt?.threadId === boundary.threadId &&
@@ -134,13 +136,14 @@ export function buildChatEntries(
         const from = offsets.get(turnId) ?? 0;
         let to = from;
         while (to < projection.items.length && projection.items[to]!.sequence < boundary.acceptedSequence) to++;
-        if (to > from) precedingActivity = projection.items.slice(from, to);
+        // Even a steer accepted before the first operation anchors the full-turn timer.
+        precedingActivity = projection.items.slice(from, to);
         offsets.set(turnId, to);
       }
       turnEntries.push({
         kind: "message",
         message: conversationTurn.userMessage,
-        ...(precedingActivity ? { precedingActivity } : {}),
+        ...(precedingActivity ? { precedingActivity, firstActivitySlice: Boolean(firstActivitySlice) } : {}),
         ...(projection ? { projection } : {}),
         ...(projection?.revisionOfTurnId ? { historyStatus: "edited" } : {}),
         ...(turnId && rootPromptByTurnId.get(turnId) !== conversationTurn.userMessage.id

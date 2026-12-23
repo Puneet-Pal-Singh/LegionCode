@@ -84,6 +84,7 @@ export function createProtectedProviderGateway(
         tools: request.tools,
         model: request.model,
         temperature: request.temperature,
+        maxOutputTokens: request.maxOutputTokens,
         reasoningEffort: request.reasoningEffort,
         signal: request.signal,
       }, streaming ? request.onVisibleDelta : undefined);

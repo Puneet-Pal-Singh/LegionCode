@@ -1,3 +1,4 @@
+import { Pencil } from "lucide-react";
 import { useCallback } from "react";
 import { HookAuditAction } from "./HookStats.js";
 import { cn } from "../../classnames.js";
@@ -26,7 +27,7 @@ export function MessageActions({
           .filter((value): value is string => Boolean(value?.trim()))
           .join(" · ")
     : "";
-  if (isUser && !metadataText && !onEdit) return null;
+  if (isUser && !metadataText && !onEdit && !content) return null;
   return (
     <MessageActionRow
       content={content}
@@ -64,7 +65,9 @@ function MessageActionRow({
     <div
       className={cn(
         "mt-2 flex items-center gap-2 text-[length:var(--lc-text-meta)] text-zinc-400",
-        isUser ? "justify-end" : "justify-start",
+        isUser
+          ? "justify-end transition-opacity [@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+          : "justify-start",
       )}
     >
       {!isUser && canCopy && <CopyButton onCopy={handleCopy} />}
@@ -78,7 +81,7 @@ function MessageActionRow({
           className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
           aria-label="Edit prompt"
         >
-          Edit
+          <Pencil size={14} aria-hidden="true" />
         </button>
       ) : null}
       {metadataText ? (

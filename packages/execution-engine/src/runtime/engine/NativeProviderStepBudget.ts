@@ -1,3 +1,5 @@
+import { builtinProviderRegistry } from "@repo/provider-core";
+import type { RunInput } from "../types.js";
 import { BYOKModelCapabilitySchema } from "@repo/shared-types";
 import { z } from "zod";
 
@@ -13,6 +15,11 @@ const limits = z.object({
   agenticLoopMaxToolCalls: callLimit.optional(),
 });
 
+function wantsHighEffort(effort: unknown, supportsReasoning?: boolean): boolean {
+  return supportsReasoning !== false &&
+    (effort === "high" || effort === "xhigh" || effort === "max");
+}
+
 /** Each model response counts as one step, regardless of batch size.
  * Explicit limits constrain this turn and never expand the safety envelope.
  */
@@ -25,9 +32,7 @@ export function resolveExecutionBudget(
     metadata?.modelCapabilities,
   );
   const effort = metadata?.reasoningEffort;
-  const reasoning = capabilities?.supportsReasoning !== false;
-  const high =
-    reasoning && (effort === "high" || effort === "xhigh" || effort === "max");
+  const high = wantsHighEffort(effort, capabilities?.supportsReasoning);
   const low = effort === "minimal" || effort === "low" || effort === "none";
   const answerOnly =
     task === "answer" ||
@@ -54,6 +59,36 @@ export function resolveExecutionBudget(
           Math.max(100, maxSteps * 16),
         ),
   };
+}
+
+/** Fix the output allowance at admission so estimation, compaction and
+ * every provider attempt (including final recovery) agree on one cap. */
+export function resolveNativeOutputBudget(
+  input: Pick<RunInput, "providerId" | "modelId" | "runtimeModelId" | "metadata">,
+  hasToolBudget: boolean,
+) {
+  const modelId = input.runtimeModelId ?? input.modelId;
+  const model = input.providerId && modelId
+    ? builtinProviderRegistry.getModel(input.providerId, modelId)
+    : undefined;
+  const metadata = z.object({
+    contextWindowTokens: z.number().int().safe().positive().optional(),
+    maxOutputTokens: z.number().int().safe().positive().optional(),
+    modelCapabilities: BYOKModelCapabilitySchema.optional(),
+  }).parse(input.metadata ?? {});
+  const contextWindow = metadata.contextWindowTokens ?? model?.contextWindow;
+  const supportsReasoning = metadata.modelCapabilities?.supportsReasoning ?? model?.supportsReasoning;
+  const highEffort = wantsHighEffort(input.metadata?.reasoningEffort, supportsReasoning);
+  // Preserve the compact answer allowance for ordinary chat. Tool batches
+  // and high effort reasoning share the larger native reserve.
+  const target = hasToolBudget || highEffort ? 8_192 : 4_096;
+  const maxOutputTokens = Math.min(
+    target,
+    model?.maxOutputTokens ?? target,
+    metadata.maxOutputTokens ?? target,
+    contextWindow ? Math.max(1, Math.floor(contextWindow * 0.1)) : target,
+  );
+  return { contextWindow, maxOutputTokens } as const;
 }
 
 /** Only explicit provider finish signals establish truncation. */

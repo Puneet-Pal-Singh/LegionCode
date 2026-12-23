@@ -12,6 +12,7 @@ import {
   LifecycleEventSchema,
   LifecycleTransitionError,
   type LifecycleEvent,
+  type UsageCostSnapshot,
   type Run,
   type Turn,
   type ResumeWorkspaceUnavailableReason,
@@ -687,9 +688,18 @@ export class RuntimeKernel {
         await this.maybeAutomaticallyCompact(prepared, refreshed);
         return this.activeContexts.get(turn.id) ?? refreshed;
       };
-      let dispatchedContext = await refreshContext();
+      // Tool siblings belong to the same inference. They still cross every
+      // dispatch boundary, but only the next inference needs a new projection.
+      const queuedContext = this.requireNativePorts().provider.hasQueuedToolCalls?.()
+        ? this.activeContexts.get(turn.id)
+        : undefined;
+      let dispatchedContext = queuedContext ?? await refreshContext();
       let previewId: ProviderStepItemId | undefined;
       const providerInput = {
+        onIntermediateUsage: async (usage: UsageCostSnapshot) => {
+          prepared.executionSignal.throwIfAborted();
+          await prepared.lifecycle.updateUsage(usage);
+        },
         onVisibleDelta: (delta: string) => {
           previewId ??= ItemIdSchema.parse(`itm_${turn.id.slice(4)}_preview_${++previewNumber}`);
           return prepared.lifecycle.appendPreview(previewId, delta, prepared.executionSignal);

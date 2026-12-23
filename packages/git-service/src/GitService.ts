@@ -107,6 +107,19 @@ export class DefaultGitService {
     return readGitRepositoryMetadataPaths(this.executor, input);
   }
 
+  /** Compare exact commits, never a moving branch or a replacement object. */
+  async containsCommit(workspace: GitReadFilesystemContext, head: string, base: string): Promise<boolean> {
+    if (![40, 64].includes(head.length) || base.length !== head.length ||
+        !GIT_OBJECT_ID_PATTERN.test(head) || !GIT_OBJECT_ID_PATTERN.test(base)) {
+      throw new GitServiceError("invalid_git_input", "Expected two full Git commit ids");
+    }
+    if (base === head) return true;
+    const args = ["--no-replace-objects", "merge-base", "--is-ancestor", base, head];
+    const result = await this.executeReadGit(workspace, args);
+    if (result.exitCode === 0 || result.exitCode === 1) return result.exitCode === 0;
+    throw createGitCommandFailedError(args, result.exitCode, getCommandErrorText(result));
+  }
+
   async getStatus(input: GitReadStatusInput): Promise<GitStatusResult> {
     const runId = readRunId(input.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspaceRoot);

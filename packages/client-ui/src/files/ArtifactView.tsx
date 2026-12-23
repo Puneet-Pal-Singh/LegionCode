@@ -1,3 +1,4 @@
+import { HtmlPreview } from "./HtmlPreview.js";
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { DeferredMarkdown } from "../DeferredMarkdown.js";
 import { cn } from "../classnames.js";
@@ -24,6 +25,10 @@ export function ArtifactView({
 }: ArtifactViewProps) {
   if (!isOpen) return null;
 
+  if (richPreview && /\.html?$/i.test(title)) {
+    return <HtmlPreview title={title} content={content} />;
+  }
+
   if (richPreview && isMarkdown(title)) {
     return (
       <div className="h-full overflow-auto bg-black px-6 py-5 text-zinc-200 scrollbar-hide">
@@ -42,7 +47,7 @@ export function ArtifactView({
             "[&_img]:my-4 [&_img]:max-w-full [&_img]:rounded-lg",
           )}
         >
-          <DeferredMarkdown>{content}</DeferredMarkdown>
+          <DeferredMarkdown disallowedElements={["img"]}>{content}</DeferredMarkdown>
         </article>
       </div>
     );

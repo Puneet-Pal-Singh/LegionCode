@@ -383,7 +383,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       throw new Error("Only an approval can grant future access.");
     }
     const option = chosen.decision === "approved"
-      ? chosen.grantScope === "matching_in_chat" ? "allow_matching_in_chat" : "allow_once"
+      ? chosen.grantScope && chosen.grantScope !== "once" ? `allow_${chosen.grantScope}` : "allow_once"
       : chosen.decision === "denied" ? "deny" : "cancel";
     if (!approval.options.some((candidate) => candidate.id === option ||
       (option === "allow_once" && candidate.id === "approve") || (option === "cancel" && candidate.id === "abort"))) {
@@ -405,7 +405,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       if (receipt.type !== "approval.decided" || receipt.turnId !== selected.turnId ||
         receipt.threadId !== selected.threadId || receipt.runAttemptId !== selected.runAttemptId ||
         receipt.approvalId !== chosen.approvalId || receipt.payload.status !== chosen.decision ||
-        (chosen.grantScope === "matching_in_chat" && receipt.payload.grantScope !== chosen.grantScope)) {
+        receipt.itemId !== approval.itemId || receipt.payload.grantScope !== (chosen.grantScope === "once" ? undefined : chosen.grantScope)) {
         throw new Error("Approval receipt belongs to another hosted request.");
       }
       live.retry();

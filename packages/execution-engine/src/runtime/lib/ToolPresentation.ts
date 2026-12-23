@@ -410,10 +410,11 @@ function presentGitPull(
 function presentGitCreatePullRequest(
   input: ToolPresentationInputByName["git_create_pull_request"],
 ): ToolPresentation {
+  const kind = input.draft ? "draft pull request" : "pull request";
   return {
-    description: `Create pull request ${input.title}`,
-    displayText: "Creating pull request",
-    summary: `Creating a pull request for ${input.owner}/${input.repo} with title "${input.title}".`,
+    description: `Create ${kind} ${input.title}`,
+    displayText: `Creating ${kind}`,
+    summary: `Creating a ${kind} for ${input.owner}/${input.repo} with title "${input.title}".`,
   };
 }
 

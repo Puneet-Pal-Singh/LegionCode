@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TurnIdSchema } from "@legioncode/sdk";
-import type { ConversationScope, ConversationTurn, PlatformClient, TurnId } from "@legioncode/sdk";
+import type { ConversationScope, ConversationTurn, PlatformClient } from "@legioncode/sdk";
 import { useAuthenticatedConversationLifecycleClient } from "./useAuthenticatedConversationLifecycleClient";
 import { useAuth } from "../contexts/AuthContext";
 import {
   replayConversationLifecycleProjection,
+  readConversationHistoryItems,
   settledTurnCache,
   type LifecycleProjection,
 } from "@legioncode/sdk";
@@ -49,6 +50,7 @@ interface ConversationLifecycleProjectionState {
 interface HistoricalReadScope {
   readonly client: Pick<PlatformClient, "replayLifecycleEvents">;
   readonly turnIdsKey: string;
+  readonly sessionId?: string;
 }
 
 export interface ConversationLifecycleProjections {
@@ -80,8 +82,8 @@ export function useConversationLifecycleProjections(
     return parsed.success && parsed.data !== activeTurnId ? [parsed.data] : [];
   }))].join("\u0000"), [activeTurnId, turns]);
   const ownedReadScope = useMemo<HistoricalReadScope>(
-    () => Object.freeze({ client, turnIdsKey }),
-    [client, turnIdsKey],
+    () => Object.freeze({ client, turnIdsKey, sessionId }),
+    [client, turnIdsKey, sessionId],
   );
   const [state, setState] =
     useState<ConversationLifecycleProjectionState | null>(null);
@@ -98,7 +100,8 @@ export function useConversationLifecycleProjections(
       ? settledTurnCache(owner, JSON.stringify([owner.id, sessionId])) : null;
     const ids = turnIdsKey.split("\u0000").map((id) => TurnIdSchema.parse(id)).reverse();
     // Reuse only immutable terminal snapshots still in this account's transcript.
-    const retained = previous.current?.scope.client === client ? previous.current.projections : {};
+    const retained = previous.current?.scope.client === client && previous.current.scope.sessionId === sessionId
+      ? previous.current.projections : {};
     const projections: Record<string, LifecycleProjection> = {};
     const pending = ids.filter((id) => {
       const saved = retained[id] ?? completed?.read(id);
@@ -111,20 +114,23 @@ export function useConversationLifecycleProjections(
       previous.current = next;
       setState(next);
     };
-    void (async () => {
-      if (pending.length !== ids.length) publish(pending.length === 0);
-      for (let i = 0; i < pending.length; i += REPLAY_CONCURRENCY) {
-        const batch = pending.slice(i, i + REPLAY_CONCURRENCY);
-        const replayed = await Promise.all(batch.map((id) => replaySettledTurn(client, id, abortController)));
-        if (abortController.signal.aborted) return;
-        for (const projection of replayed) {
-          if (!projection) continue;
-          completed?.remember(projection);
-          projections[projection.turnId] = projection;
+    let remaining = pending.length;
+    if (remaining !== ids.length) publish(remaining === 0);
+    void readConversationHistoryItems(pending, {
+      concurrency: REPLAY_CONCURRENCY,
+      signal: abortController.signal,
+      read: (turnId, signal) => replayConversationLifecycleProjection({ turnId, lifecycleClient: client, signal }),
+      publish: (id, result) => {
+        remaining--;
+        if (result.status === "fulfilled" && result.value) {
+          completed?.remember(result.value);
+          projections[id] = result.value;
+        } else if (result.status === "rejected") {
+          console.warn("[workflow/replay] Historical lifecycle unavailable.");
         }
-        publish(i + batch.length === pending.length);
-      }
-    })();
+        publish(remaining === 0);
+      },
+    });
     return () => abortController.abort();
   }, [client, hasAuthenticatedOwner, ownedReadScope, turnIdsKey, sessionId, injectedClient]);
 
@@ -135,28 +141,4 @@ export function useConversationLifecycleProjections(
     projections: isCurrent ? state.projections : EMPTY_PROJECTIONS,
     isLoading: hasAuthenticatedOwner && Boolean(turnIdsKey) && (!isCurrent || !state.complete),
   };
-}
-
-async function replaySettledTurn(
-  client: Pick<PlatformClient, "replayLifecycleEvents">,
-  turnId: TurnId,
-  abortController: AbortController,
-): Promise<LifecycleProjection | null> {
-  try {
-    return await replayConversationLifecycleProjection({
-      turnId,
-      lifecycleClient: client,
-      signal: abortController.signal,
-    });
-  } catch (error) {
-    // The transcript remains usable if an old lifecycle is unavailable.
-    // Current-turn failures are surfaced by useActiveTurnProjection.
-    if (!abortController.signal.aborted) {
-      console.warn(
-        `[workflow/replay] Historical lifecycle unavailable for turn ${turnId}`,
-        error,
-      );
-    }
-    return null;
-  }
 }

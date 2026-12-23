@@ -12,7 +12,7 @@ export function PendingWorkflowSurface() {
       data-testid="pending-workflow"
       className="max-w-full"
     >
-      <WorkflowDisclosure segments={[]} turnDiff={null} showThinkingState />
+      <WorkflowDisclosure segments={[]} showThinkingState />
     </section>
   );
 }

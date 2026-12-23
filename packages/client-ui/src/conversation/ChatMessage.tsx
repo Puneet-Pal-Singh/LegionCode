@@ -52,14 +52,18 @@ export const ChatMessage = memo(function ChatMessage({
     isUser,
     changedFilesSummary,
   );
-  const imagePreviews = isUser ? readMessageImagePreviews(message, resolveHydratedImageSource) : [];
+  const imagePreviews = readMessageImagePreviews(message, resolveHydratedImageSource);
   const visibleContent =
     isUser && imagePreviews.length > 0
       ? stripRedactedImageMarkers(displayContent)
       : displayContent;
 
+  const editableContent = imagePreviews.length || typeof message.content !== "string"
+    ? visibleContent : message.content;
+
   return (
     <div
+      data-history-status={historyStatus}
       className={cn(
         "group flex gap-4 w-full",
         isUser ? "flex-row-reverse" : "flex-row",
@@ -72,13 +76,6 @@ export const ChatMessage = memo(function ChatMessage({
             : "lc-chat-width min-w-0 flex-1",
         )}
       >
-        {historyStatus ? (
-          <span className="mb-1 text-[10px] font-medium uppercase tracking-wide text-zinc-500">
-            {historyStatus === "revised"
-              ? "Earlier version · revised"
-              : "Edited version"}
-          </span>
-        ) : null}
         {isEditing ? (
           <div className="w-full max-w-xl space-y-2">
             {imagePreviews.length > 0 ? (
@@ -112,7 +109,7 @@ export const ChatMessage = memo(function ChatMessage({
                 }}
                 className="rounded-md bg-zinc-100 px-2.5 py-1.5 font-medium text-zinc-950 disabled:opacity-50"
               >
-                Send
+                {editedContent === editableContent ? "Run again" : "Send"}
               </button>
             </div>
           </div>
@@ -121,10 +118,11 @@ export const ChatMessage = memo(function ChatMessage({
             {imagePreviews.length > 0 ? (
               <ChatImageGallery
                 images={imagePreviews}
-                className={visibleContent ? "mb-2 justify-end" : "justify-end"}
+                viewed={!isUser}
+                className={isUser ? "mb-2 justify-end" : "mb-2"}
               />
             ) : null}
-            <MessageContent content={visibleContent} isUser={isUser} />
+            <MessageContent content={visibleContent} isUser={isUser} onArtifactOpen={onArtifactOpen} />
           </>
         )}
         {!isUser && (
@@ -148,8 +146,7 @@ export const ChatMessage = memo(function ChatMessage({
           onEdit={onEdit ? () => {
             // Optimistic messages contain typed parts and saved messages can
             // include storage markers. Only the caption belongs in a revision.
-            setEditedContent(imagePreviews.length || typeof message.content !== "string"
-              ? visibleContent : message.content);
+            setEditedContent(editableContent);
             setIsEditing(true);
           } : undefined}
         />

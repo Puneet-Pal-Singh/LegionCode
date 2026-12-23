@@ -22,6 +22,8 @@
  * LCFM/2 is private T only: FD7 is the held common Git directory and FD8
  * its original fence. Both fences remain open until this process exits.
  * OPEN: "LCFM", byte 1, byte 'R' (read), 'M' (mutate), or 'D' (directory), u32be path length, path.
+ * W suffix: u32be line offset, line limit and byte column on the first line.
+ * W response: 'W', byte exists, u32be total lines, byte partial line, u32be length, bytes.
  * INSPECTED: 'I', byte exists, u32be source length, source bytes. R then exits.
  * M continues: STAGE 'S', u32be next length, next bytes; STAGED response 'S'.
  * COMMIT 'C'; COMMITTED response 'C' only after directory sync.
@@ -326,11 +328,50 @@ static bool borrowed_common_git_fence(const lc_child_intent *root_header) {
          memcmp(root_header->bytes + 56, common_header.bytes + 56, 16);
 }
 
+/* Keep the same file identity and binary checks as R. Only the requested
+ * window crosses the helper pipe, including for a multi-megabyte single line. */
+static int send_window(const unsigned char *bytes, uint32_t length, int exists) {
+  uint32_t offset, limit, column;
+  if (read_u32(&offset) || read_u32(&limit) || read_u32(&column) ||
+      !limit || limit > 1000 || offset > MAX_CONTENT || column > MAX_CONTENT)
+    return fail(1, "Invalid line window");
+  if (length && memchr(bytes, 0, length)) return fail(5, "Binary file");
+  uint32_t start = length, end = length, total = 0;
+  for (uint32_t i = 0; i < length; ++i) {
+    if (i && bytes[i-1] != '\n') continue;
+    if (total == offset) {
+      start = i;
+      if (column) {
+        if (column >= length - i || memchr(bytes + i, '\n', column) ||
+            bytes[i + column] == '\n' || (bytes[i + column] & 0xc0) == 0x80)
+          return fail(1, "Invalid continuation column");
+        start += column;
+      }
+    }
+    if (total == offset + limit) end = i;
+    ++total;
+  }
+  if (exists && column && offset >= total) return fail(1, "Missing continuation line");
+  unsigned char partial = 0;
+  if (end - start > 16384) {
+    end = start + 16384;
+    while (end > start && (bytes[end] & 0xc0) == 0x80) --end;
+    if (end > start && bytes[end - 1] == '\r' && bytes[end] == '\n') --end;
+    if (end == start) return fail(5, "Invalid UTF-8 window");
+    partial = bytes[end - 1] != '\n' && bytes[end] != '\n' &&
+              !(bytes[end] == '\r' && end + 1 < length && bytes[end + 1] == '\n');
+  }
+  unsigned char tag[] = { 'W', (unsigned char)exists };
+  if (write_exact(1, tag, 2) || write_u32(total) || write_exact(1, &partial, 1) ||
+      write_u32(end - start) || (end > start && write_exact(1, bytes + start, end - start))) return 1;
+  return 0;
+}
+
 static int run(void) {
   unsigned char header[6]; uint32_t path_length; char name[MAX_PATH_BYTES + 1];
   if (read_exact(0, header, 6) || memcmp(header, "LCFM", 4) ||
       (header[4] != 1 && (header[4] != 2 || header[5] != 'T')) ||
-      (header[5] != 'R' && header[5] != 'M' && header[5] != 'D' && header[5] != 'T' && header[5] != 'I' && header[5] != 'G' && header[5] != 'K') ||
+      (header[5] != 'R' && header[5] != 'W' && header[5] != 'M' && header[5] != 'D' && header[5] != 'T' && header[5] != 'I' && header[5] != 'G' && header[5] != 'K') ||
       read_u32(&path_length) || !path_length || path_length > MAX_PATH_BYTES ||
       read_exact(0, requested_path, path_length)) return stopped ? cancelled() : fail(1, "Invalid native filesystem protocol");
   if (memchr(requested_path, 0, path_length)) return fail(1, "NUL is not allowed in a workspace path");
@@ -361,6 +402,11 @@ static int run(void) {
   if (read_target(name, &original, &original_length, &original_stat, &existed, header[5] == 'M'))
     return stopped ? cancelled() : fail(5, "Target is not a stable supported regular file");
   if (!parent_still_rooted()) { free(original); return fail(2, "Read parent no longer belongs to the granted root"); }
+  if (header[5] == 'W') {
+    int result = send_window(original, original_length, existed);
+    free(original);
+    return result;
+  }
   unsigned char inspected[2] = {'I', (unsigned char)existed};
   if (write_exact(1, inspected, 2) || write_u32(original_length) || write_exact(1, original, original_length)) { free(original); return 1; }
   if (header[5] == 'R') { free(original); return 0; }
