@@ -268,13 +268,14 @@ function SavedKeys({
 
 export function AgentAuthentication(
   props: AccessProps & {
+    initialMethod?: AgentSignInMethod;
     account: DesktopCodexSignInStatus["state"] | "checking";
     state: ReturnType<typeof useLocalProfile>;
     actions: ReactNode;
   },
 ) {
   const { kind, account, state, profile, actions, command, setup } = props;
-  const [choice, setChoice] = useState<AgentSignInMethod>();
+  const [choice, setChoice] = useState(props.initialMethod);
   const codex = kind === "codex";
   const linked = profile.linked?.[0];
   const method =

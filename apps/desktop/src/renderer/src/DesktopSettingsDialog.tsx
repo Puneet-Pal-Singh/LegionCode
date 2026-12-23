@@ -11,6 +11,7 @@ import {
   useComposerPreferences,
   HarnessConnectionSettings,
   type HarnessConnectionSettingsProps,
+  type DeviceAgentRequest,
   type SettingsSection,
 } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
@@ -28,6 +29,7 @@ import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
 
 interface Props {
+  deviceAgent?: DeviceAgentRequest;
   localAgents?: { project: string; open: OpenLocalAgent };
   open: boolean;
   onChooseRepository: () => void;
@@ -53,6 +55,7 @@ interface Props {
 
 export function DesktopSettingsDialog({
   open,
+  deviceAgent,
   localAgents,
   onChooseRepository,
   onClose,
@@ -88,6 +91,7 @@ export function DesktopSettingsDialog({
   for (const kind of CatalogKind.options) {
     if (kind === "codex" && build.platform !== "darwin") continue;
     localProfiles[kind] = options => <DesktopProviderProfile kind={kind} provider={provider}
+      initialMethod={deviceAgent?.harness === kind ? deviceAgent.method : undefined}
       setup={integration => <SignInAction verify={profiles[kind]?.catalog?.access === "verify"} kind={kind} chooseWorkspace={onChooseWorkspace} launch={localAgents ? () => {
         if (!localAgents.open(kind, undefined, undefined, undefined, integration ?? true)) return false;
         requestClose();
@@ -141,6 +145,7 @@ export function DesktopSettingsDialog({
               : null
           }
           placement="local"
+          deviceAgent={deviceAgent}
           localActions={(kind, installed) => <LocalAgentActions kind={kind} installed={installed}
             project={localAgents?.project} onOpen={localAgents ? () => {
               if (!localAgents.open(kind)) return false;

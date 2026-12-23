@@ -1,4 +1,4 @@
-import type { ThreadSidebarProps } from "@legioncode/client-ui";
+import type { DeviceAgentRequest, ThreadSidebarProps } from "@legioncode/client-ui";
 import { projectSidebarTerminalTurn, type ThreadSidebarThreadInput } from "@legioncode/sdk";
 import type { LocalWorkspaceGrant, LocalWorkspaceProject, Thread } from "@repo/platform-protocol";
 import { useLayoutEffect, useMemo, useState } from "react";
@@ -13,6 +13,7 @@ export interface DesktopSidebarProps extends Pick<ThreadSidebarProps,
   "onOpenSettings" | "onRemoveWorkspace" | "canManageWorkspace" |
   "threadMutationUnavailableReason" | "onActivityReview"
 > {
+  onOpenDeviceAgent: (request: DeviceAgentRequest) => void;
   workspace: LocalWorkspaceGrant | null;
   projects?: readonly LocalWorkspaceProject[];
   threads: readonly Thread[];

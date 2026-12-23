@@ -1,5 +1,5 @@
 import { FolderOpen, Plus, X } from "lucide-react";
-import { ProviderIcon, SettingsSwitch } from "@legioncode/client-ui";
+import { ProviderIcon, SettingsSwitch, type AgentSignInMethod } from "@legioncode/client-ui";
 import type { HarnessInstanceStatus } from "@repo/platform-protocol";
 import { useEffect, useState, type ReactNode } from "react";
 import type {
@@ -80,6 +80,7 @@ function Field({
 
 export function DesktopProviderProfile({
   kind,
+  initialMethod,
   provider,
   setup,
   arch,
@@ -93,6 +94,7 @@ export function DesktopProviderProfile({
   installationPrompt,
 }: {
   kind: CatalogKind;
+  initialMethod?: AgentSignInMethod;
   provider: ReturnType<typeof useDesktopProviderSettings>;
   setup: (integration?: string) => ReactNode;
   arch: string;
@@ -303,6 +305,7 @@ export function DesktopProviderProfile({
               </div>
             )}
             <AgentAuthentication
+              initialMethod={initialMethod}
               kind={kind}
               provider={provider}
               setup={setup}

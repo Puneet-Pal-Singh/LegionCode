@@ -1,11 +1,11 @@
 import { WorkspaceIdSchema } from "@repo/platform-protocol";
 import type { ReviewedHandoff } from "./useDesktopHandoff";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps } from "@legioncode/client-ui";
+import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps, type DeviceAgentRequest } from "@legioncode/client-ui";
 import { desktopRecents, desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
-type Destination = { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
+type Destination = { kind: "agent-settings"; request: DeviceAgentRequest } | { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
 type Pending = { owner: string | null; location: Location; destination: Destination };
 type Actions = Omit<ThreadSidebarProps, "model">;
 
@@ -50,7 +50,11 @@ export function useProjectNavigation() {
 
 /** Activate a view before invoking its commands so grant and draft checks
  * run against the destination controller, never a stale hidden callback. */
-export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Actions & { location: Location; onNewProject?: () => void }) {
+export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgent, ...actions }: Actions & {
+  location: Location;
+  onNewProject?: () => void;
+  onOpenDeviceAgent?: (request: DeviceAgentRequest) => void;
+}) {
   const { cloud, lists, location: active, localActions, pending, open } = useProjectNavigation();
   const { sessions } = cloud;
   useLayoutEffect(() => {
@@ -64,6 +68,7 @@ export function DesktopProjectSidebar({ location, onNewProject, ...actions }: Ac
     if (request.owner !== cloud.accountKey) return;
     const destination = request.destination;
     if (destination.kind === "thread") actions.onSelect(destination.id);
+    else if (destination.kind === "agent-settings") onOpenDeviceAgent?.(destination.request);
     else if (destination.kind === "picker") actions.onAddWorkspace?.();
     else actions.onCreate?.(destination.id);
   });

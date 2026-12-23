@@ -51,6 +51,7 @@ export interface HarnessConnectionSettingsProps {
   active?: boolean;
   loadConnections?: HarnessConnectionLoader;
   cloudProvider?: ProviderSettingsPort;
+  deviceAgent?: DeviceAgentRequest;
   openDeviceAgent?: (request: DeviceAgentRequest) => void;
   loadInstalledHarnesses?: () => Promise<readonly CatalogEntry["kind"][]>;
   openInstallGuide?: (kind: HarnessInstanceStatus["harness"]) => Promise<void>;
@@ -101,7 +102,7 @@ function ScopedSettings({
   active,
   loadConnections,
   loadInstalledHarnesses, openInstallGuide, cloudProvider,
-  localProfiles, onRefreshProfiles, openDeviceAgent,
+  localProfiles, onRefreshProfiles, openDeviceAgent, deviceAgent,
   localCodexConnectionId, localActions, openCodeAllowance,
 }: HarnessConnectionSettingsProps & { active: boolean }) {
   const [status, setStatus] = useState<StatusRead>({ state: "loading", instances: [] });
@@ -135,6 +136,12 @@ function ScopedSettings({
       inFlight.current = false;
     };
   }, [client]);
+
+  useLayoutEffect(() => {
+    if (placement !== "local" || !deviceAgent) return;
+    const tab = harnessCatalog.find(item => item.kind === deviceAgent.harness);
+    if (tab) setSelection({ kind: "catalog", entry: tab });
+  }, [client, deviceAgent, placement]);
 
   useEffect(() => {
     if (!active || !client || !workspaceId || !environmentId) return;
@@ -244,7 +251,7 @@ function ScopedSettings({
   const chosen = selection?.kind === "instance"
     ? status.instances.find(item => item.instanceId === selection.id)
     : undefined;
-  const first = status.instances[0]?.harness ?? (local ? "codex" : undefined);
+  const first = (local && deviceAgent?.harness) || status.instances[0]?.harness || (local ? "codex" : undefined);
   const entry = selection?.kind === "catalog" ? selection.entry
     : tabs.find(item => item.kind === (chosen?.harness ?? first)) ?? harnessCatalog[0];
   const instances = status.instances.filter(item => item.harness === entry.kind);

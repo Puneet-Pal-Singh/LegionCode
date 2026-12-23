@@ -1,6 +1,7 @@
 import { DesktopHostedHooks } from "./DesktopHostedHooks";
 import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
 import { restoreBrowserPreferences } from "./browserPreferences";
+import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { createPortal } from "react-dom";
 import { WorkspaceScopeIdSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -50,6 +51,7 @@ export interface DesktopHostedSettingsDialogProps {
 /** Hosted commands and a metadata-only offer to copy a device key. */
 export function DesktopHostedSettingsDialog({ openSetup, open, active, onClose, provider, hostedAccount,
   client, workspaceClient = null, workspaceId = null, initialSection = "general", onAddProject, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
+  const navigation = useProjectNavigation();
   const preferences = useComposerPreferences();
   const isOpen = open && active;
   const [container] = useState(() => document.createElement("div"));
@@ -99,6 +101,10 @@ export function DesktopHostedSettingsDialog({ openSetup, open, active, onClose, 
       scope={scope}
       placement="cloud"
       cloudProvider={provider}
+      openDeviceAgent={request => {
+        onClose();
+        navigation.open("local", { kind: "agent-settings", request });
+      }}
       openCodeAllowance={<OpenCodeGoAllowance client={target.client} scope={scope} />}
       active={agentsActive}
       loadConnections={loadConnections}

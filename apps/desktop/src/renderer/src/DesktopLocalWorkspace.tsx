@@ -16,6 +16,7 @@ import {
   WorkspaceFrame,
   WorkspaceSummaryLayout,
   WorkspaceTopBar,
+  type DeviceAgentRequest,
   type SettingsSection,
   type SetupChat,
   useChatImageAttachmentDraft,
@@ -145,6 +146,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     useState<ThreadLoadState>("loading");
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
   // Keep the harness portal mounted after the first visit, even while hidden.
+  const [deviceAgent, setDeviceAgent] = useState<DeviceAgentRequest>();
   const [settingsTarget, setSettingsTarget] = useState<SettingsSection | null>();
   const [providerRevision, setProviderRevision] = useState(0);
   const [commitOpen, setCommitOpen] = useState(false);
@@ -386,7 +388,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     ? ["branch-changes", "git-changes", "latest-turn"] : ["latest-turn"];
   if (savedReview.manualSelection) availableReviewScopes.push("turn-diff");
 
-  useEffect(() => { setSettingsTarget((target) => target === undefined ? undefined : null); }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
+  useEffect(() => {
+    setDeviceAgent(undefined);
+    setSettingsTarget(target => target === undefined ? undefined : null);
+  }, [workspace?.workspaceId, workspace?.grantedAt, workspace?.readiness]);
   useEffect(() => { setCommitOpen(false); }, [
     appServerClient, sdkReady, workspace?.workspaceId,
     workspace?.grantedAt, workspace?.readiness,
@@ -1117,6 +1122,11 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               loadState={projects.status === "loading" && !bootstrapError ? "loading" : "ready"}
               canManageWorkspace={(id) => sdkReady && !workspaceBusy && Boolean(projects.navigation?.projects.some((project) => project.workspaceId === id))}
               onRemoveWorkspace={removeProject}
+              onOpenDeviceAgent={request => {
+                closeCompactSidebar();
+                setDeviceAgent(request);
+                setSettingsTarget("agents");
+              }}
               onOpenSettings={(section = "general") => {
                 closeCompactSidebar();
                 setSettingsTarget(section);
@@ -1443,6 +1453,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       )}
       {settingsTarget !== undefined && <Suspense fallback={null}>
         <DesktopSettingsDialog
+          deviceAgent={settingsTarget === "agents" ? deviceAgent : undefined}
           onChooseRepository={() => navigation.open("cloud", { kind: "picker" })}
           localAgents={active && sdkReady && workspace?.readiness === "ready" ? {
             project: workspace.displayName,
@@ -1456,6 +1467,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
             } : undefined}
           onOpenCloud={onPlacementChange ? () => {
             setSettingsTarget(null);
+            setDeviceAgent(undefined);
             setProviderRevision(value => value + 1);
             onPlacementChange("cloud");
           } : undefined}
@@ -1464,6 +1476,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           onUnarchiveThread={(id) => organizeThread(id, "unarchiveThread")}
           onClose={() => {
             setSettingsTarget(null);
+            setDeviceAgent(undefined);
             setProviderRevision((value) => value + 1);
           }}
           client={appServerClient}
