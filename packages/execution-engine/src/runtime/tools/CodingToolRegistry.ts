@@ -1,3 +1,4 @@
+import { pullRequestCapabilities, pullRequestSchemas, pullRequestTools, type PullRequestInputs } from "./PullRequestTools.js";
 import { discoveryDefinition, type DiscoveryInput } from "./ToolDiscovery.js";
 import { mcpCallDefinition, type McpCall } from "./McpCallTool.js";
 import { webSearchDefinition, type WebSearchInput } from "./WebSearchTool.js";
@@ -481,6 +482,7 @@ export const CODING_TOOL_IDS = [
   "git_diff",
   "github_pr_list",
   "github_pr_get",
+  ...pullRequestTools.map(tool => tool.id),
   "github_pr_files_get",
   "github_pr_checks_get",
   "github_review_threads_get",
@@ -497,7 +499,7 @@ export const CODING_TOOL_IDS = [
 
 export type CodingToolId = (typeof CODING_TOOL_IDS)[number];
 
-export type CodingToolInputByName = {
+export type CodingToolInputByName = PullRequestInputs & {
   read_file: z.infer<typeof READ_FILE_TOOL_INPUT_SCHEMA>;
   list_files: z.infer<typeof LIST_FILES_TOOL_INPUT_SCHEMA>;
   write_file: z.infer<typeof WRITE_FILE_TOOL_INPUT_SCHEMA>;
@@ -1005,6 +1007,16 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
   createRoutedToolDefinition(mcpCallDefinition),
   createRoutedToolDefinition(discoveryDefinition),
   createRoutedToolDefinition(webSearchDefinition),
+  ...pullRequestTools.map(tool => createRoutedToolDefinition({
+    ...tool,
+    inputSchema: pullRequestSchemas[tool.id],
+    permission: REPOSITORY_APPROVAL_PERMISSION,
+    requiredBackendCapabilities: pullRequestCapabilities,
+    sandboxClass: "network",
+    tokenPolicy: REMOTE_TOKEN_POLICY,
+    outputRenderer: "github",
+    route: { plugin: "internal", action: tool.id },
+  })),
   createRoutedToolDefinition(RUN_EXECUTABLE_TOOL_DEFINITION),
   createRoutedToolDefinition({
     id: "shell_session",

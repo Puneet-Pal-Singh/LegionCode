@@ -1,3 +1,4 @@
+import { isPullRequestTool, pullRequestCapabilities } from "../tools/PullRequestTools.js";
 import { discoveryDefinition } from "../tools/ToolDiscovery.js";
 import { z } from "zod";
 import { webSearchDefinition } from "../tools/WebSearchTool.js";
@@ -259,6 +260,7 @@ function buildToolCapabilities(
     ? new Set(input.availableToolIds)
     : null;
   const definitions = getCodingToolDefinitions([
+    ...(allowedIds && [...allowedIds].some(isPullRequestTool) ? pullRequestCapabilities : []),
     ...(allowedIds?.has(webSearchDefinition.id) ? webSearchDefinition.requiredBackendCapabilities : []),
     ...(allowedIds?.has(discoveryDefinition.id) ? discoveryDefinition.requiredBackendCapabilities : []),
   ]);
