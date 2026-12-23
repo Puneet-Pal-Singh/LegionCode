@@ -41,8 +41,8 @@ export function DesktopStorageSettings({ client }: { client?: AppServerClient | 
   const rows = data?.rows ?? [];
   const trees = rows.find(row => row.area === "worktrees");
   return <section aria-label="Device storage" aria-busy={busy}>
-    <div className="lc-connection-heading">
-      <div className="min-w-0"><h2 className="font-medium">LegionCode home</h2>
+    <div className="lc-connection-heading pb-4">
+      <div className="min-w-0 flex-1"><h2 className="font-medium">LegionCode home</h2>
         <p className="lc-settings-note break-all">{data?.path ?? (busy ? "Calculating disk usage…" : "Unavailable")}</p>
       </div>
       <button className="lc-key-action" disabled={busy} onClick={() => void run({ action: "inspect" })}>
@@ -53,14 +53,14 @@ export function DesktopStorageSettings({ client }: { client?: AppServerClient | 
     {data && <>
       <div className="lc-connection-heading border-y border-white/10 py-4">
         <div className="min-w-0 flex-1"><h3 className="font-medium">Worktree location</h3>
-          <p className="lc-settings-note truncate" title={trees?.path}>{trees?.path || "Folder unavailable"}</p>
-          <p className="lc-settings-note">Applies to new worktrees. Existing checkouts stay where they are.</p>
+          <p className="lc-settings-note truncate" title={trees?.path}>{trees?.path ? trees.path.replace(/\/[a-f0-9]{64}$/, "") : "Folder unavailable"}</p>
+          <p className="lc-settings-note">New worktrees use a private folder for this account. Existing checkouts stay in place.</p>
         </div>
         {data.custom && <button className="lc-key-action" disabled={busy} onClick={() => void run({ action: "reset" })}>Use default</button>}
         <button className="lc-key-action" disabled={busy} onClick={() => void run({ action: "choose" })}>Change folder</button>
       </div>
       {client && <LocalSessionExport client={client} refresh={() => void run({ action: "inspect" })} />}
-      <div className="lc-connection-heading mt-5">
+      <div className="lc-connection-heading mt-5 border-t border-white/10 pt-4">
         <h3 className="font-medium">Disk usage</h3>
         <span className="lc-settings-note">{rows.some(row => row.partial) && "At least "}{size(rows.reduce((sum, row) => sum + row.bytes, 0))}</span>
       </div>

@@ -43,7 +43,7 @@ async function exportSession(client: AppServerClient, thread: Thread, signal: Ab
       const line = JSON.stringify({ turnId, state: result.terminal.state, prompts: prompts.get(turnId) ?? [],
         reply: result.assistantText || result.terminal.content });
       const patch = result.turnDiff?.patch;
-      size += line.length + (patch?.length ?? 0);
+      size += new TextEncoder().encode(line + "\n").byteLength + (patch ? new TextEncoder().encode(patch).byteLength : 0);
       if (size > 16000000) throw new Error("Session too large");
       lines.push(line);
       if (patch && result.turnDiff?.turnId === turnId) snapshots.push({ turn: turnId, patch });
@@ -73,7 +73,10 @@ export function LocalSessionExport({ client, refresh }: { client: AppServerClien
   useEffect(() => {
     let active = true;
     void client.listLocalWorkspaceProjects().then(({ threads }) => {
-      if (active) setThreads(threads.filter(thread => !thread.activeRunId && thread.lastTerminalTurnId));
+      // The project list contains the last activity, not a full runtime summary.
+      if (active) setThreads(threads.filter(thread => thread.activity
+        ? "outcome" in thread.activity
+        : Boolean(thread.lastTerminalTurnId || thread.activeLeafItemId)));
     }, () => { if (active) setStatus("Couldn’t load Local chats."); });
     return () => { active = false; };
   }, [client]);
@@ -85,7 +88,7 @@ export function LocalSessionExport({ client, refresh }: { client: AppServerClien
     <div className="mt-2 flex items-center gap-2">
       <select aria-label="Local chat to export" value={id} disabled={busy} onChange={event => select(event.target.value)}
         className="ui-control-surface min-w-0 flex-1 rounded-md px-2 py-1.5 text-sm">
-        <option value="">Select a completed chat</option>
+        <option value="">Select a saved chat</option>
         {threads.map(thread => <option key={thread.id} value={thread.id}>
           {thread.status === "archived" ? "Archived · " : ""}{thread.title} · {new Date(thread.updatedAt).toLocaleString()}
         </option>)}
