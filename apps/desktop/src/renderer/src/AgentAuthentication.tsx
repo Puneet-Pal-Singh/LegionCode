@@ -1,9 +1,11 @@
 import {
   AgentProviderDialog,
+  AgentSignInMethods,
+  type AgentSignInMethod,
   AgentProviderKey,
   ProviderIcon,
 } from "@legioncode/client-ui";
-import { ArrowUpRight, Check, KeyRound, LogOut, Terminal } from "lucide-react";
+import { ArrowUpRight, LogOut } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import type { DesktopCodexSignInStatus } from "../../shared/desktop-api";
 import {
@@ -272,7 +274,7 @@ export function AgentAuthentication(
   },
 ) {
   const { kind, account, state, profile, actions, command, setup } = props;
-  const [choice, setChoice] = useState<"chatgpt" | "cli" | "key">();
+  const [choice, setChoice] = useState<AgentSignInMethod>();
   const codex = kind === "codex";
   const linked = profile.linked?.[0];
   const method =
@@ -286,51 +288,12 @@ export function AgentAuthentication(
   const details =
     codex && account !== "chatgpt" ? null : state?.catalog?.account;
   const signedOut = codex ? account === "signed_out" : access === "signed_out";
-  const methods = [
-    ...(codex
-      ? [
-          {
-            id: "chatgpt" as const,
-            label: "ChatGPT",
-            icon: <ProviderIcon providerId="openai" />,
-          },
-        ]
-      : []),
-    {
-      id: "cli" as const,
-      label: "CLI",
-      icon: <Terminal size={22} aria-hidden />,
-    },
-    {
-      id: "key" as const,
-      label: "API key",
-      icon: <KeyRound size={22} aria-hidden />,
-    },
-  ];
   if (kind === "opencode")
     return <SavedKeys {...props} integrations={state?.catalog?.integrations} />;
   return (
     <section className="lc-agent-auth">
       <h3>Authentication</h3>
-      <div
-        className="lc-agent-options"
-        role="group"
-        aria-label="Sign-in method"
-      >
-        {methods.map((item) => (
-          <button
-            type="button"
-            className="lc-agent-option"
-            key={item.id}
-            aria-pressed={method === item.id}
-            onClick={() => setChoice(item.id)}
-          >
-            {item.icon}
-            {item.label}
-            {method === item.id && <Check size={16} aria-hidden />}
-          </button>
-        ))}
-      </div>
+      <AgentSignInMethods codex={codex} method={method} onChange={setChoice} />
       {method === "key" ? (
         <SavedKeys {...props} />
       ) : linked ? (
