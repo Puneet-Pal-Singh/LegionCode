@@ -54,7 +54,15 @@ export function integrationOutput(item: WorkflowItem): IntegrationOutput {
   return { content: [{ type: "text", text: String(redactIntegrationValue("", text)) }] };
 }
 
-// Read only GitHub identifiers from the recorded MCP request. Output text
+export function pullRequestTitle(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const title = String(redactIntegrationValue("", value)).replace(/[\s\p{Cf}]+/gu, " ").trim();
+  if (!title) return undefined;
+  const characters = Array.from(title);
+  return characters.length > 40 ? characters.slice(0, 40).join("").trimEnd() + "..." : title;
+}
+
+// Read only GitHub identifiers and the display title from the recorded MCP request. Output text
 // and URLs are untrusted and never determine the operation or its target.
 export function githubMcpTarget(input: Record<string, unknown> | null) {
   if (!input || !isRecord(input.arguments) || typeof input.server !== "string" ||
@@ -73,6 +81,7 @@ export function githubMcpTarget(input: Record<string, unknown> | null) {
     ? { [repositoryKey]: repository } : { owner, repo };
   if (validNumber && numberKey) toolArguments[numberKey] = number;
   return {
+    integrationTitle: /^(?:github\.)?create_pull_request$/u.test(input.tool) ? pullRequestTitle(args.title) : undefined,
     integrationTarget: owner + "/" + repo + (validNumber ? "#" + number : ""),
     toolArguments,
   };

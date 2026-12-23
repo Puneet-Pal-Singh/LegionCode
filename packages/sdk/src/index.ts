@@ -353,6 +353,7 @@ export {
   isCollapsibleOperation,
   checkoutGitCommand,
   integrationInvocation,
+  integrationLabel,
   pullRequestAttachment,
   toolIntegrationName,
   buildSegmentTitle,

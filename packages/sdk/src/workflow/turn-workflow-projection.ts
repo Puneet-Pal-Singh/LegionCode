@@ -1,4 +1,4 @@
-import { githubMcpTarget } from "./integration-output.js";
+import { githubMcpTarget, pullRequestTitle } from "./integration-output.js";
 import { executablePresentation, gitCommandLabel } from "./command-presentation.js";
 import { editExcerpt } from "./edit-excerpt.js";
 import {
@@ -89,6 +89,7 @@ export interface WorkflowItem {
   readonly toolCallId?: string;
   readonly toolArguments?: Readonly<Record<string, string | number>>;
   readonly integrationTarget?: string;
+  readonly integrationTitle?: string;
   readonly outputContent: string | null;
   readonly webSearchResults?: readonly WebSearchResult[];
   readonly editExcerpt?: ReturnType<typeof editExcerpt>;
@@ -842,6 +843,7 @@ type WorkflowToolDetails = Pick<
   | "staged"
   | "toolArguments"
   | "integrationTarget"
+  | "integrationTitle"
   | "outputContent"
   | "diffPreview"
   | "additions"
@@ -898,6 +900,7 @@ function readToolDetails(
         ? { mergeMethod: input.mergeMethod } : {}),
       ...(input.state === "open" || input.state === "closed" ? { state: input.state } : {}),
     } : undefined,
+    integrationTitle: toolName === "git_create_pull_request" ? pullRequestTitle(input?.title) : undefined,
     integrationTarget: repo.length === 2 ? repo.join("/") + reference : undefined,
     ...(toolName === "mcp_call" ? githubMcpTarget(input) : {}),
     staged: toolName === "git_diff" && typeof input?.staged === "boolean" ? input.staged : undefined,
@@ -940,6 +943,7 @@ function mergeToolDetails(
     outputTruncated: next.outputTruncated || current.outputTruncated,
     staged: next.staged ?? current.staged,
     toolArguments: next.toolArguments ?? current.toolArguments,
+    integrationTitle: next.integrationTitle ?? current.integrationTitle,
     integrationTarget: next.integrationTarget ?? current.integrationTarget,
     outputContent: next.outputContent ?? current.outputContent,
     diffPreview: next.diffPreview ?? current.diffPreview,

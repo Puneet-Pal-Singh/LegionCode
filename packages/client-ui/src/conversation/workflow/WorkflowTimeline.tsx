@@ -1,4 +1,3 @@
-import { integrationLabel } from "./integrationLabel.js";
 import { gitCommandOutput } from "./gitCommandOutput.js";
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { activityRows } from "./activityRows.js";
@@ -31,6 +30,7 @@ import {
   buildActiveWorkflowTrace,
   checkoutGitCommand,
   integrationInvocation,
+  integrationLabel,
   toolIntegrationName,
   pullRequestAttachment,
   buildSegmentTitle,
@@ -205,7 +205,9 @@ function WorkflowSegment({
         segment.isActive || segment.reasoning || segment.children.length > 1 ? (
           <ActivityDisclosure
             title={buildSegmentTitle(segment)}
-            icon={toolIcon(segment.children.find(item => item.status === "active") ?? segment.children.find(item => item.kind !== "approval_request"))}
+            icon={toolIcon(segment.children.find(item => item.status === "active") ??
+              (segment.familyLabels[0] === "integration" ? segment.children.find(item => toolIntegrationName(item) && !pullRequestAttachment(item)) : undefined) ??
+              segment.children.find(item => item.kind !== "approval_request"))}
             active={segment.isActive}
             hasChildren
             defaultExpanded={false}
