@@ -3,7 +3,7 @@ import { InlineThreadTitle } from "./InlineThreadTitle.js";
 import { SectionMenu, type SectionActions } from "./SectionMenu.js";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Archive, ChevronDown, ChevronLeft, ChevronRight, Copy, Link, LockKeyhole, MoreHorizontal, Pencil, Pin, PinOff, Share, type LucideIcon } from "lucide-react";
+import { Archive, ChevronDown, ChevronLeft, ChevronRight, Copy, Eye, ExternalLink, Link, LockKeyhole, MoreHorizontal, Pencil, Pin, PinOff, Share, type LucideIcon } from "lucide-react";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 import { useDevicePreferences } from "../settings/devicePreferences.js";
@@ -16,6 +16,7 @@ export interface ThreadActions {
   link?: string;
   unavailable?: string;
   organizeUnavailable?: string;
+  markRead?: () => void | Promise<void>;
   rename?: (title: string) => Promise<void>;
   togglePin?: () => void | Promise<void>;
   archive?: () => void | Promise<void>;
@@ -33,7 +34,7 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
 }) {
   const { id, pinned, link, unavailable, rename, togglePin, archive } = actions;
   const organizeUnavailable = sidebar ? actions.organizeUnavailable : unavailable;
-  const blocked = (entry: MenuAction) => entry.shortcut === "R" ? unavailable : entry.shortcut ? organizeUnavailable : undefined;
+  const blocked = (entry: MenuAction) => entry.shortcut === "R" ? unavailable : entry.shortcut === "P" || entry.shortcut === "A" ? organizeUnavailable : undefined;
   const { confirmArchive, confirmUnpin } = useDevicePreferences();
   const [page, setPage] = useState<Page | null>(null);
   const navigation = useThreadNavigation();
@@ -88,6 +89,15 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
     if (rename) entries.push({ label: "Rename", icon: Pencil, shortcut: "R", next: "rename" });
     if (link) entries.push({ label: "Share", icon: Share, next: "share" });
     entries.push({ label: "Copy", icon: Copy, next: "copy" });
+    if (navigation) {
+      const unread = navigation.unread.has(id) || Boolean(actions.markRead);
+      entries.push({ label: unread ? "Mark as read" : "Mark as unread", icon: Eye, shortcut: "U", run: async () => {
+        if (actions.markRead) await actions.markRead();
+        navigation.setUnread(id, !unread);
+      } });
+    }
+    if (link && actions.platform === "web") entries.push({ label: "Open in new window", icon: ExternalLink, shortcut: "W",
+      run: () => { window.open(link, "_blank", "noopener,noreferrer,popup"); } });
     if (archive) entries.push({ label: "Archive", icon: Archive, shortcut: "A", next: confirmArchive ? "archive" : undefined, run: archive });
   }
   const choose = (entry: MenuAction) => {
@@ -159,7 +169,7 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
         }}>
         {entries.map(entry => (
           <div key={entry.label}>
-            {entry.icon === Archive && <hr className="mx-2 my-1 border-white/10" />}
+            {(entry.icon === Archive || entry.icon === Eye || entry.icon === ExternalLink) && <hr className="mx-2 my-1 border-white/10" />}
             <button type="button" role="menuitem" aria-haspopup={entry.next === "copy" ? "menu" : undefined}
               disabled={busy || Boolean(blocked(entry))} onClick={() => choose(entry)}
               className="ui-popover-item min-h-[32px]! gap-2.5 rounded-[10px]! px-3! py-1! focus-visible:bg-zinc-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-600 disabled:opacity-40">
@@ -168,8 +178,7 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
               {entry.shortcut && <kbd className="font-sans text-xs text-zinc-400">{entry.shortcut}</kbd>}
               {entry.next === "copy" && <ChevronRight size={14} className="text-zinc-400" aria-hidden />}
             </button>
-            {entry.next === "copy" && sections && <>
-              <hr className="mx-2 my-1 border-white/10" />
+            {entry.icon === Eye && sections && <>
               <SectionMenu menu={sections} close={close} />
             </>}
           </div>

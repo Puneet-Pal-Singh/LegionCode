@@ -75,6 +75,7 @@ export interface ThreadSidebarGroupProps {
   onUnarchive?: (selectionId: string) => void | Promise<void>;
   onSettle?: (item: ThreadSidebarItem) => void;
   onRestore?: (item: ThreadSidebarItem) => void;
+  onMarkRead?: (id: string) => void | Promise<void>;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
   threadMutationUnavailableReason?: (selectionId: string, action: "organize" | "edit") => string | undefined;
   pullRequestsBySessionId?: ReadonlyMap<string, HostedSessionPullRequestsResponse>;
@@ -206,6 +207,7 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       onUnarchive={props.onUnarchive}
                       onSettle={props.activitySection === "done" ? props.onSettle : undefined}
                       onRestore={props.activitySection === "settled" ? props.onRestore : undefined}
+                      onMarkRead={props.onMarkRead}
                       onRenameSession={props.onRenameSession}
                       mutationUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId, "edit")}
                       organizeUnavailableReason={props.threadMutationUnavailableReason?.(item.selectionId, "organize")}
@@ -269,6 +271,7 @@ interface ThreadSidebarRowProps {
   onUnarchive?: (selectionId: string) => void | Promise<void>;
   onSettle?: (item: ThreadSidebarItem) => void;
   onRestore?: (item: ThreadSidebarItem) => void;
+  onMarkRead?: (id: string) => void | Promise<void>;
   onRenameSession?: (selectionId: string, title: string) => Promise<void>;
   mutationUnavailableReason?: string;
   organizeUnavailableReason?: string;
@@ -308,6 +311,7 @@ function ThreadSidebarRow({
   onUnarchive,
   onSettle,
   onRestore,
+  onMarkRead,
   onRenameSession,
   mutationUnavailableReason,
   organizeUnavailableReason,
@@ -335,7 +339,7 @@ function ThreadSidebarRow({
   const pullRequestStates = pullRequestUnavailableReason === undefined && pullRequestResult?.status === "available"
     ? Array.from(new Set(pullRequestResult.pullRequests.map((pullRequest) => pullRequest.state)))
     : [];
-  const unread = item.isUnread && !item.isSelected;
+  const unread = navigation?.unread.has(item.selectionId) || (item.isUnread && !item.isSelected);
   const indicatorSlots = Number(unread) + pullRequestStates.length;
 
   useEffect(() => {
@@ -638,6 +642,7 @@ function ThreadSidebarRow({
             }} actions={{
               id: item.selectionId, platform: chatLinks ? "web" : "desktop", pinned: item.isPinned, sections,
               unavailable: mutationUnavailableReason, organizeUnavailable: organizeUnavailableReason, link: chatLinks?.get(item.selectionId),
+              markRead: item.isUnread && !item.isSelected && onMarkRead ? () => onMarkRead(item.selectionId) : undefined,
               rename: onRenameSession ? title => onRenameSession(item.selectionId, title) : undefined,
               togglePin: pinAction ? () => pinAction(item.selectionId) : undefined,
               archive: onArchive ? () => onArchive(item.selectionId) : undefined,

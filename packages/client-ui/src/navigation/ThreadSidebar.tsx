@@ -150,7 +150,14 @@ export function ThreadSidebar({
   const preferences = useProjectPreferences(source);
   const model = preferences.model;
   const activity = useThreadSidebarActivity(model, onActivityReview, isActivity, threadMutationUnavailableReason);
-  const history = useThreadSidebarHistory(model, onSelect);
+  const navigation = useThreadNavigation();
+  const history = useThreadSidebarHistory(model, id => {
+    if (navigation?.unread.has(id)) {
+      try { navigation.setUnread(id, false); }
+      catch { console.warn("Could not clear this chat’s unread reminder."); }
+    }
+    onSelect(id);
+  });
   const activityId = useId();
   const activitySectionRefs = useRef(new Map<SidebarActivitySection, HTMLButtonElement>());
   const [activityExpansion, setActivityExpansion] = useState<ActivityExpansion>({});
@@ -377,7 +384,6 @@ export function ThreadSidebar({
     }
   }
 
-  const navigation = useThreadNavigation();
   const sectionMenu = (item: ThreadSidebarItem) => layout.menu(chatKey(item), false, () => {
     if (item.isPinned) void onUnpin?.(item.selectionId);
     setIsProjectsOpen(true);
@@ -411,6 +417,7 @@ export function ThreadSidebar({
     onFocus: setFocusedIndex,
     onKeyDown: handleKeyDown,
     onSelect: history.select,
+    onMarkRead,
     previewSelectionId: visiblePreviewSelectionId,
     onPreviewOpen: openPreview,
     onPreviewClose: closePreview,
@@ -494,7 +501,10 @@ export function ThreadSidebar({
           location: projectLocation?.(group.workspaceSelectionId) ?? (platform === "web" ? group.workspaceSelectionId : group.label),
           onReadLocation: group.placement === "local" && readProjectLocation ? () => readProjectLocation(group.workspaceSelectionId) : undefined,
           onReveal: group.placement === "local" && revealProject ? () => revealProject(group.workspaceSelectionId) : undefined,
-          onMarkRead, onPinChange: pinned => {
+          onMarkRead: onMarkRead && (async id => {
+            await onMarkRead(id);
+            navigation?.setUnread(id, false);
+          }), onPinChange: pinned => {
             layout.pin(group.projectKey, pinned);
             if (pinned) setIsPinnedOpen(true);
             else setIsProjectsOpen(true);
