@@ -8,6 +8,7 @@ import {
   BookOpen,
   Check,
   Pencil,
+  Paperclip,
   Folder,
   Github,
   Cloud,
@@ -29,6 +30,7 @@ import {
   buildActiveWorkflowTrace,
   checkoutGitCommand,
   toolIntegrationName,
+  pullRequestAttachment,
   buildSegmentTitle,
   type ToolActivitySegment,
   type WorkflowItem,
@@ -40,6 +42,7 @@ import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
 import { itemDisplayText } from "./workflowPresentation.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { parseReadFileOutput } from "@legioncode/sdk";
+import { ToolCallInspector, AttachedPullRequest } from "./ToolCallInspector.js";
 import { EditCounts, fileName, InlineEditPreview, ToolResult } from "./WorkflowToolDetails.js";
 
 const WORKFLOW_CADENCE = "min-h-10 py-2 text-[length:var(--lc-text-body)] font-normal leading-6";
@@ -374,6 +377,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
       />
     );
   }
+  const attachment = pullRequestAttachment(item);
   const isCommentary = item.kind === "commentary";
   const isInspectable =
     !isCommentary &&
@@ -488,6 +492,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
           </div>
         )}
       </div>
+      {expanded && attachment && <AttachedPullRequest attachment={attachment} />}
       {expanded && edited && <InlineEditPreview operations={operations} />}
       {expanded && grouped && !edited && <ReadRanges items={operations} onArtifactOpen={onArtifactOpen} />}
       {expanded && item.webSearchResults && (
@@ -498,6 +503,7 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
         <ToolResult content={item.status === "failed" && item.outputSummary ? item.outputSummary : result}
           failed={item.status === "failed"} />
       )}
+      {expanded && !grouped && item.toolName && isInspectable && <ToolCallInspector item={item} />}
       {item.kind === "plan" && item.planSteps.length > 0 ? (
         <div className="ml-6 text-zinc-500">
           {item.planSteps.filter((step) => step.status === "completed").length}/
@@ -544,6 +550,9 @@ function InlineShellOutput({ item, git }: { item: WorkflowItem; git: string | nu
 
 function resolveItemLabel(item: WorkflowItem, git: string | null): string {
   const target = item.filePath && item.status === "completed" ? fileName(item.filePath) : item.filePath ?? item.inputSummary;
+  if (pullRequestAttachment(item)) return "Attached artifact";
+  if (item.toolName === "github_pr_attach")
+    return item.status === "active" ? "Attaching artifact" : "Artifact not attached";
   const integration = toolIntegrationName(item);
   if (integration) {
     const action = item.toolFamily === "mcp" ? item.inputSummary?.split(" / ")[1]?.replaceAll("_", " ")
@@ -613,6 +622,7 @@ function WorkflowStatusIcon({ item }: { item: WorkflowItem }) {
 }
 
 function toolIcon(item?: WorkflowItem): LucideIcon {
+  if (item?.toolName === "github_pr_attach") return Paperclip;
   if (item?.toolName === "list_files") return Folder;
   if (item && checkoutGitCommand(item)) return SquareTerminal;
   const integration = item && toolIntegrationName(item);

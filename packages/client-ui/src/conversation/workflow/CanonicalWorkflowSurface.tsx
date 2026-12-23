@@ -1,11 +1,13 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
 import {
   groupToolActivity,
+  pullRequestAttachment,
   isCollapsibleOperation,
   type TurnWorkflowProjection,
 } from "@legioncode/sdk";
 import { useDevicePreference } from "../../settings/devicePreferences.js";
 import { settledEdits, WorkflowEdits } from "./workflowEdits.js";
+import { AttachedPullRequest } from "./ToolCallInspector.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
 import {
@@ -63,6 +65,14 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
       item.request?.state === "pending" || (item.kind === "user_input_request" && item.request?.state === "answered")));
   }, [activity, precedingActivity]);
   const segments = !collapsible || expanded ? activity : visible;
+  const attachments = useMemo(() => {
+    const links = new Map<string, { label: string; url: string }>();
+    if (showSummary) for (const item of projection.items) {
+      const attachment = pullRequestAttachment(item);
+      if (attachment) links.set(attachment.url.toLowerCase(), attachment);
+    }
+    return [...links.values()];
+  }, [projection.items, showSummary]);
   const showLive = live && !terminal &&
     !segments.some(segment => segment.children[0]?.kind === "context_compaction" && segment.children[0].status === "active");
   const duration = formatTurnDuration(
@@ -90,6 +100,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         collapsible={canExpand}
         onToggle={turnDisclosure?.onToggle ?? (() => setOverride(!expanded))}
       /> : null}
+      {attachments.map(attachment => <AttachedPullRequest key={attachment.url} attachment={attachment} />)}
       {imageActivity}
       {showLive || segments.length > 0 ? (
         <WorkflowEdits.Provider value={edits}>
