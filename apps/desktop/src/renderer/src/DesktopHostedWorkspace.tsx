@@ -496,7 +496,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           await sessions.reload();
         }} />
     </PickerModal> : null}
-    <DesktopHostedSettingsDialog openSetup={openSetup} open={active && settings !== null} active={active}
+    <DesktopHostedSettingsDialog build={build} openSetup={openSetup} open={active && settings !== null} active={active}
       onClose={closeSettings} provider={provider.provider} hostedAccount={account}
       client={metadataClient} workspaceClient={workspaceClient} workspaceId={workspaceId}
       initialSection={settings ?? "general"}

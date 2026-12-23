@@ -1,3 +1,6 @@
+import type { DesktopBuildInfo } from "../../shared/desktop-api";
+import { DesktopAgentSettings } from "./DesktopAgentSettings";
+import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 import { DesktopHostedHooks } from "./DesktopHostedHooks";
 import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
 import { restoreBrowserPreferences } from "./browserPreferences";
@@ -33,6 +36,7 @@ type AgentHandshake = { target: AgentTarget; attempt: number } & (
 );
 
 export interface DesktopHostedSettingsDialogProps {
+  readonly build: DesktopBuildInfo;
   readonly openSetup?: (chat: SetupChat) => Promise<void>;
   readonly open: boolean;
   readonly active: boolean;
@@ -49,7 +53,7 @@ export interface DesktopHostedSettingsDialogProps {
 }
 
 /** Hosted commands and a metadata-only offer to copy a device key. */
-export function DesktopHostedSettingsDialog({ openSetup, open, active, onClose, provider, hostedAccount,
+export function DesktopHostedSettingsDialog({ build, openSetup, open, active, onClose, provider, hostedAccount,
   client, workspaceClient = null, workspaceId = null, initialSection = "general", onAddProject, onSessionsChanged }: DesktopHostedSettingsDialogProps) {
   const navigation = useProjectNavigation();
   const preferences = useComposerPreferences();
@@ -94,35 +98,54 @@ export function DesktopHostedSettingsDialog({ openSetup, open, active, onClose, 
     return () => { current = false; };
   }, [agentsActive, attempt, scope, target]);
   const loadConnections = useCloudHarnessConnectionLoader(target?.client ?? null, scope);
-  const agents = createPortal(target && scope ? (
-    <HarnessConnectionSettings
-      key={JSON.stringify([target.accountKey, scope.workspaceId, scope.environmentId])}
-      client={target.client}
-      scope={scope}
-      placement="cloud"
-      cloudProvider={provider}
-      openDeviceAgent={request => {
+  // Keep the device profile mounted independently of hosted initialization.
+  // No Cloud client or grant may be used for device keys or project access.
+  const deviceProvider = useDesktopProviderSettings(null, agentsActive);
+  const agents = createPortal(
+    <DesktopAgentSettings
+      build={build}
+      active={agentsActive}
+      provider={deviceProvider}
+      harnessScope={null}
+      requestClose={onClose}
+      openLocalSettings={request => {
         onClose();
         navigation.open("local", { kind: "agent-settings", request });
       }}
-      openCodeAllowance={<OpenCodeGoAllowance client={target.client} scope={scope} />}
-      active={agentsActive}
-      loadConnections={loadConnections}
-    />
-  ) : result?.state === "error" ? (
-    <div className="grid gap-3 text-sm">
-      <p role="alert">Cloud agent settings could not connect to this workspace.</p>
-      <button type="button" className="ui-popover-item justify-self-start" onClick={() => setAttempt((value) => value + 1)}>
-        Try again
-      </button>
-    </div>
-  ) : (
-    <p role="status" className="text-sm text-zinc-400">
-      {target ? "Loading Cloud agent settings…" : accountKey
-        ? "Open a Cloud workspace to manage its agent connections."
-        : "Sign in to manage Cloud agent connections."}
-    </p>
-  ), container);
+      workspacePanel={kind => (
+        <details className="lc-agent-disclosure">
+          <summary>Cloud workspace</summary>
+          {target && scope ? (
+            <HarnessConnectionSettings
+              key={JSON.stringify([target.accountKey, scope.workspaceId, scope.environmentId])}
+              client={target.client}
+              scope={scope}
+              placement="cloud"
+              cloudProvider={provider}
+              embeddedHarness={kind}
+              openCodeAllowance={<OpenCodeGoAllowance client={target.client} scope={scope} />}
+              active={agentsActive}
+              loadConnections={loadConnections}
+            />
+          ) : result?.state === "error" ? (
+            <div className="grid gap-3 text-sm">
+              <p role="alert">Cloud agent settings could not connect to this workspace.</p>
+              <button type="button" className="ui-popover-item justify-self-start" onClick={() => setAttempt((value) => value + 1)}>
+                Try again
+              </button>
+            </div>
+          ) : (
+            <p role="status" className="text-sm text-zinc-400">
+              {target ? "Loading Cloud agent settings…" : accountKey
+                ? "Open a Cloud workspace to manage its agent connections."
+                : "Sign in to manage Cloud agent connections."}
+            </p>
+          )}
+        </details>
+      )}
+    />,
+    container,
+  );
   return <>{agents}<SharedSettingsDialog
     key={JSON.stringify([accountKey, workspaceId])}
     isOpen={isOpen}

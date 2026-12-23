@@ -8,14 +8,12 @@ export type DeviceAgentRequest = {
   method: Exclude<AgentSignInMethod, "key">;
 };
 
-export function CloudAgentAuthentication({ harness, locked, openDevice, children }: {
+export function CloudAgentAuthentication({ harness, locked, children }: {
   harness: HarnessKind;
   locked: boolean;
-  openDevice?: (request: DeviceAgentRequest) => void;
   children: ReactNode;
 }) {
-  // Only API keys belong to the hosted workspace. Local methods are navigation,
-  // never authorizations to copy an account or start a CLI.
+  // Browser sessions can only use saved workspace credentials.
   const [method, setMethod] = useState<AgentSignInMethod>("key");
   const codex = harness === "codex";
   const title = method === "chatgpt" ? "ChatGPT sign-in" : harnessLabels[harness] + " CLI";
@@ -29,15 +27,8 @@ export function CloudAgentAuthentication({ harness, locked, openDevice, children
         <div className="lc-agent-method">
           <div>
             <h3>{title}</h3>
-            <p>{openDevice
-              ? "This account stays on this computer. Cloud drafts use an API key."
-              : "Open a local project in LegionCode Desktop and go to Settings → Coding agents. Cloud drafts use an API key."}</p>
+            <p>Open LegionCode Desktop and go to Settings → Coding agents. Cloud drafts use an API key.</p>
           </div>
-          {openDevice && <button type="button" disabled={locked}
-            className="lc-key-action lc-agent-primary shrink-0"
-            onClick={() => openDevice({ harness, method })}>
-            Open local settings
-          </button>}
         </div>
       )}
     </section>

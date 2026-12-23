@@ -28,30 +28,39 @@ export interface DesktopAgentSettingsProps {
   provider: ReturnType<typeof useDesktopProviderSettings>;
   onChooseWorkspace?: () => void;
   requestClose: () => void;
+  workspacePanel?: HarnessConnectionSettingsProps["workspacePanel"];
+  openLocalSettings?: (request: DeviceAgentRequest) => void;
 }
 
 export function DesktopAgentSettings({
   active, build, provider, deviceAgent, localAgents, onChooseWorkspace, requestClose,
-  harnessScope: currentHarnessScope,
+  harnessScope: currentHarnessScope, workspacePanel, openLocalSettings,
 }: DesktopAgentSettingsProps) {
   const profiles = useLocalProfiles();
   const loadInstalledHarnesses = useCallback(() => window.desktop.listInstalledHarnesses(),
     [profiles.codex?.profile?.prefs.binary, profiles.opencode?.profile?.prefs.binary, profiles.claude?.profile?.prefs.binary, profiles.antigravity?.profile?.prefs.binary]);
+  const deviceKeyStatus = provider.credentials.some(key => key.providerId === "openai" && key.status === "present")
+    ? "Saved" : provider.status === "error" ? "Unavailable" : provider.status === "ready" ? "Not saved" : "Checking…";
   const localProfiles: HarnessConnectionSettingsProps["localProfiles"] = {};
   for (const kind of CatalogKind.options) {
     if (kind === "codex" && build.platform !== "darwin") continue;
+    const cliSettings = openLocalSettings && (
+      <button type="button" className="lc-key-action" onClick={() => openLocalSettings({ harness: kind, method: "cli" })}>
+        Open local settings
+      </button>
+    );
     localProfiles[kind] = options => <DesktopProviderProfile kind={kind} provider={provider}
       initialMethod={deviceAgent?.harness === kind ? deviceAgent.method : undefined}
-      setup={integration => <SignInAction verify={profiles[kind]?.catalog?.access === "verify"} kind={kind} chooseWorkspace={onChooseWorkspace} launch={localAgents ? () => {
+      setup={integration => cliSettings ?? <SignInAction verify={profiles[kind]?.catalog?.access === "verify"} kind={kind} chooseWorkspace={onChooseWorkspace} launch={localAgents ? () => {
         if (!localAgents.open(kind, undefined, undefined, undefined, integration ?? true)) return false;
         requestClose();
         return true;
       } : undefined} />}
-      arch={build.arch} {...options} chooseWorkspace={onChooseWorkspace}
-      savedKeyStatus={kind === "codex" && currentHarnessScope && active ? (
+      arch={build.arch} {...options} actions={cliSettings ?? options.actions} chooseWorkspace={onChooseWorkspace}
+      savedKeyStatus={kind === "codex" && active && (currentHarnessScope ? (
         <LocalCodexKeyStatus key={JSON.stringify([currentHarnessScope.workspaceId, currentHarnessScope.grantedAt,
           currentHarnessScope.environmentId])} scope={currentHarnessScope} revision={provider.credentials} />
-      ) : undefined}
+      ) : <span role="status">{deviceKeyStatus}</span>)}
       saveProject={kind === "codex" && currentHarnessScope ? () => window.desktop.saveLocalCodexConnection({
         workspaceId: currentHarnessScope.workspaceId,
         environmentId: currentHarnessScope.environmentId,
@@ -77,6 +86,7 @@ export function DesktopAgentSettings({
       }
       placement="local"
       deviceAgent={deviceAgent}
+      workspacePanel={workspacePanel}
       localActions={(kind, installed) => <LocalAgentActions kind={kind} installed={installed}
         project={localAgents?.project} onOpen={localAgents ? () => {
           if (!localAgents.open(kind)) return false;
