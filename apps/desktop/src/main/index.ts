@@ -1,5 +1,6 @@
 import { DEVICE_KEY_CLOUD_CHANNEL } from "../shared/device-key-cloud";
 import { useDeviceKeyInCloud } from "./device-key-cloud";
+import { createDesktopWorktree } from "./managed-worktree";
 import { desktopStorage } from "./desktop-storage";
 import { STORAGE_CHANNEL } from "../shared/storage";
 import { storageHome } from "./storage-home";
@@ -496,6 +497,14 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {
     assertCurrent();
     if (result.canceled || !result.filePaths[0]) return null;
     path = result.filePaths[0];
+  } else if (request.mode === "managed-worktree") {
+    const profile = activeProfile;
+    if (!profile) throw new Error("Sign in to create a worktree");
+    const selected = await withCurrentWorkspace(() =>
+      createDesktopWorktree(parent, profile.owner, request, localAppServer, assertCurrent));
+    assertCurrent();
+    if (!selected) return null;
+    path = selected;
   } else {
     const source = request.mode === "new-project"
       ? { kind: "new" as const }

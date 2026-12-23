@@ -8,10 +8,11 @@ type Worktrees = Awaited<ReturnType<AppServerClient["listLocalWorkspaceWorktrees
 type ReadState = { status: "loading" | "error" } | { status: "ready"; worktrees: Worktrees };
 const ACTION_CLASS = "ui-control-surface rounded-md px-3 py-1.5 text-sm hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400";
 
-export function DesktopLinkedWorktreePicker({ client, workspace, onClose, onChooseFolder, onSelect }: {
+export function DesktopLinkedWorktreePicker({ client, workspace, onClose, onCreate, onChooseFolder, onSelect }: {
   client: Pick<AppServerClient, "listLocalWorkspaceWorktrees">;
   workspace: Pick<LocalWorkspaceGrant, "workspaceId" | "grantedAt" | "displayName">;
   onClose: () => void;
+  onCreate: () => void;
   onChooseFolder: () => void;
   onSelect: (workspaceId: WorkspaceId) => void;
 }) {
@@ -111,7 +112,10 @@ export function DesktopLinkedWorktreePicker({ client, workspace, onClose, onChoo
             </p>
             <button type="button" className={ACTION_CLASS} onClick={() => setSelected(undefined)}>Cancel</button>
             <button type="button" className={ACTION_CLASS} onClick={() => onSelect(target.workspaceId)}>Switch</button>
-          </> : <button type="button" className={ACTION_CLASS} onClick={onChooseFolder}>Choose folder</button>}
+          </> : <>
+            <button type="button" className={ACTION_CLASS} onClick={onChooseFolder}>Choose folder</button>
+            <button type="button" className="lc-key-action" onClick={onCreate}>New worktree</button>
+          </>}
         </footer>
       </WorkspaceDialogFrame>
     </PickerModal>
