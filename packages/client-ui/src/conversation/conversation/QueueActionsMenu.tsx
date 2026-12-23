@@ -1,3 +1,4 @@
+import { MenuItem } from "../../MenuItem.js";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { QueueIcon, queueButton } from "./QueueControls.js";
@@ -5,8 +6,6 @@ import { MessageCirclePlus, MoreHorizontal, Pencil } from "lucide-react";
 import { shouldIgnoreGlobalKeyDown } from "../../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { getVisibleViewportBounds, useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
-
-const itemStyle = "lc-queue-action flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm disabled:cursor-not-allowed disabled:opacity-50";
 
 export function QueueActionsMenu({ queuingEnabled, editDisabled, onEdit, onOpenSideChat, onUseSelectedModel, onQueuingChange, disabled = false }: {
   queuingEnabled: boolean;
@@ -91,7 +90,7 @@ export function QueueActionsMenu({ queuingEnabled, editDisabled, onEdit, onOpenS
         <div
           ref={menuRef}
           role="menu"
-          className="lc-queue-menu fixed z-50 w-max ui-surface-popover min-w-48 overflow-y-auto overscroll-contain p-1.5"
+          className="fixed z-50 w-max ui-surface-popover min-w-48 overflow-y-auto overscroll-contain p-1.5"
           style={position}
           onKeyDown={onKeyDown}
           onBlur={(event) => {
@@ -99,28 +98,28 @@ export function QueueActionsMenu({ queuingEnabled, editDisabled, onEdit, onOpenS
             if (!(next instanceof Node) || (!event.currentTarget.contains(next) && !triggerRef.current?.contains(next))) close();
           }}
         >
-          <button type="button" role="menuitem" className={itemStyle} disabled={editDisabled}
+          <MenuItem disabled={editDisabled}
             title={editDisabled ? "Finish editing the other message first" : undefined}
             onClick={() => { close(); onEdit(); }}>
             <Pencil size={16} aria-hidden="true" className="text-zinc-400" />Edit message
-          </button>
+          </MenuItem>
           {onUseSelectedModel ? (
-            <button type="button" role="menuitem" className={itemStyle}
+            <MenuItem
               title="Use the selected model with its default reasoning effort"
               onClick={() => { close(); onUseSelectedModel(); }}>
               <QueueIcon />Use selected model
-            </button>
+            </MenuItem>
           ) : null}
           {onOpenSideChat ? (
-            <button type="button" role="menuitem" className={itemStyle}
+            <MenuItem
               onClick={() => { close(); onOpenSideChat(); }}>
               <MessageCirclePlus size={16} aria-hidden="true" className="text-zinc-400" />
               Open in side chat
-            </button>
+            </MenuItem>
           ) : null}
-          <button type="button" role="menuitem" className={itemStyle} onClick={() => { close(); triggerRef.current?.focus(); onQueuingChange(!queuingEnabled); }}>
+          <MenuItem onClick={() => { close(); triggerRef.current?.focus(); onQueuingChange(!queuingEnabled); }}>
               <QueueIcon />{queuingEnabled ? "Turn off queueing" : "Turn on queueing"}
-          </button>
+          </MenuItem>
         </div>, document.body,
       ) : null}
     </>

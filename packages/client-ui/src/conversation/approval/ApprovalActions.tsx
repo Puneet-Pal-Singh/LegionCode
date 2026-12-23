@@ -1,3 +1,4 @@
+import { MenuItem } from "../../MenuItem.js";
 import type { ApprovalGrantScope } from "@repo/platform-protocol";
 import type { WorkflowApprovalOption } from "@legioncode/sdk";
 import { ChevronDown, CornerDownLeft, LoaderCircle } from "lucide-react";
@@ -71,12 +72,12 @@ export function ApprovalActions({
 
   const grantChoices = grants.map(({ id, option, scope }) => {
     return (
-      <button key={scope ?? id} type="button" role={hasOnce ? "menuitem" : undefined} tabIndex={hasOnce ? -1 : undefined}
+      <MenuItem key={scope ?? id} role={hasOnce ? "menuitem" : "button"} tabIndex={hasOnce ? -1 : undefined}
         disabled={busy} onClick={() => resolve(id, scope)}
-        className="block w-full rounded-xl px-3 py-2 text-left text-sm text-zinc-100 hover:bg-white/10 focus:bg-white/10 focus:outline-none disabled:opacity-50">
-        {option?.label ?? formatApprovalDecisionLabel(id)}
-        {option?.description ? <span className="mt-1 block text-xs text-zinc-400">{option.description}</span> : null}
-      </button>
+        className="flex-col gap-1">
+        <span className="w-full">{option?.label ?? formatApprovalDecisionLabel(id)}</span>
+        {option?.description ? <span className="w-full text-xs text-zinc-400">{option.description}</span> : null}
+      </MenuItem>
     );
   });
 
