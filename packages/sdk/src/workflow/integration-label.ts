@@ -46,8 +46,7 @@ const githubOperations = new Map([
 export function formatIntegrationLabel(item: WorkflowItem, integration: string, tool: string): string {
   const state = item.status === "completed" ? 2 : item.status === "active" ? 1 : 0;
   const name = integration === "GitHub" ? tool.replace(/^github\./u, "") : tool;
-  if (name === "web_search" || name === "search_service.web_run" ||
-      (integration === "search_service" && name === "web_run")) {
+  if (integration === "Web") {
     const query = item.toolName === "web_search" ? item.inputSummary?.trim() : null;
     return ["Search", "Searching", "Searched"][state] + " the web" + (query ? " for " + query : "");
   }

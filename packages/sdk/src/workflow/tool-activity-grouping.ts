@@ -186,7 +186,7 @@ function getItemFamilyLabel(item: WorkflowItem): string {
   }
   if (item.toolName === "multi_edit") return "multi_edit";
   if (pullRequestAttachment(item)) return "artifact";
-  if (item.toolName === "web_search") return "web";
+  if (isWebSearch(item)) return "web";
   if (toolIntegrationName(item)) return "integration";
   if (checkoutGitCommand(item)) return "shell";
   if (item.toolFamily === "generic") return "tool calls";
@@ -503,13 +503,21 @@ export function integrationInvocation(item: WorkflowItem) {
   return { tool: name, arguments: item.toolArguments };
 }
 
+function isWebSearch(item: WorkflowItem): boolean {
+  if (item.toolName === "web_search") return true;
+  if (item.toolFamily !== "mcp" && item.toolName !== "mcp_call") return false;
+  const call = integrationInvocation(item);
+  return (call?.server === "codex_apps" && call.tool === "search_service.web_run") ||
+    (call?.server === "search_service" && call.tool === "web_run");
+}
+
 export function integrationLabel(item: WorkflowItem): string | null {
   if (item.kind !== "tool_call" || item.toolFamily === "shell") return null;
   if (item.toolName === "github_pr_attach") {
     if (pullRequestAttachment(item)) return "Attached artifact";
     return item.status === "active" ? "Attaching artifact" : "Attach artifact";
   }
-  const integration = item.toolName === "web_search" ? "Web" : toolIntegrationName(item);
+  const integration = isWebSearch(item) ? "Web" : toolIntegrationName(item);
   if (!integration) return null;
   return formatIntegrationLabel(item, integration, integrationInvocation(item)?.tool ?? item.toolName ?? "");
 }

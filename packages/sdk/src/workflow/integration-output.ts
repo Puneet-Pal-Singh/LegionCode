@@ -59,7 +59,8 @@ export function pullRequestTitle(value: unknown): string | undefined {
   const title = String(redactIntegrationValue("", value)).replace(/[\s\p{Cf}]+/gu, " ").trim();
   if (!title) return undefined;
   const characters = Array.from(title);
-  return characters.length > 40 ? characters.slice(0, 40).join("").trimEnd() + "..." : title;
+  const previewLength = 39;
+  return characters.length > previewLength ? characters.slice(0, previewLength).join("").trimEnd() + "..." : title;
 }
 
 // Read only GitHub identifiers and the display title from the recorded MCP request. Output text
