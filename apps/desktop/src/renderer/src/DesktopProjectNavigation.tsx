@@ -124,6 +124,7 @@ export function DesktopProjectSidebar({ location, onNewProject, onOpenDeviceAgen
     else open(next, { kind: "project", id: target ?? workspaceId });
   };
   return <ThreadSidebar {...actions} onAddWorkspace={onNewProject ?? actions.onAddWorkspace} model={lists.model} collapsibleProjects retainWorkspaceGroups
+    chatParents={lists.chatParents}
     projectRepositories={lists.repositoryByWorkspace}
     recentWorkspaceSelectionId={desktopRecents}
     pullRequestsBySessionId={requests.pullRequestsBySessionId}

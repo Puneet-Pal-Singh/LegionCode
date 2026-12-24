@@ -9,7 +9,7 @@ import { AccountMenu } from "../account/AccountMenu.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, FolderPlus, ListFilter, MoreHorizontal, Search, Settings, SquarePen } from "lucide-react";
-import type { HostedSessionPullRequestsResponse, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
+import { sidebarChatTree, type HostedSessionPullRequestsResponse, type ThreadSidebarItem, type ThreadSidebarReadModel } from "@legioncode/sdk";
 import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
 import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
 import { useThreadSidebarActivity, type SidebarActivitySection } from "./useThreadSidebarActivity.js";
@@ -49,6 +49,7 @@ export interface ThreadSidebarProps {
   platform?: "web" | "desktop";
   chatLinks?: ReadonlyMap<string, string | undefined>;
   model: ThreadSidebarReadModel;
+  chatParents?: ReadonlyMap<string, string>;
   localMachineName?: string;
   /** Review the latest terminal turn for the selected chat. */
   onActivityReview?: (selectionId: string, terminalTurnId: string, settled: boolean) => Promise<void>;
@@ -108,6 +109,7 @@ function SidebarContent({
   platform = "desktop",
   chatLinks,
   model: source,
+  chatParents,
   localMachineName,
   onActivityReview,
   visible = true,
@@ -148,7 +150,7 @@ function SidebarContent({
     initialRows, visibleCounts, setVisibleCounts, scroll,
     statusFilter, setStatusFilter, isPinnedOpen, setIsPinnedOpen,
     isProjectsOpen, setIsProjectsOpen, isArchivedOpen, setIsArchivedOpen,
-    collapsedWorkspaces, setCollapsedWorkspaces, activityExpansion, setActivityExpansion,
+    collapsedChats, setCollapsedChats, collapsedWorkspaces, setCollapsedWorkspaces, activityExpansion, setActivityExpansion,
   } = session;
   const { projectOrder, chatOrder, compactRows, confirmArchive, confirmUnpin } = useDevicePreferences();
   const [pendingAction, setPendingAction] = useState<ThreadSidebarGroupProps["pendingAction"]>(null);
@@ -250,9 +252,22 @@ function SidebarContent({
       (!collapsibleProjects || isProjectsOpen)),
     ...groups.filter(group => group.workspaceSelectionId === recentWorkspaceSelectionId),
   ];
+  // A child selected through search, a chat link or history reveals its family.
+  const selectedParent = model.selectedSelectionId && chatParents?.get(model.selectedSelectionId);
+  useLayoutEffect(() => {
+    if (!selectedParent || !visible) return;
+    setCollapsedChats(current => {
+      if (!current.has(selectedParent)) return current;
+      const next = new Set(current);
+      next.delete(selectedParent);
+      return next;
+    });
+  }, [selectedParent, model.selectedSelectionId, visible, setCollapsedChats]);
   const visibleGroups = orderedGroups.map((group) => ({
     ...group,
-    visibleThreads: visibleItems(group.threads, visibleCounts[group.workspaceSelectionId] ?? initialRows),
+    ...sidebarChatTree(group.threads, chatParents, collapsedChats,
+      visibleCounts[group.workspaceSelectionId] ?? initialRows,
+      chatOrder === "recent" && !group.threads.some(row => layout.get(chatKey(row))?.position !== undefined)),
   }));
   const visibleArchived = visibleItems(archived, visibleCounts["\0archived"] ?? initialRows);
   let nextActivityIndex = 0;
@@ -499,6 +514,13 @@ function SidebarContent({
         expanded={isExpanded}
         onToggle={isRecent ? undefined : toggleGroup}
         entries={isExpanded ? groupEntries : []}
+        branches={group.branches}
+        onToggleChat={id => setCollapsedChats(current => {
+          const next = new Set(current);
+          if (next.has(id)) next.delete(id);
+          else next.add(id);
+          return next;
+        })}
         startIndex={Math.max(0, startIndex)}
         onPin={onPin}
         onUnpin={onUnpin}
@@ -524,7 +546,7 @@ function SidebarContent({
             : preferences.rename(group.workspaceSelectionId, name),
         } : undefined}
         onRemoveWorkspace={isManageable ? onRemoveWorkspace : undefined}
-        hasMore={group.visibleThreads.length < group.threads.length}
+        hasMore={group.hasMore}
         onShowMore={() => setVisibleCounts((current) => ({
           ...current,
           [group.workspaceSelectionId]: Math.min((current[group.workspaceSelectionId] ?? initialRows) + LOAD_MORE_ROWS, group.threads.length),

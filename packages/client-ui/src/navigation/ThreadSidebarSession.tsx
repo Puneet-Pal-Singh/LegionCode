@@ -12,6 +12,7 @@ export function useSidebarListState() {
   const [isPinnedOpen, setIsPinnedOpen] = useState(true);
   const [isProjectsOpen, setIsProjectsOpen] = useState(true);
   const [isArchivedOpen, setIsArchivedOpen] = useState(false);
+  const [collapsedChats, setCollapsedChats] = useState<ReadonlySet<string>>(() => new Set());
   const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<ReadonlySet<string>>(() => new Set());
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [activityExpansion, setActivityExpansion] = useState<ActivityExpansion>({});
@@ -22,7 +23,7 @@ export function useSidebarListState() {
     initialRows, visibleCounts, setVisibleCounts, scroll,
     statusFilter, setStatusFilter, isPinnedOpen, setIsPinnedOpen,
     isProjectsOpen, setIsProjectsOpen, isArchivedOpen, setIsArchivedOpen,
-    collapsedWorkspaces, setCollapsedWorkspaces, collapsed, setCollapsed,
+    collapsedChats, setCollapsedChats, collapsedWorkspaces, setCollapsedWorkspaces, collapsed, setCollapsed,
     activityExpansion, setActivityExpansion,
   };
 }
