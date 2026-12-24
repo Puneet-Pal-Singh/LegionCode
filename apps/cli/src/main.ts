@@ -5,6 +5,7 @@ import { cloudDestination, executeCloudTurn, planCloudWorkers, hostedConversatio
 import { HostedSessionParamsSchema, RunIdSchema } from "@repo/platform-protocol";
 import { account, login, logout } from "./account.js";
 import { inspectChats } from "./chats.js";
+import { diagnose } from "./diagnose.js";
 import { follow } from "./follow.js";
 
 const help = `LegionCode Cloud · development
@@ -16,6 +17,7 @@ const help = `LegionCode Cloud · development
   legioncode exec --cloud [--parent THREAD_ID] [--project owner/repo] [--env ID] [--provider ID] [--model ID] [--json] [--detach] "task"
   legioncode exec resume --cloud THREAD_ID "follow-up"
   legioncode watch THREAD_ID [--json]
+  legioncode diagnose THREAD_ID [--json]  (latest saved Cloud turn, metadata only)
 
 Use - to read a prompt from stdin. New tasks use the selected Cloud project and
 branch unless a project or published environment is specified. No local files
@@ -64,7 +66,8 @@ async function main() {
   if (values.help || !command) return console.log(help);
   const resume = command === "exec" && args[0] === "resume" && args.length > 1;
   if (resume) args.shift();
-  const watch = command === "watch";
+  const diagnostic = command === "diagnose";
+  const watch = command === "watch" || diagnostic;
   const allowed = command === "exec" ? ["cloud", "model", "provider", "harness", "detach", ...(resume ? [] : ["project", "env", "parent"])]
     : command === "login" ? ["provider"] : command === "threads" ? ["project"] : [];
   if (Object.keys(values).some(key => key !== "json" && !allowed.includes(key)) ||
@@ -155,7 +158,7 @@ async function main() {
   const target = await open();
   if (!target) return;
   const { session, runId, first } = target;
-  emit({ type: watch ? "thread.watching" : resume ? "thread.resumed" : "thread.started", thread_id: session.id });
+  if (!diagnostic) emit({ type: watch ? "thread.watching" : resume ? "thread.resumed" : "thread.started", thread_id: session.id });
   failure = "Could not confirm the latest turn. Check this thread before retrying.";
   const scope = async () => {
     if (watch || resume) {
@@ -173,6 +176,10 @@ async function main() {
       selection: { providerId: values.provider, modelId: values.model } });
   };
   const receipt = await scope();
+  if (diagnostic) {
+    failure = "Could not verify the complete saved event history.";
+    return diagnose(client, receipt, signal.signal, json);
+  }
   if (!watch) emit({ type: "turn.admitted", thread_id: session.id, turn_id: receipt.turnId });
   if (!values.detach) await follow(client, receipt, emit, signal.signal);
 }
