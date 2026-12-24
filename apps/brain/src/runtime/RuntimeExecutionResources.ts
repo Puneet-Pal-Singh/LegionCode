@@ -155,7 +155,7 @@ async function prepareOwnedRuntimeResources(
   assertCanStartCheckout?.();
   const scope = { userId, sessionId, runId, correlationId: payload.correlationId,
     project: { ...selected, owner: selected.owner, repo: selected.repo } };
-  const selection = await resolvePinnedCloudCheckout(env, scope, onPhase);
+  const selection = await resolvePinnedCloudCheckout(env, scope, authority, onPhase);
   assertCanStartCheckout?.();
   ownership.expose();
   onPhase?.("checkout-issue");

@@ -21,6 +21,7 @@ export type CloudCheckoutPin = {
   commit?: string;
   tree?: string;
   repositoryId?: string;
+  authority?: "workspace" | "signed";
 };
 
 export async function readCloudCheckoutPin(env: Env, userId: string, sessionId: string): Promise<CloudCheckoutPin | undefined> {
@@ -30,6 +31,9 @@ export async function readCloudCheckoutPin(env: Env, userId: string, sessionId: 
   const snapshot = CloudFilesystemSnapshotSchema.nullable().parse(await object.json());
   const primary = snapshot?.repositories[0];
   const meta = object.customMetadata;
+  const authority = meta?.authority;
+  if (authority !== undefined && authority !== "workspace" && authority !== "signed")
+    throw new Error("Invalid Cloud checkout authority");
   const commit = meta?.commit || primary?.commit;
   const tree = meta?.tree || primary?.tree;
   const repositoryId = meta?.repositoryId || primary?.id;
@@ -37,13 +41,13 @@ export async function readCloudCheckoutPin(env: Env, userId: string, sessionId: 
       (repositoryId && !/^[1-9][0-9]{0,19}$/.test(repositoryId)) ||
       (primary && (primary.commit !== commit || primary.tree !== tree || primary.id !== repositoryId)))
     throw new Error("Invalid Cloud checkout pin");
-  return freezeBootstrap({ snapshot, commit, tree, repositoryId, environmentId: meta?.environmentId,
+  return freezeBootstrap<CloudCheckoutPin>({ snapshot, commit, tree, repositoryId, authority, environmentId: meta?.environmentId,
     branch: meta?.branch ? decodeURIComponent(meta.branch) : undefined });
 }
 
 // Older conversations may predate admission-time pinning. Never reselect a
 // default for an existing pin, including one explicitly containing JSON null.
-async function pin(env: Env, scope: Scope): Promise<CloudCheckoutPin> {
+async function pin(env: Env, scope: Scope, authority: "signed" | "workspace"): Promise<CloudCheckoutPin> {
   const bucket = env.EDIT_ARTIFACTS;
   if (!bucket) throw new Error("Cloud storage unavailable");
   const key = chatSnapshotKey(scope.userId, scope.sessionId);
@@ -59,16 +63,21 @@ async function pin(env: Env, scope: Scope): Promise<CloudCheckoutPin> {
   const snapshot = choice?.snapshot ?? null;
   await bucket.put(key, JSON.stringify(snapshot), {
     onlyIf: { etagDoesNotMatch: "*" },
-    customMetadata: choice?.published ? { environmentId: choice.id, name: encodeURIComponent(choice.published.name) } : undefined,
+    customMetadata: { authority, ...(choice?.published ? { environmentId: choice.id, name: encodeURIComponent(choice.published.name) } : {}) },
   });
   const winner = await readCloudCheckoutPin(env, scope.userId, scope.sessionId);
   if (winner === undefined) throw new Error("No confirmed environment selection");
   return winner;
 }
 
-export async function resolvePinnedCloudCheckout(env: Env, scope: Scope, onPhase?: (phase: CloudCheckoutPhase) => void) {
+export async function resolvePinnedCloudCheckout(env: Env, scope: Scope, authority: "signed" | "workspace",
+  onPhase?: (phase: CloudCheckoutPhase) => void) {
   onPhase?.("environment-pin");
-  const selection = await pin(env, scope);
+  const selection = await pin(env, scope, authority);
+  if (selection.authority && selection.authority !== authority)
+    throw new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE",
+      "This chat's checkout permissions changed. Start a new chat to review the current Cloud capabilities.",
+      409, false, scope.correlationId);
   onPhase?.("environment-revision");
   const primary = selection.snapshot?.repositories[0];
   if ((selection.branch && scope.project.branch && selection.branch !== scope.project.branch) ||
