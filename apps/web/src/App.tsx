@@ -49,6 +49,7 @@ import { doesSessionContextMatchRepository } from "./lib/repository-context-matc
 import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
 import { useSessionPullRequests, Welcome, CloudPending, AccountProvider, PendingMenu } from "@legioncode/client-ui";
+import { rememberCloudThreadForSignIn, useCloudThreadLink } from "./hooks/useCloudThreadLink";
 import { beginSignIn, chooseGitHubAccount, removeConnection, initiateGitHubReauthorization } from "./services/GitHubService";
 import {
   subscribeToOpenSettingsDialog,
@@ -160,7 +161,7 @@ function AccountGate() {
   if (!user || sessionCheckError) return <Welcome busy={busy} error={sessionCheckError
     ? "Connect to the internet to verify your account." : message}
     retry={() => { dismissError(); void refreshSession(); }}
-    login={provider => { setBusy(true); beginSignIn(provider); }} />;
+    login={provider => { setBusy(true); rememberCloudThreadForSignIn(); beginSignIn(provider); }} />;
   return <AccountProvider key={user.id} actions={{
     user, refresh: refreshSession, logout, deleteAccount,
     link: provider => beginSignIn(provider, "link"),
@@ -869,21 +870,9 @@ function AppContent() {
     if (isCompact) setIsSidebarOpen(false);
   }, [acknowledgeSession, activeSessionId, isCompact, setActiveSessionId, setIsGitReviewOpen, setGitReviewSessionId, setIsSidebarOpen]);
 
-  const [missingLinkedChat, setMissingLinkedChat] = useState(false);
-  useEffect(() => {
-    if (!verifiedUserId || sessionHydrationStatus !== "ready") return;
-    const openLink = () => {
-      if (!location.hash.startsWith("#chat=")) return;
-      const requested = new URLSearchParams(location.hash.slice(1)).get("chat");
-      const target = sessions.find(item => item.id === requested && !item.archivedAt && isSessionPersistenceReady(item.persistenceStatus));
-      history.replaceState(history.state, "", location.pathname + location.search);
-      setMissingLinkedChat(!target);
-      if (target) handleSelectSession(target.id);
-    };
-    openLink();
-    window.addEventListener("hashchange", openLink);
-    return () => window.removeEventListener("hashchange", openLink);
-  }, [verifiedUserId, sessions, sessionHydrationStatus, handleSelectSession]);
+  const [missingLinkedChat, setMissingLinkedChat] = useCloudThreadLink(
+    verifiedUserId, sessionHydrationStatus, sessions, handleSelectSession,
+  );
 
   /**
    * Handle repository selection from RepoPicker
