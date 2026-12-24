@@ -41,7 +41,7 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
 }
 
 export function DispatchReview({ host, review, close, accepted, canSend }: {
-  host: CloudHost; review: Review; close: () => void; accepted: (ids: string[]) => void; canSend?: () => boolean;
+  host: CloudHost; review: Review; close: (accepted: string[], uncertain: string[]) => void; accepted: (ids: string[]) => void; canSend?: () => boolean;
 }) {
   const [project, setProject] = useState<HostedWorkspaceConfiguration>();
   const [tasks, setTasks] = useState(() => review.assignments ?? [
@@ -125,7 +125,7 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
       {!pending && workspaceId && <button type="button" className={button}
         onClick={() => setTasks(tasks.length === 1 ? [...tasks, ""] : tasks.slice(0, 1))}>
         {tasks.length === 1 ? "Add worker" : "Remove second worker"}</button>}
-      <button type="button" disabled={sending} className={button} onClick={close}>{pending ? "Dismiss" : "Cancel"}</button>
+      <button type="button" disabled={sending} className={button} onClick={() => close([...launched.current], pending?.map(job => job.sessionId) ?? [])}>{pending ? "Dismiss" : "Cancel"}</button>
       {!workspaceId && host.chooseProject ? <button type="button" className={button} onClick={host.chooseProject}>Choose project</button> :
         <button type="button" className={button} disabled={!project || tasks.some(t => !t.trim()) || sending}
           onClick={() => void send()}>{sending ? "Confirming submission…" : pending ? "Recheck original request" : "Start in Cloud"}</button>}

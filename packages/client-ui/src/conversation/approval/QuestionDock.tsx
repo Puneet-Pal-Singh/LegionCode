@@ -276,5 +276,9 @@ function CloudQuestion({ workerHost: host, client, projection, assignments, requ
   </div>;
   return <DispatchReview host={host} review={{ key: requestId, original: "", count: assignments.length === 2 ? 2 : 1,
     assignments, proposal: { turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId } }}
-    canSend={canRespond} close={decline} accepted={ids => void answer("Admitted workers " + ids.join(", "))} />;
+    canSend={canRespond} close={(ids, uncertain) => {
+      if (!uncertain.length) return decline();
+      void answer((ids.length ? "Admitted workers " + ids.join(", ") + ". " : "") +
+        "Unconfirmed requests " + uncertain.join(", ") + ". Check Recents before retrying. Do not start additional work.");
+    }} accepted={ids => void answer("Admitted workers " + ids.join(", "))} />;
 }
