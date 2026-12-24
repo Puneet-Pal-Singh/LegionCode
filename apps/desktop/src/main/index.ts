@@ -112,7 +112,7 @@ if (!isPrimaryInstance) app.quit();
 let providerCredentialStore: DesktopProviderCredentialStore | null = null;
 const codexSignInReads = new Map<string, ReturnType<typeof readLocalCodexSignIn>>();
 let workspaceGrantTail = Promise.resolve();
-let activeProfile: LocalProfile | undefined;
+let activeProfile: (LocalProfile & { logs?: string }) | undefined;
 let activeRenderer: number | undefined;
 let openingProfile: Promise<HostedAccountSnapshot> | undefined;
 let pendingFolder: string | undefined;
@@ -366,7 +366,7 @@ handleNativeInvoke(CANCEL_HOSTED_DRAFT, (_event, value) => {
 
 handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
   if (!hostedAppServer || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
-  const directory = activeProfile?.directory;
+  const directory = activeProfile?.logs;
   try {
     const response = await hostedAppServer.request(value, (metadata) => {
       assertTrustedDesktopFrame(event);
@@ -431,7 +431,7 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
     const home = await storageHome(profile.owner).catch(() => undefined);
     if (!home) console.warn("LegionCode home unavailable. Check Storage settings.");
     await startLocalProfile(controller, home);
-    activeProfile = profile;
+    activeProfile = { ...profile, logs: home?.paths.logs };
     installMenu();
     createWindow(profile);
     parent.destroy();
@@ -791,7 +791,7 @@ handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
     throw new Error("Desktop App Server request was rejected");
   }
 
-  const directory = activeProfile?.directory;
+  const directory = activeProfile?.logs;
   try {
     const dispatch = () => {
       assertTrustedDesktopFrame(event);

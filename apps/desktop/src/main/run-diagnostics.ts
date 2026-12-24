@@ -2,7 +2,7 @@ import type { AppServerResponse } from "@legioncode/app-server/protocol";
 import { runDiagnostic } from "@legioncode/sdk";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { open, rename } from "node:fs/promises";
+import { open, realpath, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
@@ -19,6 +19,7 @@ function warn() {
 // Write inside the active private account directory. Never follow a log symlink,
 // append to another user's file, or let a slow disk block IPC responses.
 async function append(directory: string, lines: string) {
+  if (await realpath(directory) !== directory) throw new Error("Invalid diagnostics directory");
   const path = join(directory, "runs.jsonl");
   const flags = constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   const file = await open(path, flags, 0o600);
