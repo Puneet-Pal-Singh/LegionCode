@@ -192,7 +192,9 @@ function AppContent() {
     ? user?.id
     : undefined;
   const hostedContext = useMemo(() => verifiedUserId
-    ? { userId: verifiedUserId, client: createHostedAppServerClient() }
+    ? { userId: verifiedUserId, client: createHostedAppServerClient(),
+        // Private checkout and admission can exceed the metadata client's five-second budget.
+        workers: createHostedAppServerClient({ timeoutMs: 90_000, maxResponseBytes: null }) }
     : null, [verifiedUserId]);
   const currentHostedContext = useRef(hostedContext);
   const [hostedInitialization, setHostedInitialization] = useState<{
@@ -1097,7 +1099,7 @@ function AppContent() {
         <div className="flex min-h-0 flex-1 overflow-hidden relative bg-black">
           <SetupLauncher.Provider value={settingsProject?.openSetup}>
           <CloudWorkerHost.Provider value={activeSession && hostedContext && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
-            client: hostedContext.client, owner: hostedContext.userId,
+            client: hostedContext.workers, owner: hostedContext.userId,
             source: { kind: "hosted", id: activeSession.id }, workspaceId: activeSession.workspaceId,
             sessions: sessions.flatMap(session => session.hostedWorker && !session.archivedAt ? [session.hostedWorker] : []),
             refresh: refreshSessionProjection, open: handleSelectSession,

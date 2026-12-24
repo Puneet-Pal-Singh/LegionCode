@@ -72,7 +72,7 @@ export async function launchWorker(host: CloudHost, job: CloudJob, active: () =>
   guard();
   const session = await client.createSession({
     sessionId, runId, dispatch, destination: dispatch.destination, mode: "build",
-    title: "Cloud worker " + dispatch.worker + " · " + project.repository.fullName,
+    title: "Cloud worker " + dispatch.worker,
     repository: project.repository.fullName, workspaceId: project.workspaceId,
   });
   guard();
@@ -93,9 +93,10 @@ export async function launchWorker(host: CloudHost, job: CloudJob, active: () =>
     await interruptAndAwaitTerminal({ ...hostedLifecycleClient(client, scope, identity),
       interruptTurn: request => client.interruptTurn(request) }, scope, () => undefined);
   };
+  let step = "resolve the worker model";
   const outcome = await submitConversationMessage({
     sessionId, runId, runScopeGeneration: 0, clientMessageId: requestId,
-    intentKey: requestId, intentFingerprint: JSON.stringify([requestId, prompt]), lifecycleClient,
+    intentKey: `explicit:${requestId}`, intentFingerprint: JSON.stringify([requestId, prompt]), lifecycleClient,
     isInvocationActive: active, isStopPending: () => false,
     onInactiveScopeAfterProviderResolution: () => undefined,
     onReservationCancelled: () => undefined, onAttemptAcquired: () => undefined,
@@ -114,16 +115,21 @@ export async function launchWorker(host: CloudHost, job: CloudJob, active: () =>
     },
     reserveScope: async () => {
       guard();
+      step = "reserve the worker turn";
       return scopeFor(await client.reserveTurnScope({ sessionId, runId, clientMessageId: requestId }));
     },
     dispatch: async ({ scope, attempt, config }) => {
       guard();
+      step = "confirm delivery of the assignment";
       await dispatchHostedConversationSubmission({
         client: hostedSubmissionClient(client, guard), attempt,
         request: hostedNativeRequest(config, scope, context),
       });
     },
   });
-  if (outcome.status !== "accepted") throw new Error("Confirming submission. Recheck the same request before sending new work.");
+  if (outcome.status !== "accepted") {
+    const status = outcome.status === "unconfirmed" && outcome.message.match(/HTTP [45]\d\d\b/)?.[0];
+    throw new Error(`Couldn’t ${step}${status ? " (" + status + ")" : ""}. Recheck to continue this same worker.`);
+  }
   return sessionId;
 }
