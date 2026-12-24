@@ -21,7 +21,7 @@ export function useDesktopWorkerHost(
   return enabled && location === current && source &&
     cloud.metadataClient && cloud.accountId ? {
       client: cloud.metadataClient, owner: cloud.accountId, source, workspaceId,
-      sessions: cloud.sessions.sessions.sessions,
+      sessions: cloud.sessions.sessions,
       open: (id: string) => open("cloud", { kind: "thread", id }),
       refresh: () => cloud.sessions.refreshSessions("resume"),
       chooseProject: () => open("cloud", { kind: "picker" }),
