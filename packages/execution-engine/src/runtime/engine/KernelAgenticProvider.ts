@@ -230,7 +230,7 @@ export class KernelAgenticProvider implements ProviderPort {
     this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
-    this.chat = chatAccess(taskContext.activeTask);
+    this.chat = chatAccess(taskContext.activeTask, options.input.mode === "build");
     this.requiresMutation = false;
   }
 
@@ -287,6 +287,11 @@ export class KernelAgenticProvider implements ProviderPort {
       this.stepsExecuted + 1,
       input.onThreadInputsApplied,
     );
+  }
+
+  chatRequest(name: string, args: unknown) {
+    if (this.options.maxToolCalls === 0) return;
+    return chatForm(this.chat, name, args);
   }
 
   get requestTools(): Readonly<Record<string, CoreTool>> {
@@ -933,8 +938,8 @@ export class KernelAgenticProvider implements ProviderPort {
         ? { userInput: parseNativeQuestions(toolCall.args) }
         : toolCall.toolName === "propose_cloud_work" && this.options.input.mode === "build" && this.options.maxToolCalls > 0
           ? { userInput: parseCloudProposal(toolCall.args) }
-          : this.options.maxToolCalls && Object.hasOwn(this.chat.tools, toolCall.toolName)
-            ? { userInput: chatForm(this.chat, toolCall.toolName, toolCall.args) }
+          : Object.hasOwn(this.chat.tools, toolCall.toolName)
+            ? { userInput: this.chatRequest(toolCall.toolName, toolCall.args) }
             : {}),
       itemId: ItemIdSchema.parse(toProtocolId("itm", toolCall.id)),
       content: ToolCallItemContentSchema.parse({

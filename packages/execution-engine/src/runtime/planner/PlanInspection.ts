@@ -4,7 +4,7 @@ import {
   PLAN_INSPECTION_TOOLS,
   isPlanInspectionTool,
 } from "@repo/runtime-kernel/ports";
-import type { ProviderPort } from "@repo/runtime-kernel";
+import { RuntimeKernelError, type ProviderPort } from "@repo/runtime-kernel";
 import { parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import {
   collectPlanClarifications,
@@ -83,19 +83,21 @@ export function structuredPlanProvider(
       if (step.kind === "tool_call") {
         const { toolName, input: args } = step.content;
         let userInput: typeof step.userInput;
-        if (toolName === "request_user_input") {
-          const form = UserInputRequestSchema.parse(step.userInput);
-          const expected = parseNativeQuestions(args);
-          if (!expected || JSON.stringify(form) !== JSON.stringify(expected))
-            throw new Error("Invalid Plan clarification");
-          questions.push({ itemId: step.itemId, requestId: step.content.toolCallId, form });
-          userInput = form;
+        if (toolName === "request_user_input" || toolName === "read_chat" || toolName === "wait_for_chat") {
+          const form = UserInputRequestSchema.safeParse(step.userInput);
+          const expected = toolName === "request_user_input" ? parseNativeQuestions(args) : inspector.chatRequest(toolName, args);
+          if (!form.success || !expected || JSON.stringify(form.data) !== JSON.stringify(expected))
+            throw new RuntimeKernelError("invalid_tool_input", "Invalid Plan question or chat target.");
+          // Replay verifies every settled request, including read-only chat
+          // exchanges. Neither kind is a checkout observation.
+          questions.push({ itemId: step.itemId, requestId: step.content.toolCallId, form: form.data });
+          userInput = form.data;
         } else if (step.userInput !== undefined) {
-          throw new Error("Unexpected Plan question form");
+          throw new RuntimeKernelError("invalid_tool_input", "Unexpected Plan question form.");
         } else if (isPlanInspectionTool(toolName)) {
           calls.set(step.content.toolCallId, step.content);
         } else if (toolName !== "spawn_agents") {
-          throw new Error("Tool unavailable in Plan");
+          throw new RuntimeKernelError("tool_policy_denied", "Tool unavailable in Plan.");
         }
         // Child reports inform the inspector but are never checkout evidence.
         // Only the structured answer is a user-facing assistant item.

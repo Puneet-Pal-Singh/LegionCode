@@ -13,7 +13,7 @@ const operations = {
 
 // Only the current human request can name another chat. Earlier messages,
 // repository text and tool results cannot introduce a new destination.
-export function chatAccess(messages: readonly CoreMessage[]) {
+export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean) {
   const last = [...messages].reverse().find(m => m.role === "user");
   const raw = typeof last?.content === "string" ? last.content :
     last?.content.flatMap(part => part.type === "text" ? [part.text] : []).join(" ") ?? "";
@@ -24,7 +24,7 @@ export function chatAccess(messages: readonly CoreMessage[]) {
       /\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text) && !/\b(?:do not|don't|never)\s+(?:send|read|ask|message|contact)\b/iu.test(text)) {
     tools.read_chat = operations.read_chat;
     tools.wait_for_chat = operations.wait_for_chat;
-    if (/^(?:please\s+)?(?:\/chat\s+)?(?:send|ask|message|tell|contact)\b/iu.test(text))
+    if (allowSend && /^(?:please\s+)?(?:\/chat\s+)?(?:send|ask|message|tell|contact)\b/iu.test(text))
       tools.send_message_to_chat = operations.send_message_to_chat;
   }
   return { tools, text };
