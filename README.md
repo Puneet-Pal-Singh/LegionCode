@@ -68,6 +68,10 @@ Choose **Rename** from the chat title or sidebar menu, or focus a title and pres
 
 **Mark as unread** adds a reminder on this device until you open the chat or mark it read. On Web, **Open in new window** uses the same private link as **Share**. The link requires access to the original account.
 
+In a GitHub project, ask the agent to attach a pull request by number. After approval, LegionCode verifies the PR and saves a link with the turn. The link stays visible when you collapse the activity. You can also ask the agent to update a PR or merge a reviewed head commit. Each action requires a separate approval and GitHub access for the selected repository. If the head changes, review the new commit before merging.
+
+On Desktop and Web, expand a tool call and choose **Show raw tool call output** to inspect or copy its saved JSON. The inspector shows selected arguments and the recorded result. It flags truncated output and masks common credentials.
+
 For local command permissions, select **This computer** and open **Settings → Terminal → Local command access**. Open **Settings → Cloud projects** to manage repositories, starting branches and environments. Use **Settings → Cloud computer** to check the connection and see which tools and files are available during a run.
 
 To reuse project setup, open **Cloud** in the location menu below the new chat composer. On Desktop, check the project name above the environments. If the local folder has no unique match, Desktop uses the last selected Cloud project or asks you to choose one.

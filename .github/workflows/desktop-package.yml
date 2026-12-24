@@ -53,7 +53,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build runtime dependency artifacts
-        run: pnpm exec turbo run build --filter=@legioncode/execution-engine
+        run: pnpm --filter @legioncode/desktop build:runtime
 
       - name: Check Desktop types
         run: pnpm --filter @legioncode/desktop check-types

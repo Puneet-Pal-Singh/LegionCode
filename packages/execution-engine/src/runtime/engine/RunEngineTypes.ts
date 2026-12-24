@@ -83,6 +83,7 @@ export interface RunEngineDependencies {
   gitSnapshots?: RuntimeGitSnapshotPort;
   /** Issued by the checkout owner. An ordinary file lease cannot run Bash. */
   ownsNativeCommands?: boolean;
+  pullRequests?: import("../tools/PullRequestTools.js").PullRequestPort;
   createTurnArtifactPort?: (input: {
     readonly run: Run;
     readonly turnId: TurnId;

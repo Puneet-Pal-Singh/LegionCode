@@ -1,3 +1,4 @@
+import { type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import type { DesktopBrowserHost } from "./desktop-browser-host";
 import { createMcpHost } from "./mcp/runtime";
 import type { ServerStore } from "./mcp/store";
@@ -91,6 +92,7 @@ export class LocalAppServerSupervisor {
     private readonly runtimeCredentialReferences?: RuntimeCredentialReferencePort,
     private readonly mcp?: ServerStore,
     private readonly browser?: DesktopBrowserHost,
+    private readonly pullRequests?: PullRequestPort,
   ) {}
 
   // Timed-out deliveries still occupy a slot until their resolver settles.
@@ -171,7 +173,7 @@ export class LocalAppServerSupervisor {
       () => this.checkChildLiveness(child),
       LIVENESS_CHECK_MS,
     );
-    const host = this.mcp ? createMcpHost(this.mcp, message => child.postMessage(message), this.browser) : undefined;
+    const host = this.mcp ? createMcpHost(this.mcp, message => child.postMessage(message), this.browser, this.pullRequests) : undefined;
     this.mcpHost = host;
     child.once("exit", () => host?.close());
     child.on("message", (message) => {

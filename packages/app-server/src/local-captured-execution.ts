@@ -1,5 +1,6 @@
 import { LocalMcpWorker, loadLocalMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
-import { LocalWebSearchWorker } from "@legioncode/execution-engine/runtime/desktop/LocalWebSearchWorker";
+import { pullRequestCapabilities, pullRequestTools, type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
+import { LocalIntegrationWorker } from "@legioncode/execution-engine/runtime/desktop/LocalIntegrationWorker";
 import type { WebSearchPort } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
@@ -66,6 +67,7 @@ export interface LocalCapturedReservedLease {
 
 export interface LocalCapturedExecutionOptions {
   readonly mcp?: LocalMcpPort;
+  readonly pullRequests?: PullRequestPort;
   readonly webSearch?: WebSearchPort;
   readonly persistence: Pick<
     LocalPersistence,
@@ -310,19 +312,29 @@ export function createLocalCapturedExecutionCapability(
           () => assertMutationReady(attempt), activeSignal, selection,
         ) : undefined;
         const discovery = lookup.kind !== "empty";
-        const search = options.webSearch ? new LocalWebSearchWorker(
+        const port = options.pullRequests;
+        const identity = binding.workspace.repositoryIdentity?.toLowerCase();
+        const pullRequests: PullRequestPort | undefined = port && identity?.startsWith("github.com/")
+          ? async (command, signal) => {
+              if (identity !== `github.com/${command.owner}/${command.repo}`.toLowerCase())
+                throw new Error("Pull request outside the granted repository");
+              await assertActive();
+              return port(command, signal);
+            }
+          : undefined;
+        const integrations = options.webSearch || pullRequests ? new LocalIntegrationWorker(
           { admission, toolAuthorization, lifecycleEvents: options.persistence.lifecycleEvents },
-          () => assertMutationReady(attempt), activeSignal, options.webSearch,
+          () => assertMutationReady(attempt), activeSignal, options.webSearch, pullRequests,
         ) : undefined;
         const availableToolIds = [
-          ...builtins, ...(mcp ? ["mcp_call"] as const : []),
-          ...(discovery ? ["tool_discover"] as const : []), ...(search ? ["web_search"] as const : []),
+          ...builtins, ...(pullRequests ? pullRequestTools.map(t => t.id) : []), ...(mcp ? ["mcp_call"] as const : []),
+          ...(discovery ? ["tool_discover"] as const : []), ...(options.webSearch ? ["web_search"] as const : []),
         ] as const;
         const backendCapabilities = [
-          ...capabilities, ...(mcp ? ["mcp"] as const : []),
-          ...(discovery ? ["tool_discovery"] as const : []), ...(search ? ["web_search", "network"] as const : []),
+          ...capabilities, ...(pullRequests ? pullRequestCapabilities : []), ...(mcp ? ["mcp"] as const : []),
+          ...(discovery ? ["tool_discovery"] as const : []), ...(options.webSearch ? ["web_search", "network"] as const : []),
         ] as const;
-        const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : []), ...(search ? [search] : [])];
+        const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : []), ...(integrations ? [integrations] : [])];
         const sessions = new LocalCommandSessions();
         const worker: LocalQuiescentWorker = {
           // The writer lease pins this checkout throughout the turn. Reads
@@ -361,9 +373,12 @@ export function createLocalCapturedExecutionCapability(
               case "mcp_call":
                 if (!mcp) return Promise.reject(new Error("MCP is unavailable"));
                 return mcp.executeTool(tool);
+              case "github_pr_update":
+              case "github_pr_merge":
+              case "github_pr_attach":
               case "web_search":
-                if (!search) return Promise.reject(new Error("Web search unavailable"));
-                return search.executeTool(tool);
+                if (!integrations) return Promise.reject(new Error("Integration unavailable"));
+                return integrations.executeTool(tool);
               case "run_executable":
                 return sessions.start(tool, (input, ready) => executable.executeTool(input, ready));
               case "bash":

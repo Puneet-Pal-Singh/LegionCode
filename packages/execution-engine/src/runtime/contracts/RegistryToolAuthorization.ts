@@ -1,3 +1,4 @@
+import { isPullRequestTool } from "../tools/PullRequestTools.js";
 import {
   evaluatePermission,
   isRoutineWorkspaceEdit,
@@ -220,7 +221,7 @@ function resolveWorkflowFamily(
   definition: ToolDefinition,
 ): LifecycleToolFamily {
   if (definition.id === "mcp_call") return "mcp";
-  if (definition.id === "web_search") return "web";
+  if (definition.id === "web_search" || isPullRequestTool(definition.id)) return "web";
   if (definition.evidenceKinds.includes("file_edit")) return "edit";
   if (definition.evidenceKinds.includes("file_search")) return "search";
   if (definition.evidenceKinds.includes("file_read")) return "read";
@@ -341,6 +342,17 @@ function mapAskDecision(
 }
 
 function approvalQuestion(definition: ToolDefinition, input: Record<string, unknown>, prompt: string) {
+  if (isPullRequestTool(definition.id)) {
+    const { owner, repo, number, ...changes } = input;
+    const target = `${owner}/${repo}#${number}`;
+    const question = `${definition.title} for ${target} on GitHub?`;
+    if (definition.id === "github_pr_attach") return question;
+    const { body, ...fields } = changes;
+    const summary = Object.keys(fields).length ? "\n" + JSON.stringify(fields) : "";
+    const bodyText = typeof body === "string" ? "\nPR body " + JSON.stringify(body) : "";
+    const full = question + summary + bodyText;
+    return full.length <= 2000 ? full : full.slice(0, 1940) + "… (PR body preview truncated)";
+  }
   if (definition.route.plugin === "github" || definition.route.plugin === "github_cli") {
     const target = input.actionsRunId ?? input.actionsJobId ?? input.number;
     const reference = typeof target === "number" ? `#${target}` : "";
@@ -476,7 +488,8 @@ function buildPermissionRequest(
     case "network":
       return {
         domain,
-        url: definition.id === "web_search" ? WEB_SEARCH_ENDPOINT : buildNetworkUrl(input, subject),
+        url: isPullRequestTool(definition.id) ? `https://api.github.com/repos/${input.owner}/${input.repo}/pulls/${input.number}`
+          : definition.id === "web_search" ? WEB_SEARCH_ENDPOINT : buildNetworkUrl(input, subject),
         operation: "fetch",
       };
     case "git":

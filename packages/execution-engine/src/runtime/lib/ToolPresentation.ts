@@ -191,6 +191,9 @@ const TOOL_PRESENTERS: Record<
     presentGitHubPullRequestList(
       validateToolPresentationInput("github_pr_list", input),
     ),
+  github_pr_update: input => presentPullRequestAction("Update", validateToolPresentationInput("github_pr_update", input)),
+  github_pr_merge: input => presentPullRequestAction("Merge", validateToolPresentationInput("github_pr_merge", input)),
+  github_pr_attach: input => presentPullRequestAction("Attach", validateToolPresentationInput("github_pr_attach", input)),
   github_pr_get: (input) =>
     presentGitHubPullRequestGet(
       validateToolPresentationInput("github_pr_get", input),
@@ -480,6 +483,11 @@ function presentGitHubPullRequestList(
     displayText: `Loading ${state} PRs${branchSuffix}`,
     summary: `Loading ${state} pull requests${branchSuffix} from ${input.owner}/${input.repo}.`,
   };
+}
+
+function presentPullRequestAction(action: string, input: ToolPresentationInputByName["github_pr_attach"]): ToolPresentation {
+  const summary = `${action} pull request ${input.owner}/${input.repo}#${input.number}`;
+  return { description: summary, displayText: summary, summary };
 }
 
 function presentGitHubPullRequestGet(

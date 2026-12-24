@@ -1,3 +1,5 @@
+import { type PullRequestCommand } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
+import { runPullRequestAction, verifiedPullRequestResult } from "@legioncode/github-bridge";
 import { net, type Session } from "electron";
 import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
@@ -96,6 +98,22 @@ export class LocalPublicationCredentials {
       readPullRequest: (target, number, signal) =>
         read({ operation: "read-pull-request", ...target, number }, pullRequestReadSchema, signal),
     };
+  }
+
+  async pullRequest(command: PullRequestCommand, signal: AbortSignal) {
+    const scope = this.currentScope();
+    if (!scope) throw unavailable();
+    const reads = this.repositoryReads(() => scope);
+    const { accountId, repositoryId, owner, name } = await reads.inspectDestination({ owner: command.owner, name: command.repo }, signal);
+    const target = { accountId, repositoryId, owner, name };
+    if (command.action === "github_pr_attach") {
+      const pr = await reads.readPullRequest(target, command.number, signal);
+      return JSON.stringify(verifiedPullRequestResult(command, pr));
+    }
+    return this.borrow(scope, randomBytes(32).toString("hex"), target,
+      signal, async (token, credentialSignal) => JSON.stringify(await runPullRequestAction(
+        token, owner + "/" + name, command, AbortSignal.any([signal, credentialSignal]),
+      )));
   }
 
   borrow<T>(

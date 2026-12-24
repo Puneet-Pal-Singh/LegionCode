@@ -85,6 +85,8 @@ export interface WorkflowItem {
   readonly exitCode?: number;
   readonly outputTruncated?: boolean;
   readonly staged?: boolean;
+  readonly toolCallId?: string;
+  readonly toolArguments?: Readonly<Record<string, string | number>>;
   readonly integrationTarget?: string;
   readonly outputContent: string | null;
   readonly webSearchResults?: readonly WebSearchResult[];
@@ -589,6 +591,7 @@ function handleToolCallEvent(
         itemId,
         sequence: event.sequence,
         kind: "tool_call",
+        toolCallId: event.type === "tool_call.started" ? event.toolCallId : undefined,
         status: "active",
         text: readTextPayload(payload),
         detail: readDisplayDetail(payload),
@@ -836,6 +839,7 @@ type WorkflowToolDetails = Pick<
   | "exitCode"
   | "outputTruncated"
   | "staged"
+  | "toolArguments"
   | "integrationTarget"
   | "outputContent"
   | "diffPreview"
@@ -880,6 +884,17 @@ function readToolDetails(
     : Number.isSafeInteger(actionsId) ? " · " + String(actionsId) : "";
   return {
     toolName,
+    // Never project arbitrary arguments, PR bodies or credential-bearing transport data.
+    toolArguments: repo.length === 2 && input ? {
+      owner: String(input.owner), repo: String(input.repo),
+      ...(Number.isSafeInteger(issue) ? { number: Number(issue) } : {}),
+      ...(Number.isSafeInteger(actionsId) ? { actionsId: Number(actionsId) } : {}),
+      ...(typeof input.expectedHeadSha === "string" && /^[a-f0-9]{40}$/i.test(input.expectedHeadSha)
+        ? { expectedHeadSha: input.expectedHeadSha } : {}),
+      ...(input.mergeMethod === "merge" || input.mergeMethod === "rebase" || input.mergeMethod === "squash"
+        ? { mergeMethod: input.mergeMethod } : {}),
+      ...(input.state === "open" || input.state === "closed" ? { state: input.state } : {}),
+    } : undefined,
     integrationTarget: repo.length === 2 ? repo.join("/") + reference : undefined,
     staged: toolName === "git_diff" && typeof input?.staged === "boolean" ? input.staged : undefined,
     filePath:
@@ -919,6 +934,7 @@ function mergeToolDetails(
     exitCode: next.exitCode ?? current.exitCode,
     outputTruncated: next.outputTruncated || current.outputTruncated,
     staged: next.staged ?? current.staged,
+    toolArguments: next.toolArguments ?? current.toolArguments,
     integrationTarget: next.integrationTarget ?? current.integrationTarget,
     outputContent: next.outputContent ?? current.outputContent,
     diffPreview: next.diffPreview ?? current.diffPreview,

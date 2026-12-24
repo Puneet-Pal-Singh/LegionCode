@@ -232,6 +232,7 @@ async function prepareOwnedRuntimeResources(
     const dependencies = buildRuntimeDependencies(ctx, env, payload, {
       strict: true,
       issuedTaskCheckout: claimedCheckout,
+      pullRequestRepository: session.repository,
       nativeProviderCredentials: nativeCredentials,
     });
     const prepared = await prepareCloudCheckout(env, {

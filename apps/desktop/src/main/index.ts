@@ -125,6 +125,10 @@ const localAppServer = new LocalAppServerSupervisor(
   },
   mcp,
   browser,
+  async (command, signal) => {
+    if (!hostedAccount || isQuitting || shutdownPromise) throw new Error("Hosted account unavailable");
+    return new LocalPublicationCredentials(hostedAccount).pullRequest(command, signal);
+  },
 );
 const terminals = new DesktopTerminalTransport((request, port) => {
   const kind = request.agent;
