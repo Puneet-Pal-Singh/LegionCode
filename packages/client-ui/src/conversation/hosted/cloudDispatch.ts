@@ -35,18 +35,19 @@ export function cloudRequest(text: string): 1 | 2 | null {
     !/^(?:please )?(?:move|send) (?:this(?: task| chat| conversation)?|it) to (?:the )?cloud[.!]?$/iu.test(value) ? 1 : null;
 }
 
-export function planWorkers(host: CloudHost, project: HostedWorkspaceConfiguration, instructions: string[]) {
+export type Proposal = Pick<Dispatch, "turnId" | "attemptId" | "proposalId">;
+export function planWorkers(host: CloudHost, project: HostedWorkspaceConfiguration, instructions: string[], proposal?: Proposal) {
   if (project.workspaceId !== host.workspaceId || !instructions.length || instructions.length > 2 ||
     instructions.some(text => !text.trim()) || new Set(instructions.map(text => text.trim())).size !== instructions.length) {
     throw new Error("Confirm the project and give each worker its own assignment.");
   }
   const destination = cloudDestination(project);
-  const turnId = createTurnId();
-  const attemptId = createRunAttemptId();
+  const turnId = proposal?.turnId ?? createTurnId();
+  const attemptId = proposal?.attemptId ?? createRunAttemptId();
   return instructions.map((text, index) => {
     const sessionId = crypto.randomUUID();
     const dispatch = CloudDispatchSchema.parse({
-      owner: host.owner, source: host.source, turnId, attemptId, destination,
+      owner: host.owner, source: host.source, turnId, attemptId, destination, proposalId: proposal?.proposalId,
       requestId: crypto.randomUUID(), runId: "run_" + crypto.randomUUID().replaceAll("-", ""),
       worker: index + 1, permission: "ask_always",
     });

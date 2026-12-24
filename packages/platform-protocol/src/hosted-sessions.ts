@@ -65,6 +65,7 @@ export const CloudDispatchSchema = z.object({
     z.object({ kind: z.literal("local"), id: ThreadIdSchema }).strict(),
     z.object({ kind: z.literal("hosted"), id: z.string().uuid() }).strict(),
   ]),
+  proposalId: z.string().min(1).max(160).optional(),
   turnId: TurnIdSchema,
   attemptId: RunAttemptIdSchema,
   requestId: z.string().uuid(),

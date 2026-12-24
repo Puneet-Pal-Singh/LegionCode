@@ -9,5 +9,9 @@ export const cloudDispatchMigration: SqlMigration = {
          AND cloud_dispatch ? 'requestId' AND octet_length(cloud_dispatch::text) <= 4096))`,
     `CREATE UNIQUE INDEX sessions_cloud_request
        ON sessions (user_id, (cloud_dispatch->>'requestId')) WHERE cloud_dispatch IS NOT NULL`,
+    `CREATE UNIQUE INDEX sessions_cloud_proposal_worker
+       ON sessions (user_id, (cloud_dispatch->'source'->>'id'), (cloud_dispatch->>'turnId'),
+         (cloud_dispatch->>'attemptId'), (cloud_dispatch->>'proposalId'), (cloud_dispatch->>'worker'))
+       WHERE cloud_dispatch ? 'proposalId'`,
   ],
 };
