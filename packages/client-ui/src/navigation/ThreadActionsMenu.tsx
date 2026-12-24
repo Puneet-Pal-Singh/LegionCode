@@ -1,3 +1,5 @@
+import { MenuItem } from "../MenuItem.js";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../actionStyles.js";
 import { useThreadNavigation } from "./ThreadNavigation.js";
 import { InlineThreadTitle } from "./InlineThreadTitle.js";
 import { SectionMenu, type SectionActions } from "./SectionMenu.js";
@@ -138,7 +140,7 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
     </button>
     {open && createPortal(
       <div id={menuId} ref={panel} role={isMenu ? "menu" : "dialog"} aria-label="Chat actions"
-        className="ui-surface-popover fixed z-[100] overflow-y-auto rounded-[18px]! bg-[#242424]! p-[6px]"
+        className="ui-surface-popover fixed z-[100] overflow-y-auto p-1.5"
         // Backdrop filters make the menu a containing block for its fixed submenu.
         style={sections ? { ...style, backdropFilter: "none" } : style}
         onKeyDown={event => {
@@ -169,21 +171,20 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
         }}>
         {entries.map(entry => (
           <div key={entry.label}>
-            {(entry.icon === Archive || entry.icon === Eye || entry.icon === ExternalLink) && <hr className="mx-2 my-1 border-white/10" />}
-            <button type="button" role="menuitem" aria-haspopup={entry.next === "copy" ? "menu" : undefined}
-              disabled={busy || Boolean(blocked(entry))} onClick={() => choose(entry)}
-              className="ui-popover-item min-h-[32px]! gap-2.5 rounded-[10px]! px-3! py-1! focus-visible:bg-zinc-800/70 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-600 disabled:opacity-40">
+            {(entry.icon === Archive || entry.icon === Eye || entry.icon === ExternalLink) && <hr className="ui-muted-divider mx-2 my-1" />}
+            <MenuItem aria-haspopup={entry.next === "copy" ? "menu" : undefined}
+              disabled={busy || Boolean(blocked(entry))} onClick={() => choose(entry)}>
               <entry.icon size={16} className="shrink-0" aria-hidden />
               <span className="flex-1">{entry.label}</span>
               {entry.shortcut && <kbd className="font-sans text-xs text-zinc-400">{entry.shortcut}</kbd>}
               {entry.next === "copy" && <ChevronRight size={14} className="text-zinc-400" aria-hidden />}
-            </button>
+            </MenuItem>
             {entry.icon === Eye && sections && <>
               <SectionMenu menu={sections} close={close} />
             </>}
           </div>
         ))}
-        {!isMenu && <form className="space-y-2 p-[6px]" onSubmit={event => {
+        {!isMenu && <form className="space-y-3 p-2" onSubmit={event => {
           event.preventDefault();
           if (page === "archive" && archive) void perform(archive);
           if (page === "unpin" && togglePin) void perform(togglePin);
@@ -194,9 +195,9 @@ export function ThreadActionsMenu({ title, actions, sidebar = false, share = fal
             {page === "share" ? "Share private link" : page === "archive" ? "Archive this chat?" : "Unpin this chat?"}
           </p>
           {page === "share" && <p className="text-xs leading-snug text-zinc-400">Only someone already signed in to this account can open the link.</p>}
-          <div className="flex justify-end gap-1.5 pt-0.5">
-            <button type="button" className="min-h-[30px] rounded-[6px] px-2.5 text-zinc-300 hover:bg-zinc-800/70" onClick={() => { close(); trigger.current?.focus(); }}>Cancel</button>
-            <button type="submit" className="inline-flex min-h-[30px] items-center gap-1.5 rounded-[6px] bg-zinc-100 px-2.5 font-medium text-zinc-900 hover:bg-white disabled:opacity-40"
+          <div className="flex justify-end gap-2">
+            <button type="button" className={SECONDARY_BUTTON} onClick={() => { close(); trigger.current?.focus(); }}>Cancel</button>
+            <button type="submit" className={PRIMARY_BUTTON}
               disabled={busy || (page !== "share" && Boolean(organizeUnavailable))}>
               {page === "share" && <Copy size={14} aria-hidden />}
               {page === "share" ? "Copy link" : page === "archive" ? "Archive" : "Unpin"}

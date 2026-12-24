@@ -729,7 +729,7 @@ function ThreadSidebarRow({
               role="dialog"
               aria-label={`${item.title} details`}
               tabIndex={-1}
-              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-[360px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl border border-white/10 bg-[#262626] p-4 text-zinc-200 shadow-xl shadow-black/30 outline-none"
+              className="group/details fixed z-[120] max-h-[calc(100dvh-16px)] w-[360px] max-w-[calc(100vw-16px)] overflow-y-auto ui-surface-popover p-4 outline-none"
               onMouseEnter={keepPreviewOpen}
               onMouseLeave={handlePreviewMouseLeave}
               onFocusCapture={keepPreviewOpen}
@@ -760,7 +760,7 @@ function ThreadSidebarRow({
               <p dir="auto" className="mt-2 line-clamp-2 break-words text-sm leading-6 text-zinc-400">
                 {reply ?? [STATUS_VISUALS[outcome]?.label ?? "Last updated", relativeTime].join(" · ")}
               </p>
-              <div className="-mx-4 mt-3 space-y-2.5 border-t border-white/10 px-4 pt-3 text-sm text-zinc-400">
+              <div className="-mx-4 mt-3 space-y-2.5 border-t ui-muted-divider px-4 pt-3 text-sm text-zinc-400">
                 <div className="flex min-w-0 items-center gap-2">
                   <Folder size={16} aria-hidden className="shrink-0" />
                   <span className="min-w-0 break-words">{workspaceLabel}</span>

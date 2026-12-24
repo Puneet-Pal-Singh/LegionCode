@@ -35,7 +35,7 @@ export function InlineThreadTitle({ title, save, finish, sidebar }: {
 
   return <span className={sidebar ? "block min-w-0 flex-1" : "block w-[clamp(12rem,28vw,30rem)] max-w-full"}>
     <input ref={input} aria-label="Chat title" dir="auto" defaultValue={title} maxLength={80}
-      className="h-[33px] w-full min-w-0 rounded-[10px] bg-white/10 px-2.5 text-zinc-100 outline-none ring-1 ring-inset ring-sky-500 read-only:opacity-60"
+      className="ui-input h-[33px] w-full min-w-0 px-2.5 read-only:opacity-60"
       readOnly={pending} aria-busy={pending} aria-invalid={Boolean(error)}
       onBlur={() => void commit(false)}
       onKeyDown={event => {

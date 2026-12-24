@@ -128,19 +128,18 @@ export function ThreadSearchDialog({
         const rect = event.currentTarget.getBoundingClientRect();
         if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dismiss();
       }}
-      className="fixed inset-0 m-auto resize overflow-hidden rounded-[16px] border border-white/15 p-0 text-zinc-300 shadow-2xl backdrop-blur-xl backdrop:bg-black/25"
+      className="fixed inset-0 m-auto resize overflow-hidden ui-surface-modal p-0"
       style={{
         width: desktop ? 920 : 768, height: desktop ? 604 : 504,
         maxWidth: "calc(100vw - 24px)", maxHeight: "calc(100dvh - 32px)",
         minWidth: "min(340px, 90vw)", minHeight: "min(240px, 75dvh)",
-        background: desktop ? "color-mix(in srgb, var(--lc-color-surface) 93%, transparent)" : "color-mix(in srgb, var(--lc-color-background) 88%, transparent)",
       }}>
       <div className="flex h-full flex-col">
         <input ref={input} role="combobox" aria-autocomplete="list" aria-controls={id} aria-expanded
           aria-activedescendant={active >= 0 ? optionId(active) : undefined} autoComplete="off" spellCheck={false}
           aria-label={placeholder} placeholder={placeholder} value={value} onKeyDown={navigate}
           onChange={event => { setValue(event.target.value); setCursor(0); }}
-          className="w-full shrink-0 border-b border-white/15 bg-transparent px-[16px] text-base text-zinc-100 outline-none placeholder:text-zinc-400"
+          className="w-full shrink-0 border-b ui-muted-divider bg-transparent px-[16px] text-base text-zinc-100 outline-none placeholder:text-zinc-400"
           style={{ height: desktop ? 58 : 50 }} />
         <div id={id} ref={list} role="listbox" aria-label="Search results" className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-[5px]">
           {groups.map(group => (
@@ -151,7 +150,7 @@ export function ThreadSearchDialog({
                 return (
                   <div role="option" aria-selected={index === active} key={index} id={optionId(index)}
                     onMouseMove={() => setCursor(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(results[index]!)}
-                    className="flex h-[36px] cursor-pointer items-center gap-[10px] rounded-[9px] px-[12px] text-[length:var(--lc-text-body)] aria-selected:bg-white/10 aria-selected:text-white">
+                    className="ui-popover-item cursor-pointer gap-2.5 aria-selected:bg-zinc-800/70">
                     <span className="grid w-[16px] shrink-0 place-items-center">{row.unread
                       ? <span aria-label="Unread" className="size-[8px] rounded-full bg-sky-500" />
                       : <Icon size={16} aria-hidden />}</span>
@@ -168,7 +167,7 @@ export function ThreadSearchDialog({
               filter === "Chats" && model.status === "error" ? model.error || "Could not load chats" : query ? "No matches" : "No results yet"}
           </p>}
         </div>
-        <div role="group" aria-label="Search in" className="mx-[5px] flex shrink-0 gap-1 overflow-x-auto border-t border-white/15 py-[4px] pr-3">
+        <div role="group" aria-label="Search in" className="mx-[5px] flex shrink-0 gap-1 overflow-x-auto border-t ui-muted-divider py-[4px] pr-3">
           {filters.map(name => (
             <button key={name} type="button" aria-pressed={name === filter}
               onClick={() => { setFilter(name); setCursor(0); input.current?.focus(); }}

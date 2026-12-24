@@ -1,6 +1,7 @@
 import { Folders, Plus } from "lucide-react";
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
+import { MenuItem } from "../MenuItem.js";
 import { cn } from "../classnames.js";
 import { FileChangesIcon } from "./FileChangesIcon.js";
 
@@ -50,44 +51,18 @@ export function WorkspaceAddMenu({
         <div
           role="menu"
           className={cn(
-            "absolute top-full z-[90] mt-1.5 w-44 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl",
+            "ui-surface-popover absolute top-full z-[90] mt-1.5 w-44 p-1.5",
             align === "left" ? "left-0" : "right-0",
           )}
         >
-          <MenuItem
-            label="Files"
-            icon={<Folders size={16} />}
-            onClick={runAndClose(onOpenFiles)}
-          />
-          <MenuItem
-            label="File changes"
-            icon={<FileChangesIcon size={16} />}
-            onClick={runAndClose(onOpenChanges)}
-          />
+          <MenuItem onClick={runAndClose(onOpenFiles)}>
+            <Folders size={16} />Files
+          </MenuItem>
+          <MenuItem onClick={runAndClose(onOpenChanges)}>
+            <FileChangesIcon size={16} />File changes
+          </MenuItem>
         </div>
       ) : null}
     </div>
-  );
-}
-
-function MenuItem({
-  label,
-  icon,
-  onClick,
-}: {
-  label: string;
-  icon: ReactNode;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      onClick={onClick}
-      className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm text-zinc-300 transition-colors hover:bg-zinc-900 hover:text-white"
-    >
-      {icon}
-      {label}
-    </button>
   );
 }

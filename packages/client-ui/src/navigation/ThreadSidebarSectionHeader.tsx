@@ -1,3 +1,4 @@
+import { MenuItem } from "../MenuItem.js";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, ChevronRight, Ellipsis, SquarePen } from "lucide-react";
@@ -49,12 +50,12 @@ function HeaderActions({ label, expanded, onToggle, onCreate, starting }: Sectio
       disabled={starting} onClick={onCreate}><SquarePen size={15} strokeWidth={1.65} /></button>}
     {open && createPortal(<div ref={panel} role="dialog" aria-label={`${label} section actions`} style={style}
       className="ui-surface-popover fixed z-[100] overflow-y-auto p-1.5">
-      {onCreate && <button type="button" className="ui-popover-item" disabled={starting}
-        onClick={() => { setOpen(false); onCreate(); }}><SquarePen size={15} />New chat</button>}
-      <button type="button" className="ui-popover-item"
+      {onCreate && <MenuItem role="button" disabled={starting}
+        onClick={() => { setOpen(false); onCreate(); }}><SquarePen size={15} />New chat</MenuItem>}
+      <MenuItem role="button"
         onClick={() => { setOpen(false); trigger.current?.focus(); onToggle(); }}>
         <ToggleIcon size={15} />{expanded ? "Collapse section" : "Expand section"}
-      </button>
+      </MenuItem>
     </div>, document.body)}
   </>;
 }
