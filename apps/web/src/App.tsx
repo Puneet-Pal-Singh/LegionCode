@@ -502,13 +502,21 @@ function AppContent() {
     (
       sessionId: string,
       id: InitialPromptSubmissionId,
-      status: InitialPromptSubmissionStatus,
+      status: InitialPromptSubmissionStatus | "stopped",
     ) => {
       const current = initialPromptSubmissionsRef.current[sessionId];
-      if (current?.id !== id || current.status !== "submitting") return;
+      if (current?.id !== id || (current.status !== "submitting" &&
+          !(current.status === "queued" && status === "stopped"))) return;
+      if (status === "stopped") {
+        // Keep the saved task and exact prompt for an explicit retry. A
+        // reservation may already exist, so keep its client ID as well.
+        retireSubmissionIntent(sessionId, `client_msg_${id}`);
+      }
       updateInitialPromptSubmissions((submissions) => ({
         ...submissions,
-        [sessionId]: { ...current, status },
+        [sessionId]: status === "stopped"
+          ? { ...current, status: "failed", stoppedBeforeSend: true }
+          : { ...current, status },
       }));
     },
     [updateInitialPromptSubmissions],
@@ -532,7 +540,7 @@ function AppContent() {
       if (current?.id !== id || current.status !== "failed") return;
       updateInitialPromptSubmissions((submissions) => ({
         ...submissions,
-        [sessionId]: { ...current, status: "queued" },
+        [sessionId]: { ...current, status: "queued", stoppedBeforeSend: false },
       }));
     },
     [updateInitialPromptSubmissions],
@@ -1108,7 +1116,7 @@ function AppContent() {
                   activeSession.activeRunId ?? activeSession.latestRunId ?? ""
                 }
                 turnSignal={JSON.stringify([
-                  activeSession.status, activeSession.lastTerminalTurnId, activeSession.waitingForInputTurnId,
+                  activeSession.status, activeSession.lastTerminalTurnId, activeSession.waitingForInputTurnId, activeSession.updatedAt,
                 ])}
                 mode={activeSession.mode}
                 initialProductMode={setupDrafts[activeSessionId]?.productMode}
