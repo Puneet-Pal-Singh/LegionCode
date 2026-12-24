@@ -1,3 +1,4 @@
+import { useDesktopWorkerHost } from "./useDesktopCloudWorkers";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
 import {
@@ -197,6 +198,7 @@ export function DesktopHostedConversation({
   const mutationsAllowed = controller.isMutationAllowed();
   const approval = projection?.terminal || controller.recoveryRequired ? null : projection?.pendingApproval ?? null;
   const approvalVisible = Boolean(active && mutationsAllowed && controller.historyReady && !controller.loading && approval);
+  const workerHost = useDesktopWorkerHost("cloud", session.workspaceId, null, active);
   const questionVisible = active && mutationsAllowed && controller.historyReady && !controller.loading &&
     !controller.recoveryRequired && hasPendingQuestion(projection);
   const composerHidden = approvalVisible || questionVisible;
@@ -485,7 +487,7 @@ export function DesktopHostedConversation({
         canStop={mutationsAllowed && controller.canStop}
       /> : null}
       {questionVisible &&
-        <QuestionDock client={client} projection={projection}
+        <QuestionDock workerHost={workerHost} client={client} projection={projection}
           onStop={controller.canStop ? stopPendingTurn : undefined}
           canRespond={() => current.current.active && current.current.scopeKey === scopeKey &&
             current.current.controller.isMutationAllowed()} />}

@@ -1,3 +1,4 @@
+import { useDesktopWorkerHost } from "./useDesktopCloudWorkers";
 import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
@@ -222,6 +223,7 @@ function SelectedConversation({
   const isApprovalVisible = Boolean(
     active && execution.available && admission && projection && pendingApproval,
   );
+  const workerHost = useDesktopWorkerHost("local", thread.workspaceId, thread.id, active);
   const questionVisible = active && execution.available && !conversation.loading &&
     !conversation.hasNewerPages && hasPendingQuestion(projection);
   const composerHidden = isApprovalVisible || questionVisible;
@@ -411,7 +413,7 @@ function SelectedConversation({
             />
           ) : null}
           {questionVisible &&
-            <QuestionDock client={client} projection={projection}
+            <QuestionDock workerHost={workerHost} client={client} projection={projection}
               onStop={conversation.canStop ? conversation.stop : undefined}
               canRespond={() => active && !conversation.interrupting && !conversation.hasNewerPages} />}
           <div hidden={composerHidden}>

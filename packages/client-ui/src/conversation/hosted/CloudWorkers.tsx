@@ -2,13 +2,15 @@ import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { Cloud, ArrowUpRight, ChevronDown } from "lucide-react";
 import { cloudDestination } from "@legioncode/sdk";
 import type { HostedSession, HostedWorkspaceConfiguration } from "@repo/platform-protocol";
-import { cloudRequest, launchWorker, planWorkers, type CloudHost, type CloudJob } from "./cloudDispatch.js";
+import { cloudRequest, launchWorker, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
+import { CloudWorkerDelivery } from "./CloudWorkerDelivery.js";
+import { CloudWorkerFollowup } from "./CloudWorkerFollowup.js";
 import { useCloudWorkerEvidence } from "./useCloudWorkerEvidence.js";
 
 export const CloudWorkerHost = createContext<CloudHost | null>(null);
 const box = "mb-2 rounded-2xl border border-white/10 bg-zinc-900 p-3 text-left text-sm text-zinc-100";
 const button = "rounded-full border border-white/15 px-3 py-1 text-xs hover:bg-white/10 disabled:opacity-50";
-type Review = { key: string; original: string; count: 1 | 2 };
+type Review = { key: string; original: string; count: 1 | 2; assignments?: string[]; proposal?: Proposal };
 
 export function useCloudWorkers(input: string, write: (text: string) => void, binding?: CloudHost | null) {
   const context = useContext(CloudWorkerHost);
@@ -38,17 +40,18 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
   };
 }
 
-function DispatchReview({ host, review, close, accepted }: {
-  host: CloudHost; review: Review; close: () => void; accepted: () => void;
+export function DispatchReview({ host, review, close, accepted, canSend }: {
+  host: CloudHost; review: Review; close: () => void; accepted: (ids: string[]) => void; canSend?: () => boolean;
 }) {
   const [project, setProject] = useState<HostedWorkspaceConfiguration>();
-  const [tasks, setTasks] = useState(() => [
+  const [tasks, setTasks] = useState(() => review.assignments ?? [
     review.original.replace(/^\/cloud\s*/iu, "").trim(),
     ...(review.count === 2 ? [""] : []),
   ]);
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
   const [pending, setPending] = useState<CloudJob[]>();
+  const launched = useRef(new Set<string>());
   const locked = useRef(false);
   const mounted = useRef(false);
   const { client, workspaceId } = host;
@@ -71,23 +74,25 @@ function DispatchReview({ host, review, close, accepted }: {
   const target = project && cloudDestination(project);
   const environment = project?.catalog?.environments.find(entry => entry.id === target?.environmentId);
   const send = async () => {
-    if (!project || locked.current) return;
+    if (!project || locked.current || (canSend && !canSend())) return;
     locked.current = true;
     setSending(true);
     setError("");
     try {
-      const jobs = pending ?? planWorkers(host, project, tasks);
+      const jobs = pending ?? planWorkers(host, project, tasks, review.proposal);
       setPending(jobs);
       const results = await Promise.allSettled(jobs.map(async job => {
         try {
-          return await launchWorker(host, job, () => mounted.current);
+          const id = await launchWorker(host, job, () => mounted.current && (!canSend || canSend()));
+          launched.current.add(id);
+          return id;
         } finally {
           if (mounted.current) await host.refresh(job.sessionId).catch(() => undefined);
         }
       }));
       if (!mounted.current) return;
       const failed = jobs.filter((_, i) => results[i]?.status === "rejected");
-      if (!failed.length) return accepted();
+      if (!failed.length) return accepted([...launched.current]);
       setPending(failed);
       const first = results.find(result => result.status === "rejected");
       setError("Worker " + failed.map(job => job.dispatch.worker).join(", ") + " · " +
@@ -162,8 +167,10 @@ function WorkerCard({ host, session }: { host: CloudHost; session: HostedSession
         <ol>{evidence.history.map((line, i) => <li key={i}>{line}</li>)}</ol>
         <button type="button" className={button} onClick={() => { evidence.refresh(); void host.refresh(session.id); }}>Refresh</button>
       </details>
-      {!evidence.stop && <button type="button" className={button} onClick={() => host.open(session.id)}>
-        {complete ? "Continue" : session.status === "waiting_for_approval" ? "Review request" : "Review in chat"}</button>}
+      <CloudWorkerDelivery host={host} session={session} />
+      {!complete && !evidence.stop && <button type="button" className={button} onClick={() => host.open(session.id)}>
+        {session.status === "waiting_for_approval" ? "Review request" : "Review in chat"}</button>}
     </div>}
+    <div hidden={!show}><CloudWorkerFollowup host={host} session={session} /></div>
   </section>;
 }
