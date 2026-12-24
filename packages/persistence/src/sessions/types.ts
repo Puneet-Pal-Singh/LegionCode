@@ -3,7 +3,7 @@ import {
   type ChatTitleSource,
   type JsonValue,
 } from "@repo/shared-types";
-import type { ActivityContext, TurnId } from "@repo/platform-protocol";
+import type { ActivityContext, HostedSession, TurnId } from "@repo/platform-protocol";
 
 export const TASK_STATUSES = ["active", "archived"] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
@@ -66,6 +66,7 @@ export interface TaskRecord {
 }
 
 export interface SessionRecord {
+  dispatch?: HostedSession["dispatch"];
   id: string;
   userId: string;
   workspaceId: string | null;
@@ -112,6 +113,7 @@ export interface TranscriptMessageRecord {
 }
 
 export interface EnsureTranscriptSessionInput {
+  dispatch?: HostedSession["dispatch"];
   sessionId: string;
   userId: string;
   workspaceId?: string | null;
