@@ -2,6 +2,7 @@ import type {
   EventId,
   ItemId,
   JsonRecord,
+  ObservedDelegation,
   LifecycleEventType,
   Run,
   RunAttemptId,
@@ -54,6 +55,12 @@ export interface ContextAssemblyPort {
 
 export interface ProviderPort {
   generateNext(input: ProviderCallInput): Promise<ProviderStep>;
+  /** Provider-only inference. Never dispatch this call to a workspace worker. */
+  spawnAgents?(
+    input: ProviderCallInput,
+    call: ToolCallItemContent,
+    observe: (event: ObservedDelegation) => Promise<void>,
+  ): Promise<JsonRecord>;
   enqueueThreadInput?(input: AcceptedThreadInput): void;
   /** The next step drains an admitted call without requesting a model. */
   hasQueuedToolCalls?(): boolean;

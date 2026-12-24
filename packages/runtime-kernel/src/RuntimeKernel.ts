@@ -6,6 +6,7 @@ import { DelegatedTurnCoordinator, type DelegatedExecutionDependencies } from ".
 import { omitsReadOnlyArtifacts } from "./ReadOnlyArtifactPolicy.js";
 import {
   ItemIdSchema,
+  ObservedDelegationSchema,
   RunAttemptIdSchema,
   RunSchema,
   TurnSchema,
@@ -870,6 +871,18 @@ export class RuntimeKernel {
         const toolCallId = step.content.toolCallId;
         const output = await prepared.questions.ask(step.itemId, toolCallId, step.userInput);
         toolResults.push({ toolCallId, output });
+        continue;
+      }
+      if (step.content.toolName === "spawn_agents") {
+        const { provider } = this.requireNativePorts();
+        if (!provider.spawnAgents) {
+          throw new RuntimeKernelError("tool_policy_denied", "Provider delegation is unavailable.");
+        }
+        const output = await provider.spawnAgents(providerInput, step.content, event =>
+          prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse(event)),
+        );
+        prepared.executionSignal.throwIfAborted();
+        toolResults.push({ toolCallId: step.content.toolCallId, output });
         continue;
       }
       const toolScope = workspace ?? prepared.folderReadScope;
