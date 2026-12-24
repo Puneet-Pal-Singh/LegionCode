@@ -114,6 +114,11 @@ export function composeHostedSessionMetadata(
         if (!authorized) throw new AppServerOperationError(404, "not_found", "Workspace not found", "CLOUD_DESTINATION_WORKSPACE");
       }
       const dispatch = params.dispatch;
+      const lookup = (id: string) => withTranscriptRepository(env, async repository =>
+        (await repository.listSessions(userId, id)).sessions.find(session => session.id === id));
+      if (!dispatch && (await lookup(params.sessionId))?.dispatch) {
+        throw new AppServerOperationError(409, "conflict", "Open the existing Cloud worker to continue.");
+      }
       if (dispatch) {
         if (dispatch.owner !== userId || !params.workspaceId || !params.repository ||
             dispatch.runId !== params.runId || params.mode !== "build" ||
@@ -121,8 +126,6 @@ export function composeHostedSessionMetadata(
           throw new AppServerOperationError(409, "conflict", "Review the Cloud account and destination again.");
         }
         const { source } = dispatch;
-        const lookup = (id: string) => withTranscriptRepository(env, async repository =>
-          (await repository.listSessions(userId, id)).sessions.find(session => session.id === id));
         // Local thread IDs are correlation data only. They grant no hosted or device access.
         if (source.kind === "hosted") {
           const parent = await lookup(source.id);
