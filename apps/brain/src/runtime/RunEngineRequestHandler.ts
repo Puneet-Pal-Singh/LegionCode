@@ -330,9 +330,14 @@ export class RunEngineRequestHandler {
     if (this.env.ENVIRONMENT === "development" && new URL(request.url).searchParams.get("diagnostics") === "1") {
       const identity = this.turnRuntimeIdentities.get(input.value.turnId);
       const diagnostic = RuntimeDiagnosticSchema.safeParse(await this.ctx.storage.get("failure:" + input.value.turnId));
-      if (identity && diagnostic.success && diagnostic.data.turnId === identity.turnId &&
-          diagnostic.data.runAttemptId === identity.runAttemptId) {
-        return runEngineJsonResponse(request, this.env, { ...replay, diagnostic: diagnostic.data });
+      if (identity) {
+        const runCache = replay.nextSequence === null
+          ? await new RunEventRepository(this.createRuntimeState()).inspectSize(identity.runId) : undefined;
+        return runEngineJsonResponse(request, this.env, {
+          ...replay, runCache,
+          diagnostic: diagnostic.success && diagnostic.data.turnId === identity.turnId &&
+            diagnostic.data.runAttemptId === identity.runAttemptId ? diagnostic.data : undefined,
+        });
       }
     }
     return runEngineJsonResponse(request, this.env, replay);

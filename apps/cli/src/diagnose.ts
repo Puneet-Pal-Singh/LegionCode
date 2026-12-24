@@ -55,7 +55,14 @@ export async function diagnose(client: AppServerClient, scope: ConversationScope
         "reasoningTokens" in row && row.reasoningTokens != null && row.reasoningTokens + " reasoning tokens",
       ].filter(Boolean).join(" "));
     }
-    if (page.nextSequence === null) break;
+    if (page.nextSequence === null) {
+      if (page.runCache) {
+        const { legacyJsonBytes, fullPages, tailUnits } = page.runCache;
+        console.log(json ? JSON.stringify({ type: "run_cache", legacyJsonBytes, fullPages, tailUnits })
+          : `Run cache · ${fullPages} full pages · ${tailUnits} trailing UTF-16 units · ${legacyJsonBytes} legacy JSON bytes`);
+      }
+      break;
+    }
   }
   if (diagnostic) {
     const { at, phase, cause } = diagnostic;

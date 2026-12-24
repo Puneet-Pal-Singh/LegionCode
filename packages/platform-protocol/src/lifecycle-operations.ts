@@ -86,17 +86,25 @@ export const RuntimeDiagnosticSchema = z.object({
 }).strict();
 export type RuntimeDiagnostic = z.infer<typeof RuntimeDiagnosticSchema>;
 
+const RunCacheSizeSchema = z.object({
+  legacyJsonBytes: z.number().int().nonnegative(),
+  fullPages: z.number().int().nonnegative(),
+  tailUnits: z.number().int().nonnegative(),
+}).strict();
+
 export const ReplayLifecycleEventsResponseSchema = z.object({
   events: z.array(LifecycleEventSchema),
   nextSequence: EventSequenceSchema.nullable(),
   recovery: NativeExecutionRecoveryProjectionSchema.optional(),
   diagnostic: RuntimeDiagnosticSchema.optional(),
+  runCache: RunCacheSizeSchema.optional(),
 }).strict();
 export interface ReplayLifecycleEventsResponse {
   readonly events: readonly LifecycleEvent[];
   readonly nextSequence: EventSequence | null;
   readonly recovery?: NativeExecutionRecoveryProjection;
   readonly diagnostic?: RuntimeDiagnostic;
+  readonly runCache?: z.infer<typeof RunCacheSizeSchema>;
 }
 
 export const FollowLifecycleRequestSchema = ReplayLifecycleEventsRequestSchema.omit({ limit: true, backend: true, waitForChange: true, includeDiagnostics: true })
