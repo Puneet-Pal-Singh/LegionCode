@@ -24,6 +24,7 @@ export function sidebarChatParents(
 
 export type SidebarChatBranch =
   | { kind: "parent"; count: number; expanded: boolean }
+  | { kind: "activity-parent"; last: boolean }
   | { kind: "child"; parentTitle: string; last: boolean };
 
 /** Project an already ordered, filtered list. Page whole families so an
@@ -34,6 +35,7 @@ export function sidebarChatTree(
   collapsed: ReadonlySet<string>,
   limit: number,
   orderByActivity: boolean,
+  activity?: { section: string; chats: ReadonlyMap<string, ThreadSidebarItem> },
 ) {
   const byId = new Map(items.map(item => [item.selectionId, item]));
   const children = new Map<string, ThreadSidebarItem[]>();
@@ -41,7 +43,9 @@ export function sidebarChatTree(
   let selectedRoot: ThreadSidebarItem | undefined;
   for (const item of items) {
     const id = parents?.get(item.selectionId);
-    const parent = id && !parents?.has(id) ? byId.get(id) : undefined;
+    // A running child and its completed parent can be in different sections.
+    // Borrow the parent's title only. Actions stay in each chat's own section.
+    const parent = id && !parents?.has(id) ? (activity?.chats ?? byId).get(id) : undefined;
     if (parent && parent.workspaceSelectionId === item.workspaceSelectionId) {
       const siblings = children.get(parent.selectionId);
       if (siblings) siblings.push(item);
@@ -58,10 +62,33 @@ export function sidebarChatTree(
   if (selectedRoot && !page.includes(selectedRoot)) page.splice(-1, 1, selectedRoot);
   const branches = new Map<string, SidebarChatBranch>();
   const visibleThreads: ThreadSidebarItem[] = [];
+  const headings = new Map<number, { key: string; title: string; count: number; expanded: boolean }[]>();
   for (const root of page) {
-    visibleThreads.push(root);
     const family = children.get(root.selectionId);
-    if (!family) continue;
+    if (!family) {
+      visibleThreads.push(root);
+      continue;
+    }
+    if (activity) {
+      const key = activity.section + ":" + root.selectionId;
+      const expanded = !collapsed.has(key);
+      const members = byId.has(root.selectionId) ? [root, ...family] : family;
+      // Several collapsed groups can precede the same next visible chat.
+      const offset = visibleThreads.length;
+      const before = headings.get(offset) ?? [];
+      before.push({ key, title: root.title, count: members.length, expanded });
+      headings.set(offset, before);
+      const rows = expanded ? members : members.filter(item => item.isSelected);
+      rows.forEach((item, index) => {
+        visibleThreads.push(item);
+        const last = index === rows.length - 1;
+        branches.set(item.selectionId, item === root
+          ? { kind: "activity-parent", last }
+          : { kind: "child", parentTitle: root.title, last });
+      });
+      continue;
+    }
+    visibleThreads.push(root);
     const expanded = !collapsed.has(root.selectionId);
     branches.set(root.selectionId, { kind: "parent", count: family.length, expanded });
     if (!expanded) continue;
@@ -70,5 +97,5 @@ export function sidebarChatTree(
       branches.set(child.selectionId, { kind: "child", parentTitle: root.title, last: index === family.length - 1 });
     });
   }
-  return { branches, visibleThreads, hasMore: roots.size > page.length };
+  return { branches, headings, visibleThreads, hasMore: roots.size > page.length };
 }
