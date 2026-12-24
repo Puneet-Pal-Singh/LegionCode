@@ -160,9 +160,11 @@ export class GitHubAPIClient {
     type: "all" | "owner" | "member" = "all",
     sort: "created" | "updated" | "pushed" | "full_name" = "updated",
     perPage: number = 30,
+    page: number = 1,
   ): Promise<Repository[]> {
+    if (!Number.isSafeInteger(page) || page < 1) throw new Error("Invalid repository page");
     return this.request(
-      `/user/repos?type=${type}&sort=${sort}&per_page=${perPage}`,
+      `/user/repos?type=${type}&sort=${sort}&per_page=${normalizePageSize(perPage)}&page=${page}`,
     );
   }
 

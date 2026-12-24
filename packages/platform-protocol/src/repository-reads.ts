@@ -69,6 +69,7 @@ export const RepositoryListRequestSchema = z
     type: z.enum(["all", "owner", "member"]).optional(),
     sort: z.enum(["created", "updated", "pushed", "full_name"]).optional(),
     perPage: z.number().int().positive().optional(),
+    page: z.number().int().positive().safe().optional(),
   })
   .strict();
 
