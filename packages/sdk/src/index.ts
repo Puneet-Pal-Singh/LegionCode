@@ -350,6 +350,7 @@ export {
   type WorkflowApprovalPresentation,
 } from "./workflow/approval-presentation.js";
 export {
+  chatToolLabel,
   groupToolActivity,
   isCollapsibleOperation,
   checkoutGitCommand,

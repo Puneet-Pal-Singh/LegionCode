@@ -65,7 +65,8 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const visible = useMemo(() => {
     const progress = precedingActivity && activity.filter(segment => segment.children[0]?.kind === "commentary").at(-1);
     return activity.filter(segment => segment === progress || segment.children.some(item =>
-      item.request?.state === "pending" || (item.kind === "user_input_request" && item.request?.state === "answered")));
+      !item.request?.form?.chatExchange && (item.request?.state === "pending" ||
+        (item.kind === "user_input_request" && item.request?.state === "answered"))));
   }, [activity, precedingActivity]);
   const segments = !collapsible || expanded ? activity : visible;
   const attachments = useMemo(() => {
