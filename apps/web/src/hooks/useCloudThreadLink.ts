@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { HostedSessionParamsSchema, ThreadIdSchema } from "@repo/platform-protocol";
+import { HostedSessionParamsSchema, ThreadIdSchema } from "@legioncode/sdk";
 import { isSessionPersistenceReady } from "../lib/session-persistence";
 import type { AgentSession } from "../types/session";
 import type { SessionHydrationStatus } from "./useSessionManager";

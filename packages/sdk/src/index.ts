@@ -105,6 +105,7 @@ export {
   ItemIdSchema,
   RunAttemptIdSchema,
   RunIdSchema,
+  HostedSessionParamsSchema,
   ThreadIdSchema,
   TurnIdSchema,
   TurnScopeBootstrapRequestSchema,
