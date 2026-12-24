@@ -755,6 +755,7 @@ export function useChatCore(
           intentKey,
           intentFingerprint,
           lifecycleClient,
+          readAdmission: resumeConversationScope,
           resolveProviderConfig: async () => {
             const config = await resolveProviderConfigFromApi(bootstrapScopeKey);
             if (!config) {
@@ -924,6 +925,7 @@ export function useChatCore(
                       : String(interruptError),
                 },
               );
+              throw interruptError;
             }
           },
           interruptUnconfirmedTurn: async (attempt, scope) => {
@@ -996,6 +998,8 @@ export function useChatCore(
         }
         if (ownsSettlement && settledAttempt !== null && ownsInvocationScope()) {
           setIsSubmitting(false);
+          setIsStopping(false);
+          stopRequestedRef.current = false;
           logClientEvent("chat/submit", "settled", {
             runId,
             sessionId,
@@ -1326,8 +1330,9 @@ export function useChatCore(
           });
         }
       } finally {
-        if (stopOwnsInvocation()) {
+        if (stopOwnsInvocation() && !submissionAttempt?.active) {
           setIsStopping(false);
+          stopRequestedRef.current = false;
         }
       }
     };

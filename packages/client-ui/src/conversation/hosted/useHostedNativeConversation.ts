@@ -298,6 +298,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       sessionId: identity.sessionId, runId: identity.runId, runScopeGeneration: binding.generation,
       clientMessageId: draft.id, intentKey, intentFingerprint: fingerprint,
       lifecycleClient: hostedLifecycleClient(client, undefined, identity, observeReplay),
+      readAdmission: async (sessionId, runId, signal) => {
+        const saved = await client.getTurnScope({ sessionId, runId: RunIdSchema.parse(runId) }, signal);
+        return saved && hostedConversationScope(identity, saved, context);
+      },
       resolveProviderConfig: async () => frozenDraft.configuration,
       isInvocationActive,
       onInactiveScopeAfterProviderResolution: () => undefined,
@@ -356,11 +360,13 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       if (!active(captured)) return outcome;
       const confirmed = outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission !== "unconfirmed");
       updateDelivery(captured, {
-        submitting: false,
+        submitting: false, stopping: false,
         ...(outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission === "accepted")
           ? { acceptedScope: outcome.scope ?? null } : {}),
         ...(confirmed ? { pendingDraft: null, fingerprint: null, error: null, stopping: false } : {}),
         ...(outcome.status === "cancelled" && outcome.admission === "not-dispatched" ? { optimisticDraft: null } : {}),
+        ...(outcome.status === "cancelled" && outcome.stopUnconfirmed
+          ? { error: "Message accepted. Stop is unconfirmed. Check saved status or try Stop again." } : {}),
         ...(outcome.status === "unconfirmed" ? { error: outcome.message } : {}),
       });
       if (confirmed) history.reload();
@@ -377,8 +383,11 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     if (!active(captured) || current.current !== identity || selected !== scope) return;
     if (!recoveryObserver.canInterrupt(identity, selected)) throw new Error("The selected task changed before Stop.");
     const pending = attempt.current?.owner === captured && attempt.current.attempt.active ? attempt.current.attempt : null;
-    if (pending) pending.stopRequested = true;
-    if (pending && !pending.scope) {
+    if (pending) {
+      // Let the submission owner reconcile any lost receipt and interrupt
+      // exactly that attempt. Never send a second interrupt in parallel.
+      pending.stopRequested = true;
+      pending.transportAbortController?.abort();
       updateDelivery(captured, { stopping: true });
       return;
     }

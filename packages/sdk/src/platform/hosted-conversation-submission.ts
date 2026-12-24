@@ -30,6 +30,9 @@ export async function dispatchHostedConversationSubmission(
     return await input.client.submitHostedChat(input.request, {
       signal: controller.signal,
       beforeSendHostedChatEnvelope: (serializedEnvelope) => {
+        if (attempt.stopRequested || controller.signal.aborted) {
+          throw new Error("Submission stopped before sending.");
+        }
         const frozenEnvelope = freezeSubmissionWireBody(attempt, serializedEnvelope);
         assertReservedSubmissionEnvelope(attempt, frozenEnvelope);
         attempt.dispatched = true;
