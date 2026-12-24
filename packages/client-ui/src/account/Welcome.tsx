@@ -10,8 +10,9 @@ function Download() {
     Download Desktop <ArrowUpRight size={14} /></a>;
 }
 
-export function Welcome({ desktop, busy, error, retry, login, resume }: {
+export function Welcome({ desktop, busy, error, retry, login, resume, signInOptions }: {
   desktop?: boolean;
+  signInOptions?: ReactNode;
   resume?: () => void;
   busy: boolean;
   error?: string | null;
@@ -50,6 +51,7 @@ export function Welcome({ desktop, busy, error, retry, login, resume }: {
               <FcGoogle size={20} aria-hidden="true" />
               Continue with Google
             </button>
+            {signInOptions}
             {busy && <p className="sign-in__help" role="status">Waiting for sign-in…</p>}
             {!busy && error && <p className="sign-in__help" role="alert">
               {error} <button className="sign-in__policy" onClick={retry}>Retry</button>

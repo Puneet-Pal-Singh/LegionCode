@@ -17,6 +17,7 @@ export function DesktopHost() {
   const account = useDesktopHostedAccount();
   const { snapshot, busy, perform, error } = account;
   const [provider, setProvider] = useState<"github" | "google" | null>(null);
+  const [remember, setRemember] = useState(false);
   if (provider) return <BrowserSignIn provider={provider}
     reopen={() => void window.desktop.hostedAccount({ operation: "reopen-login" })}
     back={() => void window.desktop.hostedAccount({ operation: "cancel-login" })} />;
@@ -27,12 +28,19 @@ export function DesktopHost() {
   </section></main>;
   if (!snapshot?.account || !["signed_in", "offline"].includes(snapshot.state)) {
     const canResume = snapshot?.state === "saved" || snapshot?.state === "unavailable";
+    const temporary = snapshot?.sessionOnlyByDefault && !remember;
     return <Welcome desktop busy={busy}
+      signInOptions={snapshot?.sessionOnlyByDefault && <div className="sign-in__help">
+        <label><input type="checkbox" disabled={busy} checked={remember}
+          onChange={event => setRemember(event.target.checked)} /> Save new sign-in on this Mac</label>
+        <p>{remember ? "macOS may ask for Keychain access." : "New sign-ins last until you quit Desktop."}</p>
+      </div>}
       resume={canResume ? () => void perform("resume") : undefined}
       error={error ?? (snapshot?.state === "unavailable" ? "Couldn’t open your saved session." : null)}
       retry={() => void perform("resume")} login={choice => {
       setProvider(choice);
-      void perform(choice === "github" ? "connect" : "google").finally(() => setProvider(null));
+      const operation = temporary ? (`temporary-${choice}` as const) : choice === "github" ? "connect" : "google";
+      void perform(operation).finally(() => setProvider(null));
     }} />;
   }
   return <SignedIn key={snapshot.account.id} account={account} />;
