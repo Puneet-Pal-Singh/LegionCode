@@ -63,7 +63,7 @@ function DeliveryDetails({ client, worker, terminal }: {
     setResult(undefined);
     setAttempt(event.currentTarget.open ? 1 : 0);
   }}>
-    <summary className="cursor-pointer">Review saved changes and pull requests</summary>
+    <summary className="cursor-pointer">Changes and pull requests</summary>
     {attempt > 0 && <div className="mt-2 space-y-2">
       {data === undefined ? <p role="status">Loading saved changes…</p>
         : data === null ? <p role="alert">Couldn’t confirm this worker’s latest turn. Refresh worker activity.</p>

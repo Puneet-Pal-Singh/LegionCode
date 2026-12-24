@@ -139,16 +139,15 @@ function DesktopEntry({ controller, reason, close, trigger }: {
     connected: "Viewing the Cloud desktop.",
     connecting: "Connecting to the desktop…",
   };
-  return <div>
+  return <div title="Browser and terminal access requires control of the full desktop.">
     <CloudAccessRow icon={Monitor} label={controller.preview ? "View setup desktop" : "View Cloud desktop"}
       reason={reason} open={button => {
         controller.show(null, "Desktop", trigger?.current ?? button);
         close?.();
       }} />
-    <p className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">
-      {status && <span role="status">{summary[status]} </span>}
-      Browser and terminal require control of the full desktop. A browser-only view is unavailable.
-    </p>
+    {status && <p role="status" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">
+      {summary[status]}
+    </p>}
   </div>;
 }
 

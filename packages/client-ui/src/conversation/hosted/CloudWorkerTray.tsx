@@ -121,19 +121,14 @@ function WorkerCard({ host, session, report }: {
       {evidence.stop && <button type="button" className={button} disabled={stopping} onClick={() => void stop()}>Stop</button>}
     </div>
     {show && <div className="space-y-2 py-2 pl-7 text-xs text-zinc-300 [overflow-wrap:anywhere]">
-      <p>{session.repository} · {session.dispatch?.destination.branch} · {session.activityContext?.environmentName ??
-        (session.dispatch?.destination.snapshotId ? "Saved environment" : "Fresh checkout")}</p>
-      <p>{evidence.latest}</p>
+      {phase === "Awaiting assignment" && <p>Open the chat to verify delivery or recover the assignment.</p>}
       {evidence.result?.answer && <p className="max-h-40 overflow-auto whitespace-pre-wrap text-sm">{evidence.result.answer}</p>}
-      {evidence.command && evidence.command !== evidence.latest && <p>{evidence.command}</p>}
-      {evidence.issue && <p className="text-amber-200">Review activity · {evidence.issue}</p>}
+      {evidence.issue && <p className="text-amber-200">{evidence.issue}</p>}
       {!!evidence.browser.length && <WorkerBrowser key={session.activeRunId ?? "finished"} host={host}
         session={session} history={evidence.browser} />}
       {(notice || evidence.error) && <p role="alert" className="text-amber-200">{notice || evidence.error}</p>}
-      <details><summary className="cursor-pointer">Activity · {new Date(evidence.updatedAt || session.updatedAt).toLocaleTimeString()}</summary>
-        <ol>{evidence.history.map((line, i) => <li key={i}>{line}</li>)}</ol>
-        <button type="button" className={button} onClick={() => { evidence.refresh(); void host.refresh(session.id); }}>Refresh</button>
-      </details>
+      {(notice || evidence.error) && <button type="button" className={button}
+        onClick={() => { evidence.refresh(); void host.refresh(session.id); }}>Refresh</button>}
       <CloudWorkerDelivery host={host} session={session} />
     </div>}
     <div hidden={!show} className="pl-7"><CloudWorkerFollowup host={host} session={session} /></div>

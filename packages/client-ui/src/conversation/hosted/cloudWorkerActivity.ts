@@ -120,7 +120,8 @@ export class CloudWorkerActivity {
         return "Worker stopped";
       case "turn.failed":
         this.terminal = "Failed";
-        return failure(event.payload.outcome.failure.code, "Worker failed");
+        this.issue = failure(event.payload.outcome.failure.code, this.issue ?? "Worker failed");
+        return this.issue;
       case "tool_call.failed":
         this.working = true;
         return failure(event.payload.failure.code, "Tool failed");
