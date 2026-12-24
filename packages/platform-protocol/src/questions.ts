@@ -35,7 +35,7 @@ export type UserInputQuestion = z.infer<typeof UserInputQuestionSchema>;
 const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 export const UserInputRequestSchema = z.object({
   chatExchange: z.object({
-    action: z.enum(["read_chat", "send_message_to_chat", "wait_for_chat"]),
+    action: z.enum(["read_chat", "send_message_to_chat", "wait_for_chat", "start_child_chats"]),
     target: z.string().trim().min(1).max(160),
     message: z.string().trim().min(1).max(2000).optional(),
   }).strict().optional(),
@@ -103,3 +103,18 @@ export const SubmitUserInputResponseRequestSchema = z.object({
   response: UserInputResponseSchema,
 }).strict();
 export type SubmitUserInputResponseRequest = z.infer<typeof SubmitUserInputResponseRequestSchema>;
+
+// Dispatch only user-written assignments, never a model-generated payload.
+// Separate lines make the exact text crossing the Cloud boundary explicit.
+export function childChatRequest(prompt: string) {
+  const lines = prompt.trim().split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+  const [intent, localLine, cloudLine, parent] = lines;
+  if (lines.length !== 4 || !intent || !localLine || !cloudLine || !parent ||
+      !/^(?:please )?(?:start|launch|spawn) (?:one|1) local (?:child )?(?:chat|agent) and (?:one|1) cloud (?:child )?(?:chat|agent)[.!]?$/iu.test(intent) ||
+      !/^parent:\s+\S/iu.test(parent)) return;
+  const local = /^local:\s+(.{1,4096})$/iu.exec(localLine)?.[1];
+  const cloud = /^cloud:\s+(.{1,4096})$/iu.exec(cloudLine)?.[1];
+  if (local && cloud && !/-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]/iu.test(prompt)) {
+    return { local, cloud };
+  }
+}

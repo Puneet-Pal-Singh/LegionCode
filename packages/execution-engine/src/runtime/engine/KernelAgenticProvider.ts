@@ -171,6 +171,7 @@ export class KernelAgenticProvider implements ProviderPort {
 
   constructor(
     private readonly options: {
+      localChildren?: boolean;
       runId: string;
       conversationId: string;
       agentType: string;
@@ -230,7 +231,7 @@ export class KernelAgenticProvider implements ProviderPort {
     this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
-    this.chat = chatAccess(taskContext.activeTask, options.input.mode === "build");
+    this.chat = chatAccess(taskContext.activeTask, options.input.mode === "build", options.localChildren);
     this.requiresMutation = false;
   }
 
@@ -300,8 +301,8 @@ export class KernelAgenticProvider implements ProviderPort {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
       ...this.chat.tools,
-      ...(this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
-      ...(!this.delegated && this.execution.canRequestModel(this.stepsExecuted + 2)
+      ...(!this.chat.tools.start_child_chats && this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
+      ...(!this.chat.tools.start_child_chats && !this.delegated && this.execution.canRequestModel(this.stepsExecuted + 2)
         ? { spawn_agents: nativeAgentTool } : {}),
     };
     // Keep equivalent selections byte-stable across discovery order changes.

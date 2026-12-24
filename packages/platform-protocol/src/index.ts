@@ -718,6 +718,7 @@ export {
 } from "./approval-presentation.js";
 
 export {
+  childChatRequest,
   UserInputQuestionSchema,
   UserInputRequestSchema,
   UserInputResponseSchema,

@@ -94,6 +94,7 @@ export function createLocalNativeProviderPorts(options: {
     options.execution ? "build" : "inspect",
   );
   const provider = new KernelAgenticProvider({
+    localChildren: true,
     runId: admission.run.id,
     conversationId: admission.run.threadId,
     agentType: input.agentType,

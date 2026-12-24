@@ -834,7 +834,7 @@ export class RuntimeKernel {
         throw new RuntimeKernelError("invalid_tool_input", "Repeated tool call identity");
       }
       const proposesCloud = step.content.toolName === "propose_cloud_work";
-      const exchange = ["read_chat", "send_message_to_chat", "wait_for_chat"].includes(step.content.toolName);
+      const exchange = ["read_chat", "send_message_to_chat", "wait_for_chat", "start_child_chats"].includes(step.content.toolName);
       if ((step.content.toolName === "request_user_input" || proposesCloud || exchange) !== (step.userInput !== undefined) ||
           exchange !== Boolean(step.userInput?.chatExchange) ||
           (exchange && step.userInput?.chatExchange?.action !== step.content.toolName) ||
