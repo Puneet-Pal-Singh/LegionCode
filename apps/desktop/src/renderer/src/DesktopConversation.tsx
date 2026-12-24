@@ -201,8 +201,10 @@ function SelectedConversation({
     receipt => {
       // Arm only a fresh human send in this view. Opening a saved question
       // or switching the signed-in Cloud account must never start work.
-      const tasks = receipt.userMessage.type === "user_message" && !receipt.userMessage.content.images?.length &&
-        !receipt.clientRequestId.startsWith("agent-report-") && childChatRequest(receipt.userMessage.content.text);
+      const { text, images } = receipt.userMessage.content;
+      const tasks = receipt.userMessage.type === "user_message" && typeof text === "string" &&
+        (images == null || (Array.isArray(images) && images.length === 0)) &&
+        !receipt.clientRequestId.startsWith("agent-report-") && childChatRequest(text);
       if (tasks && !thread.parentThreadId && receipt.turn.threadId === thread.id && receipt.run.mode === "auto_edit" &&
           cloud?.workspaceId && !selectedHarness && !sideMove) {
         const { owner, workspaceId } = cloud;
