@@ -13,7 +13,12 @@ import { ProtocolTimestampSchema, type HostedSession } from "@repo/platform-prot
 import { CloudWorkerActivity } from "./cloudWorkerActivity.js";
 import { readWorkerScope, workerLifecycle, type WorkerBinding, type WorkerScope } from "./cloudWorkerScope.js";
 
+export interface WorkerResult {
+  turn: string; outcome: string; answer?: string; history: readonly string[]; issue: string | null; command: string | null;
+}
+
 interface Evidence {
+  result?: WorkerResult;
   phase: string;
   latest: string;
   history: readonly string[];
@@ -49,6 +54,8 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     const view = activity.snapshot();
     publish({
       ...view,
+      result: activity.terminal && scope ? { turn: scope.turnId, outcome: activity.terminal,
+        answer: view.answer, history: view.history, issue: view.issue, command: view.command } : undefined,
       phase: activity.terminal ?? (stopping ? "Stopping" : phase ?? view.phase),
       error: error ?? (activity.terminal ? null : stopError),
       stop: canStop && !stopping && !activity.terminal ? stop : null,
@@ -158,13 +165,14 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
 export function useCloudWorkerEvidence(client: AppServerClient, session: HostedSession): Evidence & { refresh: () => void } {
   const { id, userId, workspaceId, threadId, activeRunId, latestRunId, status, archivedAt } = session;
   const settled = status === "completed" || status === "failed" || !activeRunId;
+  const terminalId = session.lastTerminalTurnId;
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision(value => value + 1), []);
   // Fresh host objects and timestamps must not restart the same long poll.
   const owner = useMemo(() => ({
-    client, revision, settled, archivedAt,
+    client, revision, settled, archivedAt, terminalId,
     worker: { id, userId, workspaceId, threadId, activeRunId, latestRunId },
-  }), [client, revision, settled, archivedAt, id, userId, workspaceId, threadId, activeRunId, latestRunId]);
+  }), [client, revision, settled, archivedAt, terminalId, id, userId, workspaceId, threadId, activeRunId, latestRunId]);
   const [result, setResult] = useState<{ owner: typeof owner; value: Evidence } | null>(null);
   const missing = typeof client.getTurnScope !== "function" || typeof client.replayLifecycleEvents !== "function";
   const ready = !missing && !archivedAt && workspaceId && threadId && (activeRunId ?? latestRunId);
@@ -180,6 +188,7 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
   const useSessionPhase = !value || (settled && value.error && value.phase !== "Recovery required") ||
     (value.phase === "Queued" && !value.history.length && (status === "paused" || status === "waiting_for_approval"));
   return {
+    result: value?.result,
     phase: useSessionPhase ? fallback : value.phase,
     latest: value?.latest ?? (unassigned ? "Open the chat to verify delivery or recover the assignment." : "Waiting for worker activity"),
     history: value?.history ?? [],

@@ -29,9 +29,11 @@ function failure(code: string, fallback: string) {
   }
 }
 
-/** Per-attempt display data only. Never retain payloads, tool names or error messages. */
+/** Retain only display-safe activity and a bounded final answer for the owning parent. */
 export class CloudWorkerActivity {
   private history: readonly string[] = [];
+  private finalItem?: string;
+  private answer?: string;
   private updatedAt = "";
   private working = false;
   private browserCalls = new Set<string>();
@@ -44,6 +46,7 @@ export class CloudWorkerActivity {
 
   snapshot() {
     return {
+      answer: this.terminal === "Completed" ? this.answer : undefined,
       phase: this.terminal ?? this.blocked ?? (this.working ? "Working" : "Queued"),
       latest: this.history.at(-1) ?? "Waiting for runtime activity",
       history: this.history,
@@ -56,6 +59,9 @@ export class CloudWorkerActivity {
 
   accept(event: LifecycleEvent) {
     if (this.terminal) return;
+    if (event.type === "item.started" && event.payload.kind === "assistant_message") this.finalItem = event.itemId;
+    if (event.type === "item.completed" && event.itemId === this.finalItem &&
+        typeof event.payload.result.output === "string") this.answer = event.payload.result.output.slice(0, 4096);
     const summary = this.describe(event);
     if (!summary) return;
     this.updatedAt = event.createdAt;

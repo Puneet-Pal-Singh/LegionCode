@@ -5,7 +5,8 @@ import type { CloudHost } from "./cloudDispatch.js";
 import { WorkerBrowser } from "./WorkerBrowser.js";
 import { CloudWorkerDelivery } from "./CloudWorkerDelivery.js";
 import { CloudWorkerFollowup } from "./CloudWorkerFollowup.js";
-import { useCloudWorkerEvidence } from "./useCloudWorkerEvidence.js";
+import { CloudReports } from "./CloudReports.js";
+import { useCloudWorkerEvidence, type WorkerResult } from "./useCloudWorkerEvidence.js";
 
 const button = "rounded-full border border-white/15 px-3 py-1 text-xs hover:bg-white/10 disabled:opacity-50";
 const attention = new Set(["Awaiting assignment", "Waiting for approval", "Waiting for input", "Recovery required", "Failed", "Unavailable", "Needs review"]);
@@ -35,7 +36,9 @@ export function CloudWorkerTray({ host, sessions }: { host: CloudHost; sessions:
   const [open, setOpen] = useState(false);
   const [phases, setPhases] = useState<Record<string, string>>({});
   const id = useId();
-  const report = useCallback((worker: string, phase: string) => {
+  const [results, setResults] = useState<Record<string, WorkerResult | undefined>>({});
+  const report = useCallback((worker: string, phase: string, result?: WorkerResult) => {
+    setResults(previous => previous[worker] === result ? previous : { ...previous, [worker]: result });
     setPhases(previous => previous[worker] === phase ? previous : { ...previous, [worker]: phase });
   }, []);
   const status = summary(sessions.map(session => phases[session.id] ?? "Preparing"));
@@ -49,6 +52,7 @@ export function CloudWorkerTray({ host, sessions }: { host: CloudHost; sessions:
       </span>
       <ChevronDown size={14} aria-hidden="true" className={open ? "shrink-0 rotate-180" : "shrink-0"} />
     </button>
+    <CloudReports host={host} sessions={sessions} results={results} />
     {/* Keep the lifecycle monitors and unsent follow-ups mounted when the tray is closed. */}
     <div id={id} hidden={!open} className="ml-4 max-h-[30dvh] overflow-y-auto overscroll-contain border-l border-white/10 pr-1 pl-2">
       {sessions.map(session => <WorkerCard key={session.id} host={host} session={session} report={report} />)}
@@ -57,7 +61,7 @@ export function CloudWorkerTray({ host, sessions }: { host: CloudHost; sessions:
 }
 
 function WorkerCard({ host, session, report }: {
-  host: CloudHost; session: HostedSession; report: (worker: string, phase: string) => void;
+  host: CloudHost; session: HostedSession; report: (worker: string, phase: string, result?: WorkerResult) => void;
 }) {
   const evidence = useCloudWorkerEvidence(host.client, session);
   const [show, setExpanded] = useState(false);
@@ -65,7 +69,7 @@ function WorkerCard({ host, session, report }: {
   const [notice, setNotice] = useState("");
   const phase = stopping ? "Stopping" : evidence.phase;
   const display = !attention.has(phase) && (notice || evidence.error || evidence.issue) ? "Needs review" : phase;
-  useLayoutEffect(() => report(session.id, display), [session.id, display, report]);
+  useLayoutEffect(() => report(session.id, display, evidence.result), [session.id, display, report, evidence.result]);
   const name = "Worker " + session.dispatch?.worker;
   const label = session.titleSource === "preview" ? name + (session.repository ? " · " + session.repository : "") : session.title || name;
   const action = phase === "Waiting for approval" ? "Review request" : "Open chat";
@@ -99,6 +103,7 @@ function WorkerCard({ host, session, report }: {
       <p>{session.repository} · {session.dispatch?.destination.branch} · {session.activityContext?.environmentName ??
         (session.dispatch?.destination.snapshotId ? "Saved environment" : "Fresh checkout")}</p>
       <p>{evidence.latest}</p>
+      {evidence.result?.answer && <p className="max-h-40 overflow-auto whitespace-pre-wrap text-sm">{evidence.result.answer}</p>}
       {evidence.command && evidence.command !== evidence.latest && <p>{evidence.command}</p>}
       {evidence.issue && <p className="text-amber-200">Review activity · {evidence.issue}</p>}
       {!!evidence.browser.length && <WorkerBrowser key={session.activeRunId ?? "finished"} host={host}
