@@ -45,7 +45,7 @@ export function planWorkers(host: CloudHost, project: HostedWorkspaceConfigurati
   const turnId = proposal?.turnId ?? createTurnId();
   const attemptId = proposal?.attemptId ?? createRunAttemptId();
   return instructions.map((text, index) => {
-    const sessionId = crypto.randomUUID();
+    const sessionId: HostedSession["id"] = crypto.randomUUID();
     const dispatch = CloudDispatchSchema.parse({
       owner: host.owner, source: host.source, turnId, attemptId, destination, proposalId: proposal?.proposalId,
       requestId: crypto.randomUUID(), runId: "run_" + crypto.randomUUID().replaceAll("-", ""),
