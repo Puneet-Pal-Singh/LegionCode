@@ -1,6 +1,6 @@
 import { WorkspaceIdSchema } from "@repo/platform-protocol";
 import type { ReviewedHandoff } from "./useDesktopHandoff";
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps, type DeviceAgentRequest } from "@legioncode/client-ui";
 import { desktopRecents, desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
 import { useCloudThreadLink } from "./useCloudThreadLink";
@@ -23,8 +23,12 @@ export function useDesktopProjectNavigationShell(
     local, location, setupChatIds, sessions.selectedSession, sessions.workspaceSelection, sessions.sessions, sessions.workspaces,
   ]);
   const pending = useRef<Pending | null>(null);
+  const [, requestNavigation] = useReducer((revision: number) => revision + 1, 0);
   const open = (next: Location, destination?: Destination) => {
     pending.current = destination ? { location: next, destination, owner: cloud.accountKey } : null;
+    // Opening a worker from Cloud leaves placement unchanged. Wake the
+    // destination sidebar so it consumes this request on the next commit.
+    if (destination && next === location) requestNavigation();
     change(next);
   };
   const link = useCloudThreadLink(cloud, id => open("cloud", { kind: "thread", id }));
