@@ -139,10 +139,9 @@ function activityStatus(activity: Thread["activity"]): ThreadSidebarThreadInput[
 }
 
 function notificationTurn(thread?: Thread) {
-  const activity = thread?.activity;
-  if (!activity || !("outcome" in activity)) return null;
-  return activity.outcome === "failed" || (thread.parentThreadId && activity.outcome === "completed")
-    ? activity.turnId : null;
+  if (!thread?.activity || !("outcome" in thread.activity)) return null;
+  return thread.activity.outcome === "failed" || (thread.parentThreadId && thread.activity.outcome === "completed")
+    ? thread.activity.turnId : null;
 }
 
 // Keep existing acknowledgements when adding child completion notifications.
