@@ -15,7 +15,7 @@ export default function ByokSection() {
   return (
     <section
       id="byok"
-      className="grid scroll-mt-12 items-center gap-10 border-t border-white/10 py-16 lg:grid-cols-[1fr_1.35fr] lg:gap-20 lg:py-24"
+      className="grid scroll-mt-12 items-center gap-10 border-t border-white/10 pt-16 pb-20 sm:pb-24 lg:grid-cols-[1fr_1.35fr] lg:gap-20 lg:pt-24 lg:pb-28"
     >
       <div>
         <h2 className="text-balance text-4xl font-medium tracking-[-0.05em] text-white sm:text-5xl">

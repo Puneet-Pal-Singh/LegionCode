@@ -44,7 +44,7 @@ export default function ProductTour() {
       <ByokSection />
       <Worktrees />
       <Security />
-      <section className="grid gap-10 py-16 lg:grid-cols-[1fr_2fr] lg:gap-14 lg:py-28">
+      <section className="grid gap-10 py-20 sm:py-24 lg:grid-cols-[1fr_2fr] lg:gap-14 lg:py-28">
         <h2 className="text-4xl font-medium leading-[1.05] tracking-[-0.05em] text-white sm:text-5xl">
           Frequently asked questions
         </h2>
