@@ -1,4 +1,5 @@
-import { prepareCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
+import { nativePreparedArchive } from "./task-workspaces/NativeCheckoutBootstrap";
+import { prepareCloudCheckout, resolvePinnedCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
   IAgent,
@@ -143,19 +144,25 @@ async function prepareOwnedRuntimeResources(
     );
   }
   const orchestrator = new TaskCheckoutExecutionOrchestrator(env);
-  ownership.expose();
   // A deployment chooses its checkout authority before admission. A failed
   // signed preflight must never retry through the unmarked issuer.
   const native = env.NATIVE_CHECKOUT_MODE === "signed";
   if (env.NATIVE_CHECKOUT_MODE !== undefined && !native)
     throw new DomainError("INVALID_CHECKOUT_MODE", "Unknown checkout mode", 503, false, payload.correlationId);
   assertCanStartCheckout?.();
+  const scope = { userId, sessionId, runId, correlationId: payload.correlationId,
+    project: { ...selected, owner: selected.owner, repo: selected.repo } };
+  const selection = await resolvePinnedCloudCheckout(env, scope, onPhase);
+  assertCanStartCheckout?.();
+  ownership.expose();
   onPhase?.("checkout-issue");
   const issuer = new TaskCheckoutIssuer(env);
   const issued = !native ? await issuer.issue(payload, {
+    selection,
     resumeSnapshot: payload.resumeSnapshotRef,
     failureCleanup: ownership.closed,
   }) : await issuer.issueAdmitted(payload, {
+    selection,
     resumeSnapshot: payload.resumeSnapshotRef,
     failureCleanup: ownership.closed,
     beforeNewCheckout: async () => {
@@ -235,9 +242,8 @@ async function prepareOwnedRuntimeResources(
       pullRequestRepository: session.repository,
       nativeProviderCredentials: nativeCredentials,
     });
-    const prepared = await prepareCloudCheckout(env, {
-      userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
-    }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native, onPhase);
+    const prepared = await prepareCloudCheckout(env, scope, claimedCheckout,
+      dependencies.runEngineDeps.workspaceBootstrapper, native, selection, onPhase);
     assertCanStartCheckout?.();
     onPhase?.("artifacts");
     const repoOwner = selected.owner.toLowerCase();
@@ -293,6 +299,7 @@ async function prepareOwnedRuntimeResources(
       version: 1 as const,
       checkoutId: checkout.checkoutId,
       snapshotId: checkout.snapshotId,
+      prepared: nativePreparedArchive(selection.snapshot),
       repositoryUrl: artifactScope.repoUrl,
       authorizedCommitId: issued.authorizedCommitId,
       authorizedTreeId: checkout.startTreeId,
@@ -311,7 +318,12 @@ async function prepareOwnedRuntimeResources(
     }, attemptSignal);
     return {
       agent: dependencies.agent,
-      cloudContext: prepared?.context,
+      cloudContext: [
+        native
+          ? "This verified Cloud checkout supports permitted shell commands in an isolated namespace with private loopback only. Runtime network, environment secrets, desktop and SSH are unavailable. Use installed dependencies and report blocked operations."
+          : "This Cloud checkout has no authorized shell. Explicitly report unavailable command execution or verification if requested. Do not claim a build passed without tool evidence.",
+        prepared?.context,
+      ].filter(Boolean).join("\n"),
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
         ...dependencies.runEngineDeps,
