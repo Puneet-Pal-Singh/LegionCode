@@ -112,6 +112,7 @@ export function mapServerSession(session: ServerSessionRecord): AgentSession | n
 
   return {
     id: session.id,
+    ...(session.dispatch ? { dispatch: session.dispatch, hostedWorker: session } : {}),
     workspaceId: session.workspaceId,
     threadId: session.threadId,
     name: session.title,
