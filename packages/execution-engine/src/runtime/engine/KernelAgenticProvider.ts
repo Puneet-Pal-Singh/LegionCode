@@ -1,6 +1,6 @@
 import { nativeAgentTool, parseAgentTasks } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
-import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
+import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
   toPublicProtocolError,
@@ -291,6 +291,7 @@ export class KernelAgenticProvider implements ProviderPort {
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
+      ...(this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
       ...(!this.delegated && this.execution.canRequestModel(this.stepsExecuted + 2)
         ? { spawn_agents: nativeAgentTool } : {}),
     };
@@ -926,7 +927,9 @@ export class KernelAgenticProvider implements ProviderPort {
       kind: "tool_call",
       ...(toolCall.toolName === "request_user_input" && this.options.maxToolCalls > 0
         ? { userInput: parseNativeQuestions(toolCall.args) }
-        : {}),
+        : toolCall.toolName === "propose_cloud_work" && this.options.input.mode === "build" && this.options.maxToolCalls > 0
+          ? { userInput: parseCloudProposal(toolCall.args) }
+          : {}),
       itemId: ItemIdSchema.parse(toProtocolId("itm", toolCall.id)),
       content: ToolCallItemContentSchema.parse({
         toolCallId: protocolToolCallId,

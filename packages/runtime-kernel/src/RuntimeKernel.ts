@@ -833,7 +833,9 @@ export class RuntimeKernel {
       if (dispatched.has(step.content.toolCallId)) {
         throw new RuntimeKernelError("invalid_tool_input", "Repeated tool call identity");
       }
-      if ((step.content.toolName === "request_user_input") !== (step.userInput !== undefined)) {
+      const proposesCloud = step.content.toolName === "propose_cloud_work";
+      if ((step.content.toolName === "request_user_input" || proposesCloud) !== (step.userInput !== undefined) ||
+          proposesCloud !== Boolean(step.userInput?.cloudAssignments)) {
         throw new RuntimeKernelError("invalid_tool_input", "Question tool and form must match");
       }
       dispatched.add(step.content.toolCallId);

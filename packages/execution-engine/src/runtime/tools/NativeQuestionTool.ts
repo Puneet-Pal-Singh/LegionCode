@@ -31,3 +31,24 @@ export function parseNativeQuestions(input: unknown) {
   });
   return form.success ? form.data : undefined;
 }
+
+/** Proposal only. A model has no Cloud account, checkout or dispatch authority. */
+export const cloudProposalTool = {
+  description: "Propose one or two independent Cloud assignments for explicit human review. Each assignment must give a bounded scope and verification goal. Never include credentials, copied history or private file contents. Only an admitted worker ID confirms launch.",
+  parameters: z.object({
+    assignments: z.array(z.string().trim().min(1).max(4096)).min(1).max(2),
+  }).strict(),
+};
+
+export function parseCloudProposal(input: unknown) {
+  const parsed = cloudProposalTool.parameters.safeParse(input);
+  if (!parsed.success) return undefined;
+  return UserInputRequestSchema.parse({
+    prompt: null, cloudAssignments: parsed.data.assignments,
+    questions: [{
+      id: "cloudDispatch", header: "Cloud review", question: "Review Cloud assignments",
+      required: true, multiple: false, allowCustom: true, customMultiple: false,
+      maxAnswerLength: 1024, options: [],
+    }],
+  });
+}

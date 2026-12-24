@@ -34,9 +34,12 @@ export type UserInputQuestion = z.infer<typeof UserInputQuestionSchema>;
 
 const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 export const UserInputRequestSchema = z.object({
+  cloudAssignments: z.array(z.string().trim().min(1).max(4096)).min(1).max(2).optional(),
   prompt: z.string().max(8192).nullable(),
   questions: z.array(UserInputQuestionSchema).min(1).max(8),
 }).strict().superRefine((request, context) => {
+  if (request.cloudAssignments && (request.questions.length !== 1 || request.questions[0]?.id !== "cloudDispatch"))
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid Cloud review form" });
   if (new Set(request.questions.map((question) => question.id)).size !== request.questions.length)
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["questions"], message: "Questions must have distinct identities" });
   if (byteLength(request) > 65_536)
