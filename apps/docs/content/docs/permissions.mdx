@@ -9,6 +9,8 @@ toc:
     text: Decisions and audit
   - id: choosing-a-mode
     text: Choosing a mode
+  - id: cloud-network-access
+    text: Cloud network access
 ---
 
 Use the permission menu beside the paperclip in the composer to choose when the agent pauses for your approval. The available options depend on the workspace and build.
@@ -30,3 +32,12 @@ Check the proposed command or patch in the chat. For example, if you asked for a
 ## Choosing a mode
 
 Start with **Ask for approval** for unfamiliar repositories, migrations and deployments. Before allowing automatic edits, check the working directory and branch. [Review the diff](/docs/review/) before publishing in any mode.
+
+## Cloud network access
+
+In the development build, open **Network access** in the Cloud environment editor. Turn off **Allow unrestricted internet access** to limit the domains a task can reach.
+
+- Turn on **Allow package manager domains** if your task needs to download dependencies. Use **View included domains** to check the list.
+- Under **Additional allowed domains**, add the hosts your task needs, such as `staging.example.com`. Leave production hosts off the list if the task only needs staging.
+
+These settings apply to tasks in the prepared environment. Install scripts run separately with internet access.
