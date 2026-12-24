@@ -3,6 +3,7 @@ import { Cloud, ArrowUpRight, ChevronDown } from "lucide-react";
 import { cloudDestination } from "@legioncode/sdk";
 import type { HostedSession, HostedWorkspaceConfiguration } from "@repo/platform-protocol";
 import { cloudRequest, launchWorker, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
+import { WorkerBrowser } from "./WorkerBrowser.js";
 import { CloudWorkerDelivery } from "./CloudWorkerDelivery.js";
 import { CloudWorkerFollowup } from "./CloudWorkerFollowup.js";
 import { useCloudWorkerEvidence } from "./useCloudWorkerEvidence.js";
@@ -139,7 +140,7 @@ function WorkerCard({ host, session }: { host: CloudHost; session: HostedSession
   const [stopping, setStopping] = useState(false);
   const [notice, setNotice] = useState("");
   const complete = session.status === "completed" && session.lastTerminalTurn?.outcome === "completed" && !evidence.error;
-  const show = expanded ?? !complete;
+  const show = expanded ?? (!complete || !!evidence.issue);
   const stop = async () => {
     if (!evidence.stop || stopping) return;
     setStopping(true);
@@ -162,6 +163,10 @@ function WorkerCard({ host, session }: { host: CloudHost; session: HostedSession
       <p>{session.repository} · {session.dispatch?.destination.branch} · {session.activityContext?.environmentName ??
         (session.dispatch?.destination.snapshotId ? "Saved environment" : "Fresh checkout")}</p>
       <p>{evidence.latest}</p>
+      {evidence.command && evidence.command !== evidence.latest && <p>{evidence.command}</p>}
+      {evidence.issue && <p className="text-amber-200">Review activity · {evidence.issue}</p>}
+      {!!evidence.browser.length && <WorkerBrowser key={session.activeRunId ?? "finished"} host={host}
+        session={session} history={evidence.browser} />}
       {(notice || evidence.error) && <p role="alert" className="text-amber-200">{notice || evidence.error}</p>}
       <details><summary className="cursor-pointer">Activity · {new Date(evidence.updatedAt || session.updatedAt).toLocaleTimeString()}</summary>
         <ol>{evidence.history.map((line, i) => <li key={i}>{line}</li>)}</ol>

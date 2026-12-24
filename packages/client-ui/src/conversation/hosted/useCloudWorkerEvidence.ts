@@ -17,6 +17,9 @@ interface Evidence {
   phase: string;
   latest: string;
   history: readonly string[];
+  browser: readonly string[];
+  command: string | null;
+  issue: string | null;
   updatedAt: string;
   error: string | null;
   stop: (() => Promise<void>) | null;
@@ -179,6 +182,9 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
     phase: useSessionPhase ? fallback : value.phase,
     latest: value?.latest ?? "Waiting for worker activity",
     history: value?.history ?? [],
+    browser: value?.browser ?? [],
+    command: value?.command ?? null,
+    issue: value?.issue ?? null,
     updatedAt: value?.updatedAt || ProtocolTimestampSchema.safeParse(session.updatedAt).data || "",
     error: missing ? "Worker activity is unavailable on this client." : value?.error ?? null,
     stop: value?.stop ?? null,

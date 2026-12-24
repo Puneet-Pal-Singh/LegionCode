@@ -4,11 +4,9 @@ const activity: Partial<Record<LifecycleEvent["type"], string>> = {
   "assistant_message.delta": "Writing a response",
   "reasoning.summary_delta": "Reasoning",
   "plan.updated": "Updated the plan",
-  "tool_call.started": "Started a tool",
   "tool_call.input_delta": "Preparing tool input",
   "tool_call.output_delta": "Receiving tool output",
   "command_execution.output_delta": "Running a command",
-  "tool_call.completed": "Tool completed",
   "tool_call.declined": "Tool declined",
   "tool_call.interrupted": "Tool interrupted",
   "file_change.patch_updated": "Editing files",
@@ -36,6 +34,11 @@ export class CloudWorkerActivity {
   private history: readonly string[] = [];
   private updatedAt = "";
   private working = false;
+  private browserCalls = new Set<string>();
+  private browser: readonly string[] = [];
+  private shellCalls = new Set<string>();
+  private command: string | null = null;
+  private issue: string | null = null;
   private blocked: string | null = null;
   terminal: string | null = null;
 
@@ -44,6 +47,9 @@ export class CloudWorkerActivity {
       phase: this.terminal ?? this.blocked ?? (this.working ? "Working" : "Queued"),
       latest: this.history.at(-1) ?? "Waiting for runtime activity",
       history: this.history,
+      command: this.command,
+      issue: this.issue,
+      browser: this.browser,
       updatedAt: this.updatedAt,
     };
   }
@@ -56,7 +62,42 @@ export class CloudWorkerActivity {
     if (summary !== this.history.at(-1)) this.history = [...this.history.slice(-7), summary];
   }
 
+  private browserAction(text: string, time: string) {
+    this.browser = [...this.browser.slice(-15), new Date(time).toLocaleTimeString() + " · " + text];
+    return text;
+  }
+
   private describe(event: LifecycleEvent): string | null {
+    if (event.type === "tool_call.started") {
+      this.working = true;
+      const family = event.payload.display?.family ?? event.payload.toolFamily;
+      if (family === "browser") {
+        this.browserCalls.add(event.toolCallId);
+        return this.browserAction("Started browser action", event.createdAt);
+      }
+      if (family === "shell") this.shellCalls.add(event.toolCallId);
+      return family === "shell" ? "Started a command" : "Started a tool";
+    }
+    if (event.type === "tool_call.completed" || event.type === "tool_call.failed" ||
+        event.type === "tool_call.declined" || event.type === "tool_call.interrupted") {
+      this.working = true;
+      const browser = this.browserCalls.delete(event.toolCallId);
+      const shell = this.shellCalls.delete(event.toolCallId);
+      if (event.type === "tool_call.failed") this.issue = failure(event.payload.failure.code, "Tool failed");
+      if (browser) return this.browserAction(event.type === "tool_call.completed" ? "Browser action completed"
+        : event.type === "tool_call.failed" ? "Browser action failed"
+        : event.type === "tool_call.declined" ? "Browser action declined" : "Browser action stopped", event.createdAt);
+      if (event.type === "tool_call.completed") {
+        const metadata = event.payload.result.metadata;
+        if (shell && metadata && typeof metadata === "object" && "exitCode" in metadata &&
+            typeof metadata.exitCode === "number" && Number.isSafeInteger(metadata.exitCode)) {
+          this.command = "Last command exited with status " + metadata.exitCode;
+          if (metadata.exitCode !== 0) this.issue = "A command failed. Check the worker chat for the result.";
+          return this.command;
+        }
+        return "Tool completed";
+      }
+    }
     switch (event.type) {
       // The kernel appends all three startup events before the first model step.
       case "turn.queued":
