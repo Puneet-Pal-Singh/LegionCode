@@ -3,7 +3,7 @@ import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrows
 import {
   AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
   ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
-  WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
+  SubagentWorkspace, WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
@@ -330,6 +330,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
       <DesktopSavedReads thread={session ? "cloud/" + session.id : undefined} scope={viewKey} show={setRightOpen}>
+      <SubagentWorkspace scope={JSON.stringify([active, accountKey, workspaceId, session?.id, session?.threadId])} show={() => setRightOpen(true)}>
       <WorkspaceFrame
         environmentProject={active && workspaceClient && workspaceId && session ? {
           client: workspaceClient, workspaceId, scopeKey: JSON.stringify([accountKey, session.id]), sessionTitle: session.title, openSetup,
@@ -476,6 +477,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           </div>
         </WorkspaceSummaryLayout>
       </WorkspaceFrame>
+      </SubagentWorkspace>
       </DesktopSavedReads>
     </ClientShell>
     </CloudAgentProvider>
