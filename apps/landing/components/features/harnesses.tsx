@@ -1,14 +1,13 @@
 "use client";
 
 import Image from "next/image";
-import LegionCodeMark from "@/components/logo/legioncode-mark";
+import { agentIconSrc } from "@/lib/agent-icon";
 import { ArrowUpRight, ChevronRight } from "lucide-react";
 import { useState } from "react";
 
 const harnesses = [
   {
     name: "LegionCode",
-    icon: "legioncode",
     x: 330,
     y: 176,
     description:
@@ -16,7 +15,6 @@ const harnesses = [
   },
   {
     name: "Codex",
-    icon: "codex",
     x: 164,
     y: 92,
     description:
@@ -24,7 +22,6 @@ const harnesses = [
   },
   {
     name: "Claude Code",
-    icon: "claudecode",
     x: 496,
     y: 92,
     description:
@@ -32,7 +29,6 @@ const harnesses = [
   },
   {
     name: "Antigravity",
-    icon: "antigravity",
     x: 164,
     y: 260,
     description:
@@ -40,7 +36,6 @@ const harnesses = [
   },
   {
     name: "OpenCode",
-    icon: "opencode",
     x: 496,
     y: 260,
     description:
@@ -48,15 +43,17 @@ const harnesses = [
   },
 ];
 
-function HarnessIcon({ icon, size }: { icon: string; size: number }) {
-  if (icon === "legioncode")
-    return <LegionCodeMark className="size-[1.25em] text-white" />;
+function HarnessIcon({ name }: { name: string }) {
   return (
     <Image
-      src={`/brands/${icon}.svg`}
-      width={size}
-      height={size}
-      className="size-[1.25em]"
+      src={agentIconSrc(name)}
+      width={24}
+      height={24}
+      className={
+        name === "LegionCode"
+          ? "-mx-[0.15em] size-[1.55em] shrink-0"
+          : "size-[1.25em] shrink-0"
+      }
       alt=""
       unoptimized
     />
@@ -152,19 +149,7 @@ function HarnessBoard({
                 stroke={selected ? "#385484" : "#2e3034"}
               />
               <g transform="matrix(1 .57 -1 .57 0 0) translate(-22 -22)">
-                {item.icon === "legioncode" ? (
-                  <LegionCodeMark
-                    width={44}
-                    height={44}
-                    className="text-white"
-                  />
-                ) : (
-                  <image
-                    href={`/brands/${item.icon}.svg`}
-                    width="44"
-                    height="44"
-                  />
-                )}
+                <image href={agentIconSrc(item.name)} width="44" height="44" />
               </g>
             </g>
           </g>
@@ -191,12 +176,12 @@ export default function Harnesses() {
         <div className="grid grid-cols-2 content-center gap-1 border-b border-white/10 bg-[#09090a] p-3 sm:grid-cols-5 sm:p-4 lg:grid-cols-1 lg:border-r lg:border-b-0 lg:p-7">
           {harnesses.map((item) => (
             <button
-              key={item.icon}
+              key={item.name}
               onClick={() => choose(item)}
               aria-pressed={active === item}
               className="flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-3 text-left text-[13px] text-zinc-400 hover:bg-white/5 hover:text-white aria-pressed:bg-white/[.085] aria-pressed:text-white sm:gap-2 sm:px-2 sm:text-sm md:text-base lg:gap-3 lg:px-4 lg:py-3.5 lg:text-lg"
             >
-              <HarnessIcon icon={item.icon} size={24} />
+              <HarnessIcon name={item.name} />
               {item.name}
               {active === item && (
                 <ChevronRight

@@ -7,7 +7,7 @@ import {
   SquarePen,
 } from "lucide-react";
 import Image from "next/image";
-import LegionCodeMark from "../logo/legioncode-mark";
+import { agentIconSrc } from "@/lib/agent-icon";
 import { statusStyles } from "./run-status";
 import { tasks, type RunStatus } from "./mock-tasks";
 
@@ -87,18 +87,18 @@ export default function LeftSidebar({
                   aria-pressed={active === index}
                   className="flex w-full items-center gap-2 rounded-lg py-2.5 px-2 text-left text-[13px] text-zinc-400 hover:bg-white/5 aria-pressed:bg-white/10 aria-pressed:text-white"
                 >
-                  {t.agent === "LegionCode" ? (
-                    <LegionCodeMark className="size-[17px] shrink-0 text-zinc-100" />
-                  ) : (
-                    <Image
-                      alt=""
-                      width={17}
-                      height={17}
-                      unoptimized
-                      className="shrink-0"
-                      src={`/brands/${t.agent.toLowerCase().replace(" ", "")}.svg`}
-                    />
-                  )}
+                  <Image
+                    alt=""
+                    width={17}
+                    height={17}
+                    unoptimized
+                    className={
+                      t.agent === "LegionCode"
+                        ? "-mx-0.5 size-[21px] shrink-0"
+                        : "shrink-0"
+                    }
+                    src={agentIconSrc(t.agent)}
+                  />
                   <span className="min-w-0">
                     <span className="block truncate">{t.title}</span>
                     <span className="mt-1 flex items-center gap-1 text-[11px] text-zinc-400">
