@@ -51,11 +51,10 @@ export function planWorkers(host: CloudHost, project: HostedWorkspaceConfigurati
       requestId: crypto.randomUUID(), runId: "run_" + crypto.randomUUID().replaceAll("-", ""),
       worker: index + 1, permission: "ask_always",
     });
-    const branch = "cloud/worker-" + sessionId;
     const prompt = [
       text.trim(), "",
       "Work only in this Cloud checkout. Follow the repository instructions and keep to your assigned scope.",
-      "Before editing, use a new private branch named " + branch + " from the checked out revision.",
+      "Keep the private task branch provided by the runtime. Do not switch branches or move HEAD.",
       "Do not push, publish, merge, deploy or delegate. Report the revision, changes, command results and any blockers.",
     ].join("\n");
     return { sessionId, dispatch, prompt, project };
