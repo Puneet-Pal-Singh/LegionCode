@@ -251,4 +251,5 @@ export { SubagentWorkspace } from "./conversation/workflow/SubagentWorkspace.js"
 export { useSubagentTab, type SubagentTab } from "./workspace/useSubagentTab.js";
 
 export { WorkerAdmission } from "./conversation/hosted/WorkerAdmission.js";
+export type { LocalPeer } from "./conversation/hosted/cloudDispatch.js";
 export { CloudWorkerHost, useCloudWorkers } from "./conversation/hosted/CloudWorkers.js";

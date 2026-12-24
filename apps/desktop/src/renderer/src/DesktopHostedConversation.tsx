@@ -3,7 +3,7 @@ import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
 import {
   ApprovalDock,
-  QuestionDock,
+  QuestionDock, CloudWorkerHost,
   hasPendingQuestion,
   ChatErrorNotice,
   ChatInterfaceView,
@@ -439,7 +439,7 @@ export function DesktopHostedConversation({
     return selected.controller.stop();
   };
 
-  return <ChatInterfaceView
+  return <CloudWorkerHost.Provider value={workerHost}><ChatInterfaceView
     sidebarChatId={session.id}
     onArtifactOpen={active ? reader?.open : undefined}
     ref={scrollRef}
@@ -529,5 +529,5 @@ export function DesktopHostedConversation({
     completedTurnReview={review}
     lifecycleProjection={projection}
     pendingWorkflow={Boolean(!controller.restoringTerminal && !controller.recoveryRequired && controller.scope && !projection && !controller.historyError && controller.continuationStatus !== "stopped")}
-  />;
+  /></CloudWorkerHost.Provider>;
 }

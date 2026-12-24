@@ -13,7 +13,17 @@ import {
 
 type Dispatch = NonNullable<HostedSession["dispatch"]>;
 export type CloudSource = Dispatch["source"];
+export interface LocalPeer {
+  sourceId: string;
+  list: () => Promise<Array<{ id: string; title: string; busy: boolean }>>;
+  read: (id: string) => Promise<Array<{ role: string; text: string }>>;
+  send: (id: string, text: string, requestId: string) => Promise<void>;
+  open: (id: string) => void;
+}
+
 export interface CloudHost {
+  reportIds?: ReadonlyMap<string, string>;
+  localPeer?: LocalPeer;
   client: AppServerClient;
   owner: string;
   source: CloudSource;
