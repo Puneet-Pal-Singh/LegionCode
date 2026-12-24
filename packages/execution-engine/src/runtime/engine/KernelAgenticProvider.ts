@@ -187,6 +187,7 @@ export class KernelAgenticProvider implements ProviderPort {
       messages: CoreMessage[];
       /** Host-derived capability facts, never model or repository input. */
       workspaceReadiness?: string;
+      skillContext?: string;
       tools: Record<string, CoreTool>;
       llmGateway: Pick<ILLMGateway, "generateText">;
       budget?: Pick<IBudgetManager, "isOverBudget"> &
@@ -394,6 +395,10 @@ export class KernelAgenticProvider implements ProviderPort {
         this.recoveryAttempt,
       );
 
+      // Keep skill references out of history, compaction and isolated child calls.
+      const skills = this.options.skillContext;
+      if (skills) messages.unshift({ role: "user", content: skills });
+
       if (finalRecovery) {
         const recovered = await this.requestWithProviderRecovery(
           input,
@@ -406,6 +411,7 @@ export class KernelAgenticProvider implements ProviderPort {
                 maxOutputTokens: this.outputBudget.maxOutputTokens,
                 onVisibleDelta,
                 messages,
+                skillPrefix: skills ? true : undefined,
                 system: buildAgenticLoopSystemPrompt({
                   finalSynthesisOnly: true,
                   tools: {},
@@ -438,6 +444,7 @@ export class KernelAgenticProvider implements ProviderPort {
               maxOutputTokens: this.outputBudget.maxOutputTokens,
               onVisibleDelta,
               messages,
+              skillPrefix: skills ? true : undefined,
               system: this.requestSystem(
                 tools,
                 providerContext.instructions,
