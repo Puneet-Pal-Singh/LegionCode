@@ -1234,7 +1234,11 @@ function AppContent() {
                       >
                         <AgentSetup
                           sessionTitle={activeSession.name}
-                          environmentProject={settingsProject}
+                          requiresRepository={Boolean(activeSession.repository)}
+                          environmentProject={activeSession.repository && activeSession.workspaceId && hostedContext
+                            ? { client: hostedContext.client, workspaceId: activeSession.workspaceId,
+                                scopeKey: JSON.stringify([hostedContext.userId, activeSessionId]), openSetup: settingsProject?.openSetup }
+                            : undefined}
                           draftRef={setupDraftReaderRef}
                           sessionId={activeSessionId}
                           productMode={productMode}
@@ -1251,6 +1255,7 @@ function AppContent() {
                           onBranchSelect={handleExplicitBranchSelect}
                           onNoProject={handleChooseNoProject}
                           onStart={(config) => {
+                            if (activeSessionIdRef.current !== activeSessionId) throw new Error("Reopen this Cloud draft before sending.");
                             setSessionMode(activeSessionId, config.mode);
                             const submission: InitialPromptSubmission = {
                               id: createInitialPromptSubmissionId(

@@ -3,6 +3,8 @@ import { ComposerWorkspaceBar, type ComposerWorkspaceBarProps } from "@legioncod
 interface WebComposerWorkspaceBarProps {
   scopeKey: string;
   environments?: ComposerWorkspaceBarProps["environments"];
+  onDestination?: ComposerWorkspaceBarProps["onDestination"];
+  projectless?: boolean;
   branchControl?: ComposerWorkspaceBarProps["branchControl"];
   projectName?: string;
   onProjectClick?: () => void;
@@ -15,6 +17,8 @@ interface WebComposerWorkspaceBarProps {
 export function WebComposerWorkspaceBar({
   scopeKey,
   environments,
+  onDestination,
+  projectless,
   branchControl,
   projectName,
   onProjectClick,
@@ -26,6 +30,8 @@ export function WebComposerWorkspaceBar({
     <ComposerWorkspaceBar
       scopeKey={scopeKey}
       environments={environments}
+      onDestination={onDestination}
+      projectless={projectless}
       branchControl={branchControl}
       project={{
         label: projectName || "Choose project",
