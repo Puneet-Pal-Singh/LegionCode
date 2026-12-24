@@ -1,4 +1,4 @@
-import { TurnBlockingStateSchema, type LifecycleEvent } from "@repo/platform-protocol";
+import { TurnBlockingStateSchema, TurnDiffPayloadSchema, type LifecycleEvent } from "@repo/platform-protocol";
 
 const activity: Partial<Record<LifecycleEvent["type"], string>> = {
   "assistant_message.delta": "Writing a response",
@@ -10,9 +10,6 @@ const activity: Partial<Record<LifecycleEvent["type"], string>> = {
   "tool_call.declined": "Tool declined",
   "tool_call.interrupted": "Tool interrupted",
   "file_change.patch_updated": "Editing files",
-  "turn.diff_updated": "Updated changes",
-  "artifact.created": "Created an artifact",
-  "artifact.finalized": "Saved an artifact",
   "delegation.observed": "Delegated work",
   "harness.activity_measured": "Reported runtime activity",
   "context_compaction.started": "Compacting context",
@@ -109,6 +106,12 @@ export class CloudWorkerActivity {
       case "turn.queued":
       case "turn.started":
       case "run_attempt.started": return "Worker queued";
+      case "turn.diff_updated": {
+        const parsed = TurnDiffPayloadSchema.safeParse(event.payload.diff ?? event.payload);
+        if (!parsed.success || parsed.data.turnId !== event.turnId) return null;
+        const count = parsed.data.files.length;
+        return !count ? "No file changes" : count === 1 ? "1 file changed" : count + " files changed";
+      }
       case "turn.completed":
         this.terminal = "Completed";
         return "Worker completed";
