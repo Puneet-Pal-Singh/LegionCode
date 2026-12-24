@@ -1,10 +1,16 @@
-import type { ToolCallItemContent } from "@repo/platform-protocol";
+import { UserInputRequestSchema, type ToolCallItemContent } from "@repo/platform-protocol";
 import type { CoreMessage, CoreTool } from "ai";
 import {
   PLAN_INSPECTION_TOOLS,
   isPlanInspectionTool,
 } from "@repo/runtime-kernel/ports";
 import type { ProviderPort } from "@repo/runtime-kernel";
+import { parseNativeQuestions } from "../tools/NativeQuestionTool.js";
+import {
+  collectPlanClarifications,
+  type PlanInspectionReport,
+  type PlanQuestion,
+} from "./PlanClarifications.js";
 import type { PlanRequestOptions } from "./PlannerService.js";
 import type { KernelAgenticProvider } from "../engine/KernelAgenticProvider.js";
 import { getCodingCoreToolRegistry } from "../tools/CodingToolRegistry.js";
@@ -55,13 +61,14 @@ export function planHistory(
 export function structuredPlanProvider(
   inspector: KernelAgenticProvider,
   complete: (
-    findings: string,
+    report: PlanInspectionReport,
     options: PlanRequestOptions,
   ) => Promise<{
     itemId: import("@repo/platform-protocol").ItemId;
     output: string;
   }>,
 ): ProviderPort {
+  const questions: PlanQuestion[] = [];
   const calls = new Map<string, ToolCallItemContent>();
   return {
     spawnAgents: inspector.spawnAgents.bind(inspector),
@@ -74,9 +81,20 @@ export function structuredPlanProvider(
       // create another assistant item before the canonical Plan answer.
       const step = await inspector.generateNext({ ...input, onVisibleDelta: undefined });
       if (step.kind === "tool_call") {
-        if (isPlanInspectionTool(step.content.toolName)) {
+        const { toolName, input: args } = step.content;
+        let userInput: typeof step.userInput;
+        if (toolName === "request_user_input") {
+          const form = UserInputRequestSchema.parse(step.userInput);
+          const expected = parseNativeQuestions(args);
+          if (!expected || JSON.stringify(form) !== JSON.stringify(expected))
+            throw new Error("Invalid Plan clarification");
+          questions.push({ itemId: step.itemId, requestId: step.content.toolCallId, form });
+          userInput = form;
+        } else if (step.userInput !== undefined) {
+          throw new Error("Unexpected Plan question form");
+        } else if (isPlanInspectionTool(toolName)) {
           calls.set(step.content.toolCallId, step.content);
-        } else if (step.content.toolName !== "spawn_agents") {
+        } else if (toolName !== "spawn_agents") {
           throw new Error("Tool unavailable in Plan");
         }
         // Child reports inform the inspector but are never checkout evidence.
@@ -85,6 +103,7 @@ export function structuredPlanProvider(
           kind: step.kind,
           itemId: step.itemId,
           content: step.content,
+          userInput,
           usage: step.usage,
           callBatchId: step.callBatchId,
         };
@@ -98,7 +117,8 @@ export function structuredPlanProvider(
       if (step.usage) await input.onIntermediateUsage?.(step.usage);
       input.signal?.throwIfAborted();
       let usage = input.onIntermediateUsage ? undefined : step.usage;
-      const answer = await complete(findings, {
+      const clarifications = collectPlanClarifications(questions, input.toolResults);
+      const answer = await complete({ findings, clarifications }, {
         signal: input.signal,
         turnId: input.turn.id,
         onUsage: receipt => { usage = inspector.recordUsage(input, receipt); },

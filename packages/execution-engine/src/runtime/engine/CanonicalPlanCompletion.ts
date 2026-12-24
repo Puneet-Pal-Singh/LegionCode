@@ -1,9 +1,11 @@
 import {
   LifecycleEventSchema, RunSchema, TurnSchema,
-  type LifecycleEvent, type Run as ProtocolRun, type RunAttemptId, type Turn,
+  type ItemKind, type LifecycleEvent, type Run as ProtocolRun, type RunAttemptId, type Turn,
 } from "@repo/platform-protocol";
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import type { RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
+import { readPlanQuestions } from "./CanonicalPlanQuestions.js";
+import type { PlanClarification } from "../planner/PlanClarifications.js";
 import type { Plan } from "../planner/index.js";
 import { PlanProposalSchema } from "../planner/PlanProposal.js";
 import { Run } from "../run/index.js";
@@ -11,6 +13,7 @@ import { buildPlanModeResponse, persistPlanArtifact } from "./RunPlanModePolicy.
 
 /** An immutable snapshot of the structured planner result, never request metadata. */
 export interface CapturedPlanCompletion {
+  readonly clarifications: string;
   readonly plan: string;
   readonly artifact: string;
   readonly output: string;
@@ -24,10 +27,13 @@ export interface CanonicalPlanCompletion {
   readonly captured: CapturedPlanCompletion | null;
 }
 
-export function capturePlanCompletion(run: Run, value: Plan): CapturedPlanCompletion {
+export function capturePlanCompletion(
+  run: Run, value: Plan, clarifications: readonly PlanClarification[],
+): CapturedPlanCompletion {
   const plan = PlanProposalSchema.parse(value);
   const artifact = persistPlanArtifact(run, plan);
   return Object.freeze({
+    clarifications: JSON.stringify(clarifications),
     plan: JSON.stringify(plan), artifact: JSON.stringify(artifact), output: buildPlanModeResponse(artifact),
   });
 }
@@ -46,7 +52,9 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
   const events: LifecycleEvent[] = [];
   const calls = new Map<string, { itemId: string; name: string }>();
   const inspectionItems = new Set<string>();
-  const compactions = new Set<string>();
+  const itemId = `itm_${turn.id.slice(4)}_plan`;
+  const kinds = new Map<string, ItemKind>();
+  const settled = new Set<string>();
   let afterSequence = 0;
   while (true) {
     const page = await input.lifecycleEvents.replay({ turnId: turn.id, afterSequence, limit: 100 });
@@ -56,10 +64,21 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
       if (event.turnId !== turn.id || event.threadId !== protocolRun.threadId ||
         event.runAttemptId !== input.runAttemptId || event.sequence !== events.length + 1 ||
         event.producer.kind !== "runtime_kernel" || event.producer.id !== "runtime-kernel-native") throw invalid();
-      if (event.type === "item.started" && event.payload.kind === "context_compaction") compactions.add(event.itemId);
+      if (event.type === "item.started") {
+        const kind = event.payload.kind;
+        if (!kind || kinds.has(event.itemId) ||
+            (event.itemId === itemId ? kind !== "assistant_message" :
+              kind !== "tool_call" && kind !== "context_compaction" && kind !== "user_input_request")) throw invalid();
+        kinds.set(event.itemId, kind);
+      }
+      if (event.type === "item.completed" || event.type === "item.failed" ||
+          event.type === "item.interrupted" || event.type === "item.declined") {
+        if (!kinds.has(event.itemId) || settled.has(event.itemId)) throw invalid();
+        settled.add(event.itemId);
+      }
       if (event.type === "tool_call.started") {
         const name = event.payload.toolName;
-        if (!name || !isPlanInspectionTool(name) ||
+        if (!name || !isPlanInspectionTool(name) || kinds.get(event.itemId) !== "tool_call" ||
           calls.has(event.toolCallId) || inspectionItems.has(event.itemId)) throw invalid();
         calls.set(event.toolCallId, { itemId: event.itemId, name });
         inspectionItems.add(event.itemId);
@@ -68,8 +87,10 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
         if (!call || call.itemId !== event.itemId ||
           ("toolName" in event.payload && event.payload.toolName && event.payload.toolName !== call.name)) throw invalid();
       }
-      if (event.type.startsWith("approval.") ||
-        event.type.startsWith("hook.") || event.type.startsWith("workspace.") || event.type === "artifact.created") throw invalid();
+      if (event.type.startsWith("approval.") || event.type.startsWith("artifact.") ||
+          event.type.startsWith("hook.") || event.type.startsWith("workspace.") ||
+          event.type === "turn.diff_updated" || event.type === "file_change.patch_updated" ||
+          event.type === "command_execution.output_delta" || event.type === "plan.updated") throw invalid();
       events.push(event);
     }
     if (page.nextSequence === null) break;
@@ -83,14 +104,15 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
   if (!terminal || terminals.length !== 1 || terminal !== events.at(-1) ||
     events[0]?.type !== "turn.queued" || events[1]?.type !== "turn.started" || events[2]?.type !== "run_attempt.started") throw invalid();
 
-  const itemId = `itm_${turn.id.slice(4)}_plan`;
+  const started = events.find(event => event.type === "item.started" && event.itemId === itemId);
+  const answered = readPlanQuestions(events, kinds, calls, started?.sequence ?? Infinity);
   const deltas = events.filter((event) => event.type === "assistant_message.delta");
   if (deltas.some((event) => event.type !== "assistant_message.delta" || event.itemId !== itemId ||
     event.payload.phase !== "final_answer")) throw invalid();
   const output = deltas.flatMap((event) => event.type === "assistant_message.delta" ? [event.payload.delta] : []).join("");
   if (terminal.type === "turn.completed") {
     const captured = input.captured;
-    if (!captured) throw invalid();
+    if (!captured || JSON.stringify(answered) !== captured.clarifications) throw invalid();
     const plan = PlanProposalSchema.parse(JSON.parse(captured.plan));
     const artifact = run.metadata.planArtifact;
     if (!artifact || JSON.stringify(artifact) !== captured.artifact || !Number.isFinite(Date.parse(artifact.createdAt))) throw invalid();
@@ -99,19 +121,14 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
     const expected = persistPlanArtifact(copy, plan);
     expected.createdAt = artifact.createdAt;
     if (JSON.stringify(expected) !== captured.artifact || buildPlanModeResponse(artifact) !== captured.output || output !== captured.output) throw invalid();
-    const planEvents = events.filter(event => {
-      if (!("itemId" in event) || !event.itemId) return true;
-      if (compactions.has(event.itemId) && event.itemId !== itemId) return false;
-      if (!inspectionItems.has(event.itemId)) return true;
-      if (event.itemId === itemId || (event.type === "item.started" && event.payload.kind !== "tool_call")) throw invalid();
-      return false;
-    });
-    const started = planEvents.filter((event): event is LifecycleEvent & { type: "item.started" } => event.type === "item.started");
-    const completed = planEvents.filter((event) => event.type === "item.completed");
-    if (started.length !== 1 || started[0]?.itemId !== itemId || started[0]?.payload.kind !== "assistant_message" ||
-      completed.length !== 1 || completed[0]?.itemId !== itemId || completed[0]?.payload.result.output !== output ||
-      events.at(-2)?.type !== "run_attempt.succeeded") throw invalid();
-    if (deltas.some((event) => event.sequence <= started[0]!.sequence || event.sequence >= completed[0]!.sequence)) throw invalid();
+    if (kinds.size !== settled.size) throw invalid();
+    for (const [id, kind] of kinds) {
+      if (kind === "tool_call" && !inspectionItems.has(id)) throw invalid();
+    }
+    const completed = events.find(event => event.type === "item.completed" && event.itemId === itemId);
+    if (!started || completed?.type !== "item.completed" || completed.payload.result.output !== output ||
+        events.at(-2)?.type !== "run_attempt.succeeded") throw invalid();
+    if (deltas.some(event => event.sequence <= started.sequence || event.sequence >= completed.sequence)) throw invalid();
   } else if (output && (!input.captured || !input.captured.output.startsWith(output))) {
     throw invalid();
   }

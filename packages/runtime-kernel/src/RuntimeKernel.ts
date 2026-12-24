@@ -833,6 +833,9 @@ export class RuntimeKernel {
       if (dispatched.has(step.content.toolCallId)) {
         throw new RuntimeKernelError("invalid_tool_input", "Repeated tool call identity");
       }
+      if ((step.content.toolName === "request_user_input") !== (step.userInput !== undefined)) {
+        throw new RuntimeKernelError("invalid_tool_input", "Question tool and form must match");
+      }
       dispatched.add(step.content.toolCallId);
       if (!step.commentary) await prepared.lifecycle.discardPreview();
       if (step.commentary) {
@@ -866,7 +869,7 @@ export class RuntimeKernel {
           step.reasoning.displaySafe,
         );
       }
-      if (step.userInput) {
+      if (step.userInput !== undefined) {
         // A conversation request is never sent to a workspace executor.
         const toolCallId = step.content.toolCallId;
         const output = await prepared.questions.ask(step.itemId, toolCallId, step.userInput);
