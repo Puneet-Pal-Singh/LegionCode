@@ -1,3 +1,4 @@
+import { CloudLauncherInspection } from "./CloudInspection.js";
 import { Ellipsis, FileDiff, FolderOpen, Globe2, Pin, PinOff, Plus, RotateCcw, Search, Settings, SquareTerminal, X } from "lucide-react";
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -96,6 +97,7 @@ export function WorkspaceLauncher({ visible, shortcuts, actions, browser, onSear
       </div>
       {!pinned.length && <p className="lc-launcher-empty">Use Customize shortcuts to pin a tool or page.</p>}
     </section>
+    {visible && <CloudLauncherInspection />}
     {children}
   </div>;
 }

@@ -215,6 +215,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
       {...props}
       inline={inline}
       panelId={panelId}
+      inspectionTrigger={triggerRef}
       onClose={close}
       panelRef={panelRef}
       panelPosition={inline ? undefined : panelPosition}
@@ -317,6 +318,7 @@ function EnvironmentPanel({
 }
 
 interface EnvironmentActionsProps extends EnvironmentSummaryMenuProps {
+  inspectionTrigger: RefObject<HTMLButtonElement | null>;
   onOpenBranch: () => void;
   isBranchOpen: boolean;
   branchTriggerRef: RefObject<HTMLButtonElement | null>;
@@ -356,7 +358,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
   const local = location.kind === "local";
   const inspector = useContext(InspectionContext);
   if (!local && inspector) {
-    return <InspectionMenu close={props.onClose} branch={branch}>
+    return <InspectionMenu trigger={props.inspectionTrigger} close={props.onClose} branch={branch}>
       {openReview && <SummaryButton icon={<FileDiff size={16} />} label="Review changes" onClick={openReview}
         detail={showTotals ? <ChangeStats {...totals} /> : undefined} />}
       {repo && branchEnabled && <BranchAction repo={repo} branch={branch} onToggle={onOpenBranch}
