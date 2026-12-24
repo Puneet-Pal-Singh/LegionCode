@@ -37,7 +37,7 @@ export function DesktopHost() {
       </div>}
       resume={canResume ? () => void perform("resume") : undefined}
       error={error ?? (snapshot?.state === "unavailable" ? "Couldn’t open your saved session." : null)}
-      retry={() => void perform("resume")} login={choice => {
+      retry={() => void perform(temporary ? "status" : "resume")} login={choice => {
       setProvider(choice);
       const operation = temporary ? (`temporary-${choice}` as const) : choice === "github" ? "connect" : "google";
       void perform(operation).finally(() => setProvider(null));

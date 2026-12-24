@@ -187,6 +187,11 @@ export class DesktopHostedAccount {
       return await this.readSession(generation, true);
     } catch {
       if (generation !== this.generation || this.closing) return this.snapshot;
+      if (this.temporary && intent === "login") {
+        this.hostedSession = undefined;
+        this.publish(hasSavedSession() ? "saved" : "signed_out");
+        throw new Error("Temporary sign-in failed. Sign in again.");
+      }
       const result = await this.readSession(generation).catch(() => this.publish("unavailable"));
       if (result.state === "signed_in") throw new Error("Account update failed");
       return result;
