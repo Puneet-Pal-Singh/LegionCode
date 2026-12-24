@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 import { CloudCliError } from "./errors.js";
 import { parseArgs, stripVTControlCharacters } from "node:util";
-import { cloudDestination, executeCloudTurn, hostedConversationScope, hostedConversationIdentity } from "@legioncode/sdk";
+import { cloudDestination, executeCloudTurn, planCloudWorkers, hostedConversationScope, hostedConversationIdentity } from "@legioncode/sdk";
 import { HostedSessionParamsSchema, RunIdSchema } from "@repo/platform-protocol";
 import { account, login, logout } from "./account.js";
+import { inspectChats } from "./chats.js";
 import { follow } from "./follow.js";
 
 const help = `LegionCode Cloud · development
   legioncode login [--provider github|google]
   legioncode logout
   legioncode projects [--json]
-  legioncode exec --cloud [--project owner/repo] [--env ID] [--provider ID] [--model ID] [--json] [--detach] "task"
+  legioncode threads [--project owner/repo] [--json]
+  legioncode read THREAD_ID [--json]
+  legioncode exec --cloud [--parent THREAD_ID] [--project owner/repo] [--env ID] [--provider ID] [--model ID] [--json] [--detach] "task"
   legioncode exec resume --cloud THREAD_ID "follow-up"
   legioncode watch THREAD_ID [--json]
 
@@ -26,6 +29,8 @@ let failure = "Unable to complete the Cloud request. Check the development servi
 function emit(event: Record<string, unknown>) {
   if (json) return console.log(JSON.stringify(event));
   if (event.type === "item.completed") return console.log((event.item as { text: string }).text);
+  if (event.type === "thread") return console.log(event.thread_id, event.repository, event.status, event.title);
+  if (event.type === "chat.message") return console.log(event.label, event.role, event.text);
   if (event.type === "project") return console.log(event.repository, event.branch, event.selected ? "(selected)" : "", event.environments);
   console.error(event.message ?? [event.type, event.thread_id, event.category, event.reason].filter(Boolean).join(" "));
 }
@@ -51,7 +56,7 @@ async function main() {
     options: {
       help: { type: "boolean", short: "h" }, cloud: { type: "boolean" }, json: { type: "boolean" },
       provider: { type: "string" }, model: { type: "string" }, harness: { type: "string" },
-      project: { type: "string" }, env: { type: "string" }, detach: { type: "boolean" },
+      parent: { type: "string" }, project: { type: "string" }, env: { type: "string" }, detach: { type: "boolean" },
     },
   });
   json = !!values.json;
@@ -60,8 +65,8 @@ async function main() {
   const resume = command === "exec" && args[0] === "resume" && args.length > 1;
   if (resume) args.shift();
   const watch = command === "watch";
-  const allowed = command === "exec" ? ["cloud", "model", "provider", "harness", "detach", ...(resume ? [] : ["project", "env"])]
-    : command === "login" ? ["provider"] : [];
+  const allowed = command === "exec" ? ["cloud", "model", "provider", "harness", "detach", ...(resume ? [] : ["project", "env", "parent"])]
+    : command === "login" ? ["provider"] : command === "threads" ? ["project"] : [];
   if (Object.keys(values).some(key => key !== "json" && !allowed.includes(key)) ||
       Object.values(values).some(value => typeof value === "string" && (!value.trim() || value.length > 256)))
     throw new UsageError("Invalid options for this command. See legioncode --help.");
@@ -74,18 +79,22 @@ async function main() {
   }
   if (values.harness && values.harness !== "native")
     throw new UsageError("That harness has no hosted worker runtime. No task was started.");
-  const listing = command === "projects";
-  if (!(listing && !args.length || watch && args.length === 1 ||
+  const listing = command === "projects" || command === "threads";
+  const read = command === "read";
+  if (!(listing && !args.length || (read || watch) && args.length === 1 ||
       command === "exec" && values.cloud && args.length === (resume ? 2 : 1)))
     throw new UsageError("Expected legioncode exec --cloud with one task. See legioncode --help.");
   const uuid = HostedSessionParamsSchema.shape.sessionId;
-  if (((resume || watch) && !uuid.safeParse(args[0]).success) ||
+  if (((resume || watch || read) && !uuid.safeParse(args[0]).success) ||
+      (values.parent && !uuid.safeParse(values.parent).success) ||
       (values.env && !uuid.safeParse(values.env).success)) throw new UsageError("Invalid Cloud thread or environment ID.");
-  const prompt = listing || watch ? "" : await promptOf(args.at(-1)!);
+  const prompt = read || listing || watch ? "" : await promptOf(args.at(-1)!);
   const { client, owner } = await account();
   const signal = new AbortController();
   process.once("SIGINT", () => signal.abort());
   const active = () => !signal.signal.aborted;
+  if (read || command === "threads")
+    return inspectChats(client, owner, read ? args[0] : undefined, values.project, emit, signal.signal);
   const open = async () => {
     if (resume || watch) {
       const session = (await client.listSessions({ includeActivity: true })).find(item =>
@@ -108,8 +117,13 @@ async function main() {
         branch: row.workspace.lastSelectedBranch, selected: row.selected, environments: environments(row.repository.providerRepoId) });
       return;
     }
+    const parent = values.parent ? (await client.listSessions({ includeActivity: true })).find(item =>
+      item.id === values.parent && item.userId === owner && !item.archivedAt && !item.dispatch &&
+      item.workspaceId && item.repository) : undefined;
+    if (values.parent && !parent) throw new UsageError("Choose an active parent project chat from legioncode threads.");
     const matches = projects.filter(row =>
-      (values.project ? row.repository.fullName === values.project : values.env || row.selected) &&
+      (!parent || (row.workspace.id === parent.workspaceId && row.repository.fullName === parent.repository)) &&
+      (values.project ? row.repository.fullName === values.project : parent || values.env || row.selected) &&
       (!values.env || environments(row.repository.providerRepoId).includes(values.env)));
     if (matches.length !== 1) throw new UsageError("Choose one accessible project. Run legioncode projects.");
     const row = matches[0]!;
@@ -117,18 +131,25 @@ async function main() {
     if (!project.checkoutAuthority || project.workspaceId !== row.workspace.id || project.repository.id !== row.repository.id ||
         project.selectedBranch !== row.workspace.lastSelectedBranch || project.repository.fullName !== row.repository.fullName)
       throw new UsageError("Cloud checkout changed or is unavailable. Confirm your project.");
-    const destination = cloudDestination(project, values.env);
-    const sessionId = crypto.randomUUID();
-    const runId = RunIdSchema.parse("run_" + crypto.randomUUID().replaceAll("-", ""));
+    const worker = parent && planCloudWorkers({
+      owner, source: { kind: "hosted", id: parent.id }, workspaceId: parent.workspaceId,
+    }, project, [prompt], undefined, values.env)[0];
+    if (parent && !worker) throw new UsageError("Could not prepare the linked worker.");
+    const dispatch = worker?.dispatch;
+    const destination = dispatch?.destination ?? cloudDestination(project, values.env);
+    const sessionId = worker?.sessionId ?? crypto.randomUUID();
+    const runId = RunIdSchema.parse(dispatch?.runId ?? "run_" + crypto.randomUUID().replaceAll("-", ""));
     signal.signal.throwIfAborted();
     emit({ type: "thread.creating", thread_id: sessionId, repository: project.repository.fullName,
       branch: destination.branch, authority: destination.authority });
     failure = "Could not confirm chat creation. Check this thread in LegionCode before retrying.";
     const session = await client.createSession({ sessionId, runId, destination, mode: "build",
+      ...(dispatch && { dispatch, title: "Cloud worker " + dispatch.worker }),
       repository: project.repository.fullName, workspaceId: project.workspaceId });
     if (session.id !== sessionId || session.userId !== owner || session.workspaceId !== project.workspaceId ||
-        session.repository !== project.repository.fullName || session.archivedAt || session.dispatch) throw new Error();
-    return { session, runId, first: { workspaceId: project.workspaceId, branch: destination.branch,
+        session.repository !== project.repository.fullName || session.archivedAt || session.dispatch?.requestId !== dispatch?.requestId ||
+        session.dispatch?.source.id !== dispatch?.source.id) throw new Error();
+    return { session, runId, worker, first: { workspaceId: project.workspaceId, branch: destination.branch,
       repositoryId: project.repository.id, providerRepoId: project.repository.providerRepoId } };
   };
   const target = await open();
@@ -146,9 +167,9 @@ async function main() {
       if (watch) return current;
       if (current.turnId !== session.lastTerminalTurnId) throw new UsageError("This task changed. Check the latest turn.");
     }
-    const requestId = crypto.randomUUID();
+    const requestId = target.worker?.dispatch.requestId ?? crypto.randomUUID();
     emit({ type: "turn.submitting", message_id: requestId });
-    return executeCloudTurn({ client, session, owner, runId, requestId, prompt, first, active,
+    return executeCloudTurn({ client, session, owner, runId, requestId, prompt: target.worker?.prompt ?? prompt, first, active,
       selection: { providerId: values.provider, modelId: values.model } });
   };
   const receipt = await scope();
