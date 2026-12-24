@@ -57,9 +57,10 @@ export async function diagnose(client: AppServerClient, scope: ConversationScope
     }
     if (page.nextSequence === null) {
       if (page.runCache) {
-        const { legacyJsonBytes, fullPages, tailUnits } = page.runCache;
-        console.log(json ? JSON.stringify({ type: "run_cache", legacyJsonBytes, fullPages, tailUnits })
-          : `Run cache · ${fullPages} full pages · ${tailUnits} trailing UTF-16 units · ${legacyJsonBytes} legacy JSON bytes`);
+        const { legacyJsonBytes, fullPages, tailUnits, recordStatus, recordPages } = page.runCache;
+        console.log(json ? JSON.stringify({ type: "run_cache", ...page.runCache })
+          : `Run cache · ${fullPages} full pages · ${tailUnits} trailing UTF-16 units · ${legacyJsonBytes} legacy JSON bytes` +
+            (recordStatus ? ` · run ${recordStatus} (${recordPages ?? 0} record pages)` : ""));
       }
       break;
     }

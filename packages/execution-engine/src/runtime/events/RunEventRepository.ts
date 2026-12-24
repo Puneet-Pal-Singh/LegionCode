@@ -1,3 +1,4 @@
+import { PAGE_UNITS, pageEnd, withStorageLock } from "../state/BoundedStorage.js";
 import { RUN_EVENT_TYPES, type RunEvent } from "@repo/shared-types";
 import type { RuntimeDurableObjectState } from "../types.js";
 
@@ -5,8 +6,6 @@ import type { RuntimeDurableObjectState } from "../types.js";
 // event history is in Postgres via PostgresRunRepository.appendEvent.
 // Deleting this DO storage loses only in-flight runtime coordination state.
 // Retain the original array as a read-only prefix for pre-upgrade runs.
-// 32K UTF-16 units fit below 128 KiB even with three UTF-8 bytes per unit.
-const PAGE_UNITS = 32 * 1024;
 type Tail = { pages: number; text: string };
 
 function pagePrefix(runId: string) {
@@ -16,22 +15,8 @@ function pagePrefix(runId: string) {
 export class RunEventRepository {
   constructor(private readonly ctx: RuntimeDurableObjectState) {}
 
-  // A rejected blockConcurrencyWhile callback resets the entire Durable Object.
-  // Release the lock first so the runner can report and settle a failed write.
-  private async locked<T>(operation: () => Promise<T>): Promise<T> {
-    const result = await this.ctx.blockConcurrencyWhile(async () => {
-      try {
-        return { ok: true, value: await operation() } as const;
-      } catch (error) {
-        return { ok: false, error } as const;
-      }
-    });
-    if (!result.ok) throw result.error;
-    return result.value;
-  }
-
   async append(runId: string, event: RunEvent): Promise<void> {
-    await this.locked(() => this.appendLocked(runId, event));
+    await withStorageLock(this.ctx, () => this.appendLocked(runId, event));
   }
 
   private async appendLocked(runId: string, event: RunEvent): Promise<void> {
@@ -42,8 +27,7 @@ export class RunEventRepository {
     // Only the tail publishes a new length. Interrupted writes leave the
     // previous tail readable and the next append overwrites unpublished pages.
     while (text.length > PAGE_UNITS) {
-      const last = text.charCodeAt(PAGE_UNITS - 1);
-      const end = last >= 0xd800 && last <= 0xdbff ? PAGE_UNITS - 1 : PAGE_UNITS;
+      const end = pageEnd(text);
       await this.ctx.storage.put(prefix + pages, text.slice(0, end));
       pages++;
       text = text.slice(end);
@@ -55,7 +39,7 @@ export class RunEventRepository {
     runId: string,
     event: Extract<RunEvent, { type: typeof RUN_EVENT_TYPES.APPROVAL_RESOLVED }>,
   ): Promise<boolean> {
-    return this.locked(async () => {
+    return withStorageLock(this.ctx, async () => {
       const events = await this.getByRun(runId);
       const alreadyExists = events.some(
         (existingEvent) =>
@@ -101,7 +85,7 @@ export class RunEventRepository {
   }
 
   async clear(runId: string): Promise<void> {
-    await this.locked(async () => {
+    await withStorageLock(this.ctx, async () => {
       const prefix = pagePrefix(runId);
       const storage = this.ctx.storage;
       await storage.delete(["run_events:" + runId, prefix + "tail"]);

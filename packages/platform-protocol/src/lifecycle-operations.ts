@@ -90,6 +90,8 @@ const RunCacheSizeSchema = z.object({
   legacyJsonBytes: z.number().int().nonnegative(),
   fullPages: z.number().int().nonnegative(),
   tailUnits: z.number().int().nonnegative(),
+  recordPages: z.number().int().nonnegative().optional(),
+  recordStatus: z.enum(["CREATED", "PLANNING", "RUNNING", "PAUSED", "COMPLETED", "FAILED", "CANCELLED"]).optional(),
 }).strict();
 
 export const ReplayLifecycleEventsResponseSchema = z.object({

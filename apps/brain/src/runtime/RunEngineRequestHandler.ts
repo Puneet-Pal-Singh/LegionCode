@@ -337,7 +337,10 @@ export class RunEngineRequestHandler {
       const diagnostic = RuntimeDiagnosticSchema.safeParse(await this.ctx.storage.get("failure:" + input.value.turnId));
       if (identity) {
         const runCache = replay.nextSequence === null
-          ? await new RunEventRepository(this.createRuntimeState()).inspectSize(identity.runId) : undefined;
+          ? {
+              ...await new RunEventRepository(this.createRuntimeState()).inspectSize(identity.runId),
+              ...await new RunRepository(this.createRuntimeState()).inspectRecord(identity.runId),
+            } : undefined;
         return runEngineJsonResponse(request, this.env, {
           ...replay, runCache,
           diagnostic: diagnostic.success && diagnostic.data.turnId === identity.turnId &&
