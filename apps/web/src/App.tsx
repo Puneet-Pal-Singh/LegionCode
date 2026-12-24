@@ -6,6 +6,7 @@ import {
   CloudAgentProvider,
   ClientShellLoading,
   ChatErrorNotice,
+  SubagentWorkspace,
   WorkspaceFrame,
   layoutViewport,
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
@@ -958,6 +959,7 @@ function AppContent() {
     <ClientShell
       environment={environment.status === "ready" ? undefined : environment}
     >
+      <SubagentWorkspace scope={JSON.stringify([hostedContext?.userId, providerScopeWorkspaceId, activeSessionId, activeSession?.threadId])} show={() => setIsRightSidebarOpen(true)}>
       <WorkspaceFrame
         environmentProject={activeSession && hostedContext && providerScopeWorkspaceId ? {
           client: hostedContext.client, workspaceId: providerScopeWorkspaceId,
@@ -1374,6 +1376,7 @@ function AppContent() {
           </Suspense>}
         </div>
       </WorkspaceFrame>
+      </SubagentWorkspace>
     </ClientShell>
     </CloudAgentProvider>
     </McpProvider>

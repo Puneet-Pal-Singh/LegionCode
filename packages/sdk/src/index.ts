@@ -465,3 +465,4 @@ export { loadCompletePickerInventory, loadManageProviderModelInventory, shouldLo
 export {
   createHookDefinitionsClient, HookDefinitionsClientError, type HookDefinitionsClient,
 } from "./platform/hook-definitions.js";
+export type { WorkflowDelegation } from "./workflow/delegations.js";
