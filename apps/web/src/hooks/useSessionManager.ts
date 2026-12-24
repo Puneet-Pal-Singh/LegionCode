@@ -14,6 +14,7 @@ import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { cloudSessionPollMs, useForegroundRefresh } from "@legioncode/client-ui";
 import { DEFAULT_RUN_MODE, type RunMode } from "@repo/shared-types";
 import type { AgentSession } from "../types/session";
+import { normalizeSessionRunMode } from "../services/sessionRunMode";
 import { SessionStateService } from "../services/SessionStateService";
 import { createRunId, isCanonicalRunId } from "../lib/run-id";
 import { mergeServerSessionProjection } from "./session-title-ordering";
@@ -130,8 +131,16 @@ function retainSessionActivity(current: AgentSession, incoming: AgentSession): A
   const retainInput = incoming.waitingForInputTurnId === undefined &&
     incoming.activeRunId === current.activeRunId &&
     (incoming.status === "running" || incoming.status === "waiting_for_approval");
+  // The composer owns an unsent mode change until a new run or server mode arrives.
+  const retainDraftMode = current.hostedWorker &&
+    current.hostedWorker.userId === incoming.hostedWorker?.userId &&
+    current.workspaceId === incoming.workspaceId && current.threadId === incoming.threadId &&
+    current.latestRunId === incoming.latestRunId && current.activeRunId === incoming.activeRunId &&
+    current.lastTerminalTurnId === incoming.lastTerminalTurnId &&
+    current.mode !== incoming.mode && normalizeSessionRunMode(current.hostedWorker.mode) === incoming.mode;
   return {
     ...incoming,
+    ...(retainDraftMode ? { mode: current.mode } : {}),
     ...(current.lastTerminalTurnId && current.lastTerminalTurnId === incoming.lastTerminalTurnId &&
       current.lastAcknowledgedTerminalTurnId === current.lastTerminalTurnId
       ? { lastAcknowledgedTerminalTurnId: current.lastAcknowledgedTerminalTurnId }
