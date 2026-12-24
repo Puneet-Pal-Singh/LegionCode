@@ -42,6 +42,7 @@ export function composeCloudInspection(request: Request, env: Env, owner: string
       const metadata = pinned?.customMetadata;
       const name = metadata?.name ? decodeURIComponent(metadata.name) : setup?.draft.name ?? publication?.published?.name;
       return { kind: "describe", name, setupEnvironmentId: setup?.id,
+        ...(operation.details && runId && metadata?.authority === "signed" && { changesOnly: true }),
         ...(operation.details && snapshot && {
           environmentId: metadata?.environmentId ?? publication?.id,
           snapshotId: snapshot.id, ports: snapshot.access?.ports,

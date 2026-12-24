@@ -41,6 +41,7 @@ export const CloudInspectionResultSchema = z.discriminatedUnion("kind", [
     user: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,100}$/) }).strict(),
   z.object({
     kind: z.literal("describe"),
+    changesOnly: z.boolean().optional(),
     ports: z.array(CloudPortSchema).max(16).optional(),
     ssh: z.boolean().optional(),
     environmentId: z.string().uuid().optional(),
