@@ -53,7 +53,7 @@ export function useDesktopLocalPeer(
       return target;
     };
     return {
-      sourceId,
+      sourceId, lifecycle: client,
       list: async () => (await peers()).map(row => ({ id: row.id, title: row.title, busy: busy(row) })),
       open(id) {
         signal();

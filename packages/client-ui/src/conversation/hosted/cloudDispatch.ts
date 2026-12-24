@@ -14,6 +14,7 @@ import {
 type Dispatch = NonNullable<HostedSession["dispatch"]>;
 export type CloudSource = Dispatch["source"];
 export interface LocalPeer {
+  lifecycle: Pick<AppServerClient, "replayLifecycleEvents">;
   sourceId: string;
   list: () => Promise<Array<{ id: string; title: string; busy: boolean }>>;
   read: (id: string) => Promise<Array<{ role: string; text: string }>>;

@@ -32,7 +32,8 @@ export function ChatExchangeRequest(props: {
       latest.current.peer?.sourceId === current.peer?.sourceId;
     async function run() {
       if (!active()) return;
-      const value = reply.current ?? await exchangeChat(current.host, current.peer, current.exchange, identity, signal, active)
+      const value = reply.current ?? await exchangeChat(current.host, current.peer, current.exchange, identity, signal, active,
+        JSON.stringify([turnId, runtimeAttempt?.runAttemptId]))
         .catch(() => "Chat operation unconfirmed. Check the destination and permissions. Do not resend automatically.");
       if (!active()) return;
       reply.current = value;
