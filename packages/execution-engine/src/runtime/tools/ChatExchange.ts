@@ -19,14 +19,19 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean)
     last?.content.flatMap(part => part.type === "text" ? [part.text] : []).join(" ") ?? "";
   const text = raw.trim();
   const tools: Record<string, CoreTool> = {};
-  if (/^(?:please\s+)?(?:\/chat\s+)?(?:read|check|wait|send|ask|message|tell|contact|review|summarize|consult)\b/iu.test(text) &&
-      !/^(?:.*\n)?Work only in this Cloud checkout\./mu.test(text) &&
-      /\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text) && !/\b(?:do not|don't|never)\s+(?:send|read|ask|message|contact)\b/iu.test(text)) {
-    tools.read_chat = operations.read_chat;
-    tools.wait_for_chat = operations.wait_for_chat;
-    if (allowSend && /^(?:please\s+)?(?:\/chat\s+)?(?:send|ask|message|tell|contact)\b/iu.test(text))
-      tools.send_message_to_chat = operations.send_message_to_chat;
-  }
+  const intent = /^(?:please\s+)?(?:\/chat\s+)?(read|check|wait|send|ask|message|tell|contact|review|summarize|consult)\b/iu.exec(text)?.[1]?.toLowerCase();
+  if (!intent || /^Work only in this Cloud checkout\./mu.test(text) ||
+      !/\b(?:chats?|threads?|workers?|agents?)\b/iu.test(text)) return { tools, text };
+
+  // Waiting returns saved text too. Explicit read restrictions cover both
+  // observations, while "do not message it" only forbids outbound delivery.
+  const noRead = /\b(?:do not|don['’]t|never)\s+(?:read|inspect|access|check|review)\b(?!\s+(?:the\s+)?(?:files?|repository|workspace|shell)\b)/iu.test(text);
+  const noWait = /\b(?:do not|don['’]t|never)\s+wait\b/iu.test(text);
+  const noSend = /\b(?:do not|don['’]t|never)\s+(?:send|ask|message|contact|tell)\b/iu.test(text);
+  if (!noRead && intent !== "wait") tools.read_chat = operations.read_chat;
+  if (!noRead && !noWait) tools.wait_for_chat = operations.wait_for_chat;
+  if (allowSend && !noRead && !noSend && ["send", "ask", "message", "tell", "contact"].includes(intent))
+    tools.send_message_to_chat = operations.send_message_to_chat;
   return { tools, text };
 }
 
