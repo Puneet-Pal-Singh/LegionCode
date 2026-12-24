@@ -3,7 +3,7 @@ import { McpProvider } from "./components/mcp/McpProvider";
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
   ClientShell,
-  CloudAgentProvider,
+  CloudAgentProvider, CloudWorkerHost,
   ClientShellLoading,
   ChatErrorNotice,
   SubagentWorkspace,
@@ -1096,6 +1096,12 @@ function AppContent() {
         {/* Main Workspace Layer */}
         <div className="flex min-h-0 flex-1 overflow-hidden relative bg-black">
           <SetupLauncher.Provider value={settingsProject?.openSetup}>
+          <CloudWorkerHost.Provider value={activeSession && hostedContext && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
+            client: hostedContext.client, owner: hostedContext.userId,
+            source: { kind: "hosted", id: activeSession.id }, workspaceId: activeSession.workspaceId,
+            sessions: sessions.flatMap(session => session.hostedWorker && !session.archivedAt ? [session.hostedWorker] : []),
+            refresh: refreshSessionProjection, open: handleSelectSession,
+          } : null}>
           <SessionSubmissionContext.Provider value={canFinishSubmission}>
             {activeSessionId && activeSession ? (
               <SessionConversationSurface
@@ -1339,6 +1345,7 @@ function AppContent() {
               </div>
             )}
           </SessionSubmissionContext.Provider>
+          </CloudWorkerHost.Provider>
           </SetupLauncher.Provider>
 
           {showRepoPicker && isAuthenticated ? (
