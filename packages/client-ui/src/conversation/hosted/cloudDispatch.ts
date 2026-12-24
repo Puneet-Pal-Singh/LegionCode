@@ -22,17 +22,7 @@ export interface CloudHost {
   open: (id: string) => void;
   refresh: (id: string) => Promise<void>;
   chooseProject?: () => void;
-}
-
-// Only invoked on an explicit human Send. No history, retrieved content or
-// attachment is inspected. Every match opens a review before any mutation.
-export function cloudRequest(text: string): 1 | 2 | null {
-  const value = text.trim();
-  if (/^\/cloud(?:\s|$)/iu.test(value)) return 1;
-  if (/[?"“”`\n]/u.test(value) || value.length > 500) return null;
-  if (/^(?:please\s+)?(?:use|launch|start|run|spin up) (?:two|2) cloud (?:agents|workers)\b/iu.test(value)) return 2;
-  return /^(?:please\s+)?(?:move|send|delegate|run|start|offload|build|use) (?:.{1,240} (?:in|on|to) )?(?:the |a |one )?(?:legioncode )?cloud\b/iu.test(value) &&
-    !/^(?:please )?(?:move|send) (?:this(?: task| chat| conversation)?|it) to (?:the )?cloud[.!]?$/iu.test(value) ? 1 : null;
+  reportLocal?: (text: string, requestId: string) => Promise<void>;
 }
 
 export type Proposal = Pick<Dispatch, "turnId" | "attemptId" | "proposalId">;
