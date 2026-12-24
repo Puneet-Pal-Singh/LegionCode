@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import {
-  ChatErrorNotice, resumeUnavailableMessage, ThreadInputQueuePanel, updateComposerPreferences,
+  ChatErrorNotice, ThreadInputQueuePanel, updateComposerPreferences,
   captureHostedNativeDraft, useComposerPreferences, useThreadInputQueue, type HostedNativeDraft,
 } from "@legioncode/client-ui";
 import { canResumeConversationTurn, sameConversationScope, createChatThreadInputConfiguration, createConversationInputCommands, hasSubmissionReceipt, type AppServerClient, type ConversationScope } from "@legioncode/sdk";
@@ -252,7 +252,6 @@ export function useDesktopHostedInputQueue(options: DesktopHostedInputQueueOptio
     ? owner.resume.state : null;
   const allowed = () => canAct() && !owner.pending && !continuing;
   const canResume = controller?.canSubmit && canResumeConversationTurn(projection, matchingScope);
-  const resumeNotice = resumeUnavailableMessage(projection ?? null, Boolean(matchingScope));
   const resume = async () => {
     const selected = current.current.options.controller;
     if (!allowed() || !selected?.canSubmit || !matchingScope || !projection || owner.resume?.state === "sending" ||
@@ -301,7 +300,7 @@ export function useDesktopHostedInputQueue(options: DesktopHostedInputQueueOptio
       ) : canResume && !pending ? (
         <button type="button" className="mx-3 my-2 rounded-full border border-white/20 px-3 py-1.5 text-sm"
           onClick={() => void resume()}>Resume interrupted turn</button>
-      ) : resumeNotice ? <p role="status" className="px-3 py-2 text-sm text-zinc-400">{resumeNotice}</p> : null}
+      ) : null}
       {notice ? <ChatErrorNotice message={notice}
         remediation="The hosted runtime owns input delivery. Retry preserves the original input identity and target; refreshing does not resend it."
         actionLabel={pending?.state === "uncertain" && !mutationUnavailableReason ? "Retry unchanged input" : "Refresh queue"}
