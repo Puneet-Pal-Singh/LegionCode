@@ -247,3 +247,4 @@ export { createLauncherTab, changesTab, openWorkspaceTool, closeWorkspaceTool } 
 export { ResumeCloudSetup } from "./workspace/ResumeCloudSetup.js";
 export { createSetupLaunch, type SetupChat, type SetupLaunch } from "./workspace/cloudEnvironmentSetup.js";
 export { SubagentWorkspace } from "./conversation/workflow/SubagentWorkspace.js";
+export { useSubagentTab, type SubagentTab } from "./workspace/useSubagentTab.js";
