@@ -131,13 +131,15 @@ function retainSessionActivity(current: AgentSession, incoming: AgentSession): A
   const retainInput = incoming.waitingForInputTurnId === undefined &&
     incoming.activeRunId === current.activeRunId &&
     (incoming.status === "running" || incoming.status === "waiting_for_approval");
-  // The composer owns an unsent mode change until a new run or server mode arrives.
-  const retainDraftMode = current.hostedWorker &&
-    current.hostedWorker.userId === incoming.hostedWorker?.userId &&
-    current.workspaceId === incoming.workspaceId && current.threadId === incoming.threadId &&
-    current.latestRunId === incoming.latestRunId && current.activeRunId === incoming.activeRunId &&
-    current.lastTerminalTurnId === incoming.lastTerminalTurnId &&
-    current.mode !== incoming.mode && normalizeSessionRunMode(current.hostedWorker.mode) === incoming.mode;
+  // Compare server snapshots. The open transcript can project its replay run
+  // into activeRunId even after the server has marked that run as settled.
+  const before = current.hostedWorker;
+  const after = incoming.hostedWorker;
+  const retainDraftMode = before && after && before.userId === after.userId &&
+    before.workspaceId === after.workspaceId && before.threadId === after.threadId &&
+    before.latestRunId === after.latestRunId && before.activeRunId === after.activeRunId &&
+    before.lastTerminalTurnId === after.lastTerminalTurnId && before.mode === after.mode &&
+    current.mode !== incoming.mode && normalizeSessionRunMode(before.mode) === incoming.mode;
   return {
     ...incoming,
     ...(retainDraftMode ? { mode: current.mode } : {}),
