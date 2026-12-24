@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, CircleAlert, Cloud, LoaderCircle, Pause, Square } from "lucide-react";
 import type { HostedSession } from "@repo/platform-protocol";
-import type { CloudHost } from "./cloudDispatch.js";
+import { workerTitle, type CloudHost } from "./cloudDispatch.js";
 import { ChatLink } from "../chat-message/ChatLink.js";
 import { WorkerBrowser } from "./WorkerBrowser.js";
 import { CloudWorkerDelivery } from "./CloudWorkerDelivery.js";
@@ -31,11 +31,6 @@ function summary(phases: string[]) {
     phase: first,
     text: labels.length < 2 ? first : labels.map(label => counts.get(label) + " " + label.toLowerCase()).join(" · "),
   };
-}
-
-function workerTitle(session: HostedSession) {
-  const fallback = "Worker " + session.dispatch?.worker;
-  return session.titleSource === "preview" ? fallback : session.title || fallback;
 }
 
 function WorkerLink({ session, host }: { session: HostedSession; host: CloudHost }) {

@@ -30,3 +30,15 @@ export function useDesktopWorkerHost(
       chooseProject: () => open("cloud", { kind: "picker" }),
     } : null;
 }
+
+export function useLocalChildren(thread: ThreadId | null) {
+  const { lists, open } = useProjectNavigation();
+  if (!thread || !lists.chatParents.size) return [];
+  const { pinned, workspaceGroups } = lists.model;
+  return [...pinned, ...workspaceGroups.flatMap(group => group.threads)].flatMap(item => {
+    const id = item.selectionId;
+    if (lists.cloudSessions.has(id) || lists.chatParents.get(id) !== thread) return [];
+    return [{ id, title: item.title, status: item.displayStatus,
+      open: () => open("local", { kind: "thread", id }) }];
+  });
+}

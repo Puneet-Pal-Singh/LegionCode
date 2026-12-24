@@ -959,6 +959,12 @@ function AppContent() {
       environment={environment.status === "ready" ? undefined : environment}
     >
       <SubagentWorkspace scope={JSON.stringify([hostedContext?.userId, providerScopeWorkspaceId, activeSessionId, activeSession?.threadId])} show={() => setIsRightSidebarOpen(true)}>
+      <CloudWorkerHost.Provider value={activeSession && hostedContext && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
+        client: hostedContext.workers, owner: hostedContext.userId,
+        source: { kind: "hosted", id: activeSession.id }, workspaceId: activeSession.workspaceId,
+        sessions: sessions.flatMap(session => session.hostedWorker && !session.archivedAt ? [session.hostedWorker] : []),
+        refresh: refreshSessionProjection, open: handleSelectSession,
+      } : null}>
       <WorkspaceFrame
         environmentProject={activeSession && hostedContext && providerScopeWorkspaceId ? {
           client: hostedContext.client, workspaceId: providerScopeWorkspaceId,
@@ -1098,12 +1104,6 @@ function AppContent() {
         {/* Main Workspace Layer */}
         <div className="flex min-h-0 flex-1 overflow-hidden relative bg-black">
           <SetupLauncher.Provider value={settingsProject?.openSetup}>
-          <CloudWorkerHost.Provider value={activeSession && hostedContext && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
-            client: hostedContext.workers, owner: hostedContext.userId,
-            source: { kind: "hosted", id: activeSession.id }, workspaceId: activeSession.workspaceId,
-            sessions: sessions.flatMap(session => session.hostedWorker && !session.archivedAt ? [session.hostedWorker] : []),
-            refresh: refreshSessionProjection, open: handleSelectSession,
-          } : null}>
           <WorkerAdmission client={hostedContext?.workers} owner={verifiedUserId}
             session={activeSession?.hostedWorker} refresh={refreshSessionProjection}>
           <SessionSubmissionContext.Provider value={canFinishSubmission}>
@@ -1350,7 +1350,6 @@ function AppContent() {
             )}
           </SessionSubmissionContext.Provider>
           </WorkerAdmission>
-          </CloudWorkerHost.Provider>
           </SetupLauncher.Provider>
 
           {showRepoPicker && isAuthenticated ? (
@@ -1390,6 +1389,7 @@ function AppContent() {
           </Suspense>}
         </div>
       </WorkspaceFrame>
+      </CloudWorkerHost.Provider>
       </SubagentWorkspace>
     </ClientShell>
     </CloudAgentProvider>

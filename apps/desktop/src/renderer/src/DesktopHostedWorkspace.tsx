@@ -1,3 +1,4 @@
+import { useDesktopWorkerHost } from "./useDesktopCloudWorkers";
 import { DesktopSavedReads } from "./DesktopSavedRead";
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
@@ -113,6 +114,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const savedRunId = session?.activeRunId ?? session?.latestRunId ?? null;
   const runId = savedRunId && RunIdSchema.safeParse(savedRunId).success ? savedRunId : null;
   const workspaceId = session ? session.workspaceId : sessions.workspaceSelection?.workspaceId ?? null;
+  const summaryHost = useDesktopWorkerHost("cloud", workspaceId, null, active);
   const captured = handoff.captureFor(session?.id ?? null, workspaceId ?? undefined);
   const pendingWelcome = handoff.captureFor(null);
   const creationRecovery = pendingWelcome?.phase === "creation-unconfirmed" ? pendingWelcome : null;
@@ -378,7 +380,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
             archive: async () => { await sessions.archiveSession(actualSession.id); },
           } : undefined}
           actions={<>
-          {active && session && (runId || session.repository) ? <EnvironmentSummaryMenu enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
+          {active && session && (runId || session.repository) ? <EnvironmentSummaryMenu workerHost={summaryHost} enableKeyboardShortcut key={draftKey} repo={branch ? { default_branch: branch } : null}
             location={{ kind: "cloud", name: sessions.workspaces.find(entry => entry.workspace.id === workspaceId)?.workspace.name.trim()
               || session.repository || "Cloud" }}
             branch={branch} readOnlyBranch reviewFiles={summaryReview?.files}

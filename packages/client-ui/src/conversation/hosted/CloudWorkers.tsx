@@ -5,7 +5,7 @@ import { cloudDestination } from "@legioncode/sdk";
 import type { HostedWorkspaceConfiguration } from "@repo/platform-protocol";
 import { cloudRequest } from "./cloudIntent.js";
 import { rememberCloudBatch } from "./cloudSupervision.js";
-import { launchWorker, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
+import { cloudChildren, launchWorker, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
 import { CloudWorkerTray } from "./CloudWorkerTray.js";
 
 export const CloudWorkerHost = createContext<CloudHost | null>(null);
@@ -42,9 +42,7 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
   const active = useRef<Direct | undefined>(undefined);
   useLayoutEffect(() => () => { active.current = undefined; }, [key, host?.client]);
   if (!host || host.sessions.some(s => host.source.kind === "hosted" && s.id === host.source.id && s.dispatch)) return {};
-  const children = host.sessions.filter(s => !s.archivedAt && s.userId === host.owner &&
-    s.dispatch?.owner === host.owner && s.dispatch.source.kind === host.source.kind &&
-    s.dispatch.source.id === host.source.id);
+  const children = cloudChildren(host);
   const current = review?.key === key ? review : undefined;
   const pending = direct?.key === key ? active.current || direct.error ? direct :
     { ...direct, error: "Delivery interrupted. Check the original request before retrying." } : undefined;

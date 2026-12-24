@@ -59,3 +59,21 @@ export async function launchWorker(host: Pick<CloudHost, "client" | "owner">, jo
   });
   return sessionId;
 }
+
+export interface LocalChildLink {
+  id: string;
+  title: string;
+  status: string;
+  open: () => void;
+}
+
+export function cloudChildren(host: CloudHost) {
+  return host.sessions.filter(s => !s.archivedAt && s.userId === host.owner &&
+    s.workspaceId === host.workspaceId && s.dispatch?.owner === host.owner &&
+    s.dispatch.source.kind === host.source.kind && s.dispatch.source.id === host.source.id);
+}
+
+export function workerTitle(session: HostedSession) {
+  const fallback = "Worker " + session.dispatch?.worker;
+  return session.titleSource === "preview" ? fallback : session.title || fallback;
+}

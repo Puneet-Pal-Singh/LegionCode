@@ -1,3 +1,4 @@
+import { useDesktopWorkerHost, useLocalChildren } from "./useDesktopCloudWorkers";
 import { PreviewComparison, usePreviewComparison } from "./DesktopPreviewComparison";
 import { DesktopSavedReads } from "./DesktopSavedRead";
 import { DesktopBranchPanel, localBranchSource } from "./DesktopBranchPicker";
@@ -1052,6 +1053,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     }
   };
 
+  const summaryHost = useDesktopWorkerHost("local", workspace?.workspaceId ?? null, selectedThread?.id ?? null, active);
+  const localChildren = useLocalChildren(selectedThread?.id ?? null);
   const environmentSummary = (onOpenChanges: () => void) => {
     if (!active || !sdkReady || !selectedThread ||
         !(confirmedSummaryKey === reviewSourceKey || selectedThread.activeRunId ||
@@ -1059,7 +1062,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     if (selectedThread.workspaceId !== workspace?.workspaceId ||
         workspace.readiness !== "ready" || projects.intent || workspaceBusy || workspacePickerOpen || workspaceUnconfirmed) return null;
     return (
-      <EnvironmentSummaryMenu
+      <EnvironmentSummaryMenu workerHost={summaryHost} localChildren={localChildren}
         key={reviewSourceKey}
         enableKeyboardShortcut
         location={{ kind: "local", name: localMachine.name, actions: (
