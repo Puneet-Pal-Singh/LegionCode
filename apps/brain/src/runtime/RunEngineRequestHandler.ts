@@ -1858,7 +1858,7 @@ export class RunEngineRequestHandler {
                   repository.getByTurnId(claimedExecution.turnId),
                 ),
               interruptReason: startupInterruptReason,
-              failure: preparationCleanup
+              failure: preparationCleanup || (domainError && startupFailureReasons.has(domainError.code))
                 ? toStartupLifecycleFailure(error, domainError, payload.correlationId)
                 : {
                     code: "workspace_prepare_failed", retryable: false, correlationId: payload.correlationId,
@@ -2033,11 +2033,24 @@ export class RunEngineRequestHandler {
 }
 
 
+// These domain failures have user-facing diagnostics even if snapshot
+// acquisition failed before the checkout handed us a cleanup disposition.
+// Other preparation failures retain the generic message at that boundary.
+const startupFailureReasons = new Map([
+  ["TASK_SNAPSHOT_AUTH_REQUIRED", "github_repository_access_required"],
+  ["TASK_SNAPSHOT_AUTH_INVALID", "github_repository_access_required"],
+  ["CLOUD_REPOSITORY_ACCESS_DENIED", "github_repository_access_required"],
+  ["TASK_SNAPSHOT_RESOLUTION_FAILED", "repository_snapshot_unavailable"],
+  ["CLOUD_ENVIRONMENT_UNAVAILABLE", "cloud_environment_unavailable"],
+  ["NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE", "cloud_worker_unavailable"],
+]);
+
 function toStartupLifecycleFailure(
   error: unknown,
   domainError: DomainError | null,
   correlationId: string,
 ): ProtocolError {
+  const reason = domainError && startupFailureReasons.get(domainError.code);
   const message = sanitizeLogText(
     domainError?.message ?? sanitizeUnknownError(error),
   ).slice(0, 10_000);
@@ -2050,10 +2063,7 @@ function toStartupLifecycleFailure(
       ? {
           domainCode: sanitizeLogText(domainError.code),
           httpStatus: domainError.status,
-          ...(domainError.code === "TASK_SNAPSHOT_AUTH_REQUIRED" ||
-          domainError.code === "TASK_SNAPSHOT_AUTH_INVALID"
-            ? { reason: "github_repository_access_required" }
-            : {}),
+          ...(reason ? { reason } : {}),
         }
       : null,
   };
