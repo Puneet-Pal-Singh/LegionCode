@@ -105,19 +105,22 @@ function WorkerCard({ host, session, report }: {
   return <section className="py-1" aria-label={workerTitle(session)}>
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <WorkerLink session={session} host={host} />
-      <button type="button" aria-expanded={show} onClick={() => setExpanded(!show)}
+      {display === "Completed" ? (
+        <span className="ml-auto flex min-h-8 items-center gap-1.5 text-xs text-zinc-400">
+          <Status phase={display} />{display}
+        </span>
+      ) : <button type="button" aria-expanded={show} onClick={() => setExpanded(!show)}
         aria-label={workerTitle(session) + " details · " + display}
         className="ml-auto flex min-h-8 items-center gap-1.5 text-xs text-zinc-400 hover:text-white">
         <Status phase={display} />{display}
         <ChevronDown size={14} aria-hidden="true" className={show ? "rotate-180" : undefined} />
-      </button>
+      </button>}
       {phase === "Waiting for approval" && <button type="button" className={button}
         onClick={() => host.open(session.id)}>Review request</button>}
       {evidence.stop && <button type="button" className={button} disabled={stopping} onClick={() => void stop()}>Stop</button>}
     </div>
-    {show && <div className="space-y-2 py-2 pl-7 text-xs text-zinc-300 [overflow-wrap:anywhere]">
+    {display !== "Completed" && show && <div className="space-y-2 py-2 pl-7 text-xs text-zinc-300 [overflow-wrap:anywhere]">
       {phase === "Awaiting assignment" && <p>Open the chat to verify delivery or recover the assignment.</p>}
-      {evidence.result?.answer && <p className="max-h-40 overflow-auto whitespace-pre-wrap text-sm">{evidence.result.answer}</p>}
       {evidence.issue && <p className="text-amber-200">{evidence.issue}</p>}
       {!!evidence.browser.length && <WorkerBrowser key={session.activeRunId ?? "finished"} host={host}
         session={session} history={evidence.browser} />}
@@ -126,6 +129,6 @@ function WorkerCard({ host, session, report }: {
         onClick={() => { evidence.refresh(); void host.refresh(session.id); }}>Refresh</button>}
       <CloudWorkerDelivery host={host} session={session} />
     </div>}
-    <div hidden={!show} className="pl-7"><CloudWorkerFollowup host={host} session={session} /></div>
+    {display !== "Completed" && <div hidden={!show} className="pl-7"><CloudWorkerFollowup host={host} session={session} /></div>}
   </section>;
 }
