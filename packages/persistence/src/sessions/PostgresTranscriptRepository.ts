@@ -1058,7 +1058,7 @@ async function ensureSessionWithClient(
     input.title ?? task.title,
     input.repository ?? null,
     input.activeRunId ?? null,
-    input.mode ?? "build",
+    input.mode ?? null,
     input.status ?? "idle",
     titleSource,
     now,
@@ -1615,7 +1615,7 @@ const UPSERT_SESSION_SQL = `
     updated_at,
     cloud_dispatch
   )
-  VALUES ($1, $2, $3, $4, $5, $6, $11, 1, $7, $8, $9, $10, $12, $12, $18::jsonb)
+  VALUES ($1, $2, $3, $4, $5, $6, $11, 1, $7, $8, COALESCE($9::text, 'build'), $10, $12, $12, $18::jsonb)
   ON CONFLICT (id)
   DO UPDATE SET
     workspace_id = CASE
@@ -1639,7 +1639,7 @@ const UPSERT_SESSION_SQL = `
       WHEN $17::boolean THEN EXCLUDED.active_run_id
       ELSE sessions.active_run_id
     END,
-    mode = CASE WHEN EXCLUDED.cloud_dispatch IS NULL THEN EXCLUDED.mode ELSE sessions.mode END,
+    mode = CASE WHEN EXCLUDED.cloud_dispatch IS NULL THEN COALESCE($9::text, sessions.mode) ELSE sessions.mode END,
     status = CASE WHEN EXCLUDED.cloud_dispatch IS NULL THEN EXCLUDED.status ELSE sessions.status END,
     updated_at = EXCLUDED.updated_at
   WHERE sessions.user_id = EXCLUDED.user_id
