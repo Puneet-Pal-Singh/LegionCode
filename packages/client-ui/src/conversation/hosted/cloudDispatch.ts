@@ -17,7 +17,10 @@ export interface LocalPeer {
   sourceId: string;
   list: () => Promise<Array<{ id: string; title: string; busy: boolean }>>;
   read: (id: string) => Promise<Array<{ role: string; text: string }>>;
-  send: (id: string, text: string, requestId: string, signal?: AbortSignal) => Promise<void>;
+  send: (id: string, text: string, requestId: string, signal?: AbortSignal) => Promise<{
+    client: Pick<AppServerClient, "replayLifecycleEvents">;
+    scope: Pick<ConversationScope, "threadId" | "turnId" | "runAttemptId">;
+  }>;
   open: (id: string) => void;
 }
 

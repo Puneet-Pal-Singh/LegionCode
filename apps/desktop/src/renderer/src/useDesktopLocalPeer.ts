@@ -102,6 +102,7 @@ export function useDesktopLocalPeer(
         const receipt = await retryDesktopDelivery(client, fresh, latest, request, delivery);
         assertDesktopAdmissionScope(receipt, fresh);
         assertReceiptMatchesPrompt(receipt, request);
+        return { client, scope: { threadId, turnId: receipt.turn.id, runAttemptId: receipt.runAttemptId } };
       },
     } satisfies LocalPeer;
   }, [available, owner, client, sourceId, userId, workspaceId, grantedAt, environmentId]);
