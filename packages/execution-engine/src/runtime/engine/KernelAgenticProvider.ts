@@ -369,6 +369,7 @@ export class KernelAgenticProvider implements ProviderPort {
       runtimeModelId: input.runtimeModelId,
       providerTransport: input.providerTransport,
       providerEndpoint: input.providerEndpoint,
+      requestReasoningSummary: this.outputBudget.requestReasoningSummary,
       reasoningEffort: parseReasoningEffort(input.metadata?.reasoningEffort),
     };
   }
