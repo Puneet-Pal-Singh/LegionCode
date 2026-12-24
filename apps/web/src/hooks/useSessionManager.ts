@@ -798,14 +798,24 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
           await readProjections.inFlight()?.catch(() => undefined);
         }
         if (!scopeIsCurrent()) return;
+        const previous = sessionsRef.current.find((session) => session.id === id);
         const serverSessions =
           await SessionMetadata.hydrateSessionsFromServer(options.accountId);
         const serverSession = serverSessions[id];
         if (!serverSession || !scopeIsCurrent()) return;
         setSessions((current) => {
           if (!scopeIsCurrent()) return current;
+          const target = current.find((session) => session.id === id);
+          if (target !== previous || pendingUpdates.current.has(id)) return current;
+          if (!target && !terminal && !serverSession.archivedAt &&
+              options.accountId && serverSession.dispatch?.owner === options.accountId) {
+            // The dispatch was created outside this session manager. Publish
+            // the verified server row without changing the selected task.
+            const next = [serverSession, ...current];
+            sessionsRef.current = next;
+            return next;
+          }
           if (terminal) {
-            const target = current.find((session) => session.id === id);
             if (
               target?.latestRunId !== terminal.runId ||
               target.status !== terminal.status ||
