@@ -15,7 +15,7 @@ interface ChildSources {
   localChildren?: readonly LocalChildLink[];
 }
 
-interface Directory extends ChildSources {
+export interface Directory extends ChildSources {
   results?: Results;
   publish: (results: Results) => () => void;
   agents: readonly Subagent[];
