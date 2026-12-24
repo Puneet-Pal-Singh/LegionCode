@@ -6,6 +6,7 @@ import {
   type ChatRequestBody,
   type ThreadInputConfiguration,
 } from "@repo/platform-protocol";
+import type { LifecycleProjection } from "../workflow/conversation-lifecycle-projection.js";
 import type { ConversationScope } from "./conversation-scope.js";
 import type {
   EnqueueThreadInputCommand,
@@ -28,6 +29,20 @@ export function createChatThreadInputConfiguration(input: Pick<ChatRequestBody,
     ...input,
     mode: input.mode === "build" ? "auto_edit" : input.mode,
   });
+}
+
+/** Reconnection may show an older terminal while a new attempt is loading.
+ * Offer Resume only for the current attempt and its own saved snapshot. */
+export function canResumeConversationTurn(
+  projection: LifecycleProjection | null | undefined,
+  scope: ConversationScope | null | undefined,
+): boolean {
+  return Boolean(scope && projection?.terminal?.state === "interrupted" &&
+    !projection.recovery && projection.lastSequence > 0 &&
+    projection.turnId === scope.turnId && projection.runtimeAttempt?.threadId === scope.threadId &&
+    projection.runtimeAttempt.runAttemptId === scope.runAttemptId &&
+    (projection.executionCapability === "conversation" ||
+      (projection.workspaceSnapshotState === "captured" && projection.resumeSnapshotAvailable === true)));
 }
 
 /** One conversation binding's retained commands; never a global product store. */
@@ -73,6 +88,9 @@ export function createConversationInputCommands() {
       // A mismatched response leaves delivery uncertain. Keep the original
       // command so an explicit retry uses the same idempotency key.
       if (
+        (receipt.status !== "conflict" && (command.operation === "turn.steer"
+          ? !("targetTurnId" in receipt)
+          : receipt.status !== "pending" && receipt.status !== "started")) ||
         ("clientInputId" in receipt && receipt.clientInputId !== command.clientInputId) ||
         (command.operation === "turn.steer" && "targetTurnId" in receipt &&
           (receipt.targetTurnId !== command.expectedTurnId ||
@@ -105,8 +123,17 @@ export function createConversationInputCommands() {
           }),
         };
       }
-      const receipt = await client.resumeTurn(resume.command);
-      if (resume?.fingerprint === input.fingerprint) resume = null;
+      const retained = resume;
+      const receipt = await client.resumeTurn(retained.command);
+      if (receipt.status === "resumed" &&
+          (receipt.clientCommandId !== retained.command.clientCommandId ||
+           receipt.continuationOfTurnId !== retained.command.expectedTurnId ||
+           receipt.turnId === retained.command.expectedTurnId ||
+           receipt.runAttemptId === retained.command.expectedRunAttemptId ||
+           (input.scope.originalPromptId && receipt.originalPromptId !== input.scope.originalPromptId))) {
+        throw new Error("The resume receipt does not match this interrupted turn. Refresh saved status before retrying.");
+      }
+      if (resume === retained) resume = null;
       return receipt;
     },
   };

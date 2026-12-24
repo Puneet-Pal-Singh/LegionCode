@@ -23,7 +23,7 @@ export {
 } from "./platform/app-server-client.js";
 export { ConversationScopeHttpError } from "./platform/conversation-scope-error.js";
 export { sameConversationScope, type ConversationScope } from "./platform/conversation-scope.js";
-export { createConversationInputCommands, createChatThreadInputConfiguration } from "./platform/conversation-input-commands.js";
+export { canResumeConversationTurn, createConversationInputCommands, createChatThreadInputConfiguration } from "./platform/conversation-input-commands.js";
 export { interruptAndAwaitTerminal } from "./platform/conversation-interruption.js";
 export { settledTurnCache } from "./platform/settled-turn-cache.js";
 export {
