@@ -21,8 +21,7 @@ export function reportSource(requestId: string) {
 
 const batch = z.array(z.object({
   worker: z.number().int().min(1).max(2), phase: z.string(),
-  answer: z.string().optional(), command: z.string().nullish(), issue: z.string().nullish(),
-  activity: z.array(z.string()),
+  answer: z.string().nullish(), issue: z.string().nullish(),
 })).min(1).max(2);
 
 // Decode only the two known delivery envelopes. Sender identity and links
@@ -31,19 +30,17 @@ function readableReport(text: string) {
   const split = text.indexOf("\n");
   if (split < 0) return text;
   const question = text.startsWith("A project chat asks for information.");
-  if (!question && !text.startsWith("Report the Cloud workers’ actions,")) return text;
+  const report = text.startsWith("Report the Cloud workers’ actions,") || text.startsWith("Summarize the Cloud results.");
+  if (!question && !report) return text;
   try {
     const body: unknown = JSON.parse(text.slice(split + 1));
     if (question) return typeof body === "string" ? body : text;
     const rows = batch.safeParse(body);
     if (!rows.success) return text;
-    const summaries = rows.data.map(row =>
-      [`Worker ${row.worker}`, row.phase, row.answer || row.issue || row.command].filter(Boolean).join(" · "));
-    const details = rows.data.flatMap(row => {
-      const lines = [row.issue, row.command].filter(line => line && !row.activity.includes(line)).concat(row.activity);
-      return lines.length ? [`Worker ${row.worker} activity\n${lines.join("\n")}`] : [];
-    });
-    return [summaries.join("\n"), ...details].join("\n\n");
+    return rows.data.map(row => {
+      const answer = row.answer?.trim() || row.issue || row.phase;
+      return rows.data.length === 1 ? answer : "Worker " + row.worker + " · " + answer;
+    }).join("\n\n");
   } catch {
     return text;
   }

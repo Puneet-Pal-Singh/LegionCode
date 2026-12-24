@@ -14,7 +14,7 @@ import { CloudWorkerActivity } from "./cloudWorkerActivity.js";
 import { readWorkerScope, workerLifecycle, type WorkerBinding, type WorkerScope } from "./cloudWorkerScope.js";
 
 export interface WorkerResult {
-  turn: string; outcome: string; answer?: string; history: readonly string[]; issue: string | null; command: string | null;
+  turn: string; outcome: string; answer?: string; issue: string | null;
 }
 
 interface Evidence {
@@ -55,7 +55,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
     publish({
       ...view,
       result: activity.terminal && scope ? { turn: scope.turnId, outcome: activity.terminal,
-        answer: view.answer, history: view.history, issue: view.issue, command: view.command } : undefined,
+        answer: view.answer, issue: view.issue } : undefined,
       phase: activity.terminal ?? (stopping ? "Stopping" : phase ?? view.phase),
       error: error ?? (activity.terminal ? null : stopError),
       stop: canStop && !stopping && !activity.terminal ? stop : null,
