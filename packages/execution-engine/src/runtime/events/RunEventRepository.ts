@@ -16,8 +16,22 @@ function pagePrefix(runId: string) {
 export class RunEventRepository {
   constructor(private readonly ctx: RuntimeDurableObjectState) {}
 
+  // A rejected blockConcurrencyWhile callback resets the entire Durable Object.
+  // Release the lock first so the runner can report and settle a failed write.
+  private async locked<T>(operation: () => Promise<T>): Promise<T> {
+    const result = await this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        return { ok: true, value: await operation() } as const;
+      } catch (error) {
+        return { ok: false, error } as const;
+      }
+    });
+    if (!result.ok) throw result.error;
+    return result.value;
+  }
+
   async append(runId: string, event: RunEvent): Promise<void> {
-    await this.ctx.blockConcurrencyWhile(() => this.appendLocked(runId, event));
+    await this.locked(() => this.appendLocked(runId, event));
   }
 
   private async appendLocked(runId: string, event: RunEvent): Promise<void> {
@@ -41,7 +55,7 @@ export class RunEventRepository {
     runId: string,
     event: Extract<RunEvent, { type: typeof RUN_EVENT_TYPES.APPROVAL_RESOLVED }>,
   ): Promise<boolean> {
-    return await this.ctx.blockConcurrencyWhile(async () => {
+    return this.locked(async () => {
       const events = await this.getByRun(runId);
       const alreadyExists = events.some(
         (existingEvent) =>
@@ -87,7 +101,7 @@ export class RunEventRepository {
   }
 
   async clear(runId: string): Promise<void> {
-    await this.ctx.blockConcurrencyWhile(async () => {
+    await this.locked(async () => {
       const prefix = pagePrefix(runId);
       const storage = this.ctx.storage;
       await storage.delete(["run_events:" + runId, prefix + "tail"]);

@@ -271,8 +271,13 @@ export class RunEngineRequestHandler {
     const { turnId, runAttemptId } = identity;
     const diagnostic: RuntimeDiagnostic = { turnId, runAttemptId, at: new Date().toISOString(), phase, cause };
     try {
-      // A separate key leaves the ownership record and old readers unchanged.
-      await this.ctx.storage.put("failure:" + turnId, diagnostic);
+      const key = "failure:" + turnId;
+      // Reconciliation describes the aftermath. Keep the original exception if known.
+      if (phase === "reconciliation") {
+        const saved = RuntimeDiagnosticSchema.safeParse(await this.ctx.storage.get(key));
+        if (saved.success && saved.data.turnId === turnId && saved.data.runAttemptId === runAttemptId) return;
+      }
+      await this.ctx.storage.put(key, diagnostic);
       console.warn(formatDiagnosticLogLine("run/runtime", "execution-failed", diagnostic));
     } catch {
       console.warn("[run/runtime] Failed to record execution diagnostic");

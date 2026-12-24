@@ -12,6 +12,8 @@ export function runtimeFailureCause(error: unknown): RuntimeDiagnostic["cause"] 
     if (code === "08006" || code === "57P01" ||
         /connection terminated unexpectedly|connection terminated due to connection timeout/i.test(error.message))
       return "storage_connection";
+    if (/values? cannot be (?:larger|longer|greater) than [\d,]+ bytes/i.test(error.message))
+      return "storage_value_limit";
     if (/too many subrequests/i.test(error.message)) return "subrequest_limit";
     if (/durable object.*(?:reset|restart)/i.test(error.message)) return "runtime_reset";
     if (code === "ETIMEDOUT" || error.name === "TimeoutError") return "timeout";

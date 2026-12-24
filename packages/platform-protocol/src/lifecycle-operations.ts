@@ -81,7 +81,7 @@ export const RuntimeDiagnosticSchema = z.object({
   runAttemptId: RunAttemptIdSchema,
   at: z.string().datetime(),
   phase: z.enum(["startup", "runtime", "reconciliation"]),
-  cause: z.enum(["owner_missing", "connection_lost", "storage_connection", "storage_conflict", "subrequest_limit",
+  cause: z.enum(["owner_missing", "connection_lost", "storage_connection", "storage_value_limit", "storage_conflict", "subrequest_limit",
     "runtime_reset", "timeout", "lifecycle_settlement", "execution_exception"]),
 }).strict();
 export type RuntimeDiagnostic = z.infer<typeof RuntimeDiagnosticSchema>;
