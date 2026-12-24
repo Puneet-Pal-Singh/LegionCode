@@ -505,7 +505,7 @@ export class GitPlugin implements IPlugin {
     runId: string,
   ): Promise<PluginResult> {
     const safeFilePath = filePath
-      ? validateRepoRelativePath(filePath)
+      ? validateSelectionPath(filePath)
       : undefined;
     const gitService = this.createGitService(
       sandbox,
@@ -974,6 +974,16 @@ export class GitPlugin implements IPlugin {
     }
     const safeFiles = normalizeExplicitFileList(files);
 
+    const gitService = this.createGitService(
+      sandbox,
+      toolboxContext,
+      "git.commit",
+    );
+    const selection = {
+      workspace: { runId, filesystemRoot: worktree },
+      paths: safeFiles,
+    };
+    const expectedStagedDiff = await gitService.readStagedSelection(selection);
     const commitIdentityResult = await this.ensureCommitIdentity(
       sandbox,
       worktree,
@@ -990,14 +1000,9 @@ export class GitPlugin implements IPlugin {
       };
     }
 
-    const gitService = this.createGitService(
-      sandbox,
-      toolboxContext,
-      "git.commit",
-    );
     const result = await gitService.commit({
-      workspace: { runId, filesystemRoot: worktree },
-      paths: safeFiles,
+      ...selection,
+      expectedStagedDiff,
       message,
       author: {
         name: commitIdentityResult.identity.authorName,
@@ -1441,7 +1446,15 @@ function normalizeExplicitFileList(files: string[] | undefined): string[] {
   if (!files || files.length === 0) {
     throw new Error("Explicit file paths are required for this git operation");
   }
-  return files.map((file) => validateRepoRelativePath(file));
+  return files.map(validateSelectionPath);
+}
+
+function validateSelectionPath(file: string): string {
+  const path = validateRepoRelativePath(file);
+  if (path !== file || path === ".") {
+    throw new Error("Use exact repository-relative paths for Git selections");
+  }
+  return path;
 }
 
 function normalizeExplicitCommitIdentity(
