@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUpRight, Check, ChevronDown, CircleAlert, Cloud, LoaderCircle, Pause, Square } from "lucide-react";
+import { Check, ChevronDown, CircleAlert, Cloud, LoaderCircle, Pause, Square } from "lucide-react";
 import type { HostedSession } from "@repo/platform-protocol";
 import type { CloudHost } from "./cloudDispatch.js";
+import { ChatLink } from "../chat-message/ChatLink.js";
 import { WorkerBrowser } from "./WorkerBrowser.js";
 import { CloudWorkerDelivery } from "./CloudWorkerDelivery.js";
 import { CloudWorkerFollowup } from "./CloudWorkerFollowup.js";
@@ -32,6 +33,19 @@ function summary(phases: string[]) {
   };
 }
 
+function workerTitle(session: HostedSession) {
+  const fallback = "Worker " + session.dispatch?.worker;
+  return session.titleSource === "preview" ? fallback : session.title || fallback;
+}
+
+function WorkerLink({ session, host }: { session: HostedSession; host: CloudHost }) {
+  return <ChatLink icon={Cloud} chat={{
+    title: workerTitle(session),
+    detail: [session.repository, session.dispatch?.destination.branch].filter(Boolean).join(" · "),
+    open: () => host.open(session.id),
+  }} />;
+}
+
 export function CloudWorkerTray({ host, sessions }: { host: CloudHost; sessions: readonly HostedSession[] }) {
   const [open, setOpen] = useState(false);
   const [phases, setPhases] = useState<Record<string, string>>({});
@@ -42,16 +56,24 @@ export function CloudWorkerTray({ host, sessions }: { host: CloudHost; sessions:
     setPhases(previous => previous[worker] === phase ? previous : { ...previous, [worker]: phase });
   }, []);
   const status = summary(sessions.map(session => phases[session.id] ?? "Preparing"));
+  const inline = !open && sessions.length <= 2;
   return <section aria-label="Cloud workers" className="mx-2 mb-1 min-w-0 text-left text-sm text-zinc-300">
-    <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}
-      className="flex min-h-9 w-full items-center gap-2 rounded-xl px-2.5 py-1.5 hover:bg-white/5 hover:text-white">
-      <Cloud size={16} className="shrink-0" aria-hidden="true" />
-      <span className="shrink-0 font-medium">{sessions.length} Cloud {sessions.length === 1 ? "worker" : "workers"}</span>
-      <span role="status" className="ml-auto flex min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] text-zinc-400 [&>svg]:shrink-0">
-        <Status phase={status.phase} /><span className="truncate">{status.text}</span>
-      </span>
-      <ChevronDown size={14} aria-hidden="true" className={open ? "shrink-0 rotate-180" : "shrink-0"} />
-    </button>
+    <div className="flex min-w-0 items-center gap-2 px-2.5">
+      {inline && <div className="flex min-w-0 flex-1 items-center gap-3">
+        {sessions.map(session => <WorkerLink key={session.id} host={host} session={session} />)}
+      </div>}
+      <button type="button" aria-label={open ? "Hide Cloud workers" : "Show Cloud workers"} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}
+        className={`flex min-h-9 min-w-0 items-center gap-2 py-1.5 hover:text-white ${inline ? "max-w-[42%]" : "w-full"}`}>
+        {!inline && <>
+          <Cloud size={16} className="shrink-0" aria-hidden="true" />
+          <span className="shrink-0 font-medium">{sessions.length} Cloud {sessions.length === 1 ? "worker" : "workers"}</span>
+        </>}
+        <span role="status" className="ml-auto flex min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] text-zinc-400 [&>svg]:shrink-0">
+          <Status phase={status.phase} /><span className="truncate">{status.text}</span>
+        </span>
+        <ChevronDown size={14} aria-hidden="true" className={open ? "shrink-0 rotate-180" : "shrink-0"} />
+      </button>
+    </div>
     <CloudReports host={host} sessions={sessions} results={results} />
     {/* Keep the lifecycle monitors and unsent follow-ups mounted when the tray is closed. */}
     <div id={id} hidden={!open} className="ml-4 max-h-[30dvh] overflow-y-auto overscroll-contain border-l border-white/10 pr-1 pl-2">
@@ -77,9 +99,6 @@ function WorkerCard({ host, session, report }: {
     refreshed.current = terminal;
     void host.refresh(session.id).catch(() => { refreshed.current = undefined; });
   }, [host, session.id, session.lastTerminalTurnId, terminal]);
-  const name = "Worker " + session.dispatch?.worker;
-  const label = session.titleSource === "preview" ? name + (session.repository ? " · " + session.repository : "") : session.title || name;
-  const action = phase === "Waiting for approval" ? "Review request" : "Open chat";
   const stop = async () => {
     if (!evidence.stop || stopping) return;
     setStopping(true);
@@ -88,23 +107,18 @@ function WorkerCard({ host, session, report }: {
     catch { setNotice("Stop unconfirmed. Check this worker before retrying."); }
     finally { setStopping(false); evidence.refresh(); void host.refresh(session.id); }
   };
-  return <section className="@container py-1" aria-label={label}>
-    <div className="flex min-w-0 flex-wrap items-center gap-x-2">
-      <button type="button" aria-expanded={show} onClick={() => setExpanded(!show)} aria-label={label + " details"}
-        className="flex min-h-8 min-w-0 flex-1 basis-full items-center gap-2 rounded-lg px-1 text-left hover:bg-white/5 hover:text-white @[30rem]:basis-0">
-        <ChevronDown size={14} aria-hidden="true" className={show ? "shrink-0" : "shrink-0 -rotate-90"} />
-        <span className="truncate">{label}</span>
-        <span className="ml-auto flex max-w-1/2 shrink-0 items-center gap-1.5 text-xs text-zinc-400">
-          <Status phase={display} />{display}
-        </span>
+  return <section className="py-1" aria-label={workerTitle(session)}>
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <WorkerLink session={session} host={host} />
+      <button type="button" aria-expanded={show} onClick={() => setExpanded(!show)}
+        aria-label={workerTitle(session) + " details · " + display}
+        className="ml-auto flex min-h-8 items-center gap-1.5 text-xs text-zinc-400 hover:text-white">
+        <Status phase={display} />{display}
+        <ChevronDown size={14} aria-hidden="true" className={show ? "rotate-180" : undefined} />
       </button>
-      <div className="ml-auto flex items-center gap-2">
-        {evidence.stop && <button type="button" className={button} disabled={stopping} onClick={() => void stop()}>Stop</button>}
-        <button type="button" onClick={() => host.open(session.id)} aria-label={action + " for " + label}
-          className="flex shrink-0 items-center gap-1 rounded-lg p-1.5 text-xs font-medium text-zinc-300 hover:bg-white/10 hover:text-white">
-          {action}<ArrowUpRight size={14} aria-hidden="true" />
-        </button>
-      </div>
+      {phase === "Waiting for approval" && <button type="button" className={button}
+        onClick={() => host.open(session.id)}>Review request</button>}
+      {evidence.stop && <button type="button" className={button} disabled={stopping} onClick={() => void stop()}>Stop</button>}
     </div>
     {show && <div className="space-y-2 py-2 pl-7 text-xs text-zinc-300 [overflow-wrap:anywhere]">
       <p>{session.repository} · {session.dispatch?.destination.branch} · {session.activityContext?.environmentName ??
