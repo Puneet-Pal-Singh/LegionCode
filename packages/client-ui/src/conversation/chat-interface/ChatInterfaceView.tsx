@@ -13,7 +13,7 @@ import type { ChatMessageProps } from "../ChatMessage.js";
 import type { ChatMessageMetadata } from "../chat-message/types.js";
 
 import { conversationDateMarkers } from "./conversationDateMarkers.js";
-import { Fragment, forwardRef, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, forwardRef, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { warmMarkdown } from "../../DeferredMarkdown.js";
 import {
   ConversationNoticeMarker,
@@ -40,6 +40,10 @@ import {
 import { ChatImageGallery } from "../ChatImageGallery.js";
 import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
+import { getVisibleMessageContent } from "../AssistantMessageParts.js";
+import type { LocalPeer } from "../hosted/cloudDispatch.js";
+import { AgentReport, AgentReportSources, reportSource } from "../chat-message/AgentReport.js";
+import { CloudWorkerHost } from "../hosted/CloudWorkers.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
 import { WorkflowImageRow } from "../workflow/WorkflowImageRow.js";
@@ -56,6 +60,8 @@ import { ChevronDown, Cloud, Folder } from "lucide-react";
 
 export interface ChatInterfaceViewProps {
   summaryActive?: boolean;
+  localReportIds?: ReadonlyMap<string, string>;
+  localReportPeer?: LocalPeer;
   sidebarChatId?: string;
   workspaceId: string | null;
   threadId: string | null;
@@ -245,7 +251,9 @@ export const ChatInterfaceView = forwardRef<
             ) : null}
             {props.debugPanel}
             {!props.showSessionPlaceholder || props.chatEntries.length > 0 ? (
-              <Transcript {...props} />
+              <AgentReportSources ids={props.localReportIds} peer={props.localReportPeer}>
+                <Transcript {...props} />
+              </AgentReportSources>
             ) : null}
           </div>
         )}
@@ -262,6 +270,7 @@ export const ChatInterfaceView = forwardRef<
 });
 
 function Transcript(props: ChatInterfaceViewProps) {
+  const workerHost = useContext(CloudWorkerHost);
   const showTimeMarkers = useDevicePreference("showTimeMarkers");
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
@@ -299,6 +308,10 @@ function Transcript(props: ChatInterfaceViewProps) {
             />
           );
         }
+        // Hosted history exposes clientMessageId as the message ID. Local
+        // history uses the persisted item ID paired with its admission.
+        const sender = entry.message.role === "user" &&
+          reportSource((props.localReportIds ?? workerHost?.reportIds)?.get(entry.message.id) ?? entry.message.id);
         const hasArtifacts = Boolean(entry.message.toolInvocations?.length);
         const changes = resolveMessageChangedFilesSummary(props, entry.message.id);
         return (
@@ -315,7 +328,7 @@ function Transcript(props: ChatInterfaceViewProps) {
             {dateMarkers?.has(entry.message.id) ? (
               <ConversationTimeMarker at={entry.message.createdAt} />
             ) : null}
-            <ChatMessage
+            {sender ? <AgentReport sender={sender} text={getVisibleMessageContent(entry.message)} /> : <ChatMessage
               resolveHydratedImageSource={props.resolveHydratedImageSource}
               loadArtifactContent={hasArtifacts ? props.loadArtifactContent : undefined}
               message={entry.message}
@@ -326,7 +339,7 @@ function Transcript(props: ChatInterfaceViewProps) {
               hookAudits={entry.projection?.hookAudits}
               onEdit={resolveUserMessageEdit(props, entry)}
               historyStatus={entry.historyStatus}
-            />
+            />}
           </Fragment>
         );
       })}
@@ -346,13 +359,14 @@ function OutgoingMessage({ message, host }: {
   host: ChatInterfaceViewProps;
 }) {
   const { prompt, images, stream } = message;
+  const sender = reportSource(message.clientRequestId);
   return <>
-    <div className="ml-auto flex w-fit max-w-[92%] flex-col items-end gap-2 sm:max-w-[62%]">
+    {sender ? <AgentReport sender={sender} text={prompt} /> : <div className="ml-auto flex w-fit max-w-[92%] flex-col items-end gap-2 sm:max-w-[62%]">
       {images?.length ? <ChatImageGallery className="justify-end" images={images.map((image, index) => ({
         id: String(index), name: image.name, mediaType: image.mediaType, src: image.dataUrl,
       }))} /> : null}
       <MessageContent content={prompt} isUser />
-    </div>
+    </div>}
     {stream ? (
       <TurnWorkflowEntry props={host} entry={{ kind: "workflow", key: stream.turnId, turnId: stream.turnId, projection: stream }} />
     ) : host.pendingWorkflow && !host.lifecycleProjection?.recovery ? <PendingWorkflowSurface /> : null}
