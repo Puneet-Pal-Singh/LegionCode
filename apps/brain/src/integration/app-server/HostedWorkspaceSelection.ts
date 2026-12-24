@@ -1,3 +1,4 @@
+import { pinCloudDestination } from "../../services/workspaces/CloudDestination";
 import { RepositoryIdentityConflictError } from "@repo/persistence";
 import {
   HostedWorkspaceConfigurationReadRequestSchema,
@@ -144,6 +145,15 @@ async function updateConfiguration(
   input: HostedWorkspaceConfigurationUpdateRequest,
 ) {
   const params = HostedWorkspaceConfigurationUpdateRequestSchema.parse(input);
+  const pin = params.patch.pin;
+  if (pin) {
+    const current = await readConfiguration(env, userId, { workspaceId: params.workspaceId });
+    if (params.expectedVersion !== current.version) {
+      throw new AppServerOperationError(409, "conflict", "Cloud project changed. Reload before starting this chat.");
+    }
+    await pinCloudDestination(env, userId, { ...pin, workspaceId: current.workspaceId, repository: current.repository.fullName }, true);
+    return current;
+  }
   return withWorkspaceRepository(env, async (repository) => {
     const service = new WorkspaceSelectionService(repository);
     const current = await service.getConfiguration(userId, params.workspaceId);
