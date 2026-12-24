@@ -486,7 +486,8 @@ function ThreadSidebarRow({
   const projectRow = !activitySection && !archived;
   const visual = STATUS_VISUALS[status];
   const StatusGlyph = status === "running" ? LoaderCircle : visual?.icon;
-  const showGlyph = projectRow && (status !== "completed" || branch?.kind === "child") && Boolean(StatusGlyph);
+  const childCompletion = branch?.kind === "child" && status === "completed" && item.isUnread && !item.isSelected;
+  const showGlyph = (childCompletion || (projectRow && status !== "completed")) && Boolean(StatusGlyph);
   const layout = projectRow ? "min-h-11 items-center rounded-xl" : compact
     ? "min-h-10 items-center gap-2 rounded-lg py-1.5" : "flex-col gap-1 rounded-lg py-3";
   const indent = branch?.kind === "child" ? "pl-14" : pinnedGroup ? "pl-0" : showWorkspaceLabel ? "pl-2" : projectRow ? "pl-11" : "pl-8";
@@ -615,7 +616,7 @@ function ThreadSidebarRow({
         {compact && harness && <ActivityHarnessMark harness={harness} />}
         {projectRow ? (
           <span aria-hidden className={confirming ? "w-32 shrink-0" : actionSlots ? "shrink-0 group-hover:min-w-16 group-focus-within:min-w-16" : "shrink-0"}
-            style={confirming ? undefined : { width: (indicatorSlots + Number(showGlyph)) * 20 }} />
+            style={confirming ? undefined : { width: (indicatorSlots + Number(showGlyph && !childCompletion)) * 20 }} />
         ) : compact ? (
           <span
             aria-hidden="true"
@@ -632,7 +633,7 @@ function ThreadSidebarRow({
             {showGlyph && StatusGlyph && <span title={visual?.label} aria-hidden>
               <StatusGlyph ref={status === "running" ? syncRunningGlyph : undefined} size={15} className={status === "running" ? "animate-spin text-zinc-300 motion-reduce:animate-none" : visual?.className} />
             </span>}
-            {unread && !datedFailure ? (
+            {unread && !datedFailure && !childCompletion ? (
               <span className="inline-flex size-4 items-center justify-center" aria-label="Unread activity" title="Unread activity">
                 <span className="size-2 rounded-full bg-sky-400" />
               </span>
