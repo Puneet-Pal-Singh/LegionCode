@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  isCloudDestinationError,
   RunIdSchema,
   type AppServerClient,
   type HostedSession,
@@ -48,7 +49,8 @@ export interface HostedSessionCreationInput {
   readonly setupSessionId?: string;
   readonly title?: string;
   readonly mode?: string;
-  readonly workspace?: { readonly workspaceId: string; readonly repositoryFullName: string };
+  readonly destination?: HostedSessionCreateRequest["destination"];
+  readonly workspace?: { readonly workspaceId: string; readonly repositoryFullName: string } | null;
 }
 interface PendingCreation {
   readonly owner: Connection;
@@ -295,7 +297,14 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     creation.current = pending;
     publish(owner, { pendingCreation: true });
     const promise = perform(async (captured, lifetime) => {
-      const session = await captured.client.createSession(pending.request);
+      const session = await captured.client.createSession(pending.request).catch((error: unknown) => {
+        // A refused destination was never admitted. The user can repair or change it.
+        if (isCloudDestinationError(error) && current(captured, lifetime) && creation.current === pending) {
+          creation.current = null;
+          publish(captured, { pendingCreation: false });
+        }
+        throw error;
+      });
       if (!current(captured, lifetime)) throw new Error("The hosted account changed during task creation.");
       assertCreatedSession(session, pending.request, captured.accountId);
       creationReceipt.current = { owner: captured, request: pending.request, session };
@@ -316,20 +325,21 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     const owner = requireConnection();
     const existing = creation.current?.owner === owner ? creation.current : null;
     const selected = state.current.owner === owner ? state.current.workspaceSelection : null;
-    const workspace = input.workspace ?? (selected && {
+    const workspace = input.workspace === null ? null : input.workspace ?? (selected && {
       workspaceId: selected.workspaceId, repositoryFullName: selected.repository.fullName,
     });
-    if (!workspace) return Promise.reject(new Error("Choose a hosted repository before creating a cloud task."));
+    if (!workspace && input.workspace !== null) return Promise.reject(new Error("Choose a hosted repository before creating a cloud task."));
     const title = input.title?.trim() || "New task";
     const mode = input.mode?.trim() ?? "build";
     if (existing && ((input.setupSessionId && input.setupSessionId !== existing.request.sessionId) || existing.request.title !== title || existing.request.mode !== mode ||
-        existing.request.workspaceId !== workspace.workspaceId || existing.request.repository !== workspace.repositoryFullName)) {
+        existing.request.workspaceId !== workspace?.workspaceId || existing.request.repository !== workspace?.repositoryFullName ||
+        JSON.stringify(existing.request.destination) !== JSON.stringify(input.destination))) {
       return Promise.reject(new Error("Reload or retry the unchanged pending cloud task before creating another."));
     }
     return sendCreation(existing ?? {
       owner, navigation: navigation.current,
       request: Object.freeze({ sessionId: input.setupSessionId ?? crypto.randomUUID(), runId: `run_${crypto.randomUUID().replaceAll("-", "")}`,
-        workspaceId: workspace.workspaceId, repository: workspace.repositoryFullName, title, mode }),
+        workspaceId: workspace?.workspaceId, repository: workspace?.repositoryFullName, destination: input.destination, title, mode }),
       promise: null,
     });
   }, [requireConnection, sendCreation]);
@@ -569,7 +579,7 @@ function assertRecoveredSession(session: HostedSession, request: HostedSessionCr
 }
 function assertFrozenSessionIdentity(session: HostedSession, request: HostedSessionCreateRequest, accountId: string): void {
   if (session.userId !== accountId || session.id !== request.sessionId ||
-      session.workspaceId !== request.workspaceId || session.repository !== request.repository || session.mode !== request.mode) {
+      session.workspaceId !== (request.workspaceId ?? null) || session.repository !== (request.repository ?? null) || session.mode !== request.mode) {
     throw new Error("The cloud task did not match its frozen request.");
   }
 }
