@@ -26,11 +26,15 @@ export function forgetOfflineAccount() {
   rmSync(offlinePath(), { force: true });
 }
 
+export function localAccount(account: Account): Account {
+  return {
+    ...account, cloudAccess: false, githubScopes: [], commitIdentity: undefined,
+  };
+}
+
 export function rememberOfflineAccount(account: Account) {
   const path = offlinePath();
-  const snapshot = JSON.stringify({
-    ...account, cloudAccess: false, githubScopes: [], commitIdentity: undefined,
-  });
+  const snapshot = JSON.stringify(localAccount(account));
   if (snapshot === savedSnapshot && existsSync(path)) return;
   if (!hasProtectedStorage()) {
     forgetOfflineAccount();
