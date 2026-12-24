@@ -1,8 +1,20 @@
 import { chatToolLabel, type WorkflowItem, type WorkflowRequest } from "@legioncode/sdk";
-import { runIdFromTurnId } from "@repo/platform-protocol";
+import { z } from "zod";
+import { runIdFromTurnId, ThreadIdSchema } from "@repo/platform-protocol";
 import { Clock, MessageCircle } from "lucide-react";
 import { cn } from "../../classnames.js";
 import { ChatLink, useChatDirectory } from "../chat-message/ChatLink.js";
+
+const localReceipt = z.array(z.object({ where: z.string(), id: z.string().optional() })).length(2);
+
+function localChildId(value: string) {
+  const [header, payload] = value.split("\n");
+  if (!payload || !header?.startsWith("Child chats admitted.") && !header?.startsWith("Incomplete launch.")) return;
+  try {
+    const row = localReceipt.parse(JSON.parse(payload))[0];
+    return row?.where === "Local" ? ThreadIdSchema.parse(row.id) : undefined;
+  } catch { return; }
+}
 
 type Directory = ReturnType<typeof useChatDirectory>;
 
@@ -47,6 +59,24 @@ export function ChatToolRow({ item, className }: { item: WorkflowItem; className
   const directory = useChatDirectory();
   const action = chatToolLabel(item);
   if (!action || !item.request) return null;
+  if (item.request.form?.chatExchange?.action === "start_child_chats") {
+    const { related, local, host, byId } = directory;
+    const links = related.filter(row => row.dispatch?.source.id === host?.source.id &&
+      row.dispatch?.proposalId === item.request?.requestId).map(row => row.id);
+    const answer = item.request.answers[0]?.value;
+    if (answer && local) {
+      const id = localChildId(answer);
+      const child = local.rows.find(row => row.parentThreadId === local.peer.sourceId && row.id === id);
+      if (child) links.unshift(child.id);
+    }
+    return <div className={cn("flex min-w-0 flex-wrap gap-x-3 text-zinc-400", className)}>
+      <span>{action}</span>
+      {links.map(id => {
+        const chat = byId(id);
+        return chat && <ChatLink key={id} chat={chat} />;
+      })}
+    </div>;
+  }
   const chat = destination(directory, item.request);
   const Icon = chatToolIcon(item);
   return <div data-item-id={item.itemId} data-item-status={item.status} className="flex min-w-0">

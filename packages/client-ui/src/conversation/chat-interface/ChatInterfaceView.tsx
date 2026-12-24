@@ -157,6 +157,9 @@ export const ChatInterfaceView = forwardRef<
   }, [props.chatEntries, props.hydrationStatus]);
   const navigation = useThreadNavigation();
   const { sidebarChatId, hydrationStatus, chatEntries } = props;
+  const directoryRevision = useMemo(() => chatEntries.reduce((count, entry) =>
+    count + (entry.projection?.items.filter(item => item.request?.form?.chatExchange?.action === "start_child_chats" &&
+      item.request.state === "answered").length ?? 0), props.localReportIds?.size ?? 0), [chatEntries, props.localReportIds]);
   useEffect(() => {
     if (!navigation || !sidebarChatId || hydrationStatus === "loading") return;
     const replies = navigation.replies;
@@ -252,7 +255,7 @@ export const ChatInterfaceView = forwardRef<
             ) : null}
             {props.debugPanel}
             {!props.showSessionPlaceholder || props.chatEntries.length > 0 ? (
-              <ChatSources revision={props.localReportIds?.size} peer={props.localReportPeer && (
+              <ChatSources revision={directoryRevision} peer={props.localReportPeer && (
                 Array.from(props.localReportIds?.values() ?? []).some(id => id.startsWith("agent-report-thr_")) ||
                 props.chatEntries.some(entry => entry.projection?.items.some(item => item.request?.form?.chatExchange))
               ) ? props.localReportPeer : undefined}>
