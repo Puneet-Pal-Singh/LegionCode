@@ -388,7 +388,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="mx-auto max-h-[40%] w-full max-w-4xl shrink-0 space-y-2 overflow-y-auto px-3 pt-3 empty:hidden sm:px-6">
               {skipped && skipped.owner === accountKey && <details className="m-2 rounded-xl border border-white/10 p-3 text-sm">
-                <summary>Second chat paused after navigation. Review the unsent request.</summary>
+                <summary>Second chat paused. Review the unsent request.</summary>
                 <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{skipped.prompt}</pre>
                 <button type="button" onClick={() => setSkipped(undefined)}>Dismiss</button>
               </details>}
@@ -404,7 +404,8 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                 actionLabel="Open kept task" onOpen={() => sessions.selectSession(pendingWelcome.session!.id)} /> : null}
               {captured?.phase === "repository-mismatch" ? <ChatErrorNotice message={captured.error ?? "The selected repository or branch changed."}
                 actionLabel="New task" onOpen={() => createNewChat()} /> : captured?.error && captured.phase !== "creation-unconfirmed"
-                ? <ChatErrorNotice message={captured.error} remediation="The unchanged message is retained. Confirm delivery before sending another prompt."
+                ? <ChatErrorNotice message={captured.error} remediation={captured.phase === "cancelled"
+                    ? "Review your draft before sending." : "The unchanged message is retained. Confirm delivery before sending another prompt."}
                   actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
             </div>
             {binding && workspaceClient && session && runId ? <DesktopHostedConversation
@@ -439,7 +440,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
                   workspaceBar={layout === "hero" ? renderWorkspaceBar(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop)) : undefined}
                   configurationLocked={Boolean(captured?.locked || controller.pendingDraft || pendingDelivery)}
-                  busy={controller.isSubmitting || controller.isStopping || controller.canStop} canStop={controller.canStop} onStop={controller.stop}
+                  busy={controller.isSubmitting || controller.isStopping || controller.canStop || Boolean(captured?.canStopStartup)}
+                  canStop={controller.canStop || Boolean(captured?.canStopStartup)}
+                  onStop={captured?.canStopStartup ? () => handoff.stopStartup(captured.draft.id) : controller.stop}
                   onConnectProvider={connectProvider} onManageAgents={manageAgents} onManageModels={manageModels}
                   unavailableReason={pendingDelivery ? "Confirm the unchanged queued input before sending another."
                     : captured?.phase === "repository-mismatch" ? "Start a new task for the selected repository and branch."
@@ -459,7 +462,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                 showProjectChip={false} onProjectClick={openSources}>
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
                   active={active} scopeKey={viewKey} layout="hero" workspaceBar={renderWorkspaceBar()}
-                  configurationLocked={sessions.pendingCreation} busy={sessions.mutating} canStop={false}
+                  configurationLocked={sessions.pendingCreation} busy={sessions.mutating || Boolean(captured?.canStopStartup)}
+                  canStop={Boolean(captured?.canStopStartup)}
+                  onStop={captured?.canStopStartup ? () => handoff.stopStartup(captured.draft.id) : undefined}
                   onConnectProvider={connectProvider} onManageAgents={manageAgents} onManageModels={manageModels}
                   unavailableReason={!binding ? "Connect your hosted account before sending."
                     : session ? "This saved task needs a valid hosted run. Choose another task or start a new chat."

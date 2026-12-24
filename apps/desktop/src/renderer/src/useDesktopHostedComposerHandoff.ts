@@ -18,6 +18,7 @@ export interface HostedComposerCapture {
   readonly error: string | null;
   readonly locked: boolean;
   readonly retryable: boolean;
+  readonly canStopStartup: boolean;
 }
 interface Options {
   readonly accountKey: string | null;
@@ -70,6 +71,7 @@ const view = (capture: Capture): HostedComposerCapture => Object.freeze({
   draft: capture.draft, selection: capture.selection, workspaceId: capture.workspaceId,
   session: capture.session, runId: capture.runId, phase: capture.phase,
   error: capture.error, locked: locked(capture),
+  canStopStartup: capture.automatic && !capture.started && (capture.phase === "creating" || capture.phase === "waiting"),
   retryable: !capture.accepted && !capture.original && !capture.creation &&
     (capture.phase === "unconfirmed" || capture.phase === "creation-unconfirmed" ||
       (capture.phase === "waiting" && !capture.automatic)),
@@ -130,6 +132,11 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     try { latest.current.onAccepted(view(capture)); }
     catch { /* A draft-view failure cannot turn confirmed admission into a retry. */ }
   };
+  const skipCompanion = (capture: Capture) => {
+    const next = capture.companion;
+    capture.companion = undefined;
+    if (next) latest.current.onCompanionSkipped(next.draft.prompt);
+  };
   const releaseAccepted = (capture: Capture) => {
     if (!isCurrent() || !capture.accepted || capture.original || capture.creation) return;
     if (capture.session && owner.sessions.get(capture.session.id) === capture) owner.sessions.delete(capture.session.id);
@@ -178,6 +185,7 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     capture.original = original;
     const operation = original.then((outcome) => {
       if (!isCurrent()) return false;
+      if (outcome.status === "cancelled") skipCompanion(capture);
       if (outcome.scope && scopeMatches(capture, outcome.scope)) capture.expectedScope = outcome.scope;
       if (outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission === "accepted")) {
         accept(capture);
@@ -219,7 +227,7 @@ export function useDesktopHostedComposerHandoff(options: Options) {
       const saved = freezeSession(session, capture.workspaceId, capture.accountId);
       capture.session = saved.session;
       capture.runId = saved.runId;
-      capture.phase = "waiting";
+      if (capture.phase !== "cancelled") capture.phase = "waiting";
       owner.sessions.set(saved.session.id, capture);
       capture.placeInSection?.(saved.session.id);
       capture.placeInSection = undefined;
@@ -318,6 +326,18 @@ export function useDesktopHostedComposerHandoff(options: Options) {
           capture.phase === "waiting" && controller.canSubmit && !capture.creation) {
         void execute(capture, controller, session).catch(() => undefined);
       }
+    },
+    stopStartup: (draftId: string): void => {
+      requireCurrent();
+      const capture = owner.welcome;
+      if (!capture || capture.draft.id !== draftId || !view(capture).canStopStartup) return;
+      // Metadata creation can finish after Stop. Preserve the task and draft,
+      // but revoke the automatic send before a controller can claim it.
+      capture.automatic = false;
+      capture.phase = "cancelled";
+      capture.error = "Stopped before sending. Your draft has been kept.";
+      skipCompanion(capture);
+      publish();
     },
     retryUnchanged: (controller: DesktopHostedConversationController, session: HostedSession): Promise<boolean> => {
       requireCurrent();
