@@ -1,6 +1,7 @@
 import { DEVICE_KEY_CLOUD_CHANNEL } from "../shared/device-key-cloud";
 import { useDeviceKeyInCloud } from "./device-key-cloud";
 import { createDesktopWorktree } from "./managed-worktree";
+import { recordRunDiagnostics } from "./run-diagnostics";
 import { desktopStorage } from "./desktop-storage";
 import { STORAGE_CHANNEL } from "../shared/storage";
 import { storageHome } from "./storage-home";
@@ -365,11 +366,13 @@ handleNativeInvoke(CANCEL_HOSTED_DRAFT, (_event, value) => {
 
 handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
   if (!hostedAppServer || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
+  const directory = activeProfile?.directory;
   try {
     const response = await hostedAppServer.request(value, (metadata) => {
       assertTrustedDesktopFrame(event);
       event.sender.send(HOSTED_RESPONSE_CHANNEL, metadata);
     });
+    recordRunDiagnostics(directory, "cloud", response.ok ? response.payload : undefined);
     if (response.ok && response.payload.ok && response.payload.method === "session/pullRequests" &&
         response.payload.result.status === "available") {
       assertTrustedDesktopFrame(event);
@@ -388,6 +391,7 @@ handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
     }
     return response;
   } catch {
+    recordRunDiagnostics(directory, "cloud");
     throw new Error("Desktop hosted request was rejected");
   }
 });
@@ -787,6 +791,7 @@ handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
     throw new Error("Desktop App Server request was rejected");
   }
 
+  const directory = activeProfile?.directory;
   try {
     const dispatch = () => {
       assertTrustedDesktopFrame(event);
@@ -801,8 +806,10 @@ handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
     if (response.method !== request.method) {
       throw new Error("Response method did not match request");
     }
+    recordRunDiagnostics(directory, "local", response);
     return response;
   } catch {
+    recordRunDiagnostics(directory, "local");
     throw new Error("Local App Server request failed");
   }
 });
