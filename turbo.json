@@ -10,6 +10,12 @@
       "env": ["LEGIONCODE_DESKTOP_HOSTED_TARGET"],
       "cache": false
     },
+    "@legioncode/desktop#check-types": {
+      "dependsOn": ["^check-types", "@legioncode/github-bridge#build"]
+    },
+    "@legioncode/github-bridge#build": {
+      "outputs": ["dist/**"]
+    },
     "@legioncode/desktop#dev": {
       "env": ["LEGIONCODE_DESKTOP_HOSTED_TARGET"],
       "cache": false,

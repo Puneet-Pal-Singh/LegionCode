@@ -20,7 +20,7 @@ function pnpm(...args) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
-pnpm("-w", "exec", "turbo", "run", "build", "--filter=@legioncode/execution-engine");
+pnpm("build:runtime");
 pnpm("build");
 // A developer may already have an archive or another candidate here. Never
 // reuse a previous app, and never install or authorize it from the build.

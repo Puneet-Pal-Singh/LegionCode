@@ -7,7 +7,8 @@
   "type": "module",
   "main": "./out/main/index.js",
   "scripts": {
-    "dev": "pnpm -w exec turbo run build --filter=@legioncode/execution-engine && pnpm build:native-helper && node scripts/prepare-electron-sqlite.mjs && electron-vite dev",
+    "dev": "pnpm build:runtime && pnpm build:native-helper && node scripts/prepare-electron-sqlite.mjs && electron-vite dev",
+    "build:runtime": "pnpm -w exec turbo run build --filter=@legioncode/execution-engine --filter=@legioncode/github-bridge",
     "build:native-helper": "node scripts/build-file-helper.mjs",
     "build": "electron-vite build && node scripts/prepare-electron-sqlite.mjs --build",
     "check-types": "tsc --noEmit",
