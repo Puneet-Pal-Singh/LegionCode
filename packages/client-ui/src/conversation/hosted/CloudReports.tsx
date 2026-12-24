@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { HostedSession } from "@repo/platform-protocol";
+import { turnIdFromRunId, type HostedSession } from "@repo/platform-protocol";
 import type { CloudHost } from "./cloudDispatch.js";
 import { sendCloudMessage } from "./cloudMessage.js";
 import { safeChatText } from "./chatExchange.js";
@@ -14,7 +14,8 @@ function readyReport({ host, sessions, results }: Props) {
       const session = sessions.find(s => s.id === id && s.dispatch?.requestId === request &&
         s.workspaceId === host.workspaceId && s.userId === host.owner && !s.archivedAt);
       const result = results[id];
-      if (!session || !result || session.activeRunId || session.lastTerminalTurnId !== result.turn) return [];
+      if (!session?.dispatch || !result || session.activeRunId || session.lastTerminalTurnId !== result.turn ||
+          result.turn !== turnIdFromRunId(session.dispatch.runId, request)) return [];
       return [{ worker: session.dispatch?.worker, chat: id, phase: result.outcome, activity: result.history,
         command: result.command, issue: result.issue, answer: result.answer && safeChatText(result.answer, 3000) }];
     });
@@ -60,7 +61,21 @@ export function CloudReports(props: Props) {
       if (active()) setState("ready");
     })().catch(() => { if (active()) setState("failed"); }).finally(() => { busy.current = false; });
   });
-  if (state === "ready") return null;
+  if (state === "ready") {
+    // A fresh chat may not have an admitted parent turn to receive mail yet.
+    // Show verified worker output here without creating a synthetic user turn.
+    const parent = props.host.source;
+    if (parent.kind !== "hosted" || props.host.sessions.some(s => s.id === parent.id && s.lastTerminalTurnId))
+      return null;
+    const report = readyReport(props);
+    return report ? <div className="max-h-32 overflow-auto px-3 py-1 text-sm" role="status">
+      {report.rows.map(row => <div key={row.chat} className="flex items-baseline gap-2">
+        <button type="button" className="shrink-0 text-zinc-400 hover:underline"
+          onClick={() => props.host.open(row.chat)}>Worker {row.worker}</button>
+        <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{row.answer || row.issue || row.phase}</span>
+      </div>)}
+    </div> : null;
+  }
   return <div className="px-3 py-1 text-xs text-zinc-400" role="status">
     {state === "sending" ? "Returning Cloud results to this chat…" :
       <>Couldn’t confirm the summary. Worker answers are saved. <button type="button" className="underline"

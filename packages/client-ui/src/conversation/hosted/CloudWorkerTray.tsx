@@ -1,4 +1,4 @@
-import { useCallback, useId, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUpRight, Check, ChevronDown, CircleAlert, Cloud, LoaderCircle, Pause, Square } from "lucide-react";
 import type { HostedSession } from "@repo/platform-protocol";
 import type { CloudHost } from "./cloudDispatch.js";
@@ -70,6 +70,13 @@ function WorkerCard({ host, session, report }: {
   const phase = stopping ? "Stopping" : evidence.phase;
   const display = !attention.has(phase) && (notice || evidence.error || evidence.issue) ? "Needs review" : phase;
   useLayoutEffect(() => report(session.id, display, evidence.result), [session.id, display, report, evidence.result]);
+  const refreshed = useRef<string | undefined>(undefined);
+  const terminal = evidence.result?.turn;
+  useEffect(() => {
+    if (!terminal || refreshed.current === terminal || session.lastTerminalTurnId === terminal) return;
+    refreshed.current = terminal;
+    void host.refresh(session.id).catch(() => { refreshed.current = undefined; });
+  }, [host, session.id, session.lastTerminalTurnId, terminal]);
   const name = "Worker " + session.dispatch?.worker;
   const label = session.titleSource === "preview" ? name + (session.repository ? " · " + session.repository : "") : session.title || name;
   const action = phase === "Waiting for approval" ? "Review request" : "Open chat";
