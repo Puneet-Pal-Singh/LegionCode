@@ -3,6 +3,7 @@ import type { ReviewedHandoff } from "./useDesktopHandoff";
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ThreadSidebar, useSessionPullRequests, useSetupChatIds, type ThreadSidebarProps, type DeviceAgentRequest } from "@legioncode/client-ui";
 import { desktopRecents, desktopProjectSidebar, type LocalProjects, type Location } from "./desktop-project-sidebar-model";
+import { useCloudThreadLink } from "./useCloudThreadLink";
 import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
 type Destination = { kind: "agent-settings"; request: DeviceAgentRequest } | { kind: "thread"; id: string } | { kind: "project"; id: string } | { kind: "picker" };
@@ -26,6 +27,7 @@ export function useDesktopProjectNavigationShell(
     pending.current = destination ? { location: next, destination, owner: cloud.accountKey } : null;
     change(next);
   };
+  const link = useCloudThreadLink(cloud, id => open("cloud", { kind: "thread", id }));
   const switchLocation = (next: Location) => {
     if (next === location) return;
     const { selectedLocal, selectedCloud } = lists;
@@ -37,7 +39,7 @@ export function useDesktopProjectNavigationShell(
       open(next, { kind: "picker" });
     } else open(next);
   };
-  return { cloud, lists, transfer, setTransfer, setLocal, localActions, location, pending, open, switchLocation };
+  return { cloud, lists, link, transfer, setTransfer, setLocal, localActions, location, pending, open, switchLocation };
 }
 
 export const DesktopNavigation = createContext<ReturnType<typeof useDesktopProjectNavigationShell> | null>(null);

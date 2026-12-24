@@ -109,7 +109,9 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
       accountId: profile.id, target: account.snapshot!.target, generation: account.snapshot!.generation,
     }, { clientVersion: build?.version ?? "0.1.0" }),
   }}>
-    {warning && <DesktopWorkspaceToast notice={{ message: warning.message, action: "cloud" }}
+    {navigation.link.error ? <DesktopWorkspaceToast notice={{ message: navigation.link.error }}
+      onDismiss={navigation.link.dismiss} onAction={navigation.link.dismiss} />
+      : warning && <DesktopWorkspaceToast notice={{ message: warning.message, action: "cloud" }}
       onDismiss={warning.dismiss} onAction={() => void warning.retry()} />}
     <div hidden={placement !== "local"} inert={placement !== "local"} className="h-full min-h-0">
       <DesktopLocalWorkspace build={build} hostedAccount={account} active={placement === "local"} onPlacementChange={navigation.switchLocation}

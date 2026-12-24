@@ -51,6 +51,9 @@ import {
   OPEN_FILE_COPY_CHANNEL,
   DesktopOpenFileCopySchema,
   DesktopOpenFileCopyResultSchema,
+  CLOUD_THREAD_REQUESTED_CHANNEL,
+  TAKE_CLOUD_THREAD_CHANNEL,
+  CloudThreadTargetSchema,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
@@ -217,6 +220,13 @@ const desktopApi: DesktopApi = {
   },
   restartEnvironment: async () => {
     await ipcRenderer.invoke(ENVIRONMENT_RESTART_CHANNEL);
+  },
+  takeCloudThread: async () =>
+    CloudThreadTargetSchema.nullable().parse(await ipcRenderer.invoke(TAKE_CLOUD_THREAD_CHANNEL)),
+  onCloudThreadRequested: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on(CLOUD_THREAD_REQUESTED_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(CLOUD_THREAD_REQUESTED_CHANNEL, handler);
   },
   onOpenWorkspaceRequested: (listener) => {
     const handler = () => listener();
