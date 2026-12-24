@@ -1,5 +1,5 @@
 import { nativeAgentTool, parseAgentTasks } from "../tools/NativeAgentTool.js";
-import { runNativeAgentBatch } from "./NativeAgentBatch.js";
+import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
 import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
@@ -194,7 +194,7 @@ export class KernelAgenticProvider implements ProviderPort {
       tools: Record<string, CoreTool>;
       llmGateway: Pick<ILLMGateway, "generateText">;
       budget?: Pick<IBudgetManager, "isOverBudget"> &
-        Partial<Pick<IBudgetManager, "isOverSessionBudget">>;
+        Partial<Pick<IBudgetManager, "isOverSessionBudget" | "checkBudget" | "checkSessionBudget">>;
       legacyObserver?: Pick<
         RunEventRecorder,
         "recordRunProgress" | "recordMessageEmitted" | "recordToolRequested"
@@ -378,6 +378,29 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     const { runId, conversationId, agentType, isRunCancelled, llmGateway } = this.options;
     await this.checkCost();
+    const { budget } = this.options;
+    const context = { runId, sessionId: conversationId, turnId: input.turn.id, agentType, phase: "task" as const };
+    if (budget?.checkBudget || budget?.checkSessionBudget) {
+      const tools = this.requestTools;
+      const estimate = estimateAgentBatch(tasks, {
+        ...this.modelRoute(),
+        context,
+        model: this.options.input.modelId ?? input.run.modelId,
+        providerId: this.options.input.providerId ?? input.run.providerId,
+        system: this.requestSystem(tools, input.context.instructions),
+        messages: buildProviderContextMessages({
+          messages: this.messages,
+          compactedContext: readContextString(input.context.metadata, "compactedContext"),
+          activeTaskStartIndex: this.activeTaskStartIndex,
+        }),
+        tools,
+        maxOutputTokens: this.outputBudget.maxOutputTokens,
+      });
+      if ((await budget.checkBudget?.(runId, estimate))?.allowed === false ||
+          (await budget.checkSessionBudget?.(conversationId, estimate))?.allowed === false) {
+        return { error: "Insufficient budget for this batch. Synthesize without delegation." };
+      }
+    }
     await assertNativeRunNotCancelled(isRunCancelled);
     assertSignalNotAborted(input.signal);
     this.stepsExecuted += tasks.length;
@@ -390,7 +413,7 @@ export class KernelAgenticProvider implements ProviderPort {
         gateway: llmGateway,
         route: {
           ...this.modelRoute(),
-          context: { runId, sessionId: conversationId, turnId: input.turn.id, agentType, phase: "task" },
+          context,
         },
         maxOutputTokens: this.outputBudget.maxOutputTokens,
         signal: input.signal,
