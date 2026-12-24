@@ -42,7 +42,8 @@ import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { getVisibleMessageContent } from "../AssistantMessageParts.js";
 import type { LocalPeer } from "../hosted/cloudDispatch.js";
-import { AgentReport, AgentReportSources, reportSource } from "../chat-message/AgentReport.js";
+import { ChatSources } from "../chat-message/ChatLink.js";
+import { AgentReport, reportSource } from "../chat-message/AgentReport.js";
 import { CloudWorkerHost } from "../hosted/CloudWorkers.js";
 import { ChangedFilesCard } from "../chat-message/ChangedFilesCard.js";
 import { HookAuditAction } from "../chat-message/MessageActions.js";
@@ -251,9 +252,12 @@ export const ChatInterfaceView = forwardRef<
             ) : null}
             {props.debugPanel}
             {!props.showSessionPlaceholder || props.chatEntries.length > 0 ? (
-              <AgentReportSources ids={props.localReportIds} peer={props.localReportPeer}>
+              <ChatSources revision={props.localReportIds?.size} peer={props.localReportPeer && (
+                Array.from(props.localReportIds?.values() ?? []).some(id => id.startsWith("agent-report-thr_")) ||
+                props.chatEntries.some(entry => entry.projection?.items.some(item => item.request?.form?.chatExchange))
+              ) ? props.localReportPeer : undefined}>
                 <Transcript {...props} />
-              </AgentReportSources>
+              </ChatSources>
             ) : null}
           </div>
         )}
