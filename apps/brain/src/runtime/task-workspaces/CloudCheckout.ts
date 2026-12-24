@@ -1,5 +1,4 @@
 import { AppServerOperationError } from "@legioncode/app-server/server";
-import { freezeBootstrap } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { CloudFilesystemSnapshotSchema, type CloudFilesystemSnapshot } from "@repo/platform-protocol";
 import type { WorkspaceBootstrapper } from "@legioncode/execution-engine/runtime";
 import { DomainError } from "../../domain/errors";
@@ -24,6 +23,16 @@ export type CloudCheckoutPin = {
   authority?: "workspace" | "signed";
 };
 
+// The decoded pin is shared by capture, admission and recovery, including
+// nested repository and access records. Freeze the entire parsed JSON tree.
+function freezePinRecord<T>(record: T): T {
+  if (record && typeof record === "object") {
+    for (const value of Object.values(record)) freezePinRecord(value);
+    Object.freeze(record);
+  }
+  return record;
+}
+
 export async function readCloudCheckoutPin(env: Env, userId: string, sessionId: string): Promise<CloudCheckoutPin | undefined> {
   if (!env.EDIT_ARTIFACTS) throw new Error("Cloud storage unavailable");
   const object = await env.EDIT_ARTIFACTS.get(chatSnapshotKey(userId, sessionId));
@@ -41,7 +50,7 @@ export async function readCloudCheckoutPin(env: Env, userId: string, sessionId: 
       (repositoryId && !/^[1-9][0-9]{0,19}$/.test(repositoryId)) ||
       (primary && (primary.commit !== commit || primary.tree !== tree || primary.id !== repositoryId)))
     throw new Error("Invalid Cloud checkout pin");
-  return freezeBootstrap<CloudCheckoutPin>({ snapshot, commit, tree, repositoryId, authority, environmentId: meta?.environmentId,
+  return freezePinRecord<CloudCheckoutPin>({ snapshot, commit, tree, repositoryId, authority, environmentId: meta?.environmentId,
     branch: meta?.branch ? decodeURIComponent(meta.branch) : undefined });
 }
 
