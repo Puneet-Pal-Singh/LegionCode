@@ -81,6 +81,6 @@ export function LivePermissionControl({ owner, availableModes }: {
     <ChatComposerPermissionControl value={state.mode} availableModes={availableModes}
       environmentKind={owner.scope.sessionId ? "hosted" : "local"} disabled={saving}
       onChange={mode => { if (mode !== state.mode) void sync({ mode, expectedRevision: state.revision }); }} />
-    {saving ? pendingIcon : <span className="text-xs text-zinc-400">This turn</span>}
+    {saving && pendingIcon}
   </div>;
 }
