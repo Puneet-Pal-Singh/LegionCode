@@ -82,6 +82,11 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         </div>
         <div className="mt-2 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
           <p role="status">{outcome(current)} · {providers[report.provider]}</p>
+          {report.omittedReplyCount > 0 && (
+            <p role="status">
+              Showing the latest {report.replies.length} replies. {report.omittedReplyCount} earlier {report.omittedReplyCount === 1 ? "reply" : "replies"} omitted.
+            </p>
+          )}
           <p>Model · {report.reportedModel ?? "Not reported"} {report.reportedReasoningEffort}</p>
           {report.reportedAgentPath && <p>{report.title}</p>}
         </div>

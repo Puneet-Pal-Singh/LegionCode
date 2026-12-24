@@ -6,10 +6,14 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
   readonly lastObservedAt: string;
   readonly lastSequence: number;
   readonly replies: readonly NonNullable<ObservedDelegation["reportedReply"]>[];
+  readonly omittedReplyCount: number;
+  readonly recentReplyIds: readonly string[];
   readonly parentEnded?: boolean;
 }
 
 const replyLimit = 16;
+// Keep replay protection beyond the visible window without retaining reply text.
+const replyIdLimit = 256;
 
 function unfinished(status: WorkflowDelegation["status"]) {
   return status === "working" || status === "unknown";
@@ -25,6 +29,8 @@ export function observeDelegation(
   if (previous && previous.lastSequence >= event.sequence) return reports;
 
   const replies = previous?.replies ?? [];
+  const recentReplyIds = previous?.recentReplyIds ?? [];
+  const reply = reportedReply && !recentReplyIds.includes(reportedReply.id) ? reportedReply : undefined;
   const report: WorkflowDelegation = {
     ...data,
     runAttemptId: event.runAttemptId,
@@ -36,8 +42,10 @@ export function observeDelegation(
     reportedModel: data.reportedModel ?? previous?.reportedModel ?? null,
     reportedAgentPath: data.reportedAgentPath ?? previous?.reportedAgentPath,
     reportedReasoningEffort: data.reportedReasoningEffort ?? previous?.reportedReasoningEffort,
-    replies: reportedReply && !replies.some(reply => reply.id === reportedReply.id)
-      ? [...replies, reportedReply].slice(-replyLimit) : replies,
+    replies: reply ? [...replies, reply].slice(-replyLimit) : replies,
+    recentReplyIds: reply ? [...recentReplyIds, reply.id].slice(-replyIdLimit) : recentReplyIds,
+    omittedReplyCount: (previous?.omittedReplyCount ?? 0) + (reply && replies.length === replyLimit ? 1 : 0),
+    ...(previous?.parentEnded && { parentEnded: true }),
   };
   return previous ? reports.map(item => item === previous ? report : item) : [...reports, report];
 }
