@@ -476,3 +476,4 @@ export {
   HostedFirstTurnRepositoryMismatchError, hostedChatRequest, type HostedNativeConversationBinding,
   type HostedNativeConversationOptions, type HostedConversationIdentity, type HostedTextDraft,
 } from "./platform/hosted-conversation.js";
+export { executeCloudTurn, type CloudModel } from "./platform/cloud-execution.js";

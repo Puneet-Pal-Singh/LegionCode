@@ -1,12 +1,13 @@
 import type { HostedSessionCreateRequest, HostedWorkspaceConfiguration } from "@repo/platform-protocol";
 import { AppServerClientError } from "./app-server-client.js";
 
-export function cloudDestination(config: HostedWorkspaceConfiguration): NonNullable<HostedSessionCreateRequest["destination"]> {
+export function cloudDestination(config: HostedWorkspaceConfiguration, savedEnvironment?: string): NonNullable<HostedSessionCreateRequest["destination"]> {
   const repositoryId = config.repository.providerRepoId;
   const catalog = config.catalog;
   if (!repositoryId || !catalog) throw new Error("Reload the Cloud project to confirm repository access.");
   if (config.checkoutAuthority === null) throw new Error("Cloud checkout authorization is unavailable. Reload before sending.");
-  const environmentId = catalog.defaults?.[repositoryId] ?? null;
+  if (savedEnvironment !== undefined && !savedEnvironment.trim()) throw new Error("Choose a saved Cloud environment.");
+  const environmentId = savedEnvironment ?? catalog.defaults?.[repositoryId] ?? null;
   const entry = catalog.environments.find(item => item.id === environmentId);
   if (environmentId && (!entry?.published || entry.snapshot?.repositories[0]?.id !== repositoryId)) {
     throw new Error("Select a published Cloud environment for this repository.");

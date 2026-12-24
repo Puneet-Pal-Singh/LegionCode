@@ -1,0 +1,100 @@
+import { RunIdSchema, type HostedSession } from "@repo/platform-protocol";
+import type { AppServerClient } from "./app-server-client.js";
+import type { ConversationScope } from "./conversation-scope.js";
+import { interruptAndAwaitTerminal } from "./conversation-interruption.js";
+import { submitConversationMessage } from "./conversation-submission.js";
+import { dispatchHostedConversationSubmission } from "./hosted-conversation-submission.js";
+import {
+  hostedConversationIdentity, hostedConversationScope, hostedLifecycleClient,
+  hostedChatRequest, hostedSubmissionClient, type HostedTextDraft,
+} from "./hosted-conversation.js";
+
+export type CloudModel = Readonly<{ providerId?: string; modelId?: string }>;
+
+interface CloudExecution {
+  client: AppServerClient;
+  session: HostedSession;
+  owner: string;
+  runId: string;
+  requestId: string;
+  prompt: string;
+  first?: HostedTextDraft["firstTurnRepository"];
+  selection?: CloudModel;
+  active: () => boolean;
+}
+
+// Desktop, Web and CLI use the same provider resolution, reservation and
+// admission receipt. A saved chat alone is never evidence of a started turn.
+export async function executeCloudTurn(input: CloudExecution): Promise<ConversationScope> {
+  const { client, session, owner, requestId, first, active, selection } = input;
+  const { id: sessionId, workspaceId } = session;
+  const prompt = input.prompt.trim();
+  const runId = RunIdSchema.parse(input.runId);
+  const guard = () => {
+    if (!active() || !owner || session.userId !== owner || session.archivedAt)
+      throw new Error("Reconnect to the original Cloud account to check delivery.");
+  };
+  guard();
+  if (!prompt || !workspaceId || (first && workspaceId !== first.workspaceId) ||
+      (session.activeRunId && session.activeRunId !== runId) ||
+      (session.latestRunId && session.latestRunId !== runId)) throw new Error("Cloud destination changed.");
+  const context = await client.getSessionWorkspaceContext(sessionId, runId);
+  guard();
+  const identity = hostedConversationIdentity({
+    client, session, binding: { accountId: owner, target: "cloud", generation: 0 }, runId, enabled: true,
+  });
+  if (!identity.enabled || context.sessionId !== sessionId || context.workspaceId !== workspaceId ||
+    context.workspaceStatus !== "active" || !context.repository || context.repository.fullName !== session.repository ||
+    (first && context.repository.id !== first.repositoryId)) throw new Error("The worker destination has changed.");
+  const scopeFor = (value: unknown) => hostedConversationScope(identity, value, context);
+  const lifecycleClient = hostedLifecycleClient(client, undefined, identity);
+  const stop = async (_: unknown, scope: ConversationScope) => {
+    guard();
+    await interruptAndAwaitTerminal({ ...hostedLifecycleClient(client, scope, identity),
+      interruptTurn: request => client.interruptTurn(request) }, scope, () => undefined);
+  };
+  let step = "resolve the worker model";
+  const outcome = await submitConversationMessage({
+    sessionId, runId, runScopeGeneration: 0, clientMessageId: requestId,
+    intentKey: `explicit:${requestId}`, intentFingerprint: JSON.stringify([requestId, prompt, selection?.providerId, selection?.modelId]), lifecycleClient,
+    isInvocationActive: active, isStopPending: () => false,
+    onInactiveScopeAfterProviderResolution: () => undefined,
+    onReservationCancelled: () => undefined, onAttemptAcquired: () => undefined,
+    onReserved: active, interruptAcceptedTurn: stop,
+    interruptUnconfirmedTurn: async (attempt, scope) => { await stop(attempt, scope); return true; },
+    readAdmission: async (id, run, signal) => {
+      const saved = await client.getTurnScope({ sessionId: id, runId: RunIdSchema.parse(run) }, signal);
+      return saved && scopeFor(saved);
+    },
+    resolveProviderConfig: async () => {
+      const { providerId, modelId } = await client.resolveProviderPreferences(runId, {
+        sessionId, providerId: selection?.providerId, modelId: selection?.modelId,
+      });
+      if (!providerId || !modelId || (selection?.modelId && selection.modelId !== modelId) ||
+          (selection?.providerId && selection.providerId !== providerId)) throw new Error("Cloud model unavailable");
+      return { id: requestId, prompt, configuration: {
+        providerId, modelId, mode: "build" as const, productMode: "ask_always" as const,
+      }, firstTurnRepository: first };
+    },
+    reserveScope: async () => {
+      guard();
+      step = "reserve the worker turn";
+      return scopeFor(await client.reserveTurnScope({ sessionId, runId, clientMessageId: requestId }));
+    },
+    dispatch: async ({ scope, attempt, config }) => {
+      guard();
+      step = "confirm delivery of the assignment";
+      await dispatchHostedConversationSubmission({
+        client: hostedSubmissionClient(client, guard), attempt,
+        request: hostedChatRequest(config, scope, context),
+      });
+    },
+  });
+  if (outcome.status !== "accepted") {
+    const status = outcome.status === "unconfirmed" && outcome.message.match(/HTTP [45]\d\d\b/)?.[0];
+    throw new Error(`Couldn’t ${step}${status ? " (" + status + ")" : ""}. Recheck to continue this same worker.`);
+  }
+  if (outcome.scope.sessionId !== sessionId || outcome.scope.runId !== runId)
+    throw new Error("Cloud admission returned a different task.");
+  return scopeFor(outcome.scope);
+}
