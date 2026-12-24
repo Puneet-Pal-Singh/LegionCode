@@ -1,7 +1,7 @@
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import { CloudFilesystemSnapshotSchema, type HostedSessionCreateRequest } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
-import { archivePrefix } from "../secure-execution/SecureExecutionSessionClient";
+import { archivePrefix, resolveSecureCloudAuthority } from "../secure-execution/SecureExecutionSessionClient";
 import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFactory";
 import { withTurnAdmissionRepository } from "../turn-admissions/TurnAdmissionPersistenceFactory";
 import { chatSnapshotKey, readCloudEnvironments } from "./CloudEnvironments";
@@ -33,11 +33,17 @@ export async function pinCloudDestination(env: Env, userId: string, body: Hosted
 
   const bucket = env.EDIT_ARTIFACTS;
   if (!bucket) throw new AppServerOperationError(503, "server_unavailable", "Cloud environment storage is unavailable.", "CLOUD_DESTINATION_STORAGE", true);
+  const authority = await resolveSecureCloudAuthority(env).catch(() => {
+    throw new AppServerOperationError(503, "server_unavailable", "Cloud checkout authorization is unavailable. Retry later.",
+      "CLOUD_DESTINATION_AUTHORITY", true);
+  });
+  if (destination.authority && destination.authority !== authority) throw changed("Cloud execution capabilities changed. Reload the destination.");
   const key = chatSnapshotKey(userId, sessionId);
   const matchesPin = async () => {
     const object = await bucket.get(key);
     if (!object) return false;
     const pin = object.customMetadata;
+    if (pin?.authority && pin.authority !== authority) throw changed("This checkout requires its original execution policy.");
     const snapshot = CloudFilesystemSnapshotSchema.nullable().parse(await object.json());
     // Setup has its own previously verified, clean checkout. Never replace it with a project default.
     if (draft && pin?.setupEnvironmentId && snapshot?.repositories[0]?.id === repositoryId &&
@@ -73,7 +79,7 @@ export async function pinCloudDestination(env: Env, userId: string, body: Hosted
   const saved = await bucket.put(key, JSON.stringify(snapshot), {
     onlyIf: { etagDoesNotMatch: "*" },
     customMetadata: {
-      workspaceId, repositoryId, branch: encodeURIComponent(branch), revision: revision ?? "",
+      authority, workspaceId, repositoryId, branch: encodeURIComponent(branch), revision: revision ?? "",
       commit: primary.commit, tree: primary.tree,
       ...(entry?.published ? { environmentId: entry.id, name: encodeURIComponent(entry.published.name) } : {}),
     },

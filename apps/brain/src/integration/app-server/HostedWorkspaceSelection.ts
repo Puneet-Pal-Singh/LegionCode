@@ -1,3 +1,4 @@
+import { resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { pinCloudDestination } from "../../services/workspaces/CloudDestination";
 import { RepositoryIdentityConflictError } from "@repo/persistence";
 import {
@@ -126,16 +127,19 @@ async function readConfiguration(
   input: HostedWorkspaceConfigurationReadRequest,
 ) {
   const params = HostedWorkspaceConfigurationReadRequestSchema.parse(input);
-  return withWorkspaceRepository(env, async (repository) => {
+  const view = await withWorkspaceRepository(env, async (repository) => {
     const configuration = await new WorkspaceSelectionService(
       repository,
     ).getConfiguration(userId, params.workspaceId);
     if (!configuration) throw workspaceNotFound();
-    const view = toConfigurationView(configuration);
-    return params.includeEnvironments
-      ? { ...view, catalog: await readCloudEnvironments(env, userId) }
-      : view;
+    return toConfigurationView(configuration);
   });
+  if (!params.includeEnvironments) return view;
+  const [catalog, checkoutAuthority] = await Promise.all([
+    readCloudEnvironments(env, userId),
+    resolveSecureCloudAuthority(env).catch(() => null),
+  ]);
+  return { ...view, catalog, checkoutAuthority };
 }
 
 async function updateConfiguration(

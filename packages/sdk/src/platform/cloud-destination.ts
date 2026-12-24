@@ -5,12 +5,14 @@ export function cloudDestination(config: HostedWorkspaceConfiguration): NonNulla
   const repositoryId = config.repository.providerRepoId;
   const catalog = config.catalog;
   if (!repositoryId || !catalog) throw new Error("Reload the Cloud project to confirm repository access.");
+  if (config.checkoutAuthority === null) throw new Error("Cloud checkout authorization is unavailable. Reload before sending.");
   const environmentId = catalog.defaults?.[repositoryId] ?? null;
   const entry = catalog.environments.find(item => item.id === environmentId);
   if (environmentId && (!entry?.published || entry.snapshot?.repositories[0]?.id !== repositoryId)) {
     throw new Error("Select a published Cloud environment for this repository.");
   }
   return Object.freeze({
+    ...(config.checkoutAuthority ? { authority: config.checkoutAuthority } : {}),
     repositoryId, branch: config.selectedBranch, revision: catalog.revision,
     environmentId, snapshotId: entry?.snapshot?.id ?? null,
   });

@@ -56,7 +56,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const menuId = useId();
   const placementReasonId = useId();
   const isOpen = openScope === scopeKey && !disabledReason;
-  const [choice, setChoice] = useState<{ scope: string; name: string }>();
+  const [choice, setChoice] = useState<{ scope: string; name: string; authority?: HostedWorkspaceConfiguration["checkoutAuthority"] }>();
   const [search, setSearch] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const menuVisible = isOpen && !dialogOpen;
@@ -85,8 +85,9 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
       }
       const id = catalog?.defaults?.[repository.providerRepoId];
       const name = catalog?.environments.find(item => item.id === id)?.published?.name;
-      setChoice({ scope: environmentScope, name: name ?? (id ? "Environment unavailable" : "Default environment") });
-      if (!id || name) latest.current.onDestination?.(config);
+      setChoice({ scope: environmentScope, name: name ?? (id ? "Environment unavailable" : "Default environment"),
+        authority: config.checkoutAuthority });
+      if (config.checkoutAuthority !== null && (!id || name)) latest.current.onDestination?.(config);
     }, () => { if (active) setChoice({ scope: environmentScope, name: "Environment unavailable" }); });
     return () => { active = false; };
   }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision]);
@@ -204,6 +205,10 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
         renderTrigger={props.renderProjectTrigger}
         onClick={props.renderProjectTrigger ? closeMenu : openProject} />
       {props.branchControl}
+      {placement === "cloud" && props.onDestination && choice?.scope === environmentScope && choice.authority !== undefined &&
+        <small className="text-xs text-zinc-400" role="status">{choice.authority === "signed"
+          ? "Commands subject to permissions" : choice.authority === "workspace"
+            ? "Repository access only · No shell" : "Checkout unavailable · Reopen Cloud to retry"}</small>}
       {placement === "cloud" && props.projectless &&
         <small className="text-xs text-zinc-400">Chat only. Choose a project for files and commands.</small>}
       {isOpen && typeof document !== "undefined" ? createPortal(
@@ -250,8 +255,8 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
               <Folder size={14} className="shrink-0" /><span className="truncate">{currentCloudProject.label}</span>
             </div>}
             {environments ? <CloudEnvironments {...environments} onChanged={environmentTab?.refresh} onDialogOpen={() => setDialogOpen(true)} onLabel={(name, config) => {
-              setChoice({ scope: environmentScope, name });
-              props.onDestination?.(config);
+              setChoice({ scope: environmentScope, name, authority: config?.checkoutAuthority });
+              props.onDestination?.(config?.checkoutAuthority === null ? undefined : config);
             }} menu={name => {
               if (name) {
                 setChoice({ scope: environmentScope, name });

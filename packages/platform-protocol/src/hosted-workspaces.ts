@@ -130,7 +130,9 @@ const WorkspaceBranchSchema = z
   );
 // This is a selection, never checkout authority. Brain verifies every repository
 // and resolves the actual commit before persisting a new hosted conversation.
+const CheckoutAuthority = z.enum(["workspace", "signed"]);
 export const CloudDestinationSchema = z.object({
+  authority: CheckoutAuthority.optional(),
   repositoryId: z.string().regex(/^[1-9][0-9]{0,19}$/),
   branch: WorkspaceBranchSchema,
   revision: z.string().uuid().nullable(),
@@ -163,6 +165,7 @@ export const HostedWorkspaceConfigurationSchema = z
     workspaceId: z.string().min(1),
     repository: HostedWorkspaceRepositorySchema,
     catalog: CloudEnvironmentCatalogSchema.optional(),
+    checkoutAuthority: CheckoutAuthority.nullable().optional(),
     version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     name: z.string(),
     selectedBranch: z.string(),
