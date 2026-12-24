@@ -48,6 +48,7 @@ export type LocalAppServerStartConfig = {
   serverVersion: string;
   storageDirectory: string;
   protectedHostRoots?: readonly string[];
+  reservedStorageRoots?: readonly string[];
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
 };
@@ -107,6 +108,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
         const git = new DefaultGitService(createNodeGitExecutor({ macExecution }));
         return { probeRepository: (input) => git.probeRepository(input) };
       } : undefined,
+      reservedStorageRoots: config.reservedStorageRoots,
       protectedHostRoots: [
         config.storageDirectory, ...(config.protectedHostRoots ?? []),
         ...(config.nativeFilesystemHelperPath ? [config.nativeFilesystemHelperPath] : []),

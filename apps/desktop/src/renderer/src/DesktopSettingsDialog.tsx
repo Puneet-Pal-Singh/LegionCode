@@ -2,6 +2,7 @@ import { DesktopMcpSettings } from "./DesktopMcpSettings";
 import { DesktopSkillsSettings } from "./DesktopSkillsSettings";
 import type { LocalTurnConfigurationOptions, LocalWorkspaceGrant } from "@repo/platform-protocol";
 import { DesktopEntireSettings } from "./DesktopEntireSettings";
+import { DesktopStorageSettings } from "./DesktopStorageSettings";
 import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
 import { restoreBrowserPreferences } from "./browserPreferences";
 import {
@@ -120,6 +121,7 @@ export function DesktopSettingsDialog({
         onBrowseWorktrees={onBrowseWorktrees}
         gitAvailable
         terminalAvailable
+        storageContent={<DesktopStorageSettings client={ready ? client : null} />}
         browserContent={<DesktopBrowserSettings />}
         onRestoreBrowser={restoreBrowserPreferences}
         composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}

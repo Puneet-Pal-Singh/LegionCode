@@ -39,6 +39,7 @@ export type LocalWorkspaceServiceOptions = {
   workspaceGrants: LocalPersistence["workspaceGrants"];
   /** Trusted host storage/app/helper locations; never workspace request fields. */
   protectedHostRoots?: readonly string[];
+  reservedStorageRoots?: readonly string[];
   gitService?: Pick<DefaultGitService, "probeRepository">;
   createMetadataInspector?: (
     rootDirectory: FileHandle,
@@ -127,6 +128,7 @@ export class LocalWorkspaceService {
     this.profileAnchor = options.profileAnchor;
     this.metadataResolver = new LocalWorkspaceMetadataResolver({
       protectedHostRoots: options.protectedHostRoots ?? [],
+      reservedStorageRoots: options.reservedStorageRoots,
       createInspector: options.createMetadataInspector,
     });
     if (options.gitService && options.createProbeService)

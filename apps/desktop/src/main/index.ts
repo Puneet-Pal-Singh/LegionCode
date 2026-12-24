@@ -1,5 +1,9 @@
 import { DEVICE_KEY_CLOUD_CHANNEL } from "../shared/device-key-cloud";
 import { useDeviceKeyInCloud } from "./device-key-cloud";
+import { createDesktopWorktree } from "./managed-worktree";
+import { desktopStorage } from "./desktop-storage";
+import { STORAGE_CHANNEL } from "../shared/storage";
+import { storageHome } from "./storage-home";
 import { provisionLocalGitProject } from "@legioncode/app-server/local-project-provision";
 import { publicInstructions } from "./public-instructions";
 import { discoverAgentServers } from "./mcp/discovery";
@@ -25,7 +29,7 @@ import { hostname } from "node:os";
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { basename, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   ProviderIdSchema,
@@ -285,6 +289,19 @@ function handleNativeInvoke<T>(
   });
 }
 
+handleNativeInvoke(STORAGE_CHANNEL, async (event, value) => {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  const profile = activeProfile;
+  if (!window || !profile) throw new Error("Sign in to manage storage");
+  const check = () => {
+    assertTrustedDesktopFrame(event);
+    if (profile !== activeProfile || event.sender.id !== activeRenderer || isQuitting || shutdownPromise)
+      throw new Error("Storage session ended");
+  };
+  check();
+  try { return await desktopStorage(profile.owner, window, value, check); }
+  catch { throw new Error("Could not access LegionCode storage. Check folder permissions and space."); }
+});
 handleNativeInvoke(BROWSER_COMMAND_CHANNEL, async (event, command) => {
   if (isQuitting || shutdownPromise) throw new Error("Desktop is closing");
   return browser.dispatch(event, command);
@@ -368,7 +385,10 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
     const profile = await selectProfile(parent, account);
     if (!profile) return controller.disconnect();
     if (parent.isDestroyed() || isQuitting || shutdownPromise) throw new Error("Desktop is closing");
-    await startLocalProfile(controller);
+    // Storage failures must never lock people out of their existing account.
+    const home = await storageHome(profile.owner).catch(() => undefined);
+    if (!home) console.warn("LegionCode home unavailable. Check Storage settings.");
+    await startLocalProfile(controller, home);
     activeProfile = profile;
     installMenu();
     createWindow(profile);
@@ -478,6 +498,14 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {
     assertCurrent();
     if (result.canceled || !result.filePaths[0]) return null;
     path = result.filePaths[0];
+  } else if (request.mode === "managed-worktree") {
+    const profile = activeProfile;
+    if (!profile) throw new Error("Sign in to create a worktree");
+    const selected = await withCurrentWorkspace(() =>
+      createDesktopWorktree(parent, profile.owner, request, localAppServer, assertCurrent));
+    assertCurrent();
+    if (!selected) return null;
+    path = selected;
   } else {
     const source = request.mode === "new-project"
       ? { kind: "new" as const }
@@ -500,7 +528,7 @@ handleNativeInvoke(WORKSPACE_PICK_CHANNEL, async (event, value) => {
     path = await provisionLocalGitProject({
       source,
       selectedPath: result.filePath,
-      protectedHostRoots: configuration.protectedHostRoots,
+      protectedHostRoots: [...configuration.protectedHostRoots, ...(configuration.reservedStorageRoots ?? [])],
     });
     assertCurrent();
   }
@@ -859,7 +887,7 @@ function installMenu() {
   } : undefined);
 }
 
-async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
+async function startLocalProfile(hostedAccount: DesktopHostedAccount, home?: Awaited<ReturnType<typeof storageHome>>) {
   localPublication = new LocalPublicationController(
     profileDirectory(), localAppServer, new LocalPublicationCredentials(hostedAccount),
   );
@@ -886,6 +914,8 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
           realpathSync(directory) === directory) nativeWriterFenceDirectory = directory;
     } catch { /* An unavailable host namespace leaves captured execution unconfigured. */ }
   }
+  const reservedStorageRoots = Object.entries(home?.paths ?? {})
+    .filter(([area]) => area !== "worktrees").map(([, path]) => dirname(path));
   const protectedHostRoots = [
     appData,
     app.getPath("userData"), app.getAppPath(), process.resourcesPath,
@@ -911,7 +941,7 @@ async function startLocalProfile(hostedAccount: DesktopHostedAccount) {
       ? await resolveDesktopNativeHostBrokerConfiguration(bridgePath)
       : undefined;
     return {
-      protectedHostRoots: [...new Set(protectedHostRoots)], nativeWriterFenceDirectory,
+      protectedHostRoots: [...new Set(protectedHostRoots)], reservedStorageRoots, nativeWriterFenceDirectory,
       nativeFilesystemHelperPath, nativeProcessHelperPath,
       ...(nativeHostBroker === undefined ? {} : { nativeHostBroker }),
     };

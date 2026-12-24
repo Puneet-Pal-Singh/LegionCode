@@ -1,6 +1,6 @@
 import {
   ShieldCheck, Anchor, Archive, ArrowRightLeft, Bell, BookOpenText, Bot, CircleUserRound, Cloud, Cpu,
-  Monitor, Files, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
+  Monitor, Files, HardDrive, GitBranch, Globe, Keyboard, MessageSquareText, Palette, PlugZap, Settings2, Sparkles, Terminal,
 } from "lucide-react";
 import type { DevicePreferences } from "./devicePreferences.js";
 import type { ComposerPreferences } from "../conversation/composerPreferences.js";
@@ -12,6 +12,7 @@ export const sections = {
   chat: { title: "Chat", icon: MessageSquareText, terms: "conversation message input composer" },
   notifications: { title: "Notifications", icon: Bell, terms: "alerts toast" },
   shortcuts: { title: "Shortcuts", icon: Keyboard, terms: "keyboard keybindings hotkeys" },
+  storage: { title: "Storage", icon: HardDrive, terms: "disk home folders cache cleanup worktrees exports artifacts visualizations" },
   files: { title: "Files & diffs", icon: Files, terms: "review changes preview source code" },
   git: { title: "Git & worktrees", icon: GitBranch, terms: "repository source control branch commits checkout linked worktree pull request" },
   terminal: { title: "Terminal", icon: Terminal, terms: "shell console local command execution permissions plan build" },
@@ -37,7 +38,7 @@ export const sections = {
 export type SettingsSection = keyof typeof sections;
 export const navigation: { title: string; items: SettingsSection[] }[] = [
   { title: "Preferences", items: ["general", "account", "privacy", "appearance", "chat", "notifications", "shortcuts"] },
-  { title: "Workspace", items: ["cloud", "computer", "files", "git", "terminal", "browser", "archived"] },
+  { title: "Workspace", items: ["cloud", "computer", "files", "git", "storage", "terminal", "browser", "archived"] },
   { title: "Connections", items: ["connect", "models", "agents", "handoffs", "mcp", "skills", "hooks"] },
 ];
 

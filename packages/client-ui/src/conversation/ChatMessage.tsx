@@ -3,6 +3,7 @@ import type { ArtifactOpenHandler } from "./artifactOpen.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
 import { memo, useState } from "react";
 import { cn } from "../classnames.js";
+import { OutputMessage, StoredOutput } from "./StoredOutput.js";
 import { MessageContent } from "./chat-message/MessageContent.js";
 import { MessageActions } from "./chat-message/MessageActions.js";
 import type { ChatMessageMetadata } from "./chat-message/types.js";
@@ -19,6 +20,7 @@ import {
 
 export interface ChatMessageProps {
   message: Message;
+  streaming?: boolean;
   metadata?: ChatMessageMetadata;
   onArtifactOpen?: ArtifactOpenHandler;
   onReviewOpen?: () => void;
@@ -32,6 +34,7 @@ export interface ChatMessageProps {
 
 export const ChatMessage = memo(function ChatMessage({
   message,
+  streaming,
   metadata,
   onArtifactOpen,
   onReviewOpen,
@@ -62,6 +65,7 @@ export const ChatMessage = memo(function ChatMessage({
     ? visibleContent : message.content;
 
   return (
+    <OutputMessage.Provider value={streaming ? undefined : message.id}>
     <div
       data-history-status={historyStatus}
       className={cn(
@@ -122,6 +126,9 @@ export const ChatMessage = memo(function ChatMessage({
                 className={isUser ? "mb-2 justify-end" : "mb-2"}
               />
             ) : null}
+            {imagePreviews.map(image => image.src?.startsWith("data:image/") &&
+              <StoredOutput key={image.id} name={image.name} content={image.src}
+                kind={isUser ? "attachment" : "visualization"} automatic={!isUser} />)}
             <MessageContent content={visibleContent} isUser={isUser} onArtifactOpen={onArtifactOpen} />
           </>
         )}
@@ -152,6 +159,7 @@ export const ChatMessage = memo(function ChatMessage({
         />
       </div>
     </div>
+    </OutputMessage.Provider>
   );
 });
 

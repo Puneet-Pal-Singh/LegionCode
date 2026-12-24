@@ -37,6 +37,7 @@ export class LocalWorkspaceMetadataResolver {
   constructor(
     private readonly options: {
       readonly protectedHostRoots: readonly string[];
+      readonly reservedStorageRoots?: readonly string[];
       readonly createInspector?: (
         rootDirectory: FileHandle,
         observeExecution: (execution: NativeFilesystemExecution) => void,
@@ -108,6 +109,12 @@ export class LocalWorkspaceMetadataResolver {
   async assertOutsideProtectedRoots(path: string): Promise<void> {
     if (!isAbsolute(path) || /[\0\r\n]/u.test(path))
       throw new Error("Workspace metadata path is invalid");
+    // Output directories are canonical and symlink-free at publication. Reserve
+    // their names even when an optional drive is offline or a folder was removed.
+    for (const root of this.options.reservedStorageRoots ?? []) {
+      if (path === root || path.startsWith(root + sep) || root.startsWith(path + sep))
+        throw new Error("Workspace overlaps private LegionCode storage");
+    }
     for (const configuredRoot of this.protectedHostRoots) {
       if (!isAbsolute(configuredRoot) || configuredRoot.includes("\0"))
         throw new Error("Protected host root configuration is invalid");

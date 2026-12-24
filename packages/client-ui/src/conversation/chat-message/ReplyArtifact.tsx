@@ -6,6 +6,7 @@ import { decodeAndValidateImage, validateImageDimensions } from "@repo/chat-medi
 import { useMarkdownLinkPreview } from "../../MarkdownLink.js";
 import { HtmlPreview } from "../../files/HtmlPreview.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
+import { StoredOutput, useStoredOutput } from "../StoredOutput.js";
 import { ChatImageGallery } from "../ChatImageGallery.js";
 
 function readImage(src: string, name: string) {
@@ -40,10 +41,13 @@ function ReplyMedia({ kind, source }: { kind: string; source: string }) {
     return <p role="status">Media unavailable. Attach a valid image or video to preview it here.</p>;
   }
   if (result.video) return (
+    <><StoredOutput name="Video" kind="visualization" content={result.video} />
     <video controls playsInline preload="metadata" aria-label="Attached video" className="max-h-96 w-full rounded-lg"
-      src={result.video} onError={() => setFailed(result.video)} />
+      src={result.video} onError={() => setFailed(result.video)} /></>
   );
-  return result.images ? <ChatImageGallery images={result.images} viewed /> : null;
+  return result.images ? <><ChatImageGallery images={result.images} viewed />
+    {result.images.map(image => <StoredOutput key={image.name} name={image.name} kind="visualization" content={image.src} />)}
+  </> : null;
 }
 
 function download(name: string, content: string) {
@@ -56,8 +60,9 @@ function download(name: string, content: string) {
 }
 
 function PatchLink({ name, source, open }: { name: string; source: string; open?: ArtifactOpenHandler }) {
+  const saved = useStoredOutput({ kind: "artifact", name, content: source });
   const { trigger, preview } = useMarkdownLinkPreview<HTMLButtonElement>(
-    open ? "Open patch in sidebar" : "Download patch", "Saved in this reply",
+    saved.path ?? (open ? "Open patch in sidebar" : "Download patch"), saved.path ? undefined : "Saved in this reply",
   );
   return (
     <span className="group/patch inline-flex items-center gap-2">
@@ -65,6 +70,7 @@ function PatchLink({ name, source, open }: { name: string; source: string; open?
         <FileText aria-hidden="true" size="1em" className="mr-1 inline-block align-[-0.14em]" />{name}
       </button>
       {preview}
+      <span className="inline-flex opacity-0 group-hover/patch:opacity-100 group-focus-within/patch:opacity-100 [@media(hover:none)]:opacity-100">{saved.button}</span>
       {open && <button type="button" aria-label={`Download ${name}`} title={`Download ${name}`}
         className="p-1 text-zinc-400 opacity-0 hover:text-current group-hover/patch:opacity-100 group-focus-within/patch:opacity-100 [@media(hover:none)]:opacity-100"
         onClick={() => download(name, source)}><Download aria-hidden="true" size={15} /></button>}
@@ -104,6 +110,7 @@ export function replyBlock(open?: ArtifactOpenHandler): NonNullable<Components["
             className="flex min-w-0 flex-1 items-center gap-2 text-left enabled:hover:underline">
             <FileText size={16} />{name}{open && " ↗"}
           </button>
+          <StoredOutput name={name} kind="artifact" content={source} />
           <button type="button" aria-label={`Download ${downloadName}`} title={`Download ${downloadName}`}
             onClick={() => download(downloadName, source)}><Download size={16} /></button>
         </div>

@@ -2,6 +2,7 @@ import type { DesktopBuildInfo } from "../../shared/desktop-api";
 import { DesktopAgentSettings } from "./DesktopAgentSettings";
 import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 import { DesktopHostedHooks } from "./DesktopHostedHooks";
+import { DesktopStorageSettings } from "./DesktopStorageSettings";
 import { DesktopBrowserSettings } from "./DesktopBrowserSettings";
 import { restoreBrowserPreferences } from "./browserPreferences";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
@@ -159,6 +160,7 @@ export function DesktopHostedSettingsDialog({ build, openSetup, open, active, on
         scopeKey: target.accountKey, openSetup, onSaved: onSessionsChanged } : undefined }}
     gitAvailable
     terminalAvailable
+    storageContent={<DesktopStorageSettings />}
     browserContent={<DesktopBrowserSettings />}
     onRestoreBrowser={restoreBrowserPreferences}
     composerSettings={<ComposerSettingsSection preferences={preferences} onChange={updateComposerPreferences} />}

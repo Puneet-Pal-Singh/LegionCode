@@ -24,6 +24,7 @@ export interface SharedSettingsDialogProps {
   isProviderVisible?: (providerId: string) => boolean;
   generalContent?: ReactNode;
   environment?: SettingsEnvironment;
+  storageContent?: ReactNode;
   browserContent?: ReactNode;
   onRestoreBrowser?: () => void;
   terminalAvailable?: boolean;
@@ -52,6 +53,7 @@ function OpenSettings({
   isProviderVisible = () => true,
   generalContent,
   environment,
+  storageContent,
   browserContent,
   onRestoreBrowser,
   terminalAvailable,
@@ -91,6 +93,7 @@ function OpenSettings({
       case "hooks": return Boolean(hooksContent);
       case "git": return Boolean(gitAvailable || account);
       case "terminal": return Boolean(terminalAvailable);
+      case "storage": return Boolean(storageContent);
       case "browser": return Boolean(browserContent);
       default: return true;
     }
@@ -116,6 +119,7 @@ function OpenSettings({
           <summary className="cursor-pointer text-sm font-medium text-zinc-200">Local command access</summary>
           <LocalExecutionDetails commandExecution={environment.commandExecution} />
         </details>}
+      {section === "storage" && storageContent}
       {section === "browser" && browserContent}
       {section === "shortcuts" && <Shortcuts skills={available("skills")} openChat={() => handleSectionSelect("chat")} />}
       {(section === "chat" || section === "handoffs" || section === "files" || section === "git" || section === "terminal" ||

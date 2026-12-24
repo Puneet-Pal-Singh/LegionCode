@@ -747,7 +747,9 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     },
     onPicked: grantWorkspace,
     onError: (request) => setNotice(request && request !== "open-folder"
-      ? { message: "Couldn’t open the project. Check the repository and destination folder." }
+      ? { message: request.mode === "managed-worktree"
+        ? "Worktree unavailable. Check the saved grant, committed HEAD and Storage location. Inspect that folder before retrying."
+        : "Couldn’t open the project. Check the repository and destination folder." }
       : { message: "Couldn’t open the folder picker.", action: "folder" }),
   });
 
@@ -1097,7 +1099,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
         onEnvironmentRetry={() => void window.desktop.restartEnvironment()}
       >
         <PreviewComparison.Provider value={previewComparison}>
-        <DesktopSavedReads scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
+        <DesktopSavedReads thread={selectedThread ? "local/" + selectedThread.id : undefined} scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
         <WorkspaceFrame
           className="desktop-workspace-frame"
           sidebarOpen={active && sidebarOpen}
@@ -1404,6 +1406,12 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           client={appServerClient}
           workspace={workspace}
           onClose={() => setWorktreePickerScope(null)}
+          onCreate={() => {
+            setWorktreePickerScope(null);
+            if (worktreePickerScope === threadScope.current) void chooseWorkspace(false, {
+              mode: "managed-worktree", workspaceId: workspace.workspaceId, grantedAt: workspace.grantedAt,
+            });
+          }}
           onChooseFolder={() => {
             setWorktreePickerScope(null);
             if (worktreePickerScope === threadScope.current) void chooseWorkspace();
