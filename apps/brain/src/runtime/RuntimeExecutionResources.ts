@@ -28,7 +28,7 @@ import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
 import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckoutExecutionOrchestrator";
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
-import { assertSecureNativeCheckoutPreflight } from "../services/secure-execution/SecureExecutionSessionClient";
+import { resolveSecureCloudAuthority } from "../services/secure-execution/SecureExecutionSessionClient";
 
 interface RuntimeExecutionResources {
   readonly agent: IAgent | undefined;
@@ -146,9 +146,12 @@ async function prepareOwnedRuntimeResources(
   const orchestrator = new TaskCheckoutExecutionOrchestrator(env);
   // A deployment chooses its checkout authority before admission. A failed
   // signed preflight must never retry through the unmarked issuer.
-  const native = env.NATIVE_CHECKOUT_MODE === "signed";
-  if (env.NATIVE_CHECKOUT_MODE !== undefined && !native)
-    throw new DomainError("INVALID_CHECKOUT_MODE", "Unknown checkout mode", 503, false, payload.correlationId);
+  assertCanStartCheckout?.();
+  const authority = await resolveSecureCloudAuthority(env).catch(() => {
+    throw new DomainError("NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE",
+      "Cloud checkout authorization is unavailable. Verify the secure deployment and retry.", 503, true, payload.correlationId);
+  });
+  const native = authority === "signed";
   assertCanStartCheckout?.();
   const scope = { userId, sessionId, runId, correlationId: payload.correlationId,
     project: { ...selected, owner: selected.owner, repo: selected.repo } };
@@ -166,12 +169,6 @@ async function prepareOwnedRuntimeResources(
     resumeSnapshot: payload.resumeSnapshotRef,
     failureCleanup: ownership.closed,
     beforeNewCheckout: async () => {
-      assertCanStartCheckout?.();
-      try { await assertSecureNativeCheckoutPreflight(env); }
-      catch {
-        throw new DomainError("NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE",
-          "Qualified Native cloud workspace preparation is unavailable.", 503, false, payload.correlationId);
-      }
       assertCanStartCheckout?.();
       return assertCanStartCheckout;
     },

@@ -6,6 +6,8 @@ import { ExecutionDomainDigestSchema } from "./execution-domain.js";
 export const NATIVE_CHECKOUT_PREFLIGHT_PATH = "/api/v1/native-checkout/preflight";
 export const NATIVE_CHECKOUT_PREFLIGHT_HEADER = "X-LegionCode-Native-Deployment-Preflight";
 export const NATIVE_CHECKOUT_PREFLIGHT_VERSION = "1";
+export const CLOUD_AUTHORITY_QUERY = "authority";
+export const WORKSPACE_ONLY_PREFLIGHT_VERSION = "workspace-v1";
 
 const sha = ExecutionDomainDigestSchema;
 const id = z.string().regex(/^[A-Za-z0-9_.:-]{1,256}$/);
