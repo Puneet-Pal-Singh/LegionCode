@@ -8,16 +8,6 @@
       animation-range: 0 20rem;
     }
 
-    /* Stop transforming before the demo reaches the nav so text stays sharp. */
-    @media (min-width: 64rem) {
-      .landing #workspace > div {
-        transform-origin: top;
-        animation: open-workspace ease-out backwards;
-        animation-timeline: scroll(root);
-        animation-range: 0 19rem;
-      }
-    }
-
     .landing .harness-board {
       view-timeline-name: --board;
     }
@@ -64,11 +54,6 @@
 @keyframes recede-title {
   from { scale: 1; opacity: 1; }
   to { scale: .82; opacity: .15; }
-}
-
-@keyframes open-workspace {
-  from { transform: perspective(1600px) rotateX(9deg) scale(.94); }
-  to { transform: none; }
 }
 
 @keyframes seat-key {

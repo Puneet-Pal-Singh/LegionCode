@@ -14,7 +14,7 @@ export default function WorkspacePlayground() {
     <section
       id="workspace"
       aria-label="Interactive LegionCode Desktop demo"
-      className="mx-auto max-w-[1760px] scroll-mt-20 px-2 sm:px-5 2xl:px-7"
+      className="mx-auto max-w-[1760px] scroll-mt-20 px-3 sm:px-8 xl:px-12 2xl:px-16"
     >
       <Demo key={session} reset={() => restart(session + 1)} />
     </section>

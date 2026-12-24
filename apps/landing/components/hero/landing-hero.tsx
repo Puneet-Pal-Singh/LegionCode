@@ -29,7 +29,7 @@ export function GetStarted({
 
 export default function LandingHero() {
   return (
-    <section className="px-5 pt-14 pb-10 text-center sm:pt-20 sm:pb-14">
+    <section className="px-5 pt-14 pb-12 text-center sm:pt-20 sm:pb-16">
       <h1 className="text-balance text-[clamp(1.75rem,8.7vw,5.6rem)] font-medium leading-[1.05] tracking-[-0.06em] text-white sm:text-[clamp(3.5rem,5.45vw,5.6rem)]">
         Build anything with a{" "}
         <span className="block">legion of coding agents</span>
