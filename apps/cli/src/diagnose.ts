@@ -15,6 +15,7 @@ export async function diagnose(client: AppServerClient, scope: ConversationScope
   let recovery = false;
   let diagnostic: import("@repo/platform-protocol").RuntimeDiagnostic | undefined;
   let summary = false;
+  let cacheActive = false;
   const calls = { started: 0, completed: 0, failed: 0, interrupted: 0, declined: 0 };
   for (;;) {
     const page = acceptLifecycleReplayPage(await client.replayLifecycleEvents({
@@ -58,9 +59,10 @@ export async function diagnose(client: AppServerClient, scope: ConversationScope
     if (page.nextSequence === null) {
       if (page.runCache) {
         const { legacyJsonBytes, fullPages, tailUnits, recordStatus, recordPages } = page.runCache;
+        cacheActive = recordStatus === "RUNNING" || recordStatus === "PLANNING" || recordStatus === "CREATED";
         console.log(json ? JSON.stringify({ type: "run_cache", ...page.runCache })
           : `Run cache · ${fullPages} full pages · ${tailUnits} trailing UTF-16 units · ${legacyJsonBytes} legacy JSON bytes` +
-            (recordStatus ? ` · run ${recordStatus} (${recordPages ?? 0} record pages)` : ""));
+            (recordStatus ? ` · cached status ${recordStatus} (${recordPages ?? 0} record pages)` : ""));
       }
       break;
     }
@@ -71,10 +73,12 @@ export async function diagnose(client: AppServerClient, scope: ConversationScope
   }
   const terminal = ["turn.completed", "turn.failed", "turn.interrupted"].includes(status);
   const result = { type: "diagnosis", events: ordering.lastSequence, last: status, calls,
-    publicSummary: summary, recoveryRequired: recovery && !terminal };
+    publicSummary: summary, recoveryRequired: recovery && !terminal,
+    activeCacheAfterTerminal: cacheActive && terminal };
   console.log(json ? JSON.stringify(result) : [
     result.events + " events", "last " + result.last, calls.completed + "/" + calls.started + " calls completed",
     calls.failed + " failed", calls.interrupted + " interrupted", calls.declined + " declined",
+    result.activeCacheAfterTerminal && "Turn ended. The cached status may be stale.",
     summary ? "public summary recorded" : "no public summary recorded", result.recoveryRequired && "execution owner lost",
   ].filter(Boolean).join(" · "));
 }
