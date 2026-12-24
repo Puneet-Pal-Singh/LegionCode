@@ -1,5 +1,6 @@
 import { nativeAgentTool, parseAgentTasks } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
+import { chatAccess, chatForm } from "../tools/ChatExchange.js";
 import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
@@ -165,6 +166,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private stopReason: StopReason = "llm_stop";
   private readonly toolLifecycle: AgenticLoopToolLifecycleEvent[] = [];
   private readonly transcript = new RuntimeKernelProviderTranscript();
+  private readonly chat: ReturnType<typeof chatAccess>;
   private readonly requiresMutation: boolean;
 
   constructor(
@@ -228,6 +230,7 @@ export class KernelAgenticProvider implements ProviderPort {
     this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
+    this.chat = chatAccess(taskContext.activeTask);
     this.requiresMutation = false;
   }
 
@@ -291,6 +294,7 @@ export class KernelAgenticProvider implements ProviderPort {
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
+      ...this.chat.tools,
       ...(this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
       ...(!this.delegated && this.execution.canRequestModel(this.stepsExecuted + 2)
         ? { spawn_agents: nativeAgentTool } : {}),
@@ -929,7 +933,9 @@ export class KernelAgenticProvider implements ProviderPort {
         ? { userInput: parseNativeQuestions(toolCall.args) }
         : toolCall.toolName === "propose_cloud_work" && this.options.input.mode === "build" && this.options.maxToolCalls > 0
           ? { userInput: parseCloudProposal(toolCall.args) }
-          : {}),
+          : this.options.maxToolCalls && Object.hasOwn(this.chat.tools, toolCall.toolName)
+            ? { userInput: chatForm(this.chat, toolCall.toolName, toolCall.args) }
+            : {}),
       itemId: ItemIdSchema.parse(toProtocolId("itm", toolCall.id)),
       content: ToolCallItemContentSchema.parse({
         toolCallId: protocolToolCallId,

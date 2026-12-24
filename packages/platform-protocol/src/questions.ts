@@ -34,10 +34,19 @@ export type UserInputQuestion = z.infer<typeof UserInputQuestionSchema>;
 
 const byteLength = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 export const UserInputRequestSchema = z.object({
+  chatExchange: z.object({
+    action: z.enum(["read_chat", "send_message_to_chat", "wait_for_chat"]),
+    target: z.string().trim().min(1).max(160),
+    message: z.string().trim().min(1).max(2000).optional(),
+  }).strict().optional(),
   cloudAssignments: z.array(z.string().trim().min(1).max(4096)).min(1).max(2).optional(),
   prompt: z.string().max(8192).nullable(),
   questions: z.array(UserInputQuestionSchema).min(1).max(8),
 }).strict().superRefine((request, context) => {
+  if (request.chatExchange && (request.cloudAssignments || request.questions.length !== 1 ||
+      request.questions[0]?.id !== "chatExchange" ||
+      (request.chatExchange.action === "send_message_to_chat") !== !!request.chatExchange.message))
+    context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid chat exchange" });
   if (request.cloudAssignments && (request.questions.length !== 1 || request.questions[0]?.id !== "cloudDispatch"))
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid Cloud review form" });
   if (new Set(request.questions.map((question) => question.id)).size !== request.questions.length)

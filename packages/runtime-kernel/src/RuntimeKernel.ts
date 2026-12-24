@@ -834,7 +834,10 @@ export class RuntimeKernel {
         throw new RuntimeKernelError("invalid_tool_input", "Repeated tool call identity");
       }
       const proposesCloud = step.content.toolName === "propose_cloud_work";
-      if ((step.content.toolName === "request_user_input" || proposesCloud) !== (step.userInput !== undefined) ||
+      const exchange = ["read_chat", "send_message_to_chat", "wait_for_chat"].includes(step.content.toolName);
+      if ((step.content.toolName === "request_user_input" || proposesCloud || exchange) !== (step.userInput !== undefined) ||
+          exchange !== Boolean(step.userInput?.chatExchange) ||
+          (exchange && step.userInput?.chatExchange?.action !== step.content.toolName) ||
           proposesCloud !== Boolean(step.userInput?.cloudAssignments)) {
         throw new RuntimeKernelError("invalid_tool_input", "Question tool and form must match");
       }
