@@ -17,7 +17,7 @@ export function TurnLifecycleStatus({
   const label =
     projection.phase === "starting"
       ? "Thinking"
-      : lifecyclePhaseLabel(projection.phase);
+      : lifecyclePhaseLabel(projection.phase, projection.items);
   const elapsed = formatElapsed(
     projection.startedAt,
     projection.settledAt,

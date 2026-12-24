@@ -98,7 +98,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     >
       {showSummary ? <WorkflowSummaryButton
         expanded={expanded}
-        phase={projection.phase}
+        projection={projection}
         title={title}
         collapsible={canExpand}
         onToggle={turnDisclosure?.onToggle ?? (() => setOverride(!expanded))}

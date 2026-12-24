@@ -1038,7 +1038,10 @@ function earlierTimestamp(current: string | null, candidate: string): string {
   return Date.parse(candidate) < Date.parse(current) ? candidate : current;
 }
 
-export function workflowPhaseLabel(phase: WorkflowPhase): string {
+export function workflowPhaseLabel(
+  phase: WorkflowPhase,
+  items: readonly WorkflowItem[] = [],
+): string {
   switch (phase) {
     case "starting":
       return "Starting";
@@ -1046,8 +1049,12 @@ export function workflowPhaseLabel(phase: WorkflowPhase): string {
       return "Working";
     case "waiting_for_approval":
       return "Waiting for approval";
-    case "waiting_for_user_input":
-      return "Waiting for your input";
+    case "waiting_for_user_input": {
+      const pending = items.filter(item => item.request?.state === "pending");
+      return pending.length && pending.every(item => item.request?.form?.chatExchange)
+        ? "Waiting for chat"
+        : "Waiting for your input";
+    }
     case "completed":
       return "Completed";
     case "failed":

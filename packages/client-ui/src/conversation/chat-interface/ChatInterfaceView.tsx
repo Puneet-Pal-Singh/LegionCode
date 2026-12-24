@@ -179,7 +179,7 @@ export const ChatInterfaceView = forwardRef<
     >
       {props.lifecycleProjection ? (
         <span data-testid="lifecycle-terminal-settled" className="sr-only">
-          {props.lifecycleProjection.recovery ? "Recovery required" : lifecyclePhaseLabel(props.lifecycleProjection.phase)}
+          {props.lifecycleProjection.recovery ? "Recovery required" : lifecyclePhaseLabel(props.lifecycleProjection.phase, props.lifecycleProjection.items)}
         </span>
       ) : null}
       <div

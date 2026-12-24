@@ -254,14 +254,15 @@ export function buildActiveWorkflowTrace(
 ): ActiveWorkflowTraceProjection {
   let activeSegment: ToolActivitySegment | undefined;
   let pendingRequest: WorkflowItem | undefined;
-  // Prefer the newest pending approval to any pending question, preserving
+  // Prefer approvals, then human questions, then chat exchanges, preserving
   // the order within each segment without flattening the whole timeline.
   for (let index = segments.length - 1; index >= 0; index--) {
     const segment = segments[index]!;
     for (const item of segment.children) {
       if (!activeSegment && isActiveToolItem(item)) activeSegment = segment;
       if (pendingRequest?.kind !== "approval_request" && isRequestItem(item) &&
-          item.request?.state === "pending" && (!pendingRequest || item.kind === "approval_request")) {
+          item.request?.state === "pending" && (!pendingRequest || item.kind === "approval_request" ||
+            (pendingRequest.request?.form?.chatExchange && !item.request.form?.chatExchange))) {
         pendingRequest = item;
       }
     }
@@ -291,7 +292,9 @@ export function buildActiveWorkflowTrace(
       title:
         pendingRequest.kind === "approval_request"
           ? "Awaiting approval"
-          : "Waiting for your answer",
+          : pendingRequest.request?.form?.chatExchange
+            ? "Waiting for chat"
+            : "Waiting for your answer",
       children,
       consumedSegmentKeys,
     };
