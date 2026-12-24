@@ -138,7 +138,7 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
           onChange={props.onInputChange}
           onSubmit={async (attachments, delivery) => {
             if (workers.review && !delivery && !props.isLoading && !props.reviewComments.length && !attachments?.imageAttachments.length) {
-              workers.review();
+              workers.review(props.mode !== "build");
               return false;
             }
             return props.onSubmit(attachments, delivery);

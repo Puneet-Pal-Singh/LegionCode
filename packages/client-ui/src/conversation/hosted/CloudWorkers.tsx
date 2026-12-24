@@ -3,11 +3,29 @@ import { Cloud, GitBranch, LoaderCircle, Plus, X } from "lucide-react";
 import { ICON_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
 import { cloudDestination } from "@legioncode/sdk";
 import type { HostedWorkspaceConfiguration } from "@repo/platform-protocol";
-import { cloudRequest, launchWorker, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
+import { cloudRequest } from "./cloudIntent.js";
+import { rememberCloudBatch } from "./cloudSupervision.js";
+import { launchWorker, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
 import { CloudWorkerTray } from "./CloudWorkerTray.js";
 
 export const CloudWorkerHost = createContext<CloudHost | null>(null);
 type Review = { key: string; original: string; count: 1 | 2; assignments?: string[]; proposal?: Proposal };
+
+async function deliver(host: CloudHost, jobs: CloudJob[], active: () => boolean, launched: Set<string>) {
+  const results = await Promise.allSettled(jobs.map(async job => {
+    try {
+      launched.add(await launchWorker(host, job, active));
+    } finally {
+      if (active()) await host.refresh(job.sessionId).catch(() => undefined);
+    }
+  }));
+  const failed = jobs.filter((_, i) => results[i]?.status === "rejected");
+  const first = results.find(result => result.status === "rejected");
+  return { failed, message: first ? "Worker " + failed.map(job => job.dispatch.worker).join(", ") + " · " +
+    (first.reason instanceof Error ? first.reason.message : "Check the original request before retrying.") : "" };
+}
+
+type Direct = { key: string; original: string; jobs?: CloudJob[]; error?: string };
 
 export function useCloudWorkers(input: string, write: (text: string) => void, binding?: CloudHost | null) {
   const context = useContext(CloudWorkerHost);
@@ -16,17 +34,75 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
   const key = JSON.stringify([host?.owner, host?.source, host?.workspaceId]);
   const latest = useRef(input);
   latest.current = input;
-  const begin = (count: 1 | 2) => setReview({ key, count, original: input });
-  const count = cloudRequest(input);
-  if (!host) return {};
+  const [direct, setDirect] = useState<Direct>();
+  const active = useRef<Direct | undefined>(undefined);
+  useLayoutEffect(() => () => { active.current = undefined; }, [key, host?.client]);
+  if (!host || host.sessions.some(s => host.source.kind === "hosted" && s.id === host.source.id && s.dispatch)) return {};
   const children = host.sessions.filter(s => !s.archivedAt && s.userId === host.owner &&
     s.dispatch?.owner === host.owner && s.dispatch.source.kind === host.source.kind &&
     s.dispatch.source.id === host.source.id);
   const current = review?.key === key ? review : undefined;
+  const pending = direct?.key === key ? active.current || direct.error ? direct :
+    { ...direct, error: "Delivery interrupted. Check the original request before retrying." } : undefined;
+  const request = cloudRequest(input);
+  const begin = (item: Review) => { if (!pending && !current) setReview(item); };
+
+  // Only an actual Send can start a batch. Rendering or restoring a draft
+  // never runs this path. A retry reuses just the unconfirmed jobs.
+  async function send(target: CloudHost, item: Direct, assignments: string[]) {
+    if (active.current) return;
+    active.current = item;
+    const isActive = () => active.current === item;
+    setDirect(item);
+    let jobs = item.jobs;
+    try {
+      if (!jobs) {
+        const { workspaceId } = target;
+        if (!workspaceId) throw new Error("Missing project");
+        const project = await target.client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true });
+        if (!isActive()) return;
+        if (!project.checkoutAuthority) throw new Error("Missing Cloud authorization");
+        jobs = planWorkers(target, project, assignments);
+        rememberCloudBatch(target, jobs);
+        setDirect({ ...item, jobs });
+      }
+      const result = await deliver(target, jobs, isActive, new Set());
+      if (!isActive()) return;
+      if (result.failed.length) {
+        setDirect({ ...item, jobs: result.failed, error: result.message });
+        return;
+      }
+      if (latest.current === item.original) write("");
+      setDirect(undefined);
+    } catch {
+      if (isActive()) setDirect({ ...item, jobs, error: "Couldn’t verify the Cloud project. Check access and try again." });
+    } finally {
+      if (isActive()) active.current = undefined;
+    }
+  }
+
   return {
-    command: { name: "cloud", description: "Review a new Cloud worker assignment", run: () => begin(1) },
-    review: count ? () => begin(count) : undefined,
-    panel: current || children.length ? <div key={key}>
+    command: !pending ? { name: "cloud", description: "Review assignments or type /cloud exec followed by a task to start directly",
+      run: () => begin({ key, count: 1, original: input }) } : undefined,
+    review: request ? (forceReview = false) => {
+      if (pending || current) return;
+      if (forceReview || !request.direct || !host.workspaceId)
+        return begin({ key, count: request.count, original: input, assignments: request.assignments });
+      void send(host, { key, original: input }, request.assignments);
+    } : undefined,
+    panel: pending || current || children.length ? <div key={key}>
+      {pending && <div className="mb-1 flex flex-wrap items-center gap-2 px-3 py-1.5 text-xs text-zinc-300">
+        {pending.error ? <>
+          <span role="alert" className="min-w-0 flex-1 text-amber-200 [overflow-wrap:anywhere]">{pending.error}</span>
+          {pending.jobs && <button className={SECONDARY_BUTTON} type="button"
+            onClick={() => void send(host, { key, original: pending.original, jobs: pending.jobs }, [])}>Recheck</button>}
+          <button className={ICON_BUTTON} type="button" aria-label="Dismiss" onClick={() => setDirect(undefined)}><X size={14} /></button>
+        </> : <>
+          <LoaderCircle className="motion-safe:animate-spin" size={14} aria-hidden="true" />
+          <span role="status">{pending.jobs ? "Starting " + pending.jobs.length + (pending.jobs.length === 1 ? " Cloud worker" : " Cloud workers") +
+            (pending.jobs[0]?.dispatch.destination.authority === "workspace" ? " · Repository only, no shell" : "") : "Checking Cloud project…"}</span>
+        </>}
+      </div>}
       {current && <DispatchReview host={host} review={current} close={() => setReview(undefined)}
         accepted={() => {
           if (latest.current === current.original) write("");
@@ -87,23 +163,13 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
     setError("");
     try {
       const jobs = pending ?? planWorkers(host, project, tasks, review.proposal);
+      if (!pending) rememberCloudBatch(host, jobs);
       setPending(jobs);
-      const results = await Promise.allSettled(jobs.map(async job => {
-        try {
-          const id = await launchWorker(host, job, () => mounted.current && (!canSend || canSend()));
-          launched.current.add(id);
-          return id;
-        } finally {
-          if (mounted.current) await host.refresh(job.sessionId).catch(() => undefined);
-        }
-      }));
+      const { failed, message } = await deliver(host, jobs, () => mounted.current && (!canSend || canSend()), launched.current);
       if (!mounted.current) return;
-      const failed = jobs.filter((_, i) => results[i]?.status === "rejected");
       if (!failed.length) return accepted([...launched.current]);
       setPending(failed);
-      const first = results.find(result => result.status === "rejected");
-      setError("Worker " + failed.map(job => job.dispatch.worker).join(", ") + " · " +
-        (first?.reason instanceof Error ? first.reason.message : "Check the original request before retrying."));
+      setError(message);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not prepare this request.");
     } finally {

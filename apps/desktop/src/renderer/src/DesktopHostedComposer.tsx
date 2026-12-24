@@ -301,7 +301,7 @@ export function DesktopHostedComposer({
       } : undefined}
       onSubmit={(attachments) => {
         if (workers.review && !locked && !attachments?.imageAttachments.length && !browserDraft?.entries.length) {
-          workers.review();
+          workers.review(draft.mode !== "build");
           return false;
         }
         return submit(attachments);
