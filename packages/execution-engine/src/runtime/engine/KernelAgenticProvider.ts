@@ -419,10 +419,7 @@ export class KernelAgenticProvider implements ProviderPort {
         signal: input.signal,
         isRunCancelled,
         observe,
-        account: async usage => {
-          const snapshot = this.recordUsage(input, usage);
-          await input.onIntermediateUsage?.(snapshot);
-        },
+        account: usage => this.accountIntermediateUsage(input, usage),
       });
       this.recordToolCompleted(call, {
         taskId: call.toolCallId, status: "DONE", completedAt: new Date(),
@@ -490,6 +487,7 @@ export class KernelAgenticProvider implements ProviderPort {
       const skills = this.options.skillContext;
       if (skills) messages.unshift({ role: "user", content: skills });
 
+      const tools = finalRecovery ? {} : this.requestTools;
       if (finalRecovery) {
         const recovered = await this.requestWithProviderRecovery(
           input,
@@ -525,7 +523,6 @@ export class KernelAgenticProvider implements ProviderPort {
         responseParts = response.parts ?? [];
         toolCalls = response.toolCalls ?? [];
       } else {
-        const tools = this.requestTools;
         const response = await this.requestWithProviderRecovery(
           input,
           context,
@@ -553,10 +550,15 @@ export class KernelAgenticProvider implements ProviderPort {
         responseReasoningSummary = response.reasoningSummary;
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
         responseParts = response.parts ?? [];
-        const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
-        if (batches.length > 1 || (batches.length && !tools.spawn_agents)) {
-          throw new RuntimeKernelError("invalid_tool_input", "Only one available delegation batch is permitted.");
-        }
+      }
+      const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
+      if (batches.length > 1 || (batches.length && !tools.spawn_agents)) {
+        // No provider step will carry this response. Charge it outside request
+        // recovery before cancellation or validation can end the run.
+        await this.accountIntermediateUsage(input, responseUsage);
+        await assertNativeRunNotCancelled(this.options.isRunCancelled);
+        assertSignalNotAborted(input.signal);
+        throw new RuntimeKernelError("invalid_tool_input", "Only one available delegation batch is permitted.");
       }
       // A request promise can reject during credential resolution, before dispatch.
       // Publish once, outside provider recovery, only after a successful response.
@@ -936,6 +938,11 @@ export class KernelAgenticProvider implements ProviderPort {
       ...(reasoning ? { reasoning } : {}),
       ...(usage ? { usage } : {}),
     };
+  }
+
+  private async accountIntermediateUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): Promise<void> {
+    const snapshot = this.recordUsage(input, usage);
+    await input.onIntermediateUsage?.(snapshot);
   }
 
   recordUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): UsageCostSnapshot {
