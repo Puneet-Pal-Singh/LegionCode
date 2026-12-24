@@ -129,7 +129,8 @@ export function composeHostedSessionMetadata(
         // Local thread IDs are correlation data only. They grant no hosted or device access.
         if (source.kind === "hosted") {
           const parent = await lookup(source.id);
-          if (!parent || parent.id === params.sessionId || parent.workspaceId !== params.workspaceId) {
+          if (!parent || parent.id === params.sessionId || parent.archivedAt || parent.dispatch ||
+              parent.workspaceId !== params.workspaceId || parent.repository !== params.repository) {
             throw new AppServerOperationError(404, "not_found", "The source Cloud chat is unavailable.");
           }
         }
