@@ -263,6 +263,12 @@ function SidebarContent({
       return next;
     });
   }, [selectedParent, model.selectedSelectionId, visible, setCollapsedChats]);
+  const toggleChat = (id: string) => setCollapsedChats(current => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
   const visibleGroups = orderedGroups.map((group) => ({
     ...group,
     ...sidebarChatTree(group.threads, chatParents, collapsedChats,
@@ -270,22 +276,24 @@ function SidebarContent({
       chatOrder === "recent" && !group.threads.some(row => layout.get(chatKey(row))?.position !== undefined)),
   }));
   const visibleArchived = visibleItems(archived, visibleCounts["\0archived"] ?? initialRows);
+  const activityChats = new Map((isActivity
+    ? [...model.pinned, ...model.workspaceGroups.flatMap(group => group.threads)] : [])
+    .map(item => [item.selectionId, item]));
   let nextActivityIndex = 0;
   const activitySections = ACTIVITY_SECTIONS.map((section) => {
     const items = activity.groups[section.value];
     const expanded = activityExpansion[section.value] ?? (items.length > 0 && section.value !== "settled");
     const listKey = `\0activity:${section.value}`;
-    const visibleEntries = expanded
-      ? visibleItems(items, visibleCounts[listKey] ?? initialRows)
-          .map((item) => ({
-            item,
-            workspaceLabel: item.workspaceSelectionId === recentWorkspaceSelectionId
-              ? "No project" : item.workspaceLabel ?? "No project",
-          }))
-      : [];
+    const tree = sidebarChatTree(expanded ? items : [], chatParents, collapsedChats,
+      visibleCounts[listKey] ?? initialRows, true, { section: listKey, chats: activityChats });
+    const visibleEntries = tree.visibleThreads.map(item => ({
+      item,
+      workspaceLabel: item.workspaceSelectionId === recentWorkspaceSelectionId
+        ? "No project" : item.workspaceLabel ?? "No project",
+    }));
     const startIndex = nextActivityIndex;
     nextActivityIndex += visibleEntries.length;
-    return { ...section, items, expanded, listKey, visibleEntries, startIndex };
+    return { ...section, items, expanded, listKey, tree, visibleEntries, startIndex };
   }).filter((section) => section.value === "settled" || section.items.length > 0);
   const groupSection = (group: (typeof groups)[number]) => group.workspaceSelectionId === recentWorkspaceSelectionId
     ? "recents" : group.projectPinned ? "pinned" : group.section ? "section:" + group.section : "projects";
@@ -515,12 +523,7 @@ function SidebarContent({
         onToggle={isRecent ? undefined : toggleGroup}
         entries={isExpanded ? groupEntries : []}
         branches={group.branches}
-        onToggleChat={id => setCollapsedChats(current => {
-          const next = new Set(current);
-          if (next.has(id)) next.delete(id);
-          else next.add(id);
-          return next;
-        })}
+        onToggleChat={toggleChat}
         startIndex={Math.max(0, startIndex)}
         onPin={onPin}
         onUnpin={onUnpin}
@@ -779,12 +782,15 @@ function SidebarContent({
                     )}
                   </div>
                   <div id={contentId} hidden={!section.expanded}>
-                    {section.expanded && section.visibleEntries.length > 0 ? (
+                    {section.expanded && section.items.length > 0 ? (
                       <div role="listbox" aria-labelledby={headerId} aria-activedescendant={containsFocus ? activeDescendant : undefined}>
                         <ThreadSidebarGroup
                           {...groupInteractions}
                           label={section.label}
                           entries={section.visibleEntries}
+                          branches={section.tree.branches}
+                          activityHeadings={section.tree.headings}
+                          onToggleChat={toggleChat}
                           startIndex={section.startIndex}
                           activitySection={section.value}
                           activityReviewPendingId={activity.pendingId}
@@ -800,7 +806,7 @@ function SidebarContent({
                             activity.restore(item);
                             activitySectionRefs.current.get(section.value)?.focus();
                           } : undefined}
-                          hasMore={section.visibleEntries.length < section.items.length}
+                          hasMore={section.tree.hasMore}
                           onShowMore={() => setVisibleCounts((current) => ({
                             ...current,
                             [section.listKey]: Math.min((current[section.listKey] ?? initialRows) + LOAD_MORE_ROWS, section.items.length),
