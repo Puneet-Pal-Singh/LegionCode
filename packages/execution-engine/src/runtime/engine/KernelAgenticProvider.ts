@@ -1,3 +1,5 @@
+import { nativeAgentTool, parseAgentTasks } from "../tools/NativeAgentTool.js";
+import { runNativeAgentBatch } from "./NativeAgentBatch.js";
 import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
@@ -151,6 +153,7 @@ export class KernelAgenticProvider implements ProviderPort {
   >();
   private consumedToolResults = 0;
   private stepsExecuted = 0;
+  private delegated = false;
   // A smaller-context retry re-enters generateNext for the same model step.
   private recoveryAttempt = 0;
   private readonly execution: ExecutionBudgetTracker;
@@ -288,6 +291,8 @@ export class KernelAgenticProvider implements ProviderPort {
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
+      ...(!this.delegated && this.execution.canRequestModel(this.stepsExecuted + 2)
+        ? { spawn_agents: nativeAgentTool } : {}),
     };
     // Keep equivalent selections byte-stable across discovery order changes.
     return Object.fromEntries(Object.keys(tools).sort().map(key => [key, tools[key]!]));
@@ -342,6 +347,69 @@ export class KernelAgenticProvider implements ProviderPort {
       (await budget?.isOverSessionBudget?.(conversationId))
     ) {
       this.stopAtLimit("cost_limit_exceeded");
+    }
+  }
+
+  private modelRoute() {
+    const { input } = this.options;
+    return {
+      model: input.modelId,
+      providerId: input.providerId,
+      runtimeModelId: input.runtimeModelId,
+      providerTransport: input.providerTransport,
+      providerEndpoint: input.providerEndpoint,
+      reasoningEffort: parseReasoningEffort(input.metadata?.reasoningEffort),
+    };
+  }
+
+  async spawnAgents(
+    input: ProviderCallInput,
+    call: ToolCallItemContent,
+    observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
+  ): Promise<ToolResult["output"]> {
+    if (!this.options.maxToolCalls || this.delegated || call.toolName !== "spawn_agents") {
+      throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
+    }
+    const tasks = parseAgentTasks(call.input);
+    this.delegated = true;
+    // Reserve all child steps atomically and leave a response for parent synthesis.
+    if (!this.execution.canRequestModel(this.stepsExecuted + tasks.length)) {
+      return { error: "Insufficient model steps for this batch. Synthesize without delegation." };
+    }
+    const { runId, conversationId, agentType, isRunCancelled, llmGateway } = this.options;
+    await this.checkCost();
+    await assertNativeRunNotCancelled(isRunCancelled);
+    assertSignalNotAborted(input.signal);
+    this.stepsExecuted += tasks.length;
+    this.recordToolStarted(call);
+    try {
+      const reports = await runNativeAgentBatch({
+        tasks,
+        attempt: input.runAttemptId,
+        callId: call.toolCallId,
+        gateway: llmGateway,
+        route: {
+          ...this.modelRoute(),
+          context: { runId, sessionId: conversationId, turnId: input.turn.id, agentType, phase: "task" },
+        },
+        maxOutputTokens: this.outputBudget.maxOutputTokens,
+        signal: input.signal,
+        isRunCancelled,
+        observe,
+        account: async usage => {
+          const snapshot = this.recordUsage(input, usage);
+          await input.onIntermediateUsage?.(snapshot);
+        },
+      });
+      this.recordToolCompleted(call, {
+        taskId: call.toolCallId, status: "DONE", completedAt: new Date(),
+      });
+      return { reports };
+    } catch (error) {
+      this.recordToolFailed(call, "Native delegation stopped.", true);
+      if (error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError)
+        this.stopAtLimit("cost_limit_exceeded");
+      throw error;
     }
   }
 
@@ -451,15 +519,8 @@ export class KernelAgenticProvider implements ProviderPort {
                 readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
               ),
               tools: Object.keys(tools).length ? tools : undefined,
-              model: this.options.input.modelId,
-              providerId: this.options.input.providerId,
-              runtimeModelId: this.options.input.runtimeModelId,
-              providerTransport: this.options.input.providerTransport,
-              providerEndpoint: this.options.input.providerEndpoint,
+              ...this.modelRoute(),
               temperature: 0.2,
-              reasoningEffort: parseReasoningEffort(
-                this.options.input.metadata?.reasoningEffort,
-              ),
               signal: input.signal,
             });
           },
@@ -469,6 +530,10 @@ export class KernelAgenticProvider implements ProviderPort {
         responseReasoningSummary = response.reasoningSummary;
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
         responseParts = response.parts ?? [];
+        const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
+        if (batches.length > 1 || (batches.length && !tools.spawn_agents)) {
+          throw new RuntimeKernelError("invalid_tool_input", "Only one available delegation batch is permitted.");
+        }
       }
       // A request promise can reject during credential resolution, before dispatch.
       // Publish once, outside provider recovery, only after a successful response.
