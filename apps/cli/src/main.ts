@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+import { CloudCliError } from "./errors.js";
+import { parseArgs, stripVTControlCharacters } from "node:util";
+import { cloudDestination, executeCloudTurn, hostedConversationScope, hostedConversationIdentity } from "@legioncode/sdk";
+import { HostedSessionParamsSchema, RunIdSchema } from "@repo/platform-protocol";
+import { account, login, logout } from "./account.js";
+import { follow } from "./follow.js";
+
+const help = `LegionCode Cloud · development
+  legioncode login [--provider github|google]
+  legioncode logout
+  legioncode projects [--json]
+  legioncode exec --cloud [--project owner/repo] [--env ID] [--provider ID] [--model ID] [--json] [--detach] "task"
+  legioncode exec resume --cloud THREAD_ID "follow-up"
+  legioncode watch THREAD_ID [--json]
+
+Use - to read a prompt from stdin. New tasks use the selected Cloud project and
+branch unless a project or published environment is specified. No local files
+are uploaded. --detach returns after admission. Ctrl-C stops watching only.
+Use watch to read the latest turn without submitting work. A follow-up starts a
+new turn. Hosted execution currently supports --harness native.`;
+
+class UsageError extends CloudCliError {}
+let json = process.argv.slice(2).includes("--json");
+let failure = "Unable to complete the Cloud request. Check the development service and account.";
+function emit(event: Record<string, unknown>) {
+  if (json) return console.log(JSON.stringify(event));
+  if (event.type === "item.completed") return console.log((event.item as { text: string }).text);
+  if (event.type === "project") return console.log(event.repository, event.branch, event.selected ? "(selected)" : "", event.environments);
+  console.error(event.message ?? [event.type, event.thread_id, event.category, event.reason].filter(Boolean).join(" "));
+}
+
+async function promptOf(value: string) {
+  if (value === "-" && process.stdin.isTTY) throw new UsageError("Pipe the task into stdin or supply a quoted prompt.");
+  let text = value;
+  if (value === "-") {
+    process.stdin.setEncoding("utf8");
+    text = "";
+    for await (const chunk of process.stdin) {
+      text += chunk;
+      if (text.length > 64_000) throw new UsageError("The task exceeds 64,000 characters.");
+    }
+  }
+  if (!text.trim() || text.length > 64_000) throw new UsageError("Provide a nonempty task up to 64,000 characters.");
+  return text.trim();
+}
+
+async function main() {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      help: { type: "boolean", short: "h" }, cloud: { type: "boolean" }, json: { type: "boolean" },
+      provider: { type: "string" }, model: { type: "string" }, harness: { type: "string" },
+      project: { type: "string" }, env: { type: "string" }, detach: { type: "boolean" },
+    },
+  });
+  json = !!values.json;
+  const [command, ...args] = positionals;
+  if (values.help || !command) return console.log(help);
+  const resume = command === "exec" && args[0] === "resume" && args.length > 1;
+  if (resume) args.shift();
+  const watch = command === "watch";
+  const allowed = command === "exec" ? ["cloud", "model", "provider", "harness", "detach", ...(resume ? [] : ["project", "env"])]
+    : command === "login" ? ["provider"] : [];
+  if (Object.keys(values).some(key => key !== "json" && !allowed.includes(key)) ||
+      Object.values(values).some(value => typeof value === "string" && (!value.trim() || value.length > 256)))
+    throw new UsageError("Invalid options for this command. See legioncode --help.");
+  if (!args.length && (command === "login" || command === "logout")) {
+    const provider = values.provider ?? "github";
+    if (provider !== "github" && provider !== "google") throw new UsageError("Choose github or google for login.");
+    if (command === "login") await login(provider);
+    else await logout();
+    return emit({ type: "account." + command, message: command === "login" ? "Signed in to development." : "Signed out." });
+  }
+  if (values.harness && values.harness !== "native")
+    throw new UsageError("That harness has no hosted worker runtime. No task was started.");
+  const listing = command === "projects";
+  if (!(listing && !args.length || watch && args.length === 1 ||
+      command === "exec" && values.cloud && args.length === (resume ? 2 : 1)))
+    throw new UsageError("Expected legioncode exec --cloud with one task. See legioncode --help.");
+  const uuid = HostedSessionParamsSchema.shape.sessionId;
+  if (((resume || watch) && !uuid.safeParse(args[0]).success) ||
+      (values.env && !uuid.safeParse(values.env).success)) throw new UsageError("Invalid Cloud thread or environment ID.");
+  const prompt = listing || watch ? "" : await promptOf(args.at(-1)!);
+  const { client, owner } = await account();
+  const signal = new AbortController();
+  process.once("SIGINT", () => signal.abort());
+  const active = () => !signal.signal.aborted;
+  const open = async () => {
+    if (resume || watch) {
+      const session = (await client.listSessions({ includeActivity: true })).find(item =>
+        item.id === args[0] && item.userId === owner && !item.archivedAt);
+      if (!session?.latestRunId || !session.threadId) throw new UsageError("No saved Cloud turn found for this account.");
+      const runId = RunIdSchema.parse(session.latestRunId);
+      if (resume && (session.activeRunId || session.waitingForInputTurnId || !session.lastTerminalTurnId ||
+          !["idle", "completed", "failed"].includes(session.status)))
+        throw new UsageError("This task is busy or needs attention. Open it before continuing.");
+      return { session, runId, first: undefined };
+    }
+    const { workspaces } = await client.listHostedWorkspaces();
+    const projects = workspaces.filter(row => row.workspace.userId === owner && row.workspace.status === "active");
+    const config = (workspaceId: string) => client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true });
+    const catalog = (listing || values.env) && projects[0] ? (await config(projects[0].workspace.id)).catalog : undefined;
+    const environments = (id: string | null) => catalog?.environments.filter(entry =>
+      entry.published && entry.snapshot?.repositories[0]?.id === id).map(entry => entry.id) ?? [];
+    if (listing) {
+      for (const row of projects) emit({ type: "project", repository: row.repository.fullName,
+        branch: row.workspace.lastSelectedBranch, selected: row.selected, environments: environments(row.repository.providerRepoId) });
+      return;
+    }
+    const matches = projects.filter(row =>
+      (values.project ? row.repository.fullName === values.project : values.env || row.selected) &&
+      (!values.env || environments(row.repository.providerRepoId).includes(values.env)));
+    if (matches.length !== 1) throw new UsageError("Choose one accessible project. Run legioncode projects.");
+    const row = matches[0]!;
+    const project = await config(row.workspace.id);
+    if (!project.checkoutAuthority || project.workspaceId !== row.workspace.id || project.repository.id !== row.repository.id ||
+        project.selectedBranch !== row.workspace.lastSelectedBranch || project.repository.fullName !== row.repository.fullName)
+      throw new UsageError("Cloud checkout changed or is unavailable. Confirm your project.");
+    const destination = cloudDestination(project, values.env);
+    const sessionId = crypto.randomUUID();
+    const runId = RunIdSchema.parse("run_" + crypto.randomUUID().replaceAll("-", ""));
+    signal.signal.throwIfAborted();
+    emit({ type: "thread.creating", thread_id: sessionId, repository: project.repository.fullName,
+      branch: destination.branch, authority: destination.authority });
+    failure = "Could not confirm chat creation. Check this thread in LegionCode before retrying.";
+    const session = await client.createSession({ sessionId, runId, destination, mode: "build",
+      repository: project.repository.fullName, workspaceId: project.workspaceId });
+    if (session.id !== sessionId || session.userId !== owner || session.workspaceId !== project.workspaceId ||
+        session.repository !== project.repository.fullName || session.archivedAt || session.dispatch) throw new Error();
+    return { session, runId, first: { workspaceId: project.workspaceId, branch: destination.branch,
+      repositoryId: project.repository.id, providerRepoId: project.repository.providerRepoId } };
+  };
+  const target = await open();
+  if (!target) return;
+  const { session, runId, first } = target;
+  emit({ type: watch ? "thread.watching" : resume ? "thread.resumed" : "thread.started", thread_id: session.id });
+  failure = "Could not confirm the latest turn. Check this thread before retrying.";
+  const scope = async () => {
+    if (watch || resume) {
+      const saved = await client.getTurnScope({ sessionId: session.id, runId }, signal.signal);
+      if (!saved) throw new UsageError("The chat has no confirmed turn yet. Do not resubmit automatically.");
+      const identity = hostedConversationIdentity({ client, session, runId, enabled: true,
+        binding: { accountId: owner, target: "cloud", generation: 0 } });
+      const current = hostedConversationScope(identity, saved, await client.getSessionWorkspaceContext(session.id, runId));
+      if (watch) return current;
+      if (current.turnId !== session.lastTerminalTurnId) throw new UsageError("This task changed. Check the latest turn.");
+    }
+    const requestId = crypto.randomUUID();
+    emit({ type: "turn.submitting", message_id: requestId });
+    return executeCloudTurn({ client, session, owner, runId, requestId, prompt, first, active,
+      selection: { providerId: values.provider, modelId: values.model } });
+  };
+  const receipt = await scope();
+  if (!watch) emit({ type: "turn.admitted", thread_id: session.id, turn_id: receipt.turnId });
+  if (!values.detach) await follow(client, receipt, emit, signal.signal);
+}
+
+main().catch(error => {
+  const message = error instanceof CloudCliError
+    ? stripVTControlCharacters(error.message) : error instanceof TypeError && "code" in error && String(error.code).startsWith("ERR_PARSE_ARGS")
+      ? "Invalid command options. See legioncode --help." : failure;
+  emit({ type: "error", message });
+  process.exitCode = 1;
+});

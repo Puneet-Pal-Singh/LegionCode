@@ -136,6 +136,34 @@ importers:
         specifier: ^4.61.0
         version: 4.61.0(@cloudflare/workers-types@4.20260128.0)
 
+  apps/cli:
+    dependencies:
+      '@legioncode/sdk':
+        specifier: workspace:*
+        version: link:../../packages/sdk
+      '@repo/platform-protocol':
+        specifier: workspace:*
+        version: link:../../packages/platform-protocol
+      '@repo/shared-types':
+        specifier: workspace:*
+        version: link:../../packages/shared-types
+      zod:
+        specifier: 3.25.1
+        version: 3.25.1
+    devDependencies:
+      '@repo/typescript-config':
+        specifier: workspace:*
+        version: link:../../packages/typescript-config
+      '@types/node':
+        specifier: 20.19.30
+        version: 20.19.30
+      esbuild:
+        specifier: 0.27.3
+        version: 0.27.3
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
   apps/desktop:
     dependencies:
       '@legioncode/app-server':
