@@ -250,4 +250,5 @@ export { createSetupLaunch, type SetupChat, type SetupLaunch } from "./workspace
 export { SubagentWorkspace } from "./conversation/workflow/SubagentWorkspace.js";
 export { useSubagentTab, type SubagentTab } from "./workspace/useSubagentTab.js";
 
+export { WorkerAdmission } from "./conversation/hosted/WorkerAdmission.js";
 export { CloudWorkerHost, useCloudWorkers } from "./conversation/hosted/CloudWorkers.js";

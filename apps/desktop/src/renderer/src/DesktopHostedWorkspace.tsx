@@ -1,7 +1,7 @@
 import { DesktopSavedReads } from "./DesktopSavedRead";
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
-  AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
+  WorkerAdmission, AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
   ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   SubagentWorkspace, WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
   clampRightSidebarWidth, getInitialRightSidebarWidth,
@@ -424,6 +424,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     ? "Review your draft before sending." : "The unchanged message is retained. Confirm delivery before sending another prompt."}
                   actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
             </div>
+            <WorkerAdmission client={metadataClient} owner={accountId} session={session} refresh={sessions.reload}>
             {binding && workspaceClient && session && runId ? <DesktopHostedConversation
               key={JSON.stringify([accountKey, session.id, workspaceId, runId])}
               canFinishSubmission={handoff.canFinishSubmission}
@@ -497,6 +498,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                   }} />
               </ConversationHero>
             </div>}
+            </WorkerAdmission>
           </div>
         </WorkspaceSummaryLayout>
       </WorkspaceFrame>

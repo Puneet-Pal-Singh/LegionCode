@@ -51,18 +51,22 @@ export function planWorkers(host: CloudHost, project: HostedWorkspaceConfigurati
       requestId: crypto.randomUUID(), runId: "run_" + crypto.randomUUID().replaceAll("-", ""),
       worker: index + 1, permission: "ask_always",
     });
-    const prompt = [
-      text.trim(), "",
-      "Work only in this Cloud checkout. Follow the repository instructions and keep to your assigned scope.",
-      "Keep the private task branch provided by the runtime. Do not switch branches or move HEAD.",
-      "Do not push, publish, merge, deploy or delegate. Report the revision, changes, command results and any blockers.",
-    ].join("\n");
+    const prompt = workerPrompt(text);
     return { sessionId, dispatch, prompt, project };
   });
 }
+
+export function workerPrompt(text: string) {
+  return [
+    text.trim(), "",
+    "Work only in this Cloud checkout. Follow the repository instructions and keep to your assigned scope.",
+    "Keep the private task branch provided by the runtime. Do not switch branches or move HEAD.",
+    "Do not push, publish, merge, deploy or delegate. Report the revision, changes, command results and any blockers.",
+  ].join("\n");
+}
 export type CloudJob = ReturnType<typeof planWorkers>[number];
 
-export async function launchWorker(host: CloudHost, job: CloudJob, active: () => boolean) {
+export async function launchWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudJob, active: () => boolean) {
   const { client, owner } = host;
   const { dispatch, sessionId, prompt, project } = job;
   const { runId, requestId } = dispatch;

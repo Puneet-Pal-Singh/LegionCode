@@ -3,7 +3,7 @@ import { McpProvider } from "./components/mcp/McpProvider";
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
   ClientShell,
-  CloudAgentProvider, CloudWorkerHost,
+  CloudAgentProvider, CloudWorkerHost, WorkerAdmission,
   ClientShellLoading,
   ChatErrorNotice,
   SubagentWorkspace,
@@ -1104,6 +1104,8 @@ function AppContent() {
             sessions: sessions.flatMap(session => session.hostedWorker && !session.archivedAt ? [session.hostedWorker] : []),
             refresh: refreshSessionProjection, open: handleSelectSession,
           } : null}>
+          <WorkerAdmission client={hostedContext?.workers} owner={verifiedUserId}
+            session={activeSession?.hostedWorker} refresh={refreshSessionProjection}>
           <SessionSubmissionContext.Provider value={canFinishSubmission}>
             {activeSessionId && activeSession ? (
               <SessionConversationSurface
@@ -1347,6 +1349,7 @@ function AppContent() {
               </div>
             )}
           </SessionSubmissionContext.Provider>
+          </WorkerAdmission>
           </CloudWorkerHost.Provider>
           </SetupLauncher.Provider>
 
