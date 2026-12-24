@@ -637,6 +637,7 @@ export {
   HostedSessionWorkspaceContextSchema,
   HostedSessionPullRequestSchema,
   HostedSessionPullRequestsResponseSchema,
+  CloudDispatchSchema,
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,
   HostedSessionReadReceiptRequestSchema,

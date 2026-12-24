@@ -1,6 +1,6 @@
 import { ActivityContextSchema } from "./conversation.js";
 import { z } from "zod";
-import { RunIdSchema } from "./ids.js";
+import { RunIdSchema, ThreadIdSchema, RunAttemptIdSchema } from "./ids.js";
 import { TurnIdSchema } from "./ids.js";
 import { HostedWorkspaceRepositorySchema } from "./hosted-workspaces.js";
 
@@ -68,7 +68,25 @@ const CloudDestinationSchema = z.object({
 }).strict().refine(value => (value.environmentId === null) === (value.snapshotId === null),
   "A published environment requires its exact snapshot");
 
+// A dispatch is a separate source action. Its turn and attempt are never
+// usable as authority to read or interrupt the hosted child's runtime.
+export const CloudDispatchSchema = z.object({
+  owner: z.string().min(1).max(128),
+  source: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("local"), id: ThreadIdSchema }).strict(),
+    z.object({ kind: z.literal("hosted"), id: z.string().uuid() }).strict(),
+  ]),
+  turnId: TurnIdSchema,
+  attemptId: RunAttemptIdSchema,
+  requestId: z.string().uuid(),
+  runId: RunIdSchema,
+  destination: CloudDestinationSchema,
+  permission: z.literal("ask_always"),
+  worker: z.number().int().min(1).max(2),
+}).strict();
+
 export const HostedSessionCreateRequestSchema = z.object({
+  dispatch: CloudDispatchSchema.optional(),
   destination: CloudDestinationSchema.optional(),
   sessionId: z.string().uuid(),
   runId: RunIdSchema.optional(),
@@ -82,6 +100,7 @@ export const HostedSessionRenameRequestSchema = HostedSessionParamsSchema.extend
 }).strict();
 
 export const HostedSessionSchema = z.object({
+  dispatch: CloudDispatchSchema.optional(),
   id: z.string().uuid(),
   userId: z.string().min(1),
   workspaceId: z.string().min(1).nullable(),
