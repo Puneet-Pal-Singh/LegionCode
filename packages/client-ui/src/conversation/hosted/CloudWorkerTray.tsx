@@ -8,7 +8,7 @@ import { CloudWorkerFollowup } from "./CloudWorkerFollowup.js";
 import { useCloudWorkerEvidence } from "./useCloudWorkerEvidence.js";
 
 const button = "rounded-full border border-white/15 px-3 py-1 text-xs hover:bg-white/10 disabled:opacity-50";
-const attention = new Set(["Waiting for approval", "Waiting for input", "Recovery required", "Failed", "Unavailable", "Needs review"]);
+const attention = new Set(["Awaiting assignment", "Waiting for approval", "Waiting for input", "Recovery required", "Failed", "Unavailable", "Needs review"]);
 const active = new Set(["Preparing", "Queued", "Working", "Stopping", "Retry scheduled"]);
 
 function Status({ phase }: { phase: string }) {
@@ -84,7 +84,7 @@ function WorkerCard({ host, session, report }: {
         <ChevronDown size={14} aria-hidden="true" className={show ? "shrink-0" : "shrink-0 -rotate-90"} />
         <span className="truncate">{label}</span>
         <span className="ml-auto flex max-w-1/2 shrink-0 items-center gap-1.5 text-xs text-zinc-400">
-          <Status phase={display} />{phase}
+          <Status phase={display} />{display}
         </span>
       </button>
       <div className="ml-auto flex items-center gap-2">

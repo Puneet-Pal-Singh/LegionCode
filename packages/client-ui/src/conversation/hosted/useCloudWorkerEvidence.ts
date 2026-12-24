@@ -173,14 +173,15 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
     return monitor(owner.client, owner.worker, owner.settled, value => setResult({ owner, value }), refresh);
   }, [owner, ready, refresh]);
 
-  const fallback = status === "completed" ? "Completed" : status === "failed" ? "Failed"
+  const unassigned = status === "idle" && !threadId && !session.lastTerminalTurnId;
+  const fallback = unassigned ? "Awaiting assignment" : status === "completed" ? "Completed" : status === "failed" ? "Failed"
     : status === "waiting_for_approval" ? "Waiting for approval" : status === "paused" ? "Paused" : "Preparing";
   const value = result?.owner === owner ? result.value : null;
   const useSessionPhase = !value || (settled && value.error && value.phase !== "Recovery required") ||
     (value.phase === "Queued" && !value.history.length && (status === "paused" || status === "waiting_for_approval"));
   return {
     phase: useSessionPhase ? fallback : value.phase,
-    latest: value?.latest ?? "Waiting for worker activity",
+    latest: value?.latest ?? (unassigned ? "Open the chat to verify delivery or recover the assignment." : "Waiting for worker activity"),
     history: value?.history ?? [],
     browser: value?.browser ?? [],
     command: value?.command ?? null,
