@@ -51,7 +51,7 @@ export function planWorkers(host: CloudHost, project: HostedWorkspaceConfigurati
       worker: index + 1, permission: "ask_always",
     });
     const prompt = workerPrompt(text);
-    return { sessionId, dispatch, prompt, project, selection: host.selection };
+    return { sessionId, dispatch, prompt, project, ...(host.selection && { selection: host.selection }) };
   });
 }
 

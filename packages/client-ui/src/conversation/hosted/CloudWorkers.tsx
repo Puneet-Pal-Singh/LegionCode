@@ -27,9 +27,13 @@ async function deliver(host: CloudHost, jobs: CloudJob[], active: () => boolean,
 
 type Direct = { key: string; original: string; jobs?: CloudJob[]; error?: string };
 
-export function useCloudWorkers(input: string, write: (text: string) => void, binding?: CloudHost | null) {
+export function useCloudWorkers(input: string, write: (text: string) => void, binding?: CloudHost | null,
+  selection?: CloudHost["selection"]) {
   const context = useContext(CloudWorkerHost);
-  const host = binding === undefined ? context : binding;
+  const source = binding === undefined ? context : binding;
+  const host = source && selection ? { ...source, selection: {
+    providerId: selection.providerId, modelId: selection.modelId,
+  } } : source;
   const [review, setReview] = useState<Review>();
   const key = JSON.stringify([host?.owner, host?.source, host?.workspaceId]);
   const latest = useRef(input);

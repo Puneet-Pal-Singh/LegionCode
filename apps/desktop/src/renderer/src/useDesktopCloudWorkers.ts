@@ -6,10 +6,11 @@ export function useDesktopCloudWorkers(
   location: "local" | "cloud", workspace: string | null, thread: ThreadId | null,
   enabled: boolean, input: string, write: (text: string) => void,
   reportLocal?: (text: string, requestId: string) => Promise<void>,
+  selection?: import("@legioncode/sdk").CloudModel,
 ) {
   const host = useDesktopWorkerHost(location, workspace, thread, enabled);
   return useCloudWorkers(input, write, host && location === "local" && reportLocal
-    ? { ...host, reportLocal } : host);
+    ? { ...host, reportLocal } : host, selection);
 }
 
 export function useDesktopWorkerHost(

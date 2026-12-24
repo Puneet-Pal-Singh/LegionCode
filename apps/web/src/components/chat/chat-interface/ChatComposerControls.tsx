@@ -1,3 +1,4 @@
+import { useProviderStore } from "../../../hooks/useProviderStore.js";
 import type { ReactNode } from "react";
 import {
   ChatErrorNotice, useCloudWorkers,
@@ -80,7 +81,9 @@ interface ChatComposerControlsProps {
 }
 
 export function ChatComposerControls(props: ChatComposerControlsProps) {
-  const workers = useCloudWorkers(props.input, props.onInputChange);
+  const { selectedProviderId, selectedModelId } = useProviderStore(props.runId, props.sessionId);
+  const workers = useCloudWorkers(props.input, props.onInputChange, undefined,
+    selectedProviderId && selectedModelId ? { providerId: selectedProviderId, modelId: selectedModelId } : undefined);
   const composerHidden = props.questionVisible || Boolean(props.approval.pending);
   const hasAuxiliaryContent = Boolean(
     props.error ||

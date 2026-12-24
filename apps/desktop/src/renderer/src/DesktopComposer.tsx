@@ -302,11 +302,12 @@ function ThreadComposer({
     !submissionUnavailableReason && configurationOptions?.modes.includes("plan") &&
     (configurationOptions.productModesByMode?.plan ?? configurationOptions.productModes).includes("ask_always");
   const workers = useDesktopCloudWorkers("local", workspaceId, threadId,
-    viewActive && !isHidden && !localChoice && layout !== "hero", input, changeInput,
-    canReport ? (text, requestId) => onCloudReport(text, requestId, selectedRoute) : undefined);
+    viewActive && !isHidden && layout !== "hero", input, changeInput,
+    !localChoice && canReport ? (text, requestId) => onCloudReport(text, requestId, selectedRoute) : undefined,
+    !localChoice && showNativeRoute && selectedRoute ? selectedRoute : undefined);
   const cloudReview = !configurationLocked && !submitting && !deliveryPending && !imageDraft?.isReading &&
     !imageDraft?.attachments.length && !browserDraft?.entries.length && !attached?.length && !contextAction
-    ? workers.review ? () => workers.review?.(!build || Boolean(goal)) : handoff.command?.reviewRequest
+    ? workers.review ? () => workers.review?.(configuration.mode !== "build" || Boolean(goal)) : handoff.command?.reviewRequest
     : undefined;
   const commands: NonNullable<ChatInputBarProps["composerCommands"]>[number][] = [];
   if (workers.command) commands.push(workers.command);
@@ -336,7 +337,9 @@ function ThreadComposer({
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
   const canReviewHandoff = Boolean(localChoice && selectedAgent?.openTerminal && !configurationLocked &&
     workspaceId && grantedAt && viewActive && !isHidden && !submitting);
-  const localExecutionNotice = localChoice
+  const localExecutionNotice = localChoice && cloudReview && workers.review
+    ? "Cloud workers use your hosted model. Your selected CLI stays local."
+    : localChoice
     ? selectedAgent?.openTerminal
       ? input.trim()
         ? "Send opens a handoff preview. Insert the reviewed text in the CLI to continue."
@@ -580,7 +583,7 @@ function ThreadComposer({
         providerNotice={localExecutionNotice ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
             <span role="status">{localExecutionNotice}</span>
-            {selectedAgent?.openTerminal && (
+            {selectedAgent?.openTerminal && !cloudReview && (
               <LocalAgentButton review={reviewHandoff} agent={selectedAgent} choice={localChoice} disabled={configurationLocked} />
             )}
             <button type="button" className="underline"

@@ -99,7 +99,7 @@ export function DesktopHostedComposer({
   const handoff = useDesktopHandoff("cloud", workspaceId, scopeKey, !locked && !hidden,
     layout === "hero", draft.input, changeInput);
   const workers = useDesktopCloudWorkers("cloud", workspaceId, null,
-    !hidden && layout !== "hero", draft.input, changeInput);
+    !hidden && layout !== "hero", draft.input, changeInput, undefined, controls.selection ?? undefined);
   const selection = controls.selection;
   const selectedModel = selection && controls.picker.pages[selection.providerId]?.models
     .find((model) => model.id === selection.modelId);
