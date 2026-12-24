@@ -7,6 +7,7 @@ import {
   toPublicProtocolError,
   type HarnessActivityMeasuredPayload,
   type HarnessProviderLimitNotifiedPayload,
+  type ObservedDelegation,
   JsonRecordSchema,
   type ApprovalId,
   type ItemId,
@@ -1089,6 +1090,12 @@ export class RuntimeLifecycleCoordinator {
     this.assertHarnessMeasurementScope(payload.notification);
     await this.enqueue(async () => this.emit({
       type: "harness.provider_limit_notified", payload,
+    }));
+  }
+
+  async recordObservedDelegation(payload: ObservedDelegation): Promise<void> {
+    await this.enqueue(async () => this.emit({
+      type: "delegation.observed", payload,
     }));
   }
 
