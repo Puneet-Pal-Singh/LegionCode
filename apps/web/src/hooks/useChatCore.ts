@@ -1316,6 +1316,7 @@ export function useChatCore(
     ],
   );
 
+  const { retryContinuation } = activeTurnProjection;
   const stop = useCallback(() => {
     if (!isInterruptAllowed(activeConversationScopeRef.current)) {
       setError(CONVERSATION_RECOVERY_REASON);
@@ -1360,7 +1361,7 @@ export function useChatCore(
           await interruptAndAwaitTerminal(lifecycleClient, requestScope, () => {
             if (stopOwnsInvocation()) abortSubmissionTransport();
           });
-          if (stopOwnsInvocation()) activeTurnProjection.retryContinuation();
+          if (stopOwnsInvocation()) retryContinuation();
         } else {
           preAdmissionStopKeyRef.current = runScopeKey;
           if (stopOwnsInvocation()) abortSubmissionTransport();
@@ -1389,7 +1390,7 @@ export function useChatCore(
     void cancelRun();
   }, [
     isInterruptAllowed,
-    activeTurnProjection.retryContinuation,
+    retryContinuation,
     isActiveRunInvocation,
     lifecycleClient,
     runId,
