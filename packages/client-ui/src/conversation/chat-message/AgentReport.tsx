@@ -1,6 +1,7 @@
 import { cloudReportSender, ThreadIdSchema } from "@repo/platform-protocol";
 import { ArrowUpRight, MessagesSquare } from "lucide-react";
-import { createContext, useContext, useEffect, useId, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { z } from "zod";
 import { CloudWorkerHost } from "../hosted/CloudWorkers.js";
 import type { LocalPeer } from "../hosted/cloudDispatch.js";
 
@@ -40,11 +41,53 @@ export function reportSource(requestId: string) {
   }
 }
 
+const batch = z.array(z.object({
+  worker: z.number().int().min(1).max(2), phase: z.string(),
+  answer: z.string().optional(), command: z.string().nullish(), issue: z.string().nullish(),
+  activity: z.array(z.string()),
+})).min(1).max(2);
+
+// Decode only the two known delivery envelopes. Sender identity and links
+// always come from the authenticated thread, never from JSON in the body.
+function readableReport(text: string) {
+  const split = text.indexOf("\n");
+  if (split < 0) return text;
+  const question = text.startsWith("A project chat asks for information.");
+  if (!question && !text.startsWith("Report the Cloud workers’ actions,")) return text;
+  try {
+    const body: unknown = JSON.parse(text.slice(split + 1));
+    if (question) return typeof body === "string" ? body : text;
+    const rows = batch.safeParse(body);
+    if (!rows.success) return text;
+    const summaries = rows.data.map(row =>
+      [`Worker ${row.worker}`, row.phase, row.answer || row.issue || row.command].filter(Boolean).join(" · "));
+    const details = rows.data.flatMap(row => {
+      const lines = [row.issue, row.command].filter(line => line && !row.activity.includes(line)).concat(row.activity);
+      return lines.length ? [`Worker ${row.worker} activity\n${lines.join("\n")}`] : [];
+    });
+    return [summaries.join("\n"), ...details].join("\n\n");
+  } catch {
+    return text;
+  }
+}
+
 export function AgentReport({ sender, text }: { sender: string; text: string }) {
   const host = useContext(CloudWorkerHost);
   const local = useContext(LocalSources);
   const [expanded, setExpanded] = useState(false);
   const id = useId();
+  const body = useMemo(() => readableReport(text), [text]);
+  const preview = useRef<HTMLParagraphElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const element = preview.current;
+    if (!element || expanded) return;
+    const measure = () => setClipped(element.scrollHeight > element.clientHeight + 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [body, expanded]);
   const source = host?.workspaceId && sender !== host.source.id && host.sessions.find(session =>
     session.id === sender && !session.archivedAt && session.userId === host.owner &&
     session.workspaceId === host.workspaceId && (!session.dispatch || session.dispatch.owner === host.owner));
@@ -59,11 +102,14 @@ export function AgentReport({ sender, text }: { sender: string; text: string }) 
         <span className="truncate">From {link.title}</span>
         <ArrowUpRight size={13} aria-hidden="true" className="shrink-0" />
       </button> : <span>Agent message</span>}
-      <button type="button" className="ml-auto shrink-0 px-1 py-0.5 text-xs text-zinc-400 hover:text-white"
+      {(clipped || expanded) && <button type="button" className="ml-auto shrink-0 px-1 py-0.5 text-xs text-zinc-400 hover:text-white"
         aria-controls={id} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
         {expanded ? "Show less" : "Show more"}
-      </button>
+      </button>}
     </div>
-    <p id={id} hidden={!expanded} className="mt-2 max-w-prose leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p>
+    <p ref={preview} id={id}
+      className={`mt-1 max-w-prose leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] ${expanded ? "" : "line-clamp-2"}`}>
+      {body}
+    </p>
   </div>;
 }
