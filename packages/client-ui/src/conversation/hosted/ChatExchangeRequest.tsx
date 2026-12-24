@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
 import type { ItemId, UserInputRequest } from "@repo/platform-protocol";
 import type { CloudHost, LocalPeer } from "./cloudDispatch.js";
+import { startChildChats } from "./startChildChats.js";
 import { exchangeChat } from "./chatExchange.js";
 
 // Persist the request and its receipt in the initiating turn. Replay of a
@@ -29,11 +30,17 @@ export function ChatExchangeRequest(props: {
     const current = latest.current;
     const active = () => !signal.aborted && latest.current.canRespond() &&
       latest.current.host?.owner === current.host?.owner && latest.current.host?.source.id === current.host?.source.id &&
-      latest.current.peer?.sourceId === current.peer?.sourceId;
+      latest.current.peer?.sourceId === current.peer?.sourceId &&
+      latest.current.host?.workspaceId === current.host?.workspaceId &&
+      latest.current.peer?.children?.ticket === current.peer?.children?.ticket;
     async function run() {
       if (!active()) return;
-      const value = reply.current ?? await exchangeChat(current.host, current.peer, current.exchange, identity, signal, active,
-        JSON.stringify([turnId, runtimeAttempt?.runAttemptId]))
+      await Promise.resolve();
+      if (!active()) return;
+      const value = reply.current ?? await (exchange.action === "start_child_chats"
+        ? startChildChats(current.host, current.peer, projection, requestId, signal, active)
+        : exchangeChat(current.host, current.peer, current.exchange, identity, signal, active,
+          JSON.stringify([turnId, runtimeAttempt?.runAttemptId])))
         .catch(() => "Chat operation unconfirmed. Check the destination and permissions. Do not resend automatically.");
       if (!active()) return;
       reply.current = value;
@@ -48,7 +55,7 @@ export function ChatExchangeRequest(props: {
     void run().catch(() => { if (active()) setError(true); });
     return () => controller.abort();
   }, [identity, ready, retry, turnId, requestId, itemId, runtimeAttempt?.threadId, runtimeAttempt?.runAttemptId]);
-  const label = { read_chat: "Reading", wait_for_chat: "Waiting for", send_message_to_chat: "Messaging" }[exchange.action];
+  const label = { start_child_chats: "Starting", read_chat: "Reading", wait_for_chat: "Waiting for", send_message_to_chat: "Messaging" }[exchange.action];
   return <div className="px-3 py-1 text-sm text-zinc-400" role="status">
     {error ? <button type="button" onClick={() => { setError(false); setRetry(n => n + 1); }}>Retry returning the saved result</button>
       : label + " " + exchange.target + "…"}

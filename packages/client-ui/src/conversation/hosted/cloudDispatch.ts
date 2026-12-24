@@ -11,7 +11,17 @@ export type CloudSource = Dispatch["source"];
 export interface LocalPeer {
   lifecycle: Pick<AppServerClient, "replayLifecycleEvents">;
   sourceId: string;
-  list: () => Promise<Array<{ id: string; title: string; busy: boolean }>>;
+  children?: {
+    turnId: string;
+    attemptId: string;
+    owner: string;
+    workspaceId: string;
+    cloud: string;
+    ticket: object;
+    startLocal: (signal: AbortSignal) => ReturnType<LocalPeer["send"]>;
+    refreshLocal: () => void;
+  };
+  list: () => Promise<Array<{ id: string; title: string; busy: boolean; parentThreadId?: string }>>;
   read: (id: string) => Promise<Array<{ role: string; text: string }>>;
   send: (id: string, text: string, requestId: string, signal?: AbortSignal) => Promise<{
     client: Pick<AppServerClient, "replayLifecycleEvents">;
@@ -35,7 +45,7 @@ export interface CloudHost {
   reportLocal?: (text: string, requestId: string) => Promise<void>;
 }
 
-export async function launchWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob, active: () => boolean) {
+export async function admitWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob, active: () => boolean) {
   const { client, owner } = host;
   const { dispatch, sessionId, prompt, project } = job;
   const { runId, requestId } = dispatch;
@@ -52,12 +62,15 @@ export async function launchWorker(host: Pick<CloudHost, "client" | "owner">, jo
   if (session.id !== sessionId || session.userId !== owner || session.archivedAt ||
     session.workspaceId !== project.workspaceId || session.dispatch?.requestId !== requestId ||
     session.dispatch.runId !== runId) throw new Error("The server did not confirm this worker. Refresh before continuing.");
-  await executeCloudTurn({
+  return executeCloudTurn({
     client, session, owner, requestId, runId, prompt, active, selection: job.selection,
     first: { workspaceId: project.workspaceId, repositoryId: project.repository.id,
       providerRepoId: project.repository.providerRepoId, branch: dispatch.destination.branch },
   });
-  return sessionId;
+}
+
+export async function launchWorker(host: Pick<CloudHost, "client" | "owner">, job: CloudWorkerJob, active: () => boolean) {
+  return (await admitWorker(host, job, active)).sessionId;
 }
 
 export interface LocalChildLink {

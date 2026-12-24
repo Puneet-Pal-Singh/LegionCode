@@ -1,6 +1,6 @@
 import type { LocalPeer } from "@legioncode/client-ui";
 import { LocalTurnStartParamsSchema, projectConversationHistoryMessages, type AppServerClient } from "@legioncode/sdk";
-import type { Thread } from "@repo/platform-protocol";
+import type { Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { assertDesktopAdmissionScope, readDesktopHistoryWindow, retryDesktopDelivery } from "./desktop-conversation-history";
@@ -10,11 +10,18 @@ function busy(thread: Thread) {
   return thread.activity ? "blocking" in thread.activity : thread.activeRunId !== null;
 }
 
+export type LocalLaunch = {
+  admission: TurnAdmission; local: string; cloud: string; owner: string; workspaceId: string; requestId: string;
+};
+
 /** Peers use the active grant, never the sidebar's cross-project metadata. */
 export function useDesktopLocalPeer(
   client: AppServerClient, thread: Thread, grantedAt: string, environmentId: string | null, enabled: boolean,
+  launch?: LocalLaunch, onThreadsChanged?: () => void,
 ): LocalPeer | undefined {
   const { open, location } = useProjectNavigation();
+  const refresh = useRef(onThreadsChanged);
+  refresh.current = onThreadsChanged;
   const navigate = useRef(open);
   navigate.current = open;
   const { id: sourceId, userId, workspaceId } = thread;
@@ -54,7 +61,39 @@ export function useDesktopLocalPeer(
     };
     return {
       sourceId, lifecycle: client,
-      list: async () => (await peers()).map(row => ({ id: row.id, title: row.title, busy: busy(row) })),
+      children: launch ? {
+        turnId: launch.admission.turn.id, attemptId: launch.admission.runAttemptId,
+        owner: launch.owner, workspaceId: launch.workspaceId, cloud: launch.cloud, ticket: launch,
+        refreshLocal: () => refresh.current?.(),
+        async startLocal(cancel) {
+          const delivery = AbortSignal.any([signal(), cancel]);
+          await peers();
+          delivery.throwIfAborted();
+          const child = await client.createThread(undefined, { workspaceId, grantedAt },
+            { parentThreadId: sourceId, requestId: launch.requestId });
+          delivery.throwIfAborted();
+          if (child.userId !== userId || child.workspaceId !== workspaceId || child.parentThreadId !== sourceId ||
+              child.status !== "active" || child.archivedAt) throw new Error("Local child scope changed.");
+          refresh.current?.();
+          const threadId = child.id;
+          const route = await client.readHarnessSelection({ environmentId, workspaceId, threadId, sessionId: threadId });
+          if (route.environmentId !== environmentId || route.workspaceId !== workspaceId || route.threadId !== threadId ||
+              route.sessionId !== threadId || route.selection !== null) throw new Error("Local child requires Native.");
+          const { providerId, modelId } = launch.admission.run;
+          const request = LocalTurnStartParamsSchema.parse({
+            workspaceId, threadId, clientRequestId: "local-child-" + launch.requestId,
+            prompt: launch.local, mode: "plan", productMode: "ask_always",
+            expectedSelection: { providerId, modelId },
+            harnessSelection: { environmentId, selectionRevision: route.revision, selection: null },
+          });
+          const receipt = await retryDesktopDelivery(client, child, null, request, delivery);
+          assertDesktopAdmissionScope(receipt, child);
+          assertReceiptMatchesPrompt(receipt, request);
+          refresh.current?.();
+          return { client, scope: { threadId, turnId: receipt.turn.id, runAttemptId: receipt.runAttemptId } };
+        },
+      } : undefined,
+      list: async () => (await peers()).map(row => ({ id: row.id, title: row.title, busy: busy(row), parentThreadId: row.parentThreadId })),
       open(id) {
         signal();
         if (visible.has(id)) navigate.current("local", { kind: "thread", id });
@@ -105,5 +144,5 @@ export function useDesktopLocalPeer(
         return { client, scope: { threadId, turnId: receipt.turn.id, runAttemptId: receipt.runAttemptId } };
       },
     } satisfies LocalPeer;
-  }, [available, owner, client, sourceId, userId, workspaceId, grantedAt, environmentId]);
+  }, [available, owner, client, sourceId, userId, workspaceId, grantedAt, environmentId, launch]);
 }

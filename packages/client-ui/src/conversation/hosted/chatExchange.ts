@@ -117,6 +117,7 @@ async function followReply(receipt: Receipt, target: string, destination: string
 export async function exchangeChat(host: CloudHost | null, peer: LocalPeer | undefined,
   request: Exchange, identity: string, signal: AbortSignal, active: () => boolean, sourceAttempt: string) {
   const { action, target, message } = request;
+  if (action === "start_child_chats") throw new Error("Child launches require a local admission.");
   let destination: string | undefined;
   const deadline = Date.now() + 30_000;
   for (;;) {

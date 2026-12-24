@@ -1,5 +1,5 @@
 import { useDesktopWorkerHost } from "./useDesktopCloudWorkers";
-import { useDesktopLocalPeer } from "./useDesktopLocalPeer";
+import { useDesktopLocalPeer, type LocalLaunch } from "./useDesktopLocalPeer";
 import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
@@ -27,7 +27,7 @@ import {
   projectConversationHistoryMessages,
 } from "@legioncode/sdk";
 import { harnessLabels } from "@legioncode/client-ui";
-import type { Thread, TurnAdmission } from "@repo/platform-protocol";
+import { childChatRequest, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer, type DesktopComposerProps } from "./DesktopComposer";
@@ -169,6 +169,7 @@ function SelectedConversation({
   onReviewTurn,
   onLatestReviewTurn,
   onAdmissionConfirmed,
+  onThreadsChanged,
   projectName,
   localMachine,
   projectChoices,
@@ -191,11 +192,26 @@ function SelectedConversation({
       : "The saved agent selection is unavailable.";
   // The current local history owner is composed with turn execution. Do not issue
   // unsupported history requests or fabricate an empty saved transcript.
+  const cloud = useDesktopWorkerHost("local", thread.workspaceId, thread.id, active);
+  const [launch, setLaunch] = useState<LocalLaunch>();
   const conversation = useDesktopConversation(
     client,
     thread,
     execution.available,
-    onAdmissionConfirmed,
+    receipt => {
+      // Arm only a fresh human send in this view. Opening a saved question
+      // or switching the signed-in Cloud account must never start work.
+      const tasks = receipt.userMessage.type === "user_message" && !receipt.userMessage.content.images?.length &&
+        !receipt.clientRequestId.startsWith("agent-report-") && childChatRequest(receipt.userMessage.content.text);
+      if (tasks && !thread.parentThreadId && receipt.turn.threadId === thread.id && receipt.run.mode === "auto_edit" &&
+          cloud?.workspaceId && !selectedHarness && !sideMove) {
+        const { owner, workspaceId } = cloud;
+        const requestId = crypto.randomUUID();
+        setLaunch(old => old?.admission.turn.id === receipt.turn.id ? old :
+          { admission: receipt, ...tasks, owner, workspaceId, requestId });
+      } else setLaunch(undefined);
+      onAdmissionConfirmed?.(receipt);
+    },
     agent.refresh,
   );
   const latestReviewTurn = useMemo(() => {
@@ -225,9 +241,8 @@ function SelectedConversation({
   const isApprovalVisible = Boolean(
     active && execution.available && admission && projection && pendingApproval,
   );
-  const cloud = useDesktopWorkerHost("local", thread.workspaceId, thread.id, active);
   const localPeer = useDesktopLocalPeer(client, thread, workspaceGrantAt, environmentId,
-    active && showAgentSelection && providerReady && !sideMove);
+    active && showAgentSelection && providerReady && !sideMove, launch, onThreadsChanged);
   const reportIds = useMemo(() => new Map(conversation.admissions.map(item =>
     [item.userMessage.id, item.clientRequestId])), [conversation.admissions]);
   const workerHost = cloud && { ...cloud, reportIds, localPeer };
