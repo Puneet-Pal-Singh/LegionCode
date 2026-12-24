@@ -1,3 +1,5 @@
+import { SubagentActivity } from "./SubagentActivity.js";
+import { useSubagents } from "./SubagentWorkspace.js";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import {
   groupToolActivity,
@@ -42,6 +44,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
+  const agents = useSubagents(projection.turnId, precedingActivity ? undefined : projection.delegations);
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [override, setOverride] = useState<boolean>();
   const expanded = turnDisclosure?.expanded ?? override ?? expandWorkflow;
@@ -83,7 +86,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const title = resolveWorkflowTitle(projection, duration);
 
   const canExpand = hasTools || activity.length > visible.length;
-  if (!showLive && !showSummary && !imageActivity && !segments.length) return null;
+  if (!showLive && !showSummary && !imageActivity && !segments.length && !agents?.length) return null;
 
   return (
     <section
@@ -112,6 +115,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
           />
         </WorkflowEdits.Provider>
       ) : null}
+      {agents?.length ? <SubagentActivity agents={agents} /> : null}
     </section>
   );
 });
