@@ -302,7 +302,7 @@ export function useChatCore(
           );
           return;
         }
-        if (!manual && sameConversationScope(activeConversationScopeRef.current, scope)) return;
+        if (!manual && !originatingScopeError && sameConversationScope(activeConversationScopeRef.current, scope)) return;
         activeScopeKeyRef.current = conversationScopeKey(scope);
         activeConversationScopeRef.current = scope;
         setConversationScope(scope);
@@ -366,10 +366,15 @@ export function useChatCore(
     const resume = () => {
       if (!controller.signal.aborted) void refreshConversationScope(false, controller.signal);
     };
+    const onReconnect = () => {
+      if (!activeSubmissionAttemptRef.current?.active) resume();
+    };
+    window.addEventListener("online", onReconnect);
     const unsubscribe = watchPendingSubmission(sessionId, resume);
     if (!unsubscribe) resume();
     return () => {
       controller.abort();
+      window.removeEventListener("online", onReconnect);
       unsubscribe?.();
     };
   }, [externalRunId, refreshConversationScope, runScopeKey, sessionId, turnSignal]);
