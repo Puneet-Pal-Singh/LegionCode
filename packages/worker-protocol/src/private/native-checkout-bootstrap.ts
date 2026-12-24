@@ -1,3 +1,4 @@
+import { CloudFilesystemSnapshotSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 import { NativeSandboxPhysicalBindingSchema } from "./native-sandbox-binding.js";
 import { ExecutionDomainDigestSchema } from "./execution-domain.js";
@@ -13,6 +14,11 @@ const objectId = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const physical = z.object({ device: z.string().regex(/^[0-9]{1,20}$/), inode: z.string().regex(/^[1-9][0-9]{0,19}$/) }).strict();
 export const NativeCheckoutBootstrapIntentSchema = z.object({
   version: z.literal(1), checkoutId: id, snapshotId: id,
+  // Only immutable archive metadata enters the witness. Never persist
+  // startup instructions, access settings or credentials in a receipt.
+  prepared: CloudFilesystemSnapshotSchema.pick({
+    id: true, sha256: true, size: true, repositories: true,
+  }).optional(),
   repositoryUrl: z.string().url().max(2048).refine(value => {
     const url = new URL(value);
     return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash;
@@ -21,6 +27,14 @@ export const NativeCheckoutBootstrapIntentSchema = z.object({
   workingBranch: z.string().regex(/^task\/[A-Za-z0-9_.-]+$/),
   root: z.string().regex(/^\/home\/sandbox\/checkouts\/[A-Za-z0-9_.-]+$/),
 }).strict().superRefine((value, context) => {
+  if (value.prepared) {
+    const repos = value.prepared.repositories;
+    const urls = repos.map(repo => `https://github.com/${repo.owner}/${repo.name}`.toLowerCase());
+    if (new Set(urls).size !== repos.length || new Set(repos.map(repo => repo.id)).size !== repos.length ||
+        value.repositoryUrl.toLowerCase() !== urls[0] || value.authorizedCommitId !== repos[0]?.commit ||
+        value.authorizedTreeId !== repos[0]?.tree)
+      context.addIssue({ code: "custom", message: "Prepared filesystem differs from the authorized source" });
+  }
   if (value.root !== `/home/sandbox/checkouts/${value.checkoutId}` || value.workingBranch !== `task/${value.checkoutId}`)
     context.addIssue({ code: "custom", message: "Checkout bootstrap paths do not match its owner" });
 });
