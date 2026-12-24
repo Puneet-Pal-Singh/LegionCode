@@ -128,6 +128,17 @@ const WorkspaceBranchSchema = z
         ),
     "Invalid branch name",
   );
+// This is a selection, never checkout authority. Brain verifies every repository
+// and resolves the actual commit before persisting a new hosted conversation.
+export const CloudDestinationSchema = z.object({
+  repositoryId: z.string().regex(/^[1-9][0-9]{0,19}$/),
+  branch: WorkspaceBranchSchema,
+  revision: z.string().uuid().nullable(),
+  environmentId: z.string().uuid().nullable(),
+  snapshotId: z.string().uuid().nullable(),
+}).strict().refine(value => (value.environmentId === null) === (value.snapshotId === null),
+  "A published environment requires its exact snapshot");
+
 export const HostedWorkspaceConfigurationUpdateRequestSchema = z
   .object({
     workspaceId: z.string().min(1).max(200),
@@ -136,12 +147,13 @@ export const HostedWorkspaceConfigurationUpdateRequestSchema = z
       .object({
         name: WorkspaceNameSchema.optional(),
         environmentChange: CloudEnvironmentChangeSchema.optional(),
+        pin: z.object({ sessionId: z.string().uuid(), destination: CloudDestinationSchema }).strict().optional(),
         selectedBranch: WorkspaceBranchSchema.optional(),
       })
       .strict()
       .refine(
         (patch) =>
-          Boolean(patch.environmentChange) !== (patch.name !== undefined || patch.selectedBranch !== undefined),
+          [patch.pin, patch.environmentChange, patch.name !== undefined || patch.selectedBranch !== undefined].filter(Boolean).length === 1,
         "Provide a configuration change",
       ),
   })

@@ -2,7 +2,7 @@ import { ActivityContextSchema } from "./conversation.js";
 import { z } from "zod";
 import { RunIdSchema, ThreadIdSchema, RunAttemptIdSchema } from "./ids.js";
 import { TurnIdSchema } from "./ids.js";
-import { HostedWorkspaceRepositorySchema } from "./hosted-workspaces.js";
+import { CloudDestinationSchema, HostedWorkspaceRepositorySchema } from "./hosted-workspaces.js";
 
 // Hosted records use persisted session UUIDs, independent of local Thread IDs.
 export const HostedSessionParamsSchema = z.object({ sessionId: z.string().uuid() }).strict();
@@ -57,17 +57,6 @@ const HostedSessionTerminalTurnSchema = z.object({
   finishedAt: z.string().datetime(),
   outcome: z.enum(["completed", "failed", "stopped"]),
 }).strict();
-// This is a selection, never checkout authority. Brain verifies every repository
-// and resolves the actual commit before persisting a new hosted conversation.
-const CloudDestinationSchema = z.object({
-  repositoryId: z.string().regex(/^[1-9][0-9]{0,19}$/),
-  branch: z.string().min(1).max(255).regex(/^[^\s\x00-\x1f\x7f]+$/),
-  revision: z.string().uuid().nullable(),
-  environmentId: z.string().uuid().nullable(),
-  snapshotId: z.string().uuid().nullable(),
-}).strict().refine(value => (value.environmentId === null) === (value.snapshotId === null),
-  "A published environment requires its exact snapshot");
-
 // A dispatch is a separate source action. Its turn and attempt are never
 // usable as authority to read or interrupt the hosted child's runtime.
 export const CloudDispatchSchema = z.object({
