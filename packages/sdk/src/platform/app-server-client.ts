@@ -451,23 +451,35 @@ export function createAppServerClient(
       method: "handoff/reviewed", params,
     }, AppServerResultSchemas["handoff/reviewed"]),
     listSessions: async (params) => {
-      const list = (fields: { includeActivity?: boolean; includeActivityContext?: boolean }) => request(options, {
+      const list = (fields: { includeActivity?: boolean; includeActivityContext?: boolean; includeDispatch?: boolean }) => request(options, {
         method: "session/list", params: fields,
       }, AppServerResultSchemas["session/list"]);
       // Strict older servers reject unknown request fields. Keep their activity
       // receipts even when they cannot describe the execution environment yet.
-      if (params?.includeActivity) {
-        for (const fields of [{ includeActivity: true, includeActivityContext: true }, { includeActivity: true }]) {
-          try {
-            return (await list(fields)).sessions;
-          } catch (error) {
-            if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
-          }
+      const activity = { includeActivity: true, includeActivityContext: true };
+      const optionsByVersion = params?.includeActivity
+        ? [{ ...activity, includeDispatch: true }, activity, { includeActivity: true }]
+        : [{ includeDispatch: true }];
+      for (const fields of optionsByVersion) {
+        try {
+          return (await list(fields)).sessions;
+        } catch (error) {
+          if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
         }
       }
       return (await list({})).sessions;
     },
-    listArchivedSessions: async () => (await request(options, { method: "session/archived", params: {} }, AppServerResultSchemas["session/archived"])).sessions,
+    listArchivedSessions: async () => {
+      const list = (params: { includeDispatch?: boolean }) => request(options, {
+        method: "session/archived", params,
+      }, AppServerResultSchemas["session/archived"]);
+      try {
+        return (await list({ includeDispatch: true })).sessions;
+      } catch (error) {
+        if (!(error instanceof AppServerClientError) || error.serverCode !== "invalid_request") throw error;
+        return (await list({})).sessions;
+      }
+    },
     getSessionWorkspaceContext: async (sessionId, runId, signal) => request(options, {
       method: "session/workspaceContext", params: { sessionId, ...(runId ? { runId } : {}) },
     }, AppServerResultSchemas["session/workspaceContext"], signal),
