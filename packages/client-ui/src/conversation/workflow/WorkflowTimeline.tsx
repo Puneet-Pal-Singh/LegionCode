@@ -1,6 +1,7 @@
 import { gitCommandOutput } from "./gitCommandOutput.js";
 import type { ActiveWorkflowTraceProjection } from "@legioncode/sdk";
 import { activityRows } from "./activityRows.js";
+import { chatToolIcon } from "./ChatToolRow.js";
 import { WorkflowRequestRow } from "./WorkflowRequestRow.js";
 import { WebSearchSources } from "./WebSearchSources.js";
 import { memo, useId, useRef, useState, type ReactNode } from "react";
@@ -120,7 +121,7 @@ function ActiveWorkflowTrace({
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
   const running = children.find(item => item.status === "active" &&
-    (item.kind === "tool_call" || item.kind === "command_execution" || item.kind === "file_change"));
+    (item.request?.form?.chatExchange || item.kind === "tool_call" || item.kind === "command_execution" || item.kind === "file_change"));
   const lastTool = children.filter(item => item.kind !== "approval_request").at(-1);
   return (
     <ActivityDisclosure
@@ -620,6 +621,7 @@ function WorkflowStatusIcon({ item }: { item: WorkflowItem }) {
 }
 
 function toolIcon(item?: WorkflowItem): LucideIcon {
+  if (item?.request?.form?.chatExchange) return chatToolIcon(item);
   if (item?.toolName === "github_pr_attach") return Paperclip;
   if (item?.toolName === "list_files") return Folder;
   if (item && checkoutGitCommand(item)) return SquareTerminal;
