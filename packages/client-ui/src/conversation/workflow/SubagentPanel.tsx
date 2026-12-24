@@ -1,10 +1,8 @@
-import { ArrowLeft, ChevronRight } from "lucide-react";
-import { useLayoutEffect, useRef } from "react";
-import { outcome } from "./SubagentActivity.js";
+import { ArrowLeft, ArrowUpRight } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SubagentMark } from "./SubagentMark.js";
-import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
-
-const providers = { native: "Native", codex: "Codex", opencode: "OpenCode" };
+import type { Subagent } from "./SubagentWorkspace.js";
+import { useTaskDirectory, type Task } from "./useTaskDirectory.js";
 
 function Replies({ agent }: { agent: Subagent }) {
   const { report } = agent;
@@ -31,39 +29,83 @@ function Replies({ agent }: { agent: Subagent }) {
   );
 }
 
+function ChildReply({ task }: { task: Task }) {
+  const [text, setText] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const read = task.readAnswer;
+  useEffect(() => {
+    if (!read) return;
+    const controller = new AbortController();
+    void read(controller.signal).then(answer => {
+      if (!controller.signal.aborted) setText(answer ?? "");
+    }, () => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [read]);
+  const answer = read ? text : task.preview;
+  return <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 text-sm leading-6">
+    <p className="mb-4 text-xs text-zinc-400" role="status">{task.status}</p>
+    {answer ? <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{answer}</p> :
+      <p className="text-zinc-400">{failed ? "Couldn’t read the saved answer." :
+        read && text === undefined ? "Loading answer…" : "Open the chat for its full history."}</p>}
+    <button type="button" className="mt-4 inline-flex items-center gap-1 text-sky-300 hover:underline"
+      onClick={task.open}>Open chat <ArrowUpRight size={14} aria-hidden /></button>
+  </div>;
+}
+
+function age(timestamp: string) {
+  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(timestamp)) / 60000));
+  if (!Number.isFinite(minutes)) return "";
+  if (!minutes) return "now";
+  if (minutes < 60) return minutes + "m ago";
+  if (minutes < 1440) return Math.floor(minutes / 60) + "h ago";
+  return Math.floor(minutes / 1440) + "d ago";
+}
+
 export function SubagentPanel({ visible }: { visible: boolean }) {
-  const workspace = useSubagentWorkspace();
-  const current = workspace?.agents.find(agent => agent.id === workspace.selected);
+  const { workspace, tasks, groups } = useTaskDirectory();
+  const current = tasks.find(task => task.id === workspace?.selected);
+  const [more, setMore] = useState<ReadonlySet<string>>(new Set());
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef<string | undefined>(undefined);
   const returning = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     if (!visible) return;
-    const target = !current && previous.current ? returning.current : heading.current;
+    const target = !current && previous.current ? returning.current ?? heading.current : heading.current;
     target?.focus();
     previous.current = current?.id;
   }, [visible, current?.id, workspace?.request]);
 
   if (!current) return (
-    <div className="h-full overflow-y-auto p-3">
-      <h3 tabIndex={-1} ref={heading} className="px-2 py-3 text-sm font-medium">Subagents</h3>
-      {!workspace?.agents.length && <p className="px-2 text-sm text-zinc-400">No subagents in this thread.</p>}
-      {workspace?.agents.map(agent => (
-        <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
-          onClick={() => workspace.open(agent.id)}
-          className="flex w-full items-center gap-3 rounded-xl px-2 py-3 text-left hover:bg-white/5">
-          <SubagentMark name={agent.id} size={22} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm" title={agent.name}>{agent.name}</span>
-            <span className="block truncate text-xs text-zinc-400">{outcome(agent)} · {providers[agent.report.provider]}</span>
-          </span>
-          <ChevronRight size={14} aria-hidden />
-        </button>
+    <div className="h-full overflow-y-auto px-3 py-2">
+      <h3 tabIndex={-1} ref={heading} className="sr-only">Subagents</h3>
+      {!tasks.length && <p className="px-2 py-3 text-sm text-zinc-400">No subagents in this thread.</p>}
+      {groups.map(({ name, rows }) => (
+        <section key={name} aria-label={name}>
+          <h4 className="px-2 py-3 text-xs font-medium text-zinc-400">{name} · {rows.length}</h4>
+          {rows.slice(0, more.has(name) ? rows.length : 10).map(task => (
+            <button type="button" key={task.id} ref={previous.current === task.id ? returning : undefined}
+              onClick={() => workspace?.open(task.id)} title={task.name + " · " + task.location}
+              className="flex w-full items-center gap-3 rounded-xl px-2 py-3 text-left hover:bg-white/5 focus-visible:outline-2">
+              <SubagentMark name={task.id} size={23} />
+              <span className="min-w-0 flex-1 space-y-1">
+                <span className="flex items-baseline justify-between gap-2">
+                  <span dir="auto" className="truncate text-sm">{task.name}</span>
+                  <time dateTime={task.updatedAt} className="shrink-0 text-xs text-zinc-500">{age(task.updatedAt)}</time>
+                </span>
+                <span dir="auto" className="block truncate text-xs text-zinc-400">
+                  {task.preview?.trim() || task.location + " · " + task.status}
+                </span>
+              </span>
+            </button>
+          ))}
+          {rows.length > 10 && !more.has(name) && <button type="button" className="py-2 pl-11 text-xs text-zinc-400 hover:text-white"
+            onClick={() => setMore(old => new Set(old).add(name))}>Show {rows.length - 10} more</button>}
+        </section>
       ))}
     </div>
   );
 
-  const { report } = current;
+  const report = current.agent?.report;
   return (
     <section className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
       onKeyDown={event => {
@@ -71,27 +113,26 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         event.preventDefault();
         workspace?.back();
       }}>
-      <header className="max-h-[45%] overflow-auto border-b border-[var(--lc-color-border)] p-3">
+      <header className="border-b border-[var(--lc-color-border)] p-3">
         <div className="flex items-center gap-2">
           <button type="button" aria-label="Back to subagents" onClick={workspace?.back}
             className="grid size-8 shrink-0 place-items-center rounded-lg hover:bg-white/5">
             <ArrowLeft size={16} />
           </button>
           <SubagentMark name={current.id} size={22} />
-          <h3 ref={heading} tabIndex={-1} className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{current.name}</h3>
+          <h3 ref={heading} tabIndex={-1} className="min-w-0 truncate text-sm font-medium" title={current.name}>{current.name}</h3>
+          <span className="ml-auto max-w-[45%] truncate text-xs text-zinc-400">
+            {[report?.reportedModel || current.location, report?.reportedReasoningEffort].filter(Boolean).join(" · ")}
+          </span>
         </div>
-        <div className="mt-2 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
-          <p role="status">{outcome(current)} · {providers[report.provider]}</p>
-          {report.omittedReplyCount > 0 && (
-            <p role="status">
-              Showing the latest {report.replies.length} replies. {report.omittedReplyCount} earlier {report.omittedReplyCount === 1 ? "reply" : "replies"} omitted.
-            </p>
-          )}
-          <p>Model · {report.reportedModel ?? "Not reported"} {report.reportedReasoningEffort}</p>
+        {report && <div className="mt-2 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
+          <p role="status">{current.status} · {current.location}</p>
+          {report.omittedReplyCount > 0 && <p>Showing the latest {report.replies.length} replies. {report.omittedReplyCount} omitted.</p>}
           {report.reportedAgentPath && <p>{report.title}</p>}
-        </div>
+        </div>}
       </header>
-      <Replies key={current.id} agent={current} />
+      {current.agent ? <Replies key={current.id} agent={current.agent} /> :
+        <ChildReply key={current.id + current.updatedAt} task={current} />}
     </section>
   );
 }

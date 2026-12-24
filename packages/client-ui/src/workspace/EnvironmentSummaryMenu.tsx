@@ -1,4 +1,4 @@
-import { SummaryChats, type SummaryChatProps } from "./SummaryChats.js";
+import { SummaryChats } from "./SummaryChats.js";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { InspectionContext, InspectionMenu } from "./CloudInspection.js";
 import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
@@ -56,7 +56,7 @@ export interface EnvironmentBranchPanelContext {
   onClose: () => void;
 }
 
-export interface EnvironmentSummaryMenuProps extends SummaryChatProps {
+export interface EnvironmentSummaryMenuProps {
   repo: Pick<RepositoryReadRepository, "default_branch"> | null;
   branch: string;
   reviewFiles?: readonly { additions: number | null; deletions: number | null }[];
@@ -366,7 +366,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
         enabled expanded={props.isBranchOpen} readOnly={props.readOnlyBranch} triggerRef={props.branchTriggerRef} />}
       {onOpenCommit && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16}/>} label="Commit or push" onClick={onOpenCommit}/>}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
-      <SummaryChats workerHost={props.workerHost} localChildren={props.localChildren} close={props.onClose} />
+      <SummaryChats close={props.onClose} />
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;
   }
@@ -404,7 +404,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
         result={pullRequestResult}
         onRetry={props.onRetryPullRequests}
       />
-      <SummaryChats workerHost={props.workerHost} localChildren={props.localChildren} close={props.onClose} />
+      <SummaryChats close={props.onClose} />
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
     </div>
   );

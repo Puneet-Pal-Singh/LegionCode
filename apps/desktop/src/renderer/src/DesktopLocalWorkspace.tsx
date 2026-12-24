@@ -1065,7 +1065,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     if (selectedThread.workspaceId !== workspace?.workspaceId ||
         workspace.readiness !== "ready" || projects.intent || workspaceBusy || workspacePickerOpen || workspaceUnconfirmed) return null;
     return (
-      <EnvironmentSummaryMenu workerHost={summaryHost} localChildren={localChildren}
+      <EnvironmentSummaryMenu
         key={reviewSourceKey}
         enableKeyboardShortcut
         location={{ kind: "local", name: localMachine.name, actions: (
