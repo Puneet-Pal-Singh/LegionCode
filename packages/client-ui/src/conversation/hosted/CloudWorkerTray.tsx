@@ -1,0 +1,115 @@
+import { useCallback, useId, useLayoutEffect, useState } from "react";
+import { ArrowUpRight, Check, ChevronDown, CircleAlert, Cloud, LoaderCircle, Pause, Square } from "lucide-react";
+import type { HostedSession } from "@repo/platform-protocol";
+import type { CloudHost } from "./cloudDispatch.js";
+import { WorkerBrowser } from "./WorkerBrowser.js";
+import { CloudWorkerDelivery } from "./CloudWorkerDelivery.js";
+import { CloudWorkerFollowup } from "./CloudWorkerFollowup.js";
+import { useCloudWorkerEvidence } from "./useCloudWorkerEvidence.js";
+
+const button = "rounded-full border border-white/15 px-3 py-1 text-xs hover:bg-white/10 disabled:opacity-50";
+const attention = new Set(["Waiting for approval", "Waiting for input", "Recovery required", "Failed", "Unavailable", "Needs review"]);
+const active = new Set(["Preparing", "Queued", "Working", "Stopping", "Retry scheduled"]);
+
+function Status({ phase }: { phase: string }) {
+  if (attention.has(phase)) return <CircleAlert size={14} className="text-amber-300" aria-hidden="true" />;
+  if (active.has(phase)) return <LoaderCircle size={14} className="motion-safe:animate-spin" aria-hidden="true" />;
+  if (phase === "Paused") return <Pause size={13} aria-hidden="true" />;
+  if (phase === "Stopped") return <Square size={12} aria-hidden="true" />;
+  return phase === "Completed" ? <Check size={14} aria-hidden="true" /> : null;
+}
+
+function summary(phases: string[]) {
+  const counts = new Map<string, number>();
+  for (const phase of phases) counts.set(phase, (counts.get(phase) ?? 0) + 1);
+  const priority = (phase: string) => attention.has(phase) ? 0 : active.has(phase) ? 1 : phase === "Completed" ? 3 : 2;
+  const labels = [...counts.keys()].sort((a, b) => priority(a) - priority(b));
+  const first = labels[0] ?? "Preparing";
+  return {
+    phase: first,
+    text: labels.length < 2 ? first : labels.map(label => counts.get(label) + " " + label.toLowerCase()).join(" · "),
+  };
+}
+
+export function CloudWorkerTray({ host, sessions }: { host: CloudHost; sessions: readonly HostedSession[] }) {
+  const [open, setOpen] = useState(false);
+  const [phases, setPhases] = useState<Record<string, string>>({});
+  const id = useId();
+  const report = useCallback((worker: string, phase: string) => {
+    setPhases(previous => previous[worker] === phase ? previous : { ...previous, [worker]: phase });
+  }, []);
+  const status = summary(sessions.map(session => phases[session.id] ?? "Preparing"));
+  return <section aria-label="Cloud workers" className="mx-2 mb-1 min-w-0 text-left text-sm text-zinc-300">
+    <button type="button" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}
+      className="flex min-h-9 w-full items-center gap-2 rounded-xl px-2.5 py-1.5 hover:bg-white/5 hover:text-white">
+      <Cloud size={16} className="shrink-0" aria-hidden="true" />
+      <span className="shrink-0 font-medium">{sessions.length} Cloud {sessions.length === 1 ? "worker" : "workers"}</span>
+      <span role="status" className="ml-auto flex min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] text-zinc-400 [&>svg]:shrink-0">
+        <Status phase={status.phase} /><span className="truncate">{status.text}</span>
+      </span>
+      <ChevronDown size={14} aria-hidden="true" className={open ? "shrink-0 rotate-180" : "shrink-0"} />
+    </button>
+    {/* Keep the lifecycle monitors and unsent follow-ups mounted when the tray is closed. */}
+    <div id={id} hidden={!open} className="ml-4 max-h-[30dvh] overflow-y-auto overscroll-contain border-l border-white/10 pr-1 pl-2">
+      {sessions.map(session => <WorkerCard key={session.id} host={host} session={session} report={report} />)}
+    </div>
+  </section>;
+}
+
+function WorkerCard({ host, session, report }: {
+  host: CloudHost; session: HostedSession; report: (worker: string, phase: string) => void;
+}) {
+  const evidence = useCloudWorkerEvidence(host.client, session);
+  const [show, setExpanded] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [notice, setNotice] = useState("");
+  const phase = stopping ? "Stopping" : evidence.phase;
+  const display = !attention.has(phase) && (notice || evidence.error || evidence.issue) ? "Needs review" : phase;
+  useLayoutEffect(() => report(session.id, display), [session.id, display, report]);
+  const name = "Worker " + session.dispatch?.worker;
+  const label = session.titleSource === "preview" ? name + (session.repository ? " · " + session.repository : "") : session.title || name;
+  const action = phase === "Waiting for approval" ? "Review request" : "Open chat";
+  const stop = async () => {
+    if (!evidence.stop || stopping) return;
+    setStopping(true);
+    setNotice("");
+    try { await evidence.stop(); }
+    catch { setNotice("Stop unconfirmed. Check this worker before retrying."); }
+    finally { setStopping(false); evidence.refresh(); void host.refresh(session.id); }
+  };
+  return <section className="@container py-1" aria-label={label}>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+      <button type="button" aria-expanded={show} onClick={() => setExpanded(!show)} aria-label={label + " details"}
+        className="flex min-h-8 min-w-0 flex-1 basis-full items-center gap-2 rounded-lg px-1 text-left hover:bg-white/5 hover:text-white @[30rem]:basis-0">
+        <ChevronDown size={14} aria-hidden="true" className={show ? "shrink-0" : "shrink-0 -rotate-90"} />
+        <span className="truncate">{label}</span>
+        <span className="ml-auto flex max-w-1/2 shrink-0 items-center gap-1.5 text-xs text-zinc-400">
+          <Status phase={display} />{phase}
+        </span>
+      </button>
+      <div className="ml-auto flex items-center gap-2">
+        {evidence.stop && <button type="button" className={button} disabled={stopping} onClick={() => void stop()}>Stop</button>}
+        <button type="button" onClick={() => host.open(session.id)} aria-label={action + " for " + label}
+          className="flex shrink-0 items-center gap-1 rounded-lg p-1.5 text-xs font-medium text-zinc-300 hover:bg-white/10 hover:text-white">
+          {action}<ArrowUpRight size={14} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+    {show && <div className="space-y-2 py-2 pl-7 text-xs text-zinc-300 [overflow-wrap:anywhere]">
+      <p>{session.repository} · {session.dispatch?.destination.branch} · {session.activityContext?.environmentName ??
+        (session.dispatch?.destination.snapshotId ? "Saved environment" : "Fresh checkout")}</p>
+      <p>{evidence.latest}</p>
+      {evidence.command && evidence.command !== evidence.latest && <p>{evidence.command}</p>}
+      {evidence.issue && <p className="text-amber-200">Review activity · {evidence.issue}</p>}
+      {!!evidence.browser.length && <WorkerBrowser key={session.activeRunId ?? "finished"} host={host}
+        session={session} history={evidence.browser} />}
+      {(notice || evidence.error) && <p role="alert" className="text-amber-200">{notice || evidence.error}</p>}
+      <details><summary className="cursor-pointer">Activity · {new Date(evidence.updatedAt || session.updatedAt).toLocaleTimeString()}</summary>
+        <ol>{evidence.history.map((line, i) => <li key={i}>{line}</li>)}</ol>
+        <button type="button" className={button} onClick={() => { evidence.refresh(); void host.refresh(session.id); }}>Refresh</button>
+      </details>
+      <CloudWorkerDelivery host={host} session={session} />
+    </div>}
+    <div hidden={!show} className="pl-7"><CloudWorkerFollowup host={host} session={session} /></div>
+  </section>;
+}

@@ -1,16 +1,12 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { Cloud, ArrowUpRight, ChevronDown } from "lucide-react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Cloud, GitBranch, LoaderCircle, Plus, X } from "lucide-react";
+import { ICON_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
 import { cloudDestination } from "@legioncode/sdk";
-import type { HostedSession, HostedWorkspaceConfiguration } from "@repo/platform-protocol";
+import type { HostedWorkspaceConfiguration } from "@repo/platform-protocol";
 import { cloudRequest, launchWorker, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
-import { WorkerBrowser } from "./WorkerBrowser.js";
-import { CloudWorkerDelivery } from "./CloudWorkerDelivery.js";
-import { CloudWorkerFollowup } from "./CloudWorkerFollowup.js";
-import { useCloudWorkerEvidence } from "./useCloudWorkerEvidence.js";
+import { CloudWorkerTray } from "./CloudWorkerTray.js";
 
 export const CloudWorkerHost = createContext<CloudHost | null>(null);
-const box = "mb-2 rounded-2xl border border-white/10 bg-zinc-900 p-3 text-left text-sm text-zinc-100";
-const button = "rounded-full border border-white/15 px-3 py-1 text-xs hover:bg-white/10 disabled:opacity-50";
 type Review = { key: string; original: string; count: 1 | 2; assignments?: string[]; proposal?: Proposal };
 
 export function useCloudWorkers(input: string, write: (text: string) => void, binding?: CloudHost | null) {
@@ -30,13 +26,13 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
   return {
     command: { name: "cloud", description: "Review a new Cloud worker assignment", run: () => begin(1) },
     review: count ? () => begin(count) : undefined,
-    panel: current || children.length ? <div key={key} className="max-h-[42dvh] overflow-y-auto overscroll-contain">
+    panel: current || children.length ? <div key={key}>
       {current && <DispatchReview host={host} review={current} close={() => setReview(undefined)}
         accepted={() => {
           if (latest.current === current.original) write("");
           setReview(undefined);
         }} />}
-      {children.map(child => <WorkerCard key={child.id} host={host} session={child} />)}
+      {children.length > 0 && <CloudWorkerTray host={host} sessions={children} />}
     </div> : null,
   };
 }
@@ -44,6 +40,16 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
 export function DispatchReview({ host, review, close, accepted, canSend }: {
   host: CloudHost; review: Review; close: (accepted: string[], uncertain: string[]) => void; accepted: (ids: string[]) => void; canSend?: () => boolean;
 }) {
+  const [open, setOpen] = useState(!review.proposal);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!open || !element) return;
+    element.showModal();
+    element.querySelector("textarea:enabled")?.focus();
+    return () => element.close();
+  }, [open]);
   const [project, setProject] = useState<HostedWorkspaceConfiguration>();
   const [tasks, setTasks] = useState(() => review.assignments ?? [
     review.original.replace(/^\/cloud\s*/iu, "").trim(),
@@ -105,77 +111,61 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
       if (mounted.current) setSending(false);
     }
   };
-  return <section className={box} aria-label="Review Cloud work">
-    <div className="flex items-center gap-2 font-medium"><Cloud size={16}/> Delegate to LegionCode Cloud</div>
-    {!workspaceId ? <p className="my-2">Link this project to a Cloud repository to continue.</p> :
-      project ? <p className="my-2 break-words text-xs text-zinc-300">{project.repository.fullName} · {project.selectedBranch} · {environment?.published?.name ?? "Fresh checkout"}
-        <span className="block">{target?.authority === "signed" ? "Commands subject to approval" :
-          "Repository access only. Builds and shell commands are unavailable."}</span>
-        {environment?.snapshot?.repositories.map(repo => <span key={repo.id} className="block">{repo.owner}/{repo.name} · {repo.commit.slice(0, 10)}</span>)}</p> :
-        !error && <p role="status">Checking destination…</p>}
-    {workspaceId && tasks.map((task, index) => <label key={index} className="my-2 block text-xs">
-      Assignment {index + 1}
-      <textarea className="mt-1 w-full rounded-lg border border-white/15 bg-transparent p-2 text-sm"
-        rows={2} value={task} disabled={!!pending || sending}
-        placeholder="State the scope and how to verify it"
-        onChange={event => setTasks(tasks.map((text, i) => i === index ? event.target.value : text))} />
-    </label>)}
-    <p className="text-xs text-zinc-400">Each worker receives its assignment in a separate checkout with approval required. Local files and chat history stay here. Remove any secrets before sending.</p>
-    {error && <p role="alert" className="mt-2 text-xs text-amber-200">{error}</p>}
-    <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-      {!pending && workspaceId && <button type="button" className={button}
-        onClick={() => setTasks(tasks.length === 1 ? [...tasks, ""] : tasks.slice(0, 1))}>
-        {tasks.length === 1 ? "Add worker" : "Remove second worker"}</button>}
-      <button type="button" disabled={sending} className={button} onClick={() => close([...launched.current], pending?.map(job => job.sessionId) ?? [])}>{pending ? "Dismiss" : "Cancel"}</button>
-      {!workspaceId && host.chooseProject ? <button type="button" className={button} onClick={host.chooseProject}>Choose project</button> :
-        <button type="button" className={button} disabled={!project || tasks.some(t => !t.trim()) || sending}
-          onClick={() => void send()}>{sending ? "Confirming submission…" : pending ? "Recheck original request" : "Start in Cloud"}</button>}
-    </div>
-  </section>;
-}
-
-function WorkerCard({ host, session }: { host: CloudHost; session: HostedSession }) {
-  const evidence = useCloudWorkerEvidence(host.client, session);
-  const [expanded, setExpanded] = useState<boolean>();
-  const [stopping, setStopping] = useState(false);
-  const [notice, setNotice] = useState("");
-  const complete = session.status === "completed" && session.lastTerminalTurn?.outcome === "completed" && !evidence.error;
-  const show = expanded ?? (!complete || !!evidence.issue);
-  const stop = async () => {
-    if (!evidence.stop || stopping) return;
-    setStopping(true);
-    setNotice("");
-    try { await evidence.stop(); }
-    catch { setNotice("Stop unconfirmed. Check this worker before retrying."); }
-    finally { setStopping(false); evidence.refresh(); void host.refresh(session.id); }
+  const dismiss = () => {
+    if (locked.current) return;
+    if (review.proposal && !pending) return setOpen(false);
+    close([...launched.current], pending?.map(job => job.sessionId) ?? []);
   };
-  return <section className={box} aria-label={"Cloud worker " + session.dispatch?.worker}>
-    <div className="flex flex-wrap items-center gap-2">
-      <button type="button" aria-expanded={show} onClick={() => setExpanded(!show)} aria-label="Worker details">
-        <ChevronDown size={15} className={show ? "" : "-rotate-90"}/></button>
-      <button type="button" onClick={() => host.open(session.id)} className="flex items-center gap-1 font-medium text-sky-300 hover:underline">
-        <Cloud size={15}/> LegionCode Cloud · {session.dispatch?.worker}<ArrowUpRight size={13}/>
-      </button>
-      <span className="text-xs text-zinc-300" role="status">{stopping ? "Stopping…" : evidence.phase}</span>
-      {evidence.stop && <button type="button" className={button} disabled={stopping} onClick={() => void stop()}>Stop</button>}
+  if (!open) return <div className="mb-2 flex flex-wrap items-center gap-2 px-2 text-sm text-zinc-200">
+    <Cloud size={16} aria-hidden="true" />
+    <span className="mr-auto">Delegate to {tasks.length === 1 ? "a Cloud worker" : "two Cloud workers"}?</span>
+    <button type="button" className={SECONDARY_BUTTON} onClick={() => close([], [])}>Decline</button>
+    <button type="button" className={PRIMARY_BUTTON} onClick={() => setOpen(true)}>Review</button>
+  </div>;
+  return <dialog ref={dialog} aria-labelledby={title}
+    onCancel={event => { event.preventDefault(); dismiss(); }}
+    onKeyDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
+    className="fixed inset-0 m-auto max-h-[94dvh] w-[min(40rem,94vw)] max-w-none overflow-auto rounded-[20px] border border-white/10 bg-[#1c1c1e] p-0 text-left text-sm text-zinc-100 shadow-2xl backdrop:bg-black/65">
+    <div className="flex max-h-[92dvh] flex-col">
+      <header className="flex shrink-0 items-center gap-2.5 px-5 pt-4 pb-3">
+        <Cloud size={18} aria-hidden="true" />
+        <h2 id={title} className="mr-auto text-lg font-semibold tracking-tight">Delegate to Cloud</h2>
+        <button type="button" disabled={sending} aria-label="Close review" className={ICON_BUTTON} onClick={dismiss}><X size={16} /></button>
+      </header>
+      <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain px-5 pb-4 [overflow-wrap:anywhere]">
+        {!workspaceId ? <p>Link this project to a Cloud repository to continue.</p> :
+          project ? <div className="space-y-1 text-xs text-zinc-400">
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-zinc-300">
+              <span className="font-medium">{project.repository.fullName}</span>
+              <span className="inline-flex min-w-0 items-center gap-1"><GitBranch size={13} className="shrink-0" aria-hidden="true" />{project.selectedBranch}</span>
+              <span>· {environment?.published?.name ?? "Fresh checkout"}</span>
+            </p>
+            {environment?.snapshot?.repositories.map(repo => <p key={repo.id}>{repo.owner}/{repo.name} · {repo.commit.slice(0, 10)}</p>)}
+            <p>{target?.authority === "signed" ? "Commands require approval." :
+              "Repository access only. Builds and shell commands are unavailable."}</p>
+          </div> : !error && <p role="status">Checking destination…</p>}
+        {workspaceId && tasks.map((task, index) => <label key={index} className="block font-medium">
+          {tasks.length === 1 ? "Assignment" : "Worker " + (index + 1)}
+          <textarea className="mt-1.5 block max-h-[26dvh] min-h-20 w-full resize-none overflow-auto rounded-xl border border-white/10 bg-black/25 px-3 py-2.5 text-sm leading-relaxed font-normal outline-none [field-sizing:content] placeholder:text-zinc-500 focus:border-white/35 disabled:opacity-70"
+            rows={3} value={task} disabled={!!pending || sending}
+            placeholder="Describe the task and how to verify it"
+            onChange={event => setTasks(tasks.map((text, i) => i === index ? event.target.value : text))} />
+        </label>)}
+        {!pending && workspaceId && <button type="button" className="flex items-center gap-1.5 text-zinc-300 hover:text-white"
+          onClick={() => setTasks(tasks.length === 1 ? [...tasks, ""] : tasks.slice(0, 1))}>
+          {tasks.length === 1 ? <><Plus size={14} />Add worker</> : <><X size={14} />Remove second worker</>}</button>}
+        {workspaceId && <p className="text-xs leading-relaxed text-zinc-400">Each worker gets only its assignment in a separate checkout. Local files and chat history stay here. Remove any secrets before sending.</p>}
+      </div>
+      <footer className="shrink-0 border-t border-white/10 px-5 py-3">
+        {error && <p role="alert" className="mb-3 max-h-[16dvh] overflow-auto text-xs text-amber-200 [overflow-wrap:anywhere]">{error}</p>}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button type="button" disabled={sending} className={SECONDARY_BUTTON} onClick={dismiss}>{pending ? "Dismiss" : "Cancel"}</button>
+          {!workspaceId && host.chooseProject ? <button type="button" className={PRIMARY_BUTTON}
+            onClick={() => { dismiss(); host.chooseProject?.(); }}>Choose project</button> :
+            <button type="button" className={PRIMARY_BUTTON} disabled={!project || tasks.some(t => !t.trim()) || sending}
+              onClick={() => void send()}>{sending ? <><LoaderCircle className="motion-safe:animate-spin" size={14} />Confirming…</> : pending ? "Recheck original request" : "Start in Cloud"}</button>}
+        </div>
+      </footer>
     </div>
-    {show && <div className="mt-2 space-y-1 break-words pl-6 text-xs text-zinc-300">
-      <p>{session.repository} · {session.dispatch?.destination.branch} · {session.activityContext?.environmentName ??
-        (session.dispatch?.destination.snapshotId ? "Saved environment" : "Fresh checkout")}</p>
-      <p>{evidence.latest}</p>
-      {evidence.command && evidence.command !== evidence.latest && <p>{evidence.command}</p>}
-      {evidence.issue && <p className="text-amber-200">Review activity · {evidence.issue}</p>}
-      {!!evidence.browser.length && <WorkerBrowser key={session.activeRunId ?? "finished"} host={host}
-        session={session} history={evidence.browser} />}
-      {(notice || evidence.error) && <p role="alert" className="text-amber-200">{notice || evidence.error}</p>}
-      <details><summary className="cursor-pointer">Activity · {new Date(evidence.updatedAt || session.updatedAt).toLocaleTimeString()}</summary>
-        <ol>{evidence.history.map((line, i) => <li key={i}>{line}</li>)}</ol>
-        <button type="button" className={button} onClick={() => { evidence.refresh(); void host.refresh(session.id); }}>Refresh</button>
-      </details>
-      <CloudWorkerDelivery host={host} session={session} />
-      {!complete && !evidence.stop && <button type="button" className={button} onClick={() => host.open(session.id)}>
-        {session.status === "waiting_for_approval" ? "Review request" : "Review in chat"}</button>}
-    </div>}
-    <div hidden={!show}><CloudWorkerFollowup host={host} session={session} /></div>
-  </section>;
+  </dialog>;
 }
