@@ -1,10 +1,4 @@
-import {
-  ArrowUpRight,
-  Box,
-  SquareTerminal,
-  GitBranch,
-  KeyRound,
-} from "lucide-react";
+import { ArrowUpRight, Box, FileDiff, GitBranch, KeyRound } from "lucide-react";
 import { site } from "@/lib/site";
 
 const controls = [
@@ -27,10 +21,10 @@ const controls = [
     slug: "credentials",
   },
   {
-    Icon: SquareTerminal,
-    title: "You decide what runs",
-    copy: "Let agents make small edits while you review each command, or ask them to pause before every change.",
-    slug: "permissions",
+    Icon: FileDiff,
+    title: "Change history",
+    copy: "Open an earlier reply to see the original diff, even after the agent edits the same files again.",
+    slug: "review",
   },
 ];
 
