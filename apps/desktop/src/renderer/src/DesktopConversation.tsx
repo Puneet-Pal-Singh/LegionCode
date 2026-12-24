@@ -1,10 +1,12 @@
 import { useDesktopWorkerHost } from "./useDesktopCloudWorkers";
+import { useDesktopLocalPeer } from "./useDesktopLocalPeer";
 import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
+  CloudWorkerHost,
   QuestionDock,
   hasPendingQuestion,
   ConversationContinuationNotice,
@@ -223,7 +225,12 @@ function SelectedConversation({
   const isApprovalVisible = Boolean(
     active && execution.available && admission && projection && pendingApproval,
   );
-  const workerHost = useDesktopWorkerHost("local", thread.workspaceId, thread.id, active);
+  const cloud = useDesktopWorkerHost("local", thread.workspaceId, thread.id, active);
+  const localPeer = useDesktopLocalPeer(client, thread, workspaceGrantAt, environmentId,
+    active && showAgentSelection && providerReady && !sideMove);
+  const reportIds = useMemo(() => new Map(conversation.admissions.map(item =>
+    [item.userMessage.id, item.clientRequestId])), [conversation.admissions]);
+  const workerHost = cloud && { ...cloud, reportIds, localPeer };
   const questionVisible = active && execution.available && !conversation.loading &&
     !conversation.hasNewerPages && hasPendingQuestion(projection);
   const composerHidden = isApprovalVisible || questionVisible;
@@ -246,13 +253,15 @@ function SelectedConversation({
       !conversation.pendingConfiguration && !conversation.activeProjection?.recovery,
   });
 
+  // A tool-free report must not change the user's next mode or permissions.
+  const lastInput = conversation.admissions.filter(item => !item.clientRequestId.startsWith("agent-report-")).at(-1);
   const admittedConfiguration =
-    admission?.userMessage.type === "user_message" &&
-    admission.userMessage.content &&
-    typeof admission.userMessage.content === "object" &&
-    !Array.isArray(admission.userMessage.content)
+    lastInput?.userMessage.type === "user_message" &&
+    lastInput.userMessage.content &&
+    typeof lastInput.userMessage.content === "object" &&
+    !Array.isArray(lastInput.userMessage.content)
       ? LocalTurnConfigurationSchema.safeParse(
-          admission.userMessage.content.configuration,
+          lastInput.userMessage.content.configuration,
         )
       : null;
   const initialConfiguration = admittedConfiguration?.success
@@ -335,7 +344,9 @@ function SelectedConversation({
     throw new Error("This environment does not provide this saved artifact.");
   };
   return (
-    <ChatInterfaceView
+    <CloudWorkerHost.Provider value={workerHost}><ChatInterfaceView
+      localReportIds={reportIds}
+      localReportPeer={localPeer}
       sidebarChatId={thread.id}
       renderTurnSupplement={preview && "turnId" in preview
         ? projection => projection.turnId === preview.turnId && <PreviewComparisonResult projection={projection} draft={imageDraft} />
@@ -413,7 +424,7 @@ function SelectedConversation({
             />
           ) : null}
           {questionVisible &&
-            <QuestionDock workerHost={workerHost} client={client} projection={projection}
+            <QuestionDock workerHost={workerHost} localPeer={localPeer} client={client} projection={projection}
               onStop={conversation.canStop ? conversation.stop : undefined}
               canRespond={() => active && !conversation.interrupting && !conversation.hasNewerPages} />}
           <div hidden={composerHidden}>
@@ -475,6 +486,16 @@ function SelectedConversation({
               providerReady={providerReady}
               busy={execution.available && conversation.executionActive}
               submissionUnavailableReason={unavailableReason}
+              onCloudReport={active && !sideMove && !composerHidden && !conversation.interrupting && preview?.phase !== "ready" &&
+                !conversation.deliveryError && !unavailableReason && agent.state === "ready" && !agent.selection.selection
+                ? async (text, requestId, provider) => {
+                  const confirmed = await conversation.submit(text, { mode: "plan", productMode: "ask_always" }, provider, {
+                    environmentId: agent.selection.environmentId,
+                    selectionRevision: agent.selection.revision,
+                    selection: null,
+                  }, undefined, undefined, [], requestId);
+                  if (!confirmed) throw new Error("Waiting for the local chat to accept the Cloud report.");
+                } : undefined}
               onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
                 if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
@@ -601,6 +622,6 @@ function SelectedConversation({
       completedTurnReview={review}
       lifecycleProjection={projection ?? null}
       pendingWorkflow={conversation.awaitingActiveReplay}
-    />
+    /></CloudWorkerHost.Provider>
   );
 }

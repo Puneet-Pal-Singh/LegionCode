@@ -5,9 +5,11 @@ import { useProjectNavigation } from "./DesktopProjectNavigation";
 export function useDesktopCloudWorkers(
   location: "local" | "cloud", workspace: string | null, thread: ThreadId | null,
   enabled: boolean, input: string, write: (text: string) => void,
+  reportLocal?: (text: string, requestId: string) => Promise<void>,
 ) {
   const host = useDesktopWorkerHost(location, workspace, thread, enabled);
-  return useCloudWorkers(input, write, host);
+  return useCloudWorkers(input, write, host && location === "local" && reportLocal
+    ? { ...host, reportLocal } : host);
 }
 
 export function useDesktopWorkerHost(

@@ -65,6 +65,7 @@ export interface DesktopComposerProps {
   recoveredPrompt?: { clientRequestId: string; prompt: string; imageIds: readonly string[] } | null;
   viewActive?: boolean;
   submissionUnavailableReason?: string;
+  onCloudReport?: (text: string, requestId: string, provider: NonNullable<DesktopComposerProps["pendingSelection"]>) => Promise<void>;
   onSubmit?: (
     prompt: string,
     configuration: LocalTurnConfiguration,
@@ -128,6 +129,7 @@ function ThreadComposer({
   recoveredPrompt,
   viewActive = true,
   submissionUnavailableReason,
+  onCloudReport,
   onSubmit,
   canFollowUp = false,
   onStop,
@@ -295,10 +297,17 @@ function ThreadComposer({
   const handoff = useDesktopHandoff("local", workspaceId, threadId ?? inputDomId,
     viewActive && !isHidden && !localChoice && !configurationLocked && !submitting && !deliveryPending,
     layout === "hero", input, changeInput);
+  const canReport = onCloudReport && scopeReady && showNativeRoute && selectedRoute &&
+    !modelPicker.unavailableReason && !configurationLocked && !submitting && !deliveryPending &&
+    !submissionUnavailableReason && configurationOptions?.modes.includes("plan") &&
+    (configurationOptions.productModesByMode?.plan ?? configurationOptions.productModes).includes("ask_always");
   const workers = useDesktopCloudWorkers("local", workspaceId, threadId,
-    viewActive && !isHidden && !localChoice && layout !== "hero", input, changeInput);
-  const cloudReview = !busy && !imageDraft?.attachments.length && !browserDraft?.entries.length &&
-    !attached?.length && !contextAction ? workers.review ?? handoff.command?.reviewRequest : undefined;
+    viewActive && !isHidden && !localChoice && layout !== "hero", input, changeInput,
+    canReport ? (text, requestId) => onCloudReport(text, requestId, selectedRoute) : undefined);
+  const cloudReview = !configurationLocked && !submitting && !deliveryPending && !imageDraft?.isReading &&
+    !imageDraft?.attachments.length && !browserDraft?.entries.length && !attached?.length && !contextAction
+    ? workers.review ? () => workers.review?.(!build || Boolean(goal)) : handoff.command?.reviewRequest
+    : undefined;
   const commands: NonNullable<ChatInputBarProps["composerCommands"]>[number][] = [];
   if (workers.command) commands.push(workers.command);
   if (handoff.command) commands.push(handoff.command);

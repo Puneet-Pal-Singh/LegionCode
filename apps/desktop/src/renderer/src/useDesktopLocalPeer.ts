@@ -1,0 +1,108 @@
+import type { LocalPeer } from "@legioncode/client-ui";
+import { LocalTurnStartParamsSchema, projectConversationHistoryMessages, type AppServerClient } from "@legioncode/sdk";
+import type { Thread } from "@repo/platform-protocol";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import { useProjectNavigation } from "./DesktopProjectNavigation";
+import { assertDesktopAdmissionScope, readDesktopHistoryWindow, retryDesktopDelivery } from "./desktop-conversation-history";
+import { assertReceiptMatchesPrompt } from "./useDesktopConversation";
+
+function busy(thread: Thread) {
+  return thread.activity ? "blocking" in thread.activity : thread.activeRunId !== null;
+}
+
+/** Peers use the active grant, never the sidebar's cross-project metadata. */
+export function useDesktopLocalPeer(
+  client: AppServerClient, thread: Thread, grantedAt: string, environmentId: string | null, enabled: boolean,
+): LocalPeer | undefined {
+  const { open, location } = useProjectNavigation();
+  const navigate = useRef(open);
+  navigate.current = open;
+  const { id: sourceId, userId, workspaceId } = thread;
+  const available = enabled && location === "local" && thread.status === "active";
+  const owner = useMemo(() => ({ controller: null as AbortController | null }),
+    [available, client, sourceId, userId, workspaceId, grantedAt, environmentId]);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    owner.controller = controller;
+    return () => controller.abort();
+  }, [owner]);
+  return useMemo(() => {
+    if (!available || !environmentId) return undefined;
+    const signal = () => {
+      if (!owner.controller || owner.controller.signal.aborted) throw new Error("The local conversation changed.");
+      return owner.controller.signal;
+    };
+    const visible = new Set<string>();
+    const peers = async () => {
+      const current = signal();
+      const rows = await client.listThreads();
+      const grant = await client.getWorkspaceGrant();
+      current.throwIfAborted();
+      const active = rows.filter(row => row.userId === userId && row.workspaceId === workspaceId &&
+        row.status === "active" && !row.archivedAt);
+      if (grant?.readiness !== "ready" || grant.workspaceId !== workspaceId || grant.grantedAt !== grantedAt ||
+          !active.some(row => row.id === sourceId)) throw new Error("Reopen the original local project.");
+      visible.clear();
+      const others = active.filter(row => row.id !== sourceId);
+      for (const row of others) visible.add(row.id);
+      return others;
+    };
+    const peer = async (id: string) => {
+      const target = (await peers()).find(row => row.id === id);
+      if (!target) throw new Error("Select another active chat in this local project.");
+      return target;
+    };
+    return {
+      sourceId,
+      list: async () => (await peers()).map(row => ({ id: row.id, title: row.title, busy: busy(row) })),
+      open(id) {
+        signal();
+        if (visible.has(id)) navigate.current("local", { kind: "thread", id });
+      },
+      async read(id) {
+        const target = await peer(id);
+        const page = await readDesktopHistoryWindow(client, target, {
+          workspaceId, threadId: target.id, latest: true, limit: 8, messageLimit: 24,
+        }, null, signal());
+        return projectConversationHistoryMessages(page.messages).flatMap(({ source: { role }, parts }) => {
+          if (role !== "user" && role !== "assistant") return [];
+          const text = parts.flatMap(part => part.kind === "text" && part.text ? [part.text] : []).join("\n");
+          return text.trim() ? [{ role, text }] : [];
+        });
+      },
+      async send(id, text, requestId, cancellation?: AbortSignal) {
+        const delivery = cancellation ? AbortSignal.any([signal(), cancellation]) : signal();
+        delivery.throwIfAborted();
+        const prefix = "agent-report-" + sourceId + "-";
+        if (!requestId.startsWith(prefix) || !/^[a-f0-9]{12}$/u.test(requestId.slice(prefix.length))) {
+          throw new Error("The message does not belong to this chat.");
+        }
+        const target = await peer(id);
+        const threadId = target.id;
+        const [history, route, provider] = await Promise.all([
+          client.getThreadHistoryPage({ workspaceId, threadId, latest: true, limit: 1, messageLimit: 1 }, delivery),
+          client.readHarnessSelection({ environmentId, workspaceId, threadId, sessionId: threadId }),
+          client.getProviderSelection(),
+        ]);
+        const latest = history.admissions.at(-1);
+        if (!latest) throw new Error("Choose a chat with saved messages.");
+        assertDesktopAdmissionScope(latest, target);
+        if (!provider || route.environmentId !== environmentId || route.workspaceId !== workspaceId ||
+            route.threadId !== threadId || route.sessionId !== threadId || route.selection !== null) {
+          throw new Error("Select a local Native chat and connect a model.");
+        }
+        const request = LocalTurnStartParamsSchema.parse({
+          workspaceId, threadId, clientRequestId: requestId, prompt: text, mode: "plan", productMode: "ask_always",
+          expectedSelection: provider, harnessSelection: { environmentId, selectionRevision: route.revision, selection: null },
+        });
+        const fresh = await peer(id);
+        if (latest.clientRequestId !== requestId && (busy(fresh) || fresh.lastTerminalTurnId !== latest.turn.id)) {
+          throw new Error("Wait for the other chat to finish before messaging it.");
+        }
+        const receipt = await retryDesktopDelivery(client, fresh, latest, request, delivery);
+        assertDesktopAdmissionScope(receipt, fresh);
+        assertReceiptMatchesPrompt(receipt, request);
+      },
+    } satisfies LocalPeer;
+  }, [available, owner, client, sourceId, userId, workspaceId, grantedAt, environmentId]);
+}

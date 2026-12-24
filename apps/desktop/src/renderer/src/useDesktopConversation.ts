@@ -289,6 +289,7 @@ export function useDesktopConversation(
     images?: LocalTurnStartParams["images"],
     queuedSource?: LocalTurnStartParams["queuedSource"],
     draftImageIds: readonly string[] = [],
+    reportId?: string,
   ): Promise<boolean> {
     const recordTurn = beginReplyTiming("desktop");
     const controller = scope.current;
@@ -313,6 +314,9 @@ export function useDesktopConversation(
     )
       return false;
     const retryingUnconfirmedRequest = pendingRequest.current !== null;
+    if (reportId !== undefined && (retryingUnconfirmedRequest || !reportId.startsWith("agent-report-") ||
+        configuration.mode !== "plan" || configuration.productMode !== "ask_always" ||
+        images?.length || queuedSource || interrupting)) return false;
     // Local contract rejection must never claim a delivery identity or alter
     // conversation errors. Post-dispatch failures below remain unconfirmed.
     const params = LocalTurnStartParamsSchema.safeParse(
@@ -320,7 +324,7 @@ export function useDesktopConversation(
         workspaceId: thread.workspaceId,
         threadId: thread.id,
         prompt,
-        clientRequestId: pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
+        clientRequestId: reportId ?? pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
         ...configuration,
         ...(queuedSource ? { queuedSource } : {}),
         expectedSelection,
@@ -348,8 +352,19 @@ export function useDesktopConversation(
     }
     if (commandPending.current || localStarts.get(client)?.has(thread.id)) return false;
     const request = pendingRequest.current ?? params.data;
-    if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
-    pendingRequest.current = request;
+    // Reports own their retry identity in the worker tray. They must never
+    // take over draft recovery, attachments or the composer's retry route.
+    if (reportId) {
+      const saved = admissions.find(item => item.clientRequestId === reportId);
+      if (saved) {
+        assertScope(saved, thread);
+        assertReceiptMatchesPrompt(saved, request);
+        return true;
+      }
+    } else {
+      if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
+      pendingRequest.current = request;
+    }
     commandPending.current = true;
     setOutgoing({ clientRequestId: request.clientRequestId, prompt: request.prompt, images: request.images });
     setDelivering(true);
@@ -358,7 +373,7 @@ export function useDesktopConversation(
     const starts = localStarts.get(client) ?? new Map<Thread["id"], Promise<void>>();
     localStarts.set(client, starts);
     try {
-      const starting = retryingUnconfirmedRequest
+      const starting = retryingUnconfirmedRequest || reportId
         ? retryDesktopDelivery(client, thread, latest, request, controller.signal)
         : client.startTurn(request);
       starts.set(thread.id, starting.then(() => undefined, () => undefined));
@@ -390,6 +405,9 @@ export function useDesktopConversation(
     } catch (error) {
       if (!controller.signal.aborted && scope.current === controller) {
         setOutgoing(null);
+        if (reportId) {
+          throw new Error("Could not confirm the Cloud report in this local chat. Check saved history and retry.");
+        }
         // This boundary rejection proves only the current attempt was not dispatched.
         // An earlier uncertain attempt can still have admitted the same identity.
         const operationCode =
@@ -602,7 +620,14 @@ export function useDesktopConversation(
   };
 }
 
-function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurnStartParams): void {
+export function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurnStartParams): void {
+  if (request.clientRequestId.startsWith("agent-report-")) {
+    const configuration = admission.userMessage.type === "user_message" &&
+      LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration);
+    if (admission.run.mode !== "plan" || !configuration || configuration.mode !== "plan" || configuration.productMode !== "ask_always") {
+      throw new Error("The local chat did not confirm read-only delivery.");
+    }
+  }
   const saved = admission.run.harnessSelection;
   const requested = request.harnessSelection;
   if (!requested || !saved ||
