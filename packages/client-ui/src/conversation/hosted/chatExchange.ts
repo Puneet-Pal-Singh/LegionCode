@@ -98,7 +98,7 @@ export async function exchangeChat(host: CloudHost | null, peer: LocalPeer | und
       if (session && host) {
         const scope = await sendCloudMessage(host, session, prompt, id, active);
         void host.refresh(row.id).catch(() => undefined);
-        return "Message admitted. Wait for the reply in chat " + row.id + " on turn " + scope.turnId;
+        return "Message admitted. Use wait_for_chat with the same target " + JSON.stringify(target) + " for turn " + scope.turnId;
       }
       if (!peer) return "Local delivery unavailable.";
       await peer.send(row.id, prompt, id, signal);

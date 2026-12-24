@@ -17,7 +17,7 @@ export function ChatExchangeRequest(props: {
   latest.current = props;
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
-  const reply = useRef<string>();
+  const reply = useRef<string | undefined>(undefined);
   const { projection, requestId, itemId, exchange } = props;
   const { turnId, runtimeAttempt } = projection;
   const identity = JSON.stringify([turnId, runtimeAttempt?.runAttemptId, requestId, itemId]);
@@ -32,11 +32,12 @@ export function ChatExchangeRequest(props: {
       latest.current.peer?.sourceId === current.peer?.sourceId;
     async function run() {
       if (!active()) return;
-      reply.current ??= await exchangeChat(current.host, current.peer, current.exchange, identity, signal, active)
+      const value = reply.current ?? await exchangeChat(current.host, current.peer, current.exchange, identity, signal, active)
         .catch(() => "Chat operation unconfirmed. Check the destination and permissions. Do not resend automatically.");
       if (!active()) return;
+      reply.current = value;
       const event = await current.client.submitUserInputResponse({
-        turnId, requestId, respondedBy: null, response: { answers: { chatExchange: { answers: [reply.current] } } },
+        turnId, requestId, respondedBy: null, response: { answers: { chatExchange: { answers: [value] } } },
       });
       if (event.type !== "user_input.responded" || event.turnId !== turnId ||
           event.requestId !== requestId || event.itemId !== itemId ||
