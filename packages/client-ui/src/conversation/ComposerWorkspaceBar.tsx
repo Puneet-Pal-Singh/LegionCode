@@ -1,3 +1,4 @@
+import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import { EnvironmentTabContext } from "../workspace/EnvironmentTabContext.js";
 import { CloudEnvironments, type EnvironmentControls } from "../workspace/CloudEnvironments.js";
 import { Check, ChevronDown, ChevronRight, Cloud, Folder, Folders, Plus, LaptopMinimal, type LucideIcon } from "lucide-react";
@@ -26,6 +27,8 @@ export interface ComposerWorkspaceBarProps {
   placementOptions: readonly { value: Placement; unavailableReason?: string }[];
   onPlacementChange?: (placement: Placement) => void | Promise<void>;
   environments?: EnvironmentControls;
+  onDestination?: (configuration: HostedWorkspaceConfiguration | undefined) => void;
+  projectless?: boolean;
   cloudProjects?: {
     items: readonly { id: string; label: string }[];
     onOpen: (workspaceId?: string) => void;
@@ -60,7 +63,7 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   const [submenu, setSubmenu] = useState(false);
   const { environments, cloudProjects } = props;
   const environmentTab = useContext(EnvironmentTabContext);
-  const environmentScope = environments?.project.scopeKey ?? scopeKey;
+  const environmentScope = JSON.stringify([scopeKey, environments?.project.scopeKey, environments?.project.workspaceId]);
   const hasCloudMenu = Boolean(environments || cloudProjects);
   const currentCloudProject = cloudProjects?.items.find(item => item.id === environments?.project.workspaceId);
   const showCloud = () => {
@@ -72,12 +75,19 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
   useEffect(() => {
     if (!projectClient || !workspaceId || isOpen) return;
     let active = true;
-    void projectClient.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true }).then(({ catalog, repository }) => {
-      if (!active || !repository.providerRepoId) return;
+    latest.current.onDestination?.(undefined);
+    void projectClient.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true }).then(config => {
+      if (!active) return;
+      const { catalog, repository } = config;
+      if (!catalog || !repository.providerRepoId || workspaceId !== config.workspaceId) {
+        setChoice({ scope: environmentScope, name: "Environment unavailable" });
+        return;
+      }
       const id = catalog?.defaults?.[repository.providerRepoId];
       const name = catalog?.environments.find(item => item.id === id)?.published?.name;
-      setChoice(name ? { scope: environmentScope, name } : undefined);
-    }, () => { if (active) setChoice(undefined); });
+      setChoice({ scope: environmentScope, name: name ?? (id ? "Environment unavailable" : "Default environment") });
+      if (!id || name) latest.current.onDestination?.(config);
+    }, () => { if (active) setChoice({ scope: environmentScope, name: "Environment unavailable" }); });
     return () => { active = false; };
   }, [environmentScope, projectClient, workspaceId, isOpen, environmentTab?.revision]);
   const label = choice?.scope === environmentScope ? choice.name : undefined;
@@ -194,6 +204,8 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
         renderTrigger={props.renderProjectTrigger}
         onClick={props.renderProjectTrigger ? closeMenu : openProject} />
       {props.branchControl}
+      {placement === "cloud" && props.projectless &&
+        <small className="text-xs text-zinc-400">Chat only. Choose a project for files and commands.</small>}
       {isOpen && typeof document !== "undefined" ? createPortal(
         <div ref={panelRef} id={menuId} role="menu" aria-label="Work in" tabIndex={-1}
           className="lc-composer-picker fixed z-50 grid items-start gap-[4px] overflow-y-auto sm:grid-flow-col sm:auto-cols-fr" style={dialogOpen ? { display: "none" } : menuStyle} onKeyDown={handleMenuKeyDown}>
@@ -237,7 +249,10 @@ export function ComposerWorkspaceBar(props: ComposerWorkspaceBarProps): React.JS
             {currentCloudProject && <div className="mx-2 mb-1 flex items-center gap-2 border-b border-white/10 py-2 text-sm text-zinc-400">
               <Folder size={14} className="shrink-0" /><span className="truncate">{currentCloudProject.label}</span>
             </div>}
-            {environments ? <CloudEnvironments {...environments} onChanged={environmentTab?.refresh} onDialogOpen={() => setDialogOpen(true)} onLabel={name => setChoice({ scope: environmentScope, name })} menu={name => {
+            {environments ? <CloudEnvironments {...environments} onChanged={environmentTab?.refresh} onDialogOpen={() => setDialogOpen(true)} onLabel={(name, config) => {
+              setChoice({ scope: environmentScope, name });
+              props.onDestination?.(config);
+            }} menu={name => {
               if (name) {
                 setChoice({ scope: environmentScope, name });
                 if (placement === "local" && cloudProjects) {
