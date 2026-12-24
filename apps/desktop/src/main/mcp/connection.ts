@@ -1,3 +1,4 @@
+import { redactIntegrationValue } from "@legioncode/sdk";
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { tmpdir } from "node:os";
 import { isAbsolute } from "node:path";
@@ -207,10 +208,12 @@ export function invoke(server: Server, name: string, args: Record<string, unknow
     const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, undefined,
       { signal, timeout: server.config.toolTimeoutMs ?? 20000 }));
     if (result.isError) throw new McpProblem("The server reported a tool error.");
-    const content = result.structuredContent ?? result.content.map(item =>
+    // Preserve both MCP channels. Never forward private _meta, binary bodies or resource data.
+    const content = result.content.map(item =>
       item.type === "text" ? { type: "text", text: item.text } : { type: item.type, omitted: true },
     );
-    const text = JSON.stringify(content, (_, v) => typeof v === "string" ? redact(v) : v);
+    const text = JSON.stringify({ structuredContent: result.structuredContent, content }, (key, value) =>
+      redactIntegrationValue(key, typeof value === "string" ? redact(value) : value));
     const safe = redact(text);
     return safe.length <= 32000 ? safe : safe.slice(0, 31980) + "\n[truncated]";
   };

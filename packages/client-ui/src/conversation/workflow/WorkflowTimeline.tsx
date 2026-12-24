@@ -29,6 +29,8 @@ import {
 import {
   buildActiveWorkflowTrace,
   checkoutGitCommand,
+  integrationInvocation,
+  integrationLabel,
   toolIntegrationName,
   pullRequestAttachment,
   buildSegmentTitle,
@@ -203,7 +205,9 @@ function WorkflowSegment({
         segment.isActive || segment.reasoning || segment.children.length > 1 ? (
           <ActivityDisclosure
             title={buildSegmentTitle(segment)}
-            icon={toolIcon(segment.children.find(item => item.status === "active") ?? segment.children.find(item => item.kind !== "approval_request"))}
+            icon={toolIcon(segment.children.find(item => item.status === "active") ??
+              (segment.familyLabels[0] === "integration" ? segment.children.find(item => toolIntegrationName(item) && !pullRequestAttachment(item)) : undefined) ??
+              segment.children.find(item => item.kind !== "approval_request"))}
             active={segment.isActive}
             hasChildren
             defaultExpanded={false}
@@ -407,7 +411,9 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
       values.indexOf(value) === index,
   );
   const opensFile = Boolean(file && !edited && !grouped && onArtifactOpen);
-  const command = item.toolFamily === "shell" || Boolean(git);
+  const command = item.kind === "command_execution" || item.toolFamily === "shell" || Boolean(git);
+  const invocation = expanded && !grouped && !command &&
+    (item.status === "completed" || item.status === "failed") ? integrationInvocation(item) : null;
   const result = item.outputContent || detailLines.join("\n") || "No recorded output.";
 
   return (
@@ -499,11 +505,11 @@ const WorkflowItemRow = memo(function WorkflowItemRow({
         <WebSearchSources results={item.webSearchResults} />
       )}
       {expanded && command && <InlineShellOutput item={item} git={git} />}
-      {expanded && !grouped && !item.webSearchResults && !edited && !command && (
+      {expanded && !invocation && !grouped && !item.webSearchResults && !edited && !command && (
         <ToolResult content={item.status === "failed" && item.outputSummary ? item.outputSummary : result}
           failed={item.status === "failed"} />
       )}
-      {expanded && !grouped && item.toolName && isInspectable && <ToolCallInspector item={item} />}
+      {invocation && <ToolCallInspector item={item} invocation={invocation} />}
       {item.kind === "plan" && item.planSteps.length > 0 ? (
         <div className="ml-6 text-zinc-500">
           {item.planSteps.filter((step) => step.status === "completed").length}/
@@ -550,25 +556,8 @@ function InlineShellOutput({ item, git }: { item: WorkflowItem; git: string | nu
 
 function resolveItemLabel(item: WorkflowItem, git: string | null): string {
   const target = item.filePath && item.status === "completed" ? fileName(item.filePath) : item.filePath ?? item.inputSummary;
-  if (pullRequestAttachment(item)) return "Attached artifact";
-  if (item.toolName === "github_pr_attach")
-    return item.status === "active" ? "Attaching artifact" : "Artifact not attached";
-  if (item.toolName === "github_pr_merge" || item.toolName === "github_pr_update") {
-    const merge = item.toolName === "github_pr_merge";
-    const target = item.integrationTarget ? " " + item.integrationTarget : "";
-    const action = item.status === "completed" ? (merge ? "Merged" : "Updated")
-      : item.status === "active" ? (merge ? "Merging" : "Updating")
-      : (merge ? "Merge" : "Update");
-    const outcome = item.status === "completed" || item.status === "active" ? "" : " · " + item.status;
-    return action + " pull request" + target + outcome;
-  }
-  const integration = toolIntegrationName(item);
-  if (integration) {
-    const action = item.toolFamily === "mcp" ? item.inputSummary?.split(" / ")[1]?.replaceAll("_", " ")
-      : item.safeSummary || item.toolName?.replace(/^github_/u, "").replaceAll("_", " ");
-    const subject = item.integrationTarget ? " " + item.integrationTarget : "";
-    return `${integration} · ${action || "Integration"}${subject}${item.status === "failed" ? " failed" : ""}`;
-  }
+  const integration = integrationLabel(item);
+  if (integration) return integration;
   if (item.status === "declined" || item.status === "interrupted") {
     return item.toolFamily === "edit" && target ? `Edit ${target}` : git || item.command || item.safeSummary || "Tool call";
   }

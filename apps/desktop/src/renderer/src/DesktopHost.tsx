@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { createHostedDesktopClient } from "./createHostedDesktopClient";
-import { AccountProvider, PendingMenu, BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
+import { AccountProvider, ThreadSidebarSession, PendingMenu, BrowserSignIn, Welcome, CloudPending, ClientShellLoading, readDevicePreferences, updateDevicePreferences } from "@legioncode/client-ui";
 import type { DesktopBuildInfo, WorkspacePickRequest } from "../../shared/desktop-api";
 import { DesktopNavigation, useDesktopProjectNavigationShell } from "./DesktopProjectNavigation";
 import { DesktopWorkspaceToast } from "./DesktopWorkspaceToast";
@@ -89,7 +89,7 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
     </main>
   );
   if (!build && placement === "cloud") return <ClientShellLoading label="Loading Cloud" />;
-  return <DesktopNavigation.Provider value={navigation}><AccountProvider actions={{
+  return <DesktopNavigation.Provider value={navigation}><ThreadSidebarSession><AccountProvider actions={{
     user: profile, offline, busy: account.busy, error: account.error, refresh: account.refresh,
     link: provider => account.perform(provider === "github" ? "link-github" : "link-google"),
     remove: method => account.perform(method === "repositories" ? "remove-repositories" :
@@ -125,5 +125,5 @@ function SignedIn({ account }: { account: DesktopHostedAccountControls }) {
           account={account} onPlacementChange={navigation.switchLocation} />
       </Suspense>
     </div> : null}
-  </AccountProvider></DesktopNavigation.Provider>;
+  </AccountProvider></ThreadSidebarSession></DesktopNavigation.Provider>;
 }

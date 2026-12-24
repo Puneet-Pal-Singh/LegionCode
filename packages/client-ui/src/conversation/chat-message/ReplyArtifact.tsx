@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { Download, FileText } from "lucide-react";
 import { DEFAULT_CHAT_IMAGE_SETTINGS } from "@repo/chat-media/settings";
 import { decodeAndValidateImage, validateImageDimensions } from "@repo/chat-media/validation";
+import { useMarkdownLinkPreview } from "../../MarkdownLink.js";
 import { HtmlPreview } from "../../files/HtmlPreview.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { ChatImageGallery } from "../ChatImageGallery.js";
@@ -54,6 +55,23 @@ function download(name: string, content: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function PatchLink({ name, source, open }: { name: string; source: string; open?: ArtifactOpenHandler }) {
+  const { trigger, preview } = useMarkdownLinkPreview<HTMLButtonElement>(
+    open ? "Open patch in sidebar" : "Download patch", "Saved in this reply",
+  );
+  return (
+    <span className="group/patch inline-flex items-center gap-2">
+      <button {...trigger} type="button" onClick={() => open ? open(name, source) : download(name, source)}>
+        <FileText aria-hidden="true" size="1em" className="mr-1 inline-block align-[-0.14em]" />{name}
+      </button>
+      {preview}
+      {open && <button type="button" aria-label={`Download ${name}`} title={`Download ${name}`}
+        className="p-1 text-zinc-400 opacity-0 hover:text-current group-hover/patch:opacity-100 group-focus-within/patch:opacity-100 [@media(hover:none)]:opacity-100"
+        onClick={() => download(name, source)}><Download aria-hidden="true" size={15} /></button>}
+    </span>
+  );
+}
+
 // Use parsed fences only, so quoted syntax inside a larger patch stays intact.
 // Saved content is bound to the answer and never refreshed from a workspace path.
 export function replyBlock(open?: ArtifactOpenHandler): NonNullable<Components["pre"]> {
@@ -70,9 +88,12 @@ export function replyBlock(open?: ArtifactOpenHandler): NonNullable<Components["
     if (!["artifact-html", "html-preview", "artifact-md", "diff", "patch"].includes(kind)) {
       return <pre>{children}</pre>;
     }
-    const patch = kind === "diff" || kind === "patch";
-    const extension = patch ? "patch" : kind === "artifact-md" ? "md" : "html";
-    const name = (patch ? "Changes" : "Report") + "-" + (node?.position?.start.line ?? 1) + "." + extension;
+    const line = node?.position?.start.line ?? 1;
+    if (kind === "diff" || kind === "patch") {
+      return <PatchLink name={`Changes-${line}.patch`} source={source} open={open} />;
+    }
+    const extension = kind === "artifact-md" ? "md" : "html";
+    const name = `Report-${line}.${extension}`;
     // Preserve the exact source without launching model-supplied scripts
     // outside the isolated preview when the download is opened.
     const downloadName = extension === "html" ? name + ".txt" : name;
@@ -87,7 +108,7 @@ export function replyBlock(open?: ArtifactOpenHandler): NonNullable<Components["
             onClick={() => download(downloadName, source)}><Download size={16} /></button>
         </div>
         {kind === "html-preview" && <HtmlPreview content={source} title={name} />}
-        {(!open || patch) && <details open={source.length < 800}>
+        {!open && <details open={source.length < 800}>
           <summary className="cursor-pointer px-3 pb-2 text-xs">View source</summary>
           <pre>{children}</pre>
         </details>}

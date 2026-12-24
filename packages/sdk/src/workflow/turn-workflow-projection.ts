@@ -1,3 +1,4 @@
+import { githubMcpTarget, pullRequestTitle } from "./integration-output.js";
 import { executablePresentation, gitCommandLabel } from "./command-presentation.js";
 import { editExcerpt } from "./edit-excerpt.js";
 import {
@@ -88,6 +89,7 @@ export interface WorkflowItem {
   readonly toolCallId?: string;
   readonly toolArguments?: Readonly<Record<string, string | number>>;
   readonly integrationTarget?: string;
+  readonly integrationTitle?: string;
   readonly outputContent: string | null;
   readonly webSearchResults?: readonly WebSearchResult[];
   readonly editExcerpt?: ReturnType<typeof editExcerpt>;
@@ -841,6 +843,7 @@ type WorkflowToolDetails = Pick<
   | "staged"
   | "toolArguments"
   | "integrationTarget"
+  | "integrationTitle"
   | "outputContent"
   | "diffPreview"
   | "additions"
@@ -871,6 +874,8 @@ function readToolDetails(
   const command = metadata ?? readRecord(readRecord(payload.failure)?.details);
   const activity = readRecord(metadata?.activity) ?? metadata;
   const toolName = name ?? readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160);
+  // A complete MCP result can include both text blocks and structured content.
+  const contentLimit = toolName === "mcp_call" ? 32_000 : MAX_TOOL_OUTPUT_CONTENT_LENGTH;
   const commandStatus = typeof metadata?.sessionId === "string" ? metadata.status : undefined;
   const shellOutput = toolName === "run_executable" || toolName === "bash" || toolName === "shell_session"
     ? (typeof result?.content === "string" && result.content) ||
@@ -895,7 +900,9 @@ function readToolDetails(
         ? { mergeMethod: input.mergeMethod } : {}),
       ...(input.state === "open" || input.state === "closed" ? { state: input.state } : {}),
     } : undefined,
+    integrationTitle: toolName === "git_create_pull_request" ? pullRequestTitle(input?.title) : undefined,
     integrationTarget: repo.length === 2 ? repo.join("/") + reference : undefined,
+    ...(toolName === "mcp_call" ? githubMcpTarget(input) : {}),
     staged: toolName === "git_diff" && typeof input?.staged === "boolean" ? input.staged : undefined,
     filePath:
       readBoundedString(input?.path, 500) ??
@@ -908,10 +915,11 @@ function readToolDetails(
     exitCode: typeof command?.exitCode === "number" && Number.isSafeInteger(command.exitCode) ? command.exitCode : undefined,
     outputTruncated: command?.truncated === true ||
       (shellOutput?.length ?? 0) > MAX_TOOL_OUTPUT_CONTENT_LENGTH ||
-      (typeof result?.content === "string" && result.content.length > MAX_TOOL_OUTPUT_CONTENT_LENGTH),
+      (typeof result?.content === "string" && (result.content.length > contentLimit ||
+        (toolName === "mcp_call" && result.content.endsWith("\n[truncated]")))),
     outputContent: shellOutput ? boundedCommandOutput(shellOutput)
       : typeof result?.content === "string" && result.content.length > 0
-      ? result.content.slice(0, MAX_TOOL_OUTPUT_CONTENT_LENGTH)
+      ? result.content.slice(0, contentLimit)
       : readBoundedString(result?.output, MAX_TOOL_OUTPUT_CONTENT_LENGTH),
     diffPreview: readBoundedString(activity?.diffPreview, 16_000),
     additions: readFiniteNumber(activity?.additions),
@@ -935,6 +943,7 @@ function mergeToolDetails(
     outputTruncated: next.outputTruncated || current.outputTruncated,
     staged: next.staged ?? current.staged,
     toolArguments: next.toolArguments ?? current.toolArguments,
+    integrationTitle: next.integrationTitle ?? current.integrationTitle,
     integrationTarget: next.integrationTarget ?? current.integrationTarget,
     outputContent: next.outputContent ?? current.outputContent,
     diffPreview: next.diffPreview ?? current.diffPreview,

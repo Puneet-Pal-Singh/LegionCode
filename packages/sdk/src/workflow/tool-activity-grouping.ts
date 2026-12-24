@@ -1,3 +1,5 @@
+import { formatIntegrationLabel } from "./integration-label.js";
+import { isGithubMcp } from "./integration-output.js";
 import { gitCommandLabel } from "./command-presentation.js";
 import type {
   WorkflowItem,
@@ -161,6 +163,8 @@ function deriveFamilyLabels(children: readonly WorkflowItem[]): readonly string[
   for (const child of children) {
     if (countsTowardsSummary(child)) labels.add(getItemFamilyLabel(child));
   }
+  // Lead mixed summaries with the integration, keeping child rows chronological.
+  if (labels.delete("integration")) return ["integration", ...labels];
   return [...labels];
 }
 
@@ -182,6 +186,7 @@ function getItemFamilyLabel(item: WorkflowItem): string {
   }
   if (item.toolName === "multi_edit") return "multi_edit";
   if (pullRequestAttachment(item)) return "artifact";
+  if (isWebSearch(item)) return "web";
   if (toolIntegrationName(item)) return "integration";
   if (checkoutGitCommand(item)) return "shell";
   if (item.toolFamily === "generic") return "tool calls";
@@ -398,16 +403,8 @@ function compactActivityTitle(value: string | null | undefined): string | null {
 
 function structuredToolActivityTitle(item: WorkflowItem): string | null {
   const active = item.status === "active";
-  if (item.toolFamily === "web" && item.toolName === "web_search") {
-    const action = active
-      ? "Searching the web"
-      : item.status === "completed"
-        ? "Searched the web"
-        : "Web search";
-    return item.inputSummary ? `${action} for “${item.inputSummary}”` : action;
-  }
-  const integration = toolIntegrationName(item);
-  if (integration) return `Using ${integration} integration`;
+  const label = integrationLabel(item);
+  if (label) return label;
   if (item.toolName === "list_files") return active ? "Listing files" : "Listed files";
   const inputTarget = stripToolActionPrefix(item.inputSummary);
   const displayTarget = stripToolActionPrefix(item.safeSummary ?? item.detail);
@@ -491,13 +488,48 @@ export function pullRequestAttachment(item: WorkflowItem) {
   return null;
 }
 
+// Only recorded integration calls can expose a result inspector. A command
+// mentioning an integration (including gh api) remains a terminal operation.
+export function integrationInvocation(item: WorkflowItem) {
+  const name = item.toolName;
+  if (item.kind !== "tool_call" || !name || item.toolFamily === "shell" ||
+      name === "bash" || name === "run_executable" || name === "shell_session" ||
+      name.startsWith("github_cli_") || checkoutGitCommand(item)) return null;
+  if (name === "mcp_call" || item.toolFamily === "mcp") {
+    const target = /^([\w.-]{1,80}) \/ ([\w.-]{1,128})$/u.exec(item.inputSummary ?? "");
+    return { server: target?.[1], tool: target?.[2] ?? name, arguments: item.toolArguments };
+  }
+  if (name !== "web_search" && !toolIntegrationName(item)) return null;
+  return { tool: name, arguments: item.toolArguments };
+}
+
+function isWebSearch(item: WorkflowItem): boolean {
+  if (item.toolName === "web_search") return true;
+  if (item.toolFamily !== "mcp" && item.toolName !== "mcp_call") return false;
+  const call = integrationInvocation(item);
+  return (call?.server === "codex_apps" && call.tool === "search_service.web_run") ||
+    (call?.server === "search_service" && call.tool === "web_run");
+}
+
+export function integrationLabel(item: WorkflowItem): string | null {
+  if (item.kind !== "tool_call" || item.toolFamily === "shell") return null;
+  if (item.toolName === "github_pr_attach") {
+    if (pullRequestAttachment(item)) return "Attached artifact";
+    return item.status === "active" ? "Attaching artifact" : "Attach artifact";
+  }
+  const integration = isWebSearch(item) ? "Web" : toolIntegrationName(item);
+  if (!integration) return null;
+  return formatIntegrationLabel(item, integration, integrationInvocation(item)?.tool ?? item.toolName ?? "");
+}
+
 export function toolIntegrationName(item: WorkflowItem): string | null {
+  if (item.kind !== "tool_call" || item.toolFamily === "shell") return null;
   if (item.toolName?.startsWith("github_") || item.toolName === "git_create_pull_request") return "GitHub";
   if (item.toolName?.startsWith("cloud_environment_")) return "Cloud Environment";
-  if (item.toolFamily !== "mcp") return null;
-  const server = item.inputSummary?.split(" / ", 1)[0]?.trim();
+  if (item.toolFamily !== "mcp" && item.toolName !== "mcp_call") return null;
+  const [server, tool] = item.inputSummary?.split(" / ") ?? [];
   if (!server || !/^[a-z0-9_.-]{1,80}$/iu.test(server)) return "MCP";
-  if (/^github$/iu.test(server)) return "GitHub";
+  if (isGithubMcp(server, tool ?? "")) return "GitHub";
   if (/^cloud[-_]environment$/iu.test(server)) return "Cloud Environment";
   return server;
 }

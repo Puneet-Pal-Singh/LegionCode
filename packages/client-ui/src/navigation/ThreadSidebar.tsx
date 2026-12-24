@@ -1,3 +1,4 @@
+import { useSidebarListState, useSidebarSession, type StatusFilter } from "./ThreadSidebarSession.js";
 import { useThreadNavigation } from "./ThreadNavigation.js";
 import { chatKey, useSidebarSections, type CreateSectionChat } from "./useSidebarSections.js";
 import { SidebarDrag, type SidebarSource, type SidebarTarget } from "./SidebarDrag.js";
@@ -8,7 +9,7 @@ import { AccountMenu } from "../account/AccountMenu.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, FolderPlus, ListFilter, MoreHorizontal, Search, Settings, SquarePen } from "lucide-react";
-import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
+import type { HostedSessionPullRequestsResponse, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
 import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
 import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
 import { useThreadSidebarActivity, type SidebarActivitySection } from "./useThreadSidebarActivity.js";
@@ -22,7 +23,6 @@ import { setSidebarView, useSidebarView } from "./sidebarViewPreference.js";
 import { WorkspaceSidebarToggle } from "../workspace/WorkspaceSidebarToggle.js";
 
 type WorkspaceSelectionId = string;
-type StatusFilter = ThreadSidebarDisplayStatus | "all";
 
 const VIEW_OPTIONS = [
   { value: "projects", label: "Projects" },
@@ -44,8 +44,6 @@ const ACTIVITY_SECTIONS = [
   { value: "done", label: "Done", empty: "No finished chats to review" },
   { value: "settled", label: "Settled", empty: "No settled chats yet" },
 ] as const;
-
-type ActivityExpansion = Partial<Record<SidebarActivitySection, boolean>>;
 
 export interface ThreadSidebarProps {
   platform?: "web" | "desktop";
@@ -94,7 +92,19 @@ export interface ThreadSidebarProps {
   footer?: ReactNode;
 }
 
-export function ThreadSidebar({
+export function ThreadSidebar(props: ThreadSidebarProps): React.ReactElement {
+  const session = useSidebarSession();
+  return session ? <SidebarContent {...props} session={session} />
+    : <StandaloneSidebar {...props} />;
+}
+
+function StandaloneSidebar(props: ThreadSidebarProps) {
+  const session = useSidebarListState();
+  return <SidebarContent {...props} session={session} />;
+}
+
+function SidebarContent({
+  session,
   platform = "desktop",
   chatLinks,
   model: source,
@@ -132,18 +142,17 @@ export function ThreadSidebar({
     </div>
   ),
   footer,
-}: ThreadSidebarProps): React.ReactElement {
+}: ThreadSidebarProps & { session: ReturnType<typeof useSidebarListState> }): React.ReactElement {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-  const { groupSize, projectOrder, chatOrder, compactRows, confirmArchive, confirmUnpin } = useDevicePreferences();
-  const initialRows = Number(groupSize);
+  const {
+    initialRows, visibleCounts, setVisibleCounts, scroll,
+    statusFilter, setStatusFilter, isPinnedOpen, setIsPinnedOpen,
+    isProjectsOpen, setIsProjectsOpen, isArchivedOpen, setIsArchivedOpen,
+    collapsedWorkspaces, setCollapsedWorkspaces, activityExpansion, setActivityExpansion,
+  } = session;
+  const { projectOrder, chatOrder, compactRows, confirmArchive, confirmUnpin } = useDevicePreferences();
   const [pendingAction, setPendingAction] = useState<ThreadSidebarGroupProps["pendingAction"]>(null);
   const [previewSelectionId, setPreviewSelectionId] = useState<string | null>(null);
-  const [isPinnedOpen, setIsPinnedOpen] = useState(true);
-  const [isProjectsOpen, setIsProjectsOpen] = useState(true);
-  const [isArchivedOpen, setIsArchivedOpen] = useState(false);
-  const [collapsedWorkspaces, setCollapsedWorkspaces] = useState<ReadonlySet<string>>(() => new Set());
-  const [visibleCounts, setVisibleCounts] = useState<Readonly<Record<string, number>>>({});
   const [focusedIndex, setFocusedIndex] = useState(0);
   const view = useSidebarView();
   const isActivity = view === "activity";
@@ -160,11 +169,10 @@ export function ThreadSidebar({
   });
   const activityId = useId();
   const activitySectionRefs = useRef(new Map<SidebarActivitySection, HTMLButtonElement>());
-  const [activityExpansion, setActivityExpansion] = useState<ActivityExpansion>({});
   const projectRefs = useRef(new Map<string, HTMLButtonElement>());
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const rowRefs = useRef(new Map<string, HTMLButtonElement>());
-  const activityReady = model.status === "ready" || model.status === "empty";
+  const listReady = model.status === "ready" || model.status === "empty";
   const visiblePreviewSelectionId = visible ? previewSelectionId : null;
 
   useEffect(() => {
@@ -189,10 +197,12 @@ export function ThreadSidebar({
     return () => document.removeEventListener("keydown", shortcut);
   }, [visible]);
 
-  useEffect(() => setVisibleCounts({}), [initialRows]);
-
-  const layout = useSidebarSections(visible);
+  const layout = useSidebarSections(visible, session);
   const nav = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (!visible || !listReady || !nav.current) return;
+    nav.current.scrollTop = scroll.current[view];
+  }, [listReady, scroll, view, visible]);
   const [draggingChat, setDraggingChat] = useState(false);
   const chatSection = (item: ThreadSidebarItem) => layout.get(chatKey(item))?.section;
   const projects = useMemo(
@@ -684,7 +694,9 @@ export function ThreadSidebar({
           dismiss={() => { setIsSearchOpen(false); searchButtonRef.current?.focus(); }} />
       )}
 
-      <nav ref={nav} className="sidebar-scroll-region flex-1 overflow-y-auto px-3 pb-3 pt-2" aria-label="Threads">
+      <nav ref={nav} onScroll={({ currentTarget }) => {
+        if (visible && listReady && currentTarget.clientHeight) scroll.current[view] = currentTarget.scrollTop;
+      }} className="sidebar-scroll-region flex-1 overflow-y-auto px-3 pb-3 pt-2" aria-label="Threads">
         {model.status === "loading" ? <p className="px-2 py-3 text-xs text-zinc-500" role="status">Loading threads…</p> : null}
         {model.status === "error" ? <p className="px-2 py-3 text-xs text-red-300" role="alert">{model.error || "Could not load threads."}</p> : null}
         {isActivity ? (
@@ -773,7 +785,7 @@ export function ThreadSidebar({
                           }))}
                         />
                       </div>
-                    ) : section.expanded && activityReady ? (
+                    ) : section.expanded && listReady ? (
                       <p className="px-2 py-2 text-xs text-zinc-500">{section.value === "settled" && !onActivityReview
                           ? "Settle chats in a Local workspace."
                           : section.empty}</p>
