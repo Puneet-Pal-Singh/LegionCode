@@ -6,7 +6,7 @@ export function SummaryChats({ close }: { close: () => void }) {
   const { workspace, groups, tasks } = useTaskDirectory();
   if (!workspace || !tasks.length) return null;
   const counts = groups.map(({ name, rows }) =>
-    rows.length + " " + (name === "Needs attention" ? "need attention" : name.toLowerCase())).join(" · ");
+    rows.length + " " + (name === "Needs attention" && rows.length > 1 ? "need attention" : name.toLowerCase())).join(" · ");
   return <section aria-label="Subagents">
     <SectionHeading>Subagents</SectionHeading>
     <button type="button" aria-label={"Open subagents · " + counts}

@@ -14,6 +14,7 @@ export interface Task {
   preview?: string;
   agent?: Subagent;
   open?: () => void;
+  answerKey?: string;
   readAnswer?: LocalChildLink["readAnswer"];
 }
 

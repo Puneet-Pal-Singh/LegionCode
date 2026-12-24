@@ -32,7 +32,9 @@ function Replies({ agent }: { agent: Subagent }) {
 function ChildReply({ task }: { task: Task }) {
   const [text, setText] = useState<string>();
   const [failed, setFailed] = useState(false);
-  const read = task.readAnswer;
+  // The key binds the reader to a single grant and terminal turn. Parent
+  // renders recreate callbacks and must not cancel a pending history read.
+  const [read] = useState(() => task.readAnswer);
   useEffect(() => {
     if (!read) return;
     const controller = new AbortController();
@@ -132,7 +134,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         </div>}
       </header>
       {current.agent ? <Replies key={current.id} agent={current.agent} /> :
-        <ChildReply key={current.id + current.updatedAt} task={current} />}
+        <ChildReply key={JSON.stringify([current.id, current.answerKey])} task={current} />}
     </section>
   );
 }

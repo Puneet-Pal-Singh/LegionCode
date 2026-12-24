@@ -59,6 +59,7 @@ export function useLocalChildren(thread: ThreadId | null, history?: {
       return reply?.parts.flatMap(part => part.kind === "text" && part.text ? [part.text] : []).join("\n");
     } : undefined;
     return [{ id, title: item.title, updatedAt: item.updatedAt, readAnswer,
+      answerKey: readAnswer && JSON.stringify([history?.grantedAt, child?.lastTerminalTurnId]),
       status: item.activityRun?.needsInput ? "waiting_for_input" : item.displayStatus,
       open: () => open("local", { kind: "thread", id }) }];
   });
