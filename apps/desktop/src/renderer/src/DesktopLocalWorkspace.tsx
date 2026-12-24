@@ -1054,7 +1054,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   };
 
   const summaryHost = useDesktopWorkerHost("local", workspace?.workspaceId ?? null, selectedThread?.id ?? null, active);
-  const localChildren = useLocalChildren(selectedThread?.id ?? null);
+  const localChildren = useLocalChildren(active ? selectedThread?.id ?? null : null,
+    active && appServerClient && selectedThread && workspace?.readiness === "ready" &&
+      selectedThread.workspaceId === workspace.workspaceId
+      ? { client: appServerClient, parent: selectedThread, threads, grantedAt: workspace.grantedAt } : undefined);
   const environmentSummary = (onOpenChanges: () => void) => {
     if (!active || !sdkReady || !selectedThread ||
         !(confirmedSummaryKey === reviewSourceKey || selectedThread.activeRunId ||
@@ -1103,7 +1106,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       >
         <PreviewComparison.Provider value={previewComparison}>
         <DesktopSavedReads thread={selectedThread ? "local/" + selectedThread.id : undefined} scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
-        <SubagentWorkspace scope={JSON.stringify([active, cloud.accountKey, workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={() => setRightPanelOpen(true)}>
+        <SubagentWorkspace workerHost={summaryHost} localChildren={localChildren} scope={JSON.stringify([active, cloud.accountKey, workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={() => setRightPanelOpen(true)}>
         <WorkspaceFrame
           className="desktop-workspace-frame"
           sidebarOpen={active && sidebarOpen}

@@ -77,6 +77,8 @@ export interface LocalChildLink {
   id: string;
   title: string;
   status: string;
+  updatedAt: string;
+  readAnswer?: (signal: AbortSignal) => Promise<string | undefined>;
   open: () => void;
 }
 
