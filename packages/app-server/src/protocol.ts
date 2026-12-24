@@ -323,12 +323,26 @@ const WorkspaceGrantSourceSchema = z.union([
   z.object({ path: z.string().min(1).max(4_096) }).strict(),
 ]);
 
+const LocalChildRequestSchema = z.object({
+  parentThreadId: ThreadIdSchema,
+  requestId: z.string().uuid(),
+}).strict();
+export type LocalChildRequest = z.infer<typeof LocalChildRequestSchema>;
+
+// Disjoint from randomly assigned root IDs. The same request always addresses
+// one creation stream, including after a lost response or a host restart.
+export function localChildThreadId(child: LocalChildRequest) {
+  return ThreadIdSchema.parse(`thr_child_${child.requestId.toLowerCase()}`);
+}
+
 export const ThreadCreateParamsSchema = z
   .object({
     title: z.string().trim().min(1).max(80).optional(),
     expectedWorkspace: LocalWorkspaceGrantSchema.pick({ workspaceId: true, grantedAt: true }).strict().optional(),
+    child: LocalChildRequestSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(request => !request.child || request.expectedWorkspace, "Local children require a workspace grant");
 export const ThreadRenameParamsSchema = z
   .object({ threadId: ThreadIdSchema, title: z.string().trim().min(1).max(80) })
   .strict();

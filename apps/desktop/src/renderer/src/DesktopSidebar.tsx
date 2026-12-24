@@ -69,8 +69,18 @@ export function DesktopSidebar({
         repositories.set(workspace.workspaceId, workspace.githubRepository);
       else repositories.delete(workspace.workspaceId);
     }
+    const byId = new Map(threads.map(thread => [thread.id, thread]));
+    const localParents = new Map<string, string>();
+    for (const child of threads) {
+      const parent = child.parentThreadId && byId.get(child.parentThreadId);
+      if (parent && !parent.parentThreadId && parent.userId === child.userId &&
+          parent.workspaceId === child.workspaceId && parent.status === "active" && child.status === "active") {
+        localParents.set(child.id, parent.id);
+      }
+    }
     return {
       repositories,
+      localParents,
       selectedWorkspace: workspace?.workspaceId ?? null,
       state: { status: loadState },
       workspaces: [
