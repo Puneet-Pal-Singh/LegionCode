@@ -149,6 +149,8 @@ export {
   ReplayLifecycleEventsRequestSchema,
   ReplayLifecycleEventsResponseSchema,
   NativeExecutionRecoveryProjectionSchema,
+  RuntimeDiagnosticSchema,
+  type RuntimeDiagnostic,
   SubmitLifecycleApprovalRequestSchema,
   type FollowLifecycleRequest,
   type GetTurnDiffRequest,

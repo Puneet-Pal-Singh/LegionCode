@@ -58,6 +58,8 @@ export type ReadLifecycleEventChunkResponse = z.infer<typeof ReadLifecycleEventC
 export const ReplayLifecycleEventsRequestSchema = z.object({
   turnId: TurnIdSchema,
   afterSequence: EventSequenceSchema.nullable().optional(),
+  /** Opt in to bounded runtime failure metadata. Never changes execution. */
+  includeDiagnostics: z.literal(true).optional(),
   /** Hold only an empty live tail for a bounded server-side wait. */
   waitForChange: z.literal(true).optional(),
   limit: z.number().int().min(1).max(MAX_LIFECYCLE_REPLAY_LIMIT).optional(),
@@ -74,18 +76,30 @@ export const NativeExecutionRecoveryProjectionSchema = z.object({
 }).strict();
 export type NativeExecutionRecoveryProjection = z.infer<typeof NativeExecutionRecoveryProjectionSchema>;
 
+export const RuntimeDiagnosticSchema = z.object({
+  turnId: TurnIdSchema,
+  runAttemptId: RunAttemptIdSchema,
+  at: z.string().datetime(),
+  phase: z.enum(["startup", "runtime", "reconciliation"]),
+  cause: z.enum(["owner_missing", "connection_lost", "storage_connection", "storage_conflict", "subrequest_limit",
+    "runtime_reset", "timeout", "lifecycle_settlement", "execution_exception"]),
+}).strict();
+export type RuntimeDiagnostic = z.infer<typeof RuntimeDiagnosticSchema>;
+
 export const ReplayLifecycleEventsResponseSchema = z.object({
   events: z.array(LifecycleEventSchema),
   nextSequence: EventSequenceSchema.nullable(),
   recovery: NativeExecutionRecoveryProjectionSchema.optional(),
+  diagnostic: RuntimeDiagnosticSchema.optional(),
 }).strict();
 export interface ReplayLifecycleEventsResponse {
   readonly events: readonly LifecycleEvent[];
   readonly nextSequence: EventSequence | null;
   readonly recovery?: NativeExecutionRecoveryProjection;
+  readonly diagnostic?: RuntimeDiagnostic;
 }
 
-export const FollowLifecycleRequestSchema = ReplayLifecycleEventsRequestSchema.omit({ limit: true, backend: true, waitForChange: true })
+export const FollowLifecycleRequestSchema = ReplayLifecycleEventsRequestSchema.omit({ limit: true, backend: true, waitForChange: true, includeDiagnostics: true })
   .extend({ replayLimit: z.number().int().min(1).max(MAX_LIFECYCLE_REPLAY_LIMIT).optional() })
   .strict();
 export type FollowLifecycleRequest = z.infer<typeof FollowLifecycleRequestSchema>;

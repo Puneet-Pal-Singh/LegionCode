@@ -22,6 +22,8 @@ import {
   createRunAttemptId,
   EventSequenceSchema,
   RunAttemptIdSchema,
+  RuntimeDiagnosticSchema,
+  type RuntimeDiagnostic,
   ThreadIdSchema,
   type LifecycleEvent,
   RunIdSchema,
@@ -71,6 +73,7 @@ import {
   sanitizeUnknownError,
 } from "../core/security/LogSanitizer";
 import { buildRunEngineRuntimeDebugPayload } from "../core/observability/runtime";
+import { runtimeFailureCause } from "./RuntimeDiagnostic";
 import { formatDiagnosticLogLine } from "../lib/diagnostic-log";
 import { parseTraceparent } from "@repo/observability";
 import { reportBrainError } from "../core/observability/BrainErrorReporter";
@@ -262,6 +265,20 @@ export class RunEngineRequestHandler {
       dependencies.threadInputRegistry ?? new InMemoryRunThreadInputRegistry();
   }
 
+  private async recordRuntimeFailure(identity: Pick<TurnRuntimeIdentity, "turnId" | "runAttemptId">,
+    phase: RuntimeDiagnostic["phase"], cause: RuntimeDiagnostic["cause"]) {
+    if (this.env.ENVIRONMENT !== "development") return;
+    const { turnId, runAttemptId } = identity;
+    const diagnostic: RuntimeDiagnostic = { turnId, runAttemptId, at: new Date().toISOString(), phase, cause };
+    try {
+      // A separate key leaves the ownership record and old readers unchanged.
+      await this.ctx.storage.put("failure:" + turnId, diagnostic);
+      console.warn(formatDiagnosticLogLine("run/runtime", "execution-failed", diagnostic));
+    } catch {
+      console.warn("[run/runtime] Failed to record execution diagnostic");
+    }
+  }
+
   /** Same-DO wake reconciles only the recorded PG claim; it never resumes work. */
   async reconcileRuntimeClaims(): Promise<void> {
     await this.ensureTurnToRunMapLoaded();
@@ -279,7 +296,9 @@ export class RunEngineRequestHandler {
         // Provider/tool/lease obligations remain unknown and unreleased.
         const fenced = await withTurnAdmissionRepository(this.env, repository =>
           repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
-        if (!fenced || !identity.preparing) return;
+        if (!fenced) return;
+        await this.recordRuntimeFailure(identity, "reconciliation", "owner_missing");
+        if (!identity.preparing) return;
         // Only new attempts carry this durable pre-runtime marker. Older
         // claims and any attempt already handed to the runtime stay fenced.
         await settleEmptyRuntimeLifecycle({
@@ -308,6 +327,14 @@ export class RunEngineRequestHandler {
       waitForChange: new URL(request.url).searchParams.get("waitForChange") === "1",
       signal: request.signal,
     });
+    if (this.env.ENVIRONMENT === "development" && new URL(request.url).searchParams.get("diagnostics") === "1") {
+      const identity = this.turnRuntimeIdentities.get(input.value.turnId);
+      const diagnostic = RuntimeDiagnosticSchema.safeParse(await this.ctx.storage.get("failure:" + input.value.turnId));
+      if (identity && diagnostic.success && diagnostic.data.turnId === identity.turnId &&
+          diagnostic.data.runAttemptId === identity.runAttemptId) {
+        return runEngineJsonResponse(request, this.env, { ...replay, diagnostic: diagnostic.data });
+      }
+    }
     return runEngineJsonResponse(request, this.env, replay);
   }
 
@@ -1806,6 +1833,10 @@ export class RunEngineRequestHandler {
         claimId: string;
       } | null;
       if (claimedExecution) {
+        if (payload.identity) {
+          await this.recordRuntimeFailure(payload.identity, startupPhase === "runtime" ? "runtime" : "startup",
+            runtimeFailureCause(error));
+        }
         // Keep upstream prose, repository data and credential bindings out of diagnostics.
         if (this.env.ENVIRONMENT === "development" && startupPhase !== "runtime") {
           console.warn(formatDiagnosticLogLine("run/runtime", "startup-failed", {
@@ -1872,10 +1903,9 @@ export class RunEngineRequestHandler {
             );
           }
         } catch (recoveryError) {
-          console.error(
-            "Failed to settle an owned execution claim",
-            recoveryError,
-          );
+          console.error(formatDiagnosticLogLine("run/runtime", "claim-settlement-failed", {
+            turnId: claimedExecution.turnId, cause: runtimeFailureCause(recoveryError),
+          }));
         }
       }
       if (domainError) {

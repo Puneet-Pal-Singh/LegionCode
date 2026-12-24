@@ -13,12 +13,18 @@ export async function diagnose(client: AppServerClient, scope: ConversationScope
   let previous = 0;
   let status = "no_events";
   let recovery = false;
+  let diagnostic: import("@repo/platform-protocol").RuntimeDiagnostic | undefined;
   let summary = false;
   const calls = { started: 0, completed: 0, failed: 0, interrupted: 0, declined: 0 };
   for (;;) {
     const page = acceptLifecycleReplayPage(await client.replayLifecycleEvents({
-      turnId, afterSequence: ordering.lastSequence, limit: 100,
+      turnId, afterSequence: ordering.lastSequence, limit: 100, includeDiagnostics: true,
     }, { signal }), ordering);
+    if (page.diagnostic) {
+      if (page.diagnostic.turnId !== turnId || page.diagnostic.runAttemptId !== scope.runAttemptId)
+        throw new CloudCliError("Diagnostic scope mismatch.");
+      diagnostic = page.diagnostic;
+    }
     if (page.recovery) {
       if (!sameConversationScope(page.recovery, scope)) throw new CloudCliError("Recovery scope mismatch.");
       recovery = true;
@@ -50,6 +56,10 @@ export async function diagnose(client: AppServerClient, scope: ConversationScope
       ].filter(Boolean).join(" "));
     }
     if (page.nextSequence === null) break;
+  }
+  if (diagnostic) {
+    const { at, phase, cause } = diagnostic;
+    console.log(json ? JSON.stringify({ type: "runtime_diagnostic", at, phase, cause }) : [at, phase, cause].join(" "));
   }
   const terminal = ["turn.completed", "turn.failed", "turn.interrupted"].includes(status);
   const result = { type: "diagnosis", events: ordering.lastSequence, last: status, calls,
