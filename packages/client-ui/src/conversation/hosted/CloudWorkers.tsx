@@ -47,7 +47,7 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
     const element = dialog.current;
     if (!open || !element) return;
     element.showModal();
-    element.querySelector("textarea:enabled")?.focus();
+    element.querySelector<HTMLTextAreaElement>("textarea:enabled")?.focus();
     return () => element.close();
   }, [open]);
   const [project, setProject] = useState<HostedWorkspaceConfiguration>();
