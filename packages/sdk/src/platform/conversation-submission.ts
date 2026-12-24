@@ -1,3 +1,4 @@
+import { awaitSubmissionStep } from "./hosted-conversation-submission.js";
 import { ConversationScopeHttpError } from "./conversation-scope-error.js";
 import { sameConversationScope, type ConversationScope } from "./conversation-scope.js";
 import {
@@ -99,7 +100,7 @@ export async function submitConversationMessage<TConfig>(
   const attempt = acquired.attempt;
   try {
     input.onAttemptAcquired(attempt);
-    const providerConfig = await input.resolveProviderConfig();
+    const providerConfig = await awaitSubmissionStep(attempt, input.resolveProviderConfig);
     if (!providerConfig) {
       if (!input.isInvocationActive()) {
         finishSubmissionAttempt(attempt, { status: "inactive" });
@@ -121,7 +122,7 @@ export async function submitConversationMessage<TConfig>(
       return outcome;
     }
 
-    const requestScope = attempt.scope ?? (await input.reserveScope(attempt));
+    const requestScope = attempt.scope ?? await awaitSubmissionStep(attempt, () => input.reserveScope(attempt));
     if (requestScope.sessionId !== attempt.sessionId || requestScope.runId !== attempt.originalRunId) {
       throw new Error("The turn reservation belongs to another conversation.");
     }
