@@ -57,7 +57,19 @@ const HostedSessionTerminalTurnSchema = z.object({
   finishedAt: z.string().datetime(),
   outcome: z.enum(["completed", "failed", "stopped"]),
 }).strict();
+// This is a selection, never checkout authority. Brain verifies every repository
+// and resolves the actual commit before persisting a new hosted conversation.
+const CloudDestinationSchema = z.object({
+  repositoryId: z.string().regex(/^[1-9][0-9]{0,19}$/),
+  branch: z.string().min(1).max(255).regex(/^[^\s\x00-\x1f\x7f]+$/),
+  revision: z.string().uuid().nullable(),
+  environmentId: z.string().uuid().nullable(),
+  snapshotId: z.string().uuid().nullable(),
+}).strict().refine(value => (value.environmentId === null) === (value.snapshotId === null),
+  "A published environment requires its exact snapshot");
+
 export const HostedSessionCreateRequestSchema = z.object({
+  destination: CloudDestinationSchema.optional(),
   sessionId: z.string().uuid(),
   runId: RunIdSchema.optional(),
   workspaceId: z.string().uuid().optional(),

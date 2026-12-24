@@ -466,3 +466,5 @@ export {
   createHookDefinitionsClient, HookDefinitionsClientError, type HookDefinitionsClient,
 } from "./platform/hook-definitions.js";
 export type { WorkflowDelegation } from "./workflow/delegations.js";
+
+export { cloudDestination, isCloudDestinationError } from "./platform/cloud-destination.js";
