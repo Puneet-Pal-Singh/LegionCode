@@ -17,7 +17,7 @@ export interface LocalPeer {
   sourceId: string;
   list: () => Promise<Array<{ id: string; title: string; busy: boolean }>>;
   read: (id: string) => Promise<Array<{ role: string; text: string }>>;
-  send: (id: string, text: string, requestId: string) => Promise<void>;
+  send: (id: string, text: string, requestId: string, signal?: AbortSignal) => Promise<void>;
   open: (id: string) => void;
 }
 

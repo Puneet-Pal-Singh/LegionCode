@@ -6,9 +6,11 @@ import { cn } from "../../classnames.js";
 import { ICON_BUTTON, PRIMARY_BUTTON, REQUEST_PANEL, SECONDARY_BUTTON } from "./approvalStyles.js";
 
 import { CloudWorkerHost, DispatchReview } from "../hosted/CloudWorkers.js";
-import type { CloudHost } from "../hosted/cloudDispatch.js";
+import { ChatExchangeRequest } from "../hosted/ChatExchangeRequest.js";
+import type { CloudHost, LocalPeer } from "../hosted/cloudDispatch.js";
 
 interface Props {
+  localPeer?: LocalPeer;
   workerHost?: CloudHost | null;
   client: Pick<AppServerClient, "submitUserInputResponse">;
   projection: LifecycleProjection | null | undefined;
@@ -26,11 +28,15 @@ export function hasPendingQuestion(projection: Props["projection"]): boolean {
   return Boolean(pendingQuestion(projection));
 }
 
-export function QuestionDock({ projection, client, canRespond, onStop, workerHost }: Props) {
+export function QuestionDock({ projection, client, canRespond, onStop, workerHost, localPeer }: Props) {
   const context = useContext(CloudWorkerHost);
   const pending = pendingQuestion(projection);
   const request = pending?.request;
   if (!projection || !pending || !request?.form) return null;
+  if (request.form.chatExchange) return <ChatExchangeRequest
+    key={JSON.stringify([projection.turnId, pending.itemId, request.requestId, workerHost?.source, localPeer?.sourceId])}
+    client={client} projection={projection} host={workerHost ?? context} peer={localPeer} itemId={pending.itemId}
+    exchange={request.form.chatExchange} requestId={request.requestId} canRespond={canRespond} />;
   if (request.form.cloudAssignments) return <CloudQuestion
     key={JSON.stringify([projection.turnId, projection.runtimeAttempt, pending.itemId, request.requestId])}
     client={client} projection={projection} workerHost={workerHost ?? context} itemId={pending.itemId}

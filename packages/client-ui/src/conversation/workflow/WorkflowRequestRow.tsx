@@ -25,6 +25,16 @@ export function WorkflowRequestRow({
   const Icon = approval ? Hand : MessageCircle;
   const request = item.request;
   const count = request?.questions.length;
+  const exchange = request?.form?.chatExchange;
+  if (exchange) {
+    const done = request.state === "answered";
+    const action = { read_chat: "Read chat", send_message_to_chat: "Message to chat", wait_for_chat: "Wait for chat" }[exchange.action];
+    return <details className="min-w-0 px-1 py-1 text-sm text-zinc-400">
+      <summary className="cursor-pointer truncate">{action} · {exchange.target}{done ? "" : " · " + request.state}</summary>
+      {exchange.message && <p className="p-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{exchange.message}</p>}
+      {done && <p className="max-h-48 overflow-auto p-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{request.answers.map(a => a.value).join(" ")}</p>}
+    </details>;
+  }
   const label = approval
     ? request && request.state !== "pending" ? REQUEST_STATE_LABELS[request.state] + " permission request" : "Requested permission"
     : count

@@ -1,0 +1,54 @@
+import { useEffect, useRef, useState } from "react";
+import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
+import type { ItemId, UserInputRequest } from "@repo/platform-protocol";
+import type { CloudHost, LocalPeer } from "./cloudDispatch.js";
+import { exchangeChat } from "./chatExchange.js";
+
+// Persist the request and its receipt in the initiating turn. Replay of a
+// settled item never mounts a sender. A reconnect reuses the same message ID.
+export function ChatExchangeRequest(props: {
+  host: CloudHost | null; peer?: LocalPeer;
+  client: Pick<AppServerClient, "submitUserInputResponse">;
+  projection: LifecycleProjection; requestId: string; itemId: ItemId;
+  exchange: NonNullable<UserInputRequest["chatExchange"]>;
+  canRespond: () => boolean;
+}) {
+  const latest = useRef(props);
+  latest.current = props;
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const reply = useRef<string>();
+  const { projection, requestId, itemId, exchange } = props;
+  const { turnId, runtimeAttempt } = projection;
+  const identity = JSON.stringify([turnId, runtimeAttempt?.runAttemptId, requestId, itemId]);
+  const ready = props.canRespond();
+  useEffect(() => {
+    if (!ready) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const current = latest.current;
+    const active = () => !signal.aborted && latest.current.canRespond() &&
+      latest.current.host?.owner === current.host?.owner && latest.current.host?.source.id === current.host?.source.id &&
+      latest.current.peer?.sourceId === current.peer?.sourceId;
+    async function run() {
+      if (!active()) return;
+      reply.current ??= await exchangeChat(current.host, current.peer, current.exchange, identity, signal, active)
+        .catch(() => "Chat operation unconfirmed. Check the destination and permissions. Do not resend automatically.");
+      if (!active()) return;
+      const event = await current.client.submitUserInputResponse({
+        turnId, requestId, respondedBy: null, response: { answers: { chatExchange: { answers: [reply.current] } } },
+      });
+      if (event.type !== "user_input.responded" || event.turnId !== turnId ||
+          event.requestId !== requestId || event.itemId !== itemId ||
+          (runtimeAttempt && (event.threadId !== runtimeAttempt.threadId || event.runAttemptId !== runtimeAttempt.runAttemptId)))
+        throw new Error("Unconfirmed chat reply");
+    }
+    void run().catch(() => { if (active()) setError(true); });
+    return () => controller.abort();
+  }, [identity, ready, retry, turnId, requestId, itemId, runtimeAttempt?.threadId, runtimeAttempt?.runAttemptId]);
+  const label = { read_chat: "Reading", wait_for_chat: "Waiting for", send_message_to_chat: "Messaging" }[exchange.action];
+  return <div className="px-3 py-1 text-sm text-zinc-400" role="status">
+    {error ? <button type="button" onClick={() => { setError(false); setRetry(n => n + 1); }}>Retry returning the saved result</button>
+      : label + " " + exchange.target + "…"}
+  </div>;
+}

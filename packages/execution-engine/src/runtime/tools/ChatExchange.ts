@@ -13,7 +13,7 @@ const operations = {
 
 // Only the current human request can name another chat. Earlier messages,
 // repository text and tool results cannot introduce a new destination.
-export function chatAccess(messages: CoreMessage[]) {
+export function chatAccess(messages: readonly CoreMessage[]) {
   const last = [...messages].reverse().find(m => m.role === "user");
   const raw = typeof last?.content === "string" ? last.content :
     last?.content.flatMap(part => part.type === "text" ? [part.text] : []).join(" ") ?? "";
@@ -36,7 +36,8 @@ export function chatForm(access: ReturnType<typeof chatAccess>, name: string, ar
   const value = operations[action].parameters.safeParse(args);
   if (!value.success) return;
   const to = value.data.target;
-  if (!access.text.toLowerCase().includes(to.toLowerCase())) return;
+  const mentioned = access.text.toLowerCase().includes(to.toLowerCase());
+  if (!mentioned || to.length < 3) return;
   const label = { read_chat: "Read chat", wait_for_chat: "Wait for chat", send_message_to_chat: "Send message to chat" }[action];
   return UserInputRequestSchema.parse({
     prompt: null, chatExchange: { action, ...value.data },
