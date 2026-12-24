@@ -1,5 +1,5 @@
 import { AppServerOperationError } from "@legioncode/app-server/server";
-import { CloudFilesystemSnapshotSchema, type HostedSessionCreateRequest } from "@repo/platform-protocol";
+import { CloudFilesystemSnapshotSchema, type CloudFilesystemSnapshot, type HostedSessionCreateRequest } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
 import { archivePrefix, resolveSecureCloudAuthority } from "../secure-execution/SecureExecutionSessionClient";
 import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFactory";
@@ -39,6 +39,20 @@ export async function pinCloudDestination(env: Env, userId: string, body: Hosted
   });
   if (destination.authority && destination.authority !== authority) throw changed("Cloud execution capabilities changed. Reload the destination.");
   const key = chatSnapshotKey(userId, sessionId);
+  const { owner, name } = configuration.repository;
+  const preflight = async (snapshot: CloudFilesystemSnapshot | null, ref?: string) => {
+    if (snapshot && !await bucket.head(archivePrefix(userId) + snapshot.id + ".tar.zst"))
+      throw changed("The saved checkout is unavailable. Rebuild it or choose another environment.");
+    const repos = snapshot?.repositories ?? [{ id: repositoryId, owner, name }];
+    if (repos[0]?.id !== repositoryId || repos[0].owner !== owner || repos[0].name !== name) throw changed();
+    try {
+      const { repositories } = await authorizeSnapshotRepositories(env, userId, repos, ref);
+      return repositories[0];
+    } catch (error) {
+      if (!(error instanceof AppServerOperationError)) throw error;
+      throw new AppServerOperationError(error.statusCode, error.code, error.message, "CLOUD_DESTINATION_ACCESS", error.retryable);
+    }
+  };
   const matchesPin = async () => {
     const object = await bucket.get(key);
     if (!object) return false;
@@ -46,11 +60,13 @@ export async function pinCloudDestination(env: Env, userId: string, body: Hosted
     if (pin?.authority && pin.authority !== authority) throw changed("This checkout requires its original execution policy.");
     const snapshot = CloudFilesystemSnapshotSchema.nullable().parse(await object.json());
     // Setup has its own previously verified, clean checkout. Never replace it with a project default.
-    if (draft && pin?.setupEnvironmentId && snapshot?.repositories[0]?.id === repositoryId &&
-        (!pin.branch || pin.branch === encodeURIComponent(branch))) return true;
-    if (pin?.workspaceId !== workspaceId || pin.repositoryId !== repositoryId || pin.branch !== encodeURIComponent(branch) ||
-        (pin.environmentId ?? null) !== environmentId || (snapshot?.id ?? null) !== snapshotId)
+    const setup = draft && pin?.setupEnvironmentId && snapshot?.repositories[0]?.id === repositoryId &&
+      (!pin.branch || pin.branch === encodeURIComponent(branch));
+    if (!setup && (pin?.workspaceId !== workspaceId || pin.repositoryId !== repositoryId || pin.branch !== encodeURIComponent(branch) ||
+        (pin.environmentId ?? null) !== environmentId || (snapshot?.id ?? null) !== snapshotId))
       throw changed("This chat already has a different checkout. Start a new chat to change it.");
+    // Recheck permissions on retry without resolving a newer branch tip.
+    await preflight(snapshot);
     return true;
   };
   if (await matchesPin()) return;
@@ -62,17 +78,7 @@ export async function pinCloudDestination(env: Env, userId: string, body: Hosted
   const snapshot = entry?.snapshot ?? null;
   if (environmentId && (!entry?.published || snapshot?.id !== snapshotId || snapshot.repositories[0]?.id !== repositoryId))
     throw changed("Rebuild and publish the selected environment for this repository.");
-  if (snapshot && !await bucket.head(archivePrefix(userId) + snapshot.id + ".tar.zst"))
-    throw changed("The published checkout is unavailable. Rebuild it or choose another environment.");
-
-  const { owner, name } = configuration.repository;
-  const repos = snapshot?.repositories ?? [{ id: repositoryId, owner, name }];
-  if (repos[0]?.owner !== owner || repos[0].name !== name) throw changed();
-  const { repositories } = await authorizeSnapshotRepositories(env, userId, repos, branch).catch((error: unknown) => {
-    if (!(error instanceof AppServerOperationError)) throw error;
-    throw new AppServerOperationError(error.statusCode, error.code, error.message, "CLOUD_DESTINATION_ACCESS", error.retryable);
-  });
-  const primary = repositories[0];
+  const primary = await preflight(snapshot, branch);
   if (!primary || snapshot && (primary.commit !== snapshot.repositories[0]?.commit || primary.tree !== snapshot.repositories[0]?.tree))
     throw changed("The selected branch differs from the published checkout. Rebuild it or select the default environment.");
 

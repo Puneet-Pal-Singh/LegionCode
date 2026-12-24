@@ -223,7 +223,8 @@ async function updateConfiguration(
       }
       try {
         const catalog = await changeCloudEnvironment(env, userId, auth.client, params.patch.environmentChange, savedProviderRepoId, toConfigurationView(current).selectedBranch);
-        return { ...toConfigurationView(current), catalog };
+        const checkoutAuthority = await resolveSecureCloudAuthority(env).catch(() => null);
+        return { ...toConfigurationView(current), catalog, checkoutAuthority };
       } catch (error) {
         if (error instanceof GitHubAPIError) throw mapWorkspaceGitHubValidationError(error);
         throw error;
