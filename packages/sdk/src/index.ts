@@ -363,6 +363,7 @@ export {
   type ActiveWorkflowTraceProjection,
   type ToolActivitySegment,
 } from "./workflow/tool-activity-grouping.js";
+export { sidebarChatParents, sidebarChatTree, type SidebarChatBranch } from "./navigation/sidebar-chat-tree.js";
 export {
   projectSidebarTerminalTurn,
   projectThreadSidebar,
