@@ -6,6 +6,15 @@ import { CloudDestinationSchema, HostedWorkspaceRepositorySchema } from "./hoste
 
 // Hosted records use persisted session UUIDs, independent of local Thread IDs.
 export const HostedSessionParamsSchema = z.object({ sessionId: z.string().uuid() }).strict();
+
+// This reserved namespace can only narrow a turn to an answer without tools.
+// A local sender uses the recipient's ID and must match its local dispatch.
+export function cloudReportSender(clientMessageId: string): string | null {
+  if (!clientMessageId.startsWith("agent-report-")) return null;
+  const match = /^agent-report-(.{36})-[a-f0-9]{12}$/u.exec(clientMessageId);
+  return HostedSessionParamsSchema.shape.sessionId.parse(match?.[1]);
+}
+
 export const HostedSessionWorkspaceContextRequestSchema = HostedSessionParamsSchema.extend({
   runId: RunIdSchema.optional(),
 }).strict();

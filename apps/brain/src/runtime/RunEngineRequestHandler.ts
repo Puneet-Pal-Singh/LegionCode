@@ -1557,7 +1557,7 @@ export class RunEngineRequestHandler {
           throw new DOMException("Run cancelled before Native checkout reservation", "AbortError");
         };
         startupPhase = "workspace-scope";
-        const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, nativeCredentials,
+        const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, claimedAdmission, nativeCredentials,
           receipt => { preparationCleanup = receipt; }, assertCanStartCheckout, attemptController.signal,
           phase => { startupPhase = phase; });
         const taskCheckoutLifecycle = resources.checkoutLifecycle;
