@@ -94,6 +94,34 @@
   --valley: #141f40;
   --forest: #0b1125;
 }
+.cloud-field {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  background: #151518;
+  border: 1px solid #ffffff17;
+  border-radius: 0.625rem;
+}
+.cloud-typing,
+.cloud-running {
+  visibility: hidden;
+}
+.cloud-window {
+  container-type: inline-size;
+}
+@container (width < 22rem) {
+  .cloud-view {
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+  .cloud-field {
+    padding-inline: 0.5rem;
+  }
+  .cloud-field code {
+    font-size: clamp(0.5625rem, 3.25cqw, 0.6875rem);
+  }
+}
 .cloud-night {
   opacity: 0;
   translate: 0 30px;
@@ -129,10 +157,94 @@
       opacity 580ms,
       fill 660ms;
   }
-  .cloud-view {
-    animation: show-cloud-view 280ms ease-out;
+  .cloud-window[data-playing] {
+    .cloud-view {
+      animation: show-cloud-view 360ms ease-out;
+    }
+    .cloud-response,
+    .cloud-step,
+    .cloud-sandbox,
+    .cloud-saved,
+    .cloud-done {
+      animation: cloud-arrive 360ms ease-out backwards;
+    }
+    .cloud-step:nth-child(2) {
+      animation-delay: 140ms;
+    }
+    .cloud-step:nth-child(3) {
+      animation-delay: 620ms;
+    }
+    .cloud-step:nth-child(4) {
+      animation-delay: 1350ms;
+    }
+    .cloud-typing {
+      letter-spacing: 0.2em;
+      visibility: visible;
+      animation: cloud-think 740ms 350ms both;
+    }
+    .cloud-response {
+      animation-delay: 1.1s;
+    }
+    .cloud-step.cloud-command {
+      animation-delay: 1.65s;
+    }
+    .cloud-sandbox {
+      animation-delay: 420ms;
+      --finish: 2.4s;
+    }
+    .cloud-sandbox:last-child {
+      animation-delay: 560ms;
+      --finish: 1.8s;
+    }
+    .cloud-running {
+      visibility: visible;
+      animation: cloud-depart 150ms var(--finish) forwards;
+    }
+    .cloud-done {
+      animation-delay: calc(var(--finish) + 150ms);
+    }
+    .cloud-script {
+      animation: cloud-type 680ms steps(30) 740ms backwards;
+    }
+    .cloud-saved {
+      animation-delay: 1.95s;
+    }
   }
-  .cloud-fork path {
+  @keyframes cloud-think {
+    0%,
+    100% {
+      opacity: 0;
+    }
+    25%,
+    75% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.4;
+    }
+  }
+  @keyframes cloud-arrive {
+    from {
+      opacity: 0;
+      visibility: hidden;
+      translate: 0 8px;
+    }
+  }
+  @keyframes cloud-depart {
+    to {
+      opacity: 0;
+      visibility: hidden;
+    }
+  }
+  @keyframes cloud-type {
+    from {
+      clip-path: inset(0 100% 0 0);
+    }
+    to {
+      clip-path: inset(0);
+    }
+  }
+  .cloud-window[data-playing] .cloud-fork path {
     stroke-dasharray: 1;
     animation: fork-sandbox 520ms ease-out both;
   }
@@ -150,28 +262,16 @@
 }
 
 @media (width < 40rem), (height < 49rem), (width < 64rem) and (height < 59rem) {
-  .cloud-stage .cloud-landscape {
+  .cloud-landscape {
     padding-top: clamp(5.25rem, 15vw, 7rem);
     min-height: 0;
   }
   .cloud-view {
-    min-height: 14.5rem;
+    min-height: 16.5rem;
+    gap: 0.75rem;
     padding: 0.75rem;
-  }
-  .cloud-view > p {
-    margin-bottom: 0.5rem;
-  }
-  .cloud-row {
-    padding-block: 0.5rem;
-    gap: 0.5rem;
-  }
-  .cloud-sandboxes {
-    margin-top: 0.5rem;
   }
   .cloud-fork {
     height: 2rem;
-  }
-  .cloud-sandboxes > div:last-child > div {
-    padding: 0.5rem;
   }
 }

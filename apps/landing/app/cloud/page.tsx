@@ -2,7 +2,7 @@ import { site } from "@/lib/site";
 import { ArrowUpRight } from "lucide-react";
 import Header from "@/components/layout/header";
 import Footer from "@/components/layout/footer";
-import { CloudWindow } from "@/components/features/cloud-section";
+import { CloudWindow } from "@/components/features/cloud-window";
 import WaitlistForm from "@/components/cloud/waitlist-form";
 
 export default function CloudPage() {

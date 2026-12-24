@@ -53,9 +53,10 @@ export function useCloudTour(count: number) {
       // Sticky positioning is constrained by the content box, excluding padding.
       container.style.height = pin ? height + distance + "px" : "";
       content.style.top = pin ? top + "px" : "";
-      // Short screens advance as the center of the section crosses the viewport.
+      // When the stage cannot pin, keep the chat until the heading
+      // reaches the nav. Centering a tall stage skips it on #cloud links.
       travel = reduced.matches ? 0 : pin ? distance : space * 0.65;
-      start = pin ? top : center + travel / 2;
+      start = pin ? top : 64 + travel / count;
       onScroll();
     }
 
