@@ -470,3 +470,9 @@ export {
 export type { WorkflowDelegation } from "./workflow/delegations.js";
 
 export { cloudDestination, isCloudDestinationError } from "./platform/cloud-destination.js";
+export {
+  assertHostedWorkspace, assertHostedFirstTurnRepository, assertHostedFirstTurnRepositoryIdentity,
+  hostedConversationIdentity, hostedConversationScope, hostedLifecycleClient, hostedSubmissionClient,
+  HostedFirstTurnRepositoryMismatchError, hostedChatRequest, type HostedNativeConversationBinding,
+  type HostedNativeConversationOptions, type HostedConversationIdentity, type HostedTextDraft,
+} from "./platform/hosted-conversation.js";
