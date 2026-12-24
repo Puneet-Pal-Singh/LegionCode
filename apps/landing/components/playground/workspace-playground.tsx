@@ -9,19 +9,6 @@ import ReviewPanel, { type Panel } from "./review-panel";
 import { tasks, type RunStatus } from "./mock-tasks";
 
 export default function WorkspacePlayground() {
-  const [session, restart] = useState(0);
-  return (
-    <section
-      id="workspace"
-      aria-label="Interactive LegionCode Desktop demo"
-      className="mx-auto max-w-[1760px] scroll-mt-20 px-3 sm:px-8 xl:px-12 2xl:px-16"
-    >
-      <Demo key={session} reset={() => restart(session + 1)} />
-    </section>
-  );
-}
-
-function Demo({ reset }: { reset: () => void }) {
   const [history, setHistory] = useState([0]);
   const [position, setPosition] = useState(0);
   const active = history[position];
@@ -88,17 +75,12 @@ function Demo({ reset }: { reset: () => void }) {
     setRight(true);
     setMobile("Tools");
   }
-  function playExample(index: number) {
-    if (statuses[index] !== "Running") {
-      setStatuses((current) =>
-        current.map((s, i) => (i === index ? tasks[i].initialStatus : s)),
-      );
-    }
-    select(index);
-    document.getElementById("workspace")?.scrollIntoView();
-  }
   return (
-    <>
+    <section
+      id="workspace"
+      aria-label="Interactive LegionCode Desktop demo"
+      className="mx-auto max-w-[1760px] scroll-mt-20 px-3 sm:px-8 xl:px-12 2xl:px-16"
+    >
       <div className="overflow-hidden rounded-2xl border border-white/20 bg-[#0c0c0e] text-[13px] text-zinc-200 [&_button:enabled]:cursor-pointer [&_summary]:list-none [&_summary::-webkit-details-marker]:hidden">
         <div className="flex justify-center gap-1 border-b border-white/10 py-2 lg:hidden">
           {["Projects", "Chat", "Tools"].map((name) => (
@@ -176,32 +158,6 @@ function Demo({ reset }: { reset: () => void }) {
           )}
         </div>
       </div>
-      <div className="mx-auto mt-5 flex flex-wrap items-center justify-center gap-x-5 gap-y-3 text-[13px] text-zinc-400">
-        <span className="text-zinc-500">Interactive demo</span>
-        {tasks.slice(0, 3).map((item, index) => (
-          <button
-            key={item.branch}
-            onClick={() => playExample(index)}
-            className="cursor-pointer hover:text-white aria-pressed:text-white"
-            aria-pressed={index === active}
-          >
-            {index === 0
-              ? "Explore the app"
-              : index === 1
-                ? "Follow a Cloud run"
-                : "Review a command"}
-          </button>
-        ))}
-        <button
-          className="cursor-pointer text-zinc-500 hover:text-white"
-          onClick={() => {
-            reset();
-            document.getElementById("workspace")?.scrollIntoView();
-          }}
-        >
-          Restart demo
-        </button>
-      </div>
-    </>
+    </section>
   );
 }
