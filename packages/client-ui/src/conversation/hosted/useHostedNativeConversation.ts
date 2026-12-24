@@ -9,7 +9,7 @@ import {
   findSubmissionAttempt,
   interruptAndAwaitTerminal,
   mergeLifecycleProjections,
-  readCanonicalTurnId,
+  hasSubmissionReceipt,
   RunIdSchema,
   submitConversationMessage,
   TurnIdSchema,
@@ -40,6 +40,7 @@ import {
   type HostedNativeConversationOptions,
   type HostedNativeDraft,
 } from "./hostedNativeConversation.js";
+import { useHostedSubmissionReceipt } from "./useHostedSubmissionReceipt.js";
 import { useHostedConversationHistory } from "./useHostedConversationHistory.js";
 import { HostedRecoveryObservation } from "./hostedRecoveryObservation.js";
 import { buildChatAppendMessage } from "../chatImageAttachments.js";
@@ -115,6 +116,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   const [delivery, setDelivery] = useState<DeliveryState | null>(null);
   const opening = useOpeningReplay(identity);
   const history = useHostedConversationHistory(identity, opening);
+  const receipt = useHostedSubmissionReceipt(identity.enabled ? JSON.stringify([binding.target, binding.accountId]) : null,
+    identity.sessionId, history.messages);
   const visibleDelivery = identity.enabled && delivery?.identity === identity ? delivery : null;
   // A local reservation bridges admission to saved history. Once that exact
   // source user message is canonical, the server's current scope wins, including
@@ -123,9 +126,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   const deliveredScope = visibleDelivery?.scope;
   const deliveredDraft = visibleDelivery?.optimisticDraft;
   const deliveryAcknowledged = Boolean(deliveredScope && deliveredDraft &&
-    !visibleDelivery.submitting && !visibleDelivery.pendingDraft && history.scope &&
-    history.messages.some((message) => message.role === "user" &&
-      message.id === deliveredDraft.id && readCanonicalTurnId(message) === deliveredScope.turnId));
+    !visibleDelivery.submitting && history.scope &&
+    hasSubmissionReceipt(history.messages, deliveredDraft.id, deliveredScope));
   const scopeCandidate = deliveryAcknowledged ? history.scope : visibleDelivery?.scope ?? history.scope;
   const scope = recoveryObserver.selectScope(identity, scopeCandidate);
   const observeReplay = useCallback((page: ReplayLifecycleEventsResponse) => {
@@ -208,7 +210,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   useEffect(() => {
     if (!deliveryAcknowledged || !visibleDelivery) return;
     setDelivery((previous) => previous === visibleDelivery
-      ? { ...previous, scope: null, optimisticDraft: null, optimisticScope: null } : previous);
+      ? { ...previous, scope: null, optimisticDraft: null, optimisticScope: null, pendingDraft: null,
+          fingerprint: null, error: previous.pendingDraft ? null : previous.error } : previous);
   }, [deliveryAcknowledged, visibleDelivery]);
 
   useEffect(() => {
@@ -294,6 +297,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       } },
         selected, () => { if (active(captured)) live.retry(); });
     };
+    let receiptAttempt: SubmissionAttempt | null = null;
     const operation = submitConversationMessage({
       sessionId: identity.sessionId, runId: identity.runId, runScopeGeneration: binding.generation,
       clientMessageId: draft.id, intentKey, intentFingerprint: fingerprint,
@@ -307,6 +311,8 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       onInactiveScopeAfterProviderResolution: () => undefined,
       isStopPending: () => attempt.current?.owner === captured && attempt.current.attempt.stopRequested,
       onAttemptAcquired: (acquired) => {
+        receiptAttempt = acquired;
+        receipt.slot.remember(acquired, acquired.scope);
         attempt.current = { owner: captured, attempt: acquired };
         updateDelivery(captured, { acceptedScope: null, pendingDraft: frozenDraft, optimisticDraft: frozenDraft, optimisticScope: null, fingerprint, submitting: true, error: null });
       },
@@ -335,6 +341,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
         if (acquired.wireBody) assertHostedFirstTurnRepositoryIdentity(frozenDraft, context);
         const request = ChatRequestBodySchema.parse(acquired.wireBody
           ? JSON.parse(acquired.wireBody).params : hostedNativeRequest(frozenDraft, reserved, context));
+        receipt.slot.remember(acquired, reserved);
         await dispatchHostedConversationSubmission({
           client: hostedSubmissionClient(client, () => {
             if (!isInvocationActive()) throw new Error("The original hosted task is no longer available.");
@@ -357,6 +364,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       },
       onReservationCancelled: () => updateDelivery(captured, { scope: null }),
     }).then((outcome) => {
+      receipt.slot.settle(receiptAttempt, outcome);
       if (!active(captured)) return outcome;
       const confirmed = outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission !== "unconfirmed");
       updateDelivery(captured, {
@@ -369,7 +377,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
           ? { error: "Message accepted. Stop is unconfirmed. Check saved status or try Stop again." } : {}),
         ...(outcome.status === "unconfirmed" ? { error: outcome.message } : {}),
       });
-      if (confirmed) history.reload();
+      if (confirmed || outcome.scope) history.reload();
       live.retry();
       return outcome;
     }).finally(() => { if (active(captured)) command.current = null; });
@@ -490,7 +498,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     historyError: history.historyError ?? (missingRunningScope && history.historyReady ? "The saved running task has no recoverable canonical turn scope." : null),
     scopeRecoveryError: history.scopeRecoveryError,
     historicalReplayError: history.replayError,
-    deliveryError: visibleDelivery?.error ?? null,
+    deliveryError: visibleDelivery?.error ?? (!visibleDelivery && history.historyReady ? receipt.notice : null),
     continuationError: identity.enabled ? recovery
       ? "This task needs recovery review. Work was not restarted." : live.error : null,
     continuationStatus: identity.enabled && !recovery ? live.continuationStatus : null,

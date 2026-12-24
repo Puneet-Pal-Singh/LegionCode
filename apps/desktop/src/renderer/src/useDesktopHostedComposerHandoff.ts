@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isCloudDestinationError, readCanonicalTurnId, RunIdSchema, type ConversationScope, type HostedWorkspaceSelection } from "@legioncode/sdk";
+import { isCloudDestinationError, hasSubmissionReceipt, RunIdSchema, type ConversationScope, type HostedWorkspaceSelection } from "@legioncode/sdk";
 import { captureHostedNativeDraft, HostedFirstTurnRepositoryMismatchError, type HostedNativeDraft } from "@legioncode/client-ui";
 import { HostedSessionSchema, type HostedSession } from "@repo/platform-protocol";
 import { BYOKResolutionSchema, type BYOKResolution } from "@repo/shared-types";
@@ -316,9 +316,8 @@ export function useDesktopHostedComposerHandoff(options: Options) {
       if (controller.pendingDraft?.id === capture.draft.id && scopeMatches(capture, controller.scope)) {
         capture.expectedScope ??= controller.scope;
       }
-      if (!capture.accepted && capture.expectedScope && controller.canonicalMessages.some((message) =>
-        message.role === "user" && message.id === capture.draft.id && message.content === capture.draft.prompt &&
-        readCanonicalTurnId(message) === capture.expectedScope!.turnId)) {
+      if (!capture.accepted && capture.expectedScope &&
+          hasSubmissionReceipt(controller.canonicalMessages, capture.draft.id, capture.expectedScope)) {
         accept(capture);
         releaseAccepted(capture);
       }

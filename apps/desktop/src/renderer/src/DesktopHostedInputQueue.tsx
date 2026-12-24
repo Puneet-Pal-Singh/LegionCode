@@ -3,7 +3,7 @@ import {
   ChatErrorNotice, resumeUnavailableMessage, ThreadInputQueuePanel, updateComposerPreferences,
   captureHostedNativeDraft, useComposerPreferences, useThreadInputQueue, type HostedNativeDraft,
 } from "@legioncode/client-ui";
-import { canResumeConversationTurn, sameConversationScope, createChatThreadInputConfiguration, createConversationInputCommands, readCanonicalTurnId, type AppServerClient, type ConversationScope } from "@legioncode/sdk";
+import { canResumeConversationTurn, sameConversationScope, createChatThreadInputConfiguration, createConversationInputCommands, hasSubmissionReceipt, type AppServerClient, type ConversationScope } from "@legioncode/sdk";
 import type { HostedSession, ThreadInputConfiguration } from "@repo/platform-protocol";
 import type { BYOKResolution } from "@repo/shared-types";
 import type { DesktopHostedConversationController } from "./DesktopHostedConversation";
@@ -92,8 +92,7 @@ function admittedRunningScope(controller: DesktopHostedConversationController | 
   if (controller.isSubmitting || controller.pendingDraft) {
     const pending = controller.pendingDraft;
     // A long-lived original HTTP response is not an admission receipt. Saved history is.
-    if (!pending || !controller.canonicalMessages.some((message) => message.role === "user" &&
-      message.id === pending.id && message.content === pending.prompt && readCanonicalTurnId(message) === scope.turnId)) return null;
+    if (!pending || !hasSubmissionReceipt(controller.canonicalMessages, pending.id, scope)) return null;
   }
   return scope;
 }

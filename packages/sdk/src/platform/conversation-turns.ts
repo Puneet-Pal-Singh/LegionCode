@@ -77,6 +77,23 @@ function readSteerBoundary(message: ConversationMessage) {
   }
 }
 
+/** Only use with the authenticated saved transcript for this session.
+ * A local optimistic message can already carry a reserved identity. */
+export function hasSubmissionReceipt(
+  messages: readonly ConversationMessage[],
+  clientMessageId: string,
+  scope: { threadId: string; turnId: string; runAttemptId: string },
+): boolean {
+  return messages.some((message) => {
+    if (message.role !== "user" || message.id !== clientMessageId) return false;
+    const identity = readMessageMetadata(message)?.canonicalIdentity;
+    if (!identity || typeof identity !== "object" || Array.isArray(identity)) return false;
+    const fields = identity as Record<string, unknown>;
+    return fields.threadId === scope.threadId && fields.turnId === scope.turnId &&
+      fields.runAttemptId === scope.runAttemptId;
+  });
+}
+
 export function readCanonicalTurnId(
   message: ConversationMessage,
 ): string | null {

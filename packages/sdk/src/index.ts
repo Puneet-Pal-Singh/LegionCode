@@ -404,6 +404,7 @@ export { mergeLifecycleProjections } from "./workflow/merge-lifecycle-projection
 
 export {
   buildConversationTurns,
+  hasSubmissionReceipt,
   readCanonicalTurnId,
   resolveMessageTimestamp,
   type ConversationMessage,
