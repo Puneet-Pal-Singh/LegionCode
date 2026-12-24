@@ -528,7 +528,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     } : null,
     error: visible.error ?? visible.navigationError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
     contextLoading: visibleContext?.loading ?? false, contextError: visibleContext?.error ?? null,
-    reload, selectNewChat, selectSession, selectWorkspace, createSession, retryPendingCreation,
+    refreshSessions, reload, selectNewChat, selectSession, selectWorkspace, createSession, retryPendingCreation,
     markRead, renameSession, pinSession, unpinSession, archiveSession, unarchiveSession, setActivityReview,
   };
 }

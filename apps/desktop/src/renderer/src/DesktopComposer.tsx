@@ -1,3 +1,4 @@
+import { useDesktopCloudWorkers } from "./useDesktopCloudWorkers";
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { resolveImageInputSupport } from "@repo/shared-types";
@@ -294,9 +295,12 @@ function ThreadComposer({
   const handoff = useDesktopHandoff("local", workspaceId, threadId ?? inputDomId,
     viewActive && !isHidden && !localChoice && !configurationLocked && !submitting && !deliveryPending,
     layout === "hero", input, changeInput);
+  const workers = useDesktopCloudWorkers("local", workspaceId, threadId,
+    viewActive && !isHidden && !localChoice && layout !== "hero", input, changeInput);
   const cloudReview = !busy && !imageDraft?.attachments.length && !browserDraft?.entries.length &&
-    !attached?.length && !contextAction ? handoff.command?.reviewRequest : undefined;
+    !attached?.length && !contextAction ? workers.review ?? handoff.command?.reviewRequest : undefined;
   const commands: NonNullable<ChatInputBarProps["composerCommands"]>[number][] = [];
+  if (workers.command) commands.push(workers.command);
   if (handoff.command) commands.push(handoff.command);
   if (onSideChat && !submitting && !pendingConfiguration) {
     commands.push({ name: "side", description: "Open a side chat in this workspace", run: onSideChat },
@@ -446,7 +450,8 @@ function ThreadComposer({
           onOpenToolSettings("mcp");
         } : undefined}
       />}
-      {handoff.panel}
+      {workers.panel}
+    {handoff.panel}
       <ChatInputBar
         composerCommands={commands}
         loadMcpTools={build && openPicker ? availableMcpTools : undefined}
