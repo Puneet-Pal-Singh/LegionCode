@@ -74,6 +74,14 @@ export class LiveHookSession {
 
 function describe(event: LifecycleEvent): RuntimeHookObservation | undefined {
   switch (event.type) {
+    case "delegation.observed": {
+      const inspection = event.payload.inspection;
+      if (!inspection || event.payload.provider !== "native" || !event.payload.cloudTask) return;
+      const tool = { toolName: inspection.tool, toolCallId: inspection.id };
+      return inspection.state === "running" ? { eventName: "PreToolUse", ...tool }
+        : { eventName: "PostToolUse", ...tool,
+            status: inspection.state === "denied" ? "declined" : inspection.state };
+    }
     case "tool_call.started":
       if (!event.payload.toolName) return;
       return { eventName: "PreToolUse", toolName: event.payload.toolName, toolCallId: event.toolCallId };

@@ -878,9 +878,23 @@ export class RuntimeKernel {
         if (!provider.spawnAgents) {
           throw new RuntimeKernelError("tool_policy_denied", "Provider delegation is unavailable.");
         }
-        const output = await provider.spawnAgents(providerInput, step.content, event =>
-          prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse(event)),
-        );
+        const output = await provider.spawnAgents(providerInput, step.content, event => {
+          const payload = ObservedDelegationSchema.parse(event);
+          const read = payload.inspection;
+          // The batch itself consumes the loop increment. Count each distinct
+          // child request once, before dispatch, including denied requests.
+          if (read && (read.state === "running" || read.state === "denied")) {
+            if (dispatched.has(read.id)) {
+              throw new RuntimeKernelError("invalid_tool_input", "Repeated inspection identity");
+            }
+            if (toolCallCount + 1 >= this.maxToolCalls) {
+              throw new RuntimeKernelError("tool_loop_limit_exceeded", "Inspection exceeds turn limit");
+            }
+            dispatched.add(read.id);
+            toolCallCount++;
+          }
+          return prepared.lifecycle.recordObservedDelegation(payload);
+        });
         prepared.executionSignal.throwIfAborted();
         toolResults.push({ toolCallId: step.content.toolCallId, output });
         continue;

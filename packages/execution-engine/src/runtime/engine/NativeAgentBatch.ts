@@ -1,3 +1,5 @@
+import { inspectIndependently, inspectionPrompt, type CloudChildControls } from "./CloudChildLoop.js";
+import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
 import {
   DelegationIdSchema,
   observedDelegationIdentityInput,
@@ -20,6 +22,7 @@ import {
 } from "./NativeRunCancellation.js";
 
 interface Batch {
+  cloud?: CloudChildControls;
   tasks: NativeAssignment[];
   attempt: ProviderCallInput["runAttemptId"];
   callId: ToolResult["toolCallId"];
@@ -47,20 +50,32 @@ function childRequest(task: NativeAssignment, maxOutputTokens: number) {
 export function estimateAgentBatch(
   tasks: NativeAssignment[],
   parent: LLMTextRequest & { model: string; providerId: string; maxOutputTokens: number },
-): LLMTextResponse["usage"] {
-  let promptTokens = estimateInputUsage(estimateRequest(parent));
+  tools?: LLMTextRequest["tools"],
+) {
+  const initial = new Map<NativeAssignment, { input: number; output: number }>();
+  const output = Math.min(2048, parent.maxOutputTokens);
+  const synthesisInput = estimateInputUsage(estimateRequest(parent)) + tasks.length * output;
+  let promptTokens = synthesisInput;
   let completionTokens = parent.maxOutputTokens;
   for (const task of tasks) {
     const child = childRequest(task, parent.maxOutputTokens);
-    promptTokens += estimateInputUsage(estimateRequest({
+    const input = estimateInputUsage(estimateRequest({
       providerId: parent.providerId, model: parent.model,
       providerTransport: parent.providerTransport, ...child,
-    })) + child.maxOutputTokens;
-    completionTokens += child.maxOutputTokens;
+      ...(tools ? { tools, system: inspectionPrompt } : {}),
+    }));
+    initial.set(task, { input, output });
+    promptTokens += input;
+    completionTokens += output;
   }
-  return {
+  const usage: LLMTextResponse["usage"] = {
     provider: parent.providerId, model: parent.model, measurementSource: "estimate",
     promptTokens, completionTokens, totalTokens: promptTokens + completionTokens,
+  };
+  return {
+    usage, initial,
+    synthesis: { ...usage, promptTokens: synthesisInput, completionTokens: parent.maxOutputTokens,
+      totalTokens: synthesisInput + parent.maxOutputTokens },
   };
 }
 
@@ -83,7 +98,7 @@ function visibleReply(response: LLMTextResponse, id: string) {
   if (response.toolCalls?.length || response.finishReason === "error" ||
       response.finishReason === "content-filter" || response.finishReason === "tool-calls" ||
       response.finishReason === "tool_use") return;
-  const text = projectVisibleTranscriptText(response.parts);
+  const text = sanitizeRuntimeEventText(projectVisibleTranscriptText(response.parts));
   if (!text) return;
   const limit = 4096;
   return {
@@ -93,40 +108,54 @@ function visibleReply(response: LLMTextResponse, id: string) {
   };
 }
 
-async function runChild(batch: Batch, task: NativeAssignment, index: number, signal: AbortSignal): Promise<JsonRecord> {
+async function runChild(batch: Batch, task: NativeAssignment, index: number, parent: AbortSignal): Promise<JsonRecord> {
   const child = await identify(batch, task.name, index);
-  await batch.observe(child);
-  let response: LLMTextResponse;
-  try {
-    assertSignalNotAborted(signal);
-    response = await batch.gateway.generateText({
-      ...batch.route,
-      context: {
-        ...batch.route.context,
-        idempotencyKey: `runtime-kernel-native:child:${child.delegationId}`,
-      },
-      signal,
-      ...childRequest(task, batch.maxOutputTokens),
-    });
-  } catch (error) {
-    const status = signal.aborted || error instanceof NativeRunCancelledError ? "interrupted" : "failed";
-    await batch.observe({ ...child, status });
-    if (error instanceof LLMUnusableResponseError && error.usage) await batch.account(error.usage);
-    if (status === "interrupted" || error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError)
-      throw error;
-    return { name: task.name, status };
+  const controller = new AbortController();
+  const signal = batch.cloud ? AbortSignal.any([parent, controller.signal]) : parent;
+  if (batch.cloud) {
+    child.cloudTask = sanitizeRuntimeEventText(task.task).slice(0, 512).replace(/[\uD800-\uDBFF]$/u, "");
+    const effort = batch.route.reasoningEffort;
+    if (effort && /^[a-z0-9_-]{1,48}$/u.test(effort)) child.reportedReasoningEffort = effort;
   }
-
+  const unregister = batch.cloud?.workspace.register(child.delegationId, controller);
   let reply;
+  let fatal = false;
   try {
-    await batch.account(response.usage);
+    const observe = async (event: ObservedDelegation) => {
+      try { await batch.observe(event); }
+      catch (error) { fatal = true; throw error; }
+    };
+    const generate = async (request: LLMTextRequest) => {
+      await assertNativeRunNotCancelled(batch.isRunCancelled);
+      assertSignalNotAborted(signal);
+      const response = await batch.gateway.generateText(request);
+      try { await batch.account(response.usage); }
+      catch (error) { fatal = true; throw error; }
+      return response;
+    };
     assertSignalNotAborted(signal);
+    await observe(child);
+    const request = {
+      ...batch.route, signal, ...childRequest(task, batch.maxOutputTokens),
+      context: { ...batch.route.context,
+        idempotencyKey: `runtime-kernel-native:child:${child.delegationId}` },
+    };
+    const response = batch.cloud
+      ? await inspectIndependently(batch.cloud, child, task, request, signal, observe, generate)
+      : await generate(request);
     await assertNativeRunNotCancelled(batch.isRunCancelled);
     assertSignalNotAborted(signal);
     reply = visibleReply(response, child.delegationId);
   } catch (error) {
-    await batch.observe({ ...child, status: signal.aborted || error instanceof NativeRunCancelledError ? "interrupted" : "failed" });
-    throw error;
+    if (fatal) throw error;
+    const status = signal.aborted || error instanceof NativeRunCancelledError ? "interrupted" : "failed";
+    await batch.observe({ ...child, status });
+    if (error instanceof LLMUnusableResponseError && error.usage) await batch.account(error.usage);
+    if (parent.aborted || (status === "interrupted" && !controller.signal.aborted) ||
+        error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError) throw error;
+    return { name: task.name, status };
+  } finally {
+    unregister?.();
   }
   if (!reply) {
     await batch.observe({ ...child, status: "failed" });
@@ -139,7 +168,9 @@ async function runChild(batch: Batch, task: NativeAssignment, index: number, sig
 export async function runNativeAgentBatch(batch: Batch) {
   const controller = new AbortController();
   const signal = batch.signal ? AbortSignal.any([batch.signal, controller.signal]) : controller.signal;
-  const siblings = Promise.allSettled(batch.tasks.map((task, index) => runChild(batch, task, index, signal)));
+  const siblings = Promise.allSettled(batch.tasks.map((task, index) =>
+    runChild(batch, task, index, signal).finally(() => batch.cloud?.reserve.release(task)),
+  ));
   try {
     const results = await runWithNativeCancellationPolling(siblings, batch.isRunCancelled);
     assertSignalNotAborted(signal);

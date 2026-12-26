@@ -1,4 +1,6 @@
-import { nativeAgentTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
+import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
+import { childReservations } from "./CloudChildLoop.js";
+import { cloudAgentTool, nativeAgentTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
 import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
@@ -194,6 +196,7 @@ export class KernelAgenticProvider implements ProviderPort {
       skillContext?: string;
       tools: Record<string, CoreTool>;
       llmGateway: Pick<ILLMGateway, "generateText">;
+      cloudChildren?: CloudChildWorkspace;
       attachedSourcesOnly?: boolean;
       childResultInference?: {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
@@ -299,8 +302,10 @@ export class KernelAgenticProvider implements ProviderPort {
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
-      ...(!this.options.childResultInference && !this.delegated && this.execution.canRequestModel(this.stepsExecuted + 2)
-        ? { spawn_agents: nativeAgentTool } : {}),
+      ...(!this.options.childResultInference && !this.delegated &&
+        this.execution.canRequestModel(this.stepsExecuted + (this.options.cloudChildren ? 3 : 2)) &&
+        this.execution.hasToolCapacity(this.options.cloudChildren ? 2 : 1)
+        ? { spawn_agents: this.options.cloudChildren ? cloudAgentTool : nativeAgentTool } : {}),
     };
     if (this.delegated || !this.execution.canRequestModel(this.stepsExecuted + 1)) delete tools.subagent_spawn;
     // Keep equivalent selections byte-stable across discovery order changes.
@@ -324,6 +329,7 @@ export class KernelAgenticProvider implements ProviderPort {
         workspace,
       ].filter(Boolean).join("\n"),
       finalSynthesisOnly: false,
+      cloudInspection: Boolean(this.options.cloudChildren),
       planMode: this.options.input.mode === "plan",
       tools,
     });
@@ -383,33 +389,39 @@ export class KernelAgenticProvider implements ProviderPort {
     const tasks = parseAgentTasks(call.input);
     this.delegated = true;
     // Reserve all child steps atomically and leave a response for parent synthesis.
-    if (!this.execution.canRequestModel(this.stepsExecuted + tasks.length)) {
+    const workspace = this.options.cloudChildren;
+    const steps = Math.min(6, Math.floor((this.options.maxSteps - this.stepsExecuted - 1) / tasks.length));
+    if (workspace && !this.execution.hasToolCapacity(tasks.length)) {
+      return { error: "Insufficient inspection calls for this batch. Synthesize without delegation." };
+    }
+    if (steps < (workspace ? 2 : 1)) {
       return { error: "Insufficient model steps for this batch. Synthesize without delegation." };
     }
     const { runId, conversationId, agentType, isRunCancelled, llmGateway } = this.options;
     await this.checkCost();
     const { budget } = this.options;
     const context = { runId, sessionId: conversationId, turnId: input.turn.id, agentType, phase: "task" as const };
-    if (budget?.checkBudget || budget?.checkSessionBudget) {
-      const tools = this.requestTools;
-      const estimate = estimateAgentBatch(tasks, {
-        ...this.modelRoute(),
-        context,
-        model: this.options.input.modelId ?? input.run.modelId,
-        providerId: this.options.input.providerId ?? input.run.providerId,
-        system: this.requestSystem(tools, input.context.instructions),
-        messages: buildProviderContextMessages({
-          messages: this.messages,
-          compactedContext: readContextString(input.context.metadata, "compactedContext"),
-          activeTaskStartIndex: this.activeTaskStartIndex,
-        }),
-        tools,
-        maxOutputTokens: this.outputBudget.maxOutputTokens,
-      });
-      if ((await budget.checkBudget?.(runId, estimate))?.allowed === false ||
-          (await budget.checkSessionBudget?.(conversationId, estimate))?.allowed === false) {
-        return { error: "Insufficient budget for this batch. Synthesize without delegation." };
-      }
+    const tools = this.requestTools;
+    const parent = {
+      ...this.modelRoute(),
+      context,
+      model: this.options.input.modelId ?? input.run.modelId,
+      providerId: this.options.input.providerId ?? input.run.providerId,
+      system: this.requestSystem(tools, input.context.instructions),
+      messages: buildProviderContextMessages({
+        messages: this.messages,
+        compactedContext: readContextString(input.context.metadata, "compactedContext"),
+        activeTaskStartIndex: this.activeTaskStartIndex,
+      }),
+      tools,
+      maxOutputTokens: this.outputBudget.maxOutputTokens,
+    };
+    const allowed = async (usage: LLMTextResponse["usage"]) =>
+      (await budget?.checkBudget?.(runId, usage))?.allowed !== false &&
+      (await budget?.checkSessionBudget?.(conversationId, usage))?.allowed !== false;
+    const estimate = estimateAgentBatch(tasks, parent, workspace?.tools);
+    if (!await allowed(estimate.usage)) {
+      return { error: "Insufficient budget for this batch. Synthesize without delegation." };
     }
     await assertNativeRunNotCancelled(isRunCancelled);
     assertSignalNotAborted(input.signal);
@@ -417,6 +429,12 @@ export class KernelAgenticProvider implements ProviderPort {
     this.recordToolStarted(call);
     try {
       const reports = await runNativeAgentBatch({
+        cloud: workspace ? {
+          workspace, steps,
+          admit: ids => this.execution.admitBatch(ids) === "admitted",
+          countStep: () => { this.stepsExecuted++; },
+          reserve: childReservations(estimate.synthesis, estimate.initial, allowed),
+        } : undefined,
         tasks,
         attempt: input.runAttemptId,
         callId: call.toolCallId,

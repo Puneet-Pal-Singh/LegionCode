@@ -15,6 +15,13 @@ export const ObservedDelegationSchema = z
       "interrupted",
       "unknown",
     ]),
+    // Public activity only. Never persist tool arguments, source or provider history here.
+    cloudTask: z.string().trim().min(1).max(512).optional(),
+    inspection: z.object({
+      id: z.string().min(1).max(160),
+      tool: z.enum(["read_file", "list_files", "glob", "grep"]),
+      state: z.enum(["running", "completed", "failed", "denied", "interrupted"]),
+    }).strict().optional(),
     // Display-only evidence. Never inject a provider child's text as a root message.
     reportedReply: z.object({
       id: z.string().min(1).max(256),

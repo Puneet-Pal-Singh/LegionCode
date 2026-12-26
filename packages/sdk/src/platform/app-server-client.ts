@@ -109,6 +109,8 @@ import {
   type ReadTurnArtifactCommitResponse,
   type SubmitLifecycleApprovalRequest,
   type SubmitUserInputResponseRequest,
+  type InterruptSubagentParams,
+  type InterruptSubagentResult,
   type TurnPermissionsParams,
   type CompactTurnRequest,
   type TurnPermissionsResult,
@@ -289,6 +291,7 @@ export type AppServerClient = {
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+  interruptSubagent(params: InterruptSubagentParams): Promise<InterruptSubagentResult>;
   turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
   compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
   getLatestEditArtifactReviewSource(params: { runId: string; sessionId?: string; identity: EditArtifactIdentity }): Promise<ArtifactReviewLookupResult>;
@@ -646,6 +649,9 @@ export function createAppServerClient(
     submitLifecycleApproval: async (params) => request(options, {
       method: "turn/approval", params,
     }, AppServerResultSchemas["turn/approval"]),
+    interruptSubagent: (params) => request(options, {
+      method: "turn/interruptSubagent", params,
+    }, AppServerResultSchemas["turn/interruptSubagent"]),
     turnPermissions: async (params) => request(options, {
       method: "turn/permissions", params,
     }, AppServerResultSchemas["turn/permissions"]),

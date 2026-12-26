@@ -1,21 +1,44 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
-import type { WorkflowDelegation } from "@legioncode/sdk";
+import { InterruptSubagentParamsSchema, workspaceIdFromExternalId } from "@repo/platform-protocol";
+import type { AppServerClient, ConversationScope, WorkflowDelegation } from "@legioncode/sdk";
 
 export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
-    "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "parentEnded" | "omittedReplies"> & {
+    "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "cloudTask" | "inspections" | "parentEnded" | "omittedReplies"> & {
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
   attemptId?: string;
+  turnId?: string;
+  delegationId?: string;
   detail?: ReactNode;
   stop?: () => void;
   stopping?: boolean;
 }
 
+type ChildOwner = {
+  client: Pick<AppServerClient, "interruptSubagent">;
+  scope: ConversationScope;
+};
+const ChildCommands = createContext<((owner: ChildOwner) => () => void) | null>(null);
+
+export function useCloudChildOwner(client: ChildOwner["client"], scope?: ConversationScope | null) {
+  const register = useContext(ChildCommands);
+  const { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } = scope ?? {};
+  useLayoutEffect(() => {
+    if (workspaceId && sessionId && threadId && turnId && runId && runAttemptId) {
+      return register?.({ client, scope: { workspaceId, sessionId, threadId, turnId, runId, runAttemptId } });
+    }
+  }, [register, client, workspaceId, sessionId, threadId, turnId, runId, runAttemptId]);
+}
+
 interface Directory {
+  stopCloud?: (agent: Subagent) => Promise<void>;
+  commandTurn?: string;
+  commandAttempt?: string;
+  stops: ReadonlyMap<string, "pending" | "error">;
   agents: readonly Subagent[];
   selected: string | null;
   request: number;
@@ -44,6 +67,7 @@ export function useSubagents(turnId: string, reports?: readonly WorkflowDelegati
       const count = (counts.get(title) ?? 0) + 1;
       counts.set(title, count);
       return {
+        turnId, attemptId: report.runAttemptId, delegationId: report.delegationId,
         id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
         name: count === 1 ? title : title + " " + count,
         report,
@@ -61,6 +85,11 @@ export function SubagentWorkspace({ scope, show, children }: {
   show: () => void;
   children: ReactNode;
 }) {
+  const [owner, setOwner] = useState<ChildOwner>();
+  const registerOwner = useCallback((next: ChildOwner) => {
+    setOwner(next);
+    return () => setOwner(last => last === next ? undefined : last);
+  }, []);
   const [groups, setGroups] = useState(new Map<readonly Subagent[], string>());
   const [selection, setSelection] = useState({ scope, id: null as string | null, request: 0 });
   if (selection.scope !== scope) setSelection({ scope, id: null, request: 0 });
@@ -82,7 +111,33 @@ export function SubagentWorkspace({ scope, show, children }: {
       Number(b.report.status === "working") - Number(a.report.status === "working") ||
       (b.report.firstObservedAt ?? "").localeCompare(a.report.firstObservedAt ?? ""));
   }, [scope, groups]);
+  // Keep command state outside the detail view. Switching tabs or workers
+  // must not make a pending request appear available for resubmission.
+  const commandScope = JSON.stringify([scope, owner?.scope.turnId, owner?.scope.runAttemptId]);
+  const [commands, setCommands] = useState({
+    scope: commandScope, stops: new Map<string, "pending" | "error">(),
+  });
+  if (commands.scope !== commandScope) setCommands({ scope: commandScope, stops: new Map() });
   const value: Directory = {
+    commandTurn: owner?.scope.turnId, commandAttempt: owner?.scope.runAttemptId,
+    stops: commands.stops,
+    stopCloud: owner ? async agent => {
+      const { workspaceId, sessionId, threadId, runId, turnId, runAttemptId } = owner.scope;
+      if (turnId !== agent.turnId || runAttemptId !== agent.attemptId ||
+          !agent.report.cloudTask || agent.report.status !== "working" ||
+          commands.stops.get(agent.id) === "pending") return;
+      const update = (state: "pending" | "error") => setCommands(last => last.scope === commandScope
+        ? { ...last, stops: new Map(last.stops).set(agent.id, state) } : last);
+      update("pending");
+      try {
+        await owner.client.interruptSubagent(InterruptSubagentParamsSchema.parse({
+          workspaceId: workspaceIdFromExternalId(workspaceId), sessionId, threadId, runId,
+          turnId, runAttemptId, delegationId: agent.delegationId,
+        }));
+      } catch {
+        update("error");
+      }
+    } : undefined,
     agents, selected: selection.id, request: selection.request,
     open(id) {
       setSelection(last => ({ scope, id, request: last.request + 1 }));
@@ -92,7 +147,9 @@ export function SubagentWorkspace({ scope, show, children }: {
   };
   return (
     <Registrations.Provider value={register}>
-      <Workspace.Provider value={value}>{children}</Workspace.Provider>
+      <ChildCommands.Provider value={registerOwner}>
+        <Workspace.Provider value={value}>{children}</Workspace.Provider>
+      </ChildCommands.Provider>
     </Registrations.Provider>
   );
 }

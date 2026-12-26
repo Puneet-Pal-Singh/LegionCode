@@ -15,6 +15,12 @@ export const nativeAgentTool = {
   parameters: z.object({ tasks: z.array(assignment).min(1).max(3) }).strict(),
 };
 
+// Stable tool identity lets context accounting reuse the measured system prefix.
+export const cloudAgentTool = {
+  ...nativeAgentTool,
+  description: "Only on explicit request, delegate 1-3 distinct named tasks. Each child can independently inspect this checkout. Pass relevant constraints and non-sensitive evidence, or 'none' if not needed.",
+};
+
 function distinct(values: string[]) {
   return new Set(values.map(value => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase())).size === values.length;
 }

@@ -120,8 +120,12 @@ export class ExecutionBudgetTracker {
     return stepsExecuted < this.maxSteps;
   }
 
+  hasToolCapacity(count: number): boolean {
+    return this.calls + count <= this.maxToolCalls;
+  }
+
   admitBatch(ids: readonly string[]): "admitted" | "duplicate" | "limit" {
-    if (this.calls + ids.length > this.maxToolCalls) return "limit";
+    if (!this.hasToolCapacity(ids.length)) return "limit";
     if (
       new Set(ids).size !== ids.length ||
       ids.some((id) => this.seen.has(id))
