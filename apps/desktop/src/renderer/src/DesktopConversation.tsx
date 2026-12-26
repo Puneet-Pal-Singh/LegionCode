@@ -251,7 +251,7 @@ function SelectedConversation({
   const localChats = useLocalChats(active ? thread : null, threads, execution.available ? localPeer?.stopChat : undefined);
   const reportIds = useMemo(() => new Map(conversation.admissions.map(item =>
     [item.userMessage.id, item.clientRequestId])), [conversation.admissions]);
-  const workerHost = cloud && { ...cloud, reportIds, localPeer };
+  const workerHost = cloud && { ...cloud, reportIds, localPeer, localChats };
   const questionVisible = active && execution.available && !conversation.loading &&
     !conversation.hasNewerPages && hasPendingQuestion(projection);
   const composerHidden = isApprovalVisible || (questionVisible && !hasPendingChatExchange(projection));

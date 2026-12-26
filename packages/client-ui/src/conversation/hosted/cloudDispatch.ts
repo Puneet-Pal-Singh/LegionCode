@@ -35,6 +35,7 @@ export interface CloudHost {
   selection?: CloudModel;
   reportIds?: ReadonlyMap<string, string>;
   localPeer?: LocalPeer;
+  localChats?: readonly { id: string; title: string; phase: string }[];
   client: AppServerClient;
   owner: string;
   source: CloudSource;

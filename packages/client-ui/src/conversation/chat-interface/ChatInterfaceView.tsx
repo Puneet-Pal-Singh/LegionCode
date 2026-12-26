@@ -42,6 +42,7 @@ import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { getVisibleMessageContent } from "../AssistantMessageParts.js";
 import type { LocalPeer } from "../hosted/cloudDispatch.js";
+import { StartedChats } from "../chat-message/StartedChats.js";
 import { ChatSources } from "../chat-message/ChatLink.js";
 import { AgentReport, reportSource } from "../chat-message/AgentReport.js";
 import { CloudWorkerHost } from "../hosted/CloudWorkers.js";
@@ -624,6 +625,7 @@ function TerminalMessage(
   return (
     <ChatMessage
       message={message}
+      chatLinks={<StartedChats projection={props.projection} />}
       onArtifactOpen={props.onArtifactOpen}
       changedFilesSummary={
         props.projection.workspaceSnapshotState === "unavailable"
