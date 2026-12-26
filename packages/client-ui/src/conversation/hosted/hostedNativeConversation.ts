@@ -47,8 +47,8 @@ export interface HostedNativeDraft {
     providerRepoId: string | null;
     branch: string;
   }>;
-  readonly configuration: Pick<ChatRequestBody,
-    "providerId" | "modelId" | "mode" | "productMode" | "reasoningEffort">;
+  readonly configuration: Readonly<Pick<ChatRequestBody,
+    "harnessSelection" | "providerId" | "modelId" | "mode" | "productMode" | "reasoningEffort">>;
 }
 
 export class HostedFirstTurnRepositoryMismatchError extends Error {
@@ -60,7 +60,7 @@ export class HostedFirstTurnRepositoryMismatchError extends Error {
 /** Capture the original browser draft before provider resolution or admission can yield. */
 export function captureHostedNativeDraft(draft: HostedNativeDraft): HostedNativeDraft {
   const configuration = ChatRequestBodySchema.pick({
-    providerId: true, modelId: true, mode: true, productMode: true, reasoningEffort: true,
+    harnessSelection: true, providerId: true, modelId: true, mode: true, productMode: true, reasoningEffort: true,
   }).parse(draft.configuration);
   const images = (draft.imageAttachments ?? []).map((image) => Object.freeze({
     id: image.id, name: image.name, mediaType: image.mediaType, dataUrl: image.dataUrl,
@@ -72,7 +72,15 @@ export function captureHostedNativeDraft(draft: HostedNativeDraft): HostedNative
     prompt = typeof message.content === "string" ? message.content : message.content
       .filter((part) => part.type === "text").map((part) => part.text).join("\n");
   }
-  if (!draft.id.trim() || !prompt.trim() || !configuration.providerId || !configuration.modelId ||
+  if (configuration.harnessSelection?.selection) {
+    if (configuration.providerId !== undefined || configuration.modelId !== undefined ||
+        configuration.reasoningEffort !== undefined) {
+      throw new Error("A delegated turn cannot include Native model settings.");
+    }
+  } else if (!configuration.providerId?.trim() || !configuration.modelId?.trim()) {
+    throw new Error("Choose a Native provider and model before sending.");
+  }
+  if (!draft.id.trim() || !prompt.trim() ||
     !["build", "plan"].includes(configuration.mode ?? "")) {
     throw new Error("Choose a model and Build or Plan, then enter a prompt.");
   }
@@ -203,18 +211,16 @@ export function hostedNativeRequest(
   assertHostedFirstTurnRepository(draft, context);
   const message = buildChatAppendMessage(draft.prompt, [...draft.imageAttachments ?? []]);
   return {
-    providerId: draft.configuration.providerId,
-    modelId: draft.configuration.modelId,
-    mode: draft.configuration.mode,
-    productMode: draft.configuration.productMode,
-    ...(draft.configuration.reasoningEffort ? { reasoningEffort: draft.configuration.reasoningEffort } : {}),
+    ...draft.configuration,
+    ...(draft.configuration.harnessSelection?.selection ? {} : {
+      harnessMode: "platform_owned",
+      authMode: "api_key",
+    }),
     clientMessageId: draft.id,
     sessionId: scope.sessionId,
     runId: scope.runId,
     identity: TurnScopeBootstrapSchema.parse(scope),
     messages: [{ id: draft.id, role: message.role, content: message.content }],
-    harnessMode: "platform_owned",
-    authMode: "api_key",
     orchestratorBackend: "execution-engine-v1",
     ...(context.repository ? {
       repositoryOwner: context.repository.owner,
