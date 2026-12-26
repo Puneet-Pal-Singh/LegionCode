@@ -34,6 +34,10 @@
         "name": "RUN_ADMISSION_LIMITER",
         "class_name": "RunAdmissionLimiter",
       },
+      {
+        "name": "HARNESS_TEAM_RUNTIME",
+        "class_name": "HarnessTeamRuntime",
+      },
     ],
   },
   "migrations": [
@@ -60,6 +64,10 @@
     {
       "tag": "v6-quarantine-run-engine-agent",
       "deleted_classes": ["RunEngineAgent"],
+    },
+    {
+      "tag": "v8-harness-team-runtime",
+      "new_sqlite_classes": ["HarnessTeamRuntime"],
     },
   ],
   "kv_namespaces": [
