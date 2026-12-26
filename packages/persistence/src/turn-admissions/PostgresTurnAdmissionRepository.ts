@@ -524,7 +524,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         if (!run) throw new TurnAdmissionConflictError("Admitted run projection is missing", "run_projection_missing");
         return { admission: existing, run };
       }
-      if (input.executionRoute === "native" && continuation.rows[0].harness_admission_receipt_json != null &&
+      if (!input.harnessSelection && continuation.rows[0].harness_admission_receipt_json != null &&
           parseHarnessAdmissionReceipt(continuation.rows[0].harness_admission_receipt_json).capture.selection !== null)
         throw new TurnAdmissionConflictError("The frozen hosted harness execution is unavailable", "hosted_harness_execution_unavailable");
       return this.withProviderBinding(tx, admissionBindingScope(existing), input, async (tx, binding) => {
@@ -565,8 +565,6 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     const row = result.rows[0];
     if (!row) return null;
     const admission = mapAdmission(row);
-    if (admission.harnessSelection?.selection)
-      throw new TurnAdmissionConflictError("The frozen hosted harness execution is unavailable", "hosted_harness_execution_unavailable");
     const run = await new PostgresRunRepository(this.client).getRun(requiredString(row.source_run_id, "source_run_id"), input.userId);
     if (!run) return null;
     return {
@@ -898,7 +896,11 @@ function mapAdmission(row: AdmissionRow): TurnAdmissionRecord {
 
 function validateHarnessCapture(input: Pick<AdmitTurnWithPromptInput,
   "executionRoute" | "harnessSelection" | "harnessEnvironmentId"> & { readonly workspaceId: string | null }) {
-  if (input.harnessSelection === undefined) return null;
+  if (input.harnessSelection === undefined) {
+    if (input.executionRoute === "delegated")
+      throw new TurnAdmissionConflictError("Delegated admission requires a selection", "harness_selection_conflict");
+    return null;
+  }
   const capture = HarnessAdmissionSelectionSchema.parse(input.harnessSelection);
   const route = NativeProviderAdmissionRouteSchema.safeParse(input.executionRoute);
   if (!route.success || (route.data === "native") !== (capture.selection === null))
