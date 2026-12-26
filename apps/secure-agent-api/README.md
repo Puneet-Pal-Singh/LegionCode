@@ -62,6 +62,16 @@ Install libraries and save files. The next request to the same `session` ID can 
 }
 ```
 
+### Private harness status
+
+Internal service callers can send the bridge connect payload to
+`POST /api/v1/harness/bridge/status` with the service authentication header
+and the checkout bearer. This checks the status probe in an already running
+delegated sandbox. It cannot create a checkout or start a provider. A 200
+response reports the current restrictions. It does not authorize execution
+or certify process shutdown. A missing checkout, expired lease, or mismatched
+probe returns 503.
+
 ## Setup & Development
 
 1. **Install Dependencies**

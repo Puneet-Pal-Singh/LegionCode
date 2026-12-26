@@ -1,4 +1,7 @@
-import type { HarnessSandbox } from "./CloudHarnessSupervisor";
+import {
+  CloudHarnessSupervisor,
+  type HarnessSandbox,
+} from "./CloudHarnessSupervisor";
 import {
   HarnessServiceCapabilityRequestSchema,
   HarnessServiceCapabilitySchema,
@@ -24,14 +27,22 @@ import {
   encodeCloudHarnessBridgeFrame,
 } from "./CloudHarnessBridgeLimits";
 
+import type { Sandbox } from "../ports/Sandbox";
 import type { HarnessConnection } from "./CloudHarnessLeaseLookup";
 
 interface CloudHarnessServiceEnvironment {
-  resolveHarnessSandbox?: (lease: { leaseId: string; sandboxId: string; generation: number }) => Promise<HarnessSandbox>;
+  resolveHarnessSandbox?: (lease: {
+    leaseId: string;
+    sandboxId: string;
+    generation: number;
+  }) => Promise<HarnessSandbox>;
   AGENT_RUNTIME: {
     idFromName(name: string): DurableObjectId;
     get(id: DurableObjectId): {
-      getHarnessExecutionSession(connection: HarnessConnection, bearer: string): Promise<unknown>;
+      getHarnessExecutionSession(
+        connection: HarnessConnection,
+        bearer: string,
+      ): Promise<unknown>;
     };
   };
 }
@@ -67,7 +78,64 @@ async function readBody(request: Request): Promise<unknown> {
   return JSON.parse(new TextDecoder().decode(all));
 }
 
-/** Existing internal-service authentication MUST run before either handler. */
+async function verifiedCheckout(
+  env: CloudHarnessServiceEnvironment,
+  connection: HarnessConnection,
+  bearer: string,
+) {
+  const scope = connection.scope;
+  const stub = env.AGENT_RUNTIME.get(
+    env.AGENT_RUNTIME.idFromName(scope.sessionId),
+  );
+  const value = await stub.getHarnessExecutionSession(connection, bearer);
+  if (!value) throw new Error("Harness checkout lease unavailable");
+  const lease = SessionCreateResponseSchema.shape.lease.parse(value);
+  if (
+    lease.expiresAt <= Date.now() ||
+    lease.leaseId !== connection.lease.leaseId ||
+    lease.sandboxId !== connection.lease.sandboxId ||
+    lease.generation !== connection.lease.generation ||
+    lease.workspaceScope.runId !== scope.runId ||
+    lease.workspaceScope.workspaceId !== scope.workspaceId ||
+    lease.workspaceScope.threadId !== scope.threadId ||
+    lease.workspaceScope.turnId !== scope.turnId ||
+    lease.workspaceScope.runAttemptId !== scope.runAttemptId
+  )
+    throw new Error("Harness checkout ownership mismatch");
+  return lease;
+}
+
+/** Internal diagnostics only. Capability checks happen before checkout and
+ * must never provision a sandbox or depend on this probe. */
+export async function handleCloudHarnessStatus(
+  request: Request,
+  env: CloudHarnessServiceEnvironment & {
+    Sandbox: { getByName(id: string): Pick<Sandbox, "execIfRunning"> };
+  },
+): Promise<Response> {
+  const bearer = request.headers
+    .get("Authorization")
+    ?.match(/^Bearer (.+)$/)?.[1];
+  if (!bearer) return Response.json({ code: "unauthorized" }, { status: 401 });
+  let connection: HarnessConnection;
+  try {
+    connection = HarnessServiceConnectSchema.parse(await readBody(request));
+  } catch {
+    return Response.json({ code: "invalid_request" }, { status: 400 });
+  }
+  try {
+    const status = await CloudHarnessSupervisor.probeStatus(
+      () => verifiedCheckout(env, connection, bearer),
+      (id) => env.Sandbox.getByName(id),
+      request.signal,
+    );
+    return Response.json(status, { headers: { "Cache-Control": "no-store" } });
+  } catch {
+    return Response.json({ code: "unavailable" }, { status: 503 });
+  }
+}
+
+/** Existing internal-service authentication MUST run before any handler. */
 export async function handleCloudHarnessCapability(
   request: Request,
 ): Promise<Response> {
@@ -128,26 +196,10 @@ export function handleCloudHarnessBridge(
     const capturedConnection = connection;
     if (closed || !capturedConnection)
       throw new Error("Harness service handshake required");
+    const lease = await verifiedCheckout(env, capturedConnection, bearer);
+    if (closed || connection !== capturedConnection)
+      throw new Error("Harness service fenced");
     const scope = capturedConnection.scope;
-    const stub = env.AGENT_RUNTIME.get(
-      env.AGENT_RUNTIME.idFromName(scope.sessionId),
-    );
-    const value = await stub.getHarnessExecutionSession(capturedConnection, bearer);
-    if (closed || connection !== capturedConnection || !value)
-      throw new Error("Harness checkout lease unavailable");
-    const lease = SessionCreateResponseSchema.shape.lease.parse(value);
-    if (
-      lease.expiresAt <= Date.now() ||
-      lease.leaseId !== capturedConnection.lease.leaseId ||
-      lease.sandboxId !== capturedConnection.lease.sandboxId ||
-      lease.generation !== capturedConnection.lease.generation ||
-      lease.workspaceScope.runId !== scope.runId ||
-      lease.workspaceScope.workspaceId !== scope.workspaceId ||
-      lease.workspaceScope.threadId !== scope.threadId ||
-      lease.workspaceScope.turnId !== scope.turnId ||
-      lease.workspaceScope.runAttemptId !== scope.runAttemptId
-    )
-      throw new Error("Harness checkout ownership mismatch");
     // Cleanup remains lease/process scoped even after provider auth revocation.
     // Missing/replaced leases never create/borrow a replacement checkout.
     return { lease, scope };
@@ -178,7 +230,8 @@ export function handleCloudHarnessBridge(
         },
         sandbox: async () => {
           const { lease } = await verify();
-          if (!env.resolveHarnessSandbox) throw new Error("Harness sandbox process controls unavailable");
+          if (!env.resolveHarnessSandbox)
+            throw new Error("Harness sandbox process controls unavailable");
           return env.resolveHarnessSandbox(lease);
         },
         bridgeCredential: async () => {
