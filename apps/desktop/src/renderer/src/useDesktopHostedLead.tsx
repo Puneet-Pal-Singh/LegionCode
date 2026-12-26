@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { HarnessSelection, harnessCatalog, type HarnessSelectionProps } from "@legioncode/client-ui";
 import type { AppServerClient, HostedSessionWorkspaceContext } from "@legioncode/sdk";
 import {
+  HarnessAdmissionSelectionSchema,
   HarnessSelectionReadRequestSchema,
   type HarnessInstanceStatus,
   type HarnessSelectionResponse,
@@ -17,6 +18,14 @@ type View = {
   failed?: boolean;
   nativeOnly?: boolean;
 };
+
+export function hostedLeadSelection(receipt: HarnessSelectionResponse) {
+  return HarnessAdmissionSelectionSchema.parse({
+    environmentId: receipt.environmentId,
+    selectionRevision: receipt.revision,
+    selection: receipt.selection,
+  });
+}
 
 function ready(view: View) {
   const choice = view.receipt?.selection;
@@ -44,8 +53,12 @@ export function useDesktopHostedLead(target?: Target) {
     void (async () => {
       const host = await client.initialize();
       if (!active) return;
-      if (host.environment !== "hosted" || !host.environmentId || !threadId) {
+      if (!threadId) {
         update({ notice: "Native only · Agent selection needs a hosted thread." });
+        return;
+      }
+      if (host.environment !== "hosted" || !host.environmentId) {
+        update(failure);
         return;
       }
       const scope = HarnessSelectionReadRequestSchema.parse({ workspaceId, sessionId, threadId, environmentId: host.environmentId });
@@ -95,7 +108,8 @@ export function useDesktopHostedLead(target?: Target) {
   const blocked = view.blocked ?? (!ready(view) ? "Selected agent unavailable. Refresh agents or choose Native." : undefined);
   const capture = async (): Promise<HarnessSelectionResponse | undefined> => {
     if (blocked) throw new Error(blocked);
-    if (!picker || !receipt || !owner) return;
+    if (!picker) return;
+    if (!receipt || !owner) throw new Error("Confirm the next agent before sending.");
     const live = await owner.client.readHarnessSelection(picker.scope).catch(error => {
       retry(value => value + 1);
       throw error;
