@@ -19,7 +19,7 @@
   "dependencies": {
     "@cf-wasm/photon": "0.4.0",
     "@repo/shared-types": "workspace:*",
-    "image-size": "2.0.2",
+    "image-size": "2.4.0",
     "zod": "^3.22.4"
   },
   "devDependencies": {

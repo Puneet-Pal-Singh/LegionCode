@@ -55,7 +55,7 @@ await writeFile(join(root, "release-notes.md"), `**[Download for Mac — ${recei
 2. Open LegionCode Desktop from Applications.
 3. Choose File → Set Up Local Execution to select Node/npm and authorize local setup.
 
-This is an unsigned preview for early evaluation. Native Local and Native Cloud are still being completed. Local execution does not require Docker.
+This draft contains unsigned macOS 13 or newer builds for internal evaluation. Do not publish these artifacts before Developer ID signing and notarization. Native Local and Native Cloud are still being completed. Local execution does not require Docker.
 
 The PKG installs the protected Native application and execution service. DMG and ZIP downloads contain the standalone app preview. GitHub's automatic Source code archives are for developers, not Mac installers.
 

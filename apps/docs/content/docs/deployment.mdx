@@ -201,13 +201,45 @@ state and artifact copying.
 
 ## Deploy order
 
+### Check database access before migrating
+
+Brain connects directly through Hyperdrive. The scheduled worker migrations
+`0058` through `0060` enable row-level security on the application tables
+and migration ledger in `public`. They remove access for `PUBLIC`, `anon`,
+`authenticated` and `service_role`, including event sequences and internal
+trigger functions. The migration role also stops granting these roles access
+to future tables and sequences it creates in `public`. Check other consumers
+of that role before rollout. New migrations still need to enable RLS explicitly.
+
+1. Verify the target project and recovery point. Preserve Advisor details and
+   access logs privately. Check the actual object owners, search path, inherited
+   grants, policies and both Hyperdrive identities. Stop if the schema differs
+   or another consumer relies on the grants being removed.
+2. Keep schema changes with the migration owner. Use a separate non-owner Brain
+   role without `BYPASSRLS`. Before enabling RLS, provision the table privileges,
+   sequence usage and role-specific policies its operations need. Include reads
+   and updates performed by triggers. Keep the ledger private to the migrator.
+   The migrations never grant a role access based on its name alone. A non-owner
+   without a matching policy will lose access even with SQL grants.
+3. Rehearse the upgrade in isolated dev. Check the Supabase Data API consumers
+   separately. Disable it if unused. If retained, verify that only explicitly
+   approved objects are exposed, including views and functions. Review defaults
+   for any other object-creating roles.
+
+Use the scheduled worker for hosted databases. The separate Drizzle journal
+protects only the objects it creates and cannot substitute for the worker.
+
+### Apply and verify
+
 1. Apply pending Postgres migrations from an isolated remote-development
-   session. This entrypoint has no public `fetch` route:
+   session. The example selects dev. Confirm the dev Hyperdrive binding before
+   invoking the trigger. Omitting `--env dev` selects production.
 
    ```bash
    cd apps/brain
    corepack pnpm exec wrangler dev \
      --config wrangler.migrations.jsonc \
+     --env dev \
      --remote \
      --test-scheduled
    ```
@@ -222,6 +254,13 @@ state and artifact copying.
    migration IDs, then stop the remote-development session. The migration
    runner uses one PostgreSQL transaction plus an advisory lock; a failed
    statement is rolled back and must block deployment.
+
+   Verify the effective API roles cannot read or change internal records.
+   With two dev accounts, check sign-in, session revocation, workspace isolation,
+   chat save and replay, approvals and provider access. Recheck both Security
+   Advisor findings and confirm the next migration run skips applied IDs.
+   If access fails, stop promotion and correct only the required backend
+   privileges or policies. Keep the API restrictions in place.
 
 2. Deploy the secure runner and verify its bindings.
 3. Deploy the API service and verify auth, database access, and service bindings.

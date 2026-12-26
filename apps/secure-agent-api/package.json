@@ -21,9 +21,9 @@
 		"@repo/typescript-config": "workspace:*",
 		"@types/node": "^24.10.9",
 		"typescript": "^5.9.3",
-		"vitest": "^1.0.0",
+		"vitest": "4.1.12",
 		"wrangler": "4.173.1",
-		"ws": "^8.19.0"
+		"ws": "8.23.4"
 	},
 	"dependencies": {
 		"@repo/runtime-kernel": "workspace:*",

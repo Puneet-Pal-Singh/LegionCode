@@ -22,10 +22,10 @@
     "eslint": "^9.39.1",
     "typescript": "^5.0.0",
     "typescript-eslint": "^8.46.4",
-    "vitest": "^1.0.0",
+    "vitest": "4.1.12",
     "wrangler": "^4.61.0",
     "@cf-wasm/photon": "0.4.0",
-    "image-size": "2.0.2"
+    "image-size": "2.4.0"
   },
   "dependencies": {
     "@legioncode/app-server": "workspace:*",

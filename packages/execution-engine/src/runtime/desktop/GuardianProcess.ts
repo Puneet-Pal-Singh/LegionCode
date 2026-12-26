@@ -86,10 +86,10 @@ export class GuardianProcess {
     this.assertBeforeGitStart = input.assertBeforeGitStart;
     const gitStartDeadlineNs = input.gitStartDeadlineNs;
     if (gitStartDeadlineNs !== undefined) {
-      // The pinned Electron 40.10.2 runtime uses libuv 1.51.0. On supported
-      // macOS versions it and libuv 1.46.0 both read mach_continuous_time().
+      // Only accept libuv versions verified to use mach_continuous_time()
+      // on supported macOS versions, matching the native guardian's clock.
       if (
-        (process.versions.uv !== "1.51.0" && process.versions.uv !== "1.46.0") ||
+        !["1.52.1", "1.51.0", "1.46.0"].includes(process.versions.uv) ||
         this.assertBeforeGitStart === undefined ||
         typeof gitStartDeadlineNs !== "bigint" ||
         gitStartDeadlineNs <= 0n ||

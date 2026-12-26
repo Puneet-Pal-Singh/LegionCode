@@ -17,7 +17,7 @@
     "@repo/runtime-kernel": "workspace:*",
     "@repo/worker-protocol": "workspace:*",
     "@repo/workspace-core": "workspace:*",
-    "vitest": "^1.0.0"
+    "vitest": "4.1.12"
   },
   "devDependencies": {
     "@repo/eslint-config": "workspace:*",

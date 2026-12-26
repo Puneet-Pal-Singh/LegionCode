@@ -3,7 +3,7 @@
 # ==========================================
 # 🔧 GLOBAL CONFIGURATION
 # ==========================================
-ARG GO_IMAGE=docker.io/library/golang:1.23-bookworm@sha256:167053a2bb901972bf2c1611f8f52c44d5fe7e762e5cab213708d82c421614db
+ARG GO_IMAGE=docker.io/library/golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e
 ARG REDIS_REPO_URL=https://github.com/Puneet-Pal-Singh/go-redis.git
 ARG REDIS_REPO_REF=0c1f4b75474c3c7f64474ee0b0ddb1ef75df96e2
 ARG BASE_IMAGE=docker.io/library/ubuntu:jammy-20260731.1@sha256:3b06811b2afd352be909dd088a004166d665dc76d38b13eada33522a9d915c6f

@@ -22,7 +22,7 @@ import {
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-export const minimumMacOSVersion = "12.0";
+export const minimumMacOSVersion = "13.0";
 const nativeSourcePath = (name) => fileURLToPath(
   new URL(
     `../../../packages/execution-engine/src/runtime/desktop/native/${name}.c`,

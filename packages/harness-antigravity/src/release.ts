@@ -4,7 +4,7 @@ import { mkdtemp, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { Parser } from "tar";
+import { entries } from "tar";
 import { antigravityRelease } from "./protocol.js";
 
 const maxArchiveBytes = 256 * 1024 * 1024;
@@ -80,61 +80,40 @@ async function readPinnedArchive(
   }
 }
 
-function unpackExecutable(
+async function unpackExecutable(
   archive: Buffer,
   path: string,
   signal: AbortSignal,
 ): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let entries = 0;
-    let invalid = false;
-    let extraction: Promise<void> | undefined;
-    let size = 0;
-    const hash = createHash("sha256");
-    const parser = new Parser({
-      strict: true,
-      onReadEntry(entry) {
-        entries++;
-        if (
-          entries !== 1 ||
-          entry.type !== "File" ||
-          entry.path !== executableName ||
-          entry.size !== executableBytes
-        ) {
-          invalid = true;
-          entry.resume();
-          return;
-        }
-        const measure = new Transform({
-          transform(bytes: Buffer, _encoding, callback) {
-            size += bytes.length;
-            hash.update(bytes);
-            callback(null, bytes);
-          },
-        });
-        extraction = pipeline(
-          entry,
-          measure,
-          createWriteStream(path, { flags: "wx", mode: 0o500 }),
-          { signal },
-        );
-        void extraction.catch((error) => parser.abort(error));
+  const hash = createHash("sha256");
+  let size = 0;
+  let found = false;
+  for await (const entry of entries(archive, { strict: true })) {
+    signal.throwIfAborted();
+    if (
+      found ||
+      entry.type !== "File" ||
+      entry.path !== executableName ||
+      entry.size !== executableBytes
+    )
+      throw new Error("Unexpected entry in Antigravity archive");
+    found = true;
+    const measure = new Transform({
+      transform(bytes: Buffer, _encoding, callback) {
+        size += bytes.length;
+        hash.update(bytes);
+        callback(null, bytes);
       },
     });
-    parser.on("error", (error) => {
-      void Promise.resolve(extraction).then(() => reject(error), reject);
-    });
-    parser.on("end", () => {
-      void Promise.resolve(extraction)
-        .then(() => {
-          if (invalid || entries !== 1 || size !== executableBytes)
-            throw new Error(
-              "Antigravity archive does not contain the expected executable",
-            );
-          resolve(hash.digest("hex"));
-        })
-        .catch(reject);
-    });
-    parser.end(archive);
-  });
+    await pipeline(
+      entry.body,
+      measure,
+      createWriteStream(path, { flags: "wx", mode: 0o500 }),
+      { signal },
+    );
+  }
+  signal.throwIfAborted();
+  if (!found || size !== executableBytes)
+    throw new Error("Antigravity archive does not contain the expected executable");
+  return hash.digest("hex");
 }
