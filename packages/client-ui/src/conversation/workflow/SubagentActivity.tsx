@@ -38,8 +38,18 @@ function summaryFor(agents: readonly Subagent[]) {
   return agents.map(({ name, report }) => name + " " + verbs[report.status]).join(", ");
 }
 
+type ActivityRow = {
+  agent: Subagent;
+  key: string;
+  label: string;
+  time: string | undefined;
+  sequence: number | undefined;
+  message: boolean;
+  failed: boolean;
+};
+
 function timeline(agents: readonly Subagent[]) {
-  return agents.flatMap(agent => {
+  return agents.flatMap<ActivityRow>(agent => {
     const { report, name } = agent;
     if (!report.activity?.length) return [{
       agent, label: name + " · " + outcome(agent), time: report.lastObservedAt,
@@ -54,7 +64,7 @@ function timeline(agents: readonly Subagent[]) {
         : name + " " + (kind === "started" ? verbs.working : verbs[kind]),
     }));
   }).sort((a, b) => a.sequence !== undefined && b.sequence !== undefined
-    ? a.sequence - b.sequence : Date.parse(a.time ?? "") - Date.parse(b.time ?? ""));
+    ? a.sequence - b.sequence : (a.time ? Date.parse(a.time) : 0) - (b.time ? Date.parse(b.time) : 0));
 }
 
 export function SubagentActivity({ agents }: { agents: readonly Subagent[] }) {
