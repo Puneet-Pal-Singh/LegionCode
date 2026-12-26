@@ -1,4 +1,5 @@
 import {
+  AppServerClientError,
   iterateLocalThreadHistory,
   type AppServerClient,
   type LocalThreadHistoryParams,
@@ -24,9 +25,10 @@ export async function retryDesktopDelivery(
   if (request.workspaceId !== thread.workspaceId || request.threadId !== thread.id) {
     throw new Error("The draft belongs to another conversation.");
   }
-  const page = await client.getThreadHistoryPage({
+  const readLatest = () => client.getThreadHistoryPage({
     workspaceId: thread.workspaceId, threadId: thread.id, latest: true, limit: 1, messageLimit: 1,
   }, signal);
+  const page = await readLatest();
   signal.throwIfAborted();
   const receipt = page.admissions.at(-1);
   if (receipt) {
@@ -37,7 +39,28 @@ export async function retryDesktopDelivery(
       (!receipt && page.hasEarlier)) {
     throw new Error("New activity arrived. Check saved history before retrying.");
   }
-  return client.startTurn(request);
+  try {
+    return await client.startTurn(request);
+  } catch (error) {
+    if (!(error instanceof AppServerClientError && error.code === "transport" && error.method === "turn/start")) {
+      throw error;
+    }
+    // A slow launch can outlive the transport. Recover only its saved receipt,
+    // never repeat the start or accept a different turn in the same chat.
+    for (const delay of [250, 1000, 2000]) {
+      signal.throwIfAborted();
+      await new Promise(resolve => setTimeout(resolve, delay));
+      signal.throwIfAborted();
+      const saved = (await readLatest()).admissions.at(-1);
+      signal.throwIfAborted();
+      if (saved) {
+        assertDesktopAdmissionScope(saved, thread);
+        if (saved.clientRequestId === request.clientRequestId) return saved;
+        if (saved.turn.id !== latest?.turn.id) break;
+      }
+    }
+    throw error;
+  }
 }
 
 export interface DesktopHistoryWindow {
