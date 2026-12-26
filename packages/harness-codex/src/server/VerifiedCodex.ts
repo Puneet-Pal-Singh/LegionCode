@@ -114,7 +114,7 @@ export async function executeSignedCodex(input: {
     // Explicit user CLI launch. Do not inherit provider credentials or routing
     // overrides from the parent process. Codex owns auth and sandbox approvals.
     const run = runFile(binary, args, {
-      cwd: workspace, env: { HOME: home, PATH: [join(home, ".local/bin"), "/opt/homebrew/bin",
+      cwd: workspace, env: { HOME: home, PATH: [dirname(process.execPath), join(home, ".local/bin"), "/opt/homebrew/bin",
         "/usr/local/bin", "/usr/bin", "/bin"].join(":") },
       encoding: "utf8", signal, maxBuffer: 16 * 1024 * 1024,
     });
