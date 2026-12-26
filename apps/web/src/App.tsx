@@ -962,7 +962,7 @@ function AppContent() {
     <McpProvider account={verifiedUserId}>
     <HostedLead.Provider value={lead}>
     <CloudAgentProvider
-      writers={{ sessions, open: handleSelectSession, refresh: refreshSessionProjections }}
+      writers={{ sessions, open: handleSelectSession, refresh: () => refreshSessionProjections("writer") }}
       sessionId={teamWorkspaceId && teamWorkspaceId === settingsScope?.workspaceId ? activeSessionId : null}
       client={settingsScope ? hostedContext?.client ?? null : null}
       workspaceId={settingsScope?.workspaceId}

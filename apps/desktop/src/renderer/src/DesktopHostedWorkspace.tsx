@@ -332,7 +332,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   return <>
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}
       writers={{ sessions: sessions.sessions, open: id => navigate(() => sessions.selectSession(id)),
-        refresh: () => sessions.refreshSessions("resume") }}>
+        refresh: () => sessions.refreshSessions("writer") }}>
     <ClientShell>
       <DesktopSavedReads thread={session ? "cloud/" + session.id : undefined} scope={viewKey} show={setRightOpen}>
       <WorkspaceFrame

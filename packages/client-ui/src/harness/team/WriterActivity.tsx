@@ -66,7 +66,7 @@ function StopWriter({ team, child, runId, refresh }: {
         workspaceId: team.owner.workspaceId, childSessionId: child.id, runId });
       setState("sent");
     } catch { setState("unknown"); }
-    await refresh().catch(() => undefined);
+    await refresh();
   }
   return state === "unknown" ? <span role="alert" className="px-2 text-amber-400">Stop unconfirmed. Check child chat.</span>
     : <button type="button" className={action} onClick={() => void stop()} disabled={state !== "idle"}
@@ -89,9 +89,13 @@ function status(row: WriterRow) {
 export function WriterActivity({ team }: { team: TeamSession }) {
   const links = useWriterNavigation(team);
   const [expanded, setExpanded] = useState<boolean>();
+  const [stale, setStale] = useState(false);
   const panel = useId();
   if (!links) return null;
-  const { current, parent, children, open, refresh } = links;
+  const { current, parent, children, open, refresh: reload } = links;
+  async function refresh() {
+    try { await reload(); setStale(false); } catch { setStale(true); }
+  }
   if (current.writer) return <div className="my-2 flex flex-wrap items-center gap-2 text-xs">
     <WriterIcon target={current.writer.target} />
     <span className="max-w-44 truncate">{current.writer.label}</span>
@@ -126,6 +130,7 @@ export function WriterActivity({ team }: { team: TeamSession }) {
         <RefreshCw size={13} />
       </button>
     </div>
+    {stale && <p role="status" className="text-amber-400">Couldn’t refresh writers. Showing the last synced status.</p>}
     <div id={panel} hidden={!visible} className="min-w-0 space-y-1 border-l border-[var(--lc-color-border-subtle)] pl-2">
     {children.map(row => {
       const writer = row.writer!;

@@ -385,9 +385,12 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     }), [current, perform, publish]);
 
   const visible = snapshot.owner === connection ? snapshot : emptySnapshot;
-  const refreshSessions = useCallback(async (reason: "resume" | "poll") => {
+  const refreshSessions = useCallback(async (reason: "resume" | "poll" | "writer") => {
     const owner = connection;
-    if (!owner || !current(owner) || state.current.loading || mutation.current?.owner === owner) return;
+    if (!owner || !current(owner) || state.current.loading || mutation.current?.owner === owner) {
+      if (reason === "writer") throw new Error("Session refresh unavailable.");
+      return;
+    }
     if (state.current.owner !== owner || !state.current.initialized) return reload();
     const lifetime = live.current.lifetime;
     const version = ++readVersion.current;
@@ -401,13 +404,17 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
         owner.client.listSessions({ includeActivity: true }),
         reason === "resume" || state.current.refreshError ? owner.client.listHostedWorkspaces() : undefined,
       ]);
-      if (!isCurrent()) return;
+      if (!isCurrent()) {
+        if (reason === "writer") throw new Error("Session refresh superseded.");
+        return;
+      }
       if (sessions.some((session) => session.userId !== owner.accountId) ||
           projects?.workspaces.some((item) => item.workspace.userId !== owner.accountId)) {
         throw new Error("Hosted records do not belong to the connected account.");
       }
       publish(owner, { sessions, refreshError: null, ...(projects ? { workspaces: projects.workspaces } : {}) });
     } catch {
+      if (reason === "writer") throw new Error("Session refresh unavailable.");
       if (isCurrent() && reason === "resume") {
         publish(owner, { refreshError: "Couldn’t refresh Cloud chats. Showing the last synced list." });
       }
