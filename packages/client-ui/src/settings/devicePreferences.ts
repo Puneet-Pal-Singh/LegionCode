@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { resetComposerPreferences } from "../conversation/composerPreferences.js";
+import { resetTeamProfiles } from "../harness/team/teamProfileStore.js";
 import { resetSidebarView } from "../navigation/sidebarViewPreference.js";
 import { resetCloudAgentPreferences } from "./cloudAgentPreferences.js";
 import { preferenceStore } from "./preferenceStore.js";
@@ -90,4 +91,5 @@ export function restoreDevicePreferences() {
   resetCloudAgentPreferences();
   resetSidebarView();
   resetComposerPreferences();
+  resetTeamProfiles();
 }

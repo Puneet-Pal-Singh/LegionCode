@@ -37,6 +37,10 @@ export function suggestsTeam(text: string) {
 const name = /@?[\p{L}\p{N}][\p{L}\p{N}_.:/-]*/gu;
 const ignore = new Set(["and","with","for","then","to","the","on","it","in","a","an","my","by","ask","have","get","use","let","also","please","review","build","code","check","this","that","using","from","run","implement","as","agent","agents","reviewers","of","draft","verify","audit","critique","after"]);
 
+export function isReservedName(token: string) {
+  return ignore.has(token) || /^(?:codex|claude|gemini|opencode|antigravity|opus|sonnet|fix|edit|write|refactor|apply|delegate|double-check)$/u.test(token);
+}
+
 function normalize(token: string) {
   return token.replace(/^@|[.:]+$/gu, "");
 }
