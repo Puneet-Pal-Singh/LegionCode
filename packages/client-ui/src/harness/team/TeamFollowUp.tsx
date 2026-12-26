@@ -3,30 +3,38 @@ import { CornerDownRight } from "lucide-react";
 import type { HarnessTeamTarget } from "@legioncode/sdk";
 import { HarnessTeamCommandSchema, MAX_HARNESS_TEAM_RUNS } from "@repo/platform-protocol";
 import type { TeamSession } from "./TeamSession.js";
+import { captureTarget, routeKey } from "./assignments.js";
+import { useTeamCatalog } from "./useTeamCatalog.js";
 import { containsCredential } from "./reviewSource.js";
 
 interface Props {
   team: TeamSession;
   target: HarnessTeamTarget;
   context: string;
+  replyTo: { runId: string; childId: string };
   blocked: boolean;
 }
 
-export function TeamFollowUp({ team, target, context, blocked }: Props) {
+export function TeamFollowUp({ team, target, context, replyTo, blocked }: Props) {
   const [open, setOpen] = useState(false);
   const [prompt, setPrompt] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const toggle = useRef<HTMLButtonElement>(null);
   const panel = useId();
+  const { scope, runs } = team.snapshot();
+  const catalog = useTeamCatalog(open ? team.owner.client : undefined, scope);
+  const [choice, setChoice] = useState(routeKey(target));
+  const recipient = catalog.options.find(option => routeKey(option) === choice);
   const remaining = 31_000 - context.length - prompt.length;
-  const problem = team.snapshot().runs.length >= MAX_HARNESS_TEAM_RUNS ? "Team history is full. Start a new conversation." :
+  const problem = runs.length >= MAX_HARNESS_TEAM_RUNS ? "Team history is full. Start a new conversation." :
     context.length > 24_000 ? "This quoted result exceeds the 24,000 character context limit." :
     remaining < 0 ? "Shorten your question by " + -remaining + " characters." :
     containsCredential(prompt, context) ? "Remove possible credentials before sending." : "";
-  const disabled = blocked || sending || !!problem || !prompt.trim();
+  const disabled = !recipient || blocked || sending || !!problem || !prompt.trim();
 
   function close() {
+    setChoice(routeKey(target));
     setOpen(false);
     setPrompt("");
     setError("");
@@ -34,9 +42,9 @@ export function TeamFollowUp({ team, target, context, blocked }: Props) {
   }
 
   async function start() {
-    if (disabled) return;
+    if (disabled || !recipient) return;
     const command = HarnessTeamCommandSchema.safeParse({
-      type: "start", runId: crypto.randomUUID(), prompt, lead: target, context, reviewers: [],
+      type: "start", runId: crypto.randomUUID(), prompt, lead: captureTarget(recipient), context, replyTo, reviewers: [],
     });
     if (!command.success) {
       setError("This request is invalid. Check the model and question.");
@@ -61,8 +69,21 @@ export function TeamFollowUp({ team, target, context, blocked }: Props) {
     </button>
     <div id={panel} hidden={!open}>
       {open && <div className="mt-1 space-y-2 rounded-lg border border-[var(--lc-color-border-subtle)] p-3">
-        <p className="font-medium text-[var(--lc-color-text-primary)]">New text-only run with {target.label} · {target.modelId}</p>
-        <p>One cloud call may bill this agent’s connected account. The model receives your question and the quoted reply below with instructions to propose a solution. No prior session, other chat history, files, tools or reviewers.</p>
+        <p className="font-medium text-[var(--lc-color-text-primary)]">Follow up on {target.label}</p>
+        <label className="flex min-w-0 items-center gap-2">
+          Ask
+          <select className="min-w-0 flex-1 rounded-md bg-[var(--lc-color-background)] px-2 py-1.5"
+            value={choice} disabled={sending || catalog.loading} onChange={event => setChoice(event.target.value)}>
+            {!recipient && <option disabled value={choice}>{catalog.loading ? "Checking connected models…" : "Choose an available model"}</option>}
+            {catalog.options.map(option => <option key={routeKey(option)} value={routeKey(option)}>
+              {option.label} · {option.account}
+            </option>)}
+          </select>
+        </label>
+        {!catalog.loading && (!recipient || catalog.failures.length > 0) && <p role="status">
+          Some models are unavailable. <button type="button" className="underline" disabled={sending} onClick={catalog.refresh}>Refresh</button>
+        </p>}
+        <p>One text-only cloud call may bill the selected account. Only your question and the reply below are shared. No tools or other history.</p>
         <details>
           <summary className="cursor-pointer">Quoted reply · {context.length.toLocaleString()} characters</summary>
           <pre tabIndex={0} className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-sans">{context}</pre>
