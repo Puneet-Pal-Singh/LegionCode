@@ -3,7 +3,7 @@ import { ArrowRight, Check, ChevronDown, RefreshCw, Users, X } from "lucide-reac
 import { HandoffHistory } from "../handoffHistory.js";
 import { HandoffPreview, useHandoffPreview } from "../HandoffPreview.js";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
-import { captureTarget, resolveMention, routeKey, suggestAssignments, type TeamModel } from "./assignments.js";
+import { captureTarget, matchesBuilder, resolveMention, routeKey, suggestAssignments, type TeamModel } from "./assignments.js";
 import { isWorking, type TeamRequest, type TeamSession } from "./TeamSession.js";
 import { ChatBuilderPicker } from "./ChatBuilderPicker.js";
 import { TeamProfiles, useTeamProfiles } from "./TeamProfiles.js";
@@ -128,9 +128,10 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
   const unresolved = suggestion.unresolved.filter(token =>
     !resolveMention(token, options, profiles).some(model => reviewers.includes(model)));
-  const selection = JSON.stringify([text, reviewers.map(routeKey), proposal && routeKey(proposal)]);
-  const needsChoice = confirmedSelection !== selection && (suggestion.overflow || unresolved.length > 0);
-  const valid = !changing && !sensitive && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
+  const differentBuilder = lead === "chat" && suggestion.builder && chatLead && !matchesBuilder(suggestion.builder, chatLead);
+  const selection = JSON.stringify([text, chatLead, reviewers.map(routeKey), proposal ? routeKey(proposal) : lead]);
+  const needsChoice = confirmedSelection !== selection && (suggestion.overflow || unresolved.length > 0 || !!differentBuilder);
+  const valid = !changing && !sensitive && !suggestion.freeReview && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
     (lead !== "chat" || (canSendChat && chatLead && approved));
   const filtered = options.filter(option =>
     [option.account, option.label, option.modelId].some(label => label.toLowerCase().includes(search.trim().toLowerCase())));
@@ -221,11 +222,15 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
       <span className="ml-auto text-zinc-500">{reviewers.length}/4</span>
     </div>
     {needsChoice && <div className="flex flex-wrap items-center gap-2 text-amber-300">
+      {differentBuilder && <span>The active chat model differs from your requested builder.</span>}
       {suggestion.overflow && <span>Choose up to four reviewers.</span>}
       {unresolved.length > 0 && <span>Choose a model and account for {unresolved.join(", ")}.</span>}
       {(reviewers.length > 0 || proposal) &&
         <button type="button" className="underline" onClick={() => confirmSelection(selection)}>Use only selected agents</button>}
     </div>}
+    {suggestion.freeReview && <p role="alert" className="text-amber-300">
+      These connections don’t verify zero-cost reviews. No task will start while the request requires a free model.
+    </p>}
     <details open={!reviewers.length} className="group">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-blue-400">Choose reviewers <ChevronDown size={13} /></summary>
       <p className="mt-2 text-zinc-400">Mention a model in your message, e.g. <code>@opus:opencode</code>, or choose below.</p>
