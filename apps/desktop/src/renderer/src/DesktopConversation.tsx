@@ -239,8 +239,8 @@ function SelectedConversation({
 
   const inputs = useDesktopThreadInputs({
     client, thread, conversation, openSideChat,
-    enabled: threadInputsAvailable && showAgentSelection,
-    editable: active && !composerHidden && !unavailableReason && !conversation.interrupting &&
+    enabled: threadInputsAvailable && showAgentSelection && !admission?.run.harnessSelection?.selection,
+    editable: !selectedHarness && active && !composerHidden && !unavailableReason && !conversation.interrupting &&
       !conversation.pendingConfiguration && !conversation.activeProjection?.recovery,
   });
 
@@ -459,6 +459,7 @@ function SelectedConversation({
               layout={layout}
               isHidden={!active || composerHidden}
               viewActive={active}
+              externalAgent={Boolean(selectedHarness)}
               showNativeRoute={agent.state === "ready" && !selectedHarness}
               deliveryPending={conversation.deliveryPending}
               recoveredPrompt={conversation.recoveredPrompt}
@@ -475,7 +476,9 @@ function SelectedConversation({
               submissionUnavailableReason={unavailableReason}
               onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
-                if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
+                if (delivery) return provider && !selectedHarness
+                  ? inputs.submit(delivery, prompt, configuration, provider, images)
+                  : Promise.resolve(false);
                 setSendError(null);
                 sideMove?.setMoving(true);
                 return conversation.submit(prompt, configuration, provider, {

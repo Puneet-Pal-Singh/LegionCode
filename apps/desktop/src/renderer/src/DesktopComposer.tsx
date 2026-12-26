@@ -61,6 +61,7 @@ export interface DesktopComposerProps {
   layout?: "hero" | "docked";
   isHidden?: boolean;
   showNativeRoute?: boolean;
+  externalAgent?: boolean;
   recoveredPrompt?: { clientRequestId: string; prompt: string; imageIds: readonly string[] } | null;
   viewActive?: boolean;
   submissionUnavailableReason?: string;
@@ -69,7 +70,7 @@ export interface DesktopComposerProps {
     configuration: LocalTurnConfiguration,
     expectedSelection: NonNullable<
       Awaited<ReturnType<DesktopModelPickerClient["getProviderSelection"]>>
-    >,
+    > | undefined,
     images?: LocalTurnStartParams["images"],
     delivery?: ComposerDelivery,
     draftImageIds?: readonly string[],
@@ -124,6 +125,7 @@ function ThreadComposer({
   layout,
   isHidden = false,
   showNativeRoute = true,
+  externalAgent = false,
   recoveredPrompt,
   viewActive = true,
   submissionUnavailableReason,
@@ -275,10 +277,10 @@ function ThreadComposer({
     updateDraft(current => ({ ...current, goal: value || undefined }));
     setPanel(undefined);
   }
-  const build = !localChoice && configuration.mode === "build";
+  const build = !externalAgent && !localChoice && configuration.mode === "build";
   const selection = pendingConfiguration ? pendingConfiguration.mcpTools : draft.value.mcpTools;
   const attached = build ? selection : undefined;
-  const openPicker = !localChoice && !configurationLocked && !submitting ? () => setPickingTools("tools") : undefined;
+  const openPicker = !externalAgent && !localChoice && !configurationLocked && !submitting ? () => setPickingTools("tools") : undefined;
   const selectTools = (mcpTools: LocalTurnConfiguration["mcpTools"]) => {
     updateDraft(current => ({ ...current, mcpTools }));
     setPickingTools(false);
@@ -304,7 +306,7 @@ function ThreadComposer({
   }
   if (!configurationLocked && !submitting) {
     if (showNativeRoute) commands.push({ name: "model", description: "Choose the model for this chat", run: () => requestModel(n => n + 1) });
-    if (!localChoice && threadId) commands.push(
+    if (!externalAgent && !localChoice && threadId) commands.push(
       { name: "clear", description: "Start fresh on your next message and keep earlier messages visible", run: () => changeContext("clear") },
       { name: "compact", description: "Condense earlier context for your next message", run: () => changeContext("compact") },
       { name: "goal", description: "Pin a goal to messages in this task", run: () => setPanel("goal") },
@@ -318,7 +320,7 @@ function ThreadComposer({
     { name: "feedback", description: "Draft feedback to copy and share", run: () => setPanel("feedback") },
     { name: "usage-limits", description: "Show reported usage and context limits", run: () => setPanel("usage") },
   );
-  const reasoningNeedsConfirmation = !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
+  const reasoningNeedsConfirmation = !externalAgent && !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
     Boolean(requestedReasoning && selectedEffort === undefined);
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
   const canReviewHandoff = Boolean(localChoice && selectedAgent?.openTerminal && !configurationLocked &&
@@ -336,7 +338,11 @@ function ThreadComposer({
     (!scopeReady
       ? "Choose or restore a workspace and create a task before sending."
       : !onSubmit ? "Message delivery is unavailable for this task." : undefined) ??
-    (!configurationOptions
+    (externalAgent
+      ? imageDraft?.attachments.length || selection || contextAction
+        ? "Remove images, MCP selections and context changes or switch to Native."
+        : undefined
+      : !configurationOptions
       ? "Local execution configuration is unavailable. Restart Desktop to reconnect."
       : !configurationOptions.modes.includes(configuration.mode)
         ? "This execution mode is unavailable in the current environment."
@@ -344,7 +350,7 @@ function ThreadComposer({
           ? "This permission level is unavailable in the current environment."
           : undefined) ??
     (submitting ? "Confirming message delivery…" : undefined) ??
-    (pendingSelection ? undefined : modelPicker.unavailableReason) ??
+    (externalAgent || pendingSelection ? undefined : modelPicker.unavailableReason) ??
     (reasoningNeedsConfirmation ? "Confirm the reasoning effort for this model before sending." : undefined);
 
   async function submit(attachments?: ChatSubmitAttachments, delivery?: ComposerDelivery) {
@@ -369,13 +375,13 @@ function ThreadComposer({
     setSubmitting(true);
     setError(null);
     try {
-      const expectedSelection = pendingSelection ?? modelPicker.selection;
-      if (!expectedSelection)
+      const expectedSelection = externalAgent ? undefined : pendingSelection ?? modelPicker.selection ?? undefined;
+      if (!externalAgent && !expectedSelection)
         throw new Error("Select a provider and model before sending.");
       if (delivery && (attached || contextAction)) {
         throw new Error("Send tool selections and context changes after the active turn finishes.");
       }
-      if (!pendingConfiguration) await validateAttachments(attached, mcpScope);
+      if (!externalAgent && !pendingConfiguration) await validateAttachments(attached, mcpScope);
       const message = !prompt.trim() && attached?.length && !annotations.length && !images?.length
         ? "Use the attached MCP tools. Ask for any missing details before calling them." : prompt;
       const sent = desktopDraftPrompt(goal ? "Task goal\n" + goal + "\n\n" + message : message, annotations);
@@ -456,7 +462,7 @@ function ThreadComposer({
           selectTools([...(attached ?? []), ref]);
         } : undefined}
         onOpenMcp={openPicker}
-        onOpenToolSettings={localChoice ? undefined : onOpenToolSettings}
+        onOpenToolSettings={externalAgent || localChoice ? undefined : onOpenToolSettings}
         workspaceBar={workspaceBar ?? (handoff.command && !handoff.panel ? (
           <DesktopHandoffMenu machineName={machineName || "This device"} onReview={handoff.command.run} />
         ) : null)}
@@ -480,18 +486,18 @@ function ThreadComposer({
         isHidden={isHidden}
         viewActive={viewActive}
         {...mentions}
-        loadSkills={!localChoice && client && workspaceId && grantedAt ? loadSkills : undefined}
+        loadSkills={!externalAgent && !localChoice && client && workspaceId && grantedAt ? loadSkills : undefined}
         onFileMentionQueryChange={setMentionQuery}
         layout={layout}
         sessionId={threadId ?? inputDomId}
         input={deliveryPending ? "" : input}
         inputReadOnly={deliveryPending}
         onChange={changeInput}
-        mode={configuration.mode}
+        mode={externalAgent ? undefined : configuration.mode}
         permissionEnvironment="local"
         availableModes={configurationOptions?.modes ?? []}
         onModeChange={
-          configurationLocked || !configurationOptions
+          externalAgent || configurationLocked || !configurationOptions
             ? undefined
             : (mode) => {
                 if (!configurationOptions.modes.includes(mode)) return;
@@ -512,10 +518,10 @@ function ThreadComposer({
                 });
               }
         }
-        permissionMode={configuration.productMode}
+        permissionMode={externalAgent ? undefined : configuration.productMode}
         availablePermissionModes={availableProductModes}
         onPermissionModeChange={
-          configurationLocked || !configurationOptions
+          externalAgent || configurationLocked || !configurationOptions
             ? undefined
             : (productMode) => {
                 if (!availableProductModes.includes(productMode))
@@ -532,11 +538,11 @@ function ThreadComposer({
         usage={usage}
         showContextWindowUsage={preferences.showContextWindowUsage}
         submissionUnavailableReason={canReviewHandoff || cloudReview ? undefined : unavailable}
-        showSubmissionUnavailableNotice={false}
+        showSubmissionUnavailableNotice={externalAgent && !localChoice}
         attachmentsAvailable={!deliveryPending && attachmentsAvailable}
         attachmentsUnavailableReason={attachmentsUnavailableReason}
         renderModelPicker={
-          (isHidden && !busy) || (!showNativeRoute && !harnesses?.length)
+          (isHidden && !busy) || (!showNativeRoute && !localChoice)
             ? undefined
             : (onModelSwitchWarning) => (
               <DesktopModelPicker
@@ -571,7 +577,7 @@ function ThreadComposer({
             )}
             <button type="button" className="underline"
               onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>
-              Use LegionCode
+              Return to chat
             </button>
           </div>
         ) : pendingEffort && !showReasoningPicker ? (
