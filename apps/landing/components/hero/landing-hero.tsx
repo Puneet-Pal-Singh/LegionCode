@@ -1,6 +1,5 @@
 import { ArrowUpRight } from "lucide-react";
 import { FaApple } from "react-icons/fa6";
-import { site } from "@/lib/site";
 
 export function GetStarted({
   align = "center",
@@ -12,7 +11,7 @@ export function GetStarted({
       className={`mt-7 flex flex-wrap items-center gap-2 text-[13px] font-medium sm:gap-3 sm:text-sm max-[365px]:[&_a]:w-full ${align === "center" ? "justify-center" : "justify-start"}`}
     >
       <a
-        href={site.desktopReleases}
+        href="/download/"
         className="inline-flex h-11 items-center justify-center gap-2 rounded-full bg-white px-3.5 sm:px-5 text-black transition-colors hover:bg-zinc-200"
       >
         <FaApple aria-hidden size={17} /> Download for macOS

@@ -6,7 +6,7 @@ import { site } from "@/lib/site";
 
 const groups = {
   Product: [
-    ["Desktop", "/#workspace"],
+    ["Download for macOS", "/download/"],
     ["Cloud", "/cloud/"],
     ["Coding agents", "/#integrations"],
     ["Security", "/#security"],
