@@ -111,12 +111,13 @@ export type SubmitUserInputResponseRequest = z.infer<typeof SubmitUserInputRespo
 export function childChatRequest(prompt: string) {
   const lines = prompt.trim().split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
   const [intent, localLine, cloudLine, parent] = lines;
-  if (lines.length !== 4 || !intent || !localLine || !cloudLine || !parent ||
+  if ((lines.length !== 3 && lines.length !== 4) || !intent || !localLine || !cloudLine ||
       !/^(?:please )?(?:start|launch|spawn) (?:one|1) local (?:child )?(?:chat|agent) and (?:one|1) cloud (?:child )?(?:chat|agent)[.!]?$/iu.test(intent) ||
-      !/^parent:\s+\S/iu.test(parent)) return;
+      (parent && !/^parent:\s+\S/iu.test(parent))) return;
   const local = /^local:\s+(.{1,4096})$/iu.exec(localLine)?.[1];
   const cloud = /^cloud:\s+(.{1,4096})$/iu.exec(cloudLine)?.[1];
   if (local && cloud && !/-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]/iu.test(prompt)) {
-    return { local, cloud };
+    const launchOnly = !parent || /^parent:\s+(?:launch only|report launches only|stop after launch|do not wait)[.!]?$/iu.test(parent);
+    return { local, cloud, launchOnly };
   }
 }

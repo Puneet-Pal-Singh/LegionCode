@@ -7,8 +7,8 @@ import { publicAnswer } from "./follow.js";
 
 export function assignments(prompt: string) {
   const children = childChatRequest(prompt);
-  if (!children) throw new CloudCliError("Expected the four-line child assignment shown in --help.");
-  return { ...children, parent: prompt.split(/\r?\n/u).at(-1)!.trim().replace(/^parent:\s+/iu, "") };
+  if (!children || children.launchOnly) throw new CloudCliError("Expected the four-line child assignment shown in --help.");
+  return { ...children, parent: prompt.trim().split(/\r?\n/u).at(-1)!.trim().replace(/^parent:\s+/iu, "") };
 }
 
 export function confirmCheckout(repository: string, branch: string) {

@@ -98,6 +98,14 @@ In a local Desktop chat, send **move this task to cloud** on its own. Review the
 
 Send **use more cloud agents** in a local chat to review two assignments. The second defaults to a read-only review. Edit either request, then choose **Review two Cloud chats**. Check the Cloud settings and choose **Start two Cloud chats**. The second chat starts after the first submission is confirmed. Switching projects before confirmation interrupts the launch. Both use the selected provider and can incur usage charges.
 
+In a linked Desktop project, use a local Native chat in Build mode to start two independent chats. Send three lines to finish the original turn after launch confirmation. Add a fourth line beginning with `Parent:` and an assignment to work alongside the chats and collect their results. Only the Cloud assignment goes to the Cloud worker.
+
+```text
+Start one local chat and one Cloud chat.
+Local: Identify the local build command.
+Cloud: Check the supported Node version in the repository.
+```
+
 On Desktop, select **Handoff** or type `/handoff`. Review the history, choose **Continue in Cloud** or **Continue on this computer**, then insert it into an empty draft in the linked project. Add your next request and send when ready.
 
 To continue from Web, open **Share a read-only copy on Web** in the Desktop handoff. Check the selected text for private information, then choose **Save read-only copy**. Only the displayed user and assistant text is shared with your account in that project. On Web, open **Handoff** in the same project to read a copy, remove it, or choose **Continue in Cloud** to prepare a new draft. Each project supports up to ten copies. Removing a copy leaves the original chat and any new drafts intact.

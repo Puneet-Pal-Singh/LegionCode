@@ -23,9 +23,10 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
     last?.content.flatMap(part => part.type === "text" ? [part.text] : []).join(" ") ?? "";
   const text = raw.trim();
   const tools: Record<string, CoreTool> = {};
-  if (allowSend && localChildren && childChatRequest(text)) {
+  const launch = allowSend && localChildren && childChatRequest(text);
+  if (launch) {
     tools.start_child_chats = operations.start_child_chats;
-    tools.wait_for_chat = {
+    if (!launch.launchOnly) tools.wait_for_chat = {
       description: "Wait up to 30 seconds for this turn's original local and Cloud attempts. No arguments.",
       parameters: operations.start_child_chats.parameters,
     };
