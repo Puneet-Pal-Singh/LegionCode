@@ -36,6 +36,9 @@ interface TeamState {
 }
 
 const initial: TeamState = { runs: [], status: "loading", pending: 0 };
+// Opening a child disconnects its parent. Only retain unconfirmed assignments
+// in memory for the same authenticated client, workspace and session.
+const interrupted = new WeakMap<AppServerClient, Map<string, WriterTask[]>>();
 
 /** Session-scoped projection of server receipts. No generated text or credentials
  * are copied to browser storage. A transport loss only schedules reads. */
@@ -75,6 +78,13 @@ export class TeamSession {
   }
   connect = () => {
     const generation = ++this.generation;
+    const { client, workspaceId, sessionId } = this.owner;
+    const key = JSON.stringify([workspaceId, sessionId]);
+    const saved = interrupted.get(client)?.get(key);
+    if (saved) {
+      interrupted.get(client)?.delete(key);
+      this.update({ writerDraft: { tasks: saved, unconfirmed: true } });
+    }
     void this.refresh();
     window.addEventListener("focus", this.refresh);
     window.addEventListener("online", this.refresh);
@@ -86,6 +96,13 @@ export class TeamSession {
       clearTimeout(this.timer);
       this.readController?.abort();
       this.sending.clear();
+      const { writerDraft, launching } = this.state;
+      if (writerDraft && (launching || writerDraft.unconfirmed)) {
+        const drafts = interrupted.get(client) ?? new Map<string, WriterTask[]>();
+        drafts.set(key, writerDraft.tasks);
+        if (drafts.size > 16) drafts.delete(drafts.keys().next().value!);
+        interrupted.set(client, drafts);
+      }
       this.writerController?.abort();
       this.failedReads = 0;
       this.state = initial;
