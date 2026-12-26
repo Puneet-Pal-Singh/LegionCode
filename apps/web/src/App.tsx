@@ -1,3 +1,4 @@
+import { HostedLead, useRepositoryLead } from "./hooks/useHostedLead";
 import { SetupLauncher } from "./components/agent/setupDraft";
 import { McpProvider } from "./components/mcp/McpProvider";
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
@@ -402,6 +403,9 @@ function AppContent() {
     recordSelection: recordOwnedWorkspaceSelection,
     retry: retryOwnedWorkspaceSelection,
   } = useOwnedWorkspaceSelection(isAuthenticated ? authenticatedUserId : undefined);
+  const lead = useRepositoryLead(hostedContext?.client, handshake?.environmentId,
+    sessionWorkspaceContext?.sessionId === activeSessionId ? sessionWorkspaceContext : null,
+    Boolean(hostedContext && !initialized));
   const harnessWorkspace = WorkspaceScopeIdSchema.safeParse(ownedWorkspaceSelection?.workspaceId);
   const harnessScope = verifiedUserId && hostedContext && handshake?.environmentId &&
     workspaceSelectionIsResolved && !workspaceSelectionIsLoading && !workspaceSelectionError && harnessWorkspace.success
@@ -950,6 +954,7 @@ function AppContent() {
   };
   return (
     <McpProvider account={verifiedUserId}>
+    <HostedLead.Provider value={lead}>
     <CloudAgentProvider
       sessionId={activeSessionId}
       client={settingsScope ? hostedContext?.client ?? null : null}
@@ -1247,6 +1252,7 @@ function AppContent() {
                                 crypto.randomUUID(),
                               ),
                               prompt: config.task,
+                              expectedLead: lead.receipt ?? null,
                               attachments: config.attachments,
                               status: "queued",
                             };
@@ -1376,6 +1382,7 @@ function AppContent() {
       </WorkspaceFrame>
     </ClientShell>
     </CloudAgentProvider>
+    </HostedLead.Provider>
     </McpProvider>
   );
 }

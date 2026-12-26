@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { readCanonicalTurnId, RunIdSchema, type ConversationScope, type HostedWorkspaceSelection } from "@legioncode/sdk";
 import { captureHostedNativeDraft, HostedFirstTurnRepositoryMismatchError, type HostedNativeDraft } from "@legioncode/client-ui";
-import { HostedSessionSchema, type HostedSession } from "@repo/platform-protocol";
+import type { AppServerClient } from "@legioncode/sdk";
+import { HarnessSelectionResponseSchema, type HarnessSelectionResponse, HostedSessionSchema, type HostedSession } from "@repo/platform-protocol";
 import { BYOKResolutionSchema, type BYOKResolution } from "@repo/shared-types";
 import type { DesktopHostedConversationController } from "./DesktopHostedConversation";
 import type { HostedSessionCreationInput } from "./useDesktopHostedSessions";
@@ -10,7 +11,8 @@ export type HostedComposerCapturePhase = "creating" | "creation-unconfirmed" | "
   "submitting" | "unconfirmed" | "accepted" | "cancelled" | "repository-mismatch";
 export interface HostedComposerCapture {
   readonly draft: HostedNativeDraft;
-  readonly selection: Readonly<BYOKResolution>;
+  readonly selection: Readonly<BYOKResolution> | null;
+  readonly lead?: HarnessSelectionResponse;
   readonly workspaceId: string;
   readonly session: Readonly<HostedSession> | null;
   readonly runId: string | null;
@@ -34,7 +36,8 @@ interface Options {
 type Outcome = Awaited<ReturnType<DesktopHostedConversationController["submit"]>>;
 interface Capture {
   readonly draft: HostedNativeDraft;
-  readonly selection: Readonly<BYOKResolution>;
+  readonly selection: Readonly<BYOKResolution> | null;
+  readonly lead?: HarnessSelectionResponse;
   readonly workspaceId: string;
   readonly accountId: string | null;
   readonly fingerprint: string;
@@ -67,17 +70,17 @@ const pendingPhases: readonly HostedComposerCapturePhase[] = [
 ];
 const locked = (capture: Capture) => capture.original !== null || capture.creation !== null || pendingPhases.includes(capture.phase);
 const view = (capture: Capture): HostedComposerCapture => Object.freeze({
-  draft: capture.draft, selection: capture.selection, workspaceId: capture.workspaceId,
+  draft: capture.draft, selection: capture.selection, lead: capture.lead, workspaceId: capture.workspaceId,
   session: capture.session, runId: capture.runId, phase: capture.phase,
   error: capture.error, locked: locked(capture),
   retryable: !capture.accepted && !capture.original && !capture.creation &&
     (capture.phase === "unconfirmed" || capture.phase === "creation-unconfirmed" ||
       (capture.phase === "waiting" && !capture.automatic)),
 });
-function fingerprint(draft: HostedNativeDraft, selection: BYOKResolution, workspaceId: string): string {
+function fingerprint(draft: HostedNativeDraft, selection: BYOKResolution | null, workspaceId: string, lead?: HarnessSelectionResponse): string {
   const frozen = captureHostedNativeDraft(draft);
   return JSON.stringify([workspaceId, frozen.id, frozen.prompt, frozen.configuration,
-    selection.providerId, selection.credentialId, selection.modelId, frozen.firstTurnRepository ?? null,
+    selection?.providerId, selection?.credentialId, selection?.modelId, lead, frozen.firstTurnRepository ?? null,
     ...(frozen.imageAttachments?.length ? [frozen.imageAttachments] : [])]);
 }
 function freezeSession(session: HostedSession, workspaceId: string, accountId: string | null): { session: HostedSession; runId: string } {
@@ -102,19 +105,23 @@ export function useDesktopHostedComposerHandoff(options: Options) {
   const isCurrent = () => mounted.current && current.current === owner && owner.key !== null;
   const publish = () => { if (isCurrent()) setRevision((value) => value + 1); };
   const requireCurrent = () => { if (!isCurrent()) throw new Error("The hosted account changed. Your original request has not been resent."); };
-  const makeCapture = (draft: HostedNativeDraft, selection: BYOKResolution, workspaceId: string, project?: HostedWorkspaceSelection): Capture => {
+  const makeCapture = (draft: HostedNativeDraft, selection: BYOKResolution | null, workspaceId: string, project?: HostedWorkspaceSelection, receipt?: HarnessSelectionResponse): Capture => {
     requireCurrent();
-    const resolved = BYOKResolutionSchema.parse(selection);
+    const lead = receipt && Object.freeze(HarnessSelectionResponseSchema.parse(receipt));
+    const resolved = selection && BYOKResolutionSchema.parse(selection);
+    const delegated = lead?.selection;
     const frozen = captureHostedNativeDraft(draft);
     const configuration = frozen.configuration;
-    if (!workspaceId || configuration.providerId !== resolved.providerId || configuration.modelId !== resolved.modelId) {
+    if (!workspaceId || (lead && lead.workspaceId !== workspaceId) || Boolean(resolved) === Boolean(delegated) ||
+      configuration.providerId !== (delegated?.harness ?? resolved?.providerId) ||
+      configuration.modelId !== (delegated?.modelId ?? resolved?.modelId)) {
       throw new Error("Confirm the repository, provider, model and unchanged prompt before sending.");
     }
-    if (resolved.pricing) Object.freeze(resolved.pricing);
-    if (resolved.quota) Object.freeze(resolved.quota);
+    if (resolved?.pricing) Object.freeze(resolved.pricing);
+    if (resolved?.quota) Object.freeze(resolved.quota);
     const workspace = project && Object.freeze({ workspaceId, repositoryFullName: project.repository.fullName });
-    return { draft: frozen, selection: Object.freeze(resolved), workspaceId, accountId: options.accountId ?? null,
-      fingerprint: fingerprint(frozen, resolved, workspaceId), creator: options.createSession,
+    return { draft: frozen, selection: resolved && Object.freeze(resolved), lead, workspaceId, accountId: options.accountId ?? null,
+      fingerprint: fingerprint(frozen, resolved, workspaceId, lead), creator: options.createSession,
       retryCreator: options.retrySessionCreation,
       creationInput: Object.freeze({ title: frozen.prompt.trim().replace(/\s+/gu, " ").slice(0, 160), mode: configuration.mode!, workspace }),
       navigation: owner.navigation, session: null, runId: null, phase: project ? "creating" : "waiting",
@@ -246,7 +253,34 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     return operation;
   };
 
+  // The shared controller owns reservations and replay. Bind the captured lead
+  // before AppServerClient serializes the request and the SDK freezes it.
+  const bindSubmission = useMemo(() => (client: AppServerClient): AppServerClient => ({
+    ...client,
+    submitHostedChat: (request, beforeSend, onResponse) => {
+      const capture = request.sessionId && owner.sessions.get(request.sessionId);
+      if (!capture || capture.draft.id !== request.clientMessageId || capture.runId !== request.runId ||
+          capture.workspaceId !== request.identity?.workspaceId || current.current !== owner)
+        throw new Error("The saved prompt does not match this cloud task.");
+      const lead = capture.lead;
+      if (!lead) return client.submitHostedChat(request, beforeSend, onResponse);
+      if (lead.sessionId !== request.sessionId || lead.threadId !== request.identity.threadId)
+        throw new Error("The selected agent belongs to another thread.");
+      const harnessSelection = { environmentId: lead.environmentId, selectionRevision: lead.revision, selection: lead.selection };
+      const body = { ...request, harnessSelection };
+      if (lead.selection) {
+        delete body.providerId;
+        delete body.modelId;
+        delete body.reasoningEffort;
+        delete body.authMode;
+        delete body.harnessMode;
+      }
+      return client.submitHostedChat(body, beforeSend, onResponse);
+    },
+  }), [owner]);
+
   return {
+    bindSubmission,
     revision,
     canFinishSubmission: (sessionId: string, draftId: string): boolean => {
       if (!isCurrent()) return false;
@@ -283,17 +317,17 @@ export function useDesktopHostedComposerHandoff(options: Options) {
       return create(capture);
     },
     submit: (controller: DesktopHostedConversationController, session: HostedSession,
-      draft: HostedNativeDraft, selection: BYOKResolution): Promise<boolean> => {
+      draft: HostedNativeDraft, selection: BYOKResolution | null, lead?: HarnessSelectionResponse): Promise<boolean> => {
       requireCurrent();
       if (!session.workspaceId) return Promise.reject(new Error("This cloud task has no authorized repository."));
       let capture = owner.sessions.get(session.id);
       if (capture?.phase === "repository-mismatch") return Promise.resolve(false);
       if (capture && locked(capture)) {
-        if (capture.fingerprint !== fingerprint({ ...draft, firstTurnRepository: capture.draft.firstTurnRepository }, selection, session.workspaceId)) {
+        if (capture.fingerprint !== fingerprint({ ...draft, firstTurnRepository: capture.draft.firstTurnRepository }, selection, session.workspaceId, lead)) {
           return Promise.reject(new Error("Retry the unchanged pending prompt before changing its model or text."));
         }
       } else {
-        capture = makeCapture(draft, selection, session.workspaceId);
+        capture = makeCapture(draft, selection, session.workspaceId, undefined, lead);
         Object.assign(capture, freezeSession(session, session.workspaceId, capture.accountId));
         owner.sessions.set(session.id, capture);
       }

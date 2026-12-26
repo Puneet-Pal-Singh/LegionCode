@@ -103,8 +103,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     onAccepted: (capture) => {
       // Clear only the admitted text. Typing a newer draft must survive a late acknowledgement.
       const keys = capture.session ? [draftKeyFor(capture.session.id, capture.workspaceId)] : [];
-      setSelections((previous) => ({ ...previous,
-        ...Object.fromEntries(keys.map((key) => [key, capture.selection])) }));
+      const selection = capture.selection;
+      if (selection) setSelections((previous) => ({ ...previous,
+        ...Object.fromEntries(keys.map((key) => [key, selection])) }));
       settleAcceptedDraft(capture.draft, capture.session ? draftKeyFor(capture.session.id, capture.workspaceId) : undefined);
     },
   });
@@ -129,6 +130,8 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const workspaceClient = useMemo(() => binding && workspaceId
     ? createHostedDesktopClient({ ...binding, expectedWorkspaceId: workspaceId }, { clientVersion: build.version }) : null,
   [binding, workspaceId, build.version]);
+  const submissionClient = useMemo(() => workspaceClient && handoff.bindSubmission(workspaceClient),
+    [workspaceClient, handoff.bindSubmission]);
   const selectedSessionId = session?.id ?? null;
   const pullRequestOwnerKey = active && workspaceClient && selectedSessionId && session?.workspaceId
     ? JSON.stringify([accountKey, session.workspaceId, selectedSessionId]) : null;
@@ -406,11 +409,11 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                 ? <ChatErrorNotice message={captured.error} remediation="The unchanged message is retained. Confirm delivery before sending another prompt."
                   actionLabel="Reload cloud tasks" onOpen={() => void sessions.reload()} /> : null}
             </div>
-            {binding && workspaceClient && session && runId ? <DesktopHostedConversation
+            {binding && workspaceClient && submissionClient && session && runId ? <DesktopHostedConversation
               key={JSON.stringify([accountKey, session.id, workspaceId, runId])}
               canFinishSubmission={handoff.canFinishSubmission}
               submissionLocked={Boolean(captured?.locked)}
-              client={workspaceClient} binding={binding} session={session} runId={runId}
+              client={submissionClient} binding={binding} session={session} runId={runId}
               inputQueueCustody={inputQueueCustody}
               savedReviewCustody={savedReviewCustody}
               cloudSetup={draft.input.startsWith("Cloud environment setup · ") || (!draft.input && session.title?.startsWith("Set up "))} active={active} projectName={projectName} onControllerReady={observe}
@@ -434,6 +437,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     restore={(input, setupLaunch) => changeDraft({ input, setupLaunch, productMode: "ask_always" })} />}
                 {(layout !== "hero" || draft.input.startsWith("Cloud environment setup · ")) && !composerHidden && renderEnvironment(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop), controller.canonicalMessages)}
                 <DesktopHostedComposer workspaceId={workspaceId} draft={draft} imageDraft={imageDraft} browserDraft={browserDrafts.draft} onDraftChange={changeDraft} controls={provider}
+                  leadTarget={{ client: workspaceClient, context: controller.workspaceContext }}
                   allowSetup={layout === "hero" && !controller.canonicalMessages.length && session.repository === draft.setupLaunch?.repository}
                   scopeKey={viewKey} active={active} layout={layout} isHidden={composerHidden}
                   workspaceBar={layout === "hero" ? renderWorkspaceBar(Boolean(controller.pendingDraft || pendingDelivery || controller.isSubmitting || controller.canStop)) : undefined}
@@ -447,10 +451,10 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     rememberDraft(outgoing, annotationIds);
                     return onFollowUpSubmit(outgoing, selection, delivery);
                   } : undefined}
-                  onSubmit={(outgoing, selection, annotationIds) => {
+                  onSubmit={(outgoing, selection, annotationIds, _companion, lead) => {
                     rememberDraft(outgoing, annotationIds);
-                    setSelections((previous) => ({ ...previous, [draftKey]: selection }));
-                    return handoff.submit(controller, session, outgoing, selection);
+                    if (selection) setSelections((previous) => ({ ...previous, [draftKey]: selection }));
+                    return handoff.submit(controller, session, outgoing, selection, lead);
                   }} />
               </>} /> : <div className="flex min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
               <ConversationHero projectName={projectName}
@@ -466,7 +470,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                       : sessions.pendingCreation ? "Confirm the pending cloud task before sending again." : undefined}
                   canStartPair={!session && Boolean(project)}
                   onSubmit={(outgoing, selection, annotationIds, companion) => {
-                    if (!project || session || !current.current.active || current.current.welcomeComposerKey !== welcomeComposerKey ||
+                    if (!selection || !project || session || !current.current.active || current.current.welcomeComposerKey !== welcomeComposerKey ||
                       welcomeNavigation.current !== renderedWelcomeNavigation) throw new Error("The Cloud project changed before submission.");
                     rememberDraft(outgoing, annotationIds);
                     return handoff.submitWelcome(outgoing, selection, project, companion, sectionDraft.current);

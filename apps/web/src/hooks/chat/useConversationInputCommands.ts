@@ -1,3 +1,4 @@
+import type { HarnessAdmissionSelection } from "@repo/platform-protocol";
 import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import {
   createConversationInputCommands,
@@ -15,6 +16,7 @@ import {
 import type { ConversationScope } from "@legioncode/sdk";
 
 export function useConversationInputCommands(input: {
+  readLead: () => Promise<HarnessAdmissionSelection | undefined>;
   sessionId: string;
   runId: string;
   onRunIdChange?: (runId: string) => void;
@@ -38,6 +40,17 @@ export function useConversationInputCommands(input: {
   const commands = useMemo(() => createConversationInputCommands(), []);
   const current = useRef(input);
   useLayoutEffect(() => { current.current = input; }, [input]);
+  const allowNativeCommand = useCallback(async (scope: ConversationScope) => {
+    try {
+      const lead = await input.readLead();
+      if (current.current.scopeRef.current !== scope) return false;
+      if (!lead?.selection) return true;
+      input.setError("Queue, steer and resume require Native. Send a new agent turn after this turn settles.");
+    } catch {
+      if (current.current.scopeRef.current === scope) input.setError("Check the saved agent before queuing or resuming a turn.");
+    }
+    return false;
+  }, [input]);
   const submitFollowUp = useCallback(
     async (
       text: string,
@@ -85,6 +98,7 @@ export function useConversationInputCommands(input: {
       });
       try {
         if (!input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
+        if (!await allowNativeCommand(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
         const receipt = await commands.submitFollowUp(input.lifecycleClient, {
           fingerprint,
           scope: capturedScope,
@@ -142,7 +156,7 @@ export function useConversationInputCommands(input: {
         return false;
       }
     },
-    [commands, input],
+    [allowNativeCommand, commands, input],
   );
 
   const resumeInterruptedTurn = useCallback(
@@ -170,6 +184,7 @@ export function useConversationInputCommands(input: {
       });
       try {
         if (!input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
+        if (!await allowNativeCommand(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
         const receipt = await commands.resumeInterruptedTurn(input.lifecycleClient, {
           fingerprint,
           scope: capturedScope,
@@ -214,7 +229,7 @@ export function useConversationInputCommands(input: {
         return false;
       }
     },
-    [commands, input],
+    [allowNativeCommand, commands, input],
   );
 
   const applyStartedQueueReceipt = useCallback(

@@ -1,5 +1,8 @@
+import type { HarnessSelectionResponse } from "@repo/platform-protocol";
+import { useHostedLead } from "./useHostedLead";
 import type { Message } from "@ai-sdk/react";
 import {
+  ChatRequestBodySchema as WireBody,
   TurnIdSchema,
   dispatchHostedConversationSubmission,
   submitConversationMessage,
@@ -40,6 +43,7 @@ import {
   type ResolvedProviderConfig,
 } from "../lib/chat-provider-config";
 import {
+  ChatRequestBodySchema,
   parseChatRequestBody,
   resolveRuntimeHarnessId,
   type ChatRequestBody,
@@ -80,6 +84,12 @@ import {
 
 export { buildChatAppendMessage, type ChatUserContent, type ChatAppendMessage } from "@legioncode/client-ui";
 
+type TurnConfig = {
+  provider?: ResolvedProviderConfig;
+  harnessSelection?: ChatRequestBody["harnessSelection"];
+  retry?: ChatRequestBody;
+};
+
 interface ChatSubmitAttachments {
   imageAttachments?: ChatImageAttachment[];
 }
@@ -98,7 +108,7 @@ interface UseChatCoreResult {
     attachments: ChatSubmitAttachments | undefined,
     delivery: "queue" | "steer",
   ) => Promise<boolean>;
-  append: (message: ChatAppendMessage) => Promise<SubmissionOutcome>;
+  append: (message: ChatAppendMessage, revisionTarget?: string, expectedLead?: HarnessSelectionResponse | null) => Promise<SubmissionOutcome>;
   optimisticUserMessage: Message | null;
   isLoading: boolean;
   stop: () => void;
@@ -400,7 +410,9 @@ export function useChatCore(
       : undefined;
   const selectedModelEfforts = selectedModel?.capabilities?.reasoningEfforts;
   const hasConnectedCredential = credentials.length > 0;
-  const isModelConfigReady = status === "ready" && hasConnectedCredential;
+  const lead = useHostedLead(sessionId);
+  const delegated = Boolean(lead.receipt?.selection);
+  const isModelConfigReady = !lead.blocked && (delegated || (status === "ready" && hasConnectedCredential));
   const [input, setInput] = useState("");
   const abortSubmissionTransport = useCallback(() => {
     activeSubmissionAttemptRef.current?.transportAbortController?.abort();
@@ -441,7 +453,7 @@ export function useChatCore(
 
   // Resolve the selected model once while drafting. Send joins the
   // same selection's request or retries a failed lookup through the store.
-  const hasDraft = input.length > 0 && !canonicalRunLoading &&
+  const hasDraft = !delegated && input.length > 0 && !canonicalRunLoading &&
     isWorkspaceExecutionAllowed && isModelConfigReady &&
     Boolean(selectedProviderId && selectedModelId);
   useEffect(() => {
@@ -518,7 +530,7 @@ export function useChatCore(
 
   const buildChatRequestBody = useCallback(
     (
-      config: ResolvedProviderConfig,
+      { provider: config, harnessSelection }: TurnConfig,
       clientMessageId: string,
       identity: ConversationScope,
       repositoryFields: Pick<ChatRequestBody, "repositoryOwner" | "repositoryName" | "repositoryBranch" | "repositoryBaseUrl">,
@@ -531,21 +543,14 @@ export function useChatCore(
         mode,
         productMode,
         harnessId,
-        providerId: config.providerId,
-        modelId: config.modelId,
-        ...(resolveReasoningEffortForRequest(
-          config.providerId,
-          config.modelId,
-          selectedModelEfforts,
-        )
-          ? {
-              reasoningEffort: resolveReasoningEffortForRequest(
-                config.providerId,
-                config.modelId,
-                selectedModelEfforts,
-              ),
-            }
-          : {}),
+        harnessSelection,
+        ...(config ? {
+          providerId: config.providerId,
+          modelId: config.modelId,
+          reasoningEffort: resolveReasoningEffortForRequest(
+            config.providerId, config.modelId, selectedModelEfforts,
+          ),
+        } : {}),
         identity: {
           workspaceId: identity.workspaceId,
           threadId: identity.threadId,
@@ -564,7 +569,7 @@ export function useChatCore(
     (
       message: ChatAppendMessage,
       requestBody: ChatRequestBody,
-      config: ResolvedProviderConfig,
+      config: TurnConfig,
     ) => {
       const text = extractTextContent(message.content);
       pushDebugEvent({
@@ -573,18 +578,13 @@ export function useChatCore(
         payload: {
           endpoint: "/app-server/request",
           method: "turn/submit",
-          requestBody,
+          requestBody: { ...requestBody, harnessSelection: undefined },
           clientMessageId: message.id,
           userContentHash: hashLogString(text),
           imageAttachments:
             message.imageMetadata ??
             toRedactedImageMetadataFromParts(message.content),
-          resolvedConfig: {
-            providerId: config.providerId,
-            modelId: config.modelId,
-            credentialId: config.credentialId,
-            source: config.source,
-          },
+          resolvedConfig: { source: config.provider?.source ?? (config.retry ? "retry" : "delegated") },
         },
       });
     },
@@ -644,6 +644,7 @@ export function useChatCore(
     async (
       message: ChatAppendMessage,
       revisionTarget?: string,
+      expectedLead?: HarnessSelectionResponse | null,
     ): Promise<SubmissionOutcome> => {
       if (!isMutationAllowed()) return { status: "unconfirmed", message: CONVERSATION_RECOVERY_REASON };
       const recordTurn = beginReplyTiming("web");
@@ -668,7 +669,9 @@ export function useChatCore(
           message: "This conversation's workspace is unavailable for new work.",
         };
       }
-      if ((!content && !hasImages) || status !== "ready") {
+      if (lead.blocked) return { status: "unconfirmed", message: lead.blocked };
+      if (delegated && hasImages) return { status: "unconfirmed", message: "Switch to Native to send images." };
+      if ((!content && !hasImages) || (!delegated && status !== "ready")) {
         return {
           status: "unconfirmed",
           message:
@@ -747,7 +750,7 @@ export function useChatCore(
       };
 
       try {
-        const outcome = await submitConversationMessage<ResolvedProviderConfig>({
+        const outcome = await submitConversationMessage<TurnConfig>({
           sessionId,
           runId,
           runScopeGeneration: bootstrapScopeGeneration,
@@ -756,6 +759,18 @@ export function useChatCore(
           intentFingerprint,
           lifecycleClient,
           resolveProviderConfig: async () => {
+            // Retry the frozen SDK envelope without consulting a later account or model.
+            const wire = submissionBinding.attempt?.wireBody;
+            if (wire) {
+              const body = WireBody.parse(JSON.parse(wire).params);
+              delete body.messages;
+              return { retry: ChatRequestBodySchema.parse(body) };
+            }
+            if (expectedLead !== undefined && (expectedLead === null ? Boolean(lead.receipt?.selection)
+                : JSON.stringify(expectedLead) !== JSON.stringify(lead.receipt)))
+              throw new Error("The agent changed while the first message was queued. Review the selection and send again.");
+            const harnessSelection = await lead.capture();
+            if (harnessSelection?.selection) return { harnessSelection };
             const config = await resolveProviderConfigFromApi(bootstrapScopeKey);
             if (!config) {
               logClientWarning("chat/submit", "aborted", {
@@ -765,7 +780,7 @@ export function useChatCore(
                 reason: "provider-resolution-unavailable",
               });
             }
-            return config;
+            return config ? { provider: config, harnessSelection } : null;
           },
           onAttemptAcquired: (attempt) => {
             canDetach.current = mayDetach;
@@ -870,7 +885,9 @@ export function useChatCore(
               ...message,
               id: clientMessageId,
             });
-            const requestBody = buildChatRequestBody(
+            if (!config.retry && config.harnessSelection && (lead.receipt?.threadId !== scope.threadId ||
+                lead.receipt.workspaceId !== scope.workspaceId)) throw new Error("The saved agent belongs to another conversation.");
+            const requestBody = config.retry ?? buildChatRequestBody(
               config,
               clientMessageId,
               scope,
@@ -882,9 +899,9 @@ export function useChatCore(
               sessionId,
               scopeKey: conversationScopeKey(scope),
               clientMessageId,
-              providerId: config.providerId,
-              modelId: config.modelId,
-              source: config.source,
+              providerId: requestBody.providerId,
+              modelId: requestBody.modelId,
+              source: config.provider?.source ?? (config.retry ? "retry" : "delegated"),
             });
             pushChatRequestDebugEvent(dispatchedMessage, requestBody, config);
             dispatchRunSummaryRefresh(runId);
@@ -1007,6 +1024,8 @@ export function useChatCore(
     },
     [
       buildChatRequestBody,
+      delegated,
+      lead,
       canFinishSubmission,
       isWorkspaceExecutionAllowed,
       isMutationAllowed,
@@ -1048,6 +1067,7 @@ export function useChatCore(
   }, []);
   const { submitFollowUp: submitFollowUpCommand, resumeInterruptedTurn: resumeInterruptedTurnCommand, applyStartedQueueReceipt } =
     useConversationInputCommands({
+      readLead: lead.capture,
       sessionId,
       runId,
       onRunIdChange,

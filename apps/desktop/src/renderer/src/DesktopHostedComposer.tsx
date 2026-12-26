@@ -1,3 +1,5 @@
+import type { HarnessSelectionResponse } from "@repo/platform-protocol";
+import { useDesktopHostedLead } from "./useDesktopHostedLead";
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
@@ -39,6 +41,7 @@ export interface DesktopHostedComposerDraft {
   readonly reasoningBinding?: string;
 }
 export interface DesktopHostedComposerProps {
+  readonly leadTarget?: Parameters<typeof useDesktopHostedLead>[0];
   readonly allowSetup?: boolean;
   readonly draft: DesktopHostedComposerDraft;
   readonly imageDraft: ChatImageAttachmentDraftBinding;
@@ -61,7 +64,7 @@ export interface DesktopHostedComposerProps {
   readonly onManageModels: () => void;
   readonly unavailableReason?: string;
   readonly canStartPair?: boolean;
-  readonly onSubmit: (draft: HostedNativeDraft, selection: BYOKResolution, annotationIds: readonly string[], companion?: string) => Promise<boolean>;
+  readonly onSubmit: (draft: HostedNativeDraft, selection: BYOKResolution | null, annotationIds: readonly string[], companion?: string, lead?: HarnessSelectionResponse) => Promise<boolean>;
   readonly onFollowUpSubmit?: (draft: HostedNativeDraft, selection: BYOKResolution, delivery: "queue" | "steer", annotationIds: readonly string[]) => Promise<boolean>;
 }
 const availableModes = RunModeSchema.options;
@@ -69,7 +72,7 @@ const availablePermissionModes = Object.values(PRODUCT_MODES);
 
 /** Shared composer presentation; the host owns draft persistence, admission and retry identity. */
 export function DesktopHostedComposer({
-  allowSetup, draft, imageDraft, browserDraft, onDraftChange, controls, workspaceId, scopeKey, active, layout, workspaceBar, isHidden = false,
+  leadTarget, allowSetup, draft, imageDraft, browserDraft, onDraftChange, controls, workspaceId, scopeKey, active, layout, workspaceBar, isHidden = false,
   configurationLocked = false, busy, canStop, onStop, onConnectProvider, onManageAgents, onManageModels,
   unavailableReason, onSubmit, onFollowUpSubmit, canStartPair,
 }: DesktopHostedComposerProps) {
@@ -97,10 +100,11 @@ export function DesktopHostedComposer({
   const changeInput = (input: string) => { if (!hidden) { draft.setupLaunch?.cancel(); onDraftChange({ input }); setError(null); } };
   const handoff = useDesktopHandoff("cloud", workspaceId, scopeKey, !locked && !hidden,
     layout === "hero", draft.input, changeInput);
+  const lead = useDesktopHostedLead(active ? leadTarget : undefined);
   const selection = controls.selection;
   const selectedModel = selection && controls.picker.pages[selection.providerId]?.models
     .find((model) => model.id === selection.modelId);
-  const acceptsImages = resolveImageInputSupport(selectedModel ?? undefined) === true;
+  const acceptsImages = !lead.selected && resolveImageInputSupport(selectedModel ?? undefined) === true;
   const reasoning = controls.reasoning;
   const selectedEffort = reasoning && draft.reasoningEffort && draft.reasoningBinding === reasoning.key &&
     reasoning.efforts.includes(draft.reasoningEffort) ? draft.reasoningEffort : undefined;
@@ -111,8 +115,8 @@ export function DesktopHostedComposer({
     ? reasoning ? "Confirm the reasoning setting before sending." : "Wait for the selected model reasoning options to be confirmed."
     : undefined;
   const blocked = hidden ? "This conversation is not currently editable."
-    : preparing ? "Confirming the selected hosted provider…"
-      : unavailableReason ?? configurationUnavailable ?? reasoningUnavailable ?? controls.unavailableReason;
+    : preparing ? "Confirming the selected agent…"
+      : unavailableReason ?? configurationUnavailable ?? lead.blocked ?? (lead.selected ? undefined : reasoningUnavailable ?? controls.unavailableReason);
 
   const pair = canStartPair ? handoff.pair : undefined;
   const pairBlocked = Boolean(blocked || locked || draft.input || imageDraft.attachments.length ||
@@ -135,25 +139,32 @@ export function DesktopHostedComposer({
     setError(null);
     let resolved = false;
     try {
-      const selection = Object.freeze({ ...await controls.resolveForSubmission(captured.reasoningEffort && captured.reasoningBinding
+      const receipt = await lead.capture();
+      if (capturedLifetime !== lifetime.current || submitting.current !== token) return false;
+      const agent = receipt?.selection;
+      if (agent && (delivery || launch || capturedImages.length)) return false;
+      const selection = agent ? null : Object.freeze({ ...await controls.resolveForSubmission(captured.reasoningEffort && captured.reasoningBinding
         ? { key: captured.reasoningBinding, effort: captured.reasoningEffort } : undefined) });
       if (capturedLifetime !== lifetime.current || submitting.current !== token) return false;
       resolved = true;
       const outgoing = captureHostedNativeDraft({
         id: messageId, prompt: launch?.first ?? desktopDraftPrompt(captured.input, annotations),
         ...(capturedImages.length > 0 ? { imageAttachments: capturedImages } : {}),
-        configuration: Object.freeze({ providerId: selection.providerId, modelId: selection.modelId,
+        // The controller uses these two fields for draft identity. The handoff
+        // sends only the scoped selection for a delegated turn.
+        configuration: Object.freeze({ providerId: agent?.harness ?? selection?.providerId, modelId: agent?.modelId ?? selection?.modelId,
           mode: captured.mode, productMode: captured.productMode,
-          ...(captured.reasoningEffort ? { reasoningEffort: captured.reasoningEffort } : {}) }),
+          ...(!agent && captured.reasoningEffort ? { reasoningEffort: captured.reasoningEffort } : {}) }),
       });
       const ids = annotations.map(({ id }) => id);
-      if (delivery) return await onFollowUpSubmit!(outgoing, selection, delivery, ids);
-      const pending = onSubmit(outgoing, selection, ids, launch?.second);
+      if (delivery) return !!selection && await onFollowUpSubmit!(outgoing, selection, delivery, ids);
+      const pending = onSubmit(outgoing, selection, ids, launch?.second, receipt);
       launch?.dismiss();
       return await pending;
     } catch {
-      if (capturedLifetime === lifetime.current) setError({ provider: !resolved,
-        message: resolved ? "The message could not be confirmed. Your draft has been kept."
+      if (capturedLifetime === lifetime.current) setError({ provider: !resolved && !lead.selected,
+        message: lead.selected ? "Could not confirm the agent or model. Refresh agents or choose Native. Your draft has been kept."
+          : resolved ? "The message could not be confirmed. Your draft has been kept."
           : "The selected hosted provider could not be confirmed. Your draft has been kept." });
       return false;
     } finally {
@@ -166,7 +177,7 @@ export function DesktopHostedComposer({
 
   useEffect(() => {
     const launch = draft.setupLaunch;
-    if (!allowSetup || !launch || blocked || locked || !selection || draft.productMode !== "ask_always" ||
+    if (!allowSetup || !launch || blocked || locked || (!lead.selected && !selection) || draft.productMode !== "ask_always" ||
         imageDraft.attachments.length || browserDraft?.entries.length) return;
     // Defer past the development StrictMode lifetime reset before consuming the launch.
     const timer = window.setTimeout(() => { if (launch.claim(draft.input)) void submit(); }, 0);
@@ -178,6 +189,7 @@ export function DesktopHostedComposer({
       remediation={error.provider ? "Reconnect or select a hosted provider and model, then try again."
         : "Check the task status before retrying. Your existing draft has been kept."}
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
+    {!hidden && lead.control}
     {handoff.panel}
     {pair && <section aria-label="Review two Cloud chats" className="composer-surface mb-2 space-y-2 text-sm">
       <p>Two separate chats will use the project, branch and model below. Each uses your Cloud provider.</p>
@@ -192,7 +204,7 @@ export function DesktopHostedComposer({
           disabled={pairBlocked} onClick={() => void submit(undefined, undefined, pair)}>Start two Cloud chats</button>
       </div>
     </section>}
-    {setupRequest && !hidden && !locked && !selection && controls.provider.status !== "loading" &&
+    {setupRequest && !hidden && !locked && !lead.selected && !selection && controls.provider.status !== "loading" &&
       <div className="mb-3 flex flex-wrap items-center justify-center gap-2 text-sm text-zinc-400">
         {controls.provider.credentials.some(key => key.status === "connected")
           ? "Choose a model below to start setup."
@@ -208,8 +220,8 @@ export function DesktopHostedComposer({
         { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
       ] : [])]}
       imageDraft={imageDraft}
-      attachmentsAvailable={!selection || acceptsImages}
-      attachmentsUnavailableReason="Choose a cloud model with confirmed image support or remove the attachments."
+      attachmentsAvailable={!lead.selected && (!selection || acceptsImages)}
+      attachmentsUnavailableReason={lead.selected ? "Switch to Native to send images." : "Choose a cloud model with confirmed image support or remove the attachments."}
       draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
       reviewComments={browserDraft?.reviewComments}
       onRemoveReviewComment={(id) => browserDraft?.remove([id])}
@@ -264,7 +276,7 @@ export function DesktopHostedComposer({
           } : undefined}
         />
       )}
-      providerNotice={reasoningChanged ? <div className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-zinc-400">
+      providerNotice={lead.selected ? undefined : reasoningChanged ? <div className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-zinc-400">
         <p role="status">
           {configurationLocked ? `Retry the unchanged message to keep its ${draft.reasoningEffort} reasoning.`
             : !reasoning ? "Confirming the selected model reasoning options…"
@@ -296,7 +308,7 @@ export function DesktopHostedComposer({
         });
       } : undefined}
       onSubmit={(attachments) => submit(attachments)}
-      onFollowUpSubmit={onFollowUpSubmit ? (attachments, delivery) => submit(attachments, delivery) : undefined}
+      onFollowUpSubmit={!lead.selected && !lead.blocked && onFollowUpSubmit ? (attachments, delivery) => submit(attachments, delivery) : undefined}
     />
   </>;
 }

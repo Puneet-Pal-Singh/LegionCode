@@ -1,3 +1,4 @@
+import type { HarnessSelectionResponse } from "@repo/platform-protocol";
 import type { ChatSubmitAttachments } from "@legioncode/client-ui";
 
 declare const initialPromptSubmissionIdBrand: unique symbol;
@@ -11,6 +12,7 @@ export type InitialPromptSubmissionStatus = "queued" | "submitting" | "failed";
 export interface InitialPromptSubmission {
   id: InitialPromptSubmissionId;
   prompt: string;
+  expectedLead?: HarnessSelectionResponse | null;
   attachments?: ChatSubmitAttachments;
   status: InitialPromptSubmissionStatus;
 }

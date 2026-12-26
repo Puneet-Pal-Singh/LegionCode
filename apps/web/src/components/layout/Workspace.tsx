@@ -368,7 +368,7 @@ export function Workspace({
       // Keep the admission key stable if the server accepted the request but
       // its response was lost and the queued prompt is retried.
       id: `client_msg_${initialPromptSubmission.id}`,
-    })
+    }, undefined, initialPromptSubmission.expectedLead)
       .then((outcome) => {
         if (
           outcome.status === "accepted" ||

@@ -1,3 +1,4 @@
+import type { HarnessSelectionResponse } from "@repo/platform-protocol";
 import { type FormEvent, useCallback, useMemo, useState } from "react";
 import type { Message } from "@ai-sdk/react";
 import type { ProductMode, RunMode } from "@repo/shared-types";
@@ -38,7 +39,7 @@ export interface UseChatResult {
     >,
     expectedScope: ConversationScope,
   ) => boolean;
-  append: (message: ChatAppendMessage) => Promise<SubmissionOutcome>;
+  append: (message: ChatAppendMessage, revisionTarget?: string, expectedLead?: HarnessSelectionResponse | null) => Promise<SubmissionOutcome>;
   reviseTurn: (turnId: string, content: string) => Promise<boolean>;
   isLoading: boolean;
   isHydrating: boolean;
