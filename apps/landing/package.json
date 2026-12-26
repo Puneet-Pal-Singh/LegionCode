@@ -24,13 +24,13 @@
   "devDependencies": {
     "@cloudflare/workers-types": "4.20260226.1",
     "@playwright/test": "1.66.1",
-    "@tailwindcss/postcss": "4.1.11",
+    "@tailwindcss/postcss": "4.1.18",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "9.39.1",
     "eslint-config-next": "16.2.9",
-    "tailwindcss": "4.1.11",
+    "tailwindcss": "4.1.18",
     "typescript": "5.9.3",
     "vitest": "4.1.12",
     "wrangler": "4.70.0"
