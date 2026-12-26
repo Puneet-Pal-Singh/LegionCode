@@ -2,6 +2,8 @@ import { LivePermissionControl, useTurnControls } from "./TurnControls.js";
 import { createPortal } from "react-dom";
 import { useSummaryComposer } from "../workspace/SummaryContent.js";
 import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
+import { useModelMentions } from "../harness/team/useModelMentions.js";
+import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { ComposerSuggestions } from "./ComposerSuggestions.js";
 import { useSkillPicker } from "./SkillPicker.js";
 import { useContext, useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
@@ -303,7 +305,9 @@ function ChatInputBarView({
   const filePickerListId = `chat-input-file-picker-${sessionId}`;
   const shouldShowFilePicker =
     canSuggest && activeMention !== null && dismissedMentionKey !== activeMentionKey;
-  const searching = shouldShowFilePicker && !isHidden;
+  const modelPickerOpen = teamEligible && shouldShowFilePicker && activeMention.query.startsWith(":");
+  const models = useModelMentions(modelPickerOpen ? team : null, modelPickerOpen ? activeMention.query.slice(1) : "");
+  const searching = shouldShowFilePicker && !modelPickerOpen && !isHidden;
   const suggestions = useMemo(() => {
     if (!searching) return null;
     const entries = new Map<string, (typeof repoTree)[number]>();
@@ -320,20 +324,21 @@ function ChatInputBarView({
   const suggestedEntries = suggestions
     ? suggestedFiles.map(path => suggestions.entries.get(path)!)
     : [];
-  useEffect(() => { onFileMentionQueryChange?.(!isHidden && shouldShowFilePicker ? activeMention?.query ?? null : null); }, [isHidden, shouldShowFilePicker, activeMention?.query, onFileMentionQueryChange]);
+  const optionCount = modelPickerOpen ? models.rows.length : suggestedEntries.length;
+  useEffect(() => { onFileMentionQueryChange?.(searching ? activeMention?.query ?? null : null); }, [searching, activeMention?.query, onFileMentionQueryChange]);
   const canCompactContext =
     Boolean(onCompact) && !hasImageAttachments && !imageDraft.isReading &&
     contextBudget !== null &&
     contextBudget.utilizationPercent >= contextBudget.warningThresholdPercent;
   const highlightedSuggestionIndex =
-    suggestedEntries.length === 0
+    optionCount === 0
       ? 0
       : Math.min(
           mentionNavigationKey === activeMentionKey ? highlightedFileIndex : 0,
-          suggestedEntries.length - 1,
+          optionCount - 1,
         );
   const activeSuggestionId =
-    shouldShowFilePicker && suggestedEntries[highlightedSuggestionIndex]
+    shouldShowFilePicker && optionCount > 0
       ? `${filePickerListId}-option-${highlightedSuggestionIndex}`
       : undefined;
   useChatComposerTextareaAutosize(textareaRef, input, hasInput, isHidden || Boolean(collapsedSetup));
@@ -369,36 +374,41 @@ function ChatInputBarView({
     if (picker.handle(e)) return;
     if (shouldShowFilePicker) {
       if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey &&
-          (isLoadingRepoTree || repoTreeError || e.repeat)) {
+          (e.repeat || (modelPickerOpen ? !optionCount : isLoadingRepoTree || repoTreeError))) {
         e.preventDefault();
-        if (repoTreeError && !e.repeat) retryRepoTree?.();
+        if (!modelPickerOpen && repoTreeError && !e.repeat) retryRepoTree?.();
         return;
       }
-      if (e.key === "ArrowDown" && suggestedFiles.length > 0) {
+      if (e.key === "ArrowDown" && optionCount > 0) {
         e.preventDefault();
         setMentionNavigationKey(activeMentionKey);
         setHighlightedFileIndex(
-          (highlightedSuggestionIndex + 1) % suggestedFiles.length,
+          (highlightedSuggestionIndex + 1) % optionCount,
         );
         return;
       }
 
-      if (e.key === "ArrowUp" && suggestedFiles.length > 0) {
+      if (e.key === "ArrowUp" && optionCount > 0) {
         e.preventDefault();
         setMentionNavigationKey(activeMentionKey);
         setHighlightedFileIndex(
-          (highlightedSuggestionIndex + suggestedFiles.length - 1) % suggestedFiles.length,
+          (highlightedSuggestionIndex + optionCount - 1) % optionCount,
         );
         return;
       }
 
       if (
         (e.key === "Enter" || e.key === "Tab") &&
-        suggestedFiles.length > 0 &&
+        optionCount > 0 &&
         !e.shiftKey &&
         !(e.key === "Enter" && (e.metaKey || e.ctrlKey))
       ) {
         e.preventDefault();
+        if (modelPickerOpen) {
+          const row = models.rows[highlightedSuggestionIndex];
+          if (row) insertMention(row.token);
+          return;
+        }
         const selectedPath =
           suggestedFiles[highlightedSuggestionIndex] ?? suggestedFiles[0];
         if (selectedPath) {
@@ -588,12 +598,12 @@ function ChatInputBarView({
       filePath,
       suggestions?.paths ?? [],
     );
-    const { nextValue, nextCaret } = applyFileMention(
-      input,
-      activeMention,
-      filePath,
-      insertedPath,
-    );
+    insertMention(insertedPath);
+  };
+
+  const insertMention = (token: string) => {
+    if (!activeMention) return;
+    const { nextValue, nextCaret } = applyFileMention(input, activeMention, token);
     onChange(nextValue);
     setDismissedMentionKey(null);
     setMentionNavigationKey(null);
@@ -685,9 +695,27 @@ function ChatInputBarView({
         }
       >
         {picker.popup}
-        {shouldShowFilePicker ? (
+        {modelPickerOpen ? (
+          <ComposerSuggestions anchor={surfaceRef} id={filePickerListId} label="Connected models"
+            activeId={activeSuggestionId} loading={models.loading}>
+            {models.loading && <span role="status" className="block px-3 py-2 text-xs">Checking connected models…</span>}
+            {models.unavailable && <span role="status" className="block px-3 py-2 text-xs text-amber-300">Some accounts are unavailable.</span>}
+            {!models.loading && !optionCount && <span className="block px-3 py-2 text-xs">No connected model matches. Check Coding agents in Settings.</span>}
+            {models.rows.map(({ model, token, accounts }, index) =>
+              <button key={token} id={filePickerListId + "-option-" + index} type="button"
+                role="option" aria-selected={index === highlightedSuggestionIndex} tabIndex={-1}
+                title={"@" + token} onClick={() => insertMention(token)}>
+                <ProviderIcon providerId={model.harness === "antigravity" ? "gemini" : model.harness} />
+                <bdi className="min-w-0 truncate font-medium">{model.label}</bdi>
+                <bdi className="ml-auto max-w-[40%] truncate text-zinc-400">{accounts > 1 ? accounts + " accounts" : model.account}</bdi>
+              </button>)}
+          </ComposerSuggestions>
+        ) : shouldShowFilePicker ? (
           <ComposerSuggestions anchor={surfaceRef} id={filePickerListId} label="Repository files"
             activeId={activeSuggestionId} loading={isLoadingRepoTree}>
+              {teamEligible && !activeMention.query && <span className="block px-3 py-2 text-xs text-zinc-400">
+                Type <kbd className="text-zinc-200">@:</kbd> to mention a connected model
+              </span>}
               {repoTreeNotice && !isLoadingRepoTree && !repoTreeError ? <div role="status" className="px-3 py-2 text-[11px] text-amber-200">{repoTreeNotice}</div> : null}
               {isLoadingRepoTree ? (
                 <div className="px-3 py-4 text-[11px] text-zinc-500">
@@ -702,7 +730,7 @@ function ChatInputBarView({
                     </button>
                   ) : null}
                 </div>
-              ) : suggestedEntries.length === 0 ? (
+              ) : optionCount === 0 ? (
                 <div className="px-3 py-4 text-[11px] text-zinc-500">
                   No files match{" "}
                   <span className="font-medium text-zinc-200">
