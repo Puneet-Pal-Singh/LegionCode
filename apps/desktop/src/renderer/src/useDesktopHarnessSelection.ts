@@ -1,9 +1,11 @@
 import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
 import type {
+  HarnessNextSelection,
   HarnessSelectionReadRequest,
   HarnessSelectionResponse,
   Thread,
 } from "@repo/platform-protocol";
+import { useDesktopAgentModels, selectionKey } from "./useDesktopAgentModels";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 type View = { changeError: string | null } & (
@@ -44,6 +46,7 @@ export function useDesktopHarnessSelection(
   thread: Thread,
   environmentId: string | null,
   enabled: boolean,
+  providerRevision: number,
 ) {
   const { id: threadId, workspaceId, status } = thread;
   const scope = useMemo<SelectionScope | null>(() =>
@@ -72,7 +75,7 @@ export function useDesktopHarnessSelection(
         state: "ready",
         selection,
         changing: false,
-        changeError: selection.selection === null ? null : changeError,
+        changeError,
       });
     } catch (error) {
       if (currentOwner.current !== owner) return;
@@ -103,11 +106,14 @@ export function useDesktopHarnessSelection(
     void read(owner);
   }, [read, scope]);
 
-  const selectNative = useCallback(async () => {
+  const view = presented && presented.scope === scope ? presented.view : scope ? loading : inactive;
+  const catalog = useDesktopAgentModels(client, view.selection, providerRevision);
+  const select = useCallback(async (next: HarnessNextSelection | null) => {
     const owner = currentOwner.current;
     if (!owner || owner.scope !== scope || owner.view.state !== "ready" || owner.view.changing) return;
     const saved = owner.view.selection;
-    if (saved.selection === null) return;
+    if (saved !== view.selection || selectionKey(saved.selection) === selectionKey(next)) return;
+    if (next && !catalog.choices.some(choice => choice.selection === next)) return;
 
     publish(owner, { ...owner.view, changing: true, changeError: null });
     try {
@@ -118,17 +124,17 @@ export function useDesktopHarnessSelection(
         ...query,
         expectedRevision: saved.revision,
         clientCommandId: crypto.randomUUID(),
-        selection: null,
+        selection: next,
       });
-      if (!matchesScope(selection, query) || selection.revision !== revision || selection.selection !== null) {
+      if (!matchesScope(selection, query) || selection.revision !== revision ||
+          selectionKey(selection.selection) !== selectionKey(next)) {
         throw new Error("Harness selection change could not be confirmed");
       }
       publish(owner, { state: "ready", selection, changing: false, changeError: null });
     } catch {
-      await read(owner, "Could not confirm the switch to LegionCode Native. Check the saved selection before sending.");
+      await read(owner, "Could not confirm the agent change. Check the saved selection before sending.");
     }
-  }, [publish, read, scope]);
+  }, [publish, read, scope, view.selection, catalog.choices]);
 
-  const view = presented && presented.scope === scope ? presented.view : scope ? loading : inactive;
-  return { ...view, refresh, selectNative };
+  return { ...view, ...catalog, refresh, select };
 }

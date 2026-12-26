@@ -322,6 +322,9 @@ function ThreadComposer({
   );
   const reasoningNeedsConfirmation = !externalAgent && !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
     Boolean(requestedReasoning && selectedEffort === undefined);
+  const cliHarnesses = useMemo(() => harnesses?.map(agent => ({
+    ...agent, label: agent.label + " · CLI handoff",
+  })), [harnesses]);
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
   const canReviewHandoff = Boolean(localChoice && selectedAgent?.openTerminal && !configurationLocked &&
     workspaceId && grantedAt && viewActive && !isHidden && !submitting);
@@ -431,7 +434,7 @@ function ThreadComposer({
           message={error}
           remediation="Your draft has been kept."
           actionLabel="Provider setup"
-          onOpen={modelPicker.error ? onConnectProvider : undefined}
+          onOpen={!externalAgent && modelPicker.error ? onConnectProvider : undefined}
         />
       ) : null}
       {panel && <ComposerCommandDialog panel={panel} goal={goal} budget={contextBudget} usage={usage}
@@ -554,7 +557,7 @@ function ThreadComposer({
                 onConnectProvider={onConnectProvider}
                 onManageAgents={onManageAgents}
                 onManageModels={onManageModels}
-                harnesses={busy ? undefined : harnesses}
+                harnesses={busy ? undefined : cliHarnesses}
                 harnessChoice={localChoice} onHarnessChoice={choice => updateDraft(current => ({ ...current, configurationTouched: true, harnessChoice: choice }))}
                 reasoning={showReasoningPicker && reasoningKey ? {
                   efforts: reasoningEfforts,
@@ -579,6 +582,13 @@ function ThreadComposer({
               onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>
               Return to chat
             </button>
+          </div>
+        ) : externalAgent && harnesses?.some(agent => agent.openTerminal) ? (
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+            <span>CLI handoff opens a separate terminal session.</span>
+            {harnesses?.filter(agent => agent.openTerminal).map(agent => (
+              <LocalAgentButton key={agent.id} agent={agent} disabled={configurationLocked || submitting} />
+            ))}
           </div>
         ) : pendingEffort && !showReasoningPicker ? (
           <p role="status" className="mt-2 text-xs text-zinc-400">Kept message reasoning: {pendingEffort}.</p>
