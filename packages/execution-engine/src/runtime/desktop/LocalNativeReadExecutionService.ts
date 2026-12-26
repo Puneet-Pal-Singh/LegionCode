@@ -1,4 +1,3 @@
-import { prepareChildReader } from "./LocalChildReader.js";
 import { isLocalChildTool } from "./LocalChildTools.js";
 import { createLocalWorkspaceSearch } from "./LocalWorkspaceSearch.js";
 import type { RuntimeExecutionService } from "../types.js";
@@ -44,7 +43,6 @@ export function createNativeReadExecutionService(options: {
   const binding = options.binding;
   const readFile = options.readFile;
   const listDirectory = options.listDirectory;
-  if (!options.childInspection) prepareChildReader({ attempt, binding, reader: { readFile, listDirectory } });
   return {
     async execute(plugin, action, payload, execution) {
       const route = LOCAL_READ_ONLY_TOOL_IDS.map((id) =>

@@ -28,8 +28,7 @@ export type LocalQuiescentWorker = WorkerProtocolPort &
   Required<Pick<WorkerProtocolPort, "awaitQuiescence">>;
 
 export interface LocalCapturedDelegation {
-  readonly remember: (input: Parameters<import("./NativeFilesystemBridge.js").NativeFilesystemBridge["readWindow"]>[0],
-    window: Awaited<ReturnType<import("./NativeFilesystemBridge.js").NativeFilesystemBridge["readWindow"]>>) => void;
+  readonly prepare: ReturnType<typeof import("./LocalChildReader.js").createChildReader>["prepare"];
   readonly execute: WorkerProtocolPort["executeTool"];
 }
 

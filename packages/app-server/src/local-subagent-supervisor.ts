@@ -16,7 +16,7 @@ import type { ProtectedChildProviderCustody, ProtectedProviderGateway } from "@l
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { createChildPolicy } from "./local-subagent-policy.js";
 import { createChildWorkspace } from "./local-subagent-workspace.js";
-import type { createSubagentSnapshot } from "./local-subagent-snapshot.js";
+import type { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 
 type Results = LocalPersistence["childResults"];
 type Root = Parameters<Results["openRoot"]>[0];
@@ -27,7 +27,7 @@ type Options = {
   manifest: WorkspaceManifest;
   signal: AbortSignal;
   results: Results;
-  snapshot: ReturnType<typeof createSubagentSnapshot>;
+  childReader: ReturnType<typeof createChildReader>;
   gateway: ProtectedProviderGateway;
   toolAuthorization: NonNullable<RuntimeKernelDependencies["toolAuthorization"]>;
   approvals: RuntimeKernelDependencies["approvals"];
@@ -54,9 +54,9 @@ function bindCustody(results: Results, scope: Root): ProtectedChildProviderCusto
 /** One supervisor per admitted Native attempt. The maps hold live handles only.
  * Membership, result order, waits and delivery all belong to the SQLite writer. */
 export function createSubagentSupervisor(options: Options) {
-  const { admission, snapshot, binding, signal, results, gateway } = options;
+  const { admission, childReader, binding, signal, results, gateway } = options;
   const scope = { root: scopeOf(admission), rootEpoch: admission.runAttemptId };
-  const reader = snapshot.bind(binding, scope.root);
+  const reader = childReader.bind(binding, scope.root);
   const childLifetime = AbortSignal.any([signal, binding.signal, reader.signal]);
   const children = new Map<TurnId, LocalTurnExecutor>();
   const jobs: Promise<boolean>[] = [];
