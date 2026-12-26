@@ -40,10 +40,12 @@ function SessionActivity({ team, lifecycleProjection, chatEntries, terminalTurnD
       <button type="button" className={action} onClick={team.cancelReview}>Cancel reviews</button>
     </div>}
     {state.pending > 0 && !state.runs.some(isWorking) && <span role="status" className="text-xs text-zinc-400">Waiting for agent confirmation…</span>}
-    {(state.notice || state.status === "offline") && <div role="status" className="text-xs text-amber-300">
-      {state.notice || "Live agent updates paused."}
+    {(state.notice || state.uncertain || state.status === "offline") && <div role="status" className="text-xs text-amber-300">
+      {state.notice || (state.uncertain ? "Checking delivery…" : "Live agent updates paused.")}
       <button type="button" className={action} onClick={team.refresh}>Refresh</button>
-      {state.notice && <button type="button" className={action} onClick={team.dismiss}>Dismiss</button>}
+      {state.uncertain ? <button type="button" className={action} onClick={team.resend}
+        disabled={!!state.pending || state.runs.some(isWorking) || state.status !== "ready"}>Retry same request</button>
+        : state.notice && <button type="button" className={action} onClick={team.dismiss}>Dismiss</button>}
     </div>}
   </section>;
 }
