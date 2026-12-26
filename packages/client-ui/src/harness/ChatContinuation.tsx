@@ -1,0 +1,132 @@
+import { useContext, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { containsTeamCredential } from "@repo/platform-protocol";
+import { PickerModal } from "../workspace/PickerModal.js";
+import { WorkspaceDialogFrame } from "../workspace/WorkspaceDialogFrame.js";
+import { HandoffHistory } from "./handoffHistory.js";
+import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
+import type { ChatBuilder, ChatLead } from "./team/TeamPlanner.js";
+
+export interface ChatContinuationRoute {
+  scope: string;
+  hostedAgent: boolean;
+  submit: (text: string) => Promise<boolean>;
+}
+
+interface Props {
+  route: ChatContinuationRoute;
+  current?: ChatLead;
+  builders?: readonly ChatBuilder[];
+  input: string;
+  available: boolean;
+  close: () => void;
+}
+
+function matches(a: ChatLead, b?: ChatLead) {
+  return a.source === b?.source && a.modelId === b.modelId && a.accountId === b.accountId;
+}
+
+export function ChatContinuation({ route, current, builders, input, available, close }: Props) {
+  const title = useId();
+  const read = useContext(HandoffHistory);
+  const history = read();
+  const [snapshot] = useState(() => ({ history, input }));
+  const preview = useHandoffPreview(snapshot.history, snapshot.input.trim(), "cloud");
+  const { prepared } = preview;
+  const [choice, choose] = useState<ChatLead | undefined>(current);
+  const [pending, setPending] = useState<"select" | "send">();
+  const [error, report] = useState("");
+  const busy = useRef(false);
+  const [consent, approve] = useState(false);
+
+  // Native admission uses the workspace key. A session picker cannot
+  // guarantee which of multiple connected keys the server will capture.
+  const options = useMemo(() => {
+    const accounts = new Map<string, string | null>();
+    for (const { source, accountId } of builders ?? []) {
+      if (!accounts.has(source)) accounts.set(source, accountId);
+      else if (accounts.get(source) !== accountId) accounts.set(source, null);
+    }
+    return builders?.filter(item => accounts.get(item.source) === item.accountId) ?? [];
+  }, [builders]);
+  const target = options.find(item => matches(item, choice));
+  const confirmed = choice && matches(choice, current) && (route.hostedAgent || target);
+  const stale = snapshot.input !== input || JSON.stringify(snapshot.history) !== JSON.stringify(history);
+  const sensitive = containsTeamCredential(prepared.text);
+  const ready = available && confirmed && !pending && !stale && !sensitive &&
+    history.length > 0 && !!snapshot.input.trim() && !prepared.overLimit && (preview.mode === "none" || prepared.included > 0);
+
+  useLayoutEffect(() => {
+    if (!ready) approve(false);
+  }, [ready]);
+
+  async function select(builder: ChatBuilder) {
+    if (busy.current) return;
+    busy.current = true;
+    setPending("select");
+    approve(false);
+    choose(undefined);
+    report("");
+    try {
+      await builder.select();
+      choose(builder);
+    } catch {
+      report("Couldn’t confirm this model and account. Check the picker and select again.");
+    } finally {
+      busy.current = false;
+      setPending(undefined);
+    }
+  }
+
+  async function send() {
+    if (busy.current || !ready || !consent || JSON.stringify(read()) !== JSON.stringify(snapshot.history)) return;
+    busy.current = true;
+    setPending("send");
+    approve(false);
+    try {
+      if (await route.submit(prepared.text)) return close();
+    } finally {
+      busy.current = false;
+      setPending(undefined);
+    }
+    report("Delivery wasn’t confirmed. Check this thread before trying again.");
+  }
+
+  return <PickerModal layer="dialog">
+    <WorkspaceDialogFrame labelledBy={title} onClose={close} closeDisabled={!!pending}>
+      <div className="grid min-h-0 gap-3 overflow-y-auto p-5 text-sm">
+        <h2 id={title} className="pr-9 text-lg font-semibold">Continue with another model</h2>
+        <p>Stay in this thread. Changing the chat model applies immediately, even if you close this window.</p>
+        {route.hostedAgent ? <p>Next turn · {current?.source} · {current?.modelId}</p> :
+          <label className="grid min-w-0 gap-1">Model and account
+            <select className="min-w-0 rounded-lg bg-zinc-800 p-2" value={target?.key ?? ""}
+              disabled={!!pending || stale} onChange={event => {
+                const builder = options.find(item => item.key === event.target.value);
+                if (builder) void select(builder);
+              }}>
+              <option disabled value="">Choose a connected model</option>
+              {options.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
+            </select>
+          </label>}
+        <p className="text-xs text-zinc-400">For a hosted agent, choose its connection under Next turn before opening this window.
+          Native models require a single connected account per provider.</p>
+        <HandoffPreview {...preview} disabled={!!pending} setMode={mode => { approve(false); preview.setMode(mode); }} />
+        <strong>Exact message to send</strong>
+        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/30 p-3 text-xs">{prepared.text}</pre>
+        {stale ? <p role="alert">The draft or conversation changed. Close and reopen to review it.</p>
+          : !snapshot.input.trim() ? <p role="status">Write your next request in the chat first.</p>
+          : !history.length ? <p role="status">Wait for the conversation to load.</p>
+          : sensitive ? <p role="alert">Remove possible credentials or reduce the shared history.</p>
+          : prepared.overLimit ? <p role="alert">Shorten your request to 32,000 characters.</p>
+          : pending ? <p role="status">{pending === "select" ? "Checking model…" : "Sending…"}</p>
+          : !confirmed || !available ? <p role="status">Confirm an available model and account before sending.</p> : null}
+        {error && <p role="alert">{error}</p>}
+        <label className="flex items-center gap-2">
+          <input type="checkbox" disabled={!ready} checked={!!ready && consent} onChange={event => approve(event.target.checked)} />
+          Share this message with {target?.label ?? current?.modelId ?? "the selected model"}.
+        </label>
+        <button type="button" className="justify-self-end rounded-full bg-white px-4 py-2 text-black disabled:opacity-40"
+          disabled={!ready || !consent} onClick={() => void send()}>Send in this thread</button>
+      </div>
+    </WorkspaceDialogFrame>
+  </PickerModal>;
+}
