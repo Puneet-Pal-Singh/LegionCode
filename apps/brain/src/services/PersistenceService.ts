@@ -236,6 +236,7 @@ export class PersistenceService {
     mode: string;
     harnessSelection?: HarnessAdmissionSelection;
     productMode?: import("@repo/platform-protocol").ProductMode;
+    expectedCredentialId?: string;
     providerId?: string | null;
     modelId?: string | null;
     branch?: string | null;
@@ -290,6 +291,7 @@ export class PersistenceService {
           mode: input.mode,
           providerId: input.providerId,
           modelId: input.modelId,
+          expectedCredentialId: input.expectedCredentialId,
           branch: input.branch,
           runStatus: "running",
           promptMessage: {

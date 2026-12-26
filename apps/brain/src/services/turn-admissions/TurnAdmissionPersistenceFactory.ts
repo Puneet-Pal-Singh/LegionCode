@@ -5,7 +5,7 @@ import {
 import { AppServerEnvironmentIdSchema } from "@repo/platform-protocol";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
 import type { Env } from "../../types/ai";
-import { DependencyError } from "../../domain/errors";
+import { DependencyError, DomainError } from "../../domain/errors";
 import { createNativeProviderAdmissionCapture } from "../providers/NativeProviderAdmissionCapture";
 
 function expectedHarnessEnvironmentId(env: Env): string | undefined {
@@ -35,6 +35,8 @@ export async function withTurnAdmissionRepository<T>(
   } catch (error) {
     if (error instanceof TurnAdmissionConflictError && error.code === "hosted_harness_execution_unavailable")
       throw hostedHarnessExecutionUnavailable();
+    if (error instanceof TurnAdmissionConflictError && error.code === "native_credential_conflict")
+      throw new DomainError("NATIVE_CREDENTIAL_CONFLICT", error.message, 409, false);
     throw error;
   }
 }

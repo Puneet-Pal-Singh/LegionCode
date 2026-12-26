@@ -68,6 +68,7 @@ export interface HandleChatRequestInput {
   messages: CoreMessage[];
   providerId?: string;
   modelId?: string;
+  expectedCredentialId?: string;
   harnessId?: RuntimeHarnessId;
   harnessSelection?: HarnessAdmissionSelection;
   orchestratorBackend?: RuntimeOrchestratorBackend;
@@ -238,6 +239,7 @@ export class HandleChatRequest {
           taskId,
           identity,
           message: lastUserMessage,
+          expectedCredentialId: input.expectedCredentialId,
           harnessSelection: input.harnessSelection,
           productMode: input.productMode,
           mode,
