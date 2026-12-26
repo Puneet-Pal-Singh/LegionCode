@@ -100,7 +100,7 @@ import {
   recordTurnModeDecision,
 } from "./RunMetadataPolicy.js";
 import { recordInitialTurnActivity } from "./RunInitialActivityPolicy.js";
-import { capturePlanCompletion, type CapturedPlanCompletion } from "./CanonicalPlanCompletion.js";
+import { capturePlanCompletion, discardCapturedPlan, type CapturedPlanCompletion } from "./CanonicalPlanCompletion.js";
 import { PermissionApprovalStore } from "./PermissionApprovalStore.js";
 import type { ProductMode } from "@repo/shared-types";
 import { NativePermissionPolicyResolver } from "./NativePermissionPolicyResolver.js";
@@ -413,10 +413,7 @@ export class RuntimeKernelNativeRunner {
           capturedPlan = await this.executePlanMode(run, input.input, history, report, updates, options);
           return { itemId: ItemIdSchema.parse(`itm_${protocol.turn.id.slice(4)}_plan`), output: capturedPlan.output };
         }, () => {
-          if (capturedPlan && JSON.stringify(run.metadata.planArtifact) === capturedPlan.artifact) {
-            delete run.metadata.planArtifact;
-            delete run.metadata.planId;
-          }
+          discardCapturedPlan(run, capturedPlan);
           capturedPlan = null;
         })
       : agenticProvider;

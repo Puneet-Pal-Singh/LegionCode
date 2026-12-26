@@ -38,6 +38,14 @@ export function capturePlanCompletion(
   });
 }
 
+/** Discard only the candidate this synthesis installed on the run. */
+export function discardCapturedPlan(run: Run, captured: CapturedPlanCompletion | null): void {
+  const artifact = run.metadata.planArtifact;
+  if (!captured || !artifact || JSON.stringify(artifact) !== captured.artifact) return;
+  delete run.metadata.planArtifact;
+  if (run.metadata.planId === artifact.id) delete run.metadata.planId;
+}
+
 /** Read the real kernel terminal and final item before projecting legacy run state. */
 export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCompletion): Promise<{
   readonly terminal: Extract<LifecycleEvent, { type: "turn.completed" | "turn.failed" | "turn.interrupted" }>;

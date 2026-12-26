@@ -20,6 +20,7 @@ import {
 } from "./RunMetadataPolicy.js";
 import { applyFinalRunStatus } from "./RunStatusPolicy.js";
 import {
+  discardCapturedPlan,
   readCanonicalPlanTerminal,
   type CanonicalPlanCompletion,
 } from "./CanonicalPlanCompletion.js";
@@ -92,6 +93,7 @@ export async function finalizeCanonicalPlanTurn(params: {
       runtimeFinal: { kind: "runtime_final", text: observed.output },
     });
   }
+  discardCapturedPlan(run, params.canonicalPlanCompletion.captured);
   if (observed.terminal.type === "turn.failed") {
     return await finalizeRunWithAssistantMessage({
       run, deps,
@@ -104,11 +106,6 @@ export async function finalizeCanonicalPlanTurn(params: {
   run.output = { content: observed.output, finalSummary: observed.output };
   run.metadata.terminalState = RUN_TERMINAL_STATES.INTERRUPTED;
   run.metadata.terminalMessage = { terminalState: RUN_TERMINAL_STATES.INTERRUPTED, outcomeCode: "INTERRUPTED" };
-  const captured = params.canonicalPlanCompletion.captured;
-  if (captured && JSON.stringify(run.metadata.planArtifact) === captured.artifact) {
-    delete run.metadata.planArtifact;
-    delete run.metadata.planId;
-  }
   recordLifecycleStep(run, "TERMINAL", "status=CANCELLED");
   recordOrchestrationTerminal(run);
   if (await deps.runRepo.updateUnlessStatus(run, ["PAUSED", "COMPLETED", "FAILED", "CANCELLED"])) {
