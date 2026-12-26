@@ -166,7 +166,7 @@ export class GitPlugin implements IPlugin {
             worktree,
             parsed.path,
             parsed.staged,
-            parsed.compact === true,
+            parsed.compact,
             toolboxContext,
             runId,
           );
@@ -499,13 +499,15 @@ export class GitPlugin implements IPlugin {
     worktree: string,
     filePath: string | undefined,
     staged: boolean | undefined,
-    compact: boolean,
+    compact: boolean | undefined,
     toolboxContext: ReturnType<typeof readToolboxCommandContext>,
     runId: string,
   ): Promise<PluginResult> {
-    const safeFilePath = filePath
+    const safeFilePath = filePath !== undefined
       ? validateRepoRelativePath(filePath)
       : undefined;
+    // Hosted reads explicitly request JSON. Unformatted pathless tools need a unified patch.
+    const rawPatch = compact ?? (safeFilePath === undefined);
     const gitService = this.createGitService(
       sandbox,
       toolboxContext,
@@ -515,7 +517,7 @@ export class GitPlugin implements IPlugin {
       workspace: { runId, filesystemRoot: worktree },
       paths: safeFilePath ? [safeFilePath] : [],
       staged: staged === true,
-      ...(compact ? { context: "compact" as const } : {}),
+      ...(rawPatch ? { context: "compact" as const } : {}),
     });
 
     const patch = diffResult.patch;
@@ -535,14 +537,13 @@ export class GitPlugin implements IPlugin {
         if (!diff || !diff.isNewFile) throw new Error("Invalid untracked Git patch");
         return {
           success: true,
-          output: compact ? untracked.patch : JSON.stringify(diff),
+          output: rawPatch ? untracked.patch : JSON.stringify(diff),
         };
       }
     }
 
-    // The sidebar consumes full structured file diffs. Agent calls need a
-    // unified patch across paths without the entire unchanged file content.
-    if (compact) {
+    if (rawPatch) {
+      if (/^GIT binary patch$/mu.test(patch)) throw new Error("Unexpected encoded Git binary patch");
       return {
         success: true,
         output: patch || (staged ? "No staged changes." : "No unstaged tracked changes. Check git_status for untracked files."),
@@ -558,6 +559,9 @@ export class GitPlugin implements IPlugin {
           isDeleted: false,
         }
       : buildDiffContentFromPatch(patch, safeFilePath);
+    if (!parsedDiff && !safeFilePath) {
+      throw new Error("Expected one complete Git diff. Select a single file path to review.");
+    }
     if (!parsedDiff) {
       throw new Error("Expected a complete Git patch for a single matching file");
     }

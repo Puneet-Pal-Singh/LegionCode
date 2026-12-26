@@ -124,7 +124,7 @@ export class GitExecutionService {
           this.env,
           this.execution,
           "diff",
-          { path: params.path, staged: params.staged ?? false },
+          { path: params.path, staged: params.staged ?? false, compact: false },
           GIT_MUTATION_TIMEOUT_MS,
         );
         return parseGitPayload<DiffContent>(payload, "diff");
