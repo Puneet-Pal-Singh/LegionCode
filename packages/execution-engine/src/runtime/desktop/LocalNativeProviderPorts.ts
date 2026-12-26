@@ -1,3 +1,4 @@
+import { isLocalChildTool } from "./LocalChildTools.js";
 import { selectLocalCapturedTools } from "./LocalCapturedExecution.js";
 import { commandReadiness } from "./LocalCommandEnvironment.js";
 import type { LocalCapturedExecutionPorts } from "./LocalTurnExecutionCapability.js";
@@ -32,6 +33,7 @@ export function createLocalNativeProviderPorts(options: {
   >;
   readonly metadata?: RunInput["metadata"];
   readonly repositoryContext?: RunInput["repositoryContext"];
+  readonly childInspection?: boolean;
   readonly attachedSourcesOnly?: boolean;
   readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
   readonly maxSteps?: number;
@@ -71,6 +73,10 @@ export function createLocalNativeProviderPorts(options: {
       "Captured tools require the runtime's mutating admission mode",
     );
   }
+  if (options.childInspection && (admission.run.mode !== "plan" || options.execution ||
+      options.childResultInference || options.skillContext || options.attachedSourcesOnly)) {
+    throw new Error("Child inspection requires an isolated Plan provider");
+  }
   const tools: Record<string, CoreTool> = options.execution
     ? { ...selectLocalCapturedTools(options.execution) }
     : {};
@@ -83,6 +89,7 @@ export function createLocalNativeProviderPorts(options: {
   }
   const reads = options.execution ? tools : planTools();
   for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
+    if (options.childInspection && !isLocalChildTool(id)) continue;
     if (options.attachedSourcesOnly && id !== "read_file") continue;
     const tool = reads[id];
     if (!tool && options.execution) continue;
@@ -110,6 +117,9 @@ export function createLocalNativeProviderPorts(options: {
       parameters: LocalSubagentAssignmentSchema,
     };
   }
+  const maxToolCalls = options.childInspection
+    ? Math.min(12, executionBudget.maxToolCalls)
+    : executionBudget.maxToolCalls;
   const provider = new KernelAgenticProvider({
     runId: admission.run.id,
     conversationId: admission.run.threadId,
@@ -121,16 +131,19 @@ export function createLocalNativeProviderPorts(options: {
     ...(tools.run_executable ? { workspaceReadiness: commandReadiness(Boolean(shell)) } : {}),
     llmGateway: options.gateway,
     skillContext: skills,
-    attachedSourcesOnly: options.attachedSourcesOnly,
+    // KernelAgenticProvider uses this flag to suppress implicit questions and delegation.
+    attachedSourcesOnly: options.childInspection || options.attachedSourcesOnly,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
     childResultInference: options.childResultInference,
     ...executionBudget,
-    maxSteps: Math.min(options.maxSteps ?? executionBudget.maxSteps, executionBudget.maxSteps),
+    maxToolCalls,
+    maxSteps: Math.min(options.maxSteps ?? executionBudget.maxSteps, executionBudget.maxSteps,
+      options.childInspection ? 8 : Infinity),
   });
   return {
     provider,
-    maxToolCalls: executionBudget.maxToolCalls,
+    maxToolCalls,
     availableToolIds: Object.keys(provider.requestTools),
     toolTracker: provider,
     ...createNativeContextPorts(input, provider, skills),
