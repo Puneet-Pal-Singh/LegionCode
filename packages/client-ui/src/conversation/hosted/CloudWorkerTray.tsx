@@ -28,7 +28,9 @@ function WorkerCard({ host, session, report }: {
 }) {
   const evidence = useCloudWorkerEvidence(host.client, session);
   const phase = evidence.phase;
-  const display = !attention.has(phase) && (evidence.error || evidence.issue) ? "Needs review" : phase;
+  // Earlier tool failures stay in the transcript and must not mask a confirmed stop.
+  const needsReview = evidence.error || (phase !== "Stopped" && phase !== "Stopping" && evidence.issue);
+  const display = !attention.has(phase) && needsReview ? "Needs review" : phase;
   useLayoutEffect(() => report(session.id, display, evidence.result), [session.id, display, report, evidence.result]);
   const refreshed = useRef<string | undefined>(undefined);
   const terminal = evidence.result?.turn;
