@@ -73,6 +73,9 @@ export class ResumeTurnService {
     } catch {
       throw new ResumeTurnError("The resume configuration is invalid", "resume_configuration_invalid", 400);
     }
+    if (explicitConfiguration.harnessSelection?.selection) {
+      throw new ResumeTurnError("Hosted harness resume is unavailable", "hosted_harness_execution_unavailable", 503);
+    }
 
     const target = await withTurnAdmissionRepository(this.env, (repository) =>
       repository.getInterruptedTarget({
@@ -88,6 +91,10 @@ export class ResumeTurnService {
     );
     if (!target) {
       throw new ResumeTurnError("The interrupted turn is no longer the current resumable turn", "resume_target_conflict");
+    }
+    const capture = explicitConfiguration.harnessSelection ?? target.admission.harnessSelection;
+    if (capture && (capture.selection || capture.environmentId !== this.env.APP_SERVER_ENVIRONMENT_ID)) {
+      throw new ResumeTurnError("The saved harness cannot resume in this environment", "hosted_harness_execution_unavailable", 503);
     }
     const repository = await resolveSessionRepositoryContext({
       env: this.env, userId: input.userId, sessionId: input.sessionId,
@@ -152,6 +159,7 @@ export class ResumeTurnService {
       sourceRunId: target.run.id,
       explicitConfiguration,
       inheritedConfiguration: {
+        ...(target.admission.harnessSelection ? { harnessSelection: target.admission.harnessSelection } : {}),
         mode: target.run.mode,
         providerId: target.run.providerId,
         modelId: target.run.modelId,
@@ -162,6 +170,7 @@ export class ResumeTurnService {
     const resumed = await withTurnAdmissionRepository(this.env, async (repository) =>
       await repository.admitContinuation({
         executionRoute: "native",
+        ...(capture ? { harnessSelection: capture, harnessEnvironmentId: this.env.APP_SERVER_ENVIRONMENT_ID } : {}),
         sessionId: input.sessionId,
         clientMessageId: input.clientCommandId,
         threadId: input.threadId,
