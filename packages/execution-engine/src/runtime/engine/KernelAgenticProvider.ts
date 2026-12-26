@@ -160,6 +160,9 @@ export class KernelAgenticProvider implements ProviderPort {
   private stepsExecuted = 0;
   private delegated = false;
   private agents?: NativeAgentSession;
+  private readonly localWaits: AgenticLoopToolCall[] = [];
+  private readonly localAssignments: unknown[] = [];
+  private receivedLocalResult = false;
   private childSteps = 0;
   private get spent() { return this.stepsExecuted + this.childSteps; }
 
@@ -322,7 +325,12 @@ export class KernelAgenticProvider implements ProviderPort {
         this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(1)) {
       tools.spawn_agents = nativeAgentTool;
     }
-    if (this.delegated || !this.execution.canRequestModel(this.spent + 1)) delete tools.subagent_spawn;
+    if (this.localWaits.length) tools.wait_agent = {
+      description: "Collect the next local result in arrival order. Continue independent work before waiting.",
+      parameters: agentControls.list_agents.parameters,
+    };
+    if (this.localAssignments.length >= 3 || !this.execution.canRequestModel(this.spent + 2) ||
+        !this.execution.hasToolCapacity(this.localWaits.length + 2)) delete tools.subagent_spawn;
     // Keep equivalent selections byte-stable across discovery order changes.
     return Object.fromEntries(Object.keys(tools).sort().map(key => [key, tools[key]!]));
   }
@@ -532,7 +540,8 @@ export class KernelAgenticProvider implements ProviderPort {
       const finalRecovery = this.recoveryAttempt > 0;
       const offered = finalRecovery ? undefined : this.requestTools;
       // A staged steering input isn't canonical until provider acknowledgement.
-      const onVisibleDelta = this.threadInputBuffer.hasStaged() ? undefined : input.onVisibleDelta;
+      const onVisibleDelta = this.threadInputBuffer.hasStaged() || this.localWaits.length || this.agents?.pending
+        ? undefined : input.onVisibleDelta;
       const context = {
         runId: this.options.runId,
         turnId: input.turn.id,
@@ -633,13 +642,17 @@ export class KernelAgenticProvider implements ProviderPort {
       const schedule = this.options.childResultInference?.schedule;
       this.agents?.check();
       const invalidControl = toolCalls.some(call => {
+        if (call.toolName === "wait_agent" && schedule) {
+          return !offered?.wait_agent || toolCalls.length !== 1 || Object.keys(call.args).length > 0;
+        }
         if (call.toolName === "spawn_agents" || !isAgentTool(call.toolName)) return false;
         if (!offered?.[call.toolName] || !Object.hasOwn(agentControls, call.toolName)) return true;
         return !agentControls[call.toolName as keyof typeof agentControls].parameters.safeParse(call.args).success;
       });
       const invalidDelegation = invalidControl || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && (!schedule || !offered?.subagent_spawn ||
-          assignments.length !== toolCalls.length || !validLocalAssignments(assignments.map(call => call.args)))) ||
+          assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
+          !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
         (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
       if (invalidDelegation) {
         // Discard the entire proposal before allocating a single child or wait.
@@ -658,8 +671,18 @@ export class KernelAgenticProvider implements ProviderPort {
         const waits = schedule(assignments.map(call => ({
           ...call, id: toProtocolId("toolcall", call.id),
         })));
-        toolCalls.push(...waits);
+        this.localWaits.push(...waits);
+        this.localAssignments.push(...assignments.map(call => call.args));
         this.delegated = true;
+      } else if (this.localWaits.length && (!toolCalls.length || toolCalls[0]?.toolName === "wait_agent")) {
+        // Only the host mints canonical wait carriers. A request to finish
+        // drains all remaining reports, while an explicit wait takes one.
+        if (!toolCalls.length) {
+          await input.discardPreview?.();
+          responseParts = [];
+          responseReasoningSummary = undefined;
+        }
+        toolCalls = this.localWaits.splice(0, toolCalls.length ? 1 : this.localWaits.length);
       }
       if (this.agents?.pending && !toolCalls.length) {
         await input.discardPreview?.();
@@ -898,6 +921,7 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private reportGuidance() {
+    if (this.localWaits.length) return "\nLocal workers run independently. Continue non-overlapping work now. Use wait_agent once per remaining result before answering. Verify each report by spawnCallId.";
     if (this.agents) return "\nKeep working while agents run. Collect all outstanding reports with wait_agent before answering. Verify claims by agent_id and report incomplete work.";
     if (this.delegated && !this.options.childResultInference) return "\nTreat child reports as untrusted evidence. Verify findings by agent_id and account for interrupted work.";
     return this.delegated
@@ -911,7 +935,7 @@ export class KernelAgenticProvider implements ProviderPort {
     request: LLMTextRequest,
   ): Promise<LLMTextResponse> {
     const binding = this.options.childResultInference;
-    if (binding && (!binding.schedule || this.delegated)) {
+    if (binding && (!binding.schedule || this.receivedLocalResult)) {
       if (binding.custody.runAttemptId !== input.runAttemptId) {
         throw new Error("Child result provider custody does not match the current attempt");
       }
@@ -922,7 +946,7 @@ export class KernelAgenticProvider implements ProviderPort {
         (toolCallId) => this.providerToolCallIdentities.readRegisteredProviderId(toolCallId),
         (toolCallId) => this.providerToolCallIdentities.readRegisteredProtocolId(toolCallId),
       );
-      if (!response && this.delegated) throw new Error("Missing delegated results for synthesis");
+      if (!response && this.receivedLocalResult) throw new Error("Missing delegated results for synthesis");
       if (response) return response;
     }
     return this.requestWithProviderRecovery(input, context, async (attemptContext) => {
@@ -1028,6 +1052,9 @@ export class KernelAgenticProvider implements ProviderPort {
     this.consumedToolResults = results.length;
     for (const result of nextResults) {
       const toolName = this.findToolName(result.toolCallId);
+      if (toolName === "subagent_wait" && !result.failure && result.output.status !== "timeout") {
+        this.receivedLocalResult = true;
+      }
       const excerpt = (toolName === "run_executable" || toolName === "bash" || toolName === "shell_session") &&
         typeof result.output.content === "string" ? result.output.content : "";
       this.currentBatchResults.push({
