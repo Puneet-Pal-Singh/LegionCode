@@ -15,7 +15,7 @@ export interface HostedHarnessOperationContext {
   readonly signal: AbortSignal;
 }
 
-/** P12's connection authority implements this boundary. Each method must verify
+/** Each hosted connection operation must verify
  * environment/instance/connection ownership and placement eligibility against the
  * verified principal before host/provider work. select additionally owns durable
  * revision CAS and command deduplication; no preference lives in this adapter.
