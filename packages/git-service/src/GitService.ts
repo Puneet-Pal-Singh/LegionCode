@@ -168,7 +168,9 @@ export class DefaultGitService {
     const args: string[] = [
       ...LIVE_DIFF_ARGS,
       "--find-renames",
-      input.context === "compact" ? "--unified=3" : "--unified=999999",
+      ...(input.context === "compact"
+        ? ["--unified=3", "--inter-hunk-context=0"]
+        : ["--unified=999999"]),
     ];
     if (input.baseCommit) {
       if (input.staged || !GIT_OBJECT_ID_PATTERN.test(input.baseCommit)) {
@@ -183,6 +185,7 @@ export class DefaultGitService {
     }
     const result = await this.executor.execute({
       literalPathspecs: true,
+      preserveBlankContext: true,
       runId,
       cwd: workspaceRoot,
       args,

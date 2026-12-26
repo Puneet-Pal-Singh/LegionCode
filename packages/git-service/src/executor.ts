@@ -13,6 +13,7 @@ export interface GitCommandExecutionInput {
   readonly readOnlyProbe?: true;
   /** Keep the subcommand first for read policies that supply literal mode themselves. */
   readonly literalPathspecs?: true;
+  readonly preserveBlankContext?: true;
   readonly indexTransaction?: {
     readonly paths: readonly string[];
     readonly expectedSelection?: GitStagedSelection;
