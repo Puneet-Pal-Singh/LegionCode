@@ -1,23 +1,12 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import type { WorkflowDelegation } from "@legioncode/sdk";
-import type { CloudHost, LocalChildLink } from "../hosted/cloudDispatch.js";
-import type { WorkerResult } from "../hosted/useCloudWorkerEvidence.js";
-
 export interface Subagent {
   id: string;
   name: string;
   report: WorkflowDelegation;
 }
 
-type Results = Readonly<Record<string, WorkerResult | undefined>>;
-interface ChildSources {
-  workerHost?: CloudHost | null;
-  localChildren?: readonly LocalChildLink[];
-}
-
-export interface Directory extends ChildSources {
-  results?: Results;
-  publish: (results: Results) => () => void;
+export interface Directory {
   agents: readonly Subagent[];
   selected: string | null;
   request: number;
@@ -54,19 +43,11 @@ export function useSubagents(turnId: string, reports?: readonly WorkflowDelegati
 
 // Register only mounted turn surfaces. Scope changes invalidate both selection
 // and registrations before the new thread can paint.
-export function SubagentWorkspace({ scope, show, children, workerHost, localChildren }: ChildSources & {
+export function SubagentWorkspace({ scope, show, children }: {
   scope: string;
   show: () => void;
   children: ReactNode;
 }) {
-  // Reuse the tray's verified turn results. Never open another lifecycle
-  // stream for the sidebar or retain answers after the source unmounts.
-  const [saved, setSaved] = useState<{ scope: string; results: Results }>();
-  const publish = useCallback((results: Results) => {
-    const binding = { scope, results };
-    setSaved(binding);
-    return () => setSaved(old => old === binding ? undefined : old);
-  }, [scope]);
   const [groups, setGroups] = useState(new Map<readonly Subagent[], string>());
   const [selection, setSelection] = useState({ scope, id: null as string | null, request: 0 });
   if (selection.scope !== scope) setSelection({ scope, id: null, request: 0 });
@@ -88,7 +69,6 @@ export function SubagentWorkspace({ scope, show, children, workerHost, localChil
       b.report.firstObservedAt.localeCompare(a.report.firstObservedAt));
   }, [scope, groups]);
   const value: Directory = {
-    workerHost, localChildren, publish, results: saved?.scope === scope ? saved.results : undefined,
     agents, selected: selection.id, request: selection.request,
     open(id) {
       setSelection(last => ({ scope, id, request: last.request + 1 }));

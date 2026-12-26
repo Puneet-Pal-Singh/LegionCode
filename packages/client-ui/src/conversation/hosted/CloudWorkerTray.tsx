@@ -3,7 +3,6 @@ import { Check, ChevronDown, CircleAlert, Cloud, LoaderCircle, Pause, Square } f
 import type { HostedSession } from "@repo/platform-protocol";
 import { workerTitle, type CloudHost } from "./cloudDispatch.js";
 import { ChatLink } from "../chat-message/ChatLink.js";
-import { useSubagentWorkspace } from "../workflow/SubagentWorkspace.js";
 import { WorkerBrowser } from "./WorkerBrowser.js";
 import { CloudWorkerDelivery } from "./CloudWorkerDelivery.js";
 import { CloudWorkerFollowup } from "./CloudWorkerFollowup.js";
@@ -47,8 +46,6 @@ export function CloudWorkerTray({ host, sessions }: { host: CloudHost; sessions:
   const [phases, setPhases] = useState<Record<string, string>>({});
   const id = useId();
   const [results, setResults] = useState<Record<string, WorkerResult | undefined>>({});
-  const publish = useSubagentWorkspace()?.publish;
-  useLayoutEffect(() => publish?.(results), [publish, results]);
   const report = useCallback((worker: string, phase: string, result?: WorkerResult) => {
     setResults(previous => previous[worker] === result ? previous : { ...previous, [worker]: result });
     setPhases(previous => previous[worker] === phase ? previous : { ...previous, [worker]: phase });

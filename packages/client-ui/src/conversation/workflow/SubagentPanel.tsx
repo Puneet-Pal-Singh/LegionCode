@@ -1,8 +1,8 @@
-import { ArrowLeft, ArrowUpRight } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowLeft } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { SubagentMark } from "./SubagentMark.js";
 import type { Subagent } from "./SubagentWorkspace.js";
-import { useTaskDirectory, type Task } from "./useTaskDirectory.js";
+import { useTaskDirectory } from "./useTaskDirectory.js";
 
 function Replies({ agent }: { agent: Subagent }) {
   const { report } = agent;
@@ -27,31 +27,6 @@ function Replies({ agent }: { agent: Subagent }) {
       )) : <p className="text-zinc-400">{report.status === "working" ? "Waiting for a reply…" : "No reply reported."}</p>}
     </div>
   );
-}
-
-function ChildReply({ task }: { task: Task }) {
-  const [text, setText] = useState<string>();
-  const [failed, setFailed] = useState(false);
-  // The key binds the reader to a single grant and terminal turn. Parent
-  // renders recreate callbacks and must not cancel a pending history read.
-  const [read] = useState(() => task.readAnswer);
-  useEffect(() => {
-    if (!read) return;
-    const controller = new AbortController();
-    void read(controller.signal).then(answer => {
-      if (!controller.signal.aborted) setText(answer ?? "");
-    }, () => { if (!controller.signal.aborted) setFailed(true); });
-    return () => controller.abort();
-  }, [read]);
-  const answer = read ? text : task.preview;
-  return <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 text-sm leading-6">
-    <p className="mb-4 text-xs text-zinc-400" role="status">{task.status}</p>
-    {answer ? <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{answer}</p> :
-      <p className="text-zinc-400">{failed ? "Couldn’t read the saved answer." :
-        read && text === undefined ? "Loading answer…" : "Open the chat for its full history."}</p>}
-    <button type="button" className="mt-4 inline-flex items-center gap-1 text-sky-300 hover:underline"
-      onClick={task.open}>Open chat <ArrowUpRight size={14} aria-hidden /></button>
-  </div>;
 }
 
 function age(timestamp: string) {
@@ -107,7 +82,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
     </div>
   );
 
-  const report = current.agent?.report;
+  const report = current.agent.report;
   return (
     <section className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
       onKeyDown={event => {
@@ -124,17 +99,16 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           <SubagentMark name={current.id} size={22} />
           <h3 ref={heading} tabIndex={-1} className="min-w-0 truncate text-sm font-medium" title={current.name}>{current.name}</h3>
           <span className="ml-auto max-w-[45%] truncate text-xs text-zinc-400">
-            {[report?.reportedModel || current.location, report?.reportedReasoningEffort].filter(Boolean).join(" · ")}
+            {[report.reportedModel || current.location, report.reportedReasoningEffort].filter(Boolean).join(" · ")}
           </span>
         </div>
-        {report && <div className="mt-2 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
+        <div className="mt-2 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
           <p role="status">{current.status} · {current.location}</p>
           {report.omittedReplyCount > 0 && <p>Showing the latest {report.replies.length} replies. {report.omittedReplyCount} omitted.</p>}
           {report.reportedAgentPath && <p>{report.title}</p>}
-        </div>}
+        </div>
       </header>
-      {current.agent ? <Replies key={current.id} agent={current.agent} /> :
-        <ChildReply key={JSON.stringify([current.id, current.answerKey])} task={current} />}
+      <Replies key={current.id} agent={current.agent} />
     </section>
   );
 }

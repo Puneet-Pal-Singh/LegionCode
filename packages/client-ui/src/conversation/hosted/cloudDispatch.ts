@@ -73,16 +73,6 @@ export async function launchWorker(host: Pick<CloudHost, "client" | "owner">, jo
   return (await admitWorker(host, job, active)).sessionId;
 }
 
-export interface LocalChildLink {
-  id: string;
-  title: string;
-  status: string;
-  updatedAt: string;
-  answerKey?: string;
-  readAnswer?: (signal: AbortSignal) => Promise<string | undefined>;
-  open: () => void;
-}
-
 export function cloudChildren(host: CloudHost) {
   return host.sessions.filter(s => !s.archivedAt && s.userId === host.owner &&
     s.workspaceId === host.workspaceId && s.dispatch?.owner === host.owner &&

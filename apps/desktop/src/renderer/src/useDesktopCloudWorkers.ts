@@ -1,7 +1,5 @@
 import { useCloudWorkers } from "@legioncode/client-ui";
-import { projectConversationHistoryMessages, type AppServerClient } from "@legioncode/sdk";
-import { readDesktopHistoryWindow } from "./desktop-conversation-history";
-import type { Thread, ThreadId } from "@repo/platform-protocol";
+import type { ThreadId } from "@repo/platform-protocol";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 
 export function useDesktopCloudWorkers(
@@ -33,33 +31,14 @@ export function useDesktopWorkerHost(
     } : null;
 }
 
-export function useLocalChildren(thread: ThreadId | null, history?: {
-  client: AppServerClient; parent: Thread; threads: readonly Thread[]; grantedAt: string;
-}) {
+export function useLocalChildren(thread: ThreadId | null) {
   const { lists, open } = useProjectNavigation();
   if (!thread || !lists.chatParents.size) return [];
   const { pinned, workspaceGroups } = lists.model;
   return [...pinned, ...workspaceGroups.flatMap(group => group.threads)].flatMap(item => {
     const id = item.selectionId;
     if (lists.cloudSessions.has(id) || lists.chatParents.get(id) !== thread) return [];
-    const child = history?.threads.find(row => row.id === id && row.parentThreadId === thread &&
-      row.userId === history.parent.userId && row.workspaceId === history.parent.workspaceId &&
-      row.status === "active" && !row.archivedAt);
-    const readAnswer = history && child?.lastTerminalTurnId && !child.activeRunId ? async (signal: AbortSignal) => {
-      const grant = await history.client.getWorkspaceGrant();
-      signal.throwIfAborted();
-      if (grant?.readiness !== "ready" || grant.grantedAt !== history.grantedAt ||
-          grant.workspaceId !== child.workspaceId) throw new Error("Project access changed.");
-      const page = await readDesktopHistoryWindow(history.client, child, {
-        workspaceId: child.workspaceId, threadId: child.id, latest: true, limit: 1, messageLimit: 24,
-      }, null, signal);
-      if (page.admissions.length !== 1 || page.admissions[0]?.turn.id !== child.lastTerminalTurnId) return;
-      const reply = projectConversationHistoryMessages(page.messages).reverse()
-        .find(row => row.source.role === "assistant" && row.parts.some(part => part.kind === "text"));
-      return reply?.parts.flatMap(part => part.kind === "text" && part.text ? [part.text] : []).join("\n");
-    } : undefined;
-    return [{ id, title: item.title, updatedAt: item.updatedAt, readAnswer,
-      answerKey: readAnswer && JSON.stringify([history?.grantedAt, child?.lastTerminalTurnId]),
+    return [{ id, title: item.title, updatedAt: item.updatedAt,
       status: item.activityRun?.needsInput ? "waiting_for_input" : item.displayStatus,
       open: () => open("local", { kind: "thread", id }) }];
   });

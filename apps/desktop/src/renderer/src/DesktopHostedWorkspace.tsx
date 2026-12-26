@@ -1,4 +1,3 @@
-import { useDesktopWorkerHost } from "./useDesktopCloudWorkers";
 import { DesktopSavedReads } from "./DesktopSavedRead";
 import { useDesktopBrowserDraft, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
@@ -114,7 +113,6 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const savedRunId = session?.activeRunId ?? session?.latestRunId ?? null;
   const runId = savedRunId && RunIdSchema.safeParse(savedRunId).success ? savedRunId : null;
   const workspaceId = session ? session.workspaceId : sessions.workspaceSelection?.workspaceId ?? null;
-  const summaryHost = useDesktopWorkerHost("cloud", workspaceId, null, active);
   const captured = handoff.captureFor(session?.id ?? null, workspaceId ?? undefined);
   const pendingWelcome = handoff.captureFor(null);
   const creationRecovery = pendingWelcome?.phase === "creation-unconfirmed" ? pendingWelcome : null;
@@ -342,7 +340,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
     <ClientShell>
       <DesktopSavedReads thread={session ? "cloud/" + session.id : undefined} scope={viewKey} show={setRightOpen}>
-      <SubagentWorkspace workerHost={summaryHost} scope={JSON.stringify([active, accountKey, workspaceId, session?.id, session?.threadId])} show={() => setRightOpen(true)}>
+      <SubagentWorkspace scope={JSON.stringify([active, accountKey, workspaceId, session?.id, session?.threadId])} show={() => setRightOpen(true)}>
       <WorkspaceFrame
         environmentProject={active && workspaceClient && workspaceId && session ? {
           client: workspaceClient, workspaceId, scopeKey: JSON.stringify([accountKey, session.id]), sessionTitle: session.title, openSetup,
