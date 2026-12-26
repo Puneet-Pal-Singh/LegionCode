@@ -198,7 +198,6 @@ export class KernelAgenticProvider implements ProviderPort {
       childResultInference?: {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
-        continueAfterReports?: boolean;
         schedule?: (assignments: readonly AgenticLoopToolCall[]) => AgenticLoopToolCall[];
       };
       budget?: Pick<IBudgetManager, "isOverBudget"> &
@@ -303,7 +302,7 @@ export class KernelAgenticProvider implements ProviderPort {
       ...(!this.options.childResultInference && !this.delegated && this.execution.canRequestModel(this.stepsExecuted + 2)
         ? { spawn_agents: nativeAgentTool } : {}),
     };
-    if (this.delegated) delete tools.subagent_spawn;
+    if (this.delegated || !this.execution.canRequestModel(this.stepsExecuted + 1)) delete tools.subagent_spawn;
     // Keep equivalent selections byte-stable across discovery order changes.
     return Object.fromEntries(Object.keys(tools).sort().map(key => [key, tools[key]!]));
   }
@@ -466,6 +465,7 @@ export class KernelAgenticProvider implements ProviderPort {
     let responseReasoningSummary: LLMTextResponse["reasoningSummary"];
     let toolCalls: AgenticLoopToolCall[];
     let visibleText: string;
+    let delegationCorrection = "";
 
     do {
       if (!this.execution.canRequestModel(this.stepsExecuted)) {
@@ -474,6 +474,7 @@ export class KernelAgenticProvider implements ProviderPort {
       if (this.recoveryAttempt) await this.checkCost();
       await this.recordModelStepStarted(input);
       const finalRecovery = this.recoveryAttempt > 0;
+      const offered = finalRecovery ? undefined : this.requestTools;
       // A staged steering input isn't canonical until provider acknowledgement.
       const onVisibleDelta = this.threadInputBuffer.hasStaged() ? undefined : input.onVisibleDelta;
       const context = {
@@ -523,7 +524,7 @@ export class KernelAgenticProvider implements ProviderPort {
         responseParts = response.parts ?? [];
         toolCalls = response.toolCalls ?? [];
       } else {
-        const tools = this.requestTools;
+        const tools = offered ?? {};
         const response = await this.requestGeneratedText(input, context, {
           context,
           maxOutputTokens: this.outputBudget.maxOutputTokens,
@@ -534,7 +535,7 @@ export class KernelAgenticProvider implements ProviderPort {
             tools,
             providerContext.instructions,
             readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
-          ) + this.reportGuidance(),
+          ) + this.reportGuidance() + delegationCorrection,
           tools: Object.keys(tools).length ? tools : undefined,
           model: this.options.input.modelId,
           providerId: this.options.input.providerId,
@@ -551,26 +552,7 @@ export class KernelAgenticProvider implements ProviderPort {
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
-        const schedule = this.options.childResultInference?.schedule;
-        const assignments = toolCalls.filter((call) => call.toolName === "subagent_spawn");
-        if (toolCalls.some(call => call.toolName === "subagent_wait") ||
-            (assignments.length && (!schedule || !tools.subagent_spawn || assignments.length !== toolCalls.length))) {
-          throw new RuntimeKernelError("invalid_tool_input", "Only an isolated batch of approved child tasks is allowed.");
-        }
-        if (schedule && assignments.length) {
-          // Register the model's calls under their kernel identities. Waits are
-          // internal and follow the entire batch, so children can run together.
-          const waits = schedule(assignments.map((call) => ({
-            ...call, id: toProtocolId("toolcall", call.id),
-          })));
-          toolCalls.push(...waits);
-          this.delegated = true;
-        }
         responseParts = response.parts ?? [];
-        const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
-        if (batches.length > 1 || (batches.length && !tools.spawn_agents)) {
-          throw new RuntimeKernelError("invalid_tool_input", "Only one available delegation batch is permitted.");
-        }
       }
       // A request promise can reject during credential resolution, before dispatch.
       // Publish once, outside provider recovery, only after a successful response.
@@ -589,6 +571,33 @@ export class KernelAgenticProvider implements ProviderPort {
           "model_final_missing",
           "The model requested tools during tool-free final recovery.",
         );
+      }
+      const assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
+      const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
+      const schedule = this.options.childResultInference?.schedule;
+      const invalidDelegation = toolCalls.some(call => call.toolName === "subagent_wait") ||
+        (assignments.length > 0 && (!schedule || !offered?.subagent_spawn ||
+          assignments.length > 3 || assignments.length !== toolCalls.length)) ||
+        (batches.length > 0 && (!offered?.spawn_agents || batches.length !== 1 || toolCalls.length !== 1));
+      if (invalidDelegation) {
+        // Discard the entire proposal before allocating a single child or wait.
+        // Charge the actual model response even when the retry cannot run.
+        await input.discardPreview?.();
+        const usage = this.recordUsage(input, responseUsage);
+        await input.onIntermediateUsage?.(usage);
+        if (delegationCorrection || !this.execution.canRequestModel(this.stepsExecuted)) {
+          throw new RuntimeKernelError("invalid_tool_input", "Invalid or unavailable subagent batch.");
+        }
+        await this.checkCost();
+        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, with at most three independent assignments in one batch and no other calls. Otherwise continue the task directly.";
+        continue;
+      }
+      if (schedule && assignments.length) {
+        const waits = schedule(assignments.map(call => ({
+          ...call, id: toProtocolId("toolcall", call.id),
+        })));
+        toolCalls.push(...waits);
+        this.delegated = true;
       }
       visibleText = projectVisibleTranscriptText(responseParts);
 

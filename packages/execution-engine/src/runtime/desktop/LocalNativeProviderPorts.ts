@@ -124,9 +124,7 @@ export function createLocalNativeProviderPorts(options: {
     attachedSourcesOnly: options.attachedSourcesOnly,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
-    childResultInference: options.childResultInference && {
-      ...options.childResultInference, continueAfterReports: Boolean(options.execution),
-    },
+    childResultInference: options.childResultInference,
     ...executionBudget,
     maxSteps: Math.min(options.maxSteps ?? executionBudget.maxSteps, executionBudget.maxSteps),
   });
