@@ -19,6 +19,8 @@ const history = z.array(entrySchema).max(MAX_HARNESS_TEAM_RUNS);
 export type Entry = z.infer<typeof entrySchema>;
 export const active = (child: HarnessTeamChild) => child.state === "running" || child.state === "queued";
 const conflict = (message: string) => new AppServerOperationError(409, "conflict", message, undefined, false);
+export const jobLifetime = 60 * 60_000;
+const sourceWait = 30 * 60_000;
 const lease = (owner: string) => ({ owner, expires: Date.now() + 90_000 });
 
 export function unavailable(entry: Entry, error: string) {
@@ -33,7 +35,7 @@ export function unavailable(entry: Entry, error: string) {
 
 function reconcile(entry: Entry) {
   const expired = entry.job && entry.job.deadline <= Date.now();
-  if (expired && entry.run.sourceStatus === "waiting")
+  if (entry.run.sourceStatus === "waiting" && (expired || Date.parse(entry.run.createdAt) + sourceWait <= Date.now()))
     unavailable(entry, "Timed out waiting for the original turn. Start a new review.");
   if (entry.lease && entry.lease.expires <= Date.now()) delete entry.lease;
   const lead = entry.run.children.find(child => child.role === "lead");
@@ -48,20 +50,22 @@ function reconcile(entry: Entry) {
     }
   }
   if (!entry.run.children.some(active)) {
+    if (entry.run.sourceStatus === "waiting") delete entry.run.sourceStatus;
     delete entry.lease;
     delete entry.job;
   }
 }
 
-export function admit(entries: Entry[], command: HarnessTeamCommand, id: string) {
-  const job = { id, deadline: Date.now() + 60 * 60_000 };
+export function stopTeam(entries: Entry[], command: Extract<HarnessTeamCommand, { type: "stop" }>) {
   const entry = entries.find(item => item.run.id === command.runId);
-  if (command.type === "stop") {
-    const selected = entry?.run.children.filter(child => !command.childId || child.id === command.childId);
-    if (!selected?.length) throw conflict("Team run or child not found.");
-    for (const child of selected) if (active(child)) child.state = "stopped";
-    return;
-  }
+  const selected = entry?.run.children.filter(child => !command.childId || child.id === command.childId);
+  if (!selected?.length) throw conflict("Team run or child not found.");
+  for (const child of selected) if (active(child)) child.state = "stopped";
+}
+
+export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { type: "stop" }>, id: string) {
+  const job = { id, deadline: Date.now() + jobLifetime };
+  const entry = entries.find(item => item.run.id === command.runId);
   if (command.type === "start" && entry) {
     const { run, context } = entry;
     const original = HarnessTeamCommandSchema.parse({
@@ -148,6 +152,8 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
     const entries = await update(items => {
       const entry = items.find(item => item.job?.id === jobId);
       if (!entry || entry.lease || entry.run.sourceStatus === "waiting") return;
+      if (entry.sourceAttempt && (entry.run.sourceStatus !== "ready" || !entry.preparedContext))
+        return unavailable(entry, "Missing original review context. Start a new review.");
       const role = (["lead", "reviewer", "synthesis"] as const).find(role =>
         entry.run.children.some(child => child.role === role && child.state === "queued"));
       if (!role) return;

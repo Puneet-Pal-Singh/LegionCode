@@ -137,6 +137,7 @@ export interface Env {
 
   // Durable Object binding for RunEngine runtime state
   RUN_ENGINE_RUNTIME: DurableObjectNamespace;
+  HARNESS_TEAM_RUNTIME?: DurableObjectNamespace;
   RUN_ADMISSION_LIMITER?: DurableObjectNamespace;
 
   // Environment
