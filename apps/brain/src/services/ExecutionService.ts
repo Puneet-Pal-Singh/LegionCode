@@ -429,6 +429,7 @@ export class ExecutionService {
     try {
       // Acquisition/auth may have crossed the final drain seal. Recheck at
       // the actual creator boundary, with no await before the original fetch.
+      options?.signal?.throwIfAborted();
       this.nativeExecutionLifetime.assertDispatchAllowed(operation);
       const original = this.env.SECURE_API.fetch(
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,

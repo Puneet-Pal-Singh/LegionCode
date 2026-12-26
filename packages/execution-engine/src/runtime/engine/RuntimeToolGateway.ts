@@ -184,6 +184,7 @@ export class RuntimeToolGateway {
           if (plugin === "internal" && action === webSearchDefinition.route.action) {
             return this.executeWebSearch(payload, input);
           }
+          input.signal?.throwIfAborted();
           return this.input.executor.execute(plugin, action, payload, {
             scope: this.input.scope.executionScope,
             onOutput: input.onOutput,
