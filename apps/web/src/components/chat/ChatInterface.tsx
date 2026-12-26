@@ -579,6 +579,11 @@ export function ChatInterface({
       }}
       input={input}
       onInputChange={handleInputChangeWrapper}
+      onContinue={workspaceControlsDisabledReason ? undefined : async text => {
+        if (!isMutationAllowed() || selectedReviewComments.length || isLoading || activeRunLoading) return false;
+        const outcome = await append({ role: "user", content: text });
+        return outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission === "accepted");
+      }}
       onSubmit={(attachments, delivery) =>
         !isMutationAllowed() ? Promise.resolve(false) : selectedReviewComments.length > 0
           ? handleSubmitWithReviewComments(delivery)

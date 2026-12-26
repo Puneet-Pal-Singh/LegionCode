@@ -9,6 +9,7 @@ import type { ChatBuilder, ChatLead } from "./team/TeamPlanner.js";
 export interface ChatContinuationRoute {
   scope: string;
   hostedAgent: boolean;
+  confirmed: boolean;
   submit: (text: string) => Promise<boolean>;
 }
 
@@ -32,7 +33,7 @@ export function ChatContinuation({ route, current, builders, input, available, c
   const [snapshot] = useState(() => ({ history, input }));
   const preview = useHandoffPreview(snapshot.history, snapshot.input.trim(), "cloud");
   const { prepared } = preview;
-  const [choice, choose] = useState<ChatLead | undefined>(current);
+  const [choice, choose] = useState<ChatLead | undefined>(route.confirmed ? current : undefined);
   const [pending, setPending] = useState<"select" | "send">();
   const [error, report] = useState("");
   const busy = useRef(false);
@@ -49,7 +50,7 @@ export function ChatContinuation({ route, current, builders, input, available, c
     return builders?.filter(item => accounts.get(item.source) === item.accountId) ?? [];
   }, [builders]);
   const target = options.find(item => matches(item, choice));
-  const confirmed = choice && matches(choice, current) && (route.hostedAgent || target);
+  const confirmed = route.confirmed && choice && matches(choice, current) && (route.hostedAgent || target);
   const stale = snapshot.input !== input || JSON.stringify(snapshot.history) !== JSON.stringify(history);
   const sensitive = containsTeamCredential(prepared.text);
   const ready = available && confirmed && !pending && !stale && !sensitive &&

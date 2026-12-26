@@ -114,6 +114,9 @@ export function useWebComposerProviderControls({
 
   return {
     openProviderSettings,
+    credentialScopeKey: store.credentialScopeKey,
+    routeConfirmed: !!lastResolvedConfig && lastResolvedConfig.providerId === selectedProviderId &&
+      lastResolvedConfig.modelId === selectedModelId && lastResolvedConfig.credentialId === selectedCredentialId,
     teamBuilders: useMemo(() => status === "ready" && isComposerAvailable && !isComposerActiveRun
       ? ChatInputBar.nativeBuilders(WEB_PROVIDER_POLICY, {
           catalog, credentials, selectedCredentialId, providerModels, visibleModelIds, applySessionSelection,
