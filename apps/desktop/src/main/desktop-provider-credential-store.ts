@@ -1,4 +1,5 @@
 import { chmodSync, closeSync, lstatSync, openSync } from "node:fs";
+import { fileStorage } from "./protected-storage";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { CredentialVault, ProviderConnectionConfig, ProviderId } from "@repo/shared-types";
@@ -56,7 +57,7 @@ function readReference(database: DatabaseSync, providerId: ProviderId) {
 }
 
 // Run inside the schema transaction, once per profile. Verify every encrypted
-// value before committing so a locked keychain cannot strand a partial upgrade.
+// value before committing so unavailable storage cannot strand a partial upgrade.
 function upgradeCredentials(database: DatabaseSync) {
   const version = database.prepare("PRAGMA user_version").get()?.user_version;
   if (version === 1) return;
@@ -221,7 +222,7 @@ export class DesktopProviderCredentialStore implements CredentialVault {
   }
 
   private openDatabase(): DatabaseSync {
-    const databasePath = join(this.directory, "credentials.sqlite");
+    const databasePath = join(this.directory, fileStorage ? "credentials-v2.sqlite" : "credentials.sqlite");
     preparePrivateDatabase(this.directory, databasePath);
     const database = new DatabaseSync(databasePath, { timeout: 0 });
     try {

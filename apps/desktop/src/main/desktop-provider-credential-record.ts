@@ -1,6 +1,6 @@
-import { safeStorage } from "electron";
+import { profileDirectory } from "./account-profile";
 import { z } from "zod";
-import { hasProtectedStorage } from "./protected-storage";
+import { openPrivate, sealPrivate } from "./protected-storage";
 import { randomUUID } from "node:crypto";
 import { ProviderIdSchema, type ProviderId } from "@repo/shared-types";
 import {
@@ -43,15 +43,14 @@ const sealedValue = z.object({ encrypted: z.string().min(1).base64() }).strict()
 const payload = z.object({ reference: RuntimeCredentialReferenceSchema, credential: RuntimeProviderCredentialSchema }).strict();
 
 export function sealCredential(reference: RuntimeCredentialReference, credential: RuntimeProviderCredential) {
-  if (!hasProtectedStorage()) throw credentialStoreUnavailable();
-  const bytes = safeStorage.encryptString(JSON.stringify({ reference, credential }));
+  const bytes = sealPrivate(profileDirectory(), "provider", JSON.stringify({ reference, credential }));
   return JSON.stringify({ encrypted: bytes.toString("base64") });
 }
 
 export function openCredential(reference: RuntimeCredentialReference, stored: unknown) {
-  if (typeof stored !== "string" || !hasProtectedStorage()) throw credentialStoreUnavailable();
+  if (typeof stored !== "string") throw credentialStoreUnavailable();
   const { encrypted } = sealedValue.parse(JSON.parse(stored));
-  const decoded = safeStorage.decryptString(Buffer.from(encrypted, "base64"));
+  const decoded = openPrivate(profileDirectory(), "provider", Buffer.from(encrypted, "base64"));
   const record = payload.parse(JSON.parse(decoded));
   if (!sameRuntimeCredentialReference(reference, record.reference)) throw credentialStoreUnavailable();
   return parseCredentialValue(reference.providerId, record.credential);

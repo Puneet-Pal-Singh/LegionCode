@@ -1,5 +1,6 @@
-import { hasProtectedStorage } from "./protected-storage";
-import { app, dialog, safeStorage, type BrowserWindow } from "electron";
+import { fileStorage, openPrivate, sealPrivate } from "./protected-storage";
+import { z } from "zod";
+import { app, dialog, type Session, type BrowserWindow } from "electron";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,10 +11,11 @@ import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
 type Account = NonNullable<HostedAccountSnapshot["account"]>;
 const root = () => realpathSync(app.getPath("userData"));
-const offlinePath = () => join(root(), "offline-" + DESKTOP_HOSTED_TARGET.target + ".bin");
+const offlinePath = () => join(root(), "offline-" + DESKTOP_HOSTED_TARGET.target + (fileStorage ? "-v2.bin" : ".bin"));
 
 // Only a hint for the welcome screen. Never infer identity from files on disk.
 export function hasSavedSession() {
+  if (fileStorage) return existsSync(offlinePath());
   const partition = DESKTOP_HOSTED_TARGET.partition.slice("persist:".length);
   return existsSync(offlinePath()) ||
     existsSync(join(app.getPath("sessionData"), "Partitions", partition, "Cookies"));
@@ -32,15 +34,43 @@ export function localAccount(account: Account): Account {
   };
 }
 
-export function rememberOfflineAccount(account: Account) {
+const purpose = "login:" + DESKTOP_HOSTED_TARGET.target;
+export const SESSION_COOKIE = "legioncode_session";
+const query = { url: DESKTOP_HOSTED_TARGET.brainOrigin, name: SESSION_COOKIE };
+const savedLogin = z.object({
+  account: GitHubUserSchema,
+  value: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
+  expirationDate: z.number().finite().positive(),
+}).strict();
+
+function readSnapshot() {
+  return JSON.parse(openPrivate(root(), purpose, readFileSync(offlinePath())));
+}
+
+// macOS keeps Chromium's network session in memory. Restore only the verified
+// first-party sign-in cookie, never a browser profile or a renderer cookie jar.
+export async function restoreSignIn(session: Session) {
+  if (!fileStorage || !existsSync(offlinePath())) return;
+  const { value, expirationDate } = savedLogin.parse(readSnapshot());
+  if (expirationDate * 1000 <= Date.now()) return;
+  await session.cookies.set({ ...query, value, expirationDate, path: "/", secure: true,
+    httpOnly: true, sameSite: "lax" });
+}
+
+export async function rememberOfflineAccount(account: Account, session: Session, current: () => boolean) {
   const path = offlinePath();
-  const snapshot = JSON.stringify(localAccount(account));
-  if (snapshot === savedSnapshot && existsSync(path)) return;
-  if (!hasProtectedStorage()) {
-    forgetOfflineAccount();
-    return;
+  let snapshot = JSON.stringify(localAccount(account));
+  if (fileStorage) {
+    const cookies = await session.cookies.get(query);
+    const cookie = cookies[0];
+    if (cookies.length !== 1 || !cookie?.httpOnly || !cookie.secure || !cookie.hostOnly ||
+        cookie.path !== "/" || !cookie.expirationDate || cookie.expirationDate * 1000 <= Date.now())
+      throw new Error("Session unavailable");
+    snapshot = JSON.stringify(savedLogin.parse({ account: localAccount(account),
+      value: cookie.value, expirationDate: cookie.expirationDate }));
   }
-  const encrypted = safeStorage.encryptString(snapshot);
+  if (!current() || (snapshot === savedSnapshot && existsSync(path))) return;
+  const encrypted = sealPrivate(root(), purpose, snapshot);
   const temporary = path + "." + crypto.randomUUID();
   writeFileSync(temporary, encrypted, { mode: 0o600, flag: "wx" });
   renameSync(temporary, path);
@@ -48,10 +78,12 @@ export function rememberOfflineAccount(account: Account) {
 }
 
 export function offlineAccount() {
-  if (!existsSync(offlinePath()) || !hasProtectedStorage()) return undefined;
+  if (!existsSync(offlinePath())) return undefined;
   try {
-    const data = safeStorage.decryptString(readFileSync(offlinePath()));
-    return GitHubUserSchema.parse(JSON.parse(data));
+    const data = readSnapshot();
+    if (!fileStorage) return GitHubUserSchema.parse(data);
+    const saved = savedLogin.parse(data);
+    return saved.expirationDate * 1000 > Date.now() ? localAccount(saved.account) : undefined;
   } catch {
     console.warn("Offline profile unavailable. Sign in again to restore local access.");
     return undefined;

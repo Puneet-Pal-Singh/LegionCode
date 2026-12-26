@@ -1,5 +1,5 @@
 import { deleteHostedAccount } from "@legioncode/sdk";
-import { forgetOfflineAccount, hasSavedSession, localAccount, offlineAccount, rememberOfflineAccount } from "./account-profile";
+import { forgetOfflineAccount, hasSavedSession, localAccount, offlineAccount, rememberOfflineAccount, restoreSignIn } from "./account-profile";
 import { signInThroughBrowser } from "./hosted-browser-sign-in";
 import { type BrowserWindow, session, type Session } from "electron";
 import { readHostedSession } from "./hosted-session";
@@ -35,10 +35,10 @@ export class DesktopHostedAccount {
     if (process.platform === "darwin" && hasSavedSession()) this.publish("saved");
   }
 
-  // Opening a persistent Chromium cookie jar can itself ask macOS for Keychain access.
+  // Persistent macOS sign-ins restore one cookie into an in-memory partition.
   private get session(): Session {
     if (this.hostedSession) return this.hostedSession;
-    const hosted = this.temporary
+    const hosted = this.temporary || process.platform === "darwin"
       ? session.fromPartition(`temporary-${crypto.randomUUID()}`, { cache: false })
       : session.fromPartition(partition);
     hosted.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -91,17 +91,21 @@ export class DesktopHostedAccount {
     }));
   }
 
-  private async readSession(generation: number, save = false): Promise<HostedAccountSnapshot> {
+  private async readSession(generation: number, resume = false): Promise<HostedAccountSnapshot> {
     return this.track((async () => {
+      if (resume && !this.temporary && !this.snapshot.account) await restoreSignIn(this.session);
+      if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
       const parsed = await readHostedSession(this.session, AbortSignal.timeout(15_000));
       if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
-      if (parsed.authenticated && !this.temporary && (save || process.platform !== "darwin")) {
-        try { rememberOfflineAccount(parsed.user); }
+      if (parsed.authenticated && !this.temporary) {
+        try { await rememberOfflineAccount(parsed.user, this.session, () => !this.closing && generation === this.generation); }
         catch {
+          if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
           forgetOfflineAccount();
           console.warn("Offline access could not be saved on this device");
         }
       } else if (!parsed.authenticated && !this.temporary) forgetOfflineAccount();
+      if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
       return parsed.authenticated
         ? this.publish("signed_in", parsed.user)
         : this.publish("signed_out");
@@ -117,7 +121,7 @@ export class DesktopHostedAccount {
     if (this.statusRead?.generation === generation) return this.statusRead.promise;
 
     // Mount, focus, timers and connectivity changes are passive. Only a user
-    // choosing to resume or sign in should unlock a saved Mac account.
+    // choosing to resume or sign in should load a saved Mac account.
     if (process.platform === "darwin" && operation === "status" && !this.snapshot.account) {
       return this.snapshot;
     }
@@ -126,7 +130,6 @@ export class DesktopHostedAccount {
       this.hostedSession = undefined;
       this.temporary = false;
     }
-    // A passive refresh must not prompt to unlock a profile we already verified.
     const promise = this.readSession(generation, operation === "resume").catch(() => {
       if (generation !== this.generation || this.closing) return this.snapshot;
       const account = this.snapshot.account ? localAccount(this.snapshot.account)
@@ -184,7 +187,7 @@ export class DesktopHostedAccount {
           return this.publish(process.platform === "darwin" && hasSavedSession() ? "saved" : "signed_out");
         }
       }
-      return await this.readSession(generation, true);
+      return await this.readSession(generation);
     } catch {
       if (generation !== this.generation || this.closing) return this.snapshot;
       if (this.temporary && intent === "login") {

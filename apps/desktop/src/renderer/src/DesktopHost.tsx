@@ -33,7 +33,7 @@ export function DesktopHost() {
       signInOptions={snapshot?.sessionOnlyByDefault && <div className="sign-in__help">
         <label><input type="checkbox" disabled={busy} checked={remember}
           onChange={event => setRemember(event.target.checked)} /> Save new sign-in on this Mac</label>
-        <p>{remember ? "macOS may ask for Keychain access." : "New sign-ins last until you quit Desktop."}</p>
+        <p>{remember ? "Your sign-in will be saved in your local Desktop profile." : "New sign-ins last until you quit Desktop."}</p>
       </div>}
       resume={canResume ? () => void perform("resume") : undefined}
       error={error ?? (snapshot?.state === "unavailable" ? "Couldn’t open your saved session." : null)}

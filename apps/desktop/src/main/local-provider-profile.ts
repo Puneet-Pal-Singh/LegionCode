@@ -1,9 +1,9 @@
-import { hasProtectedStorage } from "./protected-storage";
+import { fileStorage, openPrivate, sealPrivate } from "./protected-storage";
 import { profileDirectory } from "./account-profile";
 import { discoveryArguments, prepareShadowHome } from "./codex-profile-options";
 import { DatabaseSync } from "node:sqlite";
 import { readCodexCatalog } from "./local-codex-catalog";
-import { app, dialog, safeStorage, shell } from "electron";
+import { app, dialog, shell } from "electron";
 import { execFile } from "node:child_process";
 import {
   accessSync,
@@ -47,8 +47,8 @@ const stored = z.object({
 });
 const home = () => app.getPath("home");
 const directory = () => profileDirectory();
-const file = (kind: CatalogKind) =>
-  join(directory(), `provider-profile-${kind}.json`);
+const file = (kind: CatalogKind, legacy = false) =>
+  join(directory(), `provider-profile-${kind}${fileStorage && !legacy ? "-v2" : ""}.json`);
 const expand = (path: string) =>
   path.startsWith("~/") ? join(home(), path.slice(2)) : path;
 const displayPath = (path: string) =>
@@ -60,6 +60,15 @@ function read(kind: CatalogKind): z.infer<typeof stored> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT")
       throw new Error("Could not read provider settings.");
+    if (fileStorage) {
+      try {
+        // Carry forward ordinary preferences only. Reconnect secrets explicitly.
+        const { prefs } = stored.parse(JSON.parse(readFileSync(file(kind, true), "utf8")));
+        return { prefs, variables: {}, password: "" };
+      } catch (legacyError) {
+        if ((legacyError as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Could not read provider settings.");
+      }
+    }
     return {
       prefs: {
         ...defaultPreferences,
@@ -73,17 +82,16 @@ function read(kind: CatalogKind): z.infer<typeof stored> {
 
 function persist(kind: CatalogKind, data: z.infer<typeof stored>) {
   const target = file(kind);
-  writeFileSync(target + ".tmp", JSON.stringify(data), { mode: 0o600 });
-  renameSync(target + ".tmp", target);
+  const temporary = target + "." + crypto.randomUUID();
+  writeFileSync(temporary, JSON.stringify(data), { mode: 0o600, flag: "wx" });
+  renameSync(temporary, target);
 }
 
 function encrypt(value: string) {
-  if (!hasProtectedStorage())
-    throw new Error("The system credential store is unavailable.");
-  return safeStorage.encryptString(value).toString("base64");
+  return sealPrivate(directory(), "agent", value).toString("base64");
 }
 function decrypt(value: string) {
-  return safeStorage.decryptString(Buffer.from(value, "base64"));
+  return openPrivate(directory(), "agent", Buffer.from(value, "base64"));
 }
 
 function readGrant(data: z.infer<typeof stored>) {
