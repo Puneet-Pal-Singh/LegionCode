@@ -48,7 +48,7 @@ export const GitTools: ToolDefinition[] = [
   {
     name: "git_commit",
     description:
-      "Stage explicit files and commit them with a descriptive message.",
+      "Commit only fully staged files. Review git_diff with staged=true first. Selected files with unstaged edits are rejected.",
     parameters: {
       type: "object",
       properties: {
@@ -56,7 +56,9 @@ export const GitTools: ToolDefinition[] = [
         files: {
           type: "array",
           items: { type: "string" },
-          description: "Array of explicit repo-relative file paths to commit",
+          minItems: 1,
+          uniqueItems: true,
+          description: "Exact repository-relative paths to staged files, including staged deletions.",
         },
       },
       required: ["message", "files"],

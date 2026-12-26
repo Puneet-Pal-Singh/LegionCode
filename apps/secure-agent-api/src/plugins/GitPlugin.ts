@@ -972,7 +972,17 @@ export class GitPlugin implements IPlugin {
         error: "Commit message contains invalid characters",
       };
     }
-    const safeFiles = normalizeExplicitFileList(files);
+    const paths = normalizeExplicitFileList(files);
+    if (paths.some((path, index) => path === "." || path !== files?.[index])) {
+      throw new Error("Use exact repository-relative file paths for git_commit");
+    }
+    const gitService = this.createGitService(
+      sandbox,
+      toolboxContext,
+      "git.commit",
+    );
+    const selection = { workspace: { runId, filesystemRoot: worktree }, paths };
+    const expectedSelection = await gitService.readStagedSelection(selection);
 
     const commitIdentityResult = await this.ensureCommitIdentity(
       sandbox,
@@ -990,14 +1000,9 @@ export class GitPlugin implements IPlugin {
       };
     }
 
-    const gitService = this.createGitService(
-      sandbox,
-      toolboxContext,
-      "git.commit",
-    );
     const result = await gitService.commit({
-      workspace: { runId, filesystemRoot: worktree },
-      paths: safeFiles,
+      ...selection,
+      expectedSelection,
       message,
       author: {
         name: commitIdentityResult.identity.authorName,
