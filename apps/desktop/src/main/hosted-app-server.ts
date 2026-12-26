@@ -23,6 +23,9 @@ const BRAIN = DESKTOP_HOSTED_TARGET.brainOrigin;
 // Use the SDK method budgets for harness calls. Preserve unbounded hosted streams.
 function hostedTimeout(method: AppServerRequest["method"]): number | null | undefined {
   switch (method) {
+    // SDK allows lead then review and bounds both team responses at 10 MiB.
+    case "harness/team/read":
+    case "harness/team/command":
     case "harness/selection/read":
     case "harness/selection/select":
     case "harness/generate":
