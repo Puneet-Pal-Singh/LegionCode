@@ -9,7 +9,7 @@ import { validateExplicitRepoPaths, validateWorkspaceRoot } from "./validation.j
 // Disable rename folding so both sides must be selected independently.
 export const STAGED_SELECTION_ARGS = [
   "--literal-pathspecs", "--no-optional-locks", "-c", "core.fsmonitor=false",
-  "status", "--porcelain=v2", "-z", "--branch", "--no-ahead-behind",
+  "status", "--porcelain=v2", "-z", "--branch", "--ahead-behind",
   "--no-renames", "--ignore-submodules=none", "--untracked-files=all",
   "--ignored=matching", "--",
 ] as const;
