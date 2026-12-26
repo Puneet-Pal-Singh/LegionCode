@@ -3,6 +3,7 @@ import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import type { CoreTool } from "ai";
 import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
+import { codingToolRegistry } from "../tools/CodingToolRegistry.js";
 import type { RuntimeToolGateway } from "./RuntimeToolGateway.js";
 
 type Inspection = NonNullable<ObservedDelegation["inspection"]>;
@@ -13,6 +14,19 @@ type Observation = (event: ObservedDelegation) => Promise<void>;
 const allowed = ["list_files", "glob", "read_file"] as const;
 function isAllowed(name: string): name is typeof allowed[number] {
   return allowed.some(tool => tool === name);
+}
+
+function safeInspection(name: typeof allowed[number], input: Record<string, unknown>) {
+  const schema = codingToolRegistry.getDefinition(name)?.inputSchema;
+  if (!schema?.safeParse(input).success || input.cursor !== undefined) return false;
+  if (input.offset !== undefined && (!Number.isSafeInteger(input.offset) ||
+      Number(input.offset) > Number.MAX_SAFE_INTEGER - 1000)) return false;
+  for (const value of [input.path, input.pattern]) {
+    if (typeof value !== "string") continue;
+    if (!value.trim() || value !== value.trim() || isPrivatePlanPath(value) ||
+        /^(?:[a-z]:|\/)|[\\\x00-\x1f\x7f]|(?:^|\/)\.\.(?:\/|$)/i.test(value)) return false;
+  }
+  return true;
 }
 
 export function cloudChildWorkspace(
@@ -48,15 +62,15 @@ export function cloudChildWorkspace(
       const record = (state: Inspection["state"]) =>
         observe({ ...child, inspection: { id, tool: name, state } });
       const parsed = ToolCallItemContentSchema.safeParse({ toolCallId: id, toolName: name, input: args });
-      if (!parsed.success || isPrivatePlanPath(parsed.data.input.path) ||
-          isPrivatePlanPath(parsed.data.input.pattern)) {
+      if (!parsed.success || !safeInspection(name, parsed.data.input)) {
         await record("denied");
         return "Invalid or restricted inspection. Do not retry this request.";
       }
       const decision = await authorization.authorize({
         run, itemId: ItemIdSchema.parse("itm_" + id.slice(9)), toolCall: parsed.data,
       });
-      if (decision.status !== "authorized" || decision.toolCall.toolName !== name) {
+      if (decision.status !== "authorized" || decision.toolCall.toolName !== name ||
+          decision.toolCall.toolCallId !== id || !safeInspection(name, decision.toolCall.input)) {
         await record("denied");
         return "Inspection denied. Do not retry this request.";
       }
