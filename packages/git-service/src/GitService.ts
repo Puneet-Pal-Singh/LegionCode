@@ -242,7 +242,8 @@ export class DefaultGitService {
     input: GitUntrackedFileInput,
   ): Promise<GitUntrackedFileDiffResult | null> {
     const path = validateRepoRelativePath(input.path);
-    const patch = await this.readUntrackedDiff(input.workspace, path, "--binary");
+    // Live review needs text patches and binary summaries, never encoded file bodies.
+    const patch = await this.readUntrackedDiff(input.workspace, path, "--patch");
     return patch === null ? null : { path, patch };
   }
 
@@ -611,7 +612,7 @@ export class DefaultGitService {
   private async readUntrackedDiff(
     workspace: GitReadFilesystemContext,
     path: string,
-    format: "--binary" | "--numstat",
+    format: "--patch" | "--numstat",
   ): Promise<string | null> {
     const args = ["ls-files", "-z", "--others", "--exclude-standard", "--", path];
     const result = await this.executor.execute({

@@ -1,14 +1,75 @@
 import type { DiffContent, DiffHunk } from "./git.js";
 
 const HUNK_HEADER_PATTERN =
-  /^@@ -(?<oldStart>\d+)(?:,(?<oldLines>\d+))? \+(?<newStart>\d+)(?:,(?<newLines>\d+))? @@(?<header>.*)$/u;
+  /^@@ -(?<oldStart>\d+)(?:,(?<oldLines>\d+))? \+(?<newStart>\d+)(?:,(?<newLines>\d+))? @@(?<header>[^\n]*)$/u;
 
+// Git abbreviates object IDs. A patch cut off after the index is only a
+// complete empty-file change when its blob matches the empty SHA-1 or SHA-256.
+const EMPTY_BLOBS = [
+  "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+  "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+];
+
+/** Live review expects one complete file and renders its own line markers. */
 export function buildDiffContentFromPatch(
   patch: string,
-  path: string,
+  path?: string,
 ): DiffContent | null {
-  const filePatch = findFilePatch(patch, path);
-  return filePatch ? toDiffContent(filePatch) : null;
+  if (!patch.startsWith("diff --git ") || patch.includes("\ndiff --git ")) {
+    return null;
+  }
+  const lines = patch.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  // Only retained patches carry encoded binaries. Live Git emits a summary.
+  if (lines.includes("GIT binary patch")) return null;
+  const body = lines.findIndex(line => line.startsWith("@@"));
+  const header = body < 0 ? lines : lines.slice(0, body);
+  const paths = readPatchPaths(header);
+  const declared = readPatchPaths([header[0] ?? ""]);
+  if (!paths || !declared) return null;
+  if (paths.oldPath === paths.newPath &&
+      (declared.oldPath !== paths.oldPath || declared.newPath !== paths.newPath)) {
+    return null;
+  }
+  if (paths.oldPath !== paths.newPath && !header.some(line => /^(?:rename|copy) from /u.test(line))) {
+    return null;
+  }
+
+  // Git's no-index operand for a literal dash is ./- to avoid reading stdin.
+  const oldPath = paths.oldPath === "./-" ? "-" : paths.oldPath;
+  const newPath = paths.newPath === "./-" ? "-" : paths.newPath;
+  if (!oldPath || !newPath || (path !== undefined && path !== oldPath && path !== newPath)) {
+    return null;
+  }
+
+  const isNewFile = header.some(line => /^new file mode [0-7]{6}$/u.test(line));
+  const isDeleted = header.some(line => /^deleted file mode [0-7]{6}$/u.test(line));
+  const isBinary = header.some(line => /^Binary files .+ differ$/u.test(line));
+  if (isNewFile && isDeleted) return null;
+
+  const hunks = parseHunks(lines, "live");
+  if (hunks.length) {
+    const [from, to] = header.slice(-2);
+    if (isBinary || !from?.startsWith("--- ") || !to?.startsWith("+++ ") ||
+        (from === "--- /dev/null") !== isNewFile || (to === "+++ /dev/null") !== isDeleted) {
+      return null;
+    }
+    if (header.slice(0, -2).some(line => /^[+-]/u.test(line))) return null;
+  } else if (!isBinary) {
+    // Empty creations/deletions and metadata-only changes have no text headers.
+    if (header.some(line => /^[+-]/u.test(line))) return null;
+    if (isNewFile || isDeleted) {
+      const index = /^index ([a-f0-9]+)\.\.([a-f0-9]+)$/u.exec(header.at(-1) ?? "");
+      if (!index) return null;
+      const absent = isNewFile ? index[1] : index[2];
+      const blob = isNewFile ? index[2] : index[1];
+      if (!absent || !/^0{4,}$/u.test(absent) || !blob || blob.length < 4 ||
+          !EMPTY_BLOBS.some(id => id.startsWith(blob))) return null;
+    } else if (!header.some(line => /^(?:rename to |copy to |new mode )/u.test(line))) {
+      return null;
+    }
+  }
+  return { oldPath, newPath, hunks, isBinary, isNewFile, isDeleted };
 }
 
 /** One index for consumers that need to read multiple paths from the same patch. */
@@ -55,15 +116,6 @@ interface FilePatch {
   readonly oldPath: string;
   readonly newPath: string;
   readonly text: string;
-}
-
-function findFilePatch(patch: string, path: string): FilePatch | null {
-  const patches = splitFilePatches(patch);
-  return (
-    patches.find((candidate) => candidate.newPath === path)
-    ?? patches.find((candidate) => candidate.oldPath === path)
-    ?? null
-  );
 }
 
 function splitFilePatches(patch: string): FilePatch[] {
@@ -157,28 +209,51 @@ function decodeQuotedGitPath(value: string): string {
   return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
-function parseHunks(lines: readonly string[]): DiffHunk[] {
+function parseHunks(lines: readonly string[], format: "prefixed" | "live" = "prefixed"): DiffHunk[] {
+  const live = format === "live";
   const hunks: DiffHunk[] = [];
   let current: DiffHunk | null = null;
   let oldLineNumber = 0;
   let newLineNumber = 0;
 
+  function checkRange() {
+    if (live && current && (
+      oldLineNumber !== current.oldStart + current.oldLines ||
+      newLineNumber !== current.newStart + current.newLines ||
+      !current.lines.some(line => line.type !== "unchanged")
+    )) {
+      throw new Error("Incomplete or inconsistent Git diff hunk");
+    }
+  }
+
   for (const line of lines) {
     const header = HUNK_HEADER_PATTERN.exec(line);
     if (header?.groups) {
+      checkRange();
       current = createHunk(header.groups);
+      if (live && (!Number.isSafeInteger(current.oldStart + current.oldLines) ||
+          !Number.isSafeInteger(current.newStart + current.newLines) ||
+          (!current.oldStart && current.oldLines) || (!current.newStart && current.newLines))) {
+        throw new Error("Invalid Git diff line range");
+      }
+      if (live && hunks.length && (current.oldStart + Number(!current.oldLines) < oldLineNumber ||
+          current.newStart + Number(!current.newLines) < newLineNumber)) {
+        throw new Error("Overlapping Git diff hunks");
+      }
       oldLineNumber = current.oldStart;
       newLineNumber = current.newStart;
       hunks.push(current);
       continue;
     }
-    if (!current || line.startsWith("\\ No newline")) {
+    if (live && line.startsWith("@@")) throw new Error("Invalid Git diff hunk header");
+    if (!current || (live ? line === "\\ No newline at end of file" : line.startsWith("\\ No newline"))) {
       continue;
     }
+    const content = live ? line.slice(1) : line;
     if (line.startsWith("+")) {
       current.lines.push({
         type: "added",
-        content: line,
+        content,
         newLineNumber: newLineNumber++,
       });
       continue;
@@ -186,19 +261,21 @@ function parseHunks(lines: readonly string[]): DiffHunk[] {
     if (line.startsWith("-")) {
       current.lines.push({
         type: "deleted",
-        content: line,
+        content,
         oldLineNumber: oldLineNumber++,
       });
       continue;
     }
+    if (live && !line.startsWith(" ")) throw new Error("Invalid Git diff line");
     current.lines.push({
       type: "unchanged",
-      content: line,
+      content,
       oldLineNumber: oldLineNumber++,
       newLineNumber: newLineNumber++,
     });
   }
 
+  checkRange();
   return hunks;
 }
 

@@ -12,11 +12,10 @@ import type {
   PluginExecutionContext,
 } from "../interfaces/types";
 import { GitTools } from "../schemas/git";
-import { buildGitStatusResponse } from "@repo/shared-types";
+import { buildDiffContentFromPatch, buildGitStatusResponse } from "@repo/shared-types";
 import type {
   GitCommitIdentity,
   DiffContent,
-  DiffHunk,
   FileStatus,
 } from "@repo/shared-types";
 import { normalizeRunId, validateRepoRelativePath } from "./security/PathGuard";
@@ -167,7 +166,7 @@ export class GitPlugin implements IPlugin {
             worktree,
             parsed.path,
             parsed.staged,
-            parsed.compact === true,
+            parsed.compact,
             toolboxContext,
             runId,
           );
@@ -500,13 +499,15 @@ export class GitPlugin implements IPlugin {
     worktree: string,
     filePath: string | undefined,
     staged: boolean | undefined,
-    compact: boolean,
+    compact: boolean | undefined,
     toolboxContext: ReturnType<typeof readToolboxCommandContext>,
     runId: string,
   ): Promise<PluginResult> {
-    const safeFilePath = filePath
+    const safeFilePath = filePath !== undefined
       ? validateRepoRelativePath(filePath)
       : undefined;
+    // Agent tools default to unified patches. Hosted review explicitly requests JSON.
+    const rawPatch = compact !== false;
     const gitService = this.createGitService(
       sandbox,
       toolboxContext,
@@ -516,31 +517,54 @@ export class GitPlugin implements IPlugin {
       workspace: { runId, filesystemRoot: worktree },
       paths: safeFilePath ? [safeFilePath] : [],
       staged: staged === true,
-      ...(compact ? { context: "compact" as const } : {}),
+      ...(rawPatch ? { context: "compact" as const } : {}),
     });
 
-    if (safeFilePath && !staged && diffResult.patch.trim().length === 0) {
-      const untrackedDiff = await this.getUntrackedFileDiff(
+    const patch = diffResult.patch;
+    if (safeFilePath && !staged && patch === "") {
+      const untracked = await this.createGitService(
         sandbox,
-        worktree,
-        safeFilePath,
         toolboxContext,
-        runId,
-      );
-      if (untrackedDiff) {
-        return { success: true, output: JSON.stringify(untrackedDiff) };
+        "git.diff_untracked",
+      ).getUntrackedFileDiff({
+        workspace: { runId, filesystemRoot: worktree },
+        path: safeFilePath,
+      });
+      if (untracked) {
+        if (!untracked.patch) throw new Error("Missing untracked Git patch");
+        // Validate before returning raw text or Git’s binary summary to a tool.
+        const diff = buildDiffContentFromPatch(untracked.patch, safeFilePath);
+        if (!diff || !diff.isNewFile) throw new Error("Invalid untracked Git patch");
+        return {
+          success: true,
+          output: rawPatch ? untracked.patch : JSON.stringify(diff),
+        };
       }
     }
 
-    // The sidebar consumes full structured file diffs. Agent calls need a
-    // unified patch across paths without the entire unchanged file content.
-    if (compact) {
+    if (rawPatch) {
+      if (/^GIT binary patch$/mu.test(patch)) throw new Error("Unexpected encoded Git binary patch");
       return {
         success: true,
-        output: diffResult.patch || (staged ? "No staged changes." : "No unstaged tracked changes. Check git_status for untracked files."),
+        output: patch || (staged ? "No staged changes." : "No unstaged tracked changes. Check git_status for untracked files."),
       };
     }
-    const parsedDiff = this.parseDiff(diffResult.patch, filePath);
+    const parsedDiff: DiffContent | null = patch === ""
+      ? {
+          oldPath: safeFilePath ?? "",
+          newPath: safeFilePath ?? "",
+          hunks: [],
+          isBinary: false,
+          isNewFile: false,
+          isDeleted: false,
+        }
+      : buildDiffContentFromPatch(patch, safeFilePath);
+    if (!parsedDiff && !safeFilePath) {
+      throw new Error("Expected one complete Git diff. Select a single file path to review.");
+    }
+    if (!parsedDiff) {
+      throw new Error("Expected a complete Git patch for a single matching file");
+    }
     return { success: true, output: JSON.stringify(parsedDiff) };
   }
 
@@ -825,91 +849,6 @@ export class GitPlugin implements IPlugin {
       toolboxContext,
       "git.patch_apply.cleanup",
     );
-  }
-
-  private async getUntrackedFileDiff(
-    sandbox: Sandbox,
-    worktree: string,
-    safeFilePath: string,
-    toolboxContext: ReturnType<typeof readToolboxCommandContext>,
-    runId: string,
-  ): Promise<DiffContent | null> {
-    const gitService = this.createGitService(
-      sandbox,
-      toolboxContext,
-      "git.diff_untracked",
-    );
-    const diffResult = await gitService.getUntrackedFileDiff({
-      workspace: { runId, filesystemRoot: worktree },
-      path: safeFilePath,
-    });
-    return diffResult ? this.parseDiff(diffResult.patch, safeFilePath) : null;
-  }
-
-  private parseDiff(diffOutput: string, filePath?: string): DiffContent {
-    const lines = diffOutput.split("\n");
-    const hunks: DiffHunk[] = [];
-    let currentHunk: DiffHunk | null = null;
-    let oldLineCursor = 0;
-    let newLineCursor = 0;
-
-    let oldPath = filePath || "";
-    let newPath = filePath || "";
-    let isNewFile = false;
-    let isDeleted = false;
-
-    for (const line of lines) {
-      if (line.startsWith("--- ")) {
-        oldPath = line.substring(4).replace(/^a\//, "");
-        if (line.includes("/dev/null")) {
-          isNewFile = true;
-        }
-      } else if (line.startsWith("+++ ")) {
-        newPath = line.substring(4).replace(/^b\//, "");
-        if (line.includes("/dev/null")) {
-          isDeleted = true;
-        }
-      } else if (line.startsWith("@@")) {
-        if (currentHunk) {
-          hunks.push(currentHunk);
-        }
-
-        const match = line.match(/@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
-        if (match && match[1] && match[3]) {
-          oldLineCursor = Number.parseInt(match[1], 10);
-          newLineCursor = Number.parseInt(match[3], 10);
-          currentHunk = {
-            oldStart: oldLineCursor,
-            oldLines: Number.parseInt(match[2] || "1", 10),
-            newStart: newLineCursor,
-            newLines: Number.parseInt(match[4] || "1", 10),
-            lines: [],
-            header: line,
-          };
-        }
-      } else if (
-        currentHunk &&
-        (line.startsWith(" ") || line.startsWith("+") || line.startsWith("-"))
-      ) {
-        const nextLine = createDiffLine(line, oldLineCursor, newLineCursor);
-        oldLineCursor = nextLine.nextOldLineNumber;
-        newLineCursor = nextLine.nextNewLineNumber;
-        currentHunk.lines.push(nextLine.line);
-      }
-    }
-
-    if (currentHunk) {
-      hunks.push(currentHunk);
-    }
-
-    return {
-      oldPath,
-      newPath,
-      hunks,
-      isBinary: false,
-      isNewFile,
-      isDeleted,
-    };
   }
 
   private async stageFiles(
@@ -1385,51 +1324,6 @@ export class GitPlugin implements IPlugin {
       allowlist,
     );
   }
-}
-
-function createDiffLine(
-  line: string,
-  oldLineNumber: number,
-  newLineNumber: number,
-): {
-  line: DiffHunk["lines"][number];
-  nextOldLineNumber: number;
-  nextNewLineNumber: number;
-} {
-  if (line.startsWith("+")) {
-    return {
-      line: {
-        type: "added",
-        content: line.substring(1),
-        newLineNumber,
-      },
-      nextOldLineNumber: oldLineNumber,
-      nextNewLineNumber: newLineNumber + 1,
-    };
-  }
-
-  if (line.startsWith("-")) {
-    return {
-      line: {
-        type: "deleted",
-        content: line.substring(1),
-        oldLineNumber,
-      },
-      nextOldLineNumber: oldLineNumber + 1,
-      nextNewLineNumber: newLineNumber,
-    };
-  }
-
-  return {
-    line: {
-      type: "unchanged",
-      content: line.substring(1),
-      oldLineNumber,
-      newLineNumber,
-    },
-    nextOldLineNumber: oldLineNumber + 1,
-    nextNewLineNumber: newLineNumber + 1,
-  };
 }
 
 function toLineCountValue(count: GitFileLineCount): {
