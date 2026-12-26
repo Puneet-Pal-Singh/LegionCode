@@ -6,7 +6,7 @@ import { LocalSubagentAssignmentSchema } from "@repo/platform-protocol";
 import { buildProviderContextMessages, summarizeConversationForCompaction } from "../engine/NativeProviderContextMessages.js";
 import type { CoreMessage, CoreTool } from "ai";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
-import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
+import { RuntimeKernelError, type RuntimeKernelDependencies } from "@repo/runtime-kernel";
 import type { RunInput } from "../types.js";
 import type { ILLMGateway } from "../llm/types.js";
 import {
@@ -22,11 +22,12 @@ import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 class ChildInspectionProvider extends KernelAgenticProvider {
   override async generateNext(input: Parameters<KernelAgenticProvider["generateNext"]>[0]) {
     const step = await super.generateNext(input);
-    // The kernel handles questions before tool authorization. An unsolicited
-    // question must instead reach child policy and settle as a rejected call.
-    if (step.kind === "tool_call" && step.userInput) {
-      const { userInput: _question, ...call } = step;
-      return call;
+    // Plan recovery only accepts inspection tool starts. Reject unsolicited
+    // operations (including questions) before the kernel opens an item, but
+    // account for the provider response even when it cannot be dispatched.
+    if (step.kind === "tool_call" && (step.userInput || !isLocalChildTool(step.content.toolName))) {
+      if (step.usage) await input.onIntermediateUsage?.(step.usage);
+      throw new RuntimeKernelError("tool_policy_denied", "Tool unavailable for local child inspection");
     }
     return step;
   }
