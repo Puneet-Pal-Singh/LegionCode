@@ -10,16 +10,15 @@ import type { EventCursor, Thread, TurnAdmission } from "@repo/platform-protocol
 
 export const DESKTOP_HISTORY_PAGE_SIZE = 25;
 
-/** A lost IPC response can arrive after the runtime has admitted this prompt.
- * Only resend the original request if the latest admission still matches the
- * terminal turn the composer observed, including an initially empty thread. */
-export async function retryDesktopDelivery(
-  client: Pick<AppServerClient, "getThreadHistoryPage" | "startTurn">,
+/** Recover an existing receipt or confirm that a retry or review still
+ * follows the same terminal turn, including an initially empty thread. */
+export async function checkDesktopDelivery(
+  client: Pick<AppServerClient, "getThreadHistoryPage">,
   thread: Thread,
   latest: TurnAdmission | null,
   request: LocalTurnStartParams,
   signal: AbortSignal,
-): Promise<TurnAdmission> {
+): Promise<TurnAdmission | null> {
   signal.throwIfAborted();
   if (request.workspaceId !== thread.workspaceId || request.threadId !== thread.id) {
     throw new Error("The draft belongs to another conversation.");
@@ -37,7 +36,7 @@ export async function retryDesktopDelivery(
       (!receipt && page.hasEarlier)) {
     throw new Error("New activity arrived. Check saved history before retrying.");
   }
-  return client.startTurn(request);
+  return null;
 }
 
 export interface DesktopHistoryWindow {

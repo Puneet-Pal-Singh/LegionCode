@@ -17,7 +17,7 @@ import { beginReplyTiming, useConversationTurnLifecycle } from "@legioncode/clie
 import { ChatImageAttachmentRefSchema, HarnessAdmissionSelectionSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { readDesktopHistoryWindow, retryDesktopDelivery, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
+import { readDesktopHistoryWindow, checkDesktopDelivery, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
 const REPLAY_CONCURRENCY = 2;
 // IPC sends outlive their view. A rapid return to the same chat should
 // read history after its start settles, without delaying any other chat.
@@ -64,6 +64,7 @@ export function useDesktopConversation(
   const scope = useRef<AbortController | null>(null);
   const loadedScope = useRef({ client, workspaceId: thread.workspaceId, threadId: thread.id });
   const scopeMatches = loadedScope.current.client === client && loadedScope.current.workspaceId === thread.workspaceId && loadedScope.current.threadId === thread.id;
+  const reviewSource = useRef<TurnAdmission["turn"]["id"] | undefined>(undefined);
   const pendingRequest = useRef<LocalTurnStartParams | null>(null);
   // Draft IDs stay local. A history receipt can arrive after an unconfirmed
   // send restored its attachments alongside new files in the same composer.
@@ -147,13 +148,13 @@ export function useDesktopConversation(
       const pending = pendingRequest.current;
       const receipt = pending && history.find((item) => item.clientRequestId === pending.clientRequestId);
       if (pending && receipt) {
-        assertReceiptMatchesPrompt(receipt, pending);
+        assertReceiptMatchesPrompt(receipt, pending, Boolean(reviewSource.current));
         // An acknowledged prompt recovered from history owns the same turn
         // as a direct receipt, including any pending preview comparison.
         try { admissionConfirmed.current?.(receipt); }
         catch { console.warn("Confirmed Thread metadata refresh could not be started"); }
         pendingRequest.current = null;
-        setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt, imageIds: pendingImageIds.current });
+        if (!reviewSource.current) setRecoveredPrompt({ clientRequestId: pending.clientRequestId, prompt: pending.prompt, imageIds: pendingImageIds.current });
         setError(null);
       }
       // The fresh page has authorized these exact attempts. Never reuse an
@@ -289,6 +290,7 @@ export function useDesktopConversation(
     images?: LocalTurnStartParams["images"],
     queuedSource?: LocalTurnStartParams["queuedSource"],
     draftImageIds: readonly string[] = [],
+    reviewTurnId?: TurnAdmission["turn"]["id"],
   ): Promise<boolean> {
     const recordTurn = beginReplyTiming("desktop");
     const controller = scope.current;
@@ -313,6 +315,10 @@ export function useDesktopConversation(
     )
       return false;
     const retryingUnconfirmedRequest = pendingRequest.current !== null;
+    if (retryingUnconfirmedRequest && reviewSource.current !== reviewTurnId)
+      throw new Error("Confirm the previous delivery in saved history before sending.");
+    if (reviewTurnId && (latest?.turn.id !== reviewTurnId || activeProjection?.terminal?.state !== "completed"))
+      return false;
     const external = harnessSelection.selection !== null;
     if (external && (queuedSource || images?.length || configuration.contextAction || configuration.mcpTools)) {
       throw new Error("Local agents accept text only. Remove attachments and context changes or use Native.");
@@ -358,6 +364,7 @@ export function useDesktopConversation(
     if (commandPending.current || localStarts.get(client)?.has(thread.id)) return false;
     const request = pendingRequest.current ?? params.data;
     if (!pendingRequest.current) pendingImageIds.current = draftImageIds;
+    reviewSource.current = reviewTurnId;
     pendingRequest.current = request;
     commandPending.current = true;
     setOutgoing({ clientRequestId: request.clientRequestId, prompt: request.prompt, images: request.images });
@@ -366,14 +373,22 @@ export function useDesktopConversation(
     const notify = admissionConfirmed.current;
     const starts = localStarts.get(client) ?? new Map<Thread["id"], Promise<void>>();
     localStarts.set(client, starts);
+    let dispatched = retryingUnconfirmedRequest;
+    const start = async () => {
+      if (retryingUnconfirmedRequest || reviewTurnId) {
+        const receipt = await checkDesktopDelivery(client, thread, latest, request, controller.signal);
+        controller.signal.throwIfAborted();
+        if (receipt) return receipt;
+      }
+      dispatched = true;
+      return client.startTurn(request);
+    };
     try {
-      const starting = retryingUnconfirmedRequest
-        ? retryDesktopDelivery(client, thread, latest, request, controller.signal)
-        : client.startTurn(request);
+      const starting = start();
       starts.set(thread.id, starting.then(() => undefined, () => undefined));
       const admission = await starting;
       assertScope(admission, thread);
-      assertReceiptMatchesPrompt(admission, request);
+      assertReceiptMatchesPrompt(admission, request, Boolean(reviewTurnId));
       try {
         notify?.(admission);
       } catch {
@@ -399,6 +414,11 @@ export function useDesktopConversation(
     } catch (error) {
       if (!controller.signal.aborted && scope.current === controller) {
         setOutgoing(null);
+        if (reviewTurnId && !dispatched) {
+          if (pendingRequest.current === request) pendingRequest.current = null;
+          setReload(value => value + 1);
+          throw new Error("Could not confirm the latest build. Check saved history before reviewing.");
+        }
         // This boundary rejection proves only the current attempt was not dispatched.
         // An earlier uncertain attempt can still have admitted the same identity.
         const operationCode =
@@ -604,6 +624,9 @@ export function useDesktopConversation(
       } else { setMessagesContinuation(null); setLatestPage(false); setAfterCursor(null); }
     } : null,
     hasNewerPages: enabled && (nextCursor !== null || !latestPage || body.window?.hasLater === true),
+    reviewRetry: reviewSource.current && pendingRequest.current?.expectedSelection ? {
+      turnId: reviewSource.current, prompt: pendingRequest.current.prompt, route: pendingRequest.current.expectedSelection,
+    } : undefined,
     pendingSelection: pendingRequest.current?.expectedSelection ?? null,
     pendingConfiguration: pendingRequest.current
       ? LocalTurnConfigurationSchema.parse({
@@ -622,7 +645,13 @@ export function useDesktopConversation(
   };
 }
 
-function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurnStartParams): void {
+function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurnStartParams, review: boolean): void {
+  const raw = admission.userMessage.type === "user_message" ? admission.userMessage.content.configuration : undefined;
+  const configuration = LocalTurnConfigurationSchema.parse(raw ?? {});
+  if (review && (admission.run.mode !== "plan" || !raw || configuration.mode !== "plan" ||
+      configuration.productMode !== "ask_always")) {
+    throw new Error("Saved admission does not match the read-only review.");
+  }
   const saved = admission.run.harnessSelection;
   const requested = request.harnessSelection;
   if (!requested || !saved ||
@@ -632,9 +661,8 @@ function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurn
       admission.clientRequestId !== request.clientRequestId ||
       admission.userMessage.type !== "user_message" ||
       admission.userMessage.content.text !== request.prompt ||
-      LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).contextAction !== request.contextAction ||
-      JSON.stringify(LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools)
-        !== JSON.stringify(request.mcpTools) ||
+      configuration.contextAction !== request.contextAction ||
+      JSON.stringify(configuration.mcpTools) !== JSON.stringify(request.mcpTools) ||
       (requested.selection
         ? admission.run.modelId !== requested.selection.modelId ||
           JSON.stringify(HarnessAdmissionSelectionSchema.parse(admission.userMessage.content.harnessSelection)) !== JSON.stringify(requested)
