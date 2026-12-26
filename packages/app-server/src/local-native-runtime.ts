@@ -236,7 +236,7 @@ export function createLocalNativeRuntime(
           binding.assertCurrent();
           return granted;
         },
-      } : undefined, preparedAdmission.run.userId, availableToolIds);
+      } : undefined, preparedAdmission.run.userId, availableToolIds, preparedAdmission.run.id);
       const filesystem = new NativeFilesystemBridge({
         helperPath,
         rootDirectory: binding.rootDirectory,
@@ -441,6 +441,10 @@ export function createLocalNativeRuntime(
           });
           // The provider has verified these tools against the captured backend.
           for (const id of execution ? Object.keys(execution.tools) : provider.availableToolIds) availableToolIds.add(id);
+          if (supervisor) {
+            availableToolIds.add("subagent_spawn");
+            availableToolIds.add("subagent_wait");
+          }
           let hooks: ReturnType<typeof createLocalBuildHooks> | undefined;
           if (execution && admission.run.mode === "auto_edit" && !("folderAnchor" in bound)) {
             hookTarget = await options.connectBuildHooks?.(bound) ?? null;

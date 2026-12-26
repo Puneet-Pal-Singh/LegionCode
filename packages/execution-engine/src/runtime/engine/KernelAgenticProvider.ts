@@ -377,7 +377,8 @@ export class KernelAgenticProvider implements ProviderPort {
     call: ToolCallItemContent,
     observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
   ): Promise<ToolResult["output"]> {
-    if (!this.requestTools.spawn_agents || call.toolName !== "spawn_agents") {
+    if (!this.options.maxToolCalls || this.delegated || this.options.attachedSourcesOnly ||
+        this.options.childResultInference || call.toolName !== "spawn_agents") {
       throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
     }
     const tasks = parseAgentTasks(call.input);
@@ -552,7 +553,8 @@ export class KernelAgenticProvider implements ProviderPort {
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
         const schedule = this.options.childResultInference?.schedule;
         const assignments = toolCalls.filter((call) => call.toolName === "subagent_spawn");
-        if (assignments.length && (!schedule || !tools.subagent_spawn || assignments.length !== toolCalls.length)) {
+        if (toolCalls.some(call => call.toolName === "subagent_wait") ||
+            (assignments.length && (!schedule || !tools.subagent_spawn || assignments.length !== toolCalls.length))) {
           throw new RuntimeKernelError("invalid_tool_input", "Only an isolated batch of approved child tasks is allowed.");
         }
         if (schedule && assignments.length) {
