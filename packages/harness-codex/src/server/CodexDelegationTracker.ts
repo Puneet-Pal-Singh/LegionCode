@@ -130,7 +130,16 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       const id = event.providerChildId;
       if (!children.has(id) && children.size >= 4096) return;
       const early = pending.get(id);
-      await record(early?.some(update => update.childTurnId) ? { ...event, status: "unknown" } : event);
+      // Only explicit lifecycle frames supersede the spawn snapshot. An
+      // early message supplies a turn identity but says nothing about status.
+      const firstTurn = early?.find(update => update.childTurnId);
+      if (early?.some(update => update.status)) {
+        await record({ ...event, status: "unknown" });
+      } else if (firstTurn) {
+        await record({ ...event, childTurnId: firstTurn.childTurnId });
+      } else {
+        await record(event);
+      }
       pending.delete(id);
       if (early) for (const update of early) await updateChild(id, update);
       const result = deferred.get(id);
