@@ -1,4 +1,4 @@
-import { useContext, useMemo, useState, useSyncExternalStore } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowRight, Check, ChevronDown, RefreshCw, Users, X } from "lucide-react";
 import { HandoffHistory } from "../handoffHistory.js";
 import { HandoffPreview, useHandoffPreview } from "../HandoffPreview.js";
@@ -35,13 +35,20 @@ interface Props {
 
 export function TeamPlanner(props: Props) {
   const { team, close } = props;
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => { closeButton.current?.focus(); }, [team]);
   const { scope, status, pending, uncertain, runs, waiting } = useSyncExternalStore(team.subscribe, team.snapshot);
   const blocked = !!(pending || uncertain || waiting || runs.some(isWorking));
-  return <section aria-label="Choose agents" className="mb-3 grid min-w-0 gap-3 border-b border-white/10 pb-3 text-xs">
+  return <section aria-label="Choose agents" onKeyDown={event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    event.stopPropagation();
+    event.preventDefault();
+    close();
+  }} className="mb-3 grid min-w-0 gap-3 border-b border-white/10 pb-3 text-xs">
     <div className="flex items-center gap-2">
       <Users size={15} aria-hidden="true" />
       <strong className="flex-1 text-sm font-medium">Work with agents</strong>
-      <button type="button" className="rounded-md p-1 hover:bg-white/10" aria-label="Close agent setup" onClick={close}><X size={16} /></button>
+      <button ref={closeButton} type="button" className="rounded-md p-1 hover:bg-white/10" aria-label="Close agent setup" onClick={close}><X size={16} /></button>
     </div>
     {status === "offline" ? <div role="alert">Couldn’t load this conversation’s agents.
       <button type="button" className="ml-2 underline" onClick={team.refresh}>Reconnect</button></div>

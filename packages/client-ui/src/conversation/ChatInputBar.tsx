@@ -888,7 +888,11 @@ function ChatInputBarView({
           {planning && team && <div className="max-h-[min(48dvh,460px)] overflow-y-auto">
             <TeamPlanner team={team} chatLead={teamLead} builders={teamBuilders} text={input} canSendChat={canSendMessage}
               sendChat={async () => onSubmit()}
-              close={() => { showTeam(null); decline(input); }}
+              close={() => {
+                showTeam(null);
+                decline(input);
+                textareaRef.current?.focus();
+              }}
               accepted={() => {
                 const draft = currentDraft.current;
                 if (draft.team !== team || draft.sessionId !== sessionId || draft.input !== input) return;
