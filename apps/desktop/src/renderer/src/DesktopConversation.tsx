@@ -274,8 +274,11 @@ function SelectedConversation({
       !conversation.pendingConfiguration && !conversation.activeProjection?.recovery,
   });
 
-  // A tool-free report must not change the user's next mode or permissions.
-  const lastInput = conversation.admissions.filter(item => !item.clientRequestId.startsWith("agent-report-")).at(-1);
+  // Internal read-only execution is not a user choice of Plan mode.
+  const lastInput = conversation.admissions.filter(item =>
+    !item.clientRequestId.startsWith("agent-report-") &&
+    !item.clientRequestId.startsWith("local-child-") &&
+    !isDeviceChat(item.run.harnessSelection?.selection)).at(-1);
   const admittedConfiguration =
     lastInput?.userMessage.type === "user_message" &&
     lastInput.userMessage.content &&

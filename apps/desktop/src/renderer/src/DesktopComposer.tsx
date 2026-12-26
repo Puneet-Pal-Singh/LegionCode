@@ -43,6 +43,7 @@ import {
   type DesktopModelPickerClient,
 } from "./DesktopModelPicker";
 import {
+  desktopDraftMode,
   type DesktopComposerDraftBinding,
 } from "./useDesktopComposerDraft";
 
@@ -179,16 +180,17 @@ function ThreadComposer({
     if (sent?.annotationIds.length) browserDraft?.remove(sent.annotationIds);
     for (const id of recoveredPrompt.imageIds) removeImage?.(id);
   }, [recoveredPrompt, updateDraft, browserDraft, removeImage, outstanding]);
-  const initialMode = initialConfiguration?.mode ?? (configurationOptions
-    ? configurationOptions.modes.includes("build") ? "build" : "plan"
-    : undefined);
+  const initialMode = desktopDraftMode(configurationOptions, initialConfiguration);
   useEffect(() => {
-    if (draft !== unboundDraft || draft.value.configurationTouched || !initialMode) return;
+    if (draft !== unboundDraft || draft.value.configurationTouched) return;
     updateDraft((current) => current.configurationTouched || current.configuration.mode === initialMode
       ? current
       : { ...current, configuration: { ...current.configuration, mode: initialMode } });
   }, [initialMode, draft, unboundDraft, updateDraft]);
-  const configuration = pendingConfiguration ?? draft.value.configuration;
+  // CLI pairs run with a read-only admission even when launched from Build.
+  // Keep the draft mode stable during delivery and unchanged retries.
+  const configuration = pendingConfiguration && !draft.value.harnessChoice
+    ? pendingConfiguration : draft.value.configuration;
   const availableProductModes = configurationOptions?.productModesByMode?.[configuration.mode]
     ?? configurationOptions?.productModes ?? [];
   const configurationLocked = busy || pendingConfiguration !== null;
@@ -343,13 +345,14 @@ function ThreadComposer({
     Boolean(requestedReasoning && selectedEffort === undefined);
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
   const pair = localChoice && childChatRequest(input);
-  const devicePair = pair && threadId && !pairUnavailable && showNativeRoute && selectedAgent?.openTerminal &&
+  const devicePair = pair && configuration.mode === "build" && threadId && !pairUnavailable && showNativeRoute && selectedAgent?.openTerminal &&
     supportsDeviceChat(localChoice.harnessId) && !attached?.length &&
     !imageDraft?.attachments.length && !browserDraft?.entries.length && !contextAction && !goal ? localChoice : undefined;
   const canReviewHandoff = Boolean(!pair && localChoice && selectedAgent?.openTerminal && !configurationLocked &&
     workspaceId && grantedAt && viewActive && !isHidden && !submitting);
   const localExecutionNotice = pair
     ? devicePair ? `Local uses ${selectedAgent?.label} in read-only mode. Only the Cloud assignment goes to LegionCode Cloud.`
+      : configuration.mode === "plan" ? "Switch to Build to launch chats. Local CLI work stays read-only."
       : pairUnavailable ?? submissionUnavailableReason ?? (!threadId ? "Open a local project chat first."
         : !selectedAgent?.openTerminal || !supportsDeviceChat(localChoice.harnessId)
           ? "Choose an installed CLI with noninteractive support." : "Remove attachments and goals before starting chats.")
