@@ -150,7 +150,7 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
       <div className="flex flex-wrap gap-0.5">
         {run.children.map(child => {
           const role = child.role === "reviewer" ? "Reviewer " + (reviewers.indexOf(child) + 1) : roleLabel(child.role);
-          const label = `${role} · ${child.target.label} · ${child.target.modelId} · ${child.state}`;
+          const label = [role, child.target.focus, child.target.label, child.target.modelId, child.state].filter(Boolean).join(" · ");
           return <button type="button" key={child.id} data-team-run={run.id} data-team-child={child.id}
             title={label} aria-label={"Inspect " + label} aria-controls={panel + child.id}
             className={focus + " relative inline-flex size-7 items-center justify-center hover:bg-[var(--lc-color-surface-elevated)]"}
@@ -201,7 +201,7 @@ function Child({ panel, child, team, run, blocked, expanded }: RunProps & { pane
       <Avatar child={child} />
       <span className="grid min-w-0 flex-1">
         <strong className="font-medium text-[var(--lc-color-text-primary)]">{child.target.label}</strong>
-        <span>{roleLabel(child.role)} · {child.target.modelId}</span>
+        <span>{roleLabel(child.role)}{child.target.focus && " · " + child.target.focus} · {child.target.modelId}</span>
       </span>
       <State state={child.state} />
       {busy && <button type="button" className={action} onClick={() => void team.command({ type: "stop", runId: run.id, childId: child.id })}>
