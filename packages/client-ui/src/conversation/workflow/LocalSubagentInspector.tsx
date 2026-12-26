@@ -174,9 +174,8 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
       stopping: stopping.has(member.scope.turnId),
       detail: <>
         {previous.map(prior => (
-          <PreviousTask key={prior.delegationId} client={client} root={scope} child={prior} drain={transcriptDrain} />
+          <ChildTranscript key={prior.delegationId} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
         ))}
-        {previous.length > 0 && <p className="mb-2 text-xs text-zinc-400">Current task · {member.worker?.generation}</p>}
         <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
         drain={transcriptDrain} sequenceHint={member.sequence}
         renderApproval={live ? (projection) => renderApproval?.({
@@ -258,19 +257,6 @@ function ChildComposer({ name, active, draft, change, send }: {
         </button>
       </div>
     </form>
-  );
-}
-
-function PreviousTask(props: { client: Client; root: Scope; child: Member; drain: TranscriptDrain }) {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <details className="mb-3 border-b border-[var(--lc-color-border)] pb-2"
-      onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-xs text-zinc-400 hover:text-zinc-200">
-        Previous task · {props.child.worker?.generation} · {props.child.executionEvidence}
-      </summary>
-      {expanded && <ChildTranscript {...props} sequenceHint={props.child.sequence} />}
-    </details>
   );
 }
 
@@ -376,7 +362,7 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
   const loading = state === "idle" || state === "loading";
 
   return (
-    <section aria-label={child.name + " transcript"} className="min-w-0 space-y-4 text-zinc-200">
+    <section aria-label={child.name + " transcript"} className="mb-4 min-w-0 space-y-4 text-zinc-200">
       {state === "unavailable" ? (
         <p role="status" className="text-sm text-zinc-400">
           Couldn’t load this conversation. <button type="button" className={button} onClick={() => load(sequenceHint)}>Retry</button>
@@ -387,7 +373,8 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
       {projection.pendingApproval && !projection.terminal ? renderApproval?.(projection) : null}
       {projection.lastSequence > 0 ? <CanonicalWorkflowSurface projection={projection} live={!projection.terminal} /> : null}
       {assistantText ? (
-        <ChatMessage message={{ id: child.scope.turnId, role: "assistant", content: assistantText }} />
+        <ChatMessage message={{ id: child.scope.turnId, role: "assistant", content: assistantText }}
+          metadata={child.settledAt ? { modeLabel: "", timeLabel: new Date(child.settledAt).toLocaleTimeString() } : undefined} />
       ) : null}
       {terminal && terminal.state !== "completed" ? (
         <p role="status">{terminal.content || (terminal.state === "failed_runtime" ? "This subagent failed." : "This subagent was stopped.")}</p>

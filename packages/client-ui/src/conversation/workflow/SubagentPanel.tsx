@@ -1,4 +1,4 @@
-import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
+import { ChatMessage } from "../ChatMessage.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight, LoaderCircle } from "lucide-react";
@@ -54,13 +54,19 @@ function Elapsed({ agent, visible, separator = false }: {
 }
 
 function Assignment({ task }: { task: string }) {
-  return <p className="mb-4 rounded-xl bg-white/5 px-3 py-2 whitespace-pre-wrap">{task}</p>;
+  return (
+    <details className="mb-2 text-xs text-zinc-400">
+      <summary className="cursor-pointer hover:text-zinc-200">Assignment</summary>
+      <p className="mt-2 whitespace-pre-wrap">{task}</p>
+    </details>
+  );
 }
 
 function Reply({ reply }: { reply: Subagent["report"]["replies"][number] }) {
   return (
-    <article className="border-b border-[var(--lc-color-border)] py-3 first:pt-0 last:border-0">
-      <MarkdownMessageContent content={reply.text} />
+    <article className="mb-4 last:mb-0">
+      <ChatMessage message={{ id: reply.id, role: "assistant", content: reply.text }}
+        metadata={reply.createdAt ? { modeLabel: "", timeLabel: new Date(reply.createdAt).toLocaleTimeString() } : undefined} />
       {reply.truncated && <p className="mt-2 text-xs text-zinc-400">Reply truncated</p>}
     </article>
   );
@@ -88,13 +94,10 @@ function Replies({ agent }: { agent: Subagent }) {
         Showing the latest {report.replies.length} replies. {report.omittedReplies} earlier {report.omittedReplies === 1 ? "reply" : "replies"} omitted.
       </p> : null}
       {earlier.map(reply => (
-        <details key={reply.id} className="mb-3 border-b border-[var(--lc-color-border)] pb-2">
-          <summary className="cursor-pointer truncate text-xs text-zinc-400 hover:text-zinc-200">
-            Previous task · {reply.cloudTask ?? "View reply"}
-          </summary>
+        <div key={reply.id} className="mb-4">
           {reply.cloudTask && <Assignment task={reply.cloudTask} />}
           <Reply reply={reply} />
-        </details>
+        </div>
       ))}
       {report.cloudTask && <Assignment task={report.cloudTask} />}
       {Boolean(report.inspections?.length) && (
@@ -119,9 +122,28 @@ function Replies({ agent }: { agent: Subagent }) {
   );
 }
 
+function LastActivity({ at, now }: { at?: string; now: number }) {
+  if (!at) return null;
+  const minutes = Math.floor((now - Date.parse(at)) / 60_000);
+  if (!Number.isFinite(minutes)) return null;
+  const label = minutes < 1 ? "just now" : minutes < 60 ? minutes + "m ago"
+    : minutes < 1440 ? Math.floor(minutes / 60) + "h ago" : Math.floor(minutes / 1440) + "d ago";
+  return <time dateTime={at} title={new Date(at).toLocaleString()}
+    className="ml-auto shrink-0 text-xs text-zinc-400 tabular-nums">{label}</time>;
+}
+
 export function SubagentPanel({ visible }: { visible: boolean }) {
   const workspace = useSubagentWorkspace();
   const current = workspace?.agents.find(agent => agent.id === workspace.selected);
+  const [now, setNow] = useState(Date.now);
+  const showDirectory = visible && !current && Boolean(workspace?.agents.length);
+  useEffect(() => {
+    if (!showDirectory) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 30_000);
+    return () => window.clearInterval(timer);
+  }, [showDirectory]);
   const heading = useRef<HTMLHeadingElement>(null);
   const previous = useRef<string | undefined>(undefined);
   const returning = useRef<HTMLButtonElement>(null);
@@ -144,24 +166,12 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         return [
           <h4 key={group} className="mt-3 px-2 py-1 text-xs font-medium text-zinc-400">{group} · {agents.length}</h4>,
           ...agents.map(agent => {
-            const { report } = agent;
-            const preview = report.cloudPreview ?? (report.status === "completed" || !report.cloudTask
-              ? report.replies.at(-1)?.text : undefined) ?? report.cloudTask ??
-              (report.reportedAgentPath ? report.title : providers[report.provider]);
             return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
               onClick={() => workspace.open(agent.id)}
-              className="flex w-full items-start gap-3 rounded-xl px-2 py-3 text-left hover:bg-white/5">
-              <SubagentMark name={agent.id} size={20} />
-              <span className="min-w-0 flex-1">
-                <span className="flex items-center gap-2 text-sm">
-                  <span className="truncate font-medium">{agent.name}</span>
-                  <span className="ml-auto shrink-0 text-xs text-zinc-400 tabular-nums">
-                    <Elapsed agent={agent} visible={visible} />
-                  </span>
-                </span>
-                <span className="mt-1 line-clamp-2 text-xs leading-5 text-zinc-400 [overflow-wrap:anywhere]">{preview}</span>
-              </span>
-              <ChevronRight size={14} className="mt-1 shrink-0 text-zinc-500" aria-hidden />
+              className="flex w-full items-center gap-3 rounded-lg px-2 py-3 text-left hover:bg-white/5 focus-visible:outline-2">
+              <SubagentMark name={agent.id} size={23} />
+              <span className="truncate text-sm font-medium">{agent.name}</span>
+              <LastActivity at={agent.report.lastObservedAt} now={now} />
             </button>;
           }),
         ];
@@ -192,16 +202,16 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
             {current.stopping ? "Stopping…" : "Stop"}
           </button>}
         </div>
-        <div className="mt-2 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
-          <p>
+        <details key={current.id} className="mt-1 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
+          <summary className="cursor-pointer hover:text-zinc-200">
             <span role="status"><span className="sr-only">{current.name} </span>{outcome(current)}</span>
             {" · "}{report.cloudTask ? "Cloud" : providers[report.provider]}
             <Elapsed agent={current} visible={visible} separator />
-          </p>
+          </summary>
           {report.reportedAgentRole && <p>Role · {report.reportedAgentRole}</p>}
           <p>Model · {report.reportedModel ?? "Not reported"} {report.reportedReasoningEffort}</p>
           {report.reportedAgentPath && <p>{report.title}</p>}
-        </div>
+        </details>
       </header>
       {current.detail
         ? visible && <div key={current.id} className="min-h-0 flex-1 overflow-auto px-4 py-3">{current.detail}</div>
