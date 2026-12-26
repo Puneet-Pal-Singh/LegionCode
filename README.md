@@ -24,7 +24,9 @@ https://github.com/user-attachments/assets/63b74e6a-b3c3-48ca-aae9-7ad1ac99cce8
 
 ### Sign in
 
-Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. On macOS, choose **Continue with saved session** to use a previous sign-in. macOS may ask for Keychain access at that point. Desktop can reopen your local profile offline when your operating system supports protected storage.
+Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. On macOS, choose **Continue with saved session** to use a previous sign-in. Desktop can reopen a saved local profile offline while its session is valid.
+
+On macOS, Desktop saves provider keys, agent secrets, MCP settings and remembered sign-ins in the app profile. Each encryption key is stored in a private file. The development CLI keeps its own session in `~/Library/Application Support/dev.legioncode.cli.development/auth.json`. These files are restricted to your user account. Other programs running as you can read them. After upgrading from an older storage format, sign in again and reconnect providers and servers once. Earlier encrypted files remain on disk and are not imported.
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
