@@ -412,6 +412,12 @@ export class RuntimeKernelNativeRunner {
           const updates = planHistory(applied, "");
           capturedPlan = await this.executePlanMode(run, input.input, history, report, updates, options);
           return { itemId: ItemIdSchema.parse(`itm_${protocol.turn.id.slice(4)}_plan`), output: capturedPlan.output };
+        }, () => {
+          if (capturedPlan && JSON.stringify(run.metadata.planArtifact) === capturedPlan.artifact) {
+            delete run.metadata.planArtifact;
+            delete run.metadata.planId;
+          }
+          capturedPlan = null;
         })
       : agenticProvider;
     const repositoryWorker = protocol.manifest

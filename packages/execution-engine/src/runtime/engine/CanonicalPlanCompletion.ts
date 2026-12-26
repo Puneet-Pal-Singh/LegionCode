@@ -119,7 +119,8 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
 
   const started = events.find(event => event.type === "item.started" && event.itemId === itemId);
   const answered = readPlanQuestions(events, kinds, calls, started?.sequence ?? Infinity);
-  if (input.captured && input.captured.clarifications !== JSON.stringify(answered)) throw invalid();
+  // A failed or interrupted turn may never have published a proposal.
+  if (started && input.captured?.clarifications !== JSON.stringify(answered)) throw invalid();
   const deltas = events.filter((event) => event.type === "assistant_message.delta");
   if (deltas.some((event) => event.type !== "assistant_message.delta" || event.itemId !== itemId ||
     event.payload.phase !== "final_answer")) throw invalid();

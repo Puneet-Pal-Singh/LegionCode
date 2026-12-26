@@ -69,6 +69,7 @@ export function structuredPlanProvider(
     itemId: import("@repo/platform-protocol").ItemId;
     output: string;
   }>,
+  onSuperseded: () => void,
 ): ProviderPort {
   const questions: PlanQuestion[] = [];
   const itemIds = new Set<string>([`itm_${scope.turn.id.slice(4)}_plan`]);
@@ -78,7 +79,12 @@ export function structuredPlanProvider(
     enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
     hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),
     hasPendingThreadInputs: inspector.hasPendingThreadInputs.bind(inspector),
-    flushThreadInputs: inspector.flushThreadInputs.bind(inspector),
+    flushThreadInputs() {
+      // The kernel calls this port only after rejecting completion. Invalidate
+      // the candidate even if flushing fails or Stop wins before the next step.
+      onSuperseded();
+      return inspector.flushThreadInputs();
+    },
     async generateNext(input) {
       if (input.run.id !== scope.run.id || input.turn.id !== scope.turn.id ||
           input.turn.threadId !== scope.run.threadId || input.turn.runId !== scope.run.id ||
