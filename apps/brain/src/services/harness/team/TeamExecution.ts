@@ -44,6 +44,7 @@ type Outcome = Pick<HarnessTeamChild, "state" | "output" | "error">;
 export async function executeTeamPhase(
   entry: Entry,
   store: TeamStore, owner: string, plane: HostedHarnessControlPlane, context: HostedHarnessOperationContext,
+  reauthorize: () => Promise<boolean>,
 ) {
   const service = createHostedHarnessConnectionService(plane);
   const { workspaceId, environmentId, userId } = context;
@@ -96,6 +97,7 @@ export async function executeTeamPhase(
         ports.repository.readInstance({ workspaceId, environmentId, userId }, instanceId));
       if (instance?.harness !== harness || instance.connectionId !== connectionId)
         return { state: "failed", error: "Configured harness does not match the selected account." };
+      if (!await reauthorize()) return { state: "interrupted" };
       const selected = await store.owned(owner);
       if (!selected?.run.children.some(item => item.id === child.id && item.state === "running"))
         return { state: "stopped" };
@@ -103,6 +105,7 @@ export async function executeTeamPhase(
       if (catalog.availability !== "available" || !catalog.models.some(model => model.id === modelId))
         return { state: "failed", error: "Model unavailable on this account." };
       const input = HarnessGenerateRequestSchema.parse({ ...params, modelId, prompt });
+      if (!await reauthorize()) return { state: "interrupted" };
       const current = await store.owned(owner);
       if (!current?.run.children.some(item => item.id === child.id && item.state === "running"))
         return { state: "stopped" };

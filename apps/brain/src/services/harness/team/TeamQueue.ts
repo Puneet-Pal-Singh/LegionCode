@@ -2,11 +2,12 @@ import { AppServerOperationError } from "@legioncode/app-server/server";
 import { containsTeamCredential, HarnessTeamScopeSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 import type { Env } from "../../../types/ai";
+import { hasUserCloudAccess } from "../../AuthService";
 import { withTranscriptRepository } from "../../sessions/TranscriptPersistenceFactory";
 import { createPostgresHostedHarnessControlPlane } from "../PostgresHostedHarnessControlPlane";
 import { executeTeamPhase } from "./TeamExecution";
 import { readTeamReviewSource } from "./TeamReviewSource";
-import { openTeamStore, unavailable } from "./TeamStore";
+import { active, type Entry, openTeamStore, unavailable } from "./TeamStore";
 
 export const addressSchema = z.object({
   userId: z.string().min(1),
@@ -14,7 +15,7 @@ export const addressSchema = z.object({
 }).strict();
 type Address = z.infer<typeof addressSchema>;
 
-export async function authorizeTeam(
+async function verifyOwnership(
   env: Env, { userId, scope }: Address, signal: AbortSignal,
   expectedEnvironmentId = env.APP_SERVER_ENVIRONMENT_ID ?? null,
 ) {
@@ -26,16 +27,61 @@ export async function authorizeTeam(
     repository.findSessionScope(userId, { sessionId }));
   if (!session || session.id !== sessionId || session.userId !== userId || session.workspaceId !== workspaceId)
     throw new AppServerOperationError(404, "not_found", "Conversation unavailable in this workspace.");
+  signal.throwIfAborted();
+  return { plane, context };
+}
+
+function teamStore(env: Env, { userId, scope }: Address) {
   if (!env.EDIT_ARTIFACTS)
     throw new AppServerOperationError(503, "server_unavailable", "Team storage unavailable.", undefined, false);
-  const store = await openTeamStore(env.EDIT_ARTIFACTS, userId, scope);
+  return openTeamStore(env.EDIT_ARTIFACTS, userId, scope);
+}
+
+export async function authorizeTeam(
+  env: Env, address: Address, signal: AbortSignal, expectedEnvironmentId: string | null,
+) {
+  const { plane, context } = await verifyOwnership(env, address, signal, expectedEnvironmentId);
+  const store = await teamStore(env, address);
   signal.throwIfAborted();
   return { plane, context, store };
 }
 
+async function authorizeWake(env: Env, address: Address, signal: AbortSignal) {
+  try {
+    // Alarms have no browser origin and must never get the localhost exemption.
+    const request = new Request("https://team.internal/alarm");
+    if (await hasUserCloudAccess(request, env, address.userId) !== true) return null;
+    return await verifyOwnership(env, address, signal);
+  } catch {
+    // Never persist identity or placement diagnostics in shared history.
+    return null;
+  }
+}
+
+function denyDispatch(entry: Entry) {
+  const error = "Could not verify cloud access to this conversation. Start a new run after restoring access.";
+  if (entry.run.sourceStatus === "waiting") return unavailable(entry, error);
+  for (const child of entry.run.children) {
+    if (!active(child)) continue;
+    child.state = child.state === "running" ? "interrupted" : "failed";
+    child.error = error;
+  }
+}
+
 // Return the next wake delay, or null once this admission has settled.
 export async function advanceTeam(env: Env, address: Address, jobId: string): Promise<number | null> {
-  const { store, plane, context } = await authorizeTeam(env, address, AbortSignal.timeout(660_000));
+  const signal = AbortSignal.timeout(660_000);
+  const authorization = await authorizeWake(env, address, signal);
+  const store = await teamStore(env, address);
+  if (!authorization) {
+    // Only settle the alarm's own admission. A later retry has a different job ID.
+    await store.update(items => {
+      const current = items.find(item => item.job?.id === jobId);
+      if (current) denyDispatch(current);
+    });
+    return null;
+  }
+  const { plane, context } = authorization;
   const entry = (await store.update()).find(item => item.job?.id === jobId);
   if (!entry) return null;
   if (entry.lease) return Math.max(1000, entry.lease.expires - Date.now());
@@ -60,6 +106,13 @@ export async function advanceTeam(env: Env, address: Address, jobId: string): Pr
 
   const owner = crypto.randomUUID();
   const claimed = await store.claim(jobId, owner);
-  if (claimed) await executeTeamPhase(claimed, store, owner, plane, context);
+  if (claimed) {
+    const reauthorize = async () => {
+      if (await authorizeWake(env, address, signal)) return true;
+      await store.owned(owner, denyDispatch);
+      return false;
+    };
+    await executeTeamPhase(claimed, store, owner, plane, context, reauthorize);
+  }
   return 0;
 }
