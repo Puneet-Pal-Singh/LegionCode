@@ -40,8 +40,8 @@ interface RecoveryReceipt extends SqlRow {
   event_ids_json: unknown;
   consumed: boolean;
 }
-/** Structural implementation of P04's HarnessObservationCommitPort. All mutations
- * use the existing canonical writer on the caller's pinned SQL transaction. */
+/** Commit harness observations through the event writer on the caller's
+ * pinned SQL transaction. */
 export class PostgresHarnessObservationCommitPort {
   readonly selection: StoredHarnessSelection;
   constructor(

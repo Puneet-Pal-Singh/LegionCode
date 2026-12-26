@@ -1,5 +1,5 @@
-// These are storage envelopes; P04 owns canonical harness selection/observation
-// schemas. Persist their validated selection JSON without redefining that model.
+// Store validated selection JSON using the shared harness selection and
+// observation schemas.
 export type {
   StoredHarnessSelection,
   StoredHarnessAttachment,
