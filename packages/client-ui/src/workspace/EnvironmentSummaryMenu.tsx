@@ -1,3 +1,4 @@
+import { SummaryChats } from "./SummaryChats.js";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { InspectionContext, InspectionMenu } from "./CloudInspection.js";
 import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
@@ -215,6 +216,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
       {...props}
       inline={inline}
       panelId={panelId}
+      inspectionTrigger={triggerRef}
       onClose={close}
       panelRef={panelRef}
       panelPosition={inline ? undefined : panelPosition}
@@ -317,6 +319,7 @@ function EnvironmentPanel({
 }
 
 interface EnvironmentActionsProps extends EnvironmentSummaryMenuProps {
+  inspectionTrigger: RefObject<HTMLButtonElement | null>;
   onOpenBranch: () => void;
   isBranchOpen: boolean;
   branchTriggerRef: RefObject<HTMLButtonElement | null>;
@@ -356,13 +359,14 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
   const local = location.kind === "local";
   const inspector = useContext(InspectionContext);
   if (!local && inspector) {
-    return <InspectionMenu close={props.onClose} branch={branch}>
+    return <InspectionMenu trigger={props.inspectionTrigger} close={props.onClose} branch={branch}>
       {openReview && <SummaryButton icon={<FileDiff size={16} />} label="Review changes" onClick={openReview}
         detail={showTotals ? <ChangeStats {...totals} /> : undefined} />}
       {repo && branchEnabled && <BranchAction repo={repo} branch={branch} onToggle={onOpenBranch}
         enabled expanded={props.isBranchOpen} readOnly={props.readOnlyBranch} triggerRef={props.branchTriggerRef} />}
       {onOpenCommit && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16}/>} label="Commit or push" onClick={onOpenCommit}/>}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
+      <SummaryChats close={props.onClose} />
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;
   }
@@ -400,6 +404,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
         result={pullRequestResult}
         onRetry={props.onRetryPullRequests}
       />
+      <SummaryChats close={props.onClose} />
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
     </div>
   );

@@ -132,11 +132,13 @@ export async function logout(): Promise<void> {
 export async function listRepositories(
   type: "all" | "owner" | "member" = "all",
   sort: "created" | "updated" | "pushed" | "full_name" = "updated",
+  perPage?: number,
+  page?: number,
 ): Promise<Repository[]> {
   const response = await createHostedAppServerClient({
     timeoutMs: null,
     maxResponseBytes: null,
-  }).listRepositories({ type, sort });
+  }).listRepositories({ type, sort, perPage, page });
   return response.repositories;
 }
 

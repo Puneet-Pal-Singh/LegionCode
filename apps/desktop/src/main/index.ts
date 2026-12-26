@@ -1,6 +1,7 @@
 import { DEVICE_KEY_CLOUD_CHANNEL } from "../shared/device-key-cloud";
 import { useDeviceKeyInCloud } from "./device-key-cloud";
 import { createDesktopWorktree } from "./managed-worktree";
+import { recordRunDiagnostics } from "./run-diagnostics";
 import { desktopStorage } from "./desktop-storage";
 import { STORAGE_CHANNEL } from "../shared/storage";
 import { storageHome } from "./storage-home";
@@ -61,6 +62,9 @@ import {
   OPEN_FILE_COPY_CHANNEL,
   DesktopOpenFileCopySchema,
   type DesktopOpenFileCopyResult,
+  CLOUD_THREAD_REQUESTED_CHANNEL,
+  TAKE_CLOUD_THREAD_CHANNEL,
+  CloudThreadTargetSchema,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopGitHubPullRequestUrlSchema,
@@ -108,7 +112,7 @@ if (!isPrimaryInstance) app.quit();
 let providerCredentialStore: DesktopProviderCredentialStore | null = null;
 const codexSignInReads = new Map<string, ReturnType<typeof readLocalCodexSignIn>>();
 let workspaceGrantTail = Promise.resolve();
-let activeProfile: LocalProfile | undefined;
+let activeProfile: (LocalProfile & { logs?: string }) | undefined;
 let activeRenderer: number | undefined;
 let openingProfile: Promise<HostedAccountSnapshot> | undefined;
 let pendingFolder: string | undefined;
@@ -225,10 +229,34 @@ function revealDesktopWindow(): void {
   window.focus();
 }
 
+// Keep only the latest navigation while sign-in replaces the bootstrap window.
+// Never send the URL or target to a window before its native frame check.
+function threadTarget(url: string): string | null {
+  const match = /^legioncode:\/\/threads\/([a-z0-9_-]+)$/i.exec(url);
+  return match ? CloudThreadTargetSchema.safeParse(match[1]).data ?? null : null;
+}
+
+function launchThread(argv: readonly string[]): string | null {
+  for (const arg of argv) {
+    const id = threadTarget(arg);
+    if (id) return id;
+  }
+  return null;
+}
+
+let pendingThread = launchThread(process.argv);
+function requestThread(id: string) {
+  pendingThread = id;
+  desktopWindow()?.webContents.send(CLOUD_THREAD_REQUESTED_CHANNEL);
+}
+
 app.on("activate", revealDesktopWindow);
 app.on("open-url", (event, url) => {
-  if (url !== "legioncode://open" || isQuitting || shutdownPromise) return;
+  if (!isPrimaryInstance || isQuitting || shutdownPromise) return;
+  const id = threadTarget(url);
+  if (!id && url !== "legioncode://open") return;
   event.preventDefault();
+  if (id) requestThread(id);
   revealDesktopWindow();
 });
 app.on("open-file", (event, path) => {
@@ -237,8 +265,12 @@ app.on("open-file", (event, path) => {
 });
 app.on("second-instance", (_event, argv) => {
   if (!isPrimaryInstance || isQuitting || shutdownPromise) return;
-  const path = requestedWorkspace(argv);
-  if (path) requestFolder(path);
+  const id = launchThread(argv);
+  if (id) requestThread(id);
+  else {
+    const path = requestedWorkspace(argv);
+    if (path) requestFolder(path);
+  }
   revealDesktopWindow();
 });
 
@@ -289,6 +321,12 @@ function handleNativeInvoke<T>(
   });
 }
 
+handleNativeInvoke(TAKE_CLOUD_THREAD_CHANNEL, () => {
+  const target = pendingThread;
+  pendingThread = null;
+  return target;
+});
+
 handleNativeInvoke(STORAGE_CHANNEL, async (event, value) => {
   const window = BrowserWindow.fromWebContents(event.sender);
   const profile = activeProfile;
@@ -328,11 +366,13 @@ handleNativeInvoke(CANCEL_HOSTED_DRAFT, (_event, value) => {
 
 handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
   if (!hostedAppServer || isQuitting || shutdownPromise) throw new Error("Hosted connection is unavailable");
+  const directory = activeProfile?.logs;
   try {
     const response = await hostedAppServer.request(value, (metadata) => {
       assertTrustedDesktopFrame(event);
       event.sender.send(HOSTED_RESPONSE_CHANNEL, metadata);
     });
+    recordRunDiagnostics(directory, "cloud", response.ok ? response.payload : undefined);
     if (response.ok && response.payload.ok && response.payload.method === "session/pullRequests" &&
         response.payload.result.status === "available") {
       assertTrustedDesktopFrame(event);
@@ -351,6 +391,7 @@ handleNativeInvoke(HOSTED_REQUEST_CHANNEL, async (event, value) => {
     }
     return response;
   } catch {
+    recordRunDiagnostics(directory, "cloud");
     throw new Error("Desktop hosted request was rejected");
   }
 });
@@ -377,7 +418,8 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
       // Terminate all old native handles and renderer state before another account can enter.
       activeRenderer = undefined;
       parent.hide();
-      app.relaunch();
+      // Relaunch must not replay the previous account's launch URL.
+      app.relaunch({ args: process.argv.slice(1).filter(arg => !threadTarget(arg)) });
       app.quit();
       return { target: result.target, generation: result.generation, state: "signed_out" };
     }
@@ -389,7 +431,7 @@ handleNativeInvoke(HOSTED_ACCOUNT_CHANNEL, async (event, value) => {
     const home = await storageHome(profile.owner).catch(() => undefined);
     if (!home) console.warn("LegionCode home unavailable. Check Storage settings.");
     await startLocalProfile(controller, home);
-    activeProfile = profile;
+    activeProfile = { ...profile, logs: home?.paths.logs };
     installMenu();
     createWindow(profile);
     parent.destroy();
@@ -749,6 +791,7 @@ handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
     throw new Error("Desktop App Server request was rejected");
   }
 
+  const directory = activeProfile?.logs;
   try {
     const dispatch = () => {
       assertTrustedDesktopFrame(event);
@@ -763,8 +806,10 @@ handleNativeInvoke(APP_SERVER_REQUEST_CHANNEL, async (event, value) => {
     if (response.method !== request.method) {
       throw new Error("Response method did not match request");
     }
+    recordRunDiagnostics(directory, "local", response);
     return response;
   } catch {
+    recordRunDiagnostics(directory, "local");
     throw new Error("Local App Server request failed");
   }
 });
@@ -971,7 +1016,7 @@ desktopStartup = app.whenReady().then(async () => {
   hostedAccount = new DesktopHostedAccount();
   hostedAppServer = new DesktopHostedAppServer(hostedAccount);
   const folder = requestedWorkspace(process.argv);
-  if (folder && !pendingOpen) requestFolder(folder);
+  if (folder && !pendingThread && !pendingOpen) requestFolder(folder);
   createWindow();
   installMenu();
 });

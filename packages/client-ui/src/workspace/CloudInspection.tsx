@@ -1,6 +1,9 @@
+import { cloudInspectionAccess } from "./cloudInspectionAccess.js";
+import { CloudAccessRow } from "./CloudAccessRow.js";
+import type { DesktopStatus } from "./useCloudDesktop.js";
 import { PrivateReview } from "./PrivateReview.js";
 import { CloudConnections } from "./CloudConnections.js";
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
 import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
@@ -19,31 +22,27 @@ export type CheckoutInspector = {
 };
 export type Inspect = (operation: CloudInspection) => Promise<CloudInspectionResult>;
 type Changes = Extract<CloudInspectionResult, { kind: "changes" }>;
-type Panel = { name: string; index: number | null; scope: string };
+type Panel = { name: string; index: number | null; scope: Inspect; returnFocus?: HTMLElement };
 type Stats = Pick<Changes, "additions" | "deletions" | "branch" | "truncated">;
 type Controller = {
   sessionId?: string;
   inspect: Inspect;
   repository: string;
   preview: boolean;
-  show: (index: number | null, name: string) => void;
+  show: (index: number | null, name: string, returnFocus?: HTMLElement) => void;
   stats: Record<number, Stats>;
+  desktopStatus?: DesktopStatus | "closed";
   selected?: number | null;
 };
 export const InspectionContext = createContext<Controller | null>(null);
 
 export function useCloudInspection(target?: CheckoutInspector) {
+  const [viewer, updateViewer] = useState<{ scope: Inspect; status: DesktopStatus }>();
   const [current, select] = useState<Panel>();
-  const [results, setResults] = useState<{scope:string; stats:Record<number,Stats>}>();
+  const [results, setResults] = useState<{scope:Inspect; stats:Record<number,Stats>}>();
   const { client, sessionId, runId, repository, account } = target ?? {};
-  const scope = JSON.stringify([account, sessionId, runId]);
-  const panel = current?.scope === scope ? current : undefined;
-  useEffect(() => {
-    select(undefined);
-    setResults(undefined);
-  }, [scope]);
   const inspect = useCallback<Inspect>(async operation => {
-    if (!client || !sessionId) throw new Error("No Cloud session selected.");
+    if (!client || !account || !repository || !sessionId) throw new Error("No Cloud session selected.");
     try {
       return await client.inspectCheckout({ sessionId, runId, operation });
     } catch (error) {
@@ -53,19 +52,37 @@ export function useCloudInspection(target?: CheckoutInspector) {
           !(error instanceof AppServerClientError) || error.code !== "transport") throw error;
       return client.inspectCheckout({ sessionId, runId, operation: { kind: "describe" } });
     }
-  }, [client, sessionId, runId]);
+  }, [client, account, repository, sessionId, runId]);
+  // Bind panels and cached results to the exact authenticated client and checkout.
+  const scope = inspect;
+  const desktopStatus = viewer?.scope === scope ? viewer.status : undefined;
+  const report = useCallback((status: DesktopStatus) => updateViewer({ scope, status }), [scope]);
+  const panel = current?.scope === scope ? current : undefined;
+  useEffect(() => {
+    select(undefined);
+    setResults(undefined);
+    updateViewer(undefined);
+  }, [scope]);
   const remember = useCallback((index: number, { additions, deletions, truncated, branch }: Changes) => {
     setResults(last => ({ scope, stats: { ...(last?.scope === scope ? last.stats : {}), [index]: { additions, deletions, truncated, branch } } }));
   }, [scope]);
-  const value = useMemo<Controller | null>(() => client && repository ? {
+  const value = useMemo<Controller | null>(() => client && account && repository && sessionId ? {
     inspect, sessionId, repository, preview: !runId, selected: panel?.index,
+    desktopStatus: panel?.index === null ? desktopStatus :
+      desktopStatus === "connected" ? "closed" : desktopStatus === "connecting" ? undefined : desktopStatus,
     stats: results?.scope === scope ? results.stats : {},
-    show: (index, name) => select({ index, name, scope }),
-  } : null, [client, inspect, repository, runId, panel, results, scope]);
+    show: (index, name, returnFocus) => {
+      if (index === null && panel?.index !== null) report("connecting");
+      select({ index, name, scope, returnFocus });
+    },
+  } : null, [client, account, sessionId, inspect, repository, runId, panel, results, scope, desktopStatus, report]);
   return {
     value, dismiss: () => select(undefined),
-    view: panel && value ? <InspectorPanel key={scope + panel.index} panel={panel} inspect={inspect}
-      preview={value.preview} close={() => select(undefined)} remember={remember} /> : null,
+    view: panel && value ? <InspectorPanel key={JSON.stringify([panel.index, panel.name])} panel={panel} inspect={inspect}
+      report={report} preview={value.preview} close={() => {
+        select(undefined);
+        requestAnimationFrame(() => panel.returnFocus?.focus());
+      }} remember={remember} /> : null,
   };
 }
 
@@ -77,7 +94,8 @@ function useDescription(inspect?: Inspect) {
     if (!inspect) return;
     let active = true;
     void inspect({ kind: "describe", details: true }).then(data => {
-      if (active && data.kind === "describe") setResult({ inspect, data, failed: false });
+      if (data.kind !== "describe") throw new Error();
+      if (active) setResult({ inspect, data, failed: false });
     }).catch(() => { if (active) setResult({ inspect, failed: true }); });
     return () => { active = false; };
   }, [inspect]);
@@ -102,12 +120,45 @@ export function useCloudReviewSources(visible: boolean) {
   };
 }
 
-export function InspectionMenu({ close, children, branch }: {
+export function CloudLauncherInspection() {
+  const controller = useContext(InspectionContext);
+  const { data, failed } = useDescription(controller?.inspect) ?? {};
+  if (!controller) return null;
+  const access = cloudInspectionAccess(data, controller.preview, Boolean(failed));
+  return <DesktopEntry controller={controller} reason={access.desktop} />;
+}
+
+function DesktopEntry({ controller, reason, close, trigger }: {
+  controller: Controller; reason?: string; close?: () => void; trigger?: RefObject<HTMLButtonElement | null>;
+}) {
+  const status = controller.desktopStatus;
+  const summary = {
+    closed: "Desktop viewing ended.",
+    disconnected: "Desktop disconnected.",
+    unavailable: "Desktop unavailable.",
+    connected: "Viewing the Cloud desktop.",
+    connecting: "Connecting to the desktop…",
+  };
+  return <div title="Browser and terminal access requires control of the full desktop.">
+    <CloudAccessRow icon={Monitor} label={controller.preview ? "View setup desktop" : "View Cloud desktop"}
+      reason={reason} open={button => {
+        controller.show(null, "Desktop", trigger?.current ?? button);
+        close?.();
+      }} />
+    {status && <p role="status" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">
+      {summary[status]}
+    </p>}
+  </div>;
+}
+
+export function InspectionMenu({ close, children, branch, trigger }: {
+  trigger?: RefObject<HTMLButtonElement | null>;
   close: () => void; children: ReactNode; branch: string;
 }) {
   const controller = useContext(InspectionContext);
   const { data, failed } = useDescription(controller?.inspect) ?? {};
   if (!controller) return null;
+  const access = cloudInspectionAccess(data, controller.preview, Boolean(failed));
   const repos = data?.repositories.length ? data.repositories : controller.preview ? [] : [controller.repository];
   const row = summaryRowClass + " " + summaryActionClass;
   return <div className={summarySectionsClass}>
@@ -119,7 +170,7 @@ export function InspectionMenu({ close, children, branch }: {
         const ref = stats?.branch || data?.revisions?.[index]?.slice(0, 8) || (!index && !controller.preview ? branch : "");
         return <button type="button" key={fullName} title={fullName}
           className={row + (controller.selected === index ? " bg-white/10" : "")}
-          onClick={() => { controller.show(index, fullName); close(); }}>
+          onClick={() => { controller.show(index, fullName, trigger?.current ?? undefined); close(); }}>
           <GitBranch className={summaryIconClass} /><span className="min-w-0 flex-1 truncate">{name}{ref && " · " + ref}</span>
           {stats && !stats.truncated && <Totals stats={stats} />}
         </button>;
@@ -130,10 +181,8 @@ export function InspectionMenu({ close, children, branch }: {
       <p className="px-2.5 text-xs text-zinc-400">Limited snapshot details. Update the Desktop host to apply settings to this chat.</p>}
     {children}
     <EnvironmentSummaryRow sessionId={controller.sessionId} close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}>
-      <CloudConnections key={controller.sessionId} data={data} inspect={controller.inspect} />
-      {repos.length > 0 && <button type="button" className={row} onClick={() => { controller.show(null, "Desktop"); close(); }}>
-        <Monitor className={summaryIconClass} />Desktop{controller.preview && <span className="truncate text-[length:var(--lc-text-meta)] text-zinc-400">Setup preview</span>}
-      </button>}
+      <CloudConnections key={data?.snapshotId ?? "no-snapshot"} access={access} inspect={controller.inspect} />
+      <DesktopEntry controller={controller} reason={access.desktop} close={close} trigger={trigger} />
     </EnvironmentSummaryRow>
   </div>;
 }
@@ -142,14 +191,22 @@ function Totals({stats}: {stats: Stats}) {
   return <span className="flex shrink-0 gap-1 text-[length:var(--lc-text-meta)] tabular-nums"><span className="text-green-400">+{stats.additions}</span><span className="text-red-400">−{stats.deletions}</span></span>;
 }
 
-function InspectorPanel({panel, inspect, preview, close, remember}: {
+function InspectorPanel({panel, inspect, preview, close, remember, report}: {
+  report: (status: DesktopStatus) => void;
   panel: Panel; inspect: Inspect; preview: boolean; close: () => void; remember: (index:number, result:Changes) => void;
 }) {
   const [expanded, expand] = useState(false);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { closeButton.current?.focus(); }, []);
   const desktop = panel.index === null;
   const Icon = desktop ? Monitor : FileDiff;
   const title = desktop ? panel.name : "Changes";
-  return <aside aria-label={title} className={"flex min-h-0 flex-col border-l border-white/10 bg-[var(--lc-color-background)] text-zinc-100 " +
+  return <aside aria-label={title} onKeyDown={event => {
+    if (event.key === "Escape" && !event.defaultPrevented) {
+      event.stopPropagation();
+      close();
+    }
+  }} className={"flex min-h-0 flex-col border-l border-white/10 bg-[var(--lc-color-background)] text-zinc-100 " +
     (expanded ? "fixed inset-0 z-50" : "w-[min(46vw,760px)] shrink-0 max-lg:fixed max-lg:inset-0 max-lg:z-40")}>
     <header className="flex h-12 shrink-0 items-center gap-2 border-b border-white/10 px-4">
       <Icon size={16}/><h2 className="flex-1 text-[15px]">{title}</h2>
@@ -157,9 +214,9 @@ function InspectorPanel({panel, inspect, preview, close, remember}: {
       <button type="button" className="rounded-lg p-2 hover:bg-white/10" aria-label={expanded ? "Restore panel" : "Expand panel"} onClick={() => expand(!expanded)}>
         {expanded ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}
       </button>
-      <button type="button" className="rounded-lg p-2 hover:bg-white/10" aria-label={"Close " + title} onClick={close}><X size={16}/></button>
+      <button type="button" className="rounded-lg p-2 hover:bg-white/10" ref={closeButton} aria-label={"Close " + title} onClick={close}><X size={16}/></button>
     </header>
-    {panel.index === null ? <CloudDesktop inspect={inspect} terminal={panel.name === "Terminal"}/> :
+    {panel.index === null ? <CloudDesktop inspect={inspect} report={report}/> :
       <Review live={!preview} inspect={inspect} index={panel.index} name={panel.name} remember={remember}/>}
   </aside>;
 }
@@ -181,7 +238,7 @@ function Review({inspect, index, name, remember, live}: {
       if (!active || data.kind !== "changes") return;
       show(data);
       if (base === "start") remember(index, data);
-    }).catch(reason => { if (active) fail(reason instanceof Error ? reason.message : "Review unavailable."); });
+    }).catch(() => { if (active) fail("Review unavailable. Check checkout access and try again."); });
     return () => { active = false; };
   }, [inspect, index, base, revision, remember]);
   return <Suspense fallback={<p role="status" className="m-auto text-sm text-zinc-400">Loading review…</p>}>

@@ -347,7 +347,7 @@ export class Sandbox extends ManagedSandbox implements OwnedNativeSandboxPort {
         physicalAdmission(deadline);
         const abort = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
         abort.throwIfAborted();
-        await this.ensureRunning("basic");
+        await this.ensureRunning("basic", intent.prepared ? false : undefined);
         abort.throwIfAborted();
       });
       observedImage = await readImage();
@@ -369,14 +369,30 @@ export class Sandbox extends ManagedSandbox implements OwnedNativeSandboxPort {
         resources.sandboxBootId !== observation.sandboxBootId) throw unavailable();
       const runtimePreparation = NativeRuntimePreparationSchema.parse({ physicalBinding: physical, imageReference: observedImage.reference, imageDigest: observedImage.digest,
         sandboxObjectId: this.nativeState.id.toString(), observation, resources });
+      const secondary = new Set(intent.prepared?.repositories.slice(1).map(repo =>
+        `${intent.root}/cloud-repos/${repo.owner}/${repo.name}`));
       const materialized = await materializeNativeCheckout({
+      restore: async () => {
+        const archive = intent.prepared;
+        const archiveOwner = input.archiveOwner;
+        if (!archive || !archiveOwner || archiveOwner === "." || archiveOwner === "..") throw unavailable();
+        // The one-shot bootstrap owns both the original backup operation and
+        // the merge. Reauthorize between them. No restart or observer retry.
+        await createOriginal(() => this.restoreEnvironment(archiveOwner, archive));
+        const result = await createOriginal(deadline => this.runOriginal(
+          ["/usr/bin/python3", "-I", "/opt/legioncode/cloud-filesystem.py", "restore-native", intent.root],
+          [...secondary], 64 * 1024, deadline));
+        if (result.exitCode !== 0 || result.stdout !== "" || result.stderr !== "") throw unavailable();
+      },
       binding, physicalBinding: physical, intent, authEnvironment: input.authEnvironment, gitReceipts,
       expectedBootId: observation.sandboxBootId, expectedHelperSha256,
       original: (argv, body) => createOriginal(deadline => this.runOriginal(argv, body, 64 * 1024, deadline)),
       git: { execute: async (command: GitCommandExecutionInput) => {
-        if (command.cwd !== intent.root || gitReceipts.length >= 64) throw unavailable();
+        if (gitReceipts.length >= 64 || (command.cwd !== intent.root &&
+            (!secondary.has(command.cwd) || !command.readOnlyProbe || command.environment || command.stdin || command.indexTransaction ||
+             JSON.stringify(command.args) !== '["rev-parse","HEAD","HEAD^{tree}"]'))) throw unavailable();
         const args = gitCommandRunnerArgs(command), env = gitCommandRunnerEnvironment(command);
-        const original = await createOriginal(deadline => this.runOriginal(["/usr/local/bin/node", ...args], {}, 64 * 1024, deadline, { cwd: intent.root, env }));
+        const original = await createOriginal(deadline => this.runOriginal(["/usr/local/bin/node", ...args], {}, 64 * 1024, deadline, { cwd: command.cwd, env }));
         if (original.exitCode !== 0 || original.stderr !== "") throw unavailable();
         const result = parseGitIndexTransactionResult(original.stdout);
         if (result.exitCode !== 0 || result.indexPublication || result.artifactConflict) throw unavailable();

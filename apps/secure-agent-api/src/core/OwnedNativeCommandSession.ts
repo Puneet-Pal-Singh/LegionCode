@@ -140,6 +140,7 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
         const original = materialize.call(this.input.sandbox, {
           binding: command.binding, physicalBinding: snapshotNativeSandboxPhysicalBinding(session.nativeSandboxBinding),
           intent, authEnvironment, physicalOwnerId: this.input.state.id.toString(),
+          archiveOwner: intent.prepared ? session.executionDomain?.scope.userId : undefined,
           expectedImageReference: claim.imageReference, expectedHelperSha256: claim.helperSha256,
           expectedWorkerVersionId: claim.workerVersionId, expectedDeploymentExpiresAt: claim.expiresAt,
         });

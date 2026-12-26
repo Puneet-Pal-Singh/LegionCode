@@ -22,6 +22,7 @@ import type {
 } from "./types.js";
 import {
   ThreadInputQueueItemSchema, HarnessAdmissionSelectionSchema, AppServerEnvironmentIdSchema,
+  cloudReportSender,
   userIdFromExternalId,
   workspaceIdFromExternalId,
 } from "@repo/platform-protocol";
@@ -669,7 +670,8 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
           threadId: existing.threadId,
           taskId: input.taskId,
           activeRunId: input.runId,
-          mode: input.mode,
+          // A report runs in Plan but does not change the user's next turn.
+          mode: cloudReportSender(existing.clientMessageId) ? null : input.mode,
           status: "running",
           runId: input.runId,
           role: input.promptMessage.role,

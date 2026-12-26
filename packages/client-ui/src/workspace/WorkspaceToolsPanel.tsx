@@ -1,10 +1,11 @@
+import { SubagentPanel } from "../conversation/workflow/SubagentPanel.js";
 import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
 import { InspectionContext } from "./CloudInspection.js";
 import { Resizer } from "./Resizer.js";
 import { WorkspaceLauncher, useLauncherShortcuts, type LauncherActions, type LauncherBrowser } from "./WorkspaceLauncher.js";
-import { Settings, FileDiff, FileText, FolderOpen, Images, Layers, Globe2, Maximize2, Minimize2, PanelRight, Plus, SquareTerminal, X } from "lucide-react";
+import { Users, Settings, FileDiff, FileText, FolderOpen, Images, Layers, Globe2, Maximize2, Minimize2, PanelRight, Plus, SquareTerminal, X } from "lucide-react";
 import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-const tabIcons = { environment: Settings, file: FileText, diff: FileDiff, context: Layers, sources: Images, new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff, browser: Globe2 };
+const tabIcons = { subagents: Users, environment: Settings, file: FileText, diff: FileDiff, context: Layers, sources: Images, new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff, browser: Globe2 };
 
 export type WorkspaceToolTab = { id: string; title: string; kind: keyof typeof tabIcons };
 
@@ -182,7 +183,7 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
                 const measured = panel.current?.querySelector<HTMLElement>('[data-docked="true"]')?.offsetHeight ?? height;
                 return Math.max(120, measured + delta);
               })} /> : null}
-            {tab.kind === "new" ? active && (
+            {tab.kind === "subagents" ? <SubagentPanel visible={visible && active} /> : tab.kind === "new" ? active && (
               <WorkspaceLauncher key={shortcutScope} shortcuts={shortcuts} visible={visible} actions={actions}
                 browser={browser} onSearchFiles={onSearchFiles} environment={environment ? { opening, open: openEnvironment } : undefined}>
                 {launchError && <p role="alert" className="text-zinc-400">{launchError}</p>}

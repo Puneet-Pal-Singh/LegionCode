@@ -1,8 +1,10 @@
+import { useDesktopWorkerHost } from "./useDesktopCloudWorkers";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
 import {
   ApprovalDock,
-  QuestionDock,
+  QuestionDock, CloudWorkerHost,
+  hasPendingChatExchange,
   hasPendingQuestion,
   ChatErrorNotice,
   ChatInterfaceView,
@@ -197,9 +199,10 @@ export function DesktopHostedConversation({
   const mutationsAllowed = controller.isMutationAllowed();
   const approval = projection?.terminal || controller.recoveryRequired ? null : projection?.pendingApproval ?? null;
   const approvalVisible = Boolean(active && mutationsAllowed && controller.historyReady && !controller.loading && approval);
+  const workerHost = useDesktopWorkerHost("cloud", session.workspaceId, null, active);
   const questionVisible = active && mutationsAllowed && controller.historyReady && !controller.loading &&
     !controller.recoveryRequired && hasPendingQuestion(projection);
-  const composerHidden = approvalVisible || questionVisible;
+  const composerHidden = approvalVisible || (questionVisible && !hasPendingChatExchange(projection));
   const approvalKey = approval && controller.scope
     ? JSON.stringify([scopeKey, controller.scope.turnId, controller.scope.runAttemptId, approval.approvalId]) : null;
   const reviewScope = useMemo(() => ({ active, enabled, client, scopeKey, savedReviewCustody }),
@@ -437,7 +440,7 @@ export function DesktopHostedConversation({
     return selected.controller.stop();
   };
 
-  return <ChatInterfaceView
+  return <CloudWorkerHost.Provider value={workerHost}><ChatInterfaceView
     sidebarChatId={session.id}
     onArtifactOpen={active ? reader?.open : undefined}
     ref={scrollRef}
@@ -485,7 +488,7 @@ export function DesktopHostedConversation({
         canStop={mutationsAllowed && controller.canStop}
       /> : null}
       {questionVisible &&
-        <QuestionDock client={client} projection={projection}
+        <QuestionDock workerHost={workerHost} client={client} projection={projection}
           onStop={controller.canStop ? stopPendingTurn : undefined}
           canRespond={() => current.current.active && current.current.scopeKey === scopeKey &&
             current.current.controller.isMutationAllowed()} />}
@@ -527,5 +530,5 @@ export function DesktopHostedConversation({
     completedTurnReview={review}
     lifecycleProjection={projection}
     pendingWorkflow={Boolean(!controller.restoringTerminal && !controller.recoveryRequired && controller.scope && !projection && !controller.historyError && controller.continuationStatus !== "stopped")}
-  />;
+  /></CloudWorkerHost.Provider>;
 }

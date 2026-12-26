@@ -38,10 +38,12 @@ export function workspaceSnapshotNotice(
   }
 }
 
-function describeWorkspaceSnapshotUnavailable(reason: string | null): string {
+function describeWorkspaceSnapshotUnavailable(reason: string | null): string | null {
   switch (reason) {
     case "worker_not_quiescent":
-      return "The workspace was still changing when this turn stopped. Review and Play are unavailable.";
+      // Stop can record this when the worker is gone and no snapshot can be confirmed.
+      // The stopped turn already conveys the outcome. Snapshot checks still gate actions.
+      return null;
     case "snapshot_too_large":
       return "The final workspace snapshot was too large to save. Review and Play are unavailable.";
     default:
@@ -49,10 +51,10 @@ function describeWorkspaceSnapshotUnavailable(reason: string | null): string {
   }
 }
 
-function describeResumeUnavailable(reason: string | null): string {
+function describeResumeUnavailable(reason: string | null): string | null {
   switch (reason) {
     case "worker_not_quiescent":
-      return "The workspace was still changing when this turn stopped, so it cannot be resumed.";
+      return null;
     case "snapshot_too_large":
       return "The resume snapshot was too large to save, so this turn cannot be resumed.";
     case "snapshot_unavailable":

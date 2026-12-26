@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { ThreadSidebar, useSetupChatIds, type SettingsSection, type ThreadSidebarProps } from "@legioncode/client-ui";
-import type { AppServerClient, HostedSessionPullRequestsResponse } from "@legioncode/sdk";
+import { type AppServerClient, type HostedSessionPullRequestsResponse } from "@legioncode/sdk";
 import type {
   AgentSession,
   SessionHydrationStatus,

@@ -1,11 +1,17 @@
 import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
 import { normalizeUserInputResponse, type ItemId, type UserInputRequest } from "@repo/platform-protocol";
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, LoaderCircle, MessageCircleQuestion, Pencil, Square } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { cn } from "../../classnames.js";
 import { ICON_BUTTON, PRIMARY_BUTTON, REQUEST_PANEL, SECONDARY_BUTTON } from "./approvalStyles.js";
 
+import { CloudWorkerHost, DispatchReview } from "../hosted/CloudWorkers.js";
+import { ChatExchangeRequest } from "../hosted/ChatExchangeRequest.js";
+import type { CloudHost, LocalPeer } from "../hosted/cloudDispatch.js";
+
 interface Props {
+  localPeer?: LocalPeer;
+  workerHost?: CloudHost | null;
   client: Pick<AppServerClient, "submitUserInputResponse">;
   projection: LifecycleProjection | null | undefined;
   canRespond: () => boolean;
@@ -22,10 +28,23 @@ export function hasPendingQuestion(projection: Props["projection"]): boolean {
   return Boolean(pendingQuestion(projection));
 }
 
-export function QuestionDock({ projection, client, canRespond, onStop }: Props) {
+export function hasPendingChatExchange(projection: Props["projection"]): boolean {
+  return Boolean(pendingQuestion(projection)?.request?.form?.chatExchange);
+}
+
+export function QuestionDock({ projection, client, canRespond, onStop, workerHost, localPeer }: Props) {
+  const context = useContext(CloudWorkerHost);
   const pending = pendingQuestion(projection);
   const request = pending?.request;
   if (!projection || !pending || !request?.form) return null;
+  if (request.form.chatExchange) return <ChatExchangeRequest
+    key={JSON.stringify([projection.turnId, pending.itemId, request.requestId, workerHost?.source, localPeer?.sourceId])}
+    client={client} projection={projection} host={workerHost ?? context} peer={localPeer} itemId={pending.itemId}
+    exchange={request.form.chatExchange} requestId={request.requestId} canRespond={canRespond} />;
+  if (request.form.cloudAssignments) return <CloudQuestion
+    key={JSON.stringify([projection.turnId, projection.runtimeAttempt, pending.itemId, request.requestId])}
+    client={client} projection={projection} workerHost={workerHost ?? context} itemId={pending.itemId}
+    assignments={request.form.cloudAssignments} requestId={request.requestId} canRespond={canRespond} />;
   return <QuestionForm key={JSON.stringify([projection.turnId, projection.runtimeAttempt, pending.itemId, request.requestId])}
     client={client} projection={projection} itemId={pending.itemId} form={request.form}
     requestId={request.requestId} canRespond={canRespond} onStop={onStop} />;
@@ -220,4 +239,56 @@ function QuestionForm({ form, requestId, itemId, client, projection, canRespond,
       </div>
     </section>
   );
+}
+
+// The model may propose text. Only the host resolves the destination and
+// returns identifiers after an explicit human action and confirmed admission.
+function CloudQuestion({ workerHost: host, client, projection, assignments, requestId, itemId, canRespond }: Props & {
+  projection: LifecycleProjection; assignments: string[]; requestId: string; itemId: ItemId;
+}) {
+  const attempt = projection.runtimeAttempt;
+  const [reply, setReply] = useState<string>();
+  const [error, setError] = useState(false);
+  const sending = useRef(false);
+  const [existing] = useState(() => host?.sessions.filter(session => session.dispatch?.owner === host.owner &&
+    session.dispatch.source.id === host.source.id && session.dispatch.turnId === projection.turnId &&
+    session.dispatch.attemptId === attempt?.runAttemptId && session.dispatch.proposalId === requestId));
+  const answer = async (value: string) => {
+    if (sending.current || !canRespond()) return;
+    sending.current = true;
+    setReply(value);
+    setError(false);
+    try {
+      const event = await client.submitUserInputResponse({
+        turnId: projection.turnId, requestId, respondedBy: null,
+        response: { answers: { cloudDispatch: { answers: [value] } } },
+      });
+      if (event.type !== "user_input.responded" || event.turnId !== projection.turnId ||
+        event.requestId !== requestId || event.itemId !== itemId ||
+        (attempt && (attempt.threadId !== event.threadId || attempt.runAttemptId !== event.runAttemptId)))
+        throw new Error("Dispatch receipt mismatch");
+    } catch {
+      sending.current = false;
+      setError(true);
+    }
+  };
+  if (reply) return <div className={REQUEST_PANEL} role="status">
+    {error ? <button type="button" onClick={() => void answer(reply)}>Retry sending the result to this chat</button> : "Returning the result to this chat…"}
+  </div>;
+  const decline = () => void answer("Declined. Do not start this work.");
+  if (!host || !attempt) return <div className={REQUEST_PANEL}>
+    Cloud delegation is unavailable here. <button type="button" onClick={decline}>Continue without workers</button>
+  </div>;
+  if (existing?.length) return <div className={REQUEST_PANEL}>
+    <p>This proposal already has a Cloud request. Review its status in Recents.</p>
+    <button type="button" onClick={() => void answer("Existing requests. Check admission separately. " +
+      existing.map(s => s.id).join(", "))}>Return existing requests to this chat</button>
+  </div>;
+  return <DispatchReview host={host} review={{ key: requestId, original: "", count: assignments.length === 2 ? 2 : 1,
+    assignments, proposal: { turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId } }}
+    canSend={canRespond} close={(ids, uncertain) => {
+      if (!uncertain.length) return decline();
+      void answer((ids.length ? "Admitted workers " + ids.join(", ") + ". " : "") +
+        "Unconfirmed requests " + uncertain.join(", ") + ". Check Recents before retrying. Do not start additional work.");
+    }} accepted={ids => void answer("Admitted workers " + ids.join(", "))} />;
 }

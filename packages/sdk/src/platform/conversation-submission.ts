@@ -1,4 +1,6 @@
-import type { ConversationScope } from "./conversation-scope.js";
+import { awaitSubmissionStep } from "./hosted-conversation-submission.js";
+import { ConversationScopeHttpError } from "./conversation-scope-error.js";
+import { sameConversationScope, type ConversationScope } from "./conversation-scope.js";
 import {
   acquireSubmissionAttempt,
   finishSubmissionAttempt,
@@ -29,6 +31,8 @@ export interface ConversationSubmissionBindings<TConfig> {
   readonly intentKey: string;
   readonly intentFingerprint: string;
   readonly lifecycleClient: Pick<PlatformClient, "followTurnLifecycle" | "replayLifecycleEvents">;
+  /** Read the admitted scope only. A reservation by itself is never a receipt. */
+  readonly readAdmission: (sessionId: string, runId: string, signal: AbortSignal) => Promise<ConversationScope | null>;
   /** Resolve and capture the selected provider/configuration once. */
   readonly resolveProviderConfig: () => Promise<TConfig | null>;
   /** Bind the one active submission, optimistic identity and Stop target. */
@@ -96,7 +100,7 @@ export async function submitConversationMessage<TConfig>(
   const attempt = acquired.attempt;
   try {
     input.onAttemptAcquired(attempt);
-    const providerConfig = await input.resolveProviderConfig();
+    const providerConfig = await awaitSubmissionStep(attempt, input.resolveProviderConfig);
     if (!providerConfig) {
       if (!input.isInvocationActive()) {
         finishSubmissionAttempt(attempt, { status: "inactive" });
@@ -118,7 +122,10 @@ export async function submitConversationMessage<TConfig>(
       return outcome;
     }
 
-    const requestScope = attempt.scope ?? (await input.reserveScope(attempt));
+    const requestScope = attempt.scope ?? await awaitSubmissionStep(attempt, () => input.reserveScope(attempt));
+    if (requestScope.sessionId !== attempt.sessionId || requestScope.runId !== attempt.originalRunId) {
+      throw new Error("The turn reservation belongs to another conversation.");
+    }
     retainSubmissionReservation(attempt, requestScope);
     if (
       !input.isInvocationActive() ||
@@ -132,8 +139,23 @@ export async function submitConversationMessage<TConfig>(
       finishSubmissionAttempt(attempt, outcome);
       return outcome;
     }
+    // Prompt persistence can precede lifecycle sequence one. This authenticated
+    // read closes the gap when the submission response never reached the client.
+    const hasSavedAdmission = async () => {
+      try {
+        const saved = await input.readAdmission(
+          requestScope.sessionId, requestScope.runId, AbortSignal.timeout(3_000),
+        );
+        return sameConversationScope(requestScope, saved);
+      } catch (error) {
+        if (error instanceof ConversationScopeHttpError && error.status === 409 &&
+            error.code === "TURN_ADMISSION_RECOVERY_REQUIRED") return false;
+        throw new Error("Could not verify the previous delivery. Refresh saved status before retrying.");
+      }
+    };
     const alreadyAccepted = attempt.hadPriorDispatch &&
-      await reconcileRetainedSubmission(input.lifecycleClient, requestScope);
+      (await reconcileRetainedSubmission(input.lifecycleClient, requestScope) ||
+        await hasSavedAdmission());
     if (!alreadyAccepted && !input.isInvocationActive()) {
       const outcome: SubmissionOutcome = { status: "inactive", scope: requestScope };
       finishSubmissionAttempt(attempt, outcome);
@@ -161,6 +183,12 @@ export async function submitConversationMessage<TConfig>(
           ? transportError.message
           : String(transportError);
     }
+    if (attempt.stopRequested && !attempt.dispatched && !attempt.hadPriorDispatch) {
+      const outcome = cancelledBeforeDispatch(attempt, requestScope);
+      finishSubmissionAttempt(attempt, outcome);
+      input.onReservationCancelled(attempt, requestScope);
+      return outcome;
+    }
     const positivelyAcknowledged =
       attempt.responseStatus !== null &&
       attempt.responseStatus >= 200 &&
@@ -172,12 +200,20 @@ export async function submitConversationMessage<TConfig>(
       (await hasCanonicalLifecycleEvidence(
         input.lifecycleClient,
         requestScope,
-      ));
+      )) ||
+      (attempt.dispatched && await hasSavedAdmission().catch(() => false));
     if (attempt.stopRequested && canonicalTurnAccepted) {
-      await input.interruptAcceptedTurn(attempt, requestScope);
+      // A failed Stop does not undo a confirmed submission or permit a resend.
+      let stopUnconfirmed = false;
+      try {
+        await input.interruptAcceptedTurn(attempt, requestScope);
+      } catch {
+        stopUnconfirmed = true;
+      }
       const outcome: SubmissionOutcome = {
         status: "cancelled",
         admission: "accepted",
+        ...(stopUnconfirmed ? { stopUnconfirmed } : {}),
         scope: requestScope,
       };
       finishSubmissionAttempt(attempt, outcome);

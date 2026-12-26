@@ -1,11 +1,20 @@
 import { ActivityContextSchema } from "./conversation.js";
 import { z } from "zod";
-import { RunIdSchema } from "./ids.js";
+import { RunIdSchema, ThreadIdSchema, RunAttemptIdSchema } from "./ids.js";
 import { TurnIdSchema } from "./ids.js";
-import { HostedWorkspaceRepositorySchema } from "./hosted-workspaces.js";
+import { CloudDestinationSchema, HostedWorkspaceRepositorySchema } from "./hosted-workspaces.js";
 
 // Hosted records use persisted session UUIDs, independent of local Thread IDs.
 export const HostedSessionParamsSchema = z.object({ sessionId: z.string().uuid() }).strict();
+
+// This reserved namespace can only narrow a turn to an answer without tools.
+// A local sender uses the recipient's ID and must match its local dispatch.
+export function cloudReportSender(clientMessageId: string): string | null {
+  if (!clientMessageId.startsWith("agent-report-")) return null;
+  const match = /^agent-report-(.{36})-[a-f0-9]{12}$/u.exec(clientMessageId);
+  return HostedSessionParamsSchema.shape.sessionId.parse(match?.[1]);
+}
+
 export const HostedSessionWorkspaceContextRequestSchema = HostedSessionParamsSchema.extend({
   runId: RunIdSchema.optional(),
 }).strict();
@@ -57,7 +66,27 @@ const HostedSessionTerminalTurnSchema = z.object({
   finishedAt: z.string().datetime(),
   outcome: z.enum(["completed", "failed", "stopped"]),
 }).strict();
+// A dispatch is a separate source action. Its turn and attempt are never
+// usable as authority to read or interrupt the hosted child's runtime.
+export const CloudDispatchSchema = z.object({
+  owner: z.string().min(1).max(128),
+  source: z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("local"), id: ThreadIdSchema }).strict(),
+    z.object({ kind: z.literal("hosted"), id: z.string().uuid() }).strict(),
+  ]),
+  proposalId: z.string().min(1).max(160).optional(),
+  turnId: TurnIdSchema,
+  attemptId: RunAttemptIdSchema,
+  requestId: z.string().uuid(),
+  runId: RunIdSchema,
+  destination: CloudDestinationSchema,
+  permission: z.literal("ask_always"),
+  worker: z.number().int().min(1).max(2),
+}).strict();
+
 export const HostedSessionCreateRequestSchema = z.object({
+  dispatch: CloudDispatchSchema.optional(),
+  destination: CloudDestinationSchema.optional(),
   sessionId: z.string().uuid(),
   runId: RunIdSchema.optional(),
   workspaceId: z.string().uuid().optional(),
@@ -70,6 +99,7 @@ export const HostedSessionRenameRequestSchema = HostedSessionParamsSchema.extend
 }).strict();
 
 export const HostedSessionSchema = z.object({
+  dispatch: CloudDispatchSchema.optional(),
   id: z.string().uuid(),
   userId: z.string().min(1),
   workspaceId: z.string().min(1).nullable(),

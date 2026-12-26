@@ -204,10 +204,12 @@ function ChatInputBarView({
   const [composing, setComposing] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
+  const submissionRequest = useRef<symbol | null>(null);
   const followUpRequest = useRef<symbol | null>(null);
   const [unconfirmedFollowUp, setUnconfirmedFollowUp] = useState(false);
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
   useLayoutEffect(() => {
+    submissionRequest.current = null;
     followUpRequest.current = null;
     setUnconfirmedFollowUp(false);
     setSendingFollowUp(false);
@@ -436,7 +438,7 @@ function ChatInputBarView({
 
   const submitComposer = async (delivery?: ComposerDelivery) => {
     if (!submissionAvailable || !imageDraft.canDetach()) return;
-    if (followUpRequest.current || (delivery && !onFollowUpSubmit)) return;
+    if (followUpRequest.current || (delivery && !onFollowUpSubmit) || (!delivery && submissionRequest.current)) return;
     if (hasImageAttachments && hasReviewComments) {
       imageDraft.reportError(
         "Remove image attachments before sending selected review comments.",
@@ -446,8 +448,9 @@ function ChatInputBarView({
     // Hold the send slot through acknowledgement, including image-only
     // submissions where detaching the preview immediately empties the draft.
     setUnconfirmedFollowUp(false);
-    const request = delivery ? Symbol() : null;
-    if (request) {
+    const request = Symbol();
+    if (!delivery) submissionRequest.current = request;
+    else {
       followUpRequest.current = request;
       setSendingFollowUp(true);
     }
@@ -462,7 +465,7 @@ function ChatInputBarView({
       const submitted = delivery
         ? await onFollowUpSubmit?.(attachments, delivery)
         : await onSubmit(attachments);
-      if (request && followUpRequest.current === request && submitted === false) {
+      if (followUpRequest.current === request && submitted === false) {
         setUnconfirmedFollowUp(true);
       }
       if (detachedImages.length > 0) {
@@ -476,7 +479,8 @@ function ChatInputBarView({
         error instanceof Error ? error.message : "Message could not be sent.",
       );
     } finally {
-      if (request && followUpRequest.current === request) {
+      if (submissionRequest.current === request) submissionRequest.current = null;
+      if (followUpRequest.current === request) {
         followUpRequest.current = null;
         setSendingFollowUp(false);
       }
@@ -905,7 +909,7 @@ function ChatInputBarView({
           ) : sendingFollowUp ? (
             <p role="status" className="mt-2 text-xs text-zinc-400">Sending follow-up…</p>
           ) : isComposerActiveRun && !onFollowUpSubmit && canSubmit && !visibleUnavailableReason && !hasReviewComments ? (
-            <p role="status" className="mt-2 text-xs text-zinc-400">Waiting for task status. Your draft hasn’t been sent.</p>
+            <p role="status" className="mt-2 text-xs text-zinc-400">Checking saved task status…</p>
           ) : null}
           {imageDraft.isReading && (
             <p role="status" className="mt-2 text-xs text-zinc-400">Preparing images…</p>

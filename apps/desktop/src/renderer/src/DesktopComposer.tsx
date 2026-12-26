@@ -1,3 +1,4 @@
+import { useDesktopCloudWorkers } from "./useDesktopCloudWorkers";
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { resolveImageInputSupport } from "@repo/shared-types";
@@ -8,6 +9,7 @@ import {
   ChatErrorNotice,
   ChatInputBar,
   LocalAgentButton,
+  type SpawnedChat,
   type ChatInputBarProps,
   type ChatSubmitAttachments,
   type ComposerDelivery,
@@ -49,6 +51,7 @@ export interface DesktopComposerProps {
   grantedAt: LocalWorkspaceGrant["grantedAt"] | null;
   fileAvailability: { available: true } | { available: false; reason: string };
   threadId: ThreadId | null;
+  localChats?: readonly SpawnedChat[];
   providerReady?: boolean;
   unboundDraft?: DesktopComposerDraftBinding;
   draft?: DesktopComposerDraftBinding;
@@ -64,6 +67,7 @@ export interface DesktopComposerProps {
   recoveredPrompt?: { clientRequestId: string; prompt: string; imageIds: readonly string[] } | null;
   viewActive?: boolean;
   submissionUnavailableReason?: string;
+  onCloudReport?: (text: string, requestId: string, provider: NonNullable<DesktopComposerProps["pendingSelection"]>) => Promise<void>;
   onSubmit?: (
     prompt: string,
     configuration: LocalTurnConfiguration,
@@ -112,6 +116,7 @@ function ThreadComposer({
   grantedAt,
   fileAvailability,
   threadId,
+  localChats = [],
   providerReady = true,
   unboundDraft,
   draft,
@@ -127,6 +132,7 @@ function ThreadComposer({
   recoveredPrompt,
   viewActive = true,
   submissionUnavailableReason,
+  onCloudReport,
   onSubmit,
   canFollowUp = false,
   onStop,
@@ -294,9 +300,20 @@ function ThreadComposer({
   const handoff = useDesktopHandoff("local", workspaceId, threadId ?? inputDomId,
     viewActive && !isHidden && !localChoice && !configurationLocked && !submitting && !deliveryPending,
     layout === "hero", input, changeInput);
-  const cloudReview = !busy && !imageDraft?.attachments.length && !browserDraft?.entries.length &&
-    !attached?.length && !contextAction ? handoff.command?.reviewRequest : undefined;
+  const canReport = onCloudReport && scopeReady && showNativeRoute && selectedRoute &&
+    !modelPicker.unavailableReason && !configurationLocked && !submitting && !deliveryPending &&
+    !submissionUnavailableReason && configurationOptions?.modes.includes("plan") &&
+    (configurationOptions.productModesByMode?.plan ?? configurationOptions.productModes).includes("ask_always");
+  const workers = useDesktopCloudWorkers("local", workspaceId, threadId,
+    viewActive && !isHidden && layout !== "hero", input, changeInput,
+    !localChoice && canReport ? (text, requestId) => onCloudReport(text, requestId, selectedRoute) : undefined,
+    !localChoice && showNativeRoute && selectedRoute ? selectedRoute : undefined, localChats);
+  const cloudReview = !configurationLocked && !submitting && !deliveryPending && !imageDraft?.isReading &&
+    !imageDraft?.attachments.length && !browserDraft?.entries.length && !attached?.length && !contextAction
+    ? workers.review ? () => workers.review?.(configuration.mode !== "build" || Boolean(goal)) : handoff.command?.reviewRequest
+    : undefined;
   const commands: NonNullable<ChatInputBarProps["composerCommands"]>[number][] = [];
+  if (workers.command) commands.push(workers.command);
   if (handoff.command) commands.push(handoff.command);
   if (onSideChat && !submitting && !pendingConfiguration) {
     commands.push({ name: "side", description: "Open a side chat in this workspace", run: onSideChat },
@@ -323,7 +340,9 @@ function ThreadComposer({
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
   const canReviewHandoff = Boolean(localChoice && selectedAgent?.openTerminal && !configurationLocked &&
     workspaceId && grantedAt && viewActive && !isHidden && !submitting);
-  const localExecutionNotice = localChoice
+  const localExecutionNotice = localChoice && cloudReview && workers.review
+    ? "Cloud workers use your hosted model. Your selected CLI stays local."
+    : localChoice
     ? selectedAgent?.openTerminal
       ? input.trim()
         ? "Send opens a handoff preview. Insert the reviewed text in the CLI to continue."
@@ -446,7 +465,8 @@ function ThreadComposer({
           onOpenToolSettings("mcp");
         } : undefined}
       />}
-      {handoff.panel}
+      {workers.panel}
+    {handoff.panel}
       <ChatInputBar
         composerCommands={commands}
         loadMcpTools={build && openPicker ? availableMcpTools : undefined}
@@ -566,7 +586,7 @@ function ThreadComposer({
         providerNotice={localExecutionNotice ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
             <span role="status">{localExecutionNotice}</span>
-            {selectedAgent?.openTerminal && (
+            {selectedAgent?.openTerminal && !cloudReview && (
               <LocalAgentButton review={reviewHandoff} agent={selectedAgent} choice={localChoice} disabled={configurationLocked} />
             )}
             <button type="button" className="underline"

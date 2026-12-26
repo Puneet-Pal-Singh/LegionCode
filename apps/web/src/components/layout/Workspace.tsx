@@ -63,7 +63,7 @@ interface WorkspaceProps {
   onInitialPromptClaim: (id: InitialPromptSubmissionId) => boolean;
   onInitialPromptStatusChange: (
     id: InitialPromptSubmissionId,
-    status: InitialPromptSubmissionStatus,
+    status: InitialPromptSubmissionStatus | "stopped",
   ) => void;
   onInitialPromptRetry: (id: InitialPromptSubmissionId) => void;
   onInitialPromptHandled: (id: InitialPromptSubmissionId) => void;
@@ -370,10 +370,14 @@ export function Workspace({
       id: `client_msg_${initialPromptSubmission.id}`,
     })
       .then((outcome) => {
+        if (outcome.status === "cancelled" && outcome.admission === "not-dispatched") {
+          onInitialPromptStatusChange(initialPromptSubmission.id, "stopped");
+          return;
+        }
         if (
           outcome.status === "accepted" ||
           (outcome.status === "cancelled" &&
-            outcome.admission !== "unconfirmed")
+            outcome.admission === "accepted")
         ) {
           onInitialPromptHandled(initialPromptSubmission.id);
           return;
@@ -550,14 +554,21 @@ export function Workspace({
           {/* Measure only the chat area after the real review pane takes its space. */}
           <WorkspaceSummaryLayout allowInline={false}>
           <main className="ui-center-surface relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-            {initialPromptSubmission &&
-            initialPromptSubmission.status === "failed" ? (
+            {initialPromptSubmission?.status === "queued" && (
+              <div role="status" className="flex items-center justify-between border-b border-white/10 px-4 py-2 text-sm">
+                Preparing your message…
+                <button type="button" onClick={() => onInitialPromptStatusChange(initialPromptSubmission.id, "stopped")}>Stop</button>
+              </div>
+            )}
+            {initialPromptSubmission?.status === "failed" ? (
               <div
                 role="alert"
                 className="flex items-center justify-between gap-3 border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-sm text-amber-100"
               >
                 <span>
-                  {sandboxCapacityNotice(chatError)
+                  {initialPromptSubmission.stoppedBeforeSend
+                    ? "Stopped before sending. Your message is saved in this tab."
+                    : sandboxCapacityNotice(chatError)
                     ? "Your message is saved in this tab. Retry after the indicated wait."
                     : "Delivery is unconfirmed. Your message is saved in this tab."}
                 </span>
@@ -568,8 +579,11 @@ export function Workspace({
                     onInitialPromptRetry(initialPromptSubmission.id)
                   }
                 >
-                  Retry message
+                  {initialPromptSubmission.stoppedBeforeSend ? "Send message" : "Retry message"}
                 </button>
+                {initialPromptSubmission.stoppedBeforeSend && (
+                  <button type="button" onClick={() => onInitialPromptHandled(initialPromptSubmission.id)}>Discard</button>
+                )}
               </div>
             ) : null}
             <ChatInterface

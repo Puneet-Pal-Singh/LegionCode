@@ -1,3 +1,8 @@
+import { parseNativeCommandClosure } from "@repo/shared-types/native-command-closure";
+import { parseNativeCheckoutReadyEvidence } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { nativeCommandScope } from "../core/OwnedNativeCommandSession";
+import type { SandboxExecutionLease } from "../ports/SandboxExecutionLease";
+import { enforceLaunchSafetyForRoute } from "../services/LaunchSafetyService";
 import { clonePinnedWorkspace } from "@repo/git-service/pinned-checkout";
 import { CloudInspectionResultSchema, archivePrefix, CloudFilesystemRequestSchema, type CloudFilesystemRequest } from "@repo/worker-protocol/private/cloud-filesystem";
 import type { Env } from "../index";
@@ -52,6 +57,42 @@ async function restore(box: Box, owner: string, snapshot: Snapshot, root: string
 
 type Inspection = Extract<CloudFilesystemRequest, { action: "inspect" }>;
 
+// Review uses a fixed command inside the original isolated namespace. It never
+// borrows the legacy executor, takes a client path or starts a replacement.
+async function inspectNativeChanges(runtime: Record<string, unknown>, lease: SandboxExecutionLease,
+  target: Extract<Inspection["target"], { kind: "checkout" }>,
+  operation: Extract<Inspection["operation"], { kind: "changes" }>) {
+  const { sessionId, runId } = target;
+  if (typeof runtime.getNativeCheckoutReadyEvidence !== "function" || typeof runtime.executeTask !== "function")
+    throw new Error("Original checkout unavailable");
+  const ready = parseNativeCheckoutReadyEvidence(await runtime.getNativeCheckoutReadyEvidence.call(runtime, sessionId, lease));
+  const { intent } = ready.bootstrap;
+  const prepared = intent.prepared;
+  if (intent.root !== lease.workspaceScope.root || intent.authorizedTreeId !== target.startTree ||
+      prepared?.id !== target.snapshot?.id || prepared?.sha256 !== target.snapshot?.sha256 ||
+      JSON.stringify(prepared?.repositories) !== JSON.stringify(target.snapshot?.repositories))
+    throw new Error("Mismatched checkout scope");
+  const repo = prepared?.repositories[operation.index];
+  if (operation.index && !repo) throw new Error("Missing checkout");
+  const root = operation.index && repo ? intent.root + "/cloud-repos/" + path(repo) : intent.root;
+  const base = operation.base === "head" ? "HEAD" : repo?.tree ?? intent.authorizedTreeId;
+  if (!/^[/a-zA-Z0-9_.-]+$/.test(root) || !/^(?:HEAD|[0-9a-f]{40})$/.test(base)) throw new Error("Invalid comparison");
+  const taskId = "inspect-" + crypto.randomUUID();
+  const scope = nativeCommandScope(sessionId, lease, taskId);
+  if (!scope) throw new Error("Missing execution authority");
+  const command = `/usr/bin/python3 -I /opt/legioncode/container-tools/inspect-changes.py '${root}' '${base}'`;
+  const result = await runtime.executeTask.call(runtime, sessionId, {
+    taskId, lease, timeout: 15_000, retryable: false, action: "bash.execute", params: { runId, action: "run", command },
+  });
+  if (result?.status !== "success" || result.taskId !== taskId || result.leaseId !== lease.leaseId ||
+      typeof result.output !== "string" || lease.expiresAt <= Date.now() ||
+      parseNativeCommandClosure(result.nativeCommandClosure, scope)?.state !== "settled")
+    throw new Error("Original comparison unavailable");
+  const inspection = CloudInspectionResultSchema.parse(JSON.parse(result.output));
+  if (inspection.kind !== "changes" || (base !== "HEAD" && inspection.base !== base)) throw new Error("Invalid comparison");
+  return Response.json({ inspection });
+}
+
 async function inspect(request: Request, env: Env, runtime: Record<string, unknown>, input: Inspection) {
   const { target, operation } = input;
   if (operation.kind === "describe" || operation.kind === "ssh") return new Response(null, { status: 400 });
@@ -61,11 +102,18 @@ async function inspect(request: Request, env: Env, runtime: Record<string, unkno
     const auth = await authorizeSessionRequest(request, runtime, target.sessionId);
     if (!auth.ok) return auth.response;
     const { lease, workspaceScope, executionDomain, runId, cleanupInProgress } = auth.session;
-    if (executionDomain || cleanupInProgress || lease.expiresAt <= Date.now() ||
+    if (cleanupInProgress || lease.expiresAt <= Date.now() ||
         lease.leaseId !== target.leaseId || lease.generation !== target.generation ||
         runId !== target.runId || lease.owner !== target.sessionId ||
         !/^\/home\/sandbox\/checkouts\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(workspaceScope.root))
       return new Response(null, { status: 409 });
+    if (executionDomain || lease.executionDomainDigest) {
+      if (operation.kind !== "changes" || executionDomain?.domain !== "legioncode_native" ||
+          executionDomain.scope.userId !== input.owner) return new Response(null, { status: 403 });
+      const denied = await enforceLaunchSafetyForRoute(request, env, "execute_task");
+      if (denied) return denied;
+      return inspectNativeChanges(runtime, lease, target, operation);
+    }
     root = workspaceScope.root;
     box = env.Sandbox.getByName(lease.sandboxId);
   } else {

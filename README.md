@@ -24,7 +24,9 @@ https://github.com/user-attachments/assets/63b74e6a-b3c3-48ca-aae9-7ad1ac99cce8
 
 ### Sign in
 
-Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. On macOS, choose **Continue with saved session** to use a previous sign-in. macOS may ask for Keychain access at that point. Desktop can reopen your local profile offline when your operating system supports protected storage.
+Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. On macOS, choose **Continue with saved session** to use a previous sign-in. Desktop can reopen a saved local profile offline while its session is valid.
+
+On macOS, Desktop saves provider keys, agent secrets, MCP settings and remembered sign-ins in the app profile. Each encryption key is stored in a private file. The development CLI keeps its own session in `~/Library/Application Support/dev.legioncode.cli.development/auth.json`. These files are restricted to your user account. Other programs running as you can read them. After upgrading from an older storage format, sign in again and reconnect providers and servers once. Earlier encrypted files remain on disk and are not imported.
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
@@ -95,6 +97,18 @@ Open the environment summary and select a repository under **Changes** to compar
 In a local Desktop chat, send **move this task to cloud** on its own. Review the selected history and next request, then choose **Continue in Cloud**. Check the project, branch, environment and model before sending. The original chat, files and uncommitted changes stay on this computer. A nonempty destination draft is preserved.
 
 Send **use more cloud agents** in a local chat to review two assignments. The second defaults to a read-only review. Edit either request, then choose **Review two Cloud chats**. Check the Cloud settings and choose **Start two Cloud chats**. The second chat starts after the first submission is confirmed. Switching projects before confirmation interrupts the launch. Both use the selected provider and can incur usage charges.
+
+In a linked Desktop project, use a local Native chat in Build mode to start two independent chats. Send three lines to finish the original turn after launch confirmation. Add a fourth line beginning with `Parent:` and an assignment to work alongside the chats and collect their results. Only the Cloud assignment goes to the Cloud worker.
+
+```text
+Start one local chat and one Cloud chat.
+Local: Identify the local build command.
+Cloud: Check the supported Node version in the repository.
+```
+
+The final answer links to chats that confirmed their launch. Open a row to follow its progress. When reviewing a proposed Cloud launch, select **Send results back to this chat** to start a follow-up here when the work finishes. Leave it off to finish after launch. Direct Cloud commands keep their existing follow-up behavior.
+
+Final replies group HTML previews, Markdown reports and linked HTTPS documents below the answer. Use **Open** to view an item or its arrow for copy and download options where available. HTML source downloads as text.
 
 On Desktop, select **Handoff** or type `/handoff`. Review the history, choose **Continue in Cloud** or **Continue on this computer**, then insert it into an empty draft in the linked project. Add your next request and send when ready.
 

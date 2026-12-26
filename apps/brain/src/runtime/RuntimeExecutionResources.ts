@@ -1,4 +1,5 @@
-import { prepareCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
+import { nativePreparedArchive } from "./task-workspaces/NativeCheckoutBootstrap";
+import { prepareCloudCheckout, resolvePinnedCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
   IAgent,
@@ -6,12 +7,13 @@ import type {
   RuntimeKernelNativeRunnerInput,
 } from "@legioncode/execution-engine/runtime";
 import {
+  cloudReportSender,
   RunIdSchema,
   userIdFromExternalId,
   workspaceIdFromExternalId,
 } from "@repo/platform-protocol";
 import type { Env } from "../types/ai";
-import { parseNativeProviderBindingForAdmission } from "@repo/persistence";
+import { parseNativeProviderBindingForAdmission, type TurnAdmissionRecord } from "@repo/persistence";
 import type { NativeProviderCredentialContext } from "../services/providers/NativeProviderCredentialResolver";
 import { DomainError } from "../domain/errors";
 import { withTranscriptRepository } from "../services/sessions/TranscriptPersistenceFactory";
@@ -27,7 +29,7 @@ import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
 import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckoutExecutionOrchestrator";
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
-import { assertSecureNativeCheckoutPreflight } from "../services/secure-execution/SecureExecutionSessionClient";
+import { resolveSecureCloudAuthority } from "../services/secure-execution/SecureExecutionSessionClient";
 
 interface RuntimeExecutionResources {
   readonly agent: IAgent | undefined;
@@ -48,6 +50,7 @@ export async function prepareRuntimeExecutionResources(
   ctx: unknown,
   env: Env,
   payload: ExecuteRunPayload,
+  admission: Pick<TurnAdmissionRecord, "clientMessageId" | "originalPromptId">,
   nativeCredentials?: NativeProviderCredentialContext,
   failureCleanup?: (receipt: NativePreparationCleanupReceipt) => void,
   assertCanStartCheckout?: () => void,
@@ -56,9 +59,10 @@ export async function prepareRuntimeExecutionResources(
 ): Promise<RuntimeExecutionResources> {
   let exposurePossible = false;
   try {
+    const reportSender = cloudReportSender(admission.clientMessageId) ?? cloudReportSender(admission.originalPromptId ?? "");
     return await prepareOwnedRuntimeResources(ctx, env, payload, nativeCredentials, {
       expose: () => { exposurePossible = true; }, closed: receipt => failureCleanup?.(receipt),
-    }, assertCanStartCheckout, attemptSignal, onPhase);
+    }, assertCanStartCheckout, attemptSignal, onPhase, reportSender);
   } catch (error) {
     if (!exposurePossible) failureCleanup?.({ kind: "no_exposure" });
     throw error;
@@ -72,6 +76,7 @@ async function prepareOwnedRuntimeResources(
   assertCanStartCheckout?: () => void,
   attemptSignal?: AbortSignal,
   onPhase?: (phase: PreparationPhase) => void,
+  reportSender?: string | null,
 ): Promise<RuntimeExecutionResources> {
   const { identity, userId, workspaceId, sessionId, runId } = payload;
   if (!identity || !userId || !workspaceId)
@@ -109,9 +114,17 @@ async function prepareOwnedRuntimeResources(
       payload.correlationId,
     );
   }
+  const conversationOnly = (): RuntimeExecutionResources => ({
+    ...buildRuntimeDependencies(ctx, env, payload, {
+      strict: true,
+      issuedTaskCheckout: null,
+      nativeProviderCredentials: nativeCredentials,
+    }),
+    workspace: null,
+  });
   const selected = payload.input.repositoryContext && Object.freeze({ ...payload.input.repositoryContext });
   if (session.repository === null) {
-    if (selected || payload.resumeSnapshotRef)
+    if (selected || payload.resumeSnapshotRef || reportSender)
       throw new DomainError(
         "RUN_SCOPE_MISMATCH",
         "A projectless conversation cannot acquire repository resources.",
@@ -119,14 +132,7 @@ async function prepareOwnedRuntimeResources(
         false,
         payload.correlationId,
       );
-    return {
-      ...buildRuntimeDependencies(ctx, env, payload, {
-        strict: true,
-        issuedTaskCheckout: null,
-        nativeProviderCredentials: nativeCredentials,
-      }),
-      workspace: null,
-    };
+    return conversationOnly();
   }
   if (
     !selected?.owner ||
@@ -142,29 +148,54 @@ async function prepareOwnedRuntimeResources(
       payload.correlationId,
     );
   }
+  // Only the claimed admission can select this restricted mode. Never pass
+  // another chat's history, credentials or checkout to the recipient.
+  if (reportSender) {
+    const linked = await withTranscriptRepository(env, async store => {
+      if (reportSender === sessionId) {
+        const { sessions } = await store.listSessions(userId, sessionId);
+        return sessions.some(row => row.id === sessionId && row.userId === userId &&
+          row.workspaceId === workspaceId && !row.archivedAt && row.dispatch?.owner === userId &&
+          row.dispatch.source.kind === "local");
+      }
+      const sender = await store.findSessionScope(userId, { sessionId: reportSender });
+      return sender?.id === reportSender && sender.userId === userId && sender.workspaceId === workspaceId &&
+        sender.repository === session.repository;
+    });
+    if (!linked || session.workspaceId !== workspaceId || session.threadId !== identity.threadId ||
+        payload.resumeSnapshotRef || payload.input.mode !== "plan" ||
+        payload.input.metadata?.permissionPolicy?.productMode !== "ask_always") {
+      throw new DomainError("RUN_SCOPE_MISMATCH", "Cloud messages require two owned chats in the same project and read-only access.",
+        409, false, payload.correlationId);
+    }
+    return conversationOnly();
+  }
   const orchestrator = new TaskCheckoutExecutionOrchestrator(env);
-  ownership.expose();
   // A deployment chooses its checkout authority before admission. A failed
   // signed preflight must never retry through the unmarked issuer.
-  const native = env.NATIVE_CHECKOUT_MODE === "signed";
-  if (env.NATIVE_CHECKOUT_MODE !== undefined && !native)
-    throw new DomainError("INVALID_CHECKOUT_MODE", "Unknown checkout mode", 503, false, payload.correlationId);
   assertCanStartCheckout?.();
+  const authority = await resolveSecureCloudAuthority(env).catch(() => {
+    throw new DomainError("NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE",
+      "Cloud checkout authorization is unavailable. Verify the secure deployment and retry.", 503, true, payload.correlationId);
+  });
+  const native = authority === "signed";
+  assertCanStartCheckout?.();
+  const scope = { userId, sessionId, runId, correlationId: payload.correlationId,
+    project: { ...selected, owner: selected.owner, repo: selected.repo } };
+  const selection = await resolvePinnedCloudCheckout(env, scope, authority, onPhase);
+  assertCanStartCheckout?.();
+  ownership.expose();
   onPhase?.("checkout-issue");
   const issuer = new TaskCheckoutIssuer(env);
   const issued = !native ? await issuer.issue(payload, {
+    selection,
     resumeSnapshot: payload.resumeSnapshotRef,
     failureCleanup: ownership.closed,
   }) : await issuer.issueAdmitted(payload, {
+    selection,
     resumeSnapshot: payload.resumeSnapshotRef,
     failureCleanup: ownership.closed,
     beforeNewCheckout: async () => {
-      assertCanStartCheckout?.();
-      try { await assertSecureNativeCheckoutPreflight(env); }
-      catch {
-        throw new DomainError("NATIVE_PHYSICAL_PREPARATION_UNAVAILABLE",
-          "Qualified Native cloud workspace preparation is unavailable.", 503, false, payload.correlationId);
-      }
       assertCanStartCheckout?.();
       return assertCanStartCheckout;
     },
@@ -235,9 +266,8 @@ async function prepareOwnedRuntimeResources(
       pullRequestRepository: session.repository,
       nativeProviderCredentials: nativeCredentials,
     });
-    const prepared = await prepareCloudCheckout(env, {
-      userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
-    }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native, onPhase);
+    const prepared = await prepareCloudCheckout(env, scope, claimedCheckout,
+      dependencies.runEngineDeps.workspaceBootstrapper, native, selection, onPhase);
     assertCanStartCheckout?.();
     onPhase?.("artifacts");
     const repoOwner = selected.owner.toLowerCase();
@@ -293,6 +323,7 @@ async function prepareOwnedRuntimeResources(
       version: 1 as const,
       checkoutId: checkout.checkoutId,
       snapshotId: checkout.snapshotId,
+      prepared: nativePreparedArchive(selection.snapshot),
       repositoryUrl: artifactScope.repoUrl,
       authorizedCommitId: issued.authorizedCommitId,
       authorizedTreeId: checkout.startTreeId,
@@ -311,7 +342,12 @@ async function prepareOwnedRuntimeResources(
     }, attemptSignal);
     return {
       agent: dependencies.agent,
-      cloudContext: prepared?.context,
+      cloudContext: [
+        native
+          ? "This verified Cloud checkout supports permitted shell commands in an isolated namespace with private loopback only. Runtime network, environment secrets, desktop and SSH are unavailable. Use installed dependencies and report blocked operations."
+          : "This Cloud checkout has no authorized shell. Explicitly report unavailable command execution or verification if requested. Do not claim a build passed without tool evidence.",
+        prepared?.context,
+      ].filter(Boolean).join("\n"),
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
         ...dependencies.runEngineDeps,

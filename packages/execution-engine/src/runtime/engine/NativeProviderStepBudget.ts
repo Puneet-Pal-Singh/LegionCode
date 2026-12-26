@@ -88,7 +88,9 @@ export function resolveNativeOutputBudget(
     metadata.maxOutputTokens ?? target,
     contextWindow ? Math.max(1, Math.floor(contextWindow * 0.1)) : target,
   );
-  return { contextWindow, maxOutputTokens } as const;
+  const requestReasoningSummary = supportsReasoning === true && !!input.providerId &&
+    (model?.supportsReasoningSummary ?? builtinProviderRegistry.getProvider(input.providerId)?.capabilities.reasoningSummary) === true;
+  return { contextWindow, maxOutputTokens, requestReasoningSummary } as const;
 }
 
 /** Only explicit provider finish signals establish truncation. */

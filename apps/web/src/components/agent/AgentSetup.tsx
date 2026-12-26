@@ -5,6 +5,7 @@ import {
   useImperativeHandle,
   type Ref,
 } from "react";
+import { cloudDestination, AppServerClientError, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import { DEFAULT_RUN_MODE, type ProductMode, type RunMode } from "@repo/shared-types";
 import { motion } from "framer-motion";
 import { useGitHub } from "../github/GitHubContextProvider";
@@ -123,11 +124,37 @@ export function AgentSetup({
   const hasRepositoryContext = Boolean(repo?.full_name);
   const missingRepository = requiresRepository && !hasRepositoryContext;
 
+  const projectScope = JSON.stringify([sessionId, repo?.full_name, branch, environmentProject?.scopeKey]);
+  const [destination, setDestination] = useState<HostedWorkspaceConfiguration>();
+  const [destinationError, setDestinationError] = useState<string>();
+  const [refresh, setRefresh] = useState(0);
+  const latestProject = useRef(projectScope);
+  latestProject.current = projectScope;
+
   const submit = async (attachments?: ChatSubmitAttachments) => {
     if (starting.current || missingRepository) return false;
     launch?.cancel();
     starting.current = true;
     try {
+      setDestinationError(undefined);
+      if (requiresRepository) {
+        if (!environmentProject || !destination || destination.workspaceId !== environmentProject.workspaceId ||
+            destination.repository.fullName !== repo?.full_name || destination.selectedBranch !== branch) {
+          setDestinationError("Confirm the Cloud project, branch and environment before sending.");
+          return false;
+        }
+        try {
+          await environmentProject.client.updateHostedWorkspaceConfiguration({
+            workspaceId: destination.workspaceId, expectedVersion: destination.version,
+            patch: { pin: { sessionId, destination: cloudDestination(destination) } },
+          });
+        } catch (error) {
+          setDestinationError(error instanceof AppServerClientError && error.serverError
+            ? error.message : "Couldn’t verify the Cloud checkout. Check your connection and retry.");
+          return false;
+        }
+        if (latestProject.current !== projectScope) return false;
+      }
       await onStart({
         repo: repo?.full_name || "",
         branch: branch || "main",
@@ -143,7 +170,6 @@ export function AgentSetup({
     }
   };
 
-  const projectScope = JSON.stringify([sessionId, repo?.full_name, branch]);
   const renderProjectTrigger: ComposerWorkspaceBarProps["renderProjectTrigger"] =
     onRepoClick || onProjectSelect || onNoProject
       ? (trigger) => (
@@ -185,9 +211,15 @@ export function AgentSetup({
             {recover && sessionTitle && environmentProject && <ResumeCloudSetup project={environmentProject} title={sessionTitle} sessionId={sessionId}
               restore={(prompt, request) => { setLaunch(request); setTask(prompt); }} />}
             {cloudSetup && !recover && environmentProject && <CloudEnvironments project={environmentProject} composer={{ input: task, onChange: setTask }} />}
+            {destinationError && <p role="alert" className="mb-3 text-sm text-rose-300">
+              {destinationError} Your draft is unchanged.{" "}
+              <button type="button" className="underline" onClick={() => {
+                setDestination(undefined); setDestinationError(undefined); setRefresh(n => n + 1);
+              }}>Reload destination</button>
+            </p>}
             <WebChatInputBar
               layout="hero"
-              setupLaunch={environmentProject && repo?.full_name === launch?.repository &&
+              setupLaunch={destination && environmentProject && repo?.full_name === launch?.repository &&
                 productMode === "ask_always" && !imageDraft.attachments.length ? launch : undefined}
               requireProvider
               sessionId={sessionId}
@@ -206,10 +238,13 @@ export function AgentSetup({
               retryRepoTree={retryRepoTree}
               workspaceBar={
                 <WebComposerWorkspaceBar
+                  key={refresh}
                   scopeKey={projectScope}
+                  projectless={!requiresRepository}
+                  onDestination={setDestination}
                   projectName={repo?.name}
                   renderProjectTrigger={renderProjectTrigger}
-                  environments={environmentProject ? { project: environmentProject, composer: { input: task, onChange: setTask } } : undefined}
+                  environments={requiresRepository && environmentProject ? { project: environmentProject, composer: { input: task, onChange: setTask } } : undefined}
                   branchControl={hasRepositoryContext ? <ChatBranchSelector onBranchSelect={onBranchSelect} /> : null}
                 />
               }

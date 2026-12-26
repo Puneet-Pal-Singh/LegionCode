@@ -149,6 +149,7 @@ export type ActivityContext = z.infer<typeof ActivityContextSchema>;
 export const ThreadSchema = z
   .object({
     id: ThreadIdSchema,
+    parentThreadId: ThreadIdSchema.optional(),
     userId: UserIdSchema,
     workspaceId: WorkspaceIdSchema,
     title: z.string().min(1).max(300),

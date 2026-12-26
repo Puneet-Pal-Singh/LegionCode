@@ -1,3 +1,4 @@
+export { startedChats } from "./workflow/started-chats.js";
 export { integrationOutput, redactIntegrationValue } from "./workflow/integration-output.js";
 export { deleteHostedAccount, type AccountDeletionResult } from "./platform/account-deletion.js";
 export { prepareAgentHandoff, quoteAgentReply, type HandoffMessage, type HandoffMode, type HandoffOptions } from "./workflow/agent-handoff.js";
@@ -23,7 +24,7 @@ export {
 } from "./platform/app-server-client.js";
 export { ConversationScopeHttpError } from "./platform/conversation-scope-error.js";
 export { sameConversationScope, type ConversationScope } from "./platform/conversation-scope.js";
-export { createConversationInputCommands, createChatThreadInputConfiguration } from "./platform/conversation-input-commands.js";
+export { canResumeConversationTurn, createConversationInputCommands, createChatThreadInputConfiguration } from "./platform/conversation-input-commands.js";
 export { interruptAndAwaitTerminal } from "./platform/conversation-interruption.js";
 export { settledTurnCache } from "./platform/settled-turn-cache.js";
 export {
@@ -105,6 +106,7 @@ export {
   ItemIdSchema,
   RunAttemptIdSchema,
   RunIdSchema,
+  HostedSessionParamsSchema,
   ThreadIdSchema,
   TurnIdSchema,
   TurnScopeBootstrapRequestSchema,
@@ -349,6 +351,7 @@ export {
   type WorkflowApprovalPresentation,
 } from "./workflow/approval-presentation.js";
 export {
+  chatToolLabel,
   groupToolActivity,
   isCollapsibleOperation,
   checkoutGitCommand,
@@ -404,6 +407,7 @@ export { mergeLifecycleProjections } from "./workflow/merge-lifecycle-projection
 
 export {
   buildConversationTurns,
+  hasSubmissionReceipt,
   readCanonicalTurnId,
   resolveMessageTimestamp,
   type ConversationMessage,
@@ -465,3 +469,16 @@ export { loadCompletePickerInventory, loadManageProviderModelInventory, shouldLo
 export {
   createHookDefinitionsClient, HookDefinitionsClientError, type HookDefinitionsClient,
 } from "./platform/hook-definitions.js";
+export type { WorkflowDelegation } from "./workflow/delegations.js";
+
+export { cloudDestination, isCloudDestinationError } from "./platform/cloud-destination.js";
+export {
+  assertHostedWorkspace, assertHostedFirstTurnRepository, assertHostedFirstTurnRepositoryIdentity,
+  hostedConversationIdentity, hostedConversationScope, hostedLifecycleClient, hostedSubmissionClient,
+  HostedFirstTurnRepositoryMismatchError, hostedChatRequest, type HostedNativeConversationBinding,
+  type HostedNativeConversationOptions, type HostedConversationIdentity, type HostedTextDraft,
+} from "./platform/hosted-conversation.js";
+export { executeCloudTurn, type CloudModel } from "./platform/cloud-execution.js";
+export { planCloudWorkers, cloudWorkerPrompt, type CloudProposal, type CloudWorkerJob } from "./platform/cloud-workers.js";
+
+export { runDiagnostic } from "./platform/run-diagnostics.js";

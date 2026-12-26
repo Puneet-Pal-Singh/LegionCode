@@ -13,7 +13,7 @@ import {
   clampRightSidebarWidth,
   EnvironmentSummaryMenu,
   WorkspaceReviewControls,
-  WorkspaceFrame,
+  SubagentWorkspace, WorkspaceFrame,
   WorkspaceSummaryLayout,
   WorkspaceTopBar,
   type DeviceAgentRequest,
@@ -1100,6 +1100,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       >
         <PreviewComparison.Provider value={previewComparison}>
         <DesktopSavedReads thread={selectedThread ? "local/" + selectedThread.id : undefined} scope={JSON.stringify([workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={setRightPanelOpen}>
+        <SubagentWorkspace scope={JSON.stringify([active, cloud.accountKey, workspace?.workspaceId, workspace?.grantedAt, selectedThread?.id])} show={() => setRightPanelOpen(true)}>
         <WorkspaceFrame
           className="desktop-workspace-frame"
           sidebarOpen={active && sidebarOpen}
@@ -1291,6 +1292,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           appServerClient &&
           sdkReady ? (
             <DesktopConversation
+              threads={sidebarThreads}
               active={active}
               onPlacementChange={onPlacementChange}
               key={`${workspace.workspaceId}:${workspace.grantedAt}:${workspace.readiness}`}
@@ -1397,6 +1399,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           )}
           </WorkspaceSummaryLayout>
         </WorkspaceFrame>
+        </SubagentWorkspace>
         </DesktopSavedReads>
         </PreviewComparison.Provider>
       </ClientShell>

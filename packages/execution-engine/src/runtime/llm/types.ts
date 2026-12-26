@@ -42,6 +42,7 @@ export interface LLMTextRequest {
   messages: CoreMessage[];
   temperature?: number;
   reasoningEffort?: ReasoningEffort;
+  requestReasoningSummary?: boolean;
   system?: string;
   skillPrefix?: true;
   tools?: Record<string, CoreTool>;
@@ -131,6 +132,7 @@ export interface LLMRuntimeAIService {
     providerEndpoint?: string;
     temperature?: number;
     reasoningEffort?: ReasoningEffort;
+    requestReasoningSummary?: boolean;
     system?: string;
     tools?: Record<string, CoreTool>;
     signal?: AbortSignal;

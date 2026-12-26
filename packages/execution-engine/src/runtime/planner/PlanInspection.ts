@@ -1,10 +1,16 @@
-import type { ToolCallItemContent } from "@repo/platform-protocol";
+import { UserInputRequestSchema, type ToolCallItemContent } from "@repo/platform-protocol";
 import type { CoreMessage, CoreTool } from "ai";
 import {
   PLAN_INSPECTION_TOOLS,
   isPlanInspectionTool,
 } from "@repo/runtime-kernel/ports";
-import type { ProviderPort } from "@repo/runtime-kernel";
+import { RuntimeKernelError, type ProviderPort } from "@repo/runtime-kernel";
+import { parseNativeQuestions } from "../tools/NativeQuestionTool.js";
+import {
+  collectPlanClarifications,
+  type PlanInspectionReport,
+  type PlanQuestion,
+} from "./PlanClarifications.js";
 import type { PlanRequestOptions } from "./PlannerService.js";
 import type { KernelAgenticProvider } from "../engine/KernelAgenticProvider.js";
 import { getCodingCoreToolRegistry } from "../tools/CodingToolRegistry.js";
@@ -55,15 +61,17 @@ export function planHistory(
 export function structuredPlanProvider(
   inspector: KernelAgenticProvider,
   complete: (
-    findings: string,
+    report: PlanInspectionReport,
     options: PlanRequestOptions,
   ) => Promise<{
     itemId: import("@repo/platform-protocol").ItemId;
     output: string;
   }>,
 ): ProviderPort {
+  const questions: PlanQuestion[] = [];
   const calls = new Map<string, ToolCallItemContent>();
   return {
+    spawnAgents: inspector.spawnAgents.bind(inspector),
     enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
     hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),
     hasPendingThreadInputs: inspector.hasPendingThreadInputs.bind(inspector),
@@ -73,14 +81,31 @@ export function structuredPlanProvider(
       // create another assistant item before the canonical Plan answer.
       const step = await inspector.generateNext({ ...input, onVisibleDelta: undefined });
       if (step.kind === "tool_call") {
-        if (!isPlanInspectionTool(step.content.toolName))
-          throw new Error("Tool unavailable in Plan");
-        calls.set(step.content.toolCallId, step.content);
+        const { toolName, input: args } = step.content;
+        let userInput: typeof step.userInput;
+        if (toolName === "request_user_input" || toolName === "read_chat" || toolName === "wait_for_chat") {
+          const form = UserInputRequestSchema.safeParse(step.userInput);
+          const expected = toolName === "request_user_input" ? parseNativeQuestions(args) : inspector.chatRequest(toolName, args);
+          if (!form.success || !expected || JSON.stringify(form.data) !== JSON.stringify(expected))
+            throw new RuntimeKernelError("invalid_tool_input", "Invalid Plan question or chat target.");
+          // Replay verifies every settled request, including read-only chat
+          // exchanges. Neither kind is a checkout observation.
+          questions.push({ itemId: step.itemId, requestId: step.content.toolCallId, form: form.data });
+          userInput = form.data;
+        } else if (step.userInput !== undefined) {
+          throw new RuntimeKernelError("invalid_tool_input", "Unexpected Plan question form.");
+        } else if (isPlanInspectionTool(toolName)) {
+          calls.set(step.content.toolCallId, step.content);
+        } else if (toolName !== "spawn_agents") {
+          throw new RuntimeKernelError("tool_policy_denied", "Tool unavailable in Plan.");
+        }
+        // Child reports inform the inspector but are never checkout evidence.
         // Only the structured answer is a user-facing assistant item.
         return {
           kind: step.kind,
           itemId: step.itemId,
           content: step.content,
+          userInput,
           usage: step.usage,
           callBatchId: step.callBatchId,
         };
@@ -94,7 +119,8 @@ export function structuredPlanProvider(
       if (step.usage) await input.onIntermediateUsage?.(step.usage);
       input.signal?.throwIfAborted();
       let usage = input.onIntermediateUsage ? undefined : step.usage;
-      const answer = await complete(findings, {
+      const clarifications = collectPlanClarifications(questions, input.toolResults);
+      const answer = await complete({ findings, clarifications }, {
         signal: input.signal,
         turnId: input.turn.id,
         onUsage: receipt => { usage = inspector.recordUsage(input, receipt); },

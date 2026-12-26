@@ -14,6 +14,7 @@ import { useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { cloudSessionPollMs, useForegroundRefresh } from "@legioncode/client-ui";
 import { DEFAULT_RUN_MODE, type RunMode } from "@repo/shared-types";
 import type { AgentSession } from "../types/session";
+import { normalizeSessionRunMode } from "../services/sessionRunMode";
 import { SessionStateService } from "../services/SessionStateService";
 import { createRunId, isCanonicalRunId } from "../lib/run-id";
 import { mergeServerSessionProjection } from "./session-title-ordering";
@@ -130,8 +131,18 @@ function retainSessionActivity(current: AgentSession, incoming: AgentSession): A
   const retainInput = incoming.waitingForInputTurnId === undefined &&
     incoming.activeRunId === current.activeRunId &&
     (incoming.status === "running" || incoming.status === "waiting_for_approval");
+  // Compare server snapshots. The open transcript can project its replay run
+  // into activeRunId even after the server has marked that run as settled.
+  const before = current.hostedWorker;
+  const after = incoming.hostedWorker;
+  const retainDraftMode = before && after && before.userId === after.userId &&
+    before.workspaceId === after.workspaceId && before.threadId === after.threadId &&
+    before.latestRunId === after.latestRunId && before.activeRunId === after.activeRunId &&
+    before.lastTerminalTurnId === after.lastTerminalTurnId && before.mode === after.mode &&
+    current.mode !== incoming.mode && normalizeSessionRunMode(before.mode) === incoming.mode;
   return {
     ...incoming,
+    ...(retainDraftMode ? { mode: current.mode } : {}),
     ...(current.lastTerminalTurnId && current.lastTerminalTurnId === incoming.lastTerminalTurnId &&
       current.lastAcknowledgedTerminalTurnId === current.lastTerminalTurnId
       ? { lastAcknowledgedTerminalTurnId: current.lastAcknowledgedTerminalTurnId }
@@ -798,14 +809,24 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
           await readProjections.inFlight()?.catch(() => undefined);
         }
         if (!scopeIsCurrent()) return;
+        const previous = sessionsRef.current.find((session) => session.id === id);
         const serverSessions =
           await SessionMetadata.hydrateSessionsFromServer(options.accountId);
         const serverSession = serverSessions[id];
         if (!serverSession || !scopeIsCurrent()) return;
         setSessions((current) => {
           if (!scopeIsCurrent()) return current;
+          const target = current.find((session) => session.id === id);
+          if (target !== previous || pendingUpdates.current.has(id)) return current;
+          if (!target && !terminal && !serverSession.archivedAt &&
+              options.accountId && serverSession.dispatch?.owner === options.accountId) {
+            // The dispatch was created outside this session manager. Publish
+            // the verified server row without changing the selected task.
+            const next = [serverSession, ...current];
+            sessionsRef.current = next;
+            return next;
+          }
           if (terminal) {
-            const target = current.find((session) => session.id === id);
             if (
               target?.latestRunId !== terminal.runId ||
               target.status !== terminal.status ||

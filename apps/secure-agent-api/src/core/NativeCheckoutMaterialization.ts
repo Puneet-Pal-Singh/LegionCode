@@ -14,6 +14,7 @@ export async function materializeNativeCheckout(input: {
   expectedHelperSha256: string;
   authEnvironment?: Readonly<Record<string, string>>;
   original(argv: string[], body: unknown): Promise<NativeCommandOriginal>;
+  restore?(): Promise<void>;
   git: GitCommandExecutor;
   gitReceipts: NativeCheckoutBootstrapReceipt["git"];
 }) {
@@ -41,7 +42,20 @@ export async function materializeNativeCheckout(input: {
   const actualBranch = await read(["symbolic-ref", "--short", "HEAD"]);
   if (head !== intent.authorizedCommitId || tree !== intent.authorizedTreeId || actualBranch !== intent.workingBranch) throw unavailable();
   const metadataPaths: GitRepositoryMetadataPaths = await new DefaultGitService(input.git).readRepositoryMetadataPaths({ workspaceRoot: intent.root });
-  const workspace = NativeWorkspacePreparationSchema.parse(await fixed("--prepare-workspace", { binding, root: intent.root, metadataPaths }));
+  const secondaryEntries: string[] = [];
+  if (intent.prepared) {
+    if (!input.restore) throw unavailable();
+    await input.restore();
+    for (const repo of intent.prepared.repositories.slice(1)) {
+      const cwd = `${intent.root}/cloud-repos/${repo.owner}/${repo.name}`;
+      const result = await input.git.execute({ cwd, args: ["rev-parse", "HEAD", "HEAD^{tree}"], readOnlyProbe: true });
+      if (result.exitCode !== 0 || result.stderr !== "" || result.stdout !== repo.commit + "\n" + repo.tree + "\n") throw unavailable();
+      secondaryEntries.push(cwd + "/.git");
+    }
+  }
+  const workspace = NativeWorkspacePreparationSchema.parse(await fixed("--prepare-workspace", {
+    binding, root: intent.root, metadataPaths: secondaryEntries.length ? { ...metadataPaths, secondaryEntries } : metadataPaths,
+  }));
   if (!sameNativeBinding(workspace.binding, binding) || workspace.root.device !== observation.root.device ||
     workspace.root.inode !== observation.root.inode || workspace.sandboxBootId !== observation.sandboxBootId) throw unavailable();
   // Physical witness custody is outside canonical Git/snapshot/resume contents.

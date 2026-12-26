@@ -9,7 +9,7 @@ import {
  * DesktopCredentialVaultStub
  * Compile-time contract stub for desktop surface parity.
  *
- * This intentionally fails fast until a desktop keychain-backed implementation
+ * This intentionally fails fast until a desktop credential store implementation
  * is introduced in the desktop runtime.
  */
 export class DesktopCredentialVaultStub implements CredentialVault {

@@ -1,5 +1,6 @@
 """Bounded text operations on an existing isolated checkout. No shell or Git writes."""
 import errno
+import fnmatch
 import hashlib
 import json
 import os
@@ -21,7 +22,7 @@ def require(allowed):
         raise ValueError()
 
 
-def read(parent, name):
+def open_file(parent, name):
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     except OSError as error:
@@ -30,9 +31,19 @@ def read(parent, name):
         if error.errno == errno.ELOOP:
             raise ValueError() from error
         raise
-    with os.fdopen(fd, "rb") as stream:
+    stream = os.fdopen(fd, "rb")
+    try:
         info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= MAX_READ)
+        return stream, info
+    except Exception:
+        stream.close()
+        raise
+
+
+def read(parent, name):
+    stream, info = open_file(parent, name)
+    with stream:
         data = stream.read(MAX_READ + 1)
         require(len(data) <= MAX_READ and b"\0" not in data)
         return data, info
@@ -69,19 +80,25 @@ def write(parent, name, request):
     return {"output": ""}
 
 
-def search(folder, request):
+def search(folder, request, source=None):
     os.fchdir(folder)
     args = ["/usr/bin/rg", "--no-config", "--no-follow", "--sort", "path"]
     if request.get("pattern") is None:
         args.append("--files")
     else:
-        args.extend(["--line-number", "--with-filename", "--max-columns", "500", "--regexp", request["pattern"]])
+        args.extend(["--line-number", "--no-filename" if source else "--with-filename", "--max-columns", "500", "--regexp", request["pattern"]])
         if not request.get("caseSensitive"):
             args.append("--ignore-case")
     if request.get("glob"):
-        args.extend(["--glob", request["glob"]])
-    args.extend(["--iglob", "!.git", "--iglob", "!**/.git/**", "--", "."])
-    with subprocess.Popen(args, env={"LANG": "C.UTF-8"}, stdout=subprocess.PIPE,
+        if source:
+            pattern = request["glob"]
+            path = request["path"]
+            if not fnmatch.fnmatchcase(path if "/" in pattern else os.path.basename(path), pattern):
+                return {"output": ""}
+        else:
+            args.extend(["--glob", request["glob"]])
+    args.extend(["--iglob", "!.git", "--iglob", "!**/.git/**", "--", "-" if source else "."])
+    with subprocess.Popen(args, env={"LANG": "C.UTF-8"}, stdin=source, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, user=65532, group=65532, extra_groups=[]) as proc:
         data = proc.stdout.read(24001)
         if len(data) > 24000:
@@ -90,8 +107,10 @@ def search(folder, request):
             raise ValueError()
     limit = min(request.get("maxResults", 50), 200)
     rows = data[:24000].decode(errors="replace").splitlines()
-    truncated = len(data) > 24000 or len(rows) > limit
-    return {"output": "\n".join(rows[:limit]) + ("\n[output truncated]" if truncated else "")}
+    prefix = request["path"] + ":" if source else ""
+    output = "\n".join(prefix + row for row in rows[:limit]).encode()
+    truncated = len(data) > 24000 or len(rows) > limit or len(output) > 24000
+    return {"output": output[:24000].decode(errors="ignore") + ("\n[output truncated]" if truncated else "")}
 
 
 def execute(root, request, stack):
@@ -112,7 +131,13 @@ def execute(root, request, stack):
     if action in ("read", "write"):
         require(parts)
         name = parts.pop()
-    for part in parts:
+    for index, part in enumerate(parts):
+        if action == "search" and request.get("pattern") is not None and index == len(parts) - 1:
+            if stat.S_ISREG(os.stat(part, dir_fd=folder, follow_symlinks=False).st_mode):
+                # Feed rg the checked descriptor. Never reopen a path after validation.
+                source, _ = open_file(folder, part)
+                with source:
+                    return search(folder, request, source)
         if action == "mkdir":
             try:
                 os.mkdir(part, mode=0o755, dir_fd=folder)

@@ -1,3 +1,5 @@
+import { GUARDED_COMMIT_HOOK } from "./commit-hook.js";
+import { STAGED_SELECTION_ARGS } from "./staged-selection.js";
 import {
   gitCommandEnvironment,
   LINUX_GIT_SUPERVISOR,
@@ -44,8 +46,8 @@ if (input.reviewedPack || protectedSnapshot) {
 const deadline = Date.now() + (input.timeoutMs || 30000);
 let quiescenceProven = true;
 // No Mac pre-HEAD hook policy has been proved. Reject before any lock or staging.
-if (input.indexTransaction?.expectedTerminalTreeId !== undefined && process.platform !== "linux") {
-  return { exitCode: 126, stdout: "", stderr: "Immutable artifact commits are unavailable: pre-HEAD OS hook policy is not proved" };
+if (input.indexTransaction && process.platform !== "linux") {
+  return { exitCode: 126, stdout: "", stderr: "Selected commits are unavailable: pre-HEAD OS hook policy is not proved" };
 }
 if (input.indexTransaction?.expectedTerminalTreeId !== undefined && input.indexTransaction.expectedBranchRef !== undefined) {
   return { exitCode: 126, stdout: "", stderr: "Explicit artifact branch publication is unavailable in the Linux porcelain transaction" };
@@ -241,13 +243,7 @@ if (!input.indexTransaction) {
     try { fs.copyFileSync(indexPath, privateIndex, fs.constants.COPYFILE_EXCL); }
     catch (error) { if (error.code !== "ENOENT") throw error; await required(["read-tree", "--empty"], privateIndex); }
     const guard = input.indexTransaction;
-    const presentPaths = guard.expectedTerminalTreeId ? [] : guard.paths.filter(candidate => {
-      try { fs.lstatSync(path.resolve(input.cwd, candidate)); return true; }
-      catch (error) { if (error.code === "ENOENT") return false; throw error; }
-    });
-    // Native commit --only handles missing tracked and already-staged deletions.
-    // Passing an already-staged deletion to add would reject its absent path.
-    if (presentPaths.length) await required(["--literal-pathspecs", "add", "--", ...presentPaths], privateIndex);
+    const direct = guard.expectedTerminalTreeId === undefined;
     const headState = async () => {
       const head = await run(["rev-parse", "--verify", "HEAD"], undefined, true);
       if (head.exitCode === 0 && /^[a-f0-9]{40,64}$/.test(head.stdout.trim())) return head.stdout.trim();
@@ -262,10 +258,18 @@ if (!input.indexTransaction) {
     let beforeTree = beforeHead;
     const branchName = await required(["branch", "--show-current"]);
     if (!branchName) throw new Error("Git commit requires a named branch");
-    let commitIndex = privateIndex;
-    let commitArgs = input.args;
-    if (guard.expectedTerminalTreeId) {
+    const commitIndex = path.join(directory, "commit-index");
+    let commitArgs, commitTree;
+    // Direct commits consume the locked staged snapshot only. Saved artifacts
+    // retain their own immutable source, independent of current staging.
+    const terminalTree = direct ? await required(["write-tree"], privateIndex) : guard.expectedTerminalTreeId;
+    {
       const conflict = () => { throw Object.assign(new Error("Immutable artifact content conflict"), { result: { exitCode: 1, stdout: "", stderr: "Immutable artifact content conflict", artifactConflict: true } }); };
+      if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(terminalTree)) conflict();
+      if (direct) {
+        const selected = await run([...${JSON.stringify(STAGED_SELECTION_ARGS)}, ...guard.paths], privateIndex);
+        if (selected.exitCode !== 0 || selected.stderr || !selected.stdout || selected.stdout !== guard.expectedStagedDiff) conflict();
+      }
       if (guard.expectedHeadSha && beforeHead !== guard.expectedHeadSha) conflict();
       // Keep the unborn sentinel for ref-state detection, never use it as a
       // treeish in immutable-content or hook changed-path comparisons.
@@ -275,7 +279,7 @@ if (!input.indexTransaction) {
         const statePath = await required(["rev-parse", "--path-format=absolute", "--git-path", state]);
         if (fs.existsSync(statePath)) conflict();
       }
-      for (const tree of [guard.expectedTerminalTreeId, guard.expectedBaselineTreeId].filter(Boolean)) {
+      for (const tree of [beforeTree, terminalTree, guard.expectedBaselineTreeId].filter(Boolean)) {
         const leaves = await required(["--literal-pathspecs", "ls-tree", "-z", tree, "--", ...guard.paths]);
         if (leaves.split("\0").some(entry => entry.startsWith("040000 "))) conflict();
       }
@@ -284,38 +288,51 @@ if (!input.indexTransaction) {
         if (baseline.exitCode === 1) conflict();
         if (baseline.exitCode !== 0) throw Object.assign(new Error(baseline.stderr), { result: baseline });
       }
-      // Only the saved tree supplies selected blobs, modes and deletions. The
-      // live worktree and the user's selected staging are not commit inputs.
+      // Only the chosen tree supplies selected blobs, modes and deletions.
       const savedIndex = path.join(directory, "artifact-index");
-      await required(["read-tree", guard.expectedTerminalTreeId], savedIndex);
+      await required(["read-tree", terminalTree], savedIndex);
       const selectedStaging = await run(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--cached", "--name-only", "-z", beforeTree, "--", ...guard.paths], privateIndex);
       if (selectedStaging.exitCode !== 0) throw Object.assign(new Error(selectedStaging.stderr), { result: selectedStaging });
       const stagedPaths = selectedStaging.stdout.split("\0").filter(Boolean);
       if (stagedPaths.some(candidate => !guard.paths.includes(candidate))) conflict();
-      if (stagedPaths.length) {
-        const matches = await run(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--cached", "--quiet", guard.expectedTerminalTreeId, "--", ...stagedPaths], privateIndex);
+      if (direct && guard.paths.some(candidate => !stagedPaths.includes(candidate))) conflict();
+      if (!direct && stagedPaths.length) {
+        const matches = await run(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--cached", "--quiet", terminalTree, "--", ...stagedPaths], privateIndex);
         if (matches.exitCode === 1) conflict();
         if (matches.exitCode !== 0) throw Object.assign(new Error(matches.stderr), { result: matches });
       }
       const entries = await run(["--literal-pathspecs", "ls-files", "--stage", "-z", "--", ...guard.paths], savedIndex);
       if (entries.exitCode !== 0) throw Object.assign(new Error(entries.stderr), { result: entries });
-      commitIndex = path.join(directory, "commit-index");
       await required(["read-tree", beforeHead.startsWith("unborn:") ? "--empty" : beforeHead], commitIndex);
-      for (const selectedIndex of [commitIndex, privateIndex]) {
+      for (const selectedIndex of direct ? [commitIndex] : [commitIndex, privateIndex]) {
         await required(["--literal-pathspecs", "update-index", "--force-remove", "--", ...guard.paths], selectedIndex);
         const installed = await run(["update-index", "-z", "--index-info"], selectedIndex, false, entries.stdout);
         if (installed.exitCode !== 0) throw Object.assign(new Error(installed.stderr), { result: installed });
       }
+      // Reject implicit removals (including file/directory collisions) before
+      // any repository hook runs. Rename folding can hide a removed path.
+      commitTree = await required(["write-tree"], commitIndex);
+      const changed = await run(["diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", beforeTree, commitTree, "--"]);
+      if (changed.exitCode !== 0 || changed.stdout.split("\0").filter(Boolean).some(candidate => !guard.paths.includes(candidate))) conflict();
+      const exact = await run(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--quiet", terminalTree, commitTree, "--", ...guard.paths]);
+      if (exact.exitCode !== 0) conflict();
       // Commit only the validated immutable index. Never re-read live files via --only.
-      const separator = input.args.indexOf("--");
+      const separator = input.args.length - guard.paths.length - 1;
+      const args = input.args;
+      if (separator !== 9 || args[separator] !== "--" ||
+          args[0] !== "-c" || !args[1].startsWith("user.name=") ||
+          args[2] !== "-c" || !args[3].startsWith("user.email=") ||
+          args[4] !== "--literal-pathspecs" || args[5] !== "commit" ||
+          args[6] !== "--only" || args[7] !== "-m" || !guard.paths.length ||
+          guard.paths.some((candidate, i) => args[10 + i] !== candidate)) conflict();
       const hooks = path.join(directory, "guarded-hooks");
-      commitArgs = input.args.slice(0, separator < 0 ? input.args.length : separator).filter(value => value !== "--only");
+      commitArgs = [...args.slice(0, 6), "-m", args[8]];
       if (process.platform === "linux") {
         const originalHooks = await required(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
         fs.mkdirSync(hooks, { mode: 0o700 });
         fs.writeFileSync(path.join(hooks, "package.json"), JSON.stringify({ type: "commonjs" }), { mode: 0o600 });
-        fs.writeFileSync(path.join(hooks, "guard.json"), JSON.stringify({ originalHooks, cwd: input.cwd, index: commitIndex, terminalTree: guard.expectedTerminalTreeId, beforeHead: beforeTree, paths: guard.paths }), { mode: 0o600 });
-        const wrapper = "#!/usr/bin/env node\nconst fs = require(\"node:fs\");\nconst path = require(\"node:path\");\nconst { spawnSync } = require(\"node:child_process\");\nconst config = JSON.parse(fs.readFileSync(path.join(__dirname, \"guard.json\"), \"utf8\"));\nconst name = path.basename(process.argv[1]);\nconst original = path.join(config.originalHooks, name);\nconst fail = (message, code = 1) => {\n  fs.appendFileSync(path.join(__dirname, \"failure\"), name + \": \" + message + \"\\n\");\n  process.stderr.write(\"legion-artifact-guard-conflict: \" + message + \"\\n\");\n  process.exit(code);\n};\ntry {\n  fs.accessSync(original, fs.constants.X_OK);\n  const result = spawnSync(original, process.argv.slice(2), { stdio: \"inherit\", env: process.env });\n  if (result.error || result.status !== 0) fail(\"Repository hook failed\", result.status || 1);\n} catch (error) {\n  if (error.code !== \"ENOENT\" && error.code !== \"EACCES\") fail(\"Repository hook could not be inspected\");\n}\nconst environment = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith(\"GIT_\")));\nconst currentIndex = path.resolve(process.env.GIT_INDEX_FILE || config.index);\nif (path.dirname(currentIndex) !== path.dirname(config.index)) fail(\"Repository hook received an unexpected index context\");\nenvironment.GIT_INDEX_FILE = currentIndex;\nenvironment.GIT_OPTIONAL_LOCKS = \"0\";\nconst git = args => spawnSync(\"git\", [\"--work-tree=\" + config.cwd, \"-c\", \"core.fsmonitor=false\", ...args], { cwd: config.cwd, env: environment, encoding: \"utf8\", maxBuffer: 16 * 1024 * 1024 });\nconst selected = git([\"--literal-pathspecs\", \"diff\", \"--no-ext-diff\", \"--no-textconv\", \"--cached\", \"--quiet\", config.terminalTree, \"--\", ...config.paths]);\nconst changed = git([\"diff\", \"--no-ext-diff\", \"--no-textconv\", \"--cached\", \"--name-only\", \"-z\", config.beforeHead]);\nif (selected.status !== 0 || changed.status !== 0 || changed.stdout.split(\"\\0\").filter(Boolean).some(value => !config.paths.includes(value))) {\n  fail(\"Repository hook changed immutable artifact content or additional paths\");\n}\n";
+        fs.writeFileSync(path.join(hooks, "guard.json"), JSON.stringify({ originalHooks, cwd: input.cwd, index: commitIndex, commitTree, beforeHead, branchName }), { mode: 0o600 });
+        const wrapper = ${JSON.stringify(GUARDED_COMMIT_HOOK)};
         for (const name of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]) fs.writeFileSync(path.join(hooks, name), wrapper, { mode: 0o700 });
         commitArgs = ["-c", "core.hooksPath=" + hooks, ...commitArgs];
       }
@@ -323,7 +340,7 @@ if (!input.indexTransaction) {
     }
     result = await run(commitArgs, commitIndex);
     if (result.exitCode !== 0) {
-      if (guard.expectedTerminalTreeId && result.stderr.includes("legion-artifact-guard-conflict:")) result = { ...result, artifactConflict: true };
+      if (result.stderr.includes("legion-artifact-guard-conflict:")) result = { ...result, artifactConflict: true };
       let unchanged = false;
       try { unchanged = (await headState()) === beforeHead; } catch {}
       if (!unchanged) {
@@ -336,20 +353,29 @@ if (!input.indexTransaction) {
       const commitSha = await headState();
       if (commitSha.startsWith("unborn:")) throw new Error("Git did not produce a commit");
       result = { ...result, commitSha, branchName };
-      if (guard.expectedTerminalTreeId) {
-        const verified = await run(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--quiet", guard.expectedTerminalTreeId, commitSha, "--", ...guard.paths], undefined, true);
-        const changed = await run(["diff", "--name-only", "-z", beforeTree, commitSha], undefined, true);
-        const finalIndex = await run(["diff", "--no-ext-diff", "--no-textconv", "--cached", "--quiet", commitSha], commitIndex, true);
-        if (finalIndex.exitCode !== 0 || fs.existsSync(path.join(directory, "guarded-hooks", "failure"))) throw new Error("Repository hook changed or failed after the artifact commit; inspect outcome");
-        if (verified.exitCode !== 0 || changed.exitCode !== 0 || changed.stdout.split("\0").filter(Boolean).some(candidate => !guard.paths.includes(candidate))) {
-          throw new Error("Git hooks changed the immutable artifact commit; outcome requires inspection");
+      {
+        const actual = await run(["show", "-s", "--no-notes", "--format=%T%x00%P", commitSha, "--"], undefined, true);
+        const parent = beforeHead.startsWith("unborn:") ? "" : beforeHead;
+        const branch = await run(["branch", "--show-current"], undefined, true);
+        const finalIndex = await run(["write-tree"], commitIndex, true);
+        if (actual.exitCode !== 0 || actual.stdout !== commitTree + "\0" + parent + "\n" ||
+            branch.exitCode !== 0 || branch.stdout !== branchName + "\n" ||
+            finalIndex.exitCode !== 0 || finalIndex.stdout !== commitTree + "\n" ||
+            fs.existsSync(path.join(directory, "guarded-hooks", "failure"))) {
+          throw new Error("Git commit or hook outcome requires inspection");
         }
       }
       if (!quiescenceProven) throw new Error("Git descendant quiescence could not be established");
       if (!ownsLock()) throw new Error("Git index lock ownership changed before publication");
-      fs.writeFileSync(lockFd, fs.readFileSync(privateIndex));
-      fs.fsyncSync(lockFd);
-      fs.renameSync(lockPath, indexPath);
+      // The real index already has exactly the staged entries just committed.
+      // Leave its bytes and flags intact, including all unrelated selections.
+      if (direct) {
+        fs.unlinkSync(lockPath);
+      } else {
+        fs.writeFileSync(lockFd, fs.readFileSync(privateIndex));
+        fs.fsyncSync(lockFd);
+        fs.renameSync(lockPath, indexPath);
+      }
       published = true;
     }
   } catch (error) {

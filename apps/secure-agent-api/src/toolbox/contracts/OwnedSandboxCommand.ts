@@ -119,7 +119,7 @@ export interface OwnedNativeSandboxPort {
     operation: Exclude<NativeCheckoutSnapshotOperation, { kind: "stop" }>,
     snapshots?: NativeCheckoutSnapshotPair,
   ): Promise<NativeCheckoutSnapshotExecutionResult>;
-  materializeNativeCheckout?(input: { physicalOwnerId: string; physicalBinding: NativeSandboxPhysicalBinding; binding: NativeCommandBinding; intent: NativeCheckoutBootstrapIntent;
+  materializeNativeCheckout?(input: { archiveOwner?: string; physicalOwnerId: string; physicalBinding: NativeSandboxPhysicalBinding; binding: NativeCommandBinding; intent: NativeCheckoutBootstrapIntent;
     expectedWorkerVersionId: string; expectedImageReference: string; expectedHelperSha256: string; expectedDeploymentExpiresAt: number;
     authEnvironment?: Readonly<Record<string, string>> }): Promise<{ receipt: NativeCheckoutBootstrapReceipt; workspace: NativeWorkspaceState; runtimePreparation: NativeRuntimePreparation }>;
   executeNativeCommand(request: NativeCommandRequest): Promise<NativeCommandOriginal>;

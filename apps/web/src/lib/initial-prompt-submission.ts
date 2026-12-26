@@ -13,6 +13,7 @@ export interface InitialPromptSubmission {
   prompt: string;
   attachments?: ChatSubmitAttachments;
   status: InitialPromptSubmissionStatus;
+  stoppedBeforeSend?: boolean;
 }
 
 export function createInitialPromptSubmissionId(

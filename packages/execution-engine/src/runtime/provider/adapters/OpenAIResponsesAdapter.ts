@@ -605,6 +605,9 @@ function buildResponsesRequestBody(
   }
   if (params.reasoningEffort) {
     body.reasoning = { effort: params.reasoningEffort, summary: "auto" };
+  } else if (params.requestReasoningSummary) {
+    // Leave effort at the provider default. Only public summary_text is displayed.
+    body.reasoning = { summary: "auto" };
   }
   return body;
 }

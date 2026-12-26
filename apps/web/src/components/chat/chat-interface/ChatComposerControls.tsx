@@ -1,6 +1,7 @@
+import { useProviderStore } from "../../../hooks/useProviderStore.js";
 import type { ReactNode } from "react";
 import {
-  ChatErrorNotice,
+  ChatErrorNotice, useCloudWorkers,
   ConversationContinuationNotice,
   type ChatErrorNoticeProps,
   type ComposerDelivery,
@@ -80,6 +81,9 @@ interface ChatComposerControlsProps {
 }
 
 export function ChatComposerControls(props: ChatComposerControlsProps) {
+  const { selectedProviderId, selectedModelId } = useProviderStore(props.runId, props.sessionId);
+  const workers = useCloudWorkers(props.input, props.onInputChange, undefined,
+    selectedProviderId && selectedModelId ? { providerId: selectedProviderId, modelId: selectedModelId } : undefined);
   const composerHidden = props.questionVisible || Boolean(props.approval.pending);
   const hasAuxiliaryContent = Boolean(
     props.error ||
@@ -128,12 +132,20 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
       ) : null}
       <div hidden={composerHidden}>
         {props.layout === "docked" ? props.queuePanel : null}
+        {workers.panel}
         <ChatInputBar
+          composerCommands={workers.command ? [workers.command] : []}
           workspaceBar={props.workspaceBar}
           isHidden={composerHidden}
           input={props.input}
           onChange={props.onInputChange}
-          onSubmit={props.onSubmit}
+          onSubmit={async (attachments, delivery) => {
+            if (workers.review && !delivery && !props.isLoading && !props.reviewComments.length && !attachments?.imageAttachments.length) {
+              workers.review(props.mode !== "build");
+              return false;
+            }
+            return props.onSubmit(attachments, delivery);
+          }}
           onFollowUpSubmit={props.onFollowUpSubmit}
           canResume={props.canResume}
           onResume={props.onResume}
