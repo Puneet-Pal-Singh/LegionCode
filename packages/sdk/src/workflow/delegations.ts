@@ -5,7 +5,10 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
   readonly firstObservedAt: string;
   readonly lastObservedAt: string;
   readonly lastSequence: number;
-  readonly replies: readonly NonNullable<ObservedDelegation["reportedReply"]>[];
+  readonly replies: readonly (NonNullable<ObservedDelegation["reportedReply"]> & {
+    readonly childTurnId?: string;
+    readonly cloudTask?: string;
+  })[];
   readonly inspections?: readonly NonNullable<ObservedDelegation["inspection"]>[];
   readonly retiredChildTurnIds?: readonly string[];
   readonly attemptEnded?: boolean;
@@ -56,7 +59,8 @@ export function observeDelegation(
   // Providers can reuse an item ID across turns (native uses the worker ID).
   // Scope only the projected key, keeping the canonical payload intact.
   const reply = reportedReply && childTurnId
-    ? { ...reportedReply, id: JSON.stringify([childTurnId, reportedReply.id]) }
+    ? { ...reportedReply, childTurnId, cloudTask: data.cloudTask ?? previous?.cloudTask,
+        id: JSON.stringify([childTurnId, reportedReply.id]) }
     : reportedReply;
   const appendReply = reply && !replies.some(item => item.id === reply.id);
   const history = childTurnStarted ? [] : previous?.inspections ?? [];
@@ -68,7 +72,7 @@ export function observeDelegation(
   const report: WorkflowDelegation = {
     ...data,
     runAttemptId: event.runAttemptId,
-    firstObservedAt: previous?.firstObservedAt ?? event.createdAt,
+    firstObservedAt: childTurnStarted ? event.createdAt : previous?.firstObservedAt ?? event.createdAt,
     lastObservedAt: event.createdAt,
     lastSequence: event.sequence,
     status,
@@ -95,7 +99,7 @@ export function endDelegations(
   return reports?.map(report => {
     if (report.attemptEnded || (attemptOnly && report.runAttemptId !== event.runAttemptId)) return report;
     if (!unfinished(report.status)) return { ...report, attemptEnded: true };
-    return { ...report, status: "interrupted", parentEnded: true, attemptEnded: true,
+    return { ...report, cloudPreview: undefined, status: "interrupted", parentEnded: true, attemptEnded: true,
       inspections: closeInspections(report.inspections),
       lastObservedAt: event.createdAt, lastSequence: event.sequence };
   });

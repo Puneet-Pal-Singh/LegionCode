@@ -10,6 +10,10 @@ export function restrictedInspectionPath(value: string) {
     /^(?:[a-z]:|\/)|[\\\x00-\x1f\x7f]|(?:^|\/)\.\.(?:\/|$)/i.test(value);
 }
 
+export function sanitizeChildText(value: string) {
+  return value.split("\n").map(redactRow).join("\n");
+}
+
 function redactRow(row: string) {
   // Quoted keys and multi-value cookies can escape token-level substitution.
   if (/(?:authorization|cookie|credential|password|secret|token|(?:api|access)[_-]?key)["']?\s*[:=]|:\/\/[^\s/@]+:[^\s/@]+@/i.test(row)) {

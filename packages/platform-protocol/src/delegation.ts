@@ -22,6 +22,7 @@ export const ObservedDelegationSchema = z
     ]),
     // Public activity only. Never persist tool arguments, source or provider history here.
     cloudTask: z.string().trim().min(1).max(512).optional(),
+    cloudPreview: z.string().min(1).max(4096).optional(),
     inspection: z.object({
       id: z.string().min(1).max(160),
       tool: z.enum(["read_file", "list_files", "glob", "grep"]),
@@ -38,7 +39,9 @@ export const ObservedDelegationSchema = z
     reportedReasoningEffort: z.string().max(48).regex(/^[a-z0-9_-]+$/u).optional(),
   })
   .strict()
-  .refine(({ provider, childTurnId, childTurnStarted, status }) =>
+  .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection }) =>
+    (cloudPreview === undefined || (provider === "native" && childTurnId && cloudTask && status === "working" &&
+      !reportedReply && !inspection)) &&
     (provider !== "opencode" || (childTurnId === undefined && childTurnStarted === undefined)) &&
     (!childTurnStarted || (childTurnId !== undefined && status === "working")),
   "Invalid child turn evidence");
