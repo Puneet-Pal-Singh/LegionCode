@@ -19,9 +19,12 @@ export async function createDesktopWorktree(window: BrowserWindow, owner: string
   const operationId = randomBytes(16).toString("hex");
   const target = join(directory, "legioncode-worktree-" + operationId);
   check();
+  const checkout = request.purpose === "delegate"
+    ? "The subagent will use a new local branch legioncode/worktree-" + operationId + ". Review the task and send it in the new chat."
+    : "The new checkout starts with detached HEAD.";
   const answer = await dialog.showMessageBox(window, {
     message: "Create a worktree for " + basename(source) + "?",
-    detail: "Start from the current commit in " + source + ". Uncommitted edits stay in the original folder. The new checkout starts with detached HEAD.\n\n" + target,
+    detail: "Start from the current commit in " + source + ". Uncommitted edits stay in the original folder. " + checkout + "\n\n" + target,
     buttons: ["Create and open", "Cancel"], defaultId: 0, cancelId: 1,
   });
   if (answer.response !== 0) return null;
@@ -32,7 +35,7 @@ export async function createDesktopWorktree(window: BrowserWindow, owner: string
     const info = await pin.stat({ bigint: true });
     check();
     const result = await server.worktreeSource({ type: "worktree-source", mode: "create", workspaceId, grantedAt,
-      operationId, parent, device: String(info.dev), inode: String(info.ino) }, AbortSignal.timeout(60000));
+      purpose: request.purpose, operationId, parent, device: String(info.dev), inode: String(info.ino) }, AbortSignal.timeout(60000));
     check();
     const current = await lstat(parent, { bigint: true });
     if (result.status !== "created" || current.dev !== info.dev || current.ino !== info.ino ||
