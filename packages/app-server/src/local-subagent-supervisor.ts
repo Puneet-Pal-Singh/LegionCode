@@ -272,10 +272,12 @@ export function createSubagentSupervisor(options: Options) {
           if (!worker.active || !worker.channel.accepting) return { error: "Collect reports before sending a follow-up." };
           if (!message || worker.channel.inbox.length >= 4) return { error: "Message missing or queue full." };
           const delegationId = DelegationIdSchema.parse(id);
-          worker.channel.inbox.push(message);
-          await observe({
-            delegationId, providerChildId: delegationId, childTurnId: worker.turnId,
-            provider: "native", title: worker.name, reportedModel: null, status: "working", localMessageQueued: true,
+          worker.channel.inbox.push({
+            text: message,
+            applied: messagesApplied => observe({
+              delegationId, providerChildId: delegationId, childTurnId: worker.turnId,
+              provider: "native", title: worker.name, reportedModel: null, status: "working", messagesApplied,
+            }),
           });
           return { name: worker.name, queued: true };
         }

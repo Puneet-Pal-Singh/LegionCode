@@ -137,7 +137,7 @@ export interface NativeModelStepProgress {
 export interface LocalChildChannel {
   editor?: WorkerEditor;
   accepting: boolean;
-  inbox: string[];
+  inbox: { text: string; applied: (count: number) => Promise<void> }[];
   history?: readonly CoreMessage[];
 }
 
@@ -588,9 +588,10 @@ export class KernelAgenticProvider implements ProviderPort {
       await this.recordModelStepStarted(input);
       const finalRecovery = this.recoveryAttempt > 0;
       const channel = this.options.childChannel;
+      const updates = channel?.inbox.splice(0) ?? [];
       if (channel) {
         channel.accepting = !finalRecovery && this.execution.canRequestModel(this.spent + 1);
-        for (const message of channel.inbox.splice(0)) {
+        for (const { text: message } of updates) {
           this.messages.push({ role: "user", content: "Parent task update (same permissions and scope): " + message });
         }
       }
@@ -680,6 +681,9 @@ export class KernelAgenticProvider implements ProviderPort {
       await this.acknowledgeStagedThreadInputs(input);
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
       assertSignalNotAborted(input.signal);
+      // A channel is scoped to one admitted generation. Acknowledge the
+      // drained batch only after a model response, never on enqueue or retry.
+      if (updates.length) await updates[0]!.applied(updates.length);
       this.stepsExecuted += 1;
       await this.recordModelStepCompleted(input, finishReason, responseUsage);
       if (reachedModelOutputLimit(finishReason)) {

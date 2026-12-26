@@ -22,8 +22,6 @@ export const ObservedDelegationSchema = z
     ]),
     // Public activity only. Never persist tool arguments, source or provider history here.
     cloudTask: z.string().trim().min(1).max(512).optional(),
-    // Local queue acknowledgement. Membership and status still come from the graph.
-    localMessageQueued: z.literal(true).optional(),
     messagesApplied: z.number().int().min(1).max(4).optional(),
     cloudPreview: z.string().min(1).max(4096).optional(),
     inspection: z.object({
@@ -43,11 +41,9 @@ export const ObservedDelegationSchema = z
   })
   .strict()
   .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection, messagesApplied,
-    localMessageQueued, providerChildId, delegationId }) =>
-    (!localMessageQueued || (provider === "native" && providerChildId === delegationId &&
-      TurnIdSchema.safeParse(childTurnId).success && status === "working" && !childTurnStarted &&
-      !cloudTask && !cloudPreview && !inspection && !reportedReply && !messagesApplied)) &&
-    (messagesApplied === undefined || (provider === "native" && childTurnId && cloudTask && status === "working" &&
+    providerChildId, delegationId }) =>
+    (messagesApplied === undefined || (provider === "native" && childTurnId && status === "working" &&
+      (cloudTask || (providerChildId === delegationId && TurnIdSchema.safeParse(childTurnId).success)) &&
       !childTurnStarted && !reportedReply && !inspection && !cloudPreview)) &&
     (cloudPreview === undefined || (provider === "native" && childTurnId && cloudTask && status === "working" &&
       !reportedReply && !inspection)) &&

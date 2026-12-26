@@ -41,7 +41,7 @@ function assignmentActivity(assignments: readonly Member[], messages: Props["mes
     }
     for (const receipt of messages ?? []) {
       if (receipt.attempt === attempt && receipt.worker === task.worker?.id && receipt.turn === task.scope.turnId)
-        activity.push({ kind: "queued", at: receipt.at });
+        activity.push({ kind: "message", at: receipt.at, count: receipt.count });
     }
     const kind = task.executionEvidence;
     if (task.settledAt && (kind === "completed" || kind === "failed" || kind === "interrupted")) {
