@@ -35,7 +35,7 @@ export function ContextWindowIndicator({
         aria-label={
           percent === null
             ? "Context window usage unavailable"
-            : `Context window ${percent}% full`
+            : `Context window ${budget?.measurementSource === "estimate" ? "approximately " : ""}${percent}% full`
         }
         onClick={onOpenDetails}
         className={cn(

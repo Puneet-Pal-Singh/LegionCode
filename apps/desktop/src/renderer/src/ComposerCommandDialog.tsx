@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { selectReportedTokens } from "@legioncode/client-ui";
 import type { ContextBudgetSnapshot, UsageCostSnapshot } from "@legioncode/sdk";
 
 export type ComposerPanel = "goal" | "usage" | "feedback";
@@ -14,6 +15,7 @@ export function ComposerCommandDialog({ panel, goal, onSetGoal, budget, usage, o
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const reported = selectReportedTokens(usage);
   const [text, edit] = useState(panel === "goal" ? goal ?? "" : "");
   const [status, report] = useState("");
   useEffect(() => {
@@ -26,8 +28,14 @@ export function ComposerCommandDialog({ panel, goal, onSetGoal, budget, usage, o
       className="m-auto w-[min(28rem,92vw)] space-y-4 rounded-xl border border-white/10 bg-zinc-900 p-5 text-sm text-zinc-200 shadow-xl backdrop:bg-black/50">
       <h2 className="font-medium text-white">{headings[panel]}</h2>
       {panel === "usage" ? <>
-        {budget && <p>{budget.modelId} · {budget.tokensUsed.toLocaleString()} of {budget.contextWindowLimit.toLocaleString()} context tokens used</p>}
-        {usage && <p>{usage.inputTokens?.toLocaleString() ?? "—"} input · {usage.outputTokens?.toLocaleString() ?? "—"} output</p>}
+        {budget && <p>
+          {budget.modelId} · {budget.measurementSource === "estimate" && "Estimated "}
+          {budget.tokensUsed.toLocaleString()} of {budget.contextWindowLimit.toLocaleString()} context tokens used
+        </p>}
+        {usage && <p>
+          {reported.input == null ? "Input unavailable" : `${reported.input.toLocaleString()} input`} ·{" "}
+          {reported.output == null ? "Output unavailable" : `${reported.output.toLocaleString()} output`}
+        </p>}
         <p className="text-xs text-zinc-400">{!budget && !usage && "Send a message to see reported usage. "}
           Provider account quotas are unavailable in local chats.</p>
       </> : <>

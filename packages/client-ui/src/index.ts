@@ -92,6 +92,7 @@ export { ComposerWorkspaceBar, composerWorkspaceChipClass, type ComposerWorkspac
 export { ChatImageDropOverlay } from "./conversation/ChatImageDropOverlay.js";
 export { PermissionModeControl } from "./conversation/PermissionModeControl.js";
 export { ContextUsageRing } from "./conversation/context/ContextUsageRing.js";
+export { selectReportedTokens } from "./conversation/context/context-format.js";
 export { ContextDetailsPanel, type ContextSessionSnapshot } from "./conversation/context/ContextDetailsPanel.js";
 export * from "./conversation/fileMentions.js";
 

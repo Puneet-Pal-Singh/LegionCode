@@ -1,10 +1,10 @@
+import type { ContextBudgetSnapshot } from "@legioncode/sdk";
 import { formatCompactTokenCount, formatCost } from "./context-format.js";
 
-interface ContextWindowTooltipBudget {
-  tokensUsed: number;
-  effectiveInputBudget: number;
-  attachmentTokens: number | null;
-}
+type ContextWindowTooltipBudget = Pick<
+  ContextBudgetSnapshot,
+  "tokensUsed" | "effectiveInputBudget" | "attachmentTokens" | "measurementSource"
+>;
 
 interface ContextWindowTooltipUsage {
   cumulativeThreadCost: number | null;
@@ -28,7 +28,9 @@ export function ContextWindowTooltip({
 }: ContextWindowTooltipProps) {
   return (
     <div className="ui-surface-popover pointer-events-none absolute bottom-full left-1/2 z-50 mb-2 hidden w-64 -translate-x-1/2 p-3 text-center group-hover:block group-focus-within:block">
-      <div className="text-sm font-medium text-zinc-200">Context window</div>
+      <div className="text-sm font-medium text-zinc-200">
+        {budget?.measurementSource === "estimate" ? "Estimated context usage" : "Context window"}
+      </div>
       <div className="mt-1 text-xs text-zinc-400">
         {percent === null
           ? "Usage unavailable"
