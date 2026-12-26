@@ -259,7 +259,9 @@ export function createProtectedProviderGateway(
           if (!dispatchToken) throw invalidChildProviderRequest();
           dispatch = { ...lookup, dispatchToken };
         });
-        if (!dispatch) throw invalidChildProviderRequest();
+        // A successful HTTP exchange can still contain incomplete output.
+        // Leave the dispatched receipt unacknowledged unless synthesis finished.
+        if (!dispatch || result.finishReason !== "completed") throw invalidChildProviderRequest();
         const { raw: _raw, ...usage } = result.usage;
         const response = normalize(account({ ...request, messages: projected.messages }, { ...result, usage }), phase, identity);
         const responseJson = JSON.stringify(response);
