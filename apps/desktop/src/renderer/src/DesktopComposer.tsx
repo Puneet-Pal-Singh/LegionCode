@@ -65,7 +65,7 @@ export interface DesktopComposerProps {
   layout?: "hero" | "docked";
   isHidden?: boolean;
   showNativeRoute?: boolean;
-  canLaunchPair?: boolean;
+  pairUnavailable?: string;
   recoveredPrompt?: { clientRequestId: string; prompt: string; imageIds: readonly string[] } | null;
   viewActive?: boolean;
   submissionUnavailableReason?: string;
@@ -132,7 +132,7 @@ function ThreadComposer({
   layout,
   isHidden = false,
   showNativeRoute = true,
-  canLaunchPair = false,
+  pairUnavailable,
   recoveredPrompt,
   viewActive = true,
   submissionUnavailableReason,
@@ -343,14 +343,16 @@ function ThreadComposer({
     Boolean(requestedReasoning && selectedEffort === undefined);
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
   const pair = localChoice && childChatRequest(input);
-  const devicePair = pair && canLaunchPair && showNativeRoute && selectedAgent?.openTerminal &&
+  const devicePair = pair && threadId && !pairUnavailable && showNativeRoute && selectedAgent?.openTerminal &&
     ["codex", "claude", "opencode"].includes(localChoice.harnessId) && !attached?.length &&
     !imageDraft?.attachments.length && !browserDraft?.entries.length && !contextAction && !goal ? localChoice : undefined;
   const canReviewHandoff = Boolean(!pair && localChoice && selectedAgent?.openTerminal && !configurationLocked &&
     workspaceId && grantedAt && viewActive && !isHidden && !submitting);
   const localExecutionNotice = pair
     ? devicePair ? `Local uses ${selectedAgent?.label} in read-only mode. Only the Cloud assignment goes to LegionCode Cloud.`
-      : "Choose a linked project and supported CLI. Remove attachments and goals before starting chats."
+      : pairUnavailable ?? submissionUnavailableReason ?? (!threadId ? "Open a local project chat first."
+        : !selectedAgent?.openTerminal || !["codex", "claude", "opencode"].includes(localChoice.harnessId)
+          ? "Choose an installed CLI with noninteractive support." : "Remove attachments and goals before starting chats.")
     : localChoice && cloudReview && workers.review
     ? "Cloud workers use your hosted model. Your selected CLI stays local."
     : localChoice

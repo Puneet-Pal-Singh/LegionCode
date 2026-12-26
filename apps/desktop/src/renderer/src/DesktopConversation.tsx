@@ -494,7 +494,9 @@ function SelectedConversation({
               layout={layout}
               isHidden={!active || composerHidden}
               viewActive={active}
-              canLaunchPair={!!cloud?.workspaceId && !thread.parentThreadId && !sideMove && !!localPeer}
+              pairUnavailable={thread.parentThreadId || sideMove ? "Start chats from an independent project chat."
+                : !localPeer ? "Reconnect the local workspace to start chats."
+                : !cloud?.workspaceId ? "Link this project to a single Cloud workspace to start chats." : undefined}
               showNativeRoute={agent.state === "ready" && !selectedHarness}
               deliveryPending={conversation.deliveryPending}
               recoveredPrompt={conversation.recoveredPrompt}
