@@ -1,3 +1,4 @@
+import { DesktopLocalDelegation, type LocalDelegationControls } from "./DesktopLocalDelegation";
 import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
@@ -44,6 +45,7 @@ export type DesktopExecutionAvailability =
   | { available: false; reason: string };
 
 interface Props {
+  delegation?: LocalDelegationControls;
   active?: boolean;
   onThreadsChanged?: () => void;
   openSideChat?: OpenSideChat;
@@ -133,7 +135,7 @@ function ConversationPair(props: Props) {
               The original stays queued until this chat accepts your message. It may start there first.
             </p>
           )}
-          <SelectedConversation {...props} sideMove={side.source ? { source: side.source, setMoving } : undefined} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
+          <SelectedConversation {...props} sideMove={side.source ? { source: side.source, setMoving } : undefined} delegation={undefined} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
             draftHandoff={side.handoff} browserDraft={undefined}
             onPlacementChange={undefined} onProjectClick={undefined} onReviewTurn={undefined}
             onLatestReviewTurn={undefined} onAdmissionConfirmed={onAdmitted} />
@@ -144,6 +146,7 @@ function ConversationPair(props: Props) {
 }
 
 function SelectedConversation({
+  delegation,
   active = true,
   openSideChat,
   sideMove,
@@ -416,6 +419,8 @@ function SelectedConversation({
             <QuestionDock client={client} projection={projection}
               onStop={conversation.canStop ? conversation.stop : undefined}
               canRespond={() => active && !conversation.interrupting && !conversation.hasNewerPages} />}
+          {delegation && active && <DesktopLocalDelegation controls={delegation} thread={thread}
+            draft={draft.value} disabled={workspaceControlsReason ?? (imageDraft.isReading ? "Wait for attachments." : undefined)} />}
           <div hidden={composerHidden}>
             {showAgentSelection && !draft.value.harnessChoice && (
               <DesktopAgentPicker

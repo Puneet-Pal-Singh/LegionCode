@@ -13,7 +13,7 @@ import { LocalWorkspaceWriterLeaseError, type LocalWorkspaceWriterLeaseOwner } f
 // This request is private to the supervised Main port. The renderer supplies
 // only a grant identity. Main owns the approved location and operation nonce.
 export const CreateWorktree = z.object({
-  type: z.literal("worktree-source"), mode: z.literal("create"),
+  type: z.literal("worktree-source"), mode: z.literal("create"), purpose: z.literal("delegate").optional(),
   workspaceId: WorkspaceIdSchema, grantedAt: LocalWorkspaceGrantSchema.shape.grantedAt,
   parent: z.string().startsWith("/").max(3700), device: z.string().regex(/^\d+$/),
   inode: z.string().regex(/^\d+$/), operationId: z.string().regex(/^[a-f0-9]{32}$/),
@@ -162,7 +162,7 @@ export async function createManagedWorktree(binding: LocalWorkspaceExecutionBind
         });
         try {
           await git.createWorktree({ workspaceRoot: source, destinationRoot: target, baseCommitSha: operation.baseCommitSha,
-            branchName: "legioncode/worktree-" + operationId, detached: true });
+            branchName: "legioncode/worktree-" + operationId, detached: request.purpose !== "delegate" });
           await assertCurrent();
           await rename(pending, join(parent, "." + operationId + ".json"));
           return { result: true, resourcesClosed: true };
