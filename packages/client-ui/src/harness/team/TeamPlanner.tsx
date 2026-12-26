@@ -232,7 +232,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
       {!canSendChat || !chatLead || changing ? <p className="text-amber-300">Choose an available chat model before sending.</p> : <>
         <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
           <span>Run {chatLead.modelId} once and share the completed reply or saved patch and selected history with these cloud reviewers{synthesis ? " and the final answer model" : ""}.</span></label>
-        <p className="text-zinc-400">Keep this chat open until reviews begin.</p>
+        <p className="text-zinc-400">Once the team appears in chat, reviews can continue in the cloud while you’re away.</p>
       </>}
     </> : <p className="text-zinc-400">{proposal ? "The lead drafts a proposal. Reviewers receive that same proposal." :
       "Each reviewer receives this request and the selected history."} Cloud agents here only return text.</p>}

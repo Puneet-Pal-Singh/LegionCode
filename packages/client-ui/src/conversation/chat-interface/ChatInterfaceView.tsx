@@ -190,7 +190,7 @@ export const ChatInterfaceView = forwardRef<
             projectUnavailableReason={props.projectUnavailableReason}
             showProjectChip={props.showProjectChip}
           >
-            <TeamActivity {...props} />
+            <TeamActivity />
             <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("hero")}</HandoffHistory.Provider>
           </HeroComposer>
         ) : (
@@ -249,7 +249,7 @@ export const ChatInterfaceView = forwardRef<
             {!props.showSessionPlaceholder || props.chatEntries.length > 0 ? (
               <Transcript {...props} />
             ) : null}
-            <TeamActivity {...props} />
+            <TeamActivity />
           </div>
         )}
       </div>
