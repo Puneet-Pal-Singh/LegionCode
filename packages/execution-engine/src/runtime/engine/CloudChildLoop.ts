@@ -1,3 +1,4 @@
+import { sanitizeChildText } from "./CloudChildWindow.js";
 import type { ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import type { NativeAssignment } from "../tools/NativeAgentTool.js";
@@ -99,6 +100,26 @@ export const inspectionPrompt = [
   "Return concise findings with file references, distinguishing facts from uncertainty and missing evidence.",
 ].join(" ");
 
+// Keep partial tokens out of the event log. Bound both payload and write
+// frequency independently of the provider's chunk size.
+function previewSink(publish: (value: string) => Promise<void>) {
+  let buffer = "";
+  let sent = 0;
+  let next = 0;
+  return async (delta: string) => {
+    if (buffer.length >= 4096) return;
+    buffer += delta.slice(0, 4096 - buffer.length);
+    if (buffer.length - sent < 96 || performance.now() < next) return;
+    const boundary = Math.max(buffer.lastIndexOf(" "), buffer.lastIndexOf("\n"));
+    if (boundary - sent < 64) return;
+    const preview = sanitizeChildText(buffer.slice(0, boundary)).trim();
+    if (!preview) return;
+    sent = boundary;
+    next = performance.now() + 400;
+    await publish(preview.slice(0, 4096).replace(/[\uD800-\uDBFF]$/u, ""));
+  };
+}
+
 export async function inspectIndependently(
   controls: CloudChildControls, child: ObservedDelegation, task: NativeAssignment,
   base: Pick<LLMTextRequest, "context" | "signal" | "maxOutputTokens">,
@@ -125,7 +146,12 @@ export async function inspectIndependently(
       signal.throwIfAborted();
       if (step || controls.generation) controls.countStep();
       response = await generate({
-        ...request, onTransport: original => controls.reserve.track(task, original),
+        ...request,
+        onVisibleDelta: child.childTurnId ? previewSink(async cloudPreview => {
+          signal.throwIfAborted();
+          await observe({ ...child, cloudPreview });
+        }) : undefined,
+        onTransport: original => controls.reserve.track(task, original),
       });
     } finally {
       controls.reserve.release(task);
@@ -133,7 +159,10 @@ export async function inspectIndependently(
     signal.throwIfAborted();
     const calls = response.toolCalls;
     if (!calls?.length) {
-      if (controls.inbox?.length && !final) continue;
+      if (controls.inbox?.length && !final) {
+        await observe(child);
+        continue;
+      }
       controls.sealed = true;
       return response;
     }

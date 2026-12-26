@@ -1,5 +1,5 @@
 import { inspectIndependently, inspectionPrompt, type CloudChildControls } from "./CloudChildLoop.js";
-import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
+import { sanitizeChildText } from "./CloudChildWindow.js";
 import {
   DelegationIdSchema,
   observedDelegationIdentityInput,
@@ -98,7 +98,7 @@ function visibleReply(response: LLMTextResponse, id: string) {
   if (response.toolCalls?.length || response.finishReason === "error" ||
       response.finishReason === "content-filter" || response.finishReason === "tool-calls" ||
       response.finishReason === "tool_use") return;
-  const text = sanitizeRuntimeEventText(projectVisibleTranscriptText(response.parts));
+  const text = sanitizeChildText(projectVisibleTranscriptText(response.parts));
   if (!text) return;
   const limit = 4096;
   return {
@@ -117,7 +117,7 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
   const handle = { name: task.name, agent_id: child.delegationId };
   const signal = batch.cloud ? AbortSignal.any([parent, controller.signal]) : parent;
   if (batch.cloud) {
-    child.cloudTask = sanitizeRuntimeEventText(task.task).slice(0, 512).replace(/[\uD800-\uDBFF]$/u, "");
+    child.cloudTask = sanitizeChildText(task.task).slice(0, 512).replace(/[\uD800-\uDBFF]$/u, "");
     const effort = batch.route.reasoningEffort;
     if (effort && /^[a-z0-9_-]{1,48}$/u.test(effort)) child.reportedReasoningEffort = effort;
   }
