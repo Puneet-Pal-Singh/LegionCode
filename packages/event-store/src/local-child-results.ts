@@ -113,7 +113,8 @@ export class LocalChildResults {
    * the original handle but must never start a second provider operation. */
   admitChild(scope: RootInput, parentToolCallId: ToolCallId, delegationId: LocalChildResultBinding["delegationId"],
     thread: Parameters<LocalTurnAdmissions["createChildWithin"]>[0],
-    candidate: Parameters<LocalTurnAdmissions["createChildWithin"]>[1]): BindingReceipt {
+    candidate: Parameters<LocalTurnAdmissions["createChildWithin"]>[1],
+    worker?: LocalChildResultBinding["worker"]): BindingReceipt {
     const { root, rootEpoch } = RootInputSchema.parse(scope);
     return this.write(() => {
       this.requireRoot(scope);
@@ -131,7 +132,8 @@ export class LocalChildResults {
       if (!newlyAdmitted) throw conflict("Child admission already exists without this binding");
       const child = { userId: admission.run.userId, workspaceId: admission.run.workspaceId, threadId: admission.run.threadId,
         runId: admission.run.id, turnId: admission.turn.id, runAttemptId: admission.runAttemptId };
-      return this.bindWithin({ root, rootEpoch, parent: root, child, parentToolCallId, delegationId });
+      return this.bindWithin({ root, rootEpoch, parent: root, child, parentToolCallId, delegationId,
+        ...(worker ? { worker } : {}) });
     });
   }
 
@@ -177,13 +179,22 @@ export class LocalChildResults {
       (json_extract(CASE WHEN json_valid(value) THEN value END,'$.delegationId')=?
         OR json_extract(CASE WHEN json_valid(value) THEN value END,'$.parent.turnId')=?)`)
       .iterate(BINDING_PREFIX.length, BINDING_PREFIX, candidate.delegationId, parent.turnId) as Iterable<StoredValue>;
+    let generation = 0;
     for (const row of siblings) {
       const sibling = LocalChildResultBindingSchema.parse(JSON.parse(row.value));
+      if (candidate.worker && sibling.worker?.id === candidate.worker.id) {
+        if (candidate.worker.role !== sibling.worker.role || !isTerminal(this.latest(sibling.child)))
+          throw conflict("Worker continuation requires a settled task with the same role");
+        generation = Math.max(generation, sibling.worker.generation);
+      }
       if (sibling.delegationId === candidate.delegationId ||
           (same(sibling.parent, parent) && sibling.parentToolCallId === candidate.parentToolCallId) ||
           !same(sibling.root, root) || sibling.rootEpoch !== candidate.rootEpoch)
         throw conflict("Delegation, spawn call or root epoch conflicts with existing binding");
     }
+    if (candidate.worker && (candidate.worker.generation !== generation + 1 ||
+        (!generation && candidate.worker.id !== candidate.delegationId)))
+      throw conflict("Worker generation does not follow its original task");
     this.database.prepare("INSERT INTO metadata(key,value) VALUES (?,?)").run(key, JSON.stringify(candidate));
     this.graph.attach(root.turnId, child, childAdmission.run.workerId);
     return { status: "registered", binding: candidate };

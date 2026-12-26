@@ -1,10 +1,17 @@
-import { ArtifactIdSchema, DelegationIdSchema, EventIdSchema, ToolCallIdSchema } from "@repo/platform-protocol";
+import { LocalSubagentAssignmentSchema, ArtifactIdSchema, DelegationIdSchema, EventIdSchema, ToolCallIdSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 import { LocalTurnArtifactScopeSchema } from "./local-turn-artifact-scope.js";
 
 export const LocalChildResultRootEpochSchema = z.string().min(1).max(128);
 const LocalChildResultBindingScopeSchema = z.object({
   delegationId: DelegationIdSchema,
+  // Stable presentation identity only. A turn always has its own binding,
+  // delegated scope, wait receipt and transcript authorization.
+  worker: z.object({
+    id: DelegationIdSchema,
+    role: LocalSubagentAssignmentSchema.shape.role,
+    generation: z.number().int().positive().safe(),
+  }).strict().optional(),
   root: LocalTurnArtifactScopeSchema,
   parent: LocalTurnArtifactScopeSchema,
   child: LocalTurnArtifactScopeSchema,

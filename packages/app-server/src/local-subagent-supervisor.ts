@@ -19,6 +19,7 @@ import { createChildWorkspace } from "./local-subagent-workspace.js";
 import type { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 
 type Worker = {
+  generation: number;
   name: string;
   role: LocalSubagentAssignment["role"];
   turnId: TurnId;
@@ -146,10 +147,15 @@ export function createSubagentSupervisor(options: Options) {
       clientRequestId: callId, workerId: admission.run.workerId, permissionProfileId: admission.run.permissionProfileId,
       providerId: admission.run.providerId, modelId: admission.run.modelId,
     }, "plan");
-    const receipt = results.admitChild(scope, callId, DelegationIdSchema.parse(`dlg_${randomUUID()}`), thread, child);
+    const delegationId = DelegationIdSchema.parse(`dlg_${randomUUID()}`);
+    const generation = (previous?.generation ?? 0) + 1;
+    const receipt = results.admitChild(scope, callId, delegationId, thread, child, {
+      id: DelegationIdSchema.parse(resume ?? delegationId), role, generation,
+    });
     const agentId = resume ?? receipt.binding.delegationId;
     if (receipt.status === "registered") {
       const worker: Worker = {
+        generation,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
         channel: { editor, accepting: true, inbox: [], history: previous?.channel.history },
       };
