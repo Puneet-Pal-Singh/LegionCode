@@ -157,7 +157,10 @@ export function createNativeGitBinding(
           );
         const args =
           readOnly && input.args[0] === "diff"
-            ? ["diff", "--no-textconv", "--no-ext-diff", ...input.args.slice(1)]
+            ? [
+                "-c", "diff.suppressBlankEmpty=false",
+                "diff", "--no-textconv", "--no-ext-diff", ...input.args.slice(1),
+              ]
             : scopedStatus ? input.args.slice(1) : input.args;
         const settling = input.settling === true;
         const signal = readOnly

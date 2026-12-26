@@ -73,10 +73,13 @@ import {
   validateWorkspaceRoot,
 } from "./validation.js";
 
-const GIT_DIFF_ARGS = [
+const LIVE_DIFF_ARGS = [
   "diff",
   "--no-ext-diff",
-  "--find-renames",
+  "--no-textconv",
+  "--no-color",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
 ] as const;
 const GIT_COMMIT_MESSAGE_PATTERN = /[\0\r\n]/u;
 const BRANCH_PATHSPEC_MISSING_PATTERN =
@@ -162,7 +165,13 @@ export class DefaultGitService {
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths =
       input.paths.length > 0 ? validateExplicitRepoPaths(input.paths) : [];
-    const args: string[] = [...GIT_DIFF_ARGS, input.context === "compact" ? "--unified=3" : "--unified=999999"];
+    const args: string[] = [
+      ...LIVE_DIFF_ARGS,
+      "--find-renames",
+      ...(input.context === "compact"
+        ? ["--unified=3", "--inter-hunk-context=0"]
+        : ["--unified=999999"]),
+    ];
     if (input.baseCommit) {
       if (input.staged || !GIT_OBJECT_ID_PATTERN.test(input.baseCommit)) {
         throw new GitServiceError("malformed_status_output", "Invalid comparison commit");
@@ -175,6 +184,8 @@ export class DefaultGitService {
       args.push("--", ...paths);
     }
     const result = await this.executor.execute({
+      literalPathspecs: true,
+      preserveBlankContext: true,
       runId,
       cwd: workspaceRoot,
       args,
@@ -203,11 +214,11 @@ export class DefaultGitService {
     const paths = validateExplicitRepoPaths(input.paths);
     const counts = new Map<string, Omit<GitFileLineCount, "path">>();
     await this.mergeNumstat(workspaceRoot, runId, counts, [
-      "diff",
+      ...LIVE_DIFF_ARGS,
       "--numstat",
     ]);
     await this.mergeNumstat(workspaceRoot, runId, counts, [
-      "diff",
+      ...LIVE_DIFF_ARGS,
       "--cached",
       "--numstat",
     ]);
@@ -215,7 +226,8 @@ export class DefaultGitService {
       if (counts.has(path)) {
         continue;
       }
-      const lineCount = await this.countUntrackedLines(input.workspace, path);
+      const stat = await this.readUntrackedDiff(input.workspace, path, "--numstat");
+      const lineCount = stat === null ? null : readFirstNumstatAddition(stat);
       if (lineCount !== null) {
         counts.set(path, { additions: lineCount, deletions: 0 });
       }
@@ -230,32 +242,8 @@ export class DefaultGitService {
     input: GitUntrackedFileInput,
   ): Promise<GitUntrackedFileDiffResult | null> {
     const path = validateRepoRelativePath(input.path);
-    const result = await this.executeReadGit(input.workspace, [
-      "ls-files",
-      "--others",
-      "--exclude-standard",
-      "--",
-      path,
-    ]);
-    if (result.exitCode !== 0 || !hasExactPath(result.stdout, path)) {
-      return null;
-    }
-    const diffResult = await this.executeReadGit(input.workspace, [
-      "diff",
-      "--binary",
-      "--no-index",
-      "--",
-      "/dev/null",
-      path,
-    ]);
-    if (diffResult.exitCode !== 0 && diffResult.exitCode !== 1) {
-      throw createGitCommandFailedError(
-        ["diff", "--binary", "--no-index", "--", "/dev/null", path],
-        diffResult.exitCode,
-        getCommandErrorText(diffResult),
-      );
-    }
-    return { path, patch: diffResult.stdout };
+    const patch = await this.readUntrackedDiff(input.workspace, path, "--binary");
+    return patch === null ? null : { path, patch };
   }
 
   async getRepoIdentity(input: GitRepoIdentityInput): Promise<string | null> {
@@ -583,9 +571,7 @@ export class DefaultGitService {
     const runId = RunIdSchema.parse(input.workspace.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths = validateExplicitRepoPaths(input.paths);
-    const args = revision
-      ? [command, revision, "--", ...paths]
-      : [command, "--", ...paths];
+    const args = ["--literal-pathspecs", command, ...(revision ? [revision] : []), "--", ...paths];
     const result = await this.executor.execute({
       runId,
       cwd: workspaceRoot,
@@ -622,32 +608,32 @@ export class DefaultGitService {
     }
   }
 
-  private async countUntrackedLines(
-    workspace: GitFileLineCountsInput["workspace"],
+  private async readUntrackedDiff(
+    workspace: GitReadFilesystemContext,
     path: string,
-  ): Promise<number | null> {
-    const result = await this.executeReadGit(workspace, [
-      "ls-files",
-      "--others",
-      "--exclude-standard",
-      "--",
-      path,
-    ]);
-    if (result.exitCode !== 0 || !hasExactPath(result.stdout, path)) {
-      return null;
+    format: "--binary" | "--numstat",
+  ): Promise<string | null> {
+    const args = ["ls-files", "-z", "--others", "--exclude-standard", "--", path];
+    const result = await this.executor.execute({
+      runId: readRunId(workspace.runId),
+      cwd: validateWorkspaceRoot(workspace.filesystemRoot),
+      literalPathspecs: true,
+      args,
+      timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
+    });
+    if (result.exitCode !== 0) {
+      throw createGitCommandFailedError(args, result.exitCode, getCommandErrorText(result));
     }
-    const countResult = await this.executeReadGit(workspace, [
-      "diff",
-      "--no-index",
-      "--numstat",
-      "--",
-      "/dev/null",
-      path,
-    ]);
-    if (countResult.exitCode !== 0 && countResult.exitCode !== 1) {
-      return null;
+    if (result.stdout !== path + "\0") return null;
+
+    // --no-index takes file operands, but a lone dash still denotes stdin.
+    const file = path === "-" ? "./-" : path;
+    const diffArgs = [...LIVE_DIFF_ARGS, format, "--no-index", "--", "/dev/null", file];
+    const diff = await this.executeReadGit(workspace, diffArgs);
+    if (diff.exitCode !== 0 && diff.exitCode !== 1) {
+      throw createGitCommandFailedError(diffArgs, diff.exitCode, getCommandErrorText(diff));
     }
-    return readFirstNumstatAddition(countResult.stdout);
+    return diff.stdout;
   }
 
   private async captureTrackedPatch(
@@ -911,10 +897,6 @@ function readFirstNumstatAddition(stdout: string): number | null {
     .map((line) => parseNumstatLine(line))
     .find((entry) => entry !== null);
   return firstEntry?.additions ?? null;
-}
-
-function hasExactPath(stdout: string, path: string): boolean {
-  return stdout.split("\n").some((candidate) => candidate.trim() === path);
 }
 
 function shouldKeepPatchPath(
