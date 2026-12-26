@@ -21,7 +21,7 @@ import {
   runWithNativeCancellationPolling,
 } from "./NativeRunCancellation.js";
 
-interface Batch {
+export interface Batch {
   cloud?: CloudChildControls;
   tasks: NativeAssignment[];
   attempt: ProviderCallInput["runAttemptId"];
@@ -79,7 +79,7 @@ export function estimateAgentBatch(
   };
 }
 
-async function identify(batch: Batch, name: string, index: number): Promise<ObservedDelegation> {
+export async function identify(batch: Batch, name: string, index: number): Promise<ObservedDelegation> {
   const providerChildId = `${batch.callId}:${index + 1}`;
   const identity = observedDelegationIdentityInput("native", batch.attempt, providerChildId);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
@@ -108,9 +108,13 @@ function visibleReply(response: LLMTextResponse, id: string) {
   };
 }
 
-async function runChild(batch: Batch, task: NativeAssignment, index: number, parent: AbortSignal): Promise<JsonRecord> {
-  const child = await identify(batch, task.name, index);
-  const controller = new AbortController();
+export async function runChild(batch: Batch, task: NativeAssignment, index: number, parent: AbortSignal,
+  worker?: { identity: ObservedDelegation; controller: AbortController }): Promise<JsonRecord> {
+  const child = worker ? { ...worker.identity } : await identify(batch, task.name, index);
+  const controller = worker?.controller ?? new AbortController();
+  const generation = batch.cloud?.generation;
+  const receipt = generation ? child.delegationId + "_" + generation : child.delegationId;
+  const handle = { name: task.name, agent_id: child.delegationId };
   const signal = batch.cloud ? AbortSignal.any([parent, controller.signal]) : parent;
   if (batch.cloud) {
     child.cloudTask = sanitizeRuntimeEventText(task.task).slice(0, 512).replace(/[\uD800-\uDBFF]$/u, "");
@@ -134,18 +138,20 @@ async function runChild(batch: Batch, task: NativeAssignment, index: number, par
       return response;
     };
     assertSignalNotAborted(signal);
-    await observe(child);
+    const start = generation ? { ...child, childTurnId: receipt, childTurnStarted: true } : child;
+    await observe(start);
+    if (generation) Object.assign(child, { childTurnId: receipt });
     const request = {
       ...batch.route, signal, ...childRequest(task, batch.maxOutputTokens),
       context: { ...batch.route.context,
-        idempotencyKey: `runtime-kernel-native:child:${child.delegationId}` },
+        idempotencyKey: `runtime-kernel-native:child:${receipt}` },
     };
     const response = batch.cloud
       ? await inspectIndependently(batch.cloud, child, task, request, signal, observe, generate)
       : await generate(request);
     await assertNativeRunNotCancelled(batch.isRunCancelled);
     assertSignalNotAborted(signal);
-    reply = visibleReply(response, child.delegationId);
+    reply = visibleReply(response, receipt);
   } catch (error) {
     if (fatal) throw error;
     const status = signal.aborted || error instanceof NativeRunCancelledError ? "interrupted" : "failed";
@@ -153,16 +159,17 @@ async function runChild(batch: Batch, task: NativeAssignment, index: number, par
     if (error instanceof LLMUnusableResponseError && error.usage) await batch.account(error.usage);
     if (parent.aborted || (status === "interrupted" && !controller.signal.aborted) ||
         error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError) throw error;
-    return { name: task.name, status };
+    return { ...handle, status };
   } finally {
     unregister?.();
   }
   if (!reply) {
     await batch.observe({ ...child, status: "failed" });
-    return { name: task.name, status: "failed" };
+    return { ...handle, status: "failed" };
   }
   await batch.observe({ ...child, status: "completed", reportedReply: reply });
-  return { name: task.name, status: "completed", reply: reply.text, truncated: reply.truncated };
+  batch.cloud?.history?.push({ role: "assistant", content: reply.text });
+  return { ...handle, status: "completed", reply: reply.text, truncated: reply.truncated };
 }
 
 export async function runNativeAgentBatch(batch: Batch) {
