@@ -208,7 +208,8 @@ function Child({ panel, child, team, run, blocked, expanded }: RunProps & { pane
         <Square size={10} /> Stop</button>}
     </div>
     {child.state === "failed" && !isWorking(run) &&
-        (!run.sourceStatus || run.sourceStatus === "ready") &&
+        (!run.sourceTurnId || (run.sourceAttempt && run.sourceStatus === "ready")) &&
+        (run.retryReceipts?.length ?? 0) < 64 &&
         (child.role === "reviewer" || (child.role === "synthesis" && canSynthesizeTeam(run))) &&
         <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-[var(--lc-color-text-secondary)]">
           <button type="button" className={action} disabled={blocked} onClick={() => void team.command({

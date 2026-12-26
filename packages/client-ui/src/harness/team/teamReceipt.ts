@@ -8,9 +8,11 @@ export function matchesTeamReceipt(command: HarnessTeamCommand, run: HarnessTeam
     const selected = run.children.filter(child => !command.childId || child.id === command.childId);
     return selected.length > 0 && selected.every(child => child.state !== "running" && child.state !== "queued");
   }
-  if (command.type === "retry") return run.children.some(child => child.id === command.childId);
+  if (command.type === "retry") return !!run.retryReceipts?.some(receipt =>
+    receipt.commandId === command.commandId && receipt.childId === command.childId);
   if (run.prompt !== command.prompt || run.sourceTurnId !== command.sourceTurnId ||
-      (command.sourceAttempt && !run.sourceStatus) ||
+      command.sourceAttempt?.threadId !== run.sourceAttempt?.threadId ||
+      command.sourceAttempt?.runAttemptId !== run.sourceAttempt?.runAttemptId ||
       run.replyTo?.runId !== command.replyTo?.runId || run.replyTo?.childId !== command.replyTo?.childId) return false;
   const targets: { role: "lead" | "reviewer" | "synthesis"; target: HarnessTeamTarget }[] = [];
   if (command.lead) targets.push({ role: "lead", target: command.lead });
