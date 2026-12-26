@@ -299,7 +299,7 @@ function turnAuthFailureDetails(method: string, statusCode: number) {
       retryable: statusCode >= 500 || statusCode === 408 || statusCode === 429,
     };
   }
-  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/approval" || method === "turn/userInput" || method === "turn/permissions" || method === "turn/compact" || method === "turn/interrupt") {
+  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/approval" || method === "turn/userInput" || method === "turn/interruptSubagent" || method === "turn/permissions" || method === "turn/compact" || method === "turn/interrupt") {
     return {
       statusCode,
       operationCode: "API_ERROR",

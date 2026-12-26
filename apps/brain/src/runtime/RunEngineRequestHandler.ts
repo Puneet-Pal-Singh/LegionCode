@@ -29,6 +29,7 @@ import {
   TurnScopeBootstrapRequestSchema,
   TurnScopeBootstrapSchema,
   TurnIdSchema,
+  InterruptSubagentParamsSchema,
   TurnPermissionsParamsSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
@@ -231,7 +232,7 @@ export class RunEngineRequestHandler {
   private readonly interruptRegistry: RunInterruptRegistry;
   private readonly approvalResolutionRegistry: RunApprovalResolutionRegistry;
   private readonly userInputResponses = new UserInputResponses();
-  private readonly permissionOwners = new Map<TurnId, RuntimeKernelNativeRunner>();
+  private readonly nativeTurnOwners = new Map<TurnId, RuntimeKernelNativeRunner>();
   private readonly contextCompactionRegistry: RunContextCompactionRegistry;
   private readonly threadInputRegistry: RunThreadInputRegistry;
   private turnToRunMapLoaded = false;
@@ -641,6 +642,26 @@ export class RunEngineRequestHandler {
     });
   }
 
+  async handleInterruptSubagentRequest(request: Request): Promise<Response> {
+    let payload: z.infer<typeof InterruptSubagentParamsSchema>;
+    try {
+      payload = InterruptSubagentParamsSchema.parse(await parseRequestBody(request, "interrupt-subagent"));
+    } catch {
+      return runEngineErrorResponse(request, this.env, "Invalid subagent interruption request", 400);
+    }
+    await this.ensureTurnToRunMapLoaded();
+    const identity = this.turnRuntimeIdentities.get(payload.turnId);
+    if (!identity || !payload.sessionId || !sameTurnRuntimeIdentity(
+      { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
+      { ...payload, sessionId: payload.sessionId },
+    )) {
+      return runEngineErrorResponse(request, this.env, "Turn identity mismatch", 409);
+    }
+    const accepted = this.nativeTurnOwners.get(payload.turnId)?.interruptChild(payload.turnId, payload.delegationId);
+    return accepted ? runEngineJsonResponse(request, this.env, { accepted })
+      : runEngineErrorResponse(request, this.env, "This subagent is no longer active.", 409);
+  }
+
   async handleTurnPermissionsRequest(request: Request): Promise<Response> {
     let payload: z.infer<typeof TurnPermissionsParamsSchema>;
     try {
@@ -656,7 +677,7 @@ export class RunEngineRequestHandler {
     )) {
       return runEngineErrorResponse(request, this.env, "Turn identity mismatch", 409);
     }
-    const state = this.permissionOwners.get(payload.turnId)?.turnPermissions(payload.turnId, payload.change);
+    const state = this.nativeTurnOwners.get(payload.turnId)?.turnPermissions(payload.turnId, payload.change);
     return state ? runEngineJsonResponse(request, this.env, state)
       : runEngineErrorResponse(request, this.env, "Refresh the current turn permissions.", 409);
   }
@@ -1608,7 +1629,7 @@ export class RunEngineRequestHandler {
               );
             },
           );
-          this.permissionOwners.set(turnId, runtimeRunner);
+          this.nativeTurnOwners.set(turnId, runtimeRunner);
           this.contextCompactionRegistry.register(turnId, async () => {
             await runtimeRunner.compact(turnId);
           });
@@ -1790,7 +1811,7 @@ export class RunEngineRequestHandler {
             this.interruptRegistry.unregister(turnId);
             this.approvalResolutionRegistry.unregister(turnId);
             this.userInputResponses.unregister(turnId);
-            this.permissionOwners.delete(turnId);
+            this.nativeTurnOwners.delete(turnId);
             this.contextCompactionRegistry.unregister(turnId);
             this.threadInputRegistry.unregister(turnId);
           }

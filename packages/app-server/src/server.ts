@@ -35,6 +35,8 @@ import type {
   TurnAdmission,
   ChatRequestBody,
   HostedChatSubmissionResult,
+  InterruptSubagentParams,
+  InterruptSubagentResult,
   TurnPermissionsParams,
   CompactTurnRequest,
   TurnPermissionsResult,
@@ -196,6 +198,7 @@ export type AppServerComposition = {
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
     submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
     turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
+    interruptSubagent(params: InterruptSubagentParams): Promise<InterruptSubagentResult>;
     compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
   };
   hostedEditArtifactReadsService?: {
@@ -606,6 +609,11 @@ async function dispatch(
       const service = local ? composition.localTurnService : composition.hostedLifecycleOperationsService;
       if (!service || local !== (request.params.sessionId === undefined)) throw new Error("unsupported");
       return service.turnPermissions(request.params);
+    }
+    case "turn/interruptSubagent": {
+      const service = composition.hostedLifecycleOperationsService;
+      if (composition.environment === "local" || !service) throw new Error("unsupported");
+      return service.interruptSubagent(request.params);
     }
     case "turn/compact": {
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");

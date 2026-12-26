@@ -16,6 +16,7 @@ import {
   EventIdSchema,
   ItemIdSchema,
   RunAttemptIdSchema,
+  DelegationIdSchema,
   RunIdSchema,
   ThreadIdSchema,
   ToolCallBatchIdSchema,
@@ -360,6 +361,12 @@ export const CompactTurnRequestSchema = z
   })
   .strict();
 export type CompactTurnRequest = z.infer<typeof CompactTurnRequestSchema>;
+
+export const InterruptSubagentParamsSchema = CompactTurnRequestSchema.omit({ backend: true })
+  .extend({ delegationId: DelegationIdSchema });
+export type InterruptSubagentParams = z.infer<typeof InterruptSubagentParamsSchema>;
+export const InterruptSubagentResultSchema = z.object({ accepted: z.literal(true) }).strict();
+export type InterruptSubagentResult = z.infer<typeof InterruptSubagentResultSchema>;
 
 // Omit change to read the live policy. Writes compare the revision from that read.
 export const TurnPermissionsParamsSchema = CompactTurnRequestSchema.omit({ backend: true })
