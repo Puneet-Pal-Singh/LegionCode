@@ -1,6 +1,6 @@
 import type { CoreMessage } from "ai";
 import type { ChatImageAttachmentRef, JsonValue } from "@repo/shared-types";
-import type { TurnScopeBootstrap } from "@repo/platform-protocol";
+import { HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection, type TurnScopeBootstrap } from "@repo/platform-protocol";
 import type {
   AppendRunEventInput,
   RunEventRecord,
@@ -234,6 +234,7 @@ export class PersistenceService {
     identity: TurnScopeBootstrap;
     message: CoreMessage;
     mode: string;
+    harnessSelection?: HarnessAdmissionSelection;
     providerId?: string | null;
     modelId?: string | null;
     branch?: string | null;
@@ -260,11 +261,14 @@ export class PersistenceService {
       idempotencyKey: dedupeKey,
       revisionOfTurnId: input.identity.revisionOfTurnId,
     });
+    const capture = input.harnessSelection
+      ? HarnessAdmissionSelectionSchema.parse(input.harnessSelection)
+      : undefined;
     const requestFingerprint = await this.generateIdempotencyKey(
       input.sessionId,
       input.identity.turnId,
       `${clientMessageId}:${input.identity.revisionOfTurnId ?? "root"}:${input.mode}:${input.providerId ?? ""}:${input.modelId ?? ""}:${input.branch ?? ""}`,
-      `${content}:${JSON.stringify(input.message)}`,
+      `${content}:${JSON.stringify(input.message)}${capture ? `:harness:${JSON.stringify(capture)}` : ""}`,
     );
 
     return await withTurnAdmissionRepository(
@@ -272,6 +276,7 @@ export class PersistenceService {
       async (repository) => {
         const result = await repository.admitWithPrompt({
           executionRoute: "native",
+          ...(capture ? { harnessSelection: capture, harnessEnvironmentId: this.env.APP_SERVER_ENVIRONMENT_ID } : {}),
           sessionId: input.sessionId,
           clientMessageId,
           turnId: input.identity.turnId,

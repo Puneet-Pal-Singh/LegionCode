@@ -28,7 +28,7 @@ import {
   type ProviderModelTransport,
 } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
-import type { ResumeWorkspaceSnapshotRef, TurnScopeBootstrap } from "@repo/platform-protocol";
+import type { HarnessAdmissionSelection, ResumeWorkspaceSnapshotRef, TurnScopeBootstrap } from "@repo/platform-protocol";
 import { ValidationError } from "../../domain/errors";
 import { formatDiagnosticLogLine } from "../../lib/diagnostic-log";
 import { PersistenceService } from "../../services/PersistenceService";
@@ -68,6 +68,7 @@ export interface HandleChatRequestInput {
   providerId?: string;
   modelId?: string;
   harnessId?: RuntimeHarnessId;
+  harnessSelection?: HarnessAdmissionSelection;
   orchestratorBackend?: RuntimeOrchestratorBackend;
   executionBackend?: RuntimeExecutionBackend;
   harnessMode?: RuntimeHarnessMode;
@@ -232,6 +233,7 @@ export class HandleChatRequest {
           taskId,
           identity,
           message: lastUserMessage,
+          harnessSelection: input.harnessSelection,
           mode,
           providerId: input.providerId ?? null,
           modelId: input.modelId ?? null,
@@ -297,6 +299,7 @@ export class HandleChatRequest {
           modelId: input.modelId,
           ...normalizedProviderRuntimeRoute,
           harnessId: input.harnessId,
+          ...(persistedAdmission?.harnessSelection ? { harnessSelection: persistedAdmission.harnessSelection } : {}),
           orchestratorBackend: runtimeSelections.orchestratorBackend,
           executionBackend: runtimeSelections.executionBackend,
           harnessMode: runtimeSelections.harnessMode,
