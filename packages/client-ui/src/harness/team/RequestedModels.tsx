@@ -3,6 +3,7 @@ import { ChevronRight, Users } from "lucide-react";
 import { suggestAssignments } from "./assignments.js";
 import type { TeamProfile } from "./teamProfileStore.js";
 import { ModelRoute } from "./ModelRoute.js";
+import { formatModelDisplayName } from "../../provider/modelDisplayName.js";
 
 const labels = { codex: "Codex", claude: "Claude Code", opencode: "OpenCode", antigravity: "Antigravity", gemini: "Gemini" };
 
@@ -14,7 +15,7 @@ function requested(token: string, profiles: readonly TeamProfile[]) {
   const source = harness ?? alias;
   if (!Object.hasOwn(labels, source)) return [];
   const brand = labels[source as keyof typeof labels];
-  const name = harness ? (alias === "deepseek" ? "DeepSeek" : alias) : brand;
+  const name = harness ? formatModelDisplayName({ id: alias, name: alias }) : brand;
   return [{ source, name, detail: harness ? brand + " · " + alias : brand }];
 }
 
