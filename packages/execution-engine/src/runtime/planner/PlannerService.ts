@@ -3,7 +3,7 @@ import type { LLMUsage } from "../cost/types.js";
 import type { Run } from "../run/index.js";
 import { PlanSchema, type Plan } from "./PlanSchema.js";
 import { LLMUnusableResponseError, type ILLMGateway, type LLMStructuredRequest } from "../llm/index.js";
-import { estimateRequest, reconcileUsage } from "../llm/RequestAccounting.js";
+import { reconcileFailureUsage } from "../llm/RequestAccounting.js";
 import type { MemoryContext } from "../memory/index.js";
 
 const STRUCTURED_SCHEMA_MISMATCH_SENTINEL =
@@ -107,15 +107,17 @@ export async function generateProposal(
 // The gateway owns charging. Only project measurements the rejection exposes,
 // never infer consumption from a timeout, schema failure or cancellation.
 function failedProposalUsage(error: unknown, request: LLMStructuredRequest<Plan>): LLMUsage | undefined {
-  if (error instanceof LLMUnusableResponseError) return error.usage;
+  if (error instanceof LLMUnusableResponseError) {
+    return reconcileFailureUsage(request, error.usage, error.reportedTokens);
+  }
   if (!NoObjectGeneratedError.isInstance(error) || !error.usage) return;
   const { promptTokens, completionTokens, totalTokens } = error.usage;
-  const usage = reconcileUsage({
+  return reconcileFailureUsage(request, {
     provider: request.providerId ?? "",
     model: request.model ?? "",
+    measurementSource: "provider",
     promptTokens, completionTokens, totalTokens,
-  }, estimateRequest(request));
-  return usage.measurementSource === "provider" || usage.reportedSide ? usage : undefined;
+  });
 }
 
 export class PlannerError extends Error {
