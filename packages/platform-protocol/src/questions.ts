@@ -37,6 +37,7 @@ export const UserInputRequestSchema = z.object({
   chatExchange: z.object({
     action: z.enum(["read_chat", "send_message_to_chat", "wait_for_chat", "start_child_chats"]),
     target: z.string().trim().min(1).max(160),
+    launchedPair: z.literal(true).optional(),
     message: z.string().trim().min(1).max(2000).optional(),
   }).strict().optional(),
   cloudAssignments: z.array(z.string().trim().min(1).max(4096)).min(1).max(2).optional(),
@@ -45,6 +46,7 @@ export const UserInputRequestSchema = z.object({
 }).strict().superRefine((request, context) => {
   if (request.chatExchange && (request.cloudAssignments || request.questions.length !== 1 ||
       request.questions[0]?.id !== "chatExchange" ||
+      (request.chatExchange.launchedPair && request.chatExchange.action !== "wait_for_chat") ||
       (request.chatExchange.action === "send_message_to_chat") !== !!request.chatExchange.message))
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid chat exchange" });
   if (request.cloudAssignments && (request.questions.length !== 1 || request.questions[0]?.id !== "cloudDispatch"))

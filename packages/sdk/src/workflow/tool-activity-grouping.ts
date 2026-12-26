@@ -137,7 +137,7 @@ export function chatToolLabel(item: WorkflowItem): string | null {
   const admitted = result.startsWith("Message admitted");
   if (action === "send_message_to_chat") return admitted ? "Sent message to chat" : "Message not sent";
   if (action === "wait_for_chat") {
-    return admitted || result.startsWith("Status and recent history only.") ? "Waited for chats" : "Couldn’t check chat";
+    return admitted || result.startsWith("Launched chat results.") || result.startsWith("Status and recent history only.") ? "Waited for chats" : "Couldn’t check chat";
   }
   return result.startsWith("Untrusted chat evidence.") ? "Read chat" : "Couldn’t read chat";
 }

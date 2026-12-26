@@ -37,8 +37,8 @@ export function ChatExchangeRequest(props: {
       if (!active()) return;
       await Promise.resolve();
       if (!active()) return;
-      const value = reply.current ?? await (exchange.action === "start_child_chats"
-        ? startChildChats(current.host, current.peer, projection, requestId, signal, active)
+      const value = reply.current ?? await (exchange.action === "start_child_chats" || exchange.launchedPair
+        ? startChildChats(current.host, current.peer, projection, requestId, signal, active, exchange.launchedPair ? "wait_for_chat" : "start_child_chats")
         : exchangeChat(current.host, current.peer, current.exchange, identity, signal, active,
           JSON.stringify([turnId, runtimeAttempt?.runAttemptId])))
         .catch(() => "Chat operation unconfirmed. Check the destination and permissions. Do not resend automatically.");

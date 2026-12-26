@@ -7,7 +7,7 @@ const reference = z.object({ target }).strict();
 const message = reference.extend({ message: z.string().trim().min(1).max(2000) });
 const operations = {
   start_child_chats: {
-    description: "Start the explicitly assigned local and Cloud chats together and return their results. No arguments.",
+    description: "Start the explicitly assigned local and Cloud chats together. Returns launch receipts only. No arguments.",
     parameters: z.object({}).strict(),
   },
   read_chat: { description: "Read recent saved user and assistant messages in the named project chat.", parameters: reference },
@@ -25,6 +25,10 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
   const tools: Record<string, CoreTool> = {};
   if (allowSend && localChildren && childChatRequest(text)) {
     tools.start_child_chats = operations.start_child_chats;
+    tools.wait_for_chat = {
+      description: "Wait up to 30 seconds for this turn's original local and Cloud attempts. No arguments.",
+      parameters: operations.start_child_chats.parameters,
+    };
     return { tools, text };
   }
   const intent = /^(?:please\s+)?(?:\/chat\s+)?(read|check|wait|send|ask|message|tell|contact|review|summarize|consult)\b/iu.exec(text)?.[1]?.toLowerCase();
@@ -46,11 +50,11 @@ export function chatAccess(messages: readonly CoreMessage[], allowSend: boolean,
 export function chatForm(access: ReturnType<typeof chatAccess>, name: string, args: unknown) {
   if (!Object.hasOwn(access.tools, name)) return;
   const action = name as keyof typeof operations;
-  if (action === "start_child_chats") {
-    if (!operations[action].parameters.safeParse(args).success || !childChatRequest(access.text)) return;
+  if (action === "start_child_chats" || (action === "wait_for_chat" && access.tools.start_child_chats)) {
+    if (!operations.start_child_chats.parameters.safeParse(args).success || !childChatRequest(access.text)) return;
     return UserInputRequestSchema.parse({
-      prompt: null, chatExchange: { action, target: "Child chats" },
-      questions: [{ id: "chatExchange", header: null, question: "Start child chats",
+      prompt: null, chatExchange: { action, target: "local and Cloud chats", ...(action === "wait_for_chat" && { launchedPair: true }) },
+      questions: [{ id: "chatExchange", header: null, question: action === "wait_for_chat" ? "Wait for chats" : "Start chats",
         required: true, multiple: false, allowCustom: true, customMultiple: false, maxAnswerLength: 8192, options: [] }],
     });
   }
