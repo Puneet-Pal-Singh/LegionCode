@@ -42,6 +42,7 @@ export interface AdmittedTurnExecution {
   readonly prompt: string;
   readonly promptMessageId: string;
   readonly configuration: {
+    readonly harnessSelection?: import("@repo/platform-protocol").HarnessAdmissionSelection;
     readonly mode?: string;
     readonly providerId?: string | null;
     readonly modelId?: string | null;
@@ -87,7 +88,7 @@ export async function dispatchAdmittedTurn(
       ReturnType<HandleChatRequest["execute"]>
     >["executionPayload"];
     try {
-      const modelMetadata =
+      const modelMetadata = input.configuration.harnessSelection?.selection ? undefined :
         input.modelMetadata ?? (await prepareAdmittedTurnModel(input));
       const promptMessage = {
         id: input.promptMessageId,
@@ -110,13 +111,14 @@ export async function dispatchAdmittedTurn(
           modelId:
             input.configuration.modelId ?? input.run.modelId ?? undefined,
           harnessId: input.configuration.harnessId,
+          harnessSelection: input.configuration.harnessSelection,
           productMode: input.configuration.productMode,
           reasoningEffort: input.configuration.reasoningEffort,
-          contextWindowTokens: modelMetadata.contextWindow,
-          pricing: modelMetadata.pricing,
-          providerRuntimeRoute: modelMetadata.runtimeRoute,
-          modelCapabilities: modelMetadata.capabilities,
-          modelInputModalities: modelMetadata.inputModalities,
+          contextWindowTokens: modelMetadata?.contextWindow,
+          pricing: modelMetadata?.pricing,
+          providerRuntimeRoute: modelMetadata?.runtimeRoute,
+          modelCapabilities: modelMetadata?.capabilities,
+          modelInputModalities: modelMetadata?.inputModalities,
           repositoryBranch:
             input.run.branch ?? input.repository?.repositoryBranch,
           repositoryOwner: input.repository?.repositoryOwner,

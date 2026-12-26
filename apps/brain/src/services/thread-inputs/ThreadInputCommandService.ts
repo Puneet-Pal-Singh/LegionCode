@@ -1,9 +1,13 @@
+import { verifyHostedHarnessAdmission } from "../../integration/app-server/HostedHarnessAdmission";
+import { requireAdmittedHarnessSelection } from "../chat/ChatExecutionStrategy";
+import { ValidationError } from "../../domain/errors";
 import { advanceThreadInputQueue } from "@legioncode/app-server/thread-inputs";
 import { hostedThreadInputRepository } from "./ThreadInputRepositoryPort";
 import {
   ResumeTurnReceiptSchema,
   StartedThreadInputReceiptSchema,
   ThreadInputReceiptSchema,
+  ThreadInputConfigurationSchema,
   TurnScopeBootstrapSchema,
   type ThreadInputCommand,
   type ResumeTurnReceipt,
@@ -364,6 +368,7 @@ export class ThreadInputCommandService {
     const identities = await createThreadInputCommandIdentity(
       `queue-start:${input.sessionId}:${command.itemId}`,
     );
+    const configuration = ThreadInputConfigurationSchema.parse(item.configuration);
     const storedReceipt = item.receipt;
     if (storedReceipt?.status === "started") {
       const existing = await withTurnAdmissionRepository(
@@ -380,10 +385,22 @@ export class ThreadInputCommandService {
         existing.runAttemptId === storedReceipt.runAttemptId &&
         existing.runId === storedReceipt.runId
       ) {
+        requireAdmittedHarnessSelection(configuration.harnessSelection, existing, input.correlationId);
         return storedReceipt;
       }
     }
-    await assertHostedNativeRootAdmissionAllowed(this.env, {
+    const capture = configuration.harnessSelection && await verifyHostedHarnessAdmission({
+      ...scope, request: input.request, env: this.env, runId: identities.runId, correlationId: input.correlationId,
+      identity: TurnScopeBootstrapSchema.parse({ workspaceId: scope.workspaceId, threadId: scope.threadId,
+        turnId: identities.turnId, runAttemptId: identities.runAttemptId }),
+      capture: configuration.harnessSelection, productMode: configuration.productMode,
+    });
+    const selected = capture?.selection;
+    if (selected && !repositoryContext)
+      throw new ValidationError("Delegated execution requires a saved repository", "HARNESS_REPOSITORY_REQUIRED", input.correlationId);
+    if (selected && item.mediaRefs.length)
+      throw new ValidationError("Delegated prompts do not support images", "HARNESS_IMAGES_UNAVAILABLE", input.correlationId);
+    if (!selected) await assertHostedNativeRootAdmissionAllowed(this.env, {
       ...scope, ...identities, clientMessageId: `thread-input:${item.itemId}`,
     });
     const admissionService = new RunAdmissionService(this.env);
@@ -431,7 +448,7 @@ export class ThreadInputCommandService {
       | undefined;
     let dispatchStarted = false;
     try {
-      const modelMetadata = await prepareAdmittedTurnModel({
+      const modelMetadata = selected ? undefined : await prepareAdmittedTurnModel({
         env: this.env,
         run: {
           id: identities.runId,
@@ -442,7 +459,7 @@ export class ThreadInputCommandService {
         workspaceId: command.workspaceId,
         configuration: item.configuration,
       });
-      if (item.mediaRefs.length > 0) assertChatImageModelSupport(modelMetadata);
+      if (modelMetadata && item.mediaRefs.length > 0) assertChatImageModelSupport(modelMetadata);
       const session = await withTranscriptRepository(
         this.env,
         (repository) => repository.findSessionScope(input.userId, { sessionId: input.sessionId }),
@@ -458,7 +475,9 @@ export class ThreadInputCommandService {
       });
       const result = await withTurnAdmissionRepository(this.env, (repository) =>
         repository.reserveQueuedStart({
-          executionRoute: "native",
+          executionRoute: selected ? "delegated" : "native",
+          harnessSelection: capture,
+          harnessEnvironmentId: this.env.APP_SERVER_ENVIRONMENT_ID,
           ...scope,
           expectedRevision: command.expectedThreadRevision,
           expectedVersion: item.version,
@@ -467,8 +486,8 @@ export class ThreadInputCommandService {
           taskId: session.taskId ?? session.id,
           requestFingerprint,
           mode: item.configuration.mode ?? "auto_edit",
-          providerId: item.configuration.providerId ?? null,
-          modelId: item.configuration.modelId ?? null,
+          providerId: selected ? null : configuration.providerId ?? null,
+          modelId: selected?.modelId ?? configuration.modelId ?? null,
           branch: repositoryContext?.repositoryBranch ?? null,
           explicitStart: input.explicitStart ?? true,
           promptMessage: {
@@ -562,7 +581,7 @@ export class ThreadInputCommandService {
           admissionLease: grant.lease,
           prompt: item.text,
           promptMessageId: result.promptMessageId,
-          configuration: item.configuration,
+          configuration,
           repository: repositoryContext,
           modelMetadata,
           onStartupFailure: async (error) => {
