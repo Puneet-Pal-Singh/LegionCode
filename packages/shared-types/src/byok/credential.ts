@@ -15,6 +15,8 @@ import { z } from "zod";
  * Includes encrypted secret payload.
  */
 export const BYOKCredentialSchema = z.object({
+  /** Opaque revision of a hosted account, used only for admission checks. */
+  admissionId: z.string().uuid().optional(),
   /** Unique credential ID (uuid) */
   credentialId: z.string().uuid(),
 

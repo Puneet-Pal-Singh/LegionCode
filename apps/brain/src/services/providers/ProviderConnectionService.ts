@@ -4,6 +4,7 @@
  */
 
 import type { ProviderConnection, ProviderId } from "@repo/shared-types";
+import { providerAdmissionId } from "@repo/persistence";
 import type { ProviderCredentialService } from "./ProviderCredentialService";
 import { ProviderRegistryService } from "./ProviderRegistryService";
 
@@ -60,8 +61,13 @@ export class ProviderConnectionService {
         await this.credentialService.resolveCredential(providerId);
       const isConnected = credential !== null;
       const config = credential?.connectionConfig;
+      const admissionId = includeCapabilities && credential?.credentialId &&
+        credential.ownerGeneration !== undefined && credential.tokenMaterialVersion !== undefined
+        ? await providerAdmissionId(credential.credentialId, credential.ownerGeneration, credential.tokenMaterialVersion)
+        : undefined;
       return {
         providerId,
+        ...(admissionId ? { admissionId } : {}),
         status: isConnected ? "connected" : "disconnected",
         lastValidatedAt: isConnected ? new Date().toISOString() : undefined,
         capabilities,
