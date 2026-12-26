@@ -114,7 +114,11 @@ export function codexEventPayload(
 const childId = z.string().min(1).max(256);
 // In Codex 0.167.0, the completion emitter requires AgentStatus::Completed.
 // Interrupted and interacted activities acknowledge control actions.
-const activity = z.object({
+const agentLabels = z.object({
+  agentNickname: z.unknown().optional(),
+  agentRole: z.unknown().optional(),
+});
+const activity = agentLabels.extend({
   agentThreadId: childId,
   kind: z.literal("started"),
   model: z.string().min(1).max(192).nullish(),
@@ -137,10 +141,31 @@ export function codexCompletedDelegation(raw: unknown, attempt: string): Observe
   return observedCodexChild(attempt, item.agentThreadId, "completed", item.model ?? null, activityMetadata(item));
 }
 
-function activityMetadata({ agentPath, reasoningEffort }: { agentPath?: unknown; reasoningEffort?: unknown }) {
-  const path = ObservedDelegationSchema.innerType().shape.reportedAgentPath.safeParse(agentPath);
-  const effort = ObservedDelegationSchema.innerType().shape.reportedReasoningEffort.safeParse(reasoningEffort);
+const fields = ObservedDelegationSchema.innerType().shape;
+
+function displayLabels({ agentNickname, agentRole }: z.infer<typeof agentLabels>) {
+  const nickname = fields.reportedAgentNickname.safeParse(agentNickname);
+  const role = fields.reportedAgentRole.safeParse(agentRole);
   return {
+    ...(nickname.success && nickname.data ? { reportedAgentNickname: nickname.data } : {}),
+    ...(role.success && role.data ? { reportedAgentRole: role.data } : {}),
+  };
+}
+
+// A thread notification can enrich a separately identified child, never bind one.
+const threadStarted = z.object({ thread: agentLabels.extend({ id: childId }) });
+export function codexThreadLabels(raw: unknown) {
+  const result = threadStarted.safeParse(raw);
+  if (!result.success) return null;
+  const labels = displayLabels(result.data.thread);
+  return Object.keys(labels).length ? { threadId: result.data.thread.id, labels } : null;
+}
+
+function activityMetadata(item: z.infer<typeof agentLabels> & { agentPath?: unknown; reasoningEffort?: unknown }) {
+  const path = fields.reportedAgentPath.safeParse(item.agentPath);
+  const effort = fields.reportedReasoningEffort.safeParse(item.reasoningEffort);
+  return {
+    ...displayLabels(item),
     ...(path.success && path.data ? { reportedAgentPath: path.data } : {}),
     ...(effort.success && effort.data ? { reportedReasoningEffort: effort.data } : {}),
   };
@@ -218,7 +243,7 @@ function codexDelegation(
   let providerChildId: string;
   let status: ObservedDelegation["status"];
   let reportedModel: string | null = null;
-  let reportedMetadata: Pick<ObservedDelegation, "reportedAgentPath" | "reportedReasoningEffort"> = {};
+  let reportedMetadata: ReturnType<typeof activityMetadata> = {};
   if (item.type === "subAgentActivity") {
     const evidence = activity.safeParse(item);
     if (!evidence.success) return null;
@@ -255,7 +280,7 @@ function observedCodexChild(
   providerChildId: string,
   status: ObservedDelegation["status"],
   reportedModel: string | null,
-  reportedMetadata: Pick<ObservedDelegation, "reportedAgentPath" | "reportedReasoningEffort"> = {},
+  reportedMetadata: ReturnType<typeof activityMetadata> = {},
 ): ObservedDelegation {
   const provider = "codex";
   return {
