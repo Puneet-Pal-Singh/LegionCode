@@ -14,6 +14,10 @@
       "dependsOn": ["^check-types", "@legioncode/github-bridge#build"]
     },
     "@legioncode/github-bridge#build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/packages/typescript-config/base.json"
+      ],
       "outputs": ["dist/**"]
     },
     "@legioncode/desktop#dev": {
@@ -25,10 +29,34 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
     },
-    "build": {
+    "@legioncode/docs#build": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"],
       "outputs": [".next/**", "!.next/cache/**"]
+    },
+    "@legioncode/landing#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", ".env*"],
+      "outputs": [".next/**", "!.next/cache/**"]
+    },
+    "@legioncode/web#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", ".env*"]
+    },
+    "build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        ".env*",
+        "$TURBO_ROOT$/packages/typescript-config/base.json"
+      ],
+      "outputs": [
+        "dist/**/*.js",
+        "dist/**/*.js.map",
+        "dist/**/*.d.ts",
+        "dist/**/*.d.ts.map",
+        "dist/runtime-manifest.json"
+      ]
     },
     "lint": {
       "dependsOn": ["^lint"]
