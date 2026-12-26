@@ -48,7 +48,10 @@ export function composeHostedThreadInputOperations(request: Request, env: Env, u
   const service = new ThreadInputCommandService({
     repository,
     authorize: (identity) => resolveThreadScope(env, userId, identity),
-    validateConfiguration: () => undefined,
+    validateConfiguration: (configuration) => {
+      if (configuration.harnessSelection)
+        throw operationError(409, "conflict", "Queued harness execution is unavailable", "HARNESS_EXECUTION_UNAVAILABLE");
+    },
     prepareMedia: async ({ scope, inputId, clientInputId, mediaRevision, images }) => ({
       references: await persistImages(env, userId, scope.sessionId,
         mediaRevision === 1 ? clientInputId : `${inputId}_${mediaRevision}`, images),

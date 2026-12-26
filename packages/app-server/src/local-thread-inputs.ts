@@ -37,6 +37,8 @@ export function createLocalThreadInputOperations(options: {
   const service = new ThreadInputCommandService({
     repository, authorize,
     validateConfiguration: (configuration) => {
+      if (configuration.harnessSelection)
+        throw new AppServerOperationError(409, "conflict", "Queued harness execution is unavailable", "LOCAL_HARNESS_EXECUTION_UNAVAILABLE", false);
       validateNativeConfiguration(configuration);
     },
     prepareMedia: async ({ scope, inputId, mediaRevision, images }): Promise<PreparedThreadInputMedia> => {
