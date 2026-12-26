@@ -114,6 +114,9 @@ export function useWebComposerProviderControls({
 
   return {
     openProviderSettings,
+    teamLead: selectedProviderId && selectedModelId && selectedCredentialId ? {
+      source: selectedProviderId, modelId: selectedModelId, accountId: selectedCredentialId,
+    } : undefined,
     loadingCloudProviders: status === "loading",
     hasProviderConnection: credentials.length > 0,
     readyForSetup: status === "ready" && Boolean(selectedProviderId && selectedModelId && selectedModel &&

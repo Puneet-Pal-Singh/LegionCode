@@ -79,6 +79,9 @@ export function WebChatInputBar({
     <ChatInputBar
       {...props}
       {...providerControls}
+      teamLead={selected ? {
+        source: selected.harness, modelId: selected.modelId, accountId: selected.connectionId,
+      } : providerControls.teamLead}
       providerNotice={selected ? undefined : providerControls.providerNotice}
       providerQuota={selected ? undefined : providerControls.providerQuota}
       attachmentsAvailable={selected ? false : props.attachmentsAvailable}

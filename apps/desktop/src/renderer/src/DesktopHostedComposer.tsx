@@ -216,6 +216,11 @@ export function DesktopHostedComposer({
       </div>}
     <ChatInputBar
       setupRequest={setupRequest}
+      teamLead={lead.selected ? {
+        source: lead.selected.harness, modelId: lead.selected.modelId, accountId: lead.selected.connectionId,
+      } : selection ? {
+        source: selection.providerId, modelId: selection.modelId, accountId: selection.credentialId,
+      } : undefined}
       composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked ? [
         { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
       ] : [])]}

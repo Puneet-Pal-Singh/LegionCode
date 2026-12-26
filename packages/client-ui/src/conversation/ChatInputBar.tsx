@@ -7,7 +7,7 @@ import { useSkillPicker } from "./SkillPicker.js";
 import { useContext, useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
 import { suggestsTeam } from "../harness/team/assignments.js";
 import { TeamHost } from "../harness/team/TeamSession.js";
-import { TeamPlanner } from "../harness/team/TeamPlanner.js";
+import { TeamPlanner, type ChatLead } from "../harness/team/TeamPlanner.js";
 import { ComposerSnapshot, useComposerSnapshot } from "../harness/composerHandoff.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
 import { motion } from "framer-motion";
@@ -90,6 +90,7 @@ export interface ChatInputBarProps extends ComposerSources {
   inputReadOnly?: boolean;
   /** Only collapse the unchanged request produced by an explicit Cloud setup action. */
   setupRequest?: boolean;
+  teamLead?: ChatLead;
   onChange: (value: string) => void;
   onSubmit: (
     attachments?: ChatSubmitAttachments,
@@ -144,6 +145,7 @@ function OwnedImageDraftInputBar(props: ChatInputBarProps) {
 }
 
 function ChatInputBarView({
+  teamLead,
   setupRequest,
   workspaceBar,
   draftContext,
@@ -849,7 +851,7 @@ function ChatInputBarView({
           ) : null}
 
           {planning && team && <div className="max-h-[min(48dvh,460px)] overflow-y-auto">
-            <TeamPlanner team={team} text={input} canSendChat={canSendMessage}
+            <TeamPlanner team={team} chatLead={teamLead} text={input} canSendChat={canSendMessage}
               sendChat={async () => onSubmit()}
               close={() => { showTeam(null); decline(input); }}
               accepted={() => {
