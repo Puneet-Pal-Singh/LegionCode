@@ -13,7 +13,7 @@ import { RuntimeKernel, RuntimeKernelError, RuntimeLifecycleCoordinator,
   type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { CodexDriver } from "@repo/harness-codex/server";
 import type { OpenCodeV2Driver } from "@repo/harness-opencode/server";
-import type { HarnessOpeningAuthority, HarnessExecutionPort, HarnessInstanceScope, createHarnessHost } from "@repo/harness-core/server";
+import type { HarnessExecutionPort, HarnessInstanceScope, createHarnessHost } from "@repo/harness-core/server";
 import { LocalTurnStartParamsSchema, type LocalTurnStartParams, type LocalTurnInterruptParams } from "@legioncode/app-server/protocol";
 import { z } from "zod";
 import { AppServerOperationError } from "../server.js";
@@ -56,7 +56,6 @@ export interface LocalHarnessRuntimeBinding {
     }>;
 }
 export interface LocalHarnessRuntimeServices {
-  readonly openingAuthority: HarnessOpeningAuthority;
   /** Optional supported catalog and verified local health readers only.
    * Setup/selection and durable identities belong to the constructor's actual
    * same-writer control-plane module, independently of credential bootstrap.

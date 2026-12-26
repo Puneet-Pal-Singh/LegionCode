@@ -56,7 +56,10 @@ export class LocalWorkspaceLease {
     await this.assertArtifactsCommitted(admission);
     const binding = await this.persistence.harnessBindings.read({ userId: admission.run.userId,
       turnId: admission.turn.id, runAttemptId: admission.runAttemptId });
-    if (binding?.attachment) {
+    const opening = binding && await this.persistence.harnessBindings.readOpening({
+      userId: admission.run.userId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
+    });
+    if (binding?.attachment || (opening && opening.phase !== "retired" && opening.phase !== "cancelled_before_dispatch")) {
       throw new Error("Local checkout lease retains its external stream until canonical integrity retirement is verified");
     }
   }
