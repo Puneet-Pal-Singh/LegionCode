@@ -271,8 +271,23 @@ async function prepareOwnedRuntimeResources(
       pullRequestRepository: session.repository,
       nativeProviderCredentials: nativeCredentials,
     });
+    const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
     const prepared = await prepareCloudCheckout(env, scope, claimedCheckout,
-      dependencies.runEngineDeps.workspaceBootstrapper, native, selection, onPhase);
+      bootstrapper, native, selection, onPhase);
+    // Plan and Explore skip the engine's Build initialization. Signed leases
+    // and published snapshots already have a checkout, default workspaces do not.
+    if (payload.input.mode === "plan" && !native && !selection.snapshot) {
+      assertCanStartCheckout?.();
+      onPhase?.("environment-bootstrap");
+      const ready = await bootstrapper?.bootstrap({
+        runId, repositoryContext: scope.project, mode: "read_only",
+      });
+      if (ready?.status !== "ready") {
+        throw new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE",
+          "Could not prepare the repository for read-only inspection. Check project access and retry.",
+          409, false, payload.correlationId);
+      }
+    }
     assertCanStartCheckout?.();
     onPhase?.("artifacts");
     const repoOwner = selected.owner.toLowerCase();
