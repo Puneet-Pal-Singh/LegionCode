@@ -1,7 +1,8 @@
 import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
+import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight, LoaderCircle } from "lucide-react";
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { activityCounts, outcome } from "./SubagentActivity.js";
 import { SubagentMark } from "./SubagentMark.js";
 import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
@@ -28,12 +29,28 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
 
 const operations = { list_files: "List directory", glob: "Find files", read_file: "Read file", grep: "Search files" };
 
-function elapsed(agent: Subagent) {
+function Elapsed({ agent, visible, separator = false }: {
+  agent: Subagent;
+  visible: boolean;
+  separator?: boolean;
+}) {
   const { firstObservedAt, lastObservedAt, status } = agent.report;
-  if (!firstObservedAt || !lastObservedAt || status === "working" || status === "unknown") return null;
-  const seconds = Math.round((Date.parse(lastObservedAt) - Date.parse(firstObservedAt)) / 1000);
+  const running = status === "working";
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!running || !visible) return;
+    const tick = () => setNow(Date.now());
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [running, visible]);
+
+  if (!firstObservedAt || status === "unknown") return null;
+  const end = running ? now : Date.parse(lastObservedAt ?? "");
+  const seconds = Math.round((end - Date.parse(firstObservedAt)) / 1000);
   if (!Number.isFinite(seconds) || seconds < 0) return null;
-  return seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
+  const duration = seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
+  return <span className="tabular-nums">{separator && " · "}<span className="sr-only">Elapsed </span>{duration}</span>;
 }
 
 function Replies({ agent }: { agent: Subagent }) {
@@ -112,7 +129,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
                 <span className="flex items-center gap-2 text-sm">
                   <span className="truncate font-medium">{agent.name}</span>
                   <span className="ml-auto shrink-0 text-xs text-zinc-400 tabular-nums">
-                    {elapsed(agent)}
+                    <Elapsed agent={agent} visible={visible} />
                   </span>
                 </span>
                 <span className="mt-1 line-clamp-2 text-xs leading-5 text-zinc-400 [overflow-wrap:anywhere]">{preview}</span>
@@ -129,7 +146,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   return (
     <section className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
       onKeyDown={event => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
         event.preventDefault();
         workspace?.back();
       }}>
@@ -149,8 +166,12 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           </button>}
         </div>
         <div className="mt-2 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
-          <p role="status"><span className="sr-only">{current.name} </span>{outcome(current)} · {report.cloudTask ? "Cloud" : providers[report.provider]}
-            {elapsed(current) && " · " + elapsed(current)}</p>
+          <p>
+            <span role="status"><span className="sr-only">{current.name} </span>{outcome(current)}</span>
+            {" · "}{report.cloudTask ? "Cloud" : providers[report.provider]}
+            <Elapsed agent={current} visible={visible} separator />
+          </p>
+          {report.reportedAgentRole && <p>Role · {report.reportedAgentRole}</p>}
           <p>Model · {report.reportedModel ?? "Not reported"} {report.reportedReasoningEffort}</p>
           {report.reportedAgentPath && <p>{report.title}</p>}
         </div>
@@ -158,6 +179,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
       {current.detail
         ? visible && <div key={current.id} className="min-h-0 flex-1 overflow-auto px-4 py-3">{current.detail}</div>
         : <Replies key={current.id} agent={current} />}
+      <CloudChildComposer key={"composer-" + current.id} agent={current} />
     </section>
   );
 }

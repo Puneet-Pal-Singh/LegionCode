@@ -121,7 +121,12 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     const effort = batch.route.reasoningEffort;
     if (effort && /^[a-z0-9_-]{1,48}$/u.test(effort)) child.reportedReasoningEffort = effort;
   }
-  const unregister = batch.cloud?.workspace.register(child.delegationId, controller);
+  const unregister = batch.cloud?.workspace.register(child.delegationId, receipt, controller, (_, text) => {
+    const cloud = batch.cloud;
+    if (!cloud?.inbox || cloud.sealed || cloud.inbox.length >= 4 || signal.aborted) return false;
+    cloud.inbox.push(text);
+    return true;
+  });
   let reply;
   let fatal = false;
   try {
@@ -138,9 +143,8 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
       return response;
     };
     assertSignalNotAborted(signal);
-    const start = generation ? { ...child, childTurnId: receipt, childTurnStarted: true } : child;
-    await observe(start);
-    if (generation) Object.assign(child, { childTurnId: receipt });
+    if (generation) child.childTurnId = receipt;
+    await observe(generation ? { ...child, childTurnStarted: true } : child);
     const request = {
       ...batch.route, signal, ...childRequest(task, batch.maxOutputTokens),
       context: { ...batch.route.context,

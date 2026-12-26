@@ -90,7 +90,7 @@ const HOSTED_METHODS: ReadonlySet<AppServerRequest["method"]> = new Set([
   "turn/reserve", "turn/submit", "turn/scope", "turn/interrupt", "turn/steer", "turn/resume",
   "thread/input/enqueue", "thread/input/list", "thread/input/update", "thread/input/remove",
   "thread/input/steer", "thread/input/start", "turn/lifecycleEvents", "turn/lifecycleEventChunk",
-  "turn/diff", "turn/approval", "turn/userInput", "turn/permissions", "turn/interruptSubagent", "turn/compact", "artifact/reviewLatest", "artifact/reviewByMessage",
+  "turn/diff", "turn/approval", "turn/userInput", "turn/permissions", "turn/interruptSubagent", "turn/messageSubagent", "turn/compact", "artifact/reviewLatest", "artifact/reviewByMessage",
   "artifact/diff", "checkout/inspect", "checkout/listFiles", "checkout/readFile", "git/status", "git/diff",
   "git/stage", "git/commit", "git/branch", "git/push", "git/pullRequest", "artifact/codeContent",
   "git/hostedSavedCommitTarget", "git/commitHostedSavedArtifact", "git/lookupHostedSavedCommit", "git/publishHostedSavedArtifact",

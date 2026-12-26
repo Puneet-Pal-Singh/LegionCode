@@ -28,15 +28,33 @@ export function cloudChildWorkspace(
     if (tool && tool.type !== "provider-defined" && !tool.execute) tools[name] = tool;
   }
   if (!tools.read_file) return;
-  const active = new Map<string, AbortController>();
+  type Enqueue = (messageId: string, text: string) => boolean;
+  const active = new Map<string, {
+    childTurnId: string;
+    controller: AbortController;
+    enqueue?: Enqueue;
+    accepted: Map<string, string>;
+  }>();
   return {
     tools,
-    register(id: string, controller: AbortController) {
-      active.set(id, controller);
-      return () => active.delete(id);
+    register(id: string, childTurnId: string, controller: AbortController, enqueue: Enqueue) {
+      const registration = { childTurnId, controller, enqueue, accepted: new Map<string, string>() };
+      active.set(id, registration);
+      return () => active.get(id) === registration && active.delete(id);
     },
-    interrupt(id: string) {
-      const controller = active.get(id);
+    message(id: string, childTurnId: string, messageId: string, text: string): boolean {
+      const child = active.get(id);
+      if (!child?.enqueue || child.childTurnId !== childTurnId || child.controller.signal.aborted) return false;
+      // A lost receipt may be retried, but an ID cannot be reused for different text.
+      if (child.accepted.has(messageId)) return child.accepted.get(messageId) === text;
+      if (!child.enqueue(messageId, text)) return false;
+      child.accepted.set(messageId, text);
+      return true;
+    },
+    interrupt(id: string, childTurnId: string) {
+      const child = active.get(id);
+      if (child?.childTurnId !== childTurnId) return false;
+      const controller = child.controller;
       if (!controller) return false;
       controller.abort();
       return true;
