@@ -56,6 +56,7 @@ const button = "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs fo
 type Props = {
   client: Client;
   scope: Scope;
+  parentEnded: boolean;
   messages?: LifecycleProjection["localAgentMessages"];
   renderApproval?: (context: {
     scope: Scope;
@@ -65,17 +66,17 @@ type Props = {
   }) => ReactNode;
 };
 
-export function LocalSubagentInspector({ client, scope, messages, renderApproval }: Props) {
+export function LocalSubagentInspector({ client, scope, messages, parentEnded, renderApproval }: Props) {
   const { workspaceId, threadId, runId, turnId, runAttemptId } = scope;
   const stable = useMemo(() => ({ workspaceId, threadId, runId, turnId, runAttemptId }),
     [workspaceId, threadId, runId, turnId, runAttemptId]);
   const [owner] = useState(createLocalSubagentGraphReadOwner);
   const transcriptDrain = useRef<Promise<void> | null>(null);
   return <GraphPage key={JSON.stringify(stable)} client={client} scope={stable}
-    owner={owner} messages={messages} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
+    owner={owner} messages={messages} parentEnded={parentEnded} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
 }
 
-function GraphPage({ client, scope, messages, owner, transcriptDrain, renderApproval }: Props & {
+function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrain, renderApproval }: Props & {
   owner: ReturnType<typeof createLocalSubagentGraphReadOwner>;
   transcriptDrain: TranscriptDrain;
 }) {
@@ -159,7 +160,7 @@ function GraphPage({ client, scope, messages, owner, transcriptDrain, renderAppr
   }, [client, stopping]);
 
   const graph = page?.status === "available" ? page : null;
-  const live = !!graph && (graph.root.executionEvidence === "started" || graph.root.executionEvidence === "bound") &&
+  const live = !parentEnded && !!graph && (graph.root.executionEvidence === "started" || graph.root.executionEvidence === "bound") &&
     graph.root.seal !== "stopped";
   const agents = useMemo(() => groupAssignments(graph?.children ?? []).map(({ id, member, previous }): Subagent => {
     const active = member.executionEvidence === "started" || member.executionEvidence === "bound";
@@ -183,7 +184,7 @@ function GraphPage({ client, scope, messages, owner, transcriptDrain, renderAppr
         ))}
         <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
         drain={transcriptDrain} sequenceHint={member.sequence}
-        renderApproval={live ? (projection) => renderApproval?.({
+        renderApproval={live && member.executionEvidence === "started" && !stopping.has(member.scope.turnId) ? (projection) => renderApproval?.({
           scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
         }) : undefined} />
         <ChildComposer key={member.scope.turnId} name={member.name} active={live && member.executionEvidence === "started"}
@@ -312,7 +313,8 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
                 page.recovery.runAttemptId !== runAttemptId))) {
             throw new Error("Child transcript page does not match its scope");
           }
-          if (page.events.length === 0 && (hint ?? 0) > afterSequence) return;
+          if (page.events.length === 0 && (hint ?? 0) > afterSequence)
+            throw new Error("Child transcript is behind the confirmed graph");
           const next = applyConversationLifecycleRecovery(
             page.events.reduce(applyConversationLifecycleEvent, accepted.current), page.recovery,
           );
@@ -375,7 +377,8 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
       ) : !projection.lastSequence ? (
         <p role="status" className="text-sm text-zinc-400">{loading ? "Opening conversation…" : "Waiting for the first update…"}</p>
       ) : null}
-      {projection.pendingApproval && !projection.terminal ? renderApproval?.(projection) : null}
+      {state === "ready" && projection.lastSequence === sequenceHint && projection.pendingApproval && !projection.terminal
+        ? renderApproval?.(projection) : null}
       {projection.lastSequence > 0 ? <CanonicalWorkflowSurface projection={projection} live={!projection.terminal} /> : null}
       {assistantText ? (
         <SubagentReply text={assistantText} at={child.settledAt} />
