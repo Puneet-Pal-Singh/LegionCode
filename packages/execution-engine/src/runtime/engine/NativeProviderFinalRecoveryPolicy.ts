@@ -20,13 +20,8 @@ export function shouldRetryNativeFinalOnlyResponse(input: {
   );
 }
 
-// A resolved provider call may still contain only an error or quarantined
-// content. Only a usable answer or tool request confirms a child update.
-export function canAcknowledgeChildMessages(
-  finishReason: string | undefined, toolCount: number, parts: readonly TranscriptPart[],
-) {
-  if (finishReason === "error" || finishReason === "content-filter") return false;
-  if (toolCount) return true;
-  return finishReason !== "tool-calls" && finishReason !== "tool_use" &&
-    Boolean(projectVisibleTranscriptText(parts).trim());
+// A provider can resolve with an error, even with visible partial content.
+export function invalidChildFinish(reason: string | undefined, toolCount: number) {
+  return reason === "error" || reason === "content-filter" ||
+    (!toolCount && (reason === "tool-calls" || reason === "tool_use"));
 }
