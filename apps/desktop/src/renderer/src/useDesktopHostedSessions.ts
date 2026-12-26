@@ -509,6 +509,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
   const visibleContext = context?.owner === connection && context.sessionId === contextSessionId && context.runId === runId ? context : null;
   return {
     sessions: visible.sessions, workspaces: visible.workspaces, workspaceSelection: visible.workspaceSelection,
+    refreshSessions,
     selectedSession, runId, workspaceContext: visibleContext?.value ?? null,
     loading: visible.loading, mutating: visible.mutating, pendingCreation: visible.pendingCreation,
     refreshWarning: visible.refreshError && connection ? {

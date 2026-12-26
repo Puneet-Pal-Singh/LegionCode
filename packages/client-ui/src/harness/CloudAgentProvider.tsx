@@ -12,6 +12,7 @@ import { CloudAgentDraft, type DraftTarget } from "./CloudAgentDraft.js";
 import { loadHarnessModels, matchesScope } from "./HarnessConnectionDetails.js";
 import { harnessControlClass, harnessLabels } from "./HarnessConnectionSetup.js";
 import { TeamHost, TeamSession } from "./team/TeamSession.js";
+import { WriterHost, type WriterNavigation } from "./team/WriterNavigation.js";
 import { harnessCatalog } from "./providerConnectionCatalog.js";
 
 type OpenDraft = (source: ComposerHandoff | undefined, history: readonly HandoffMessage[], manage?: () => void) => void;
@@ -20,7 +21,8 @@ export const OpenCloudDraft = createContext<OpenDraft | null>(null);
 
 // The popup belongs to the hosted account and workspace. Changing either
 // drops the draft and any late results without remounting the conversation.
-export function CloudAgentProvider({ client, workspaceId, sessionId, localDraft, children }: {
+export function CloudAgentProvider({ client, workspaceId, sessionId, localDraft, writers, children }: {
+  writers?: WriterNavigation;
   client: AppServerClient | null;
   workspaceId?: string | null;
   sessionId?: string | null;
@@ -48,7 +50,9 @@ export function CloudAgentProvider({ client, workspaceId, sessionId, localDraft,
   }, [owner]);
 
   return <OpenCloudDraft.Provider value={owner ? open : null}>
-    <TeamHost.Provider value={team}>{children}</TeamHost.Provider>
+    <TeamHost.Provider value={team}>
+      <WriterHost.Provider value={team && writers ? writers : null}>{children}</WriterHost.Provider>
+    </TeamHost.Provider>
     {owner && dialog?.owner === owner && (
       <CloudAgentSession {...owner}
         localReview={localDraft && !owner.sessionId ? { client: owner.client, project: localDraft.project } : undefined}

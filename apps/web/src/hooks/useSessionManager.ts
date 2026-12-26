@@ -1074,6 +1074,7 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
     removeSession,
     renameSession,
     refreshSessionProjection,
+    refreshSessionProjections,
     pinSession,
     unpinSession,
     archiveSession,

@@ -240,6 +240,7 @@ function AppContent() {
     retrySessionPersistence,
     renameSession,
     refreshSessionProjection,
+    refreshSessionProjections,
     pinSession,
     unpinSession,
     archiveSession,
@@ -961,6 +962,7 @@ function AppContent() {
     <McpProvider account={verifiedUserId}>
     <HostedLead.Provider value={lead}>
     <CloudAgentProvider
+      writers={{ sessions, open: handleSelectSession, refresh: refreshSessionProjections }}
       sessionId={teamWorkspaceId && teamWorkspaceId === settingsScope?.workspaceId ? activeSessionId : null}
       client={settingsScope ? hostedContext?.client ?? null : null}
       workspaceId={settingsScope?.workspaceId}

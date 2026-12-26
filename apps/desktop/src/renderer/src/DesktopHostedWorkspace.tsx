@@ -330,7 +330,9 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
   const cloudError = sessions.error ?? (sidebarOpen ? null : actionError);
 
   return <>
-    <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}>
+    <CloudAgentProvider sessionId={session?.id} client={active ? workspaceClient : null} workspaceId={workspaceId}
+      writers={{ sessions: sessions.sessions, open: id => navigate(() => sessions.selectSession(id)),
+        refresh: () => sessions.refreshSessions("resume") }}>
     <ClientShell>
       <DesktopSavedReads thread={session ? "cloud/" + session.id : undefined} scope={viewKey} show={setRightOpen}>
       <WorkspaceFrame

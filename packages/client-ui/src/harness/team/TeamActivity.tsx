@@ -1,11 +1,15 @@
 import { useContext, useSyncExternalStore } from "react";
 import { LoaderCircle } from "lucide-react";
 import { TeamRunActivity, action } from "./TeamRunActivity.js";
+import { WriterActivity } from "./WriterActivity.js";
 import { isWorking, TeamHost, type TeamSession } from "./TeamSession.js";
 
 export function TeamActivity() {
   const team = useContext(TeamHost);
-  return team ? <SessionActivity team={team} /> : null;
+  return team ? <>
+    <WriterActivity key={team.owner.sessionId} team={team} />
+    <SessionActivity team={team} />
+  </> : null;
 }
 
 function SessionActivity({ team }: { team: TeamSession }) {
