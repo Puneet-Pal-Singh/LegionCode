@@ -104,7 +104,8 @@ async function checkProvider(client: AppServerClient, parent: HostedSession,
   for (;;) {
     const page = await client.getProviderModels(providerId, undefined, { view: "all", surface: "picker", limit: 200, cursor });
     requireWriter(page.providerId === providerId && page.metadata.status === "available", unavailable);
-    if (page.models.some(model => model.providerId === providerId && model.id === modelId)) break;
+    if (page.models.some(model => model.providerId === providerId && model.id === modelId &&
+      (model.availability ?? "available") === "available")) break;
     cursor = page.page.nextCursor;
     requireWriter(page.page.hasMore && cursor && !visited.has(cursor), unavailable);
     visited.add(cursor);
