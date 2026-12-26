@@ -8,7 +8,7 @@ import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { ComposerSuggestions } from "./ComposerSuggestions.js";
 import { useSkillPicker } from "./SkillPicker.js";
 import { useContext, useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
-import { suggestsTeam } from "../harness/team/assignments.js";
+import { suggestAssignments, suggestsTeam } from "../harness/team/assignments.js";
 import { RequestedModels } from "../harness/team/RequestedModels.js";
 import { useTeamProfiles } from "../harness/team/TeamProfiles.js";
 import { TeamHost } from "../harness/team/TeamSession.js";
@@ -294,7 +294,8 @@ function ChatInputBarView({
   }, [canContinue, reviewing]);
   const planning = teamEligible && teamSetup === team;
   const profiles = useTeamProfiles();
-  const suggested = teamEligible && declined !== input && suggestsTeam(input, profiles);
+  const suggested = teamEligible && suggestsTeam(input, profiles) &&
+    (declined !== input || suggestAssignments(input, [], profiles).freeReview);
   const currentDraft = useRef({ input, team, sessionId, change: onChange });
   useLayoutEffect(() => {
     currentDraft.current = { input, team, sessionId, change: onChange };
@@ -628,13 +629,21 @@ function ChatInputBarView({
   const insertMention = (token: string) => {
     if (!activeMention) return;
     const { nextValue, nextCaret } = applyFileMention(input, activeMention, token);
-    onChange(nextValue);
+    // A controlled value replacement discards the browser's undo transaction.
+    // Use the native text edit on supporting engines for both models and files.
+    const field = textareaRef.current;
+    if (field && field.value === input && !field.readOnly && typeof document.execCommand === "function") {
+      field.focus();
+      field.setSelectionRange(activeMention.start, activeMention.end);
+      document.execCommand("insertText", false, nextValue.slice(activeMention.start, nextCaret));
+    }
+    if (!field || field.value !== nextValue) onChange(nextValue);
     setDismissedMentionKey(null);
     setMentionNavigationKey(null);
     setCursorPosition(nextCaret);
     requestAnimationFrame(() => {
       const textarea = textareaRef.current;
-      if (!textarea) {
+      if (!textarea || textarea !== field || textarea.value !== nextValue) {
         return;
       }
       textarea.focus();
