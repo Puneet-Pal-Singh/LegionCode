@@ -22,6 +22,7 @@ export const ObservedDelegationSchema = z
     ]),
     // Public activity only. Never persist tool arguments, source or provider history here.
     cloudTask: z.string().trim().min(1).max(512).optional(),
+    messagesApplied: z.number().int().min(1).max(4).optional(),
     cloudPreview: z.string().min(1).max(4096).optional(),
     inspection: z.object({
       id: z.string().min(1).max(160),
@@ -39,7 +40,9 @@ export const ObservedDelegationSchema = z
     reportedReasoningEffort: z.string().max(48).regex(/^[a-z0-9_-]+$/u).optional(),
   })
   .strict()
-  .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection }) =>
+  .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection, messagesApplied }) =>
+    (messagesApplied === undefined || (provider === "native" && childTurnId && cloudTask && status === "working" &&
+      !childTurnStarted && !reportedReply && !inspection && !cloudPreview)) &&
     (cloudPreview === undefined || (provider === "native" && childTurnId && cloudTask && status === "working" &&
       !reportedReply && !inspection)) &&
     (provider !== "opencode" || (childTurnId === undefined && childTurnStarted === undefined)) &&

@@ -139,7 +139,8 @@ export async function inspectIndependently(
     : inspectionPrompt;
   for (let step = 0; step < controls.steps; step++) {
     signal.throwIfAborted();
-    for (const text of controls.inbox?.splice(0) ?? []) messages.push({ role: "user", content: text });
+    const updates = controls.inbox?.splice(0) ?? [];
+    for (const text of updates) messages.push({ role: "user", content: text });
     const final = step === controls.steps - 1 || seen.size >= 12;
     controls.sealed = final;
     const request: LLMTextRequest = {
@@ -165,6 +166,8 @@ export async function inspectIndependently(
       controls.reserve.release(task);
     }
     signal.throwIfAborted();
+    // Publish only the count after the model has consumed this batch.
+    if (updates.length) await observe({ ...child, messagesApplied: updates.length });
     const calls = response.toolCalls;
     if (!calls?.length) {
       if (controls.inbox?.length && !final) {
