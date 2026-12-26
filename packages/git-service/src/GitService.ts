@@ -1,6 +1,7 @@
 import { LocalWorkspaceGrantSchema, RunIdSchema } from "@repo/platform-protocol";
 
 import { listReviewRefs, readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
+import { COMMIT_HOOK_FAILURE } from "./commit-hook.js";
 import type { GitCommandExecutor } from "./executor.js";
 import { readStagedSelection, selectionConflict, validateSelection } from "./staged-selection.js";
 import { readGitRepositoryHead } from "./repository-head.js";
@@ -422,7 +423,10 @@ export class DefaultGitService {
       timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
     });
     if (result.indexPublication === "indeterminate") {
-      throw new GitServiceError("git_commit_indeterminate", "Git commit outcome is uncertain. Inspect the branch, HEAD and staging before retrying. Do not retry automatically.", { reason: result.stderr, exitCode: result.exitCode });
+      throw new GitServiceError("git_commit_indeterminate", "Git commit outcome is uncertain. Inspect the branch, HEAD and staging before retrying. Do not retry automatically.", {
+        ...(!direct ? { reason: result.stderr } : {}),
+        exitCode: result.exitCode,
+      });
     }
     if (result.exitCode === 126) {
       throw new GitServiceError("git_process_containment_unavailable", result.stderr);
@@ -430,6 +434,9 @@ export class DefaultGitService {
     if (result.artifactConflict) {
       if (direct) throw selectionConflict();
       throw new GitServiceError("git_artifact_conflict", "Selected files no longer match the immutable artifact or its baseline");
+    }
+    if (result.exitCode !== 0 && result.stderr === COMMIT_HOOK_FAILURE) {
+      throw new GitServiceError("git_command_failed", COMMIT_HOOK_FAILURE, { exitCode: result.exitCode });
     }
     if (result.exitCode !== 0) {
       throw createGitCommandFailedError(args, result.exitCode, getCommandErrorText(result));

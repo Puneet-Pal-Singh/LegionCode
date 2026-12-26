@@ -1,4 +1,4 @@
-import { GUARDED_COMMIT_HOOK } from "./commit-hook.js";
+import { COMMIT_HOOK_FAILURE, GUARDED_COMMIT_HOOK } from "./commit-hook.js";
 import { STAGED_SELECTION_ARGS } from "./staged-selection.js";
 import {
   gitCommandEnvironment,
@@ -266,6 +266,9 @@ if (!input.indexTransaction) {
     const branchName = await required(["branch", "--show-current"]);
     if (!branchName) throw new Error("Git commit requires a named branch");
     const commitIndex = path.join(directory, "commit-index");
+    const hooks = path.join(directory, "guarded-hooks");
+    const hookFailed = () => fs.existsSync(path.join(hooks, "failure"));
+    const guardConflict = () => fs.existsSync(path.join(hooks, "conflict"));
     let commitArgs, commitTree;
     // Direct commits consume the locked staged snapshot only. Saved artifacts
     // retain their own immutable source, independent of current staging.
@@ -345,20 +348,28 @@ if (!input.indexTransaction) {
             guard.paths.some((candidate, i) => args[10 + i] !== candidate)) conflict();
         commitArgs = [...args.slice(0, 6), "-m", args[8]];
       }
-      const hooks = path.join(directory, "guarded-hooks");
       {
-        const originalHooks = await required(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
+        // Whitespace can be part of core.hooksPath. Strip only Git's line terminator.
+        const resolved = await run(["rev-parse", "--path-format=absolute", "--git-path", "hooks"]);
+        if (resolved.exitCode !== 0 || !resolved.stdout.endsWith("\n") || !path.isAbsolute(resolved.stdout)) {
+          throw new Error("Cannot resolve the repository hooks directory");
+        }
+        const originalHooks = resolved.stdout.slice(0, -1);
         fs.mkdirSync(hooks, { mode: 0o700 });
         fs.writeFileSync(path.join(hooks, "package.json"), JSON.stringify({ type: "commonjs" }), { mode: 0o600 });
         fs.writeFileSync(path.join(hooks, "guard.json"), JSON.stringify({ originalHooks, cwd: input.cwd, index: commitIndex, commitTree, beforeHead, branchName, probe, savedIndex, selection }), { mode: 0o600 });
         const wrapper = ${JSON.stringify(GUARDED_COMMIT_HOOK)};
-        for (const name of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"]) fs.writeFileSync(path.join(hooks, name), wrapper, { mode: 0o700 });
+        for (const name of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "reference-transaction", "post-index-change"]) fs.writeFileSync(path.join(hooks, name), wrapper, { mode: 0o700 });
         commitArgs = ["-c", "core.hooksPath=" + hooks, ...commitArgs];
       }
     }
     result = await run(commitArgs, commitIndex);
     if (result.exitCode !== 0) {
-      if (result.stderr.includes("legion-artifact-guard-conflict:")) result = { ...result, artifactConflict: true };
+      if (hookFailed()) {
+        result = { ...result, stdout: "", stderr: ${JSON.stringify(COMMIT_HOOK_FAILURE)} };
+      } else if (guardConflict()) {
+        result = { ...result, stdout: "", stderr: "Commit guard conflict", artifactConflict: true };
+      }
       let unchanged = false;
       try { unchanged = (await headState()) === beforeHead && (await required(["branch", "--show-current"])) === branchName; } catch {}
       if (!unchanged) {
@@ -379,7 +390,7 @@ if (!input.indexTransaction) {
         if (actual.exitCode !== 0 || actual.stdout !== commitTree + "\0" + parent + "\n" ||
             branch.exitCode !== 0 || branch.stdout !== branchName + "\n" ||
             finalIndex.exitCode !== 0 || finalIndex.stdout !== commitTree + "\n" ||
-            fs.existsSync(path.join(directory, "guarded-hooks", "failure"))) {
+            hookFailed() || guardConflict()) {
           throw new Error("Git commit or hook outcome requires inspection");
         }
       }
