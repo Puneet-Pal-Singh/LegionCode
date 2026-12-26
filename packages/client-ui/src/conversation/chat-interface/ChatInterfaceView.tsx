@@ -1,6 +1,7 @@
 import { useThreadNavigation } from "../../navigation/ThreadNavigation.js";
 import { hasDeliveredAnswer } from "../workflow/workflowPresentation.js";
 import { useSummaryConversation } from "../../workspace/SummaryContent.js";
+import { TeamActivity } from "../../harness/team/TeamActivity.js";
 import { HandoffHistory, readHandoffHistory } from "../../harness/handoffHistory.js";
 import type { ComposerWorkspaceBarProps } from "../ComposerWorkspaceBar.js";
 import { useDevicePreference } from "../../settings/devicePreferences.js";
@@ -189,6 +190,7 @@ export const ChatInterfaceView = forwardRef<
             projectUnavailableReason={props.projectUnavailableReason}
             showProjectChip={props.showProjectChip}
           >
+            <TeamActivity {...props} />
             <HandoffHistory.Provider value={handoffHistory}>{props.renderComposer("hero")}</HandoffHistory.Provider>
           </HeroComposer>
         ) : (
@@ -247,6 +249,7 @@ export const ChatInterfaceView = forwardRef<
             {!props.showSessionPlaceholder || props.chatEntries.length > 0 ? (
               <Transcript {...props} />
             ) : null}
+            <TeamActivity {...props} />
           </div>
         )}
       </div>
