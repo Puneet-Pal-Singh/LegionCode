@@ -19,7 +19,8 @@ const linkSchema = z.object({
 type Link = z.infer<typeof linkSchema>;
 const nativeTarget = z.object({
   harness: z.literal("native"),
-  credentialId: z.string().min(1).max(256),
+  credentialId: z.string().uuid(),
+  admissionId: z.string().uuid(),
   providerId: z.string().trim().min(1).max(256),
   modelId: z.string().trim().min(1).max(256),
   label: z.string().trim().min(1).max(120),
@@ -90,13 +91,14 @@ async function checkTarget(client: AppServerClient, placement: { workspaceId: st
 }
 
 async function checkProvider(client: AppServerClient, parent: HostedSession,
-  { providerId, modelId, credentialId }: z.infer<typeof nativeTarget>) {
+  { providerId, modelId, credentialId, admissionId }: z.infer<typeof nativeTarget>) {
   // Before admission there is no owned run. Setup reads use the current workspace.
   const accounts = (await client.listProviderCredentials()).filter(item =>
     item.providerId === providerId && item.status === "connected" && !item.deletedAt);
   const account = accounts[0];
   requireWriter(accounts.length === 1 && account && account.credentialId === credentialId && account.userId === parent.userId &&
     account.workspaceId === parent.workspaceId, "Select the project and connect one workspace account for this provider.");
+  requireWriter(account.admissionId === admissionId, "The connected account changed. Choose your model again.");
   // Resolution can echo an override even when the model is absent from discovery.
   const unavailable = "Refresh the workspace provider and choose an available model.";
   const visited = new Set<string>();
@@ -221,7 +223,7 @@ export async function launchHostedWriter(client: AppServerClient,
       sessionId, runId, clientMessageId, identity, mode: "build", productMode: "ask_always",
       harnessId: "cloudflare-sandbox",
       ...(target.harness === "native" ? { providerId: target.providerId, modelId,
-        expectedCredentialId: target.credentialId } : { harnessMode: "delegated" as const }),
+        expectedCredentialId: target.admissionId } : { harnessMode: "delegated" as const }),
       harnessSelection: { environmentId, selectionRevision: selected.revision, selection },
       repositoryOwner: repository.owner, repositoryName: repository.name,
       repositoryBaseUrl: repository.repoUrl, repositoryBranch: selectedBranch,

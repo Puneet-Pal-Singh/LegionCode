@@ -180,6 +180,9 @@ export class ProviderCredentialService {
   async resolveCredential(providerId: ProviderId): Promise<{
     apiKey: string;
     connectionConfig?: ProviderConnectionConfig;
+    credentialId?: string;
+    ownerGeneration?: number;
+    tokenMaterialVersion?: number;
   } | null> {
     const platformManagedApiKey = this.getPlatformManagedApiKey(providerId);
     if (platformManagedApiKey) return { apiKey: platformManagedApiKey };

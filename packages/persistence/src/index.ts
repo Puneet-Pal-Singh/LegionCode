@@ -93,6 +93,7 @@ export {
   NativeProviderBindingScopeSchema,
   NativeProviderBindingSchema,
   NativeProviderAdmissionRouteSchema,
+  providerAdmissionId,
   parseNativeProviderBindingForAdmission,
   type NativeProviderBindingScope,
   type NativeProviderBinding,

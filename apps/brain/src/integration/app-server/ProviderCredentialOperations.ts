@@ -64,6 +64,7 @@ export function projectConnectedCredentials(
     const credentialId = buildVirtualCredentialId(connection.providerId);
     credentials.push({
       credentialId,
+      ...(connection.admissionId ? { admissionId: connection.admissionId } : {}),
       userId: scope.userId,
       workspaceId: scope.workspaceId,
       providerId: connection.providerId,

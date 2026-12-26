@@ -159,6 +159,7 @@ export type ProviderConnectionConfig = z.infer<
 >;
 
 export const ProviderConnectionSchema = z.object({
+  admissionId: z.string().uuid().optional(),
   providerId: ProviderIdSchema,
   status: ProviderConnectionStateSchema,
   lastValidatedAt: z.string().datetime().optional(),

@@ -21,6 +21,7 @@ export interface ChatLead {
 }
 
 export interface ChatBuilder extends ChatLead {
+  admissionId?: string;
   key: string;
   label: string;
   select: () => Promise<void>;
