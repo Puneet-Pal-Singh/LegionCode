@@ -1,3 +1,4 @@
+import type { GitStagedSelection } from "./types.js";
 import type { RunId } from "@repo/platform-protocol";
 
 export const DEFAULT_GIT_COMMAND_TIMEOUT_MS = 30_000;
@@ -12,6 +13,7 @@ export interface GitCommandExecutionInput {
   readonly readOnlyProbe?: true;
   readonly indexTransaction?: {
     readonly paths: readonly string[];
+    readonly expectedSelection?: GitStagedSelection;
     readonly expectedTerminalTreeId?: string;
     readonly expectedBaselineTreeId?: string;
     readonly expectedHeadSha?: string;
