@@ -81,7 +81,7 @@ export async function readTeamReviewSource(
       return { status: "waiting" };
     if (admission.executionState !== "settled" || run.status !== "completed") return unavailable;
 
-    const evidence = await readCompletedEvidence(env, new BrainLifecycleEventStore(env), admission);
+    const evidence = await readCompletedEvidence(env, new BrainLifecycleEventStore(env), admission, run.mode);
     if (!evidence?.trim() || unsafe(evidence)) return unavailable;
     const context = [history, instruction, evidence].filter(Boolean).join("\n\n");
     if (context.length > 24_000 || context.length + prompt.length > 31_000) return tooLarge;

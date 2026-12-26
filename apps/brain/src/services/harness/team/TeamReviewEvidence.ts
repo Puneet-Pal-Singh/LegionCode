@@ -3,6 +3,7 @@ import {
   appServerJsonByteLength, LifecycleEventSchema, TurnDiffPayloadSchema, TurnIdSchema,
   TurnWorkspaceSnapshotSchema, type LifecycleEvent, type TurnDiffPayload,
 } from "@repo/platform-protocol";
+import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import type { Env } from "../../../types/ai";
 import { readLatestTurnDiff } from "../../edit-artifacts/HostedTurnDiffReader";
 
@@ -56,6 +57,30 @@ function finalAnswer(events: LifecycleEvent[]) {
   return output && output === deltas.map(event => event.payload.delta).join("") ? output : null;
 }
 
+// Native repository Plans omit artifact capture. Match the structured planner's
+// final item and inspection-only history before accepting a snapshot-free answer.
+function nativePlanAnswer(events: LifecycleEvent[], turnId: string) {
+  const planItem = `itm_${turnId.slice(4)}_plan`;
+  const inspections = new Map<string, { itemId: string; name: string }>();
+  for (const event of events) {
+    if (event.type.startsWith("workspace.") || event.type.startsWith("artifact.") ||
+        event.type.startsWith("approval.") || event.type.startsWith("hook.") ||
+        event.type === "turn.diff_updated") return null;
+    if (event.type === "assistant_message.delta" &&
+        (event.itemId !== planItem || event.payload.phase !== "final_answer")) return null;
+    if (event.type === "tool_call.started") {
+      const name = event.payload.toolName;
+      if (!name || !isPlanInspectionTool(name) || inspections.has(event.toolCallId)) return null;
+      inspections.set(event.toolCallId, { itemId: event.itemId, name });
+    } else if ("toolCallId" in event && event.type.startsWith("tool_call.")) {
+      const call = inspections.get(event.toolCallId);
+      if (!call || call.itemId !== event.itemId ||
+          ("toolName" in event.payload && event.payload.toolName && event.payload.toolName !== call.name)) return null;
+    }
+  }
+  return finalAnswer(events);
+}
+
 const sensitive = /(?:^|\/)(?:\.env(?:\.|$)|\.dev\.vars(?:\.|$)|\.(?:ssh|aws|gnupg)(?:\/|$)|\.(?:npmrc|netrc|pypirc|git-credentials)$|credentials(?:\.|$)|id_(?:rsa|ed25519|ecdsa|dsa)|[^/]*\.(?:pem|p12|pfx|key)$)/iu;
 
 function safePath(path: string) {
@@ -106,7 +131,7 @@ function safePatch({ patch, files, startSnapshot, terminalSnapshot }: TurnDiffPa
   });
 }
 
-export async function readCompletedEvidence(env: Env, store: LifecycleEventStore, admission: TurnAdmissionRecord) {
+export async function readCompletedEvidence(env: Env, store: LifecycleEventStore, admission: TurnAdmissionRecord, runMode: string) {
   const events = await completedHistory(store, admission);
   const started = events?.[1];
   const attempt = events?.[2];
@@ -114,6 +139,12 @@ export async function readCompletedEvidence(env: Env, store: LifecycleEventStore
       started.payload.revisionOfTurnId !== (admission.revisionOfTurnId ?? undefined) ||
       started.payload.continuationOfTurnId !== (admission.continuationOfTurnId ?? undefined) ||
       started.payload.originalPromptId !== (admission.originalPromptId ?? undefined)) return null;
+
+  if (runMode === "plan" && attempt.payload.executionCapability === "repository" &&
+      attempt.producer.id === "runtime-kernel-native") {
+    if (admission.harnessSelection?.selection != null) return null;
+    return nativePlanAnswer(events, admission.turnId);
+  }
 
   const captures = events.flatMap(event => event.type === "workspace.snapshot_captured" ? [event] : []);
   const updates = events.flatMap(event => event.type === "turn.diff_updated" ? [event] : []);
