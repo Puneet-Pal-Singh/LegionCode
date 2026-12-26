@@ -19,6 +19,7 @@ const linkSchema = z.object({
 type Link = z.infer<typeof linkSchema>;
 const nativeTarget = z.object({
   harness: z.literal("native"),
+  credentialId: z.string().min(1).max(256),
   providerId: z.string().trim().min(1).max(256),
   modelId: z.string().trim().min(1).max(256),
   label: z.string().trim().min(1).max(120),
@@ -89,12 +90,12 @@ async function checkTarget(client: AppServerClient, placement: { workspaceId: st
 }
 
 async function checkProvider(client: AppServerClient, parent: HostedSession,
-  { providerId, modelId }: z.infer<typeof nativeTarget>) {
+  { providerId, modelId, credentialId }: z.infer<typeof nativeTarget>) {
   // Before admission there is no owned run. Setup reads use the current workspace.
   const accounts = (await client.listProviderCredentials()).filter(item =>
     item.providerId === providerId && item.status === "connected" && !item.deletedAt);
   const account = accounts[0];
-  requireWriter(accounts.length === 1 && account && account.userId === parent.userId &&
+  requireWriter(accounts.length === 1 && account && account.credentialId === credentialId && account.userId === parent.userId &&
     account.workspaceId === parent.workspaceId, "Select the project and connect one workspace account for this provider.");
   // Resolution can echo an override even when the model is absent from discovery.
   const unavailable = "Refresh the workspace provider and choose an available model.";
@@ -205,11 +206,18 @@ export async function launchHostedWriter(client: AppServerClient,
     requireWriter(latest.repository.id === repository.id && latest.selectedBranch === selectedBranch,
       "The project or branch changed. Review the child session.");
     checkOwner();
+    if (target.harness === "native") {
+      const resolved = await client.resolveProviderPreferences(undefined, { providerId: target.providerId, modelId });
+      requireWriter(resolved.credentialId === target.credentialId && resolved.modelId === modelId &&
+        resolved.providerId === target.providerId, changed);
+      checkOwner();
+    }
     dispatched = true;
     const ack = await client.submitHostedChat({
       sessionId, runId, clientMessageId, identity, mode: "build", productMode: "ask_always",
       harnessId: "cloudflare-sandbox",
-      ...(target.harness === "native" ? { providerId: target.providerId, modelId } : { harnessMode: "delegated" as const }),
+      ...(target.harness === "native" ? { providerId: target.providerId, modelId,
+        expectedCredentialId: target.credentialId } : { harnessMode: "delegated" as const }),
       harnessSelection: { environmentId, selectionRevision: selected.revision, selection },
       repositoryOwner: repository.owner, repositoryName: repository.name,
       repositoryBaseUrl: repository.repoUrl, repositoryBranch: selectedBranch,

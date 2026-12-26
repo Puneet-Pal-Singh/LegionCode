@@ -16,10 +16,10 @@ function choices(builders: readonly ChatBuilder[], options: TeamModel[]): Choice
     const ids = accounts.get(builder.source) ?? new Set<string>();
     accounts.set(builder.source, ids.add(builder.accountId));
   }
-  for (const { key, label, source, modelId } of builders) {
+  for (const { key, label, source, modelId, accountId } of builders) {
     if (accounts.get(source)?.size !== 1) continue;
     routes.push({ key, name: label, icon: source, target: {
-      harness: "native", providerId: source, modelId, label: source.slice(0, 120),
+      harness: "native", providerId: source, credentialId: accountId, modelId, label: source.slice(0, 120),
     } });
   }
   for (const model of options) {
