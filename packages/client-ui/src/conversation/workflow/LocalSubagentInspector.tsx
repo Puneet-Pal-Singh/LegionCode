@@ -405,7 +405,7 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
       {current && projection.pendingApproval ? renderApproval?.(projection) : null}
       {projection.lastSequence > 0 ? (
         <WorkflowRequestsActive.Provider value={current}>
-          <CanonicalWorkflowSurface projection={projection} live={interactive && !projection.terminal} />
+          <CanonicalWorkflowSurface projection={projection} live={current} />
         </WorkflowRequestsActive.Provider>
       ) : null}
       {assistantText ? (
