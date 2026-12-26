@@ -1,5 +1,6 @@
 import { useId, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
+import { formatModelDisplayName } from "../../provider/modelDisplayName.js";
 import type { TeamProfile } from "./teamProfileStore.js";
 
 const brands = {
@@ -19,7 +20,7 @@ function identify(token: string, profiles: readonly TeamProfile[]): TeamProfile 
   if (!name || !qualifier) return;
   const harness = qualifier.toLowerCase();
   if (harness === "codex" || harness === "claude" || harness === "opencode" || harness === "antigravity") {
-    return { name, modelId: name, harness };
+    return { name: formatModelDisplayName({ id: name, name }), modelId: name, harness };
   }
 }
 

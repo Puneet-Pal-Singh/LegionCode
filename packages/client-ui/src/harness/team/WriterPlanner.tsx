@@ -89,7 +89,7 @@ export function WriterPlanner({ team, builders = [], options, text, close, refre
         </fieldset>;
       })}
     </div>
-    {submitted ? <div role="status">Only unconfirmed tasks remain. Check the child chats for duplicates first.
+    {submitted ? <div role="status">Only failed or unconfirmed tasks remain. Check the child chats for duplicates first.
       <button type="button" className={action + " underline"} onClick={() => setTasks(tasks)}>Resume editing</button>
     </div> : sensitive ? <p role="alert">Remove credentials from the task before sharing.</p>
       : tooLong ? <p role="alert">Shorten each task to 24,000 characters.</p>

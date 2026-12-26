@@ -4,7 +4,8 @@ import {
   type HostedSession, type HostedWriter,
 } from "@repo/platform-protocol";
 import { z } from "zod";
-import type { AppServerClient } from "./app-server-client.js";
+import { AppServerClientError, type AppServerClient } from "./app-server-client.js";
+import { AppServerTransportError } from "./app-server-http-transport.js";
 import type { ConversationScope } from "./conversation-scope.js";
 
 export class HostedWriterError extends Error {
@@ -239,6 +240,10 @@ export async function launchHostedWriter(client: AppServerClient,
   } catch (error) {
     if (!dispatched) checkOwner();
     if (error instanceof HostedWriterError) throw error;
+    if (dispatched && error instanceof AppServerClientError && error.method === "turn/submit" &&
+        (error.serverCode === "conflict" || (error.cause instanceof AppServerTransportError && error.cause.statusCode === 409))) {
+      throw new HostedWriterError("The server reported a conflict. Check the child chat and confirm the account before retrying.");
+    }
     throw new HostedWriterError(dispatched ? uncertain : "Could not prepare the writer. Refresh sessions and check agent access.");
   } finally {
     launching.delete(key);
