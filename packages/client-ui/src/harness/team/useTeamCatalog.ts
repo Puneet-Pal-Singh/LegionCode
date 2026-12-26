@@ -8,13 +8,16 @@ import { routeKey, type TeamModel } from "./assignments.js";
 type Catalog = { options: TeamModel[]; failures: string[]; loading: boolean };
 const pending: Catalog = { options: [], failures: [], loading: true };
 
-export function useTeamCatalog(client: AppServerClient, scope: HarnessStatusRequest) {
-  const [catalog, setCatalog] = useState(pending);
+export function useTeamCatalog(client?: AppServerClient, scope?: HarnessStatusRequest) {
+  const [result, setCatalog] = useState<{ client: AppServerClient; scope: HarnessStatusRequest; data: Catalog }>();
+  const catalog = result && result.client === client && result.scope === scope ? result.data : pending;
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
+    if (!client || !scope) return;
     let live = true;
-    setCatalog(pending);
-    async function discover() {
+    setCatalog(undefined);
+    const publish = (data: Catalog) => { if (live) setCatalog({ client, scope, data }); };
+    async function discover(client: AppServerClient, scope: HarnessStatusRequest) {
       const { instances } = await client.getHarnessStatus({
         workspaceId: scope.workspaceId, environmentId: scope.environmentId,
       });
@@ -44,11 +47,11 @@ export function useTeamCatalog(client: AppServerClient, scope: HarnessStatusRequ
         }
       }
       await Promise.all([load(), load(), load()]);
-      if (live) setCatalog({ options: [...options.values()].sort((a, b) =>
+      publish({ options: [...options.values()].sort((a, b) =>
         a.harness.localeCompare(b.harness) || a.account.localeCompare(b.account)), failures, loading: false });
     }
-    void discover().catch(() => {
-      if (live) setCatalog({ options: [], failures: ["Agent catalog"], loading: false });
+    void discover(client, scope).catch(() => {
+      publish({ options: [], failures: ["Agent catalog"], loading: false });
     });
     return () => { live = false; };
   }, [client, scope, refresh]);
