@@ -30,3 +30,15 @@ export const HarnessAdmissionSelectionSchema = z
 export type HarnessAdmissionSelection = z.infer<
   typeof HarnessAdmissionSelectionSchema
 >;
+
+// A per-send CLI route uses the installed agent's account. It cannot name a
+// provider vault record or change a saved harness binding.
+export function deviceChatSelection(harness: string, modelId: string): HarnessNextSelection {
+  return HarnessNextSelectionSchema.parse({
+    harness, modelId, instanceId: "desktop-cli", connectionId: "cli-managed",
+  });
+}
+
+export function isDeviceChat(selection?: HarnessNextSelection | null): selection is HarnessNextSelection {
+  return selection?.instanceId === "desktop-cli" && selection.connectionId === "cli-managed";
+}

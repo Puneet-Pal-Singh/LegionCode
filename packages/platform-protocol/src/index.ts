@@ -720,7 +720,7 @@ export {
 } from "./approval-presentation.js";
 
 export {
-  childChatRequest,
+  childChatRequest, chatLaunchForm,
   UserInputQuestionSchema,
   UserInputRequestSchema,
   UserInputResponseSchema,

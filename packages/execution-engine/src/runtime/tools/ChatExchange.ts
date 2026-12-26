@@ -1,5 +1,5 @@
 import type { CoreMessage, CoreTool } from "ai";
-import { childChatRequest, UserInputRequestSchema } from "@repo/platform-protocol";
+import { chatLaunchForm, childChatRequest, UserInputRequestSchema } from "@repo/platform-protocol";
 import { z } from "zod";
 
 const target = z.string().trim().min(1).max(160).describe("Exact chat title or ID supplied by the user, or Worker 1 or Worker 2.");
@@ -53,11 +53,7 @@ export function chatForm(access: ReturnType<typeof chatAccess>, name: string, ar
   const action = name as keyof typeof operations;
   if (action === "start_child_chats" || (action === "wait_for_chat" && access.tools.start_child_chats)) {
     if (!operations.start_child_chats.parameters.safeParse(args).success || !childChatRequest(access.text)) return;
-    return UserInputRequestSchema.parse({
-      prompt: null, chatExchange: { action, target: "local and Cloud chats", ...(action === "wait_for_chat" && { launchedPair: true }) },
-      questions: [{ id: "chatExchange", header: null, question: action === "wait_for_chat" ? "Wait for chats" : "Start chats",
-        required: true, multiple: false, allowCustom: true, customMultiple: false, maxAnswerLength: 8192, options: [] }],
-    });
+    return chatLaunchForm(action);
   }
   const value = operations[action].parameters.safeParse(args);
   if (!value.success) return;

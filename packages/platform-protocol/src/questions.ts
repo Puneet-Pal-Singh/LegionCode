@@ -118,6 +118,14 @@ export function childChatRequest(prompt: string) {
   const cloud = /^cloud:\s+(.{1,4096})$/iu.exec(cloudLine)?.[1];
   if (local && cloud && !/-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]/iu.test(prompt)) {
     const launchOnly = !parent || /^parent:\s+(?:launch only|report launches only|stop after launch|do not wait)[.!]?$/iu.test(parent);
-    return { local, cloud, launchOnly };
+    return { local, cloud, launchOnly, parent: launchOnly ? undefined : parent?.slice(7).trim() };
   }
+}
+
+export function chatLaunchForm(action: "start_child_chats" | "wait_for_chat") {
+  return UserInputRequestSchema.parse({
+    prompt: null, chatExchange: { action, target: "local and Cloud chats", ...(action === "wait_for_chat" && { launchedPair: true }) },
+    questions: [{ id: "chatExchange", header: null, question: action === "wait_for_chat" ? "Wait for chats" : "Start chats",
+      required: true, multiple: false, allowCustom: true, customMultiple: false, maxAnswerLength: 8192, options: [] }],
+  });
 }
