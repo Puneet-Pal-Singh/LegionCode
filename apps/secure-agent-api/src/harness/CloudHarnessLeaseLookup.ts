@@ -1,13 +1,28 @@
-import type { SandboxExecutionLease } from "../ports/SandboxExecutionLease";
-/** Same existing durable lease owner; no new lease/session store or admission.
- * The alarm is eventual cleanup, not an extension of bearer authority. */
-export function findCloudHarnessLease<
-  T extends { lease: SandboxExecutionLease; cleanupInProgress?: boolean },
->(
-  records: ReadonlyArray<readonly [string, T]>,
-  expected: Pick<SandboxExecutionLease, "leaseId" | "sandboxId" | "generation">,
-): T | null {
-  const now = Date.now();
+import { HarnessServiceConnectSchema } from "@repo/worker-protocol";
+import {
+  validExecutionDomain,
+  type DomainSession,
+} from "../core/ExecutionSessionDomain";
+import {
+  createSandboxId,
+  type SandboxExecutionLease,
+} from "../ports/SandboxExecutionLease";
+
+export type HarnessConnection = ReturnType<
+  typeof HarnessServiceConnectSchema.parse
+>;
+
+/** Only a live delegated checkout may reach the private host. Never return
+ * session secrets, Native bindings or provider state across the RPC boundary. */
+export async function authorizeCloudHarnessLease(
+  records: ReadonlyArray<
+    readonly [string, DomainSession & { token: string; expiresAt: number }]
+  >,
+  input: HarnessConnection,
+  bearer: string,
+  sessionKey: (owner: string) => string,
+): Promise<SandboxExecutionLease | null> {
+  const { lease: expected, scope } = HarnessServiceConnectSchema.parse(input);
   const matches = records.filter(
     ([, value]) =>
       value.lease.leaseId === expected.leaseId &&
@@ -15,10 +30,47 @@ export function findCloudHarnessLease<
       value.lease.generation === expected.generation,
   );
   if (matches.length !== 1) return null;
-  const record = matches[0]![1];
-  return !record.cleanupInProgress &&
-    Number.isFinite(record.lease.expiresAt) &&
-    record.lease.expiresAt > now
-    ? record
+  const [key, row] = matches[0]!;
+  const { lease } = row;
+  if (
+    row.cleanupInProgress ||
+    row.nativeSandboxBinding ||
+    key !== sessionKey(lease.owner) ||
+    !row.token ||
+    !bearer
+  )
+    return null;
+
+  const a = new TextEncoder().encode(bearer);
+  const b = new TextEncoder().encode(row.token);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.max(a.length, b.length); i++)
+    diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+  if (diff) return null;
+
+  const binding = await validExecutionDomain(row);
+  if (
+    binding?.domain !== "delegated_harness" ||
+    binding.scope.userId !== scope.userId ||
+    binding.scope.brainSessionId !== scope.sessionId ||
+    binding.scope.workspaceId !== scope.workspaceId ||
+    binding.scope.threadId !== scope.threadId ||
+    binding.scope.turnId !== scope.turnId ||
+    binding.scope.runId !== scope.runId ||
+    binding.scope.runAttemptId !== scope.runAttemptId ||
+    lease.sandboxId !==
+      (await createSandboxId(
+        scope.workspaceId,
+        scope.runAttemptId,
+        lease.generation,
+      ))
+  )
+    return null;
+  const now = Date.now();
+  return Number.isFinite(row.expiresAt) &&
+    row.expiresAt > now &&
+    Number.isFinite(lease.expiresAt) &&
+    lease.expiresAt > now
+    ? lease
     : null;
 }

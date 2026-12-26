@@ -1,4 +1,4 @@
-import { handleCloudHarnessCapability, handleCloudHarnessBridge } from "./harness/CloudHarnessService";
+import { handleCloudHarnessCapability, handleCloudHarnessBridge, handleCloudHarnessStatus } from "./harness/CloudHarnessService";
 import { HARNESS_SERVICE_CAPABILITY_PATH, HARNESS_SERVICE_BRIDGE_PATH } from "@repo/worker-protocol";
 export { EnvironmentOutbound } from "./runtime/EnvironmentOutbound";
 export { DirectoryBackupGateway } from "@cloudflare/sandbox";
@@ -168,6 +168,10 @@ export default {
       if (url.pathname === HARNESS_SERVICE_CAPABILITY_PATH && request.method === "POST") {
         const authResponse = enforceInternalServiceBinding(request, env);
         response = authResponse ?? await handleCloudHarnessCapability(request);
+      } else if (url.pathname === `${HARNESS_SERVICE_BRIDGE_PATH}/status` && request.method === "POST") {
+        response = enforceInternalServiceBinding(request, env)
+          ?? await enforceLaunchSafetyForRoute(request, env, "execute_task")
+          ?? await handleCloudHarnessStatus(request, env);
       } else if (url.pathname === HARNESS_SERVICE_BRIDGE_PATH && request.method === "GET") {
         const authResponse = enforceInternalServiceBinding(request, env);
         if (authResponse) response = authResponse;

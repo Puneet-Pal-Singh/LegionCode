@@ -47,11 +47,14 @@ USER root
 WORKDIR /build
 COPY container-tools/agents/package*.json ./
 COPY container-tools/agents/*.mjs ./
+COPY container-tools/harness/ ./harness/
 RUN --mount=type=tmpfs,target=/build/node_modules --mount=type=tmpfs,target=/root/.npm \
     npm ci --include=dev --ignore-scripts --no-audit --no-fund \
     && node_modules/.bin/esbuild run.mjs --bundle --platform=node --target=node22 --format=esm \
     --banner:js="import { createRequire } from 'node:module';const require = createRequire(import.meta.url);" \
-    --outfile=/out/run.mjs
+    --outfile=/out/run.mjs \
+    && node_modules/.bin/esbuild harness/status.ts --bundle --platform=node --target=node22 --format=esm \
+    --outfile=/out/harness-status.mjs
 
 # ==========================================
 # Stage 3: Final Runtime Image
@@ -133,6 +136,13 @@ RUN ! getent passwd 65533 && ! getent group 65533 \
     && useradd --no-log-init --uid 65533 --gid 65533 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin legion-native \
     && chmod 0755 /usr/local/libexec/legioncode-command-supervisor \
     && install -d -m 0700 -o root -g root /run/legioncode/native-commands
+# The private status probe has no driver, provider state or listening socket.
+# A successful probe is never permission to launch repository work.
+COPY --from=agent-builder /out/harness-status.mjs /opt/legioncode/harness-host/status.mjs
+RUN groupadd --gid 65532 legion-harness \
+    && useradd --no-log-init --uid 65532 --gid 65532 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin legion-harness \
+    && /usr/bin/env -i /usr/bin/setpriv --reuid=65532 --regid=65532 --clear-groups --no-new-privs \
+       /usr/local/bin/node /opt/legioncode/harness-host/status.mjs
 # Private, on-demand graphical session. X11 uses a Unix socket only.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     xvfb xauth xdotool xterm openbox fonts-dejavu-core xfonts-base python3-pil \
