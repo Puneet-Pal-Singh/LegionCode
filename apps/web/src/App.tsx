@@ -429,6 +429,11 @@ function AppContent() {
       : sessionWorkspaceContext?.workspaceId ?? activeSession.workspaceId ?? null;
   // Agent setup and handoffs must agree on the selected workspace, even while a session is changing.
   const settingsScope = harnessScope?.workspaceId === providerScopeWorkspaceId ? harnessScope : null;
+  // A selected setup project may configure models for an unbound draft.
+  // Hosted team history requires the conversation's own workspace.
+  const teamWorkspaceId = activeSession && sessionWorkspaceContext?.sessionId === activeSession.id
+    ? sessionWorkspaceContext.workspaceId ?? activeSession.workspaceId
+    : activeSession?.workspaceId;
   // Keep a valid editor mounted while its acknowledged save refreshes the project list.
   const settingsProject = hostedContext && handshake?.environmentId && workspaceSelectionIsResolved &&
     !workspaceSelectionError && harnessWorkspace.success && harnessWorkspace.data === providerScopeWorkspaceId
@@ -956,7 +961,7 @@ function AppContent() {
     <McpProvider account={verifiedUserId}>
     <HostedLead.Provider value={lead}>
     <CloudAgentProvider
-      sessionId={activeSessionId}
+      sessionId={teamWorkspaceId && teamWorkspaceId === settingsScope?.workspaceId ? activeSessionId : null}
       client={settingsScope ? hostedContext?.client ?? null : null}
       workspaceId={settingsScope?.workspaceId}
     >
