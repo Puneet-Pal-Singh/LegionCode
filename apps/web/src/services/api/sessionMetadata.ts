@@ -142,6 +142,7 @@ function mapServerThreadMetadata(
   | "titleVersion"
   | "titleStatus"
   | "lastTerminalTurnId"
+  | "writer"
   | "lastTerminalTurn"
   | "waitingForInputTurnId"
   | "activityContext"
@@ -156,6 +157,7 @@ function mapServerThreadMetadata(
       ? { titleStatus: session.titleStatus }
       : {}),
     lastTerminalTurnId: session.lastTerminalTurnId ?? null,
+    ...(session.writer ? { writer: session.writer } : {}),
     ...(session.lastTerminalTurn !== undefined ? { lastTerminalTurn: session.lastTerminalTurn } : {}),
     ...(session.waitingForInputTurnId !== undefined ? { waitingForInputTurnId: session.waitingForInputTurnId } : {}),
     ...(session.activityContext ? { activityContext: session.activityContext } : {}),

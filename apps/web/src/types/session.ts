@@ -61,6 +61,7 @@ export interface AgentSession {
   /** Local acknowledgement state for optimistic conversation creation. */
   persistenceStatus?: "saving" | "saved" | "failed";
   lastTerminalTurnId?: string | null;
+  writer?: HostedSession["writer"];
   lastTerminalTurn?: HostedSession["lastTerminalTurn"];
   waitingForInputTurnId?: HostedSession["waitingForInputTurnId"];
   activityContext?: HostedSession["activityContext"];
