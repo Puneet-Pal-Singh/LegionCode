@@ -1,4 +1,5 @@
 import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
+import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight, LoaderCircle } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
@@ -129,7 +130,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   return (
     <section className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
       onKeyDown={event => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
         event.preventDefault();
         workspace?.back();
       }}>
@@ -158,6 +159,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
       {current.detail
         ? visible && <div key={current.id} className="min-h-0 flex-1 overflow-auto px-4 py-3">{current.detail}</div>
         : <Replies key={current.id} agent={current} />}
+      <CloudChildComposer key={"composer-" + current.id} agent={current} />
     </section>
   );
 }
