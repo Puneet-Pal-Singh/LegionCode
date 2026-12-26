@@ -2,14 +2,14 @@ import type { R2Bucket } from "@cloudflare/workers-types";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
   canSynthesizeTeam, containsTeamCredential, HarnessTeamCommandSchema, HarnessTeamRunSchema, MAX_HARNESS_TEAM_RUNS,
-  type HarnessTeamChild, type HarnessTeamCommand, type HarnessTeamScope,
+  RunAttemptIdSchema, ThreadIdSchema, type HarnessTeamChild, type HarnessTeamCommand, type HarnessTeamScope,
 } from "@repo/platform-protocol";
 import { z } from "zod";
 
 const entrySchema = z.object({
   run: HarnessTeamRunSchema,
   context: z.string().max(31_000).optional(),
-  sourceAttempt: z.object({ threadId: z.string().min(1), runAttemptId: z.string().min(1) }).strict().optional(),
+  sourceAttempt: z.object({ threadId: ThreadIdSchema, runAttemptId: RunAttemptIdSchema }).strict().optional(),
   preparedContext: z.string().max(31_000).optional(),
   job: z.object({ id: z.string(), deadline: z.number() }).strict().optional(),
   attempts: z.array(z.object({ commandId: z.string(), childId: z.string() }).strict()).max(64),
@@ -68,13 +68,13 @@ export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { t
   const entry = entries.find(item => item.run.id === command.runId);
   if (command.type === "start" && entry) {
     const { run, context } = entry;
-    const original = HarnessTeamCommandSchema.parse({
+    const original = HarnessTeamCommandSchema.safeParse({
       type: "start", runId: run.id, prompt: run.prompt, context, sourceTurnId: run.sourceTurnId, sourceAttempt: entry.sourceAttempt, replyTo: run.replyTo,
       lead: run.children.find(child => child.role === "lead")?.target,
       reviewers: run.children.filter(child => child.role === "reviewer").map(child => child.target),
       synthesis: run.children.find(child => child.role === "synthesis")?.target,
     });
-    if (JSON.stringify(command) !== JSON.stringify(original)) throw conflict("Team run ID already used.");
+    if (!original.success || JSON.stringify(command) !== JSON.stringify(original.data)) throw conflict("Team run ID already used.");
     return;
   }
   if (command.type === "retry") {
@@ -90,7 +90,7 @@ export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { t
     const child = entry?.run.children.find(item => item.id === command.childId);
     if (!entry || !child || child.role === "lead" || child.state !== "failed")
       throw conflict("Only a failed reviewer or synthesis can be retried.");
-    if (entry.sourceAttempt && (entry.run.sourceStatus !== "ready" || !entry.preparedContext))
+    if (entry.run.sourceTurnId && (!entry.sourceAttempt || entry.run.sourceStatus !== "ready" || !entry.preparedContext))
       throw conflict("Original turn unavailable. Start a new review.");
     if (child.role === "synthesis" && !canSynthesizeTeam(entry.run))
       throw conflict("Synthesis requires a complete proposal (if selected) and all reviews.");
@@ -152,7 +152,7 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
     const entries = await update(items => {
       const entry = items.find(item => item.job?.id === jobId);
       if (!entry || entry.lease || entry.run.sourceStatus === "waiting") return;
-      if (entry.sourceAttempt && (entry.run.sourceStatus !== "ready" || !entry.preparedContext))
+      if (entry.run.sourceTurnId && (!entry.sourceAttempt || entry.run.sourceStatus !== "ready" || !entry.preparedContext))
         return unavailable(entry, "Missing original review context. Start a new review.");
       const role = (["lead", "reviewer", "synthesis"] as const).find(role =>
         entry.run.children.some(child => child.role === role && child.state === "queued"));
