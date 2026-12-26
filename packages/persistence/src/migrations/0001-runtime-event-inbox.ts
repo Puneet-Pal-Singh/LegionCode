@@ -48,6 +48,7 @@ import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
 import { sessionActivityReviewMigration } from "./0053-session-activity-review.js";
 import { reviewedHandoffsMigration } from "./0057-reviewed-handoffs.js";
 import { privatePostgresTablesMigration } from "./0058-private-postgres-tables.js";
+import { privateTriggerFunctionsMigration } from "./0059-private-trigger-functions.js";
 import { sidebarPreferencesMigration } from "./0056-sidebar-preferences.js";
 import { hostedReviewedPublicationsMigration } from "./0055-hosted-reviewed-publications.js";
 import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
@@ -150,4 +151,5 @@ export const persistenceMigrations = [
   sidebarPreferencesMigration,
   reviewedHandoffsMigration,
   privatePostgresTablesMigration,
+  privateTriggerFunctionsMigration,
 ] as const;
