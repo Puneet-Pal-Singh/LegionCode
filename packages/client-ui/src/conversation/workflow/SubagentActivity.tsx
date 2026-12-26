@@ -30,7 +30,9 @@ export function SubagentActivity({ agents }: { agents: readonly Subagent[] }) {
   }).sort((a, b) => (a.time ?? "").localeCompare(b.time ?? ""));
 
   return (
-    <div className="min-w-0">
+    <div className="min-w-0" onFocusCapture={() => {
+      if (open && expanded === undefined) setExpanded(true);
+    }}>
       {agents.length > 1 && <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)}
         className="flex min-h-9 max-w-full items-center gap-2 rounded-lg px-1.5 text-sm text-zinc-400 hover:bg-white/5 hover:text-zinc-200">
         <span className="flex -space-x-1">{agents.slice(0, 3).map(agent =>

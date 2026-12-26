@@ -96,13 +96,14 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
     <div className="h-full overflow-y-auto p-3">
       <h3 tabIndex={-1} ref={heading} className="px-2 py-3 text-sm font-medium">Subagents</h3>
       {!workspace?.agents.length && <p className="px-2 text-sm text-zinc-400">No subagents in this thread.</p>}
-      {workspace && (["Working", "Done", "Other"] as const).map(group => {
+      {workspace && (["Working", "Done", "Other"] as const).flatMap(group => {
         const agents = workspace.agents.filter(({ report }) =>
           (report.status === "working" ? "Working" : report.status === "completed" ? "Done" : "Other") === group);
-        if (!agents.length) return null;
-        return <section key={group} className="mb-4">
-          <h4 className="px-2 py-1 text-xs font-medium text-zinc-400">{group} · {agents.length}</h4>
-          {agents.map(agent => {
+        if (!agents.length) return [];
+        // Keep the same keyed button under one parent when its group changes.
+        return [
+          <h4 key={group} className="mt-3 px-2 py-1 text-xs font-medium text-zinc-400">{group} · {agents.length}</h4>,
+          ...agents.map(agent => {
             const { report } = agent;
             const preview = report.replies.at(-1)?.text ?? report.cloudTask ??
               (report.reportedAgentPath ? report.title : providers[report.provider]);
@@ -121,8 +122,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
               </span>
               <ChevronRight size={14} className="mt-1 shrink-0 text-zinc-500" aria-hidden />
             </button>;
-          })}
-        </section>;
+          }),
+        ];
       })}
     </div>
   );
