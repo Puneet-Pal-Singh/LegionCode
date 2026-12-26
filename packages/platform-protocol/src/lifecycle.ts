@@ -368,6 +368,17 @@ export type InterruptSubagentParams = z.infer<typeof InterruptSubagentParamsSche
 export const InterruptSubagentResultSchema = z.object({ accepted: z.literal(true) }).strict();
 export type InterruptSubagentResult = z.infer<typeof InterruptSubagentResultSchema>;
 
+export const SUBAGENT_MESSAGE_MAX_CHARS = 4000;
+export const MessageSubagentResultSchema = InterruptSubagentParamsSchema.extend({
+  messageId: z.string().uuid(),
+  accepted: z.literal(true),
+});
+export type MessageSubagentResult = z.infer<typeof MessageSubagentResultSchema>;
+export const MessageSubagentParamsSchema = MessageSubagentResultSchema.omit({ accepted: true }).extend({
+  text: z.string().max(SUBAGENT_MESSAGE_MAX_CHARS).trim().min(1),
+});
+export type MessageSubagentParams = z.infer<typeof MessageSubagentParamsSchema>;
+
 // Omit change to read the live policy. Writes compare the revision from that read.
 export const TurnPermissionsParamsSchema = CompactTurnRequestSchema.omit({ backend: true })
   .partial({ sessionId: true })
