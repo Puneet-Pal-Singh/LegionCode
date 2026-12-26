@@ -183,7 +183,7 @@ importers:
         version: link:../../packages/sdk
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
-        version: 1.32.2(zod@3.25.1(patch_hash=4ri4t6idaku2hkbyxjsenezziq))
+        version: 1.32.2(zod@4.6.7)
       '@pierre/diffs':
         specifier: 1.7.3
         version: 1.7.3(@shikijs/themes@4.6.1)(react-dom@19.2.4(react@19.2.4))(react@19.2.4)
@@ -448,7 +448,7 @@ importers:
         version: link:../../packages/sdk
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
-        version: 1.32.2(zod@3.25.1(patch_hash=4ri4t6idaku2hkbyxjsenezziq))
+        version: 1.32.2(zod@4.6.7)
       '@repo/observability':
         specifier: workspace:*
         version: link:../../packages/observability
@@ -9140,28 +9140,6 @@ snapshots:
       '@types/mdx': 2.0.14
       '@types/react': 19.2.10
       react: 19.2.4
-
-  '@modelcontextprotocol/sdk@1.32.2(zod@3.25.1(patch_hash=4ri4t6idaku2hkbyxjsenezziq))':
-    dependencies:
-      '@hono/node-server': 2.1.6(hono@4.12.30)
-      ajv: 8.20.0
-      ajv-formats: 3.0.1(ajv@8.20.0)
-      content-type: 1.0.5
-      cors: 2.8.6
-      cross-spawn: 7.1.2
-      eventsource: 3.0.7
-      eventsource-parser: 3.0.6
-      express: 5.3.0
-      express-rate-limit: 8.7.3(express@5.3.0)
-      hono: 4.12.30
-      jose: 6.2.15
-      json-schema-typed: 8.0.2
-      pkce-challenge: 5.0.1
-      raw-body: 3.0.2
-      zod: 3.25.1(patch_hash=4ri4t6idaku2hkbyxjsenezziq)
-      zod-to-json-schema: 3.25.1(zod@3.25.1(patch_hash=4ri4t6idaku2hkbyxjsenezziq))
-    transitivePeerDependencies:
-      - supports-color
 
   '@modelcontextprotocol/sdk@1.32.2(zod@4.6.7)':
     dependencies:
