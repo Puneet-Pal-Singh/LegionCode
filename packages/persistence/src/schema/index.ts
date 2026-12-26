@@ -38,3 +38,12 @@ export {
 } from "./artifact-metadata.js";
 
 export { providerCredentialDefaultEpochs } from "./credential-default-epochs.js";
+export {
+  harnessBindings,
+  harnessObservationReceipts,
+  harnessProcessGenerations,
+  harnessConfiguredInstances,
+  harnessNextSelections,
+  harnessControlCommandReceipts,
+  harnessReplyClaims,
+} from "./harness.js";
