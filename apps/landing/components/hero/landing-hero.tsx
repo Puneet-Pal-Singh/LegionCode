@@ -33,11 +33,10 @@ export default function LandingHero() {
         Build anything with a{" "}
         <span className="block">legion of coding agents</span>
       </h1>
-      <p className="mx-auto mt-5 max-w-[40rem] text-balance text-base leading-[1.55] tracking-[-0.015em] text-zinc-400 sm:text-lg">
-        Run your favourite coding agents in parallel, locally or in the cloud.{" "}
-        <span className="block">
-          Bring your own models and subscriptions to one open-source workspace.
-        </span>
+      <p className="mx-auto mt-5 max-w-[45rem] text-balance text-base leading-[1.55] tracking-[-0.015em] text-zinc-400 sm:text-lg">
+        Run Claude Code, Codex and open-weight models side by side. Bring your
+        subscriptions and API keys to one open-source workspace on your Mac or
+        in the cloud.
       </p>
       <GetStarted />
     </section>

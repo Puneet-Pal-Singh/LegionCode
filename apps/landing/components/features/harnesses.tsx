@@ -11,7 +11,7 @@ const harnesses = [
     x: 330,
     y: 176,
     description:
-      "Bring an API key and pick a model for each chat. LegionCode reads the files you share, edits code and runs commands with your permissions.",
+      "Use DeepSeek, Kimi or GLM through your preferred provider. Choose a model for each chat and keep the same tools, permissions and code review workflow.",
   },
   {
     name: "Codex",
