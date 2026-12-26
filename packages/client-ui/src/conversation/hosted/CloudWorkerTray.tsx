@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { attention, ChatPopup, ChatRow, type SpawnedChat } from "./ChatPopup.js";
-import type { HostedSession } from "@repo/platform-protocol";
+import { isCloudExploreRun, type HostedSession } from "@repo/platform-protocol";
 import { workerTitle, type CloudHost } from "./cloudDispatch.js";
 import { CloudReports } from "./CloudReports.js";
 import { useCloudWorkerEvidence, type WorkerResult } from "./useCloudWorkerEvidence.js";
@@ -39,8 +39,10 @@ function WorkerCard({ host, session, report }: {
     void host.refresh(session.id).catch(() => { refreshed.current = undefined; });
   }, [host, session.id, session.lastTerminalTurnId, terminal]);
   const stop = evidence.stop;
+  const run = session.activeRunId ?? session.latestRunId ?? session.dispatch?.runId;
+  const explore = run && run === session.dispatch?.runId && isCloudExploreRun(run);
   return <ChatRow cloud chat={{
-    id: session.id, title: workerTitle(session), phase: display, harness: session.activityContext?.harness,
+    id: session.id, title: workerTitle(session), role: explore ? "explore" : undefined, phase: display, harness: session.activityContext?.harness,
     createdAt: session.createdAt, open: () => host.open(session.id),
     stop: stop && session.activeRunId ? {
       runId: session.activeRunId,

@@ -17,6 +17,7 @@ export interface LocalPeer {
     owner: string;
     workspaceId: string;
     cloud: string;
+    cloudRole?: "explore";
     launchOnly: boolean;
     ticket: object;
     startLocal: (signal: AbortSignal) => ReturnType<LocalPeer["send"]>;

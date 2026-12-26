@@ -117,10 +117,12 @@ export function childChatRequest(prompt: string) {
   const assignment = /^local( \[explore\])?:\s+(.{1,4096})$/iu.exec(localLine);
   const local = assignment?.[2];
   const localRole = assignment?.[1] ? "explore" as const : undefined;
-  const cloud = /^cloud:\s+(.{1,4096})$/iu.exec(cloudLine)?.[1];
+  const remote = /^cloud( \[explore\])?:\s+(.{1,4096})$/iu.exec(cloudLine);
+  const cloud = remote?.[2];
+  const cloudRole = remote?.[1] ? "explore" as const : undefined;
   if (local && cloud && !/-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]/iu.test(prompt)) {
     const launchOnly = !parent || /^parent:\s+(?:launch only|report launches only|stop after launch|do not wait)[.!]?$/iu.test(parent);
-    return { local, localRole, cloud, launchOnly, parent: launchOnly ? undefined : parent?.slice(7).trim() };
+    return { local, localRole, cloud, cloudRole, launchOnly, parent: launchOnly ? undefined : parent?.slice(7).trim() };
   }
 }
 

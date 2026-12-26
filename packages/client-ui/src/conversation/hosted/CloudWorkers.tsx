@@ -10,7 +10,7 @@ import type { SpawnedChat } from "./ChatPopup.js";
 import { ChatTray } from "./CloudWorkerTray.js";
 
 export const CloudWorkerHost = createContext<CloudHost | null>(null);
-type Review = { key: string; original: string; count: 1 | 2; assignments?: string[]; proposal?: Proposal };
+type Review = { cloudRole?: "explore"; key: string; original: string; count: 1 | 2; assignments?: string[]; proposal?: Proposal };
 
 async function deliver(host: CloudHost, jobs: CloudJob[], active: () => boolean, launched: Set<string>) {
   const results = await Promise.allSettled(jobs.map(async job => {
@@ -66,7 +66,7 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
         const project = await target.client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true });
         if (!isActive()) return;
         if (!project.checkoutAuthority) throw new Error("Missing Cloud authorization");
-        jobs = planWorkers(target, project, assignments);
+        jobs = planWorkers({ ...target, cloudRole: request?.cloudRole }, project, assignments);
         rememberCloudBatch(target, jobs);
         setDirect({ ...item, jobs });
       }
@@ -86,12 +86,12 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
   }
 
   return {
-    command: !pending ? { name: "cloud", description: "Review assignments or type /cloud exec followed by a task to start directly",
+    command: !pending ? { name: "cloud", description: "Use /cloud explore for read-only research or /cloud exec for a task",
       run: () => begin({ key, count: 1, original: input }) } : undefined,
     review: request ? (forceReview = false) => {
       if (pending || current) return;
       if (forceReview || !request.direct || !host.workspaceId)
-        return begin({ key, count: request.count, original: input, assignments: request.assignments });
+        return begin({ key, count: request.count, original: input, assignments: request.assignments, cloudRole: request.cloudRole });
       void send(host, { key, original: input }, request.assignments);
     } : undefined,
     panel: pending || current || children.length || local.length ? <div key={key}>
@@ -167,7 +167,7 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
     setSending(true);
     setError("");
     try {
-      const jobs = pending ?? planWorkers(host, project, tasks, review.proposal);
+      const jobs = pending ?? planWorkers({ ...host, cloudRole: review.cloudRole }, project, tasks, review.proposal);
       if (!pending && followUp) rememberCloudBatch(host, jobs);
       setPending(jobs);
       const { failed, message } = await deliver(host, jobs, () => mounted.current && (!canSend || canSend()), launched.current);
@@ -200,7 +200,7 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
     <div className="flex max-h-[92dvh] flex-col">
       <header className="flex shrink-0 items-center gap-2.5 px-5 pt-4 pb-3">
         <Cloud size={18} aria-hidden="true" />
-        <h2 id={title} className="mr-auto text-lg font-semibold tracking-tight">Delegate to Cloud</h2>
+        <h2 id={title} className="mr-auto text-lg font-semibold tracking-tight">{review.cloudRole ? "Explore in Cloud · Read-only" : "Delegate to Cloud"}</h2>
         <button type="button" disabled={sending} aria-label="Close review" className={ICON_BUTTON} onClick={dismiss}><X size={16} /></button>
       </header>
       <div className="min-h-0 space-y-4 overflow-y-auto overscroll-contain px-5 pb-4 [overflow-wrap:anywhere]">
@@ -212,7 +212,7 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
               <span>· {environment?.published?.name ?? "Fresh checkout"}</span>
             </p>
             {environment?.snapshot?.repositories.map(repo => <p key={repo.id}>{repo.owner}/{repo.name} · {repo.commit.slice(0, 10)}</p>)}
-            <p>{target?.authority === "signed" ? "Commands require approval." :
+            <p>{review.cloudRole ? "Explore only reads the repository." : target?.authority === "signed" ? "Commands require approval." :
               "Repository access only. Builds and shell commands are unavailable."}</p>
           </div> : !error && <p role="status">Checking destination…</p>}
         {workspaceId && review.proposal && <label className="flex items-center gap-2 text-zinc-300">

@@ -33,7 +33,7 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
       issue = !active() ? "Cloud launch context changed." : "Cloud checkout unavailable.";
       if (!active() || !project.checkoutAuthority) throw new Error(issue);
       issue = "Cloud destination unavailable.";
-      const [job] = planWorkers(host, project, [launch.cloud], {
+      const [job] = planWorkers({ ...host, cloudRole: launch.cloudRole }, project, [launch.cloud], {
         turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId,
       });
       if (!job) throw new Error("Missing Cloud assignment");

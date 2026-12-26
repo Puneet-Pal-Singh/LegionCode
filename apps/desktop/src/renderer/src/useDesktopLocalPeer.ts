@@ -16,6 +16,7 @@ export interface DesktopLocalPeer extends LocalPeer {
 
 export type LocalLaunch = {
   localRole?: "explore";
+  cloudRole?: "explore";
   admission: TurnAdmission; launchOnly: boolean; local: string; cloud: string; owner: string; workspaceId: string; requestId: string;
 };
 
@@ -68,7 +69,7 @@ export function useDesktopLocalPeer(
       sourceId, lifecycle: client,
       children: launch ? {
         turnId: launch.admission.turn.id, attemptId: launch.admission.runAttemptId,
-        owner: launch.owner, workspaceId: launch.workspaceId, cloud: launch.cloud, ticket: launch, launchOnly: launch.launchOnly,
+        owner: launch.owner, workspaceId: launch.workspaceId, cloud: launch.cloud, cloudRole: launch.cloudRole, ticket: launch, launchOnly: launch.launchOnly,
         refreshLocal: () => refresh.current?.(),
         async startLocal(cancel) {
           const delivery = AbortSignal.any([signal(), cancel]);
