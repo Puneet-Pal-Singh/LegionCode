@@ -1,15 +1,25 @@
 import type { LocalPersistence } from "@repo/event-store/local";
+import type { EventCursor } from "@repo/platform-protocol";
 import { RuntimeLifecycleCoordinator } from "@repo/runtime-kernel";
+
+export async function* localAdmissions(persistence: LocalPersistence) {
+  let afterCursor: EventCursor | null = null;
+  for (;;) {
+    const page = await persistence.turnAdmissions.listForRecovery({ afterCursor, limit: 25 });
+    if (!page.admissions.length) return;
+    if (!page.nextCursor || page.nextCursor === afterCursor)
+      throw new Error("Local harness admission recovery cursor did not advance");
+    yield* page.admissions;
+    afterCursor = page.nextCursor;
+  }
+}
 
 /** Reopen the existing admission/binding authorities without ever opening a
  * driver or resending a prompt. Unknown physical work retains its durable lease.
  */
 export async function reconcileLocalHarnessRestart(persistence: LocalPersistence): Promise<void> {
-  const events = await persistence.events.listAll();
-  for (const event of events) {
-    if (event.type !== "turn.started") continue;
-    const admission = await persistence.turnAdmissions.getByTurn(event.payload.turn.id);
-    if (!admission || admission.run.harnessSelection?.selection == null) continue;
+  for await (const admission of localAdmissions(persistence)) {
+    if (admission.run.harnessSelection?.selection == null) continue;
     const binding = await persistence.harnessBindings.read({
       userId: admission.run.userId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
     });
@@ -32,7 +42,7 @@ export async function reconcileLocalHarnessRestart(persistence: LocalPersistence
     const lifecycle = new RuntimeLifecycleCoordinator({
       threadId: admission.run.threadId, workspaceId: admission.run.workspaceId,
       turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
-      producerId: "local-app-server-runtime", sink: persistence.lifecycleEvents,
+      producerId: admission.run.workerId, sink: persistence.lifecycleEvents,
       executionCapability: admission.run.executionCapability,
       clock: { now: () => new Date().toISOString() },
     });

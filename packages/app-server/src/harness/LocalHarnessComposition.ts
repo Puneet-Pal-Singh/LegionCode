@@ -1,4 +1,4 @@
-import { createHarnessHost, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
+import { createHarnessHost, fingerprintHarnessCommand, HarnessExecutionPort, HarnessRegistry, HarnessSessionManager, type HarnessOpeningAuthority, type HarnessDriver, type HarnessInstance, type HarnessInstanceScope, type HarnessHost } from "@repo/harness-core/server";
 import { CodexDriver } from "@repo/harness-codex/server";
 import { ClaudeDriver } from "@repo/harness-claude/server";
 import { OpenCodeV2Driver } from "@repo/harness-opencode/server";
@@ -76,7 +76,7 @@ export class LocalHarnessComposition {
       },
       resolveBinding: async (input) => {
         if (!this.runtimeServices) throw new AppServerOperationError(503, "server_unavailable",
-          "Local credential, lease, artifact and enforced launch services are not available", "LOCAL_HARNESS_CAPABILITY_UNAVAILABLE", false);
+          "The selected local harness execution is unavailable", "local_harness_execution_unavailable", false);
         return this.runtimeServices.resolveBinding(input);
       },
       recoverExecution: (runtime, input) => this.harnessExecution.reconcilePriorGeneration({
@@ -188,7 +188,7 @@ export class LocalHarnessComposition {
     }
     if (!this.runtimeServices) throw new Error("Local harness opening authority is unavailable");
     this.registry.register({
-      openingAuthority: this.runtimeServices.openingAuthority,
+      openingAuthority: { reserve: this.reserveOpening },
       scope,
       driver,
       createHost: async (command) => {
@@ -199,6 +199,50 @@ export class LocalHarnessComposition {
     });
     this.configuredScopes.push(Object.freeze({ ...scope }));
   }
+
+  private readonly reserveOpening: HarnessOpeningAuthority["reserve"] = async ({ command, host }) => {
+    const { frozen } = await this.assertLocalExecution(command);
+    await this.leases.assertActive(command);
+    if (host.workspaceRoot !== command.filesystemRoot || host.mutationsFenced)
+      throw new Error("Local harness host is no longer authorized");
+
+    const { selection, leaseId } = command;
+    const bindings = this.persistence.harnessBindings;
+    const intent = {
+      openingRef: `${selection.runAttemptId}:${host.processGeneration}`,
+      commandId: command.commandId,
+      commandFingerprint: await fingerprintHarnessCommand(command),
+      runAttemptId: selection.runAttemptId,
+      instanceId: selection.instanceId,
+      processGeneration: host.processGeneration,
+      authOwnerGeneration: selection.authOwnerGeneration,
+      workspaceGrantId: selection.workspaceGrantId,
+      checkoutLeaseId: leaseId,
+      startSnapshotId: command.startSnapshot.snapshotKey,
+      executionLease: { kind: "local" as const, leaseId },
+    };
+    const opening = { selection: frozen.selection, intent };
+    const reservation = await bindings.reserveOpening({ ...opening, command });
+    if (reservation.status !== "reserved") throw new Error("Local harness opening cannot be replayed");
+    return {
+      beginDispatch: async () => {
+        await this.leases.assertActive(command);
+        if (host.mutationsFenced) throw new Error("Local harness dispatch is fenced");
+        await bindings.beginOpeningDispatch(opening);
+      },
+      cancelBeforeDispatch: async () => {
+        if (await bindings.cancelReservedOpening(opening) !== "cancelled_before_dispatch")
+          throw new Error("Local harness dispatch requires physical reconciliation");
+      },
+      acknowledge: async (session) => {
+        if (session.runAttemptId !== selection.runAttemptId) throw new Error("Local harness attempt changed");
+        await bindings.acknowledgeOpening({ ...opening, origin: {
+          instanceId: session.instanceId, externalSessionId: session.externalSessionId,
+          processGeneration: session.processGeneration, authOwnerGeneration: selection.authOwnerGeneration,
+        } });
+      },
+    };
+  };
 
   /** Private main/vault notification after durable revocation. Fence exactly the
    * originating generation; a late notification cannot revoke a newer connection.
@@ -238,7 +282,7 @@ export class LocalHarnessComposition {
     if (grant.path !== input.filesystemRoot) {
       throw new Error("Harness execution root does not match the local workspace grant");
     }
-    return { thread, grant };
+    return { thread, grant, frozen };
   }
 
   /** Host setup is private plumbing, not admission or permission to start a Turn.
@@ -262,6 +306,8 @@ export class LocalHarnessComposition {
       ...configuration,
       workspaceRoot: grant.path,
       launchPolicy: {
+        // Cleanup belongs to the original launch owner even after grant revocation.
+        settleProtectedProcess: launchPolicy.settleProtectedProcess?.bind(launchPolicy),
         assertEnforced: async (boundary) => {
           if (boundary.workspaceRoot !== grant.path) {
             throw new Error("Harness policy root does not match the authorized local workspace");

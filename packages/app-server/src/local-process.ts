@@ -162,7 +162,9 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     await harnessTurns?.initialize();
     if (runtime) await reconcileLostLocalTurns(persistence, runtime);
     let threadInputs: ReturnType<typeof createLocalThreadInputOperations> | undefined;
-    const turnService = runtime || harnessTurns ? new LocalTurnService({
+    // Recovery and harness discovery run even on a files-only host. Only the
+    // Native runtime supplies the configuration required by the turn handshake.
+    const turnService = runtime ? new LocalTurnService({
       harnessTurns,
       persistence,
       workspaces: workspaceService,

@@ -20,7 +20,10 @@ export interface LocalHarnessConnectionInventory {
   listConnections(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse>;
 }
 
-type DiscoveryServices = Partial<Pick<HarnessOperations, "models" | "status">>;
+type DiscoveryServices = {
+  models?: HarnessOperations["models"];
+  status?(params: HarnessStatusRequest, configured: readonly HarnessInstanceStatus[]): Promise<HarnessStatusResponse>;
+};
 
 /** Accountless local operations over existing grants, configured instances and the
  * canonical selection store. No provider launch, credential read or alternate store.
@@ -28,7 +31,7 @@ type DiscoveryServices = Partial<Pick<HarnessOperations, "models" | "status">>;
 export class LocalHarnessOperations implements HarnessOperations {
   private readonly selectionQueues = new Map<string, Promise<void>>();
   private modelsReader: HarnessOperations["models"] | undefined;
-  private statusReader: HarnessOperations["status"] | undefined;
+  private statusReader: DiscoveryServices["status"] | undefined;
   private discoveryBound = false;
 
   constructor(private readonly options: {
@@ -103,7 +106,7 @@ export class LocalHarnessOperations implements HarnessOperations {
       await this.authorizeScope(params, "read");
       return stored;
     }
-    const observed = HarnessStatusResponseSchema.parse(await this.statusReader(params));
+    const observed = HarnessStatusResponseSchema.parse(await this.statusReader(params, structuredClone(stored.instances)));
     const seen = new Set<string>();
     for (const instance of observed.instances) {
       const known = stored.instances.find((candidate) => this.sameInstance(candidate, instance));
@@ -121,10 +124,10 @@ export class LocalHarnessOperations implements HarnessOperations {
 
   async models(params: HarnessModelsRequest): Promise<HarnessModelsResponse> {
     await this.authorizeScope(params);
-    await this.requireInstance(params);
+    const instance = await this.requireInstance(params);
     if (!this.modelsReader) return HarnessModelsResponseSchema.parse({
       ...params, models: [], availability: "unavailable",
-      reason: "A supported local harness model catalog is not connected", observedAt: new Date().toISOString(),
+      reason: instance.reason ?? "A supported local harness model catalog is not connected", observedAt: new Date().toISOString(),
     });
     const result = HarnessModelsResponseSchema.parse(await this.modelsReader(params));
     if (result.environmentId !== params.environmentId || result.workspaceId !== params.workspaceId ||
