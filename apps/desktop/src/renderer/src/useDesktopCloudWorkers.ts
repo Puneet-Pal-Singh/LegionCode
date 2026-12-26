@@ -1,5 +1,5 @@
 import { useCloudWorkers } from "@legioncode/client-ui";
-import type { ThreadId } from "@repo/platform-protocol";
+import type { Thread, ThreadId } from "@repo/platform-protocol";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 
 export function useDesktopCloudWorkers(
@@ -31,15 +31,18 @@ export function useDesktopWorkerHost(
     } : null;
 }
 
-export function useLocalChildren(thread: ThreadId | null) {
-  const { lists, open } = useProjectNavigation();
-  if (!thread || !lists.chatParents.size) return [];
-  const { pinned, workspaceGroups } = lists.model;
-  return [...pinned, ...workspaceGroups.flatMap(group => group.threads)].flatMap(item => {
-    const id = item.selectionId;
-    if (lists.cloudSessions.has(id) || lists.chatParents.get(id) !== thread) return [];
-    return [{ id, title: item.title, updatedAt: item.updatedAt,
-      status: item.activityRun?.needsInput ? "waiting_for_input" : item.displayStatus,
-      open: () => open("local", { kind: "thread", id }) }];
+export function useLocalChats(source: Thread | null, threads?: readonly Thread[]) {
+  const { open } = useProjectNavigation();
+  if (!source || source.status !== "active" || source.archivedAt || !threads) return [];
+  return threads.flatMap(chat => {
+    if (chat.parentThreadId !== source.id || chat.id === source.id || chat.status !== "active" || chat.archivedAt ||
+        chat.workspaceId !== source.workspaceId || chat.userId !== source.userId) return [];
+    const activity = chat.activity;
+    const status = activity && "outcome" in activity ? activity.outcome :
+      activity?.blocking === "waiting_for_user_input" ? "waiting_for_input" :
+      activity?.blocking === "waiting_for_approval" ? "waiting_for_approval" :
+      chat.activeRunId || activity ? "running" : "idle";
+    return [{ id: chat.id, title: chat.title, status, harness: chat.activityContext?.harness,
+      createdAt: chat.createdAt, open: () => open("local", { kind: "thread", id: chat.id }) }];
   });
 }

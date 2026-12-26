@@ -1292,6 +1292,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           appServerClient &&
           sdkReady ? (
             <DesktopConversation
+              threads={sidebarThreads}
               active={active}
               onPlacementChange={onPlacementChange}
               key={`${workspace.workspaceId}:${workspace.grantedAt}:${workspace.readiness}`}

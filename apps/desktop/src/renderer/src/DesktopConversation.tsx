@@ -1,4 +1,4 @@
-import { useDesktopWorkerHost } from "./useDesktopCloudWorkers";
+import { useDesktopWorkerHost, useLocalChats } from "./useDesktopCloudWorkers";
 import { useDesktopLocalPeer, type LocalLaunch } from "./useDesktopLocalPeer";
 import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
@@ -48,6 +48,7 @@ export type DesktopExecutionAvailability =
 
 interface Props {
   active?: boolean;
+  threads?: readonly Thread[];
   onThreadsChanged?: () => void;
   openSideChat?: OpenSideChat;
   sideMove?: { source: NonNullable<LocalTurnStartParams["queuedSource"]>; setMoving: (value: boolean) => void };
@@ -169,6 +170,7 @@ function SelectedConversation({
   onReviewTurn,
   onLatestReviewTurn,
   onAdmissionConfirmed,
+  threads,
   onThreadsChanged,
   projectName,
   localMachine,
@@ -192,6 +194,7 @@ function SelectedConversation({
       : "The saved agent selection is unavailable.";
   // The current local history owner is composed with turn execution. Do not issue
   // unsupported history requests or fabricate an empty saved transcript.
+  const localChats = useLocalChats(active ? thread : null, threads);
   const cloud = useDesktopWorkerHost("local", thread.workspaceId, thread.id, active);
   const [launch, setLaunch] = useState<LocalLaunch>();
   const conversation = useDesktopConversation(
@@ -470,6 +473,7 @@ function SelectedConversation({
               canStart={active && !conversation.executionActive && !unavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
             <DesktopComposer
+              localChats={localChats}
               machineName={localMachine?.name}
               canFollowUp={inputs.canFollowUp}
               workspaceBar={layout === "hero" ? (

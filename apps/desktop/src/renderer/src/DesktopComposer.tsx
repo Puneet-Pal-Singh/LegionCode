@@ -1,5 +1,5 @@
 import { Laptop } from "lucide-react";
-import { useDesktopCloudWorkers, useLocalChildren } from "./useDesktopCloudWorkers";
+import { useDesktopCloudWorkers, type useLocalChats } from "./useDesktopCloudWorkers";
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { resolveImageInputSupport } from "@repo/shared-types";
@@ -51,6 +51,7 @@ export interface DesktopComposerProps {
   grantedAt: LocalWorkspaceGrant["grantedAt"] | null;
   fileAvailability: { available: true } | { available: false; reason: string };
   threadId: ThreadId | null;
+  localChats?: ReturnType<typeof useLocalChats>;
   providerReady?: boolean;
   unboundDraft?: DesktopComposerDraftBinding;
   draft?: DesktopComposerDraftBinding;
@@ -115,6 +116,7 @@ function ThreadComposer({
   grantedAt,
   fileAvailability,
   threadId,
+  localChats = [],
   providerReady = true,
   unboundDraft,
   draft,
@@ -302,7 +304,6 @@ function ThreadComposer({
     !modelPicker.unavailableReason && !configurationLocked && !submitting && !deliveryPending &&
     !submissionUnavailableReason && configurationOptions?.modes.includes("plan") &&
     (configurationOptions.productModesByMode?.plan ?? configurationOptions.productModes).includes("ask_always");
-  const localChildren = useLocalChildren(threadId);
   const workers = useDesktopCloudWorkers("local", workspaceId, threadId,
     viewActive && !isHidden && layout !== "hero", input, changeInput,
     !localChoice && canReport ? (text, requestId) => onCloudReport(text, requestId, selectedRoute) : undefined,
@@ -464,8 +465,8 @@ function ThreadComposer({
           onOpenToolSettings("mcp");
         } : undefined}
       />}
-      {localChildren.length > 0 && <div aria-label="Local child chats" className="mx-2 max-h-28 overflow-y-auto px-2.5">
-        {localChildren.map(child => <button type="button" key={child.id} onClick={child.open}
+      {localChats.length > 0 && <div aria-label="Started chats" className="mx-2 max-h-28 overflow-y-auto px-2.5">
+        {localChats.map(child => <button type="button" key={child.id} onClick={child.open}
           className="flex min-h-8 w-full items-center gap-1.5 text-sm text-[#71baff] hover:underline">
           <Laptop size={14} aria-hidden /><span className="truncate">{child.title}</span>
           <span className="ml-auto text-xs text-zinc-400">{child.status.replaceAll("_", " ")}</span>

@@ -68,18 +68,8 @@ export function DesktopSidebar({
         repositories.set(workspace.workspaceId, workspace.githubRepository);
       else repositories.delete(workspace.workspaceId);
     }
-    const byId = new Map(threads.map(thread => [thread.id, thread]));
-    const localParents = new Map<string, string>();
-    for (const child of threads) {
-      const parent = child.parentThreadId && byId.get(child.parentThreadId);
-      if (parent && !parent.parentThreadId && parent.userId === child.userId &&
-          parent.workspaceId === child.workspaceId && parent.status === "active" && child.status === "active") {
-        localParents.set(child.id, parent.id);
-      }
-    }
     return {
       repositories,
-      localParents,
       selectedWorkspace: workspace?.workspaceId ?? null,
       state: { status: loadState },
       workspaces: [
@@ -140,11 +130,10 @@ function activityStatus(activity: Thread["activity"]): ThreadSidebarThreadInput[
 
 function notificationTurn(thread?: Thread) {
   if (!thread?.activity || !("outcome" in thread.activity)) return null;
-  return thread.activity.outcome === "failed" || (thread.parentThreadId && thread.activity.outcome === "completed")
+  return thread.activity.outcome === "failed"
     ? thread.activity.turnId : null;
 }
 
-// Keep existing acknowledgements when adding child completion notifications.
 const seenKey = "legioncode.desktop.seenFailureTurns";
 function loadSeenTurns(): Set<string> {
   try {

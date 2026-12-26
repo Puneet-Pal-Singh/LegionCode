@@ -1,5 +1,5 @@
 import {
-  projectSidebarTerminalTurn, projectThreadSidebar, sidebarChatParents, type ProjectThreadSidebarInput,
+  projectSidebarTerminalTurn, projectThreadSidebar, type ProjectThreadSidebarInput,
   type ThreadSidebarWorkspaceInput, type ThreadSidebarItem,
 } from "@legioncode/sdk";
 import { ThreadIdSchema } from "@repo/platform-protocol";
@@ -7,7 +7,6 @@ import type { DesktopCloudProjects } from "./useDesktopHostedSessions";
 
 export type Location = "local" | "cloud";
 export interface LocalProjects extends ProjectThreadSidebarInput {
-  readonly localParents?: ReadonlyMap<string, string>;
   readonly repositories: ReadonlyMap<string, string>;
   readonly selectedWorkspace: string | null;
 }
@@ -128,23 +127,7 @@ export function desktopProjectSidebar(
     return { ...group, threads: [...group.threads, ...other.threads.map(inProject)].sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt) || a.selectionId.localeCompare(b.selectionId)) };
   });
-  const localWorkspaces = new Map<string, string>();
-  for (const thread of local?.threads ?? []) {
-    const id = thread.workspaceId && localToCloud.get(thread.workspaceId);
-    if (id && !thread.archivedAt) localWorkspaces.set(thread.selectionId, id);
-  }
-  const chatParents = new Map(sidebarChatParents(hosted.sessions, localWorkspaces));
-  if (local?.localParents?.size) {
-    const byId = new Map(local.threads.map(thread => [thread.selectionId, thread]));
-    for (const [childId, parentId] of local.localParents) {
-      const child = byId.get(childId);
-      const parent = byId.get(parentId);
-      if (child?.workspaceId && child.workspaceId === parent?.workspaceId &&
-          childId !== parentId && !child.archivedAt && !parent.archivedAt) chatParents.set(childId, parentId);
-    }
-  }
   return {
-    chatParents,
     repositoryByWorkspace,
     model: { ...model, workspaceGroups, pinned: model.pinned.map(inProject), archived: model.archived.map(inProject) },
     localToCloud, cloudToLocal, cloudSessions, cloudTargets,
