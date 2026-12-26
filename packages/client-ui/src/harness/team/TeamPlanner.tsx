@@ -81,6 +81,8 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const [search, setSearch] = useState("");
   const [sending, setSending] = useState(false);
   const reviewers = picked ?? suggestion.reviewers;
+  const [summaryKey, setSummaryKey] = useState("");
+  const synthesis = reviewers.length ? options.find(option => routeKey(option) === summaryKey) : undefined;
   const readHistory = useContext(HandoffHistory);
   // Team replies are included only when the user inserts them into the draft.
   const history = useMemo(() => readHistory(), [readHistory]);
@@ -89,7 +91,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const budget = proposal && reviewers.length ? 15_000 : 31_000;
   const prompt = text.trim();
   const context = preview.prepared.context.trim();
-  const share = JSON.stringify([prompt, context, chatLead, reviewers.map(routeKey)]);
+  const share = JSON.stringify([prompt, context, chatLead, reviewers.map(routeKey), synthesis && routeKey(synthesis)]);
   const approved = permission === share;
   const sensitive = containsCredential(prompt, context);
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
@@ -124,6 +126,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     setSending(true);
     const request: TeamRequest = { type: "start", runId: crypto.randomUUID(), prompt,
       ...(context ? { context } : {}), ...(proposal ? { lead: captureTarget(proposal) } : {}),
+      ...(synthesis ? { synthesis: captureTarget(synthesis) } : {}),
       reviewers: reviewers.map(captureTarget) };
     try {
       if (lead === "chat") {
@@ -197,11 +200,26 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
         {!filtered.length && <p>No matching connected model.</p>}
       </div>
     </details>
+    {reviewers.length > 0 && <label className="flex min-w-0 items-center gap-2">
+      <span className="shrink-0 text-zinc-400">Final answer</span>
+      {synthesis && <ProviderIcon providerId={icon(synthesis.harness)} />}
+      <select className="min-w-0 flex-1 rounded-lg bg-zinc-800 px-2 py-2 text-zinc-100"
+        value={summaryKey} onChange={event => setSummaryKey(event.target.value)}>
+        <option value="">Keep reviews separate</option>
+        <optgroup label="Combine after all reviews succeed">
+          {options.map(model => <option key={routeKey(model)} value={routeKey(model)}>{model.label} · {model.account}</option>)}
+        </optgroup>
+      </select>
+    </label>}
+    {synthesis && <p className="text-zinc-400">
+      {synthesis.label} gets the request, shared context, {lead === "chat" ? "saved result, " : proposal ? "proposal, " : ""}
+      and all reviews in one extra cloud call. If they don’t fit, the final answer will fail and reviews stay available.
+    </p>}
     <HandoffPreview {...preview} disabled={sending} />
     {lead === "chat" ? <>
       {!canSendChat || !chatLead || changing ? <p className="text-amber-300">Choose an available chat model before sending.</p> : <>
         <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
-          <span>Run {chatLead.modelId} once and share the completed reply or saved patch and selected history with these cloud reviewers.</span></label>
+          <span>Run {chatLead.modelId} once and share the completed reply or saved patch and selected history with these cloud reviewers{synthesis ? " and the final answer model" : ""}.</span></label>
         <p className="text-zinc-400">Keep this chat open until reviews begin.</p>
       </>}
     </> : <p className="text-zinc-400">{proposal ? "The lead drafts a proposal. Reviewers receive that same proposal." :
@@ -209,7 +227,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     {sensitive && <p role="alert">Remove possible credentials from the request or shared history before sending.</p>}
     {tooLong && <p role="alert">Shorten the request or reduce shared history.</p>}
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <span className="text-zinc-400">{lead === "chat" ? "One chat turn + " : ""}{reviewers.length + (proposal ? 1 : 0)} cloud calls · connected accounts may be billed</span>
+      <span className="text-zinc-400">{lead === "chat" ? "One chat turn + " : ""}{reviewers.length + (proposal ? 1 : 0) + (synthesis ? 1 : 0)} cloud calls · connected accounts may be billed</span>
       <button type="button" className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-3 py-2 font-medium text-white hover:bg-blue-500 disabled:opacity-40"
         disabled={!valid || sending} onClick={() => void launch()}>
         {lead === "chat" ? "Send and review" : proposal ? "Run team" : "Start reviews"}<ArrowRight size={14} />
