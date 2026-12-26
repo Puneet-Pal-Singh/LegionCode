@@ -1,4 +1,4 @@
-import type { HarnessSelectionResponse } from "@repo/platform-protocol";
+import type { HarnessSelectionResponse } from "@legioncode/sdk";
 import type { ChatSubmitAttachments } from "@legioncode/client-ui";
 
 declare const initialPromptSubmissionIdBrand: unique symbol;

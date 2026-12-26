@@ -1,8 +1,7 @@
-import type { HarnessSelectionResponse } from "@repo/platform-protocol";
 import { type FormEvent, useCallback, useMemo, useState } from "react";
 import type { Message } from "@ai-sdk/react";
 import type { ProductMode, RunMode } from "@repo/shared-types";
-import type { SubmissionOutcome, PlatformHttpTransportOptions } from "@legioncode/sdk";
+import type { SubmissionOutcome, HarnessSelectionResponse, PlatformHttpTransportOptions } from "@legioncode/sdk";
 import { useChatCore, type ChatAppendMessage } from "./useChatCore";
 import { useChatHydration } from "./useChatHydration";
 import { useChatArtifacts } from "./useChatArtifacts";
