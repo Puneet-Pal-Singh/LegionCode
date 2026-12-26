@@ -13,9 +13,10 @@ const fail = kind => {
   fs.writeFileSync(path.join(__dirname, kind), name, { mode: 0o600 });
   process.exit(1);
 };
-let executable = true;
+// Git disables repository hooks at /dev/null. Keep the transaction guards active.
+let executable = config.originalHooks !== "/dev/null";
 try {
-  fs.accessSync(original, fs.constants.X_OK);
+  if (executable) fs.accessSync(original, fs.constants.X_OK);
 } catch (error) {
   if (error.code !== "ENOENT" && error.code !== "EACCES") fail("failure");
   executable = false;
