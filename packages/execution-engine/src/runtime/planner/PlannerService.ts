@@ -57,7 +57,9 @@ export async function generateProposal(
   const memory = memoryContext?.relevantEvents.length
     ? [memoryContext.summary, ...memoryContext.constraints].filter(Boolean).join("\n")
     : "";
+  let failureUsage: LLMUsage | undefined;
   const request: LLMStructuredRequest<Plan> = {
+    onFailureUsage: onUsage ? usage => { failureUsage = usage; } : undefined,
     context: {
       runId: run.id, sessionId: run.sessionId, turnId,
       agentType: run.agentType, phase: "planning",
@@ -81,7 +83,7 @@ export async function generateProposal(
     result = await gateway.generateStructured(request);
   } catch (error) {
     if (onUsage) {
-      const receipt = failedProposalUsage(error, request);
+      const receipt = failureUsage ?? failedProposalUsage(error, request);
       if (receipt) await onUsage(receipt);
     }
     signal?.throwIfAborted();

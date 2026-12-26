@@ -50,6 +50,8 @@ export interface LLMTextRequest {
 }
 
 export interface LLMStructuredRequest<T> {
+  /** Request-local failure evidence. Never include provider payloads in errors. */
+  onFailureUsage?: (usage: Omit<LLMUsage, "raw">) => void;
   signal?: AbortSignal;
   context: LLMCallContext;
   model?: string;

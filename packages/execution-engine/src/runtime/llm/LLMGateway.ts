@@ -282,7 +282,25 @@ export class LLMGateway implements ILLMGateway {
           });
         } catch (error) {
           received();
-          await this.recordFailureReceipt(request, estimate, receipt);
+          const usage = await this.recordFailureReceipt(request, estimate, receipt);
+          // A detached request still owns its ledger write. Only the active
+          // observer can deliver a measurement to this proposal.
+          if (usage && !abortSignal.aborted) {
+            req.onFailureUsage?.({
+              provider: usage.provider,
+              model: usage.model,
+              promptTokens: usage.promptTokens,
+              completionTokens: usage.completionTokens,
+              totalTokens: usage.totalTokens,
+              cachedInputTokens: usage.cachedInputTokens,
+              cacheWriteTokens: usage.cacheWriteTokens,
+              reasoningTokens: usage.reasoningTokens,
+              measurementSource: usage.measurementSource,
+              reportedSide: usage.reportedSide,
+              requestEstimate: usage.requestEstimate,
+              cost: usage.cost,
+            });
+          }
           throw error;
         }
         received();
@@ -447,12 +465,12 @@ export class LLMGateway implements ILLMGateway {
     request: LLMTextRequest | LLMStructuredRequest<unknown>,
     estimate: ReturnType<LLMGateway["estimateUsage"]>,
     receipt?: LLMUsage,
-  ): Promise<void> {
+  ): Promise<LLMUsage | undefined> {
     // A timeout or invalid response alone tells us nothing about tokens consumed.
     if (!receipt) return;
     const usage = this.normalizeUsage(receipt, estimate);
     if (usage.measurementSource === "provider" || usage.reportedSide) {
-      await this.persistCostEvent(request, usage);
+      return withResolvedCost(usage, await this.persistCostEvent(request, usage));
     }
   }
 
