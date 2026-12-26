@@ -672,7 +672,7 @@ function ChatInputBarView({
         className={
           layout === "hero"
             ? "relative w-full lc-chat-width mx-auto"
-            : "relative w-full lc-chat-width mx-auto px-4 pb-3"
+            : "relative w-full lc-chat-width mx-auto pb-3"
         }
       >
         {picker.popup}

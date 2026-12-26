@@ -50,7 +50,7 @@ export function ChatPopup({ phases, children }: { phases: string[]; children: Re
   const count = phases.length + (phases.length === 1 ? " chat" : " chats");
   const warning = phases.some(phase => attention.has(phase));
   const running = phases.some(phase => active.has(phase));
-  return <div className="mx-2 mb-1.5 w-fit">
+  return <div className="mb-1.5 w-fit">
     <button ref={trigger} type="button" aria-expanded={shown} aria-haspopup="dialog" aria-controls={id}
       className="inline-flex min-h-8 items-center gap-2 rounded-lg border border-white/10 bg-[var(--lc-color-surface-elevated)] px-2.5 text-sm text-zinc-200 hover:bg-white/10 focus-visible:outline-2 aria-expanded:bg-white/10"
       onPointerEnter={event => {
