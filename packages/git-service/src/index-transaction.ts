@@ -220,7 +220,8 @@ if (!input.indexTransaction) {
     catch (error) { if (error.code !== "ENOENT") throw error; }
     index = candidate;
   }
-  return await run(input.args, index);
+  const args = input.literalPathspecs ? ["--literal-pathspecs", ...input.args] : input.args;
+  return await run(args, index);
 }
   let lockPath, lockFd, lockIdentity, directory, committed = false, published = false;
   let result;
