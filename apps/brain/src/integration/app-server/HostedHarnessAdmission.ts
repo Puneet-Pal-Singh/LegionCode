@@ -1,12 +1,11 @@
+import { requireHostedHarnessRuntime } from "../../services/harness/HostedHarnessConnectionService";
 import { requireAdmittedHarnessSelection, assertHostedChatEnvironment } from "../../services/chat/ChatExecutionStrategy";
 import { composeHostedHarnessOperations } from "./HostedHarnessOperations";
 import { assertHostCapability } from "../../runtime/CloudDelegatedRunPreparation";
 import { SecureHarnessExecutionPort } from "../../runtime/SecureHarnessExecutionPort";
 import {
   HarnessAdmissionSelectionSchema,
-  HarnessModelsResponseSchema,
   HarnessSelectionResponseSchema,
-  HarnessStatusResponseSchema,
   type HarnessAdmissionSelection,
   type TurnScopeBootstrap,
   type ProductMode,
@@ -69,17 +68,7 @@ export async function verifyHostedHarnessAdmission(input: {
     throw new DomainError("HARNESS_SELECTION_CHANGED", "Harness selection changed; capture the current selection before submitting", 409, false, correlationId);
   }
   if (selected) {
-    // The connection service checks credential ownership, route eligibility, refresh, revocation and
-    // the instance's auth-owner generation before exposing a ready status/catalog.
-    const status = HarnessStatusResponseSchema.parse(await operations.status(scope));
-    const instance = status.instances.find((candidate) => candidate.workspaceId === scope.workspaceId && candidate.environmentId === scope.environmentId &&
-      candidate.instanceId === selected.instanceId && candidate.connectionId === selected.connectionId && candidate.harness === selected.harness);
-    if (!instance || instance.state !== "ready") throw new DomainError("HARNESS_UNAVAILABLE", "Selected harness connection is unavailable", 503, false, correlationId);
-    const models = HarnessModelsResponseSchema.parse(await operations.models({ ...scope, instanceId: selected.instanceId, connectionId: selected.connectionId }));
-    if (models.workspaceId !== scope.workspaceId || models.environmentId !== scope.environmentId || models.instanceId !== selected.instanceId ||
-        models.connectionId !== selected.connectionId || models.availability !== "available" || !models.models.some((model) => model.id === selected.modelId)) {
-      throw new DomainError("HARNESS_MODEL_UNAVAILABLE", "The model is unavailable for the selected harness connection", 409, false, correlationId);
-    }
+    await requireHostedHarnessRuntime(operations, scope, selected, correlationId);
   }
   return HarnessAdmissionSelectionSchema.parse({ environmentId: saved.environmentId, selectionRevision: saved.revision, selection: selected });
 }

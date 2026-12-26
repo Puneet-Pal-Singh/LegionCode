@@ -6,14 +6,12 @@ import type {
 } from "../../runtime/CloudHarnessAdmissionPorts";
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
-import { DomainError } from "../../domain/errors";
+import { createHostedHarnessAccounts } from "./HostedHarnessAttemptAuthority";
 import { createHostedHarnessObservationRecovery } from "./HostedHarnessObservationRecovery";
 
 /** No account is inferred from a model, a draft or a previous provider session. */
 export function composeHostedHarnessAdmission(env: Env, accounts: HarnessAdmissionAccountPort | undefined) {
-  if (!accounts) throw new DomainError("HARNESS_ACCOUNT_UNAVAILABLE",
-    "Selected account identity and cloud host execution have not been verified", 503, false);
-  return { accounts, bindings: createPostgresHarnessAdmissionBindings(env) };
+  return { accounts: accounts ?? createHostedHarnessAccounts(env), bindings: createPostgresHarnessAdmissionBindings(env) };
 }
 
 function createPostgresHarnessAdmissionBindings(

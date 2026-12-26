@@ -1,10 +1,11 @@
+import { DomainError } from "../../domain/errors";
 import type { HarnessOperations } from "@legioncode/app-server/server";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
   HarnessConnectionsListResponseSchema, HarnessInstanceStatusSchema, HarnessModelsResponseSchema, HarnessGenerateResponseSchema,
   HarnessOpenCodeGoQuotaResponseSchema,
   HarnessSelectionResponseSchema, HarnessSetupResponseSchema, HarnessStatusResponseSchema,
-  type HarnessInstanceStatus,
+  type HarnessInstanceStatus, type HarnessAdmissionSelection,
 } from "@repo/platform-protocol";
 import type { StoredHarnessInstance } from "@repo/persistence";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
@@ -141,4 +142,25 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
       return HarnessSelectionResponseSchema.parse(await ports.repository.select(scope(context), params));
     }),
   };
+}
+
+/** Only a ready repository runtime can supply launch pins. A draft catalog alone
+ * is insufficient evidence of confinement or runtime availability. */
+export async function requireHostedHarnessRuntime(
+  operations: Pick<HarnessOperations, "status" | "models">,
+  scope: { workspaceId: string; environmentId: string },
+  selected: NonNullable<HarnessAdmissionSelection["selection"]>,
+  correlationId?: string,
+) {
+  const status = HarnessStatusResponseSchema.parse(await operations.status(scope));
+  const instance = status.instances.find((candidate) => candidate.workspaceId === scope.workspaceId && candidate.environmentId === scope.environmentId &&
+    candidate.instanceId === selected.instanceId && candidate.connectionId === selected.connectionId && candidate.harness === selected.harness);
+  if (!instance || instance.state !== "ready" || !instance.runtimeVersion || !instance.protocolVersion) throw new DomainError("HARNESS_UNAVAILABLE", "Selected harness connection is unavailable", 503, false, correlationId);
+  const models = HarnessModelsResponseSchema.parse(await operations.models({ ...scope, instanceId: selected.instanceId, connectionId: selected.connectionId }));
+  if (models.workspaceId !== scope.workspaceId || models.environmentId !== scope.environmentId || models.instanceId !== selected.instanceId ||
+      models.connectionId !== selected.connectionId || models.availability !== "available" || !models.models.some((model) => model.id === selected.modelId)) {
+    throw new DomainError("HARNESS_MODEL_UNAVAILABLE", "The model is unavailable for the selected harness connection", 409, false, correlationId);
+  }
+  return { runtimeVersion: instance.runtimeVersion, protocolVersion: instance.protocolVersion,
+    capabilities: instance.capabilities };
 }

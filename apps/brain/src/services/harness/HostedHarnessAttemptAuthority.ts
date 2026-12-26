@@ -1,14 +1,74 @@
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
   PostgresHarnessAdmissionBindingPort,
-  PostgresTurnAdmissionRepository,
+  PostgresTurnAdmissionRepository, PostgresHarnessControlPlaneRepository,
   type SqlClient,
 } from "@repo/persistence";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
-import type { HarnessAdmissionAccountPort } from "../../runtime/CloudHarnessAdmissionPorts";
-type HarnessAttemptCredentialBinding = Parameters<HarnessAdmissionAccountPort["resolveForAttempt"]>[0];
+import type { HarnessAdmissionAccountPort, HarnessAdmissionPrincipal } from "../../runtime/CloudHarnessAdmissionPorts";
+import { createPostgresHarnessConnectionService } from "../providers/stores/PostgresStoreFactory";
+import { createHostedHarnessConnectionService, requireHostedHarnessRuntime } from "./HostedHarnessConnectionService";
+import { createPostgresHostedHarnessControlPlane } from "./PostgresHostedHarnessControlPlane";
+import { SelectedApiKeyRequestSchema } from "./SelectedApiKeyProvenance";
+
+type HarnessAttemptCredentialBinding = HarnessAdmissionPrincipal & {
+  readonly connectionId: string;
+  readonly ownerGeneration: number;
+};
+
+const transports = {
+  codex: "codex_app_server_stdio", claude: "claude_agent_sdk",
+  opencode: "opencode_v2", antigravity: "antigravity_acp",
+} as const;
+
+/** One authority per preparation. No provider preference, draft result or
+ * client-supplied account label can supply execution identity. */
+export function createHostedHarnessAccounts(env: Env): HarnessAdmissionAccountPort {
+  const plane = createPostgresHostedHarnessControlPlane(env, env.APP_SERVER_ENVIRONMENT_ID ?? null);
+  const service = createHostedHarnessConnectionService(plane);
+  const context = ({ userId, workspaceId, environmentId }: HarnessAdmissionPrincipal) =>
+    ({ userId, workspaceId, environmentId, signal: new AbortController().signal });
+  let credential: import("./SelectedApiKeyProvenance").SelectedApiKeyProvenance["credential"] | undefined;
+  return {
+    async resolveForAdmission(principal, capture) {
+      const selected = capture.selection;
+      const ctx = context(principal);
+      if (!selected || capture.environmentId !== ctx.environmentId || ctx.environmentId !== env.APP_SERVER_ENVIRONMENT_ID)
+        throw missing();
+      const scope = { workspaceId: ctx.workspaceId, environmentId: ctx.environmentId };
+      const pins = await requireHostedHarnessRuntime({
+        status: params => service.status(ctx, params),
+        models: params => service.models(ctx, params),
+      }, scope, selected);
+      const connection = await plane.within(ctx, ports => ports.connection(selected.connectionId, selected.harness));
+      if (connection?.credentialKind !== "api_key") throw missing();
+      const request = SelectedApiKeyRequestSchema.parse({
+        scope: { ...scope, userId: ctx.userId, sessionId: principal.sessionId, threadId: principal.threadId },
+        capture, providerId: connection.providerId, kind: "api_key",
+      });
+      credential = await withBrainPersistenceRepository(env, undefined, client => client, client =>
+        client.transaction(tx => createPostgresHarnessConnectionService(env, ctx.userId, ctx.workspaceId,
+          new PostgresHarnessControlPlaneRepository(tx), ctx.environmentId).withSelectedApiKeyProvenance(
+            tx, request, async (_, proof) => proof.credential,
+          )));
+      return { ...selected, ...pins, authOwnerGeneration: credential.ownerGeneration,
+        providerId: credential.providerId, billingSource: "api_key", transport: transports[selected.harness] };
+    },
+    async assertForAttempt(principal, selection) {
+      const ctx = context(principal);
+      if (!credential || credential.connectionId !== selection.connectionId ||
+          credential.ownerGeneration !== selection.authOwnerGeneration) throw missing();
+      const current = await plane.within(ctx, ports => ports.connection(selection.connectionId, selection.harness));
+      if (current?.credentialKind !== "api_key" || current.providerId !== credential.providerId ||
+          current.ownerGeneration !== credential.ownerGeneration ||
+          current.tokenMaterialVersion !== credential.tokenMaterialVersion) throw missing();
+      await authorizeHostedHarnessAttempt(env, ctx, { ...principal, connectionId: selection.connectionId,
+        ownerGeneration: selection.authOwnerGeneration });
+    },
+  };
+}
 
 /** Credential custody consumes the existing admission/binding authority, rather
  * than reconstructing an active attempt from a subset of stored JSON fields. */
@@ -60,7 +120,8 @@ export async function authorizeHostedHarnessAttempt(
       const admission = await admissions.getByTurnId(binding.turnId);
       if (
         !admission ||
-        admission.userId !== binding.userId ||
+        admission.sessionId !== binding.sessionId || admission.runId !== binding.runId ||
+        admission.threadId !== binding.threadId || admission.userId !== binding.userId ||
         admission.workspaceId !== binding.workspaceId ||
         admission.turnId !== binding.turnId ||
         admission.runAttemptId !== binding.runAttemptId ||
