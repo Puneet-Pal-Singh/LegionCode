@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { ArrowUpLeft, ChevronRight, GitBranch, LoaderCircle, RefreshCw } from "lucide-react";
-import { quoteAgentReply } from "@legioncode/sdk";
+import { quoteAgentReply, stopHostedWriter } from "@legioncode/sdk";
 import { containsTeamCredential, type TurnDiffPayload, type TurnId } from "@repo/platform-protocol";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
 import { action } from "./TeamRunActivity.js";
@@ -52,6 +52,27 @@ function SavedChanges({ team, turnId, label }: { team: TeamSession; turnId: Turn
   </>;
 }
 
+function StopWriter({ team, child, runId, refresh }: {
+  team: TeamSession; child: WriterRow; runId: string; refresh: () => Promise<void>;
+}) {
+  const [state, setState] = useState<"idle" | "pending" | "sent" | "unknown">("idle");
+  async function stop() {
+    if (state !== "idle") return;
+    setState("pending");
+    try {
+      await stopHostedWriter(team.owner.client, { parentSessionId: team.owner.sessionId,
+        workspaceId: team.owner.workspaceId, childSessionId: child.id, runId });
+      setState("sent");
+    } catch { setState("unknown"); }
+    await refresh().catch(() => undefined);
+  }
+  return state === "unknown" ? <span role="alert" className="px-2 text-amber-400">Stop unconfirmed. Check child chat.</span>
+    : <button type="button" className={action} onClick={() => void stop()} disabled={state !== "idle"}
+      aria-label={"Stop " + (child.name ?? child.title ?? "writer")}>
+      {state === "sent" ? "Stop requested" : state === "pending" ? "Stopping…" : "Stop"}
+    </button>;
+}
+
 function status(row: WriterRow) {
   if (row.waitingForInputTurnId) return "Needs input";
   if (row.status === "waiting_for_approval") return "Needs approval";
@@ -94,7 +115,7 @@ export function WriterActivity({ team }: { team: TeamSession }) {
         <span className="grid text-left">
           <strong className="font-medium text-[var(--lc-color-text-primary)]">{children.length} {children.length === 1 ? "writer" : "writers"}</strong>
           <span aria-live="polite" className={waiting ? "text-amber-400" : working ? "text-[var(--lc-color-accent)]" : ""}>
-            {waiting ? waiting + " need attention" : working ? working + " working" : "Separate checkouts"}
+            {waiting === 1 ? "1 needs attention" : waiting ? waiting + " need attention" : working ? working + " working" : "Separate checkouts"}
           </span>
         </span>
         <ChevronRight aria-hidden size={14} className={visible ? "rotate-90" : ""} />
@@ -118,6 +139,8 @@ export function WriterActivity({ team }: { team: TeamSession }) {
           <span className="shrink-0" aria-live="polite">{status(row)}</span>
           <ChevronRight size={14} />
         </button>
+        {row.activeRunId && (row.status === "running" || row.status === "waiting_for_approval" || row.waitingForInputTurnId) &&
+          <StopWriter key={row.activeRunId} team={team} child={row} runId={row.activeRunId} refresh={refresh} />}
         {!row.activeRunId && terminal && <SavedChanges key={terminal.turnId}
           team={team} turnId={terminal.turnId} label={writer.label} />}
       </article>;
