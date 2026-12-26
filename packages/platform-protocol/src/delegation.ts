@@ -7,6 +7,11 @@ export const ObservedDelegationSchema = z
     delegationId: DelegationIdSchema,
     provider: z.enum(["native", "codex", "opencode"]),
     providerChildId: z.string().min(1).max(256),
+    // A turn belongs to the same worker. Only a start can advance its lifecycle.
+    childTurnId: z.string().min(1).max(256).regex(/^\S+$/u).optional(),
+    childTurnStarted: z.boolean().optional(),
+    reportedAgentNickname: z.string().trim().min(1).max(128).regex(/^[^\p{Cc}\p{Cf}]+$/u).optional(),
+    reportedAgentRole: z.string().trim().min(1).max(128).regex(/^[^\p{Cc}\p{Cf}]+$/u).optional(),
     title: z.string().trim().min(1).max(256),
     status: z.enum([
       "working",
@@ -32,7 +37,11 @@ export const ObservedDelegationSchema = z
     reportedAgentPath: z.string().max(256).regex(/^\/root(?:\/[a-z0-9_]+)+$/u).optional(),
     reportedReasoningEffort: z.string().max(48).regex(/^[a-z0-9_-]+$/u).optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ provider, childTurnId, childTurnStarted, status }) =>
+    (provider !== "opencode" || (childTurnId === undefined && childTurnStarted === undefined)) &&
+    (!childTurnStarted || (childTurnId !== undefined && status === "working")),
+  "Invalid child turn evidence");
 export type ObservedDelegation = z.infer<typeof ObservedDelegationSchema>;
 
 export function observedDelegationIdentityInput(
