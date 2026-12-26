@@ -1098,12 +1098,16 @@ export class RuntimeLifecycleCoordinator {
   }
 
   async updateUsage(usage: UsageCostSnapshot): Promise<void> {
-    await this.enqueue(async () =>
-      this.emit({
-        type: "usage.updated",
-        payload: { usage },
-      }),
-    );
+    await this.enqueue(async () => {
+      // A received measurement can outlive Stop. Decide in terminal queue order,
+      // including the interval before a terminal batch is reconciled.
+      if (this.isTerminalDecided) {
+        throw new LifecycleTransitionError(
+          "turn", this.status, "usage.updated", "Usage arrived after terminal decision",
+        );
+      }
+      await this.emit({ type: "usage.updated", payload: { usage } });
+    });
   }
 
   async requestContextCompaction(
