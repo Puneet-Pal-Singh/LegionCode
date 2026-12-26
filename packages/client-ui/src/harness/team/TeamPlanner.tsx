@@ -9,6 +9,8 @@ import { ChatBuilderPicker } from "./ChatBuilderPicker.js";
 import { TeamProfiles, useTeamProfiles } from "./TeamProfiles.js";
 import { containsCredential } from "./reviewSource.js";
 import { useTeamCatalog } from "./useTeamCatalog.js";
+import { WriterPlanner } from "./WriterPlanner.js";
+import { useWriterNavigation } from "./WriterNavigation.js";
 import { HarnessReviewFocusSchema, MAX_HARNESS_TEAM_RUNS, type HarnessStatusRequest } from "@repo/platform-protocol";
 
 export interface ChatLead {
@@ -55,20 +57,32 @@ export function TeamPlanner(props: Props) {
       <button type="button" className="ml-2 underline" onClick={team.refresh}>Reconnect</button></div>
       : !scope ? <span role="status">Connecting to this workspace…</span>
       : blocked ? <p role="status">Wait for the current run or check its status above.</p>
-      : runs.length >= MAX_HARNESS_TEAM_RUNS ? <p role="status">Team history is full. Start a new conversation to run more agents.</p>
       : <AssignmentPanel {...props} scope={scope} />}
   </section>;
 }
 
 function AssignmentPanel(props: Props & { scope: HarnessStatusRequest }) {
   const catalog = useTeamCatalog(props.team.owner.client, props.scope);
-  if (catalog.loading) return <span role="status">Checking connected models…</span>;
+  const links = useWriterNavigation(props.team);
+  const [delegate, setDelegate] = useState(false);
+  const { launching, runs } = useSyncExternalStore(props.team.subscribe, props.team.snapshot);
+  const parent = links && !links.current.writer ? links : null;
   return <>
+    {parent && <div className="flex gap-1 rounded-lg bg-black/15 p-1">
+      {["Review", "Delegate builds"].map((name, index) =>
+        <button key={name} type="button" disabled={launching} aria-pressed={delegate === !!index}
+          className="flex-1 rounded-md py-1.5 text-zinc-400 hover:text-inherit aria-pressed:bg-white/10 aria-pressed:text-inherit"
+          onClick={() => setDelegate(!!index)}>{name}</button>)}
+    </div>}
     {catalog.failures.length > 0 && <div className="flex items-center gap-2 text-amber-300">
       <span className="min-w-0 flex-1 break-words">Unavailable · {catalog.failures.join(", ")}</span>
       <button type="button" aria-label="Refresh connected models" onClick={catalog.refresh}><RefreshCw size={14} /></button>
     </div>}
-    {catalog.options.length === 0
+    {delegate && parent ? <WriterPlanner {...props} key={parent.current.id} options={catalog.options}
+      refresh={parent.refresh} count={parent.children.length} pending={!!launching} />
+      : runs.length >= MAX_HARNESS_TEAM_RUNS ? <p role="status">Review history is full. Start a new conversation for more reviews.</p>
+      : catalog.loading ? <span role="status">Checking connected models…</span>
+      : catalog.options.length === 0
       ? <p>Connect a cloud agent in Settings → Coding agents, then refresh the catalog.
         {!catalog.failures.length && <button type="button" className="ml-2 underline" onClick={catalog.refresh}>Refresh</button>}</p>
       : <Assignments {...props} options={catalog.options} />}

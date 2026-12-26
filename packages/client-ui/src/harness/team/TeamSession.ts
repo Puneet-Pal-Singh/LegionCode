@@ -2,11 +2,17 @@ import { createContext } from "react";
 import type { ComposerHandoff } from "../composerHandoff.js";
 import {
   AppServerClientError, captureReviewedSubmission, workspaceIdFromExternalId,
+  HostedWriterError, launchHostedWriter, type HarnessTeamTarget,
   type AppServerClient, type HarnessTeamCommand, type HarnessTeamRun,
 } from "@legioncode/sdk";
 import type { HarnessStatusRequest } from "@repo/platform-protocol";
 import { matchesTeamReceipt } from "./teamReceipt.js";
 import { scheduledReview } from "./reviewSource.js";
+
+export type WriterJob = {
+  prompt: string;
+  target: HarnessTeamTarget | { harness: "native"; providerId: string; modelId: string; label: string };
+};
 
 export type TeamRequest = Extract<HarnessTeamCommand, { type: "start" }>;
 export type TeamOwner = { client: AppServerClient; workspaceId: HarnessStatusRequest["workspaceId"]; sessionId: string };
@@ -20,6 +26,7 @@ interface TeamState {
   status: "loading" | "ready" | "offline";
   scope?: HarnessStatusRequest & { sessionId: string };
   pending: number;
+  launching?: boolean;
   notice?: string;
   waiting?: { request: TeamRequest };
   uncertain?: Exclude<HarnessTeamCommand, { type: "stop" }>;
@@ -37,6 +44,7 @@ export class TeamSession {
   private readVersion = 0;
   private failedReads = 0;
   private readController?: AbortController;
+  private writerController?: AbortController;
   private readonly sending = new Set<string>();
   private readonly composers = new Set<() => ComposerHandoff | undefined>();
   constructor(readonly owner: TeamOwner) {}
@@ -75,6 +83,7 @@ export class TeamSession {
       clearTimeout(this.timer);
       this.readController?.abort();
       this.sending.clear();
+      this.writerController?.abort();
       this.failedReads = 0;
       this.state = initial;
     };
@@ -113,6 +122,29 @@ export class TeamSession {
     }
     this.schedule();
   };
+
+  async launch(jobs: WriterJob[], refresh: () => Promise<void>) {
+    const { scope, status, launching } = this.state;
+    if (!scope || launching || status !== "ready" || !jobs.length || jobs.length > 4) return;
+    const generation = this.generation;
+    const controller = this.writerController = new AbortController();
+    this.update({ launching: true, notice: undefined });
+    const results = await Promise.allSettled(jobs.map(async job => launchHostedWriter(this.owner.client, {
+      ...job, childSessionId: crypto.randomUUID(), parentSessionId: this.owner.sessionId,
+      workspaceId: this.owner.workspaceId, environmentId: scope.environmentId,
+    }, controller.signal)));
+    if (generation !== this.generation) return;
+    let stale = false;
+    try { await refresh(); } catch { stale = true; }
+    if (generation !== this.generation) return;
+    const failures = results.flatMap((result, index) => result.status === "rejected"
+      ? ["Task " + (index + 1) + " · " + (result.reason instanceof HostedWriterError
+        ? result.reason.message : "Check child chats before starting again.")] : []);
+    this.update({ launching: false, notice: failures.length
+      ? failures.join(" ")
+      : stale ? "Builds started. Refresh to see your writers." : undefined });
+    return failures;
+  }
 
   command = async (command: HarnessTeamCommand) => {
     const { scope, waiting, pending, uncertain } = this.state;
