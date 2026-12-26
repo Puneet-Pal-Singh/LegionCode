@@ -3,12 +3,12 @@ import { ArrowRight, Check, ChevronDown, RefreshCw, Users, X } from "lucide-reac
 import { HandoffHistory } from "../handoffHistory.js";
 import { HandoffPreview, useHandoffPreview } from "../HandoffPreview.js";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
-import { captureTarget, routeKey, suggestAssignments, type TeamModel } from "./assignments.js";
+import { captureTarget, resolveMention, routeKey, suggestAssignments, type TeamModel } from "./assignments.js";
 import { isWorking, type TeamRequest, type TeamSession } from "./TeamSession.js";
 import { ChatBuilderPicker } from "./ChatBuilderPicker.js";
 import { containsCredential } from "./reviewSource.js";
 import { useTeamCatalog } from "./useTeamCatalog.js";
-import type { HarnessStatusRequest } from "@repo/platform-protocol";
+import { MAX_HARNESS_TEAM_RUNS, type HarnessStatusRequest } from "@repo/platform-protocol";
 
 export interface ChatLead {
   source: string;
@@ -47,6 +47,7 @@ export function TeamPlanner(props: Props) {
       <button type="button" className="ml-2 underline" onClick={team.refresh}>Reconnect</button></div>
       : !scope ? <span role="status">Connecting to this workspace…</span>
       : blocked ? <p role="status">Wait for the current run or check its status above.</p>
+      : runs.length >= MAX_HARNESS_TEAM_RUNS ? <p role="status">Team history is full. Start a new conversation to run more agents.</p>
       : <AssignmentPanel {...props} scope={scope} />}
   </section>;
 }
@@ -77,6 +78,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const [changing, setChanging] = useState(false);
   const [changeFailed, setChangeFailed] = useState(false);
   const [picked, setPicked] = useState<TeamModel[]>();
+  const [confirmedSelection, confirmSelection] = useState<string>();
   const [permission, setPermission] = useState<string>();
   const [search, setSearch] = useState("");
   const [sending, setSending] = useState(false);
@@ -95,7 +97,10 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const approved = permission === share;
   const sensitive = containsCredential(prompt, context);
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
-  const needsChoice = !picked && (suggestion.overflow || suggestion.unresolved.length > 0);
+  const unresolved = suggestion.unresolved.filter(token =>
+    !resolveMention(token, options).some(model => reviewers.includes(model)));
+  const selection = JSON.stringify([text, reviewers.map(routeKey), proposal && routeKey(proposal)]);
+  const needsChoice = confirmedSelection !== selection && (suggestion.overflow || unresolved.length > 0);
   const valid = !changing && !sensitive && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
     (lead !== "chat" || (canSendChat && chatLead && approved));
   const filtered = options.filter(option =>
@@ -175,9 +180,9 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     </div>
     {needsChoice && <div className="flex flex-wrap items-center gap-2 text-amber-300">
       {suggestion.overflow && <span>Choose up to four reviewers.</span>}
-      {suggestion.unresolved.length > 0 && <span>Choose a model and account for {suggestion.unresolved.join(", ")}.</span>}
+      {unresolved.length > 0 && <span>Choose a model and account for {unresolved.join(", ")}.</span>}
       {(reviewers.length > 0 || proposal) &&
-        <button type="button" className="underline" onClick={() => setPicked(reviewers)}>Use only selected agents</button>}
+        <button type="button" className="underline" onClick={() => confirmSelection(selection)}>Use only selected agents</button>}
     </div>}
     <details open={!reviewers.length} className="group">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-blue-400">Choose reviewers <ChevronDown size={13} /></summary>
