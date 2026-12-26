@@ -51,6 +51,10 @@ export function readPlanQuestions(
   while (cursor < events.length) {
     const start = events[cursor++]!;
     if (start.type === "turn.blocking_changed" || "requestId" in start) throw invalid();
+    // Application acknowledges a model step. Neither cancellation nor a
+    // reserved final proposal permits the inspection loop to resume.
+    if (start.type === "turn.input.applied" &&
+        (cancelledRequest || start.sequence >= proposalSequence)) throw invalid();
     if (!("itemId" in start) || !start.itemId) continue;
     const kind = kinds.get(start.itemId);
     if (cancelledRequest && kind !== "context_compaction") throw invalid();
