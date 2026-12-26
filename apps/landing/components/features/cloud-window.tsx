@@ -169,19 +169,36 @@ function Sandboxes() {
 }
 
 function Environment() {
+  const [state, setState] = useState<"idle" | "verifying" | "verified">("idle");
+  useEffect(() => {
+    if (state !== "verifying") return;
+    const timer = window.setTimeout(() => setState("verified"), 1700);
+    return () => window.clearTimeout(timer);
+  }, [state]);
   return (
     <>
       <div className="flex items-center justify-between gap-1">
         <p className="font-medium">Cloud environment</p>
-        <span className="cloud-saved flex items-center gap-1.5 text-xs text-emerald-300">
-          <CheckCircle2 size={14} /> Saved
-        </span>
+        <button
+          className="cursor-pointer rounded-full bg-white px-2.5 py-1.5 text-xs font-medium text-black disabled:cursor-default disabled:bg-white/10 disabled:text-emerald-200"
+          disabled={state !== "idle"}
+          onClick={() => setState("verifying")}
+          aria-live="polite"
+        >
+          {state === "idle"
+            ? "Build & verify"
+            : state === "verifying"
+              ? "Verifying…"
+              : "✓ Verified"}
+        </button>
       </div>
       <div className="cloud-step">
         <p className="mb-1.5 text-xs text-zinc-400">Repositories</p>
         <div className="cloud-field">
           <Github size={15} /> acme/atlas
-          <span className="ml-auto text-[11px] text-zinc-400">Primary</span>
+          <span className="ml-auto flex items-center gap-1.5 text-zinc-300">
+            <Github size={15} /> acme/ui
+          </span>
         </div>
       </div>
       <div className="cloud-step">
@@ -196,9 +213,9 @@ function Environment() {
       <div className="cloud-step">
         <p className="mb-1.5 text-xs text-zinc-400">Environment variables</p>
         <div className="cloud-field font-mono text-xs">
-          NODE_ENV
+          DATABASE_URL
           <span className="ml-auto w-1/2 border-l border-white/10 pl-3 text-zinc-300">
-            development
+            ••••••••
           </span>
         </div>
       </div>
@@ -206,7 +223,41 @@ function Environment() {
   );
 }
 
-const scenes = [CloudChat, Sandboxes, Environment];
+function PatchReview() {
+  const [saved, setSaved] = useState(false);
+  return (
+    <>
+      <p className="flex items-center gap-2 font-mono text-xs text-blue-200">
+        <GitBranch size={14} />
+        feat/live-incidents
+      </p>
+      <div className="cloud-step overflow-hidden rounded-lg border border-white/15 font-mono text-xs">
+        <p className="bg-white/5 px-3 py-2">src/hooks/timeline.ts</p>
+        <pre className="bg-red-400/10 px-3 py-2 whitespace-pre-wrap text-red-200">
+          - setInterval(refresh, 5000)
+        </pre>
+        <pre className="bg-emerald-400/10 px-3 py-2 whitespace-pre-wrap text-emerald-200">{`+ const feed = new EventSource(url)
++ feed.onmessage = ({ data }) => {
++   const event = JSON.parse(data)
++   timeline.set(event.id, event)
++ }`}</pre>
+      </div>
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="text-zinc-400">Only visible to you</span>
+        <button
+          onClick={() => setSaved(true)}
+          disabled={saved}
+          aria-live="polite"
+          className="cursor-pointer rounded-full bg-white px-3 py-2 font-medium text-black disabled:cursor-default disabled:bg-white/10 disabled:text-emerald-200"
+        >
+          {saved ? "✓ Draft saved" : "Save private draft"}
+        </button>
+      </div>
+    </>
+  );
+}
+
+const scenes = [CloudChat, Sandboxes, Environment, PatchReview];
 
 export function CloudWindow({ active = 0 }: { active?: number }) {
   const [replay, setReplay] = useState(0);

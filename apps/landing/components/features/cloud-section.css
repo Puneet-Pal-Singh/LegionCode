@@ -164,7 +164,6 @@
     .cloud-response,
     .cloud-step,
     .cloud-sandbox,
-    .cloud-saved,
     .cloud-done {
       animation: cloud-arrive 360ms ease-out backwards;
     }
@@ -205,9 +204,6 @@
     }
     .cloud-script {
       animation: cloud-type 680ms steps(30) 740ms backwards;
-    }
-    .cloud-saved {
-      animation-delay: 1.95s;
     }
   }
   @keyframes cloud-think {
