@@ -5,7 +5,7 @@ import { HandoffPreview, useHandoffPreview } from "../HandoffPreview.js";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
 import { captureTarget, routeKey, suggestAssignments, type TeamModel } from "./assignments.js";
 import { isWorking, type TeamRequest, type TeamSession } from "./TeamSession.js";
-import { teamHistory } from "./reviewSource.js";
+import { containsCredential } from "./reviewSource.js";
 import { useTeamCatalog } from "./useTeamCatalog.js";
 import type { HarnessStatusRequest } from "@repo/platform-protocol";
 
@@ -71,7 +71,8 @@ function Assignments({ team, chatLead, text, sendChat, canSendChat, options, clo
   const [sending, setSending] = useState(false);
   const reviewers = picked ?? suggestion.reviewers;
   const readHistory = useContext(HandoffHistory);
-  const [history] = useState(() => [...readHistory(), ...teamHistory(team.snapshot().runs)]);
+  // Team replies are included only when the user inserts them into the draft.
+  const history = useMemo(() => readHistory(), [readHistory]);
   const preview = useHandoffPreview(history, text, "cloud");
   const proposal = typeof lead !== "string" ? lead : null;
   const budget = proposal && reviewers.length ? 15_000 : 31_000;
@@ -82,9 +83,10 @@ function Assignments({ team, chatLead, text, sendChat, canSendChat, options, clo
   const mismatch = expected && chatLead && ![chatLead.source, chatLead.modelId].some(value =>
     value.toLowerCase() === expected || value.toLowerCase().split(/[^a-z0-9]+/u).includes(expected));
   const approved = permission === share;
+  const sensitive = containsCredential(prompt, context);
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
   const needsChoice = !picked && (suggestion.overflow || suggestion.unresolved.length > 0);
-  const valid = !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
+  const valid = !sensitive && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
     (lead !== "chat" || (canSendChat && chatLead && approved));
   const filtered = options.filter(option =>
     [option.account, option.label, option.modelId].some(label => label.toLowerCase().includes(search.trim().toLowerCase())));
@@ -177,6 +179,7 @@ function Assignments({ team, chatLead, text, sendChat, canSendChat, options, clo
       </>}
     </> : <p className="text-zinc-400">{proposal ? "The lead drafts a proposal. Reviewers receive that same proposal." :
       "Each reviewer receives this request and the selected history."} Cloud agents here only return text.</p>}
+    {sensitive && <p role="alert">Remove possible credentials from the request or shared history before sending.</p>}
     {tooLong && <p role="alert">Shorten the request or reduce shared history.</p>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="text-zinc-400">{lead === "chat" ? "One chat turn + " : ""}{reviewers.length + (proposal ? 1 : 0)} cloud calls · connected accounts may be billed</span>
