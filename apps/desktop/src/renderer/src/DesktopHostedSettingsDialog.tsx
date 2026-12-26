@@ -209,7 +209,7 @@ function HostedArchivedSettings({ client, account, enabled, onSessionsChanged }:
       setRead({ scope, rows, loading: false, error: null });
     }).catch(() => {
       if (observing && live.current === scope)
-        setRead({ scope, rows: [], loading: false, error: "Archived cloud chats could not be loaded. Check account access and reopen settings." });
+        setRead({ scope, rows: [], loading: false, error: "Archived Cloud chats could not be loaded. Check account access and reopen settings." });
     });
     return () => { observing = false; };
   }, [scope]);
@@ -235,18 +235,18 @@ function HostedArchivedSettings({ client, account, enabled, onSessionsChanged }:
         const restored = await expected.client.unarchiveSession(id);
         if (restored.id !== id || restored.userId !== expected.accountId || restored.archivedAt !== null ||
             restored.workspaceId !== row.workspaceId || restored.repository !== row.repository)
-          throw new Error("The restored cloud chat did not match its archived identity.");
+          throw new Error("The restored Cloud chat did not match its archived identity.");
       } else await expected.client.deleteArchivedSession(id);
       if (live.current !== expected) throw new Error("Hosted archived chat scope changed.");
       remove(expected, id);
       // A sidebar refresh failure cannot turn a confirmed mutation into another request.
       void Promise.resolve().then(onSessionsChanged).catch(() => {
         if (live.current === expected) setRead((current) => current?.scope === expected
-          ? { ...current, error: "The archived chat changed, but the sidebar could not refresh. Reopen the cloud task list." } : current);
+          ? { ...current, error: "The archived chat changed, but the sidebar could not refresh. Reopen the Cloud task list." } : current);
       });
     }).catch((error: unknown) => {
       if (live.current === expected) setRead((current) => current?.scope === expected
-        ? { ...current, error: "The archived cloud chat change could not be confirmed. Reopen settings before retrying." } : current);
+        ? { ...current, error: "The archived Cloud chat change could not be confirmed. Reopen settings before retrying." } : current);
       throw error;
     }).finally(() => {
       if (expected.mutation?.promise === promise) expected.mutation = null;
@@ -259,7 +259,7 @@ function HostedArchivedSettings({ client, account, enabled, onSessionsChanged }:
     sessions={(current?.rows ?? []).map((row) => ({ id: row.id, name: row.title, repository: row.repository,
       archivedAt: row.archivedAt, updatedAt: row.updatedAt }))}
     isLoading={Boolean(scope && (!current || current.loading))}
-    error={scope ? current?.error ?? null : "Sign in to view archived cloud chats."}
+    error={scope ? current?.error ?? null : "Sign in to view archived Cloud chats."}
     onUnarchiveSession={(id) => mutate(id, "restore")}
     removeSession={(id) => { if (scope) remove(scope, id); }}
     deleteSession={(id) => mutate(id, "delete")}
