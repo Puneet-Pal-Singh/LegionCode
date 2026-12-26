@@ -279,7 +279,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     const owner = requireConnection();
     const session = state.current.owner === owner && state.current.sessions.find((item) => item.id === id && item.archivedAt === null);
     if (!session) {
-      publish(owner, { error: "Reload cloud tasks before opening this conversation." });
+      publish(owner, { error: "Reload Cloud tasks before opening this conversation." });
       return;
     }
     navigation.current += 1;
@@ -377,7 +377,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
   const updateSession = useCallback((id: string, operation: (client: AppServerClient) => Promise<HostedSession>) =>
     perform(async (owner, lifetime) => {
       if (state.current.owner !== owner || !state.current.sessions.some((session) => session.id === id)) {
-        throw new Error("Reload cloud tasks before changing this conversation.");
+        throw new Error("Reload Cloud tasks before changing this conversation.");
       }
       const session = await operation(owner.client);
       if (!current(owner, lifetime)) throw new Error("The hosted account changed during the task update.");
@@ -400,7 +400,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
   const setActivityReview = useCallback((id: string, terminalTurnId: string, settled: boolean) =>
     perform(async (owner, lifetime) => {
       if (state.current.owner !== owner || !state.current.sessions.some((session) => session.id === id)) {
-        throw new Error("Reload cloud tasks before changing this conversation.");
+        throw new Error("Reload Cloud tasks before changing this conversation.");
       }
       const receipt = await owner.client.setSessionActivityReview(id, terminalTurnId, settled);
       if (!current(owner, lifetime)) throw new Error("The hosted account changed during the task update.");
