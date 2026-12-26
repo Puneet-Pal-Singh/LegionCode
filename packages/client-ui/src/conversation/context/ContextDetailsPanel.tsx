@@ -1,5 +1,5 @@
 import type { ContextBudgetSnapshot, UsageCostSnapshot } from "@legioncode/sdk";
-import { formatCost, formatTokenCount } from "./context-format.js";
+import { formatCost, formatTokenCount, selectReportedTokens } from "./context-format.js";
 
 interface ContextDetailsPanelProps {
   budget: ContextBudgetSnapshot;
@@ -22,6 +22,8 @@ export function ContextDetailsPanel({
   session,
 }: ContextDetailsPanelProps) {
   const breakdown = buildContextBreakdown(budget);
+  const reported = selectReportedTokens(usage);
+  const estimatedContext = budget.measurementSource === "estimate";
 
   return (
     <div className="h-full overflow-y-auto px-6 py-7 text-sm text-zinc-300">
@@ -38,28 +40,20 @@ export function ContextDetailsPanel({
           value={formatTokenCount(budget.contextWindowLimit)}
         />
         <Metric
-          label={
-            budget.measurementSource === "estimate"
-              ? "Estimated context input"
-              : "Context input"
-          }
+          label={estimatedContext ? "Estimated context input" : "Context input"}
           value={formatTokenCount(budget.tokensUsed)}
         />
         <Metric
-          label="Usage"
+          label={estimatedContext ? "Estimated usage" : "Usage"}
           value={`${Math.round(budget.utilizationPercent)}%`}
         />
         <Metric
-          label="Tokens remaining"
+          label={estimatedContext ? "Estimated tokens remaining" : "Tokens remaining"}
           value={formatTokenCount(budget.tokensRemaining)}
         />
         <Metric
           label="Provider input"
-          value={formatOptional(
-            usage?.measurementSource === "provider" || usage?.reportedSide === "input"
-              ? usage.inputTokens
-              : null,
-          )}
+          value={formatOptional(reported.input)}
         />
         <Metric
           label="Last request estimate"
@@ -67,11 +61,7 @@ export function ContextDetailsPanel({
         />
         <Metric
           label="Output tokens"
-          value={formatOptional(
-            usage?.measurementSource === "provider" || usage?.reportedSide === "output"
-              ? usage.outputTokens
-              : null,
-          )}
+          value={formatOptional(reported.output)}
         />
         {usage?.reasoningTokens != null ? (
           <Metric
@@ -96,7 +86,7 @@ export function ContextDetailsPanel({
           value={formatTokenCount(session.assistantMessageCount)}
         />
         <Metric
-          label="Turn tokens"
+          label={usage?.measurementSource === "estimate" ? "Turn tokens (estimated)" : "Turn tokens"}
           value={formatOptional(usage?.cumulativeThreadTokens)}
         />
         <Metric
