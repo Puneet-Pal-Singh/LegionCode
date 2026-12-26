@@ -7,6 +7,8 @@ toc:
     text: Prerequisites
   - id: install
     text: Install
+  - id: build-desktop
+    text: Build Desktop
   - id: configure
     text: Configure
   - id: run-and-verify
@@ -44,6 +46,16 @@ pnpm lint
 pnpm check-types
 pnpm check:boundaries
 ```
+
+## Build Desktop
+
+After installing dependencies, run this from the repository root on your Mac to build Desktop and its workspace dependencies.
+
+```bash
+corepack pnpm exec turbo run build --filter=@legioncode/desktop
+```
+
+The compiled app is in `apps/desktop/out`. This command does not create an installer. For the packaged Mac preview, see [Download for macOS](/download/).
 
 ## Configure
 

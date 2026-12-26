@@ -115,14 +115,14 @@ export default function DownloadPage() {
           </code>
         </details>
         <div className="flex flex-wrap gap-x-7 gap-y-4 py-10 text-sm text-zinc-300">
-          <a href="/docs/local-development/" className="hover:underline">
+          <a href="/docs/local-development/#build-desktop" className="hover:underline">
             Build from source ↗
           </a>
           <a href={site.desktopReleases} className="hover:underline">
             All releases ↗
           </a>
           <a href="/cloud/" className="hover:underline">
-            Use Cloud in a browser ↗
+            Explore Cloud access ↗
           </a>
         </div>
       </main>
