@@ -4,7 +4,8 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, writeFileSync 
 import { join } from "node:path";
 import { prepareDesktopPrivateDirectory } from "./desktop-private-profile";
 
-export const fileStorage = process.platform === "darwin";
+import { fileStorage } from "./device-profile";
+export { fileStorage };
 
 // Local files protect against other OS users. A process running as the same
 // user can read the key. Keep it outside the checkout and out of renderer IPC.
