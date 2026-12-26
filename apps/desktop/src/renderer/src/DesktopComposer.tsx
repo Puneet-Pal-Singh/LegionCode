@@ -311,7 +311,7 @@ function ThreadComposer({
     !submissionUnavailableReason && configurationOptions?.modes.includes("plan") &&
     (configurationOptions.productModesByMode?.plan ?? configurationOptions.productModes).includes("ask_always");
   const workers = useDesktopCloudWorkers("local", workspaceId, threadId,
-    viewActive && !isHidden && layout !== "hero", input, changeInput,
+    viewActive && !isHidden && !!threadId, input, changeInput,
     !localChoice && canReport ? (text, requestId) => onCloudReport(text, requestId, selectedRoute) : undefined,
     !localChoice && showNativeRoute && selectedRoute ? selectedRoute : undefined, localChats);
   const cloudReview = !configurationLocked && !submitting && !deliveryPending && !imageDraft?.isReading &&
@@ -632,6 +632,10 @@ function ThreadComposer({
         onSubmit={(attachments) => {
           if (cloudReview && !attachments?.imageAttachments.length) {
             cloudReview();
+            return false;
+          }
+          if (/^\/cloud(?:\s|$)/iu.test(input.trim())) {
+            setError("Open a connected project chat and send the Cloud command without attachments or tools.");
             return false;
           }
           if (devicePair || !localChoice) return submit(attachments);
