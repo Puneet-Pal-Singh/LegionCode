@@ -39,7 +39,7 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
     );
   }
   if (input.tools.subagent_spawn) {
-    sections.push("If you delegate, send up to three uniquely named subagent_spawn calls in a single isolated batch. Only the parent may edit. Children can inspect eligible source windows already read by the parent. Report any missing evidence.");
+    sections.push("Use up to three uniquely named subagent_spawn calls across this turn. Send them separately from workspace tools. Specify role, scope, trusted rules and verification criteria. Children inspect permitted project files independently. Keep working and use wait_agent to collect results in arrival order. Use send_message to steer active workers and followup_task after collecting reports to continue a successful worker. Only the parent may edit.");
   } else if (input.tools.spawn_agent && input.cloudInspection) {
     sections.push(
       "If useful and explicitly requested, use spawn_agent for up to three distinct named tasks. Spawning returns immediately. Continue your own work, then use wait_agent for unread results. Use send_message for steering and followup_task to reuse a worker. Give each child the relevant project rules, scope and acceptance criteria. Use no sensitive evidence.",
