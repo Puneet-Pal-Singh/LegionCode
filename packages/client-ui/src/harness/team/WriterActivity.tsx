@@ -37,8 +37,10 @@ function SavedChanges({ team, turnId, label }: { team: TeamSession; turnId: Turn
         <div className="grid min-w-0 gap-1">
           <span className="flex flex-wrap items-center gap-2 tabular-nums">
             {result.files.length} {result.files.length === 1 ? "file" : "files"}
-            <span className="text-emerald-400">+{result.files.reduce((sum, file) => sum + file.additions, 0)}</span>
-            <span className="text-red-400">−{result.files.reduce((sum, file) => sum + file.deletions, 0)}</span>
+            {result.files.length > 0 && result.files.every(file => file.additions !== null && file.deletions !== null) && <>
+              <span className="text-emerald-400">+{result.files.reduce((sum, file) => sum + (file.additions ?? 0), 0)}</span>
+              <span className="text-red-400">−{result.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0)}</span>
+            </>}
             Child checkout only
           </span>
           {result.patch ? <pre tabIndex={0} aria-label="Saved patch" className="max-h-64 overflow-auto rounded-md bg-black/20 p-2 text-xs">{result.patch}</pre>

@@ -30,7 +30,7 @@ export function useModelMentions(team: TeamSession | null, query: string) {
       else grouped.set(key, { token, model, accounts: 1 });
     }
     return [...grouped.values()].filter(({ token, model }) =>
-      [token, model.label].some(value => value.toLowerCase().includes(needle)))
+      [token, model.label, model.harness, model.modelId].some(value => value.toLowerCase().includes(needle)))
       .sort((a, b) => Number(b.token.toLowerCase().startsWith(needle)) - Number(a.token.toLowerCase().startsWith(needle)))
       .slice(0, 20);
   }, [catalog.options, profiles, query]);

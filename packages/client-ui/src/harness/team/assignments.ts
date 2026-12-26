@@ -37,6 +37,14 @@ function instruction(text: string) {
 const qualified = /^@[\p{L}\p{N}_.\/-]+:(?:codex|claude|opencode|antigravity)$/u;
 const name = /@?[\p{L}\p{N}][\p{L}\p{N}_.:/-]*/gu;
 
+// Normalize role shorthand for suggestions only. Dispatch keeps the user's text.
+function roles(value: string) {
+  return value
+    .replace(/(^|[\s,])(@?[\p{L}\p{N}_.:/-]+)\s+for\s+(?:the\s+)?implementation\b/gu, "$1$2 to implement")
+    .replace(/(^|[\s,])@?(opencode|codex|claude)\s+((?:deepseek|gpt|opus|sonnet|gemini)[\p{L}\p{N}_.\/-]*)(?=,?\s+(?:(?:free\s+model\s+)?for\s+(?:the\s+)?|to\s+)?review\b)/gu, "$1@$3:$2")
+    .replace(/(^|[\s,])(@[\p{L}\p{N}_.:/-]+|codex|opencode|claude|gemini),?\s+(?:free\s+model\s+)?for\s+(?:the\s+)?review\b/gu, "$1ask $2 to review");
+}
+
 function findProfile(token: string, profiles: readonly TeamProfile[]) {
   return profiles.find(profile => profile.name.toLowerCase() === token);
 }
@@ -48,7 +56,7 @@ function directReview(value: string, profiles: readonly TeamProfile[]) {
 }
 
 export function suggestsTeam(text: string, profiles: readonly TeamProfile[] = []) {
-  const value = instruction(text);
+  const value = roles(instruction(text));
   return (value.match(name) ?? []).some(raw => raw.startsWith("@") && (
     qualified.test(raw) || /^(?:codex|claude|gemini|opencode|antigravity|opus|sonnet)$/u.test(normalize(raw)) ||
     findProfile(normalize(raw), profiles))) ||
@@ -103,7 +111,9 @@ function builderName(value: string) {
 }
 
 export function suggestAssignments(text: string, models: readonly TeamModel[], profiles: readonly TeamProfile[] = []) {
-  const value = instruction(text);
+  const original = instruction(text);
+  const value = roles(original);
+  const freeReview = /\b(?:free[- ](?:model|review(?:er)?)|(?:review|reviewer)[^\n.!?]{0,40}\bfor free)\b/u.test(original);
   // Model IDs and nicknames such as @fix-it are not build instructions.
   const verbs = value.replace(/@[\w.\/:+-]+/gu, " ");
   const build = /\b(?:build|implement|write|edit|fix|apply|refactor)\b/u.test(verbs);
@@ -132,5 +142,5 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
     } else if (profile || named || raw.startsWith("@") || matches.length) unresolved.push(token);
     if (seen.size >= 12) break;
   }
-  return { build, builder, reviewFirst, mentioned, reviewers: reviewers.slice(0, 4), unresolved, overflow: reviewers.length > 4 || seen.size >= 12 };
+  return { build, builder, reviewFirst, freeReview, mentioned, reviewers: reviewers.slice(0, 4), unresolved, overflow: reviewers.length > 4 || seen.size >= 12 };
 }
