@@ -111,6 +111,8 @@ import {
   type SubmitUserInputResponseRequest,
   type InterruptSubagentParams,
   type InterruptSubagentResult,
+  type MessageSubagentParams,
+  type MessageSubagentResult,
   type TurnPermissionsParams,
   type CompactTurnRequest,
   type TurnPermissionsResult,
@@ -291,6 +293,7 @@ export type AppServerClient = {
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+  messageSubagent(params: MessageSubagentParams): Promise<MessageSubagentResult>;
   interruptSubagent(params: InterruptSubagentParams): Promise<InterruptSubagentResult>;
   turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
   compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
@@ -649,6 +652,18 @@ export function createAppServerClient(
     submitLifecycleApproval: async (params) => request(options, {
       method: "turn/approval", params,
     }, AppServerResultSchemas["turn/approval"]),
+    async messageSubagent(params) {
+      const method = "turn/messageSubagent";
+      const { workspaceId, sessionId, threadId, runId, turnId, runAttemptId, delegationId, messageId } = params;
+      const receipt = await request(options, { method, params }, AppServerResultSchemas[method]);
+      if (receipt.workspaceId !== workspaceId || receipt.sessionId !== sessionId ||
+          receipt.threadId !== threadId || receipt.runId !== runId || receipt.turnId !== turnId ||
+          receipt.runAttemptId !== runAttemptId || receipt.delegationId !== delegationId ||
+          receipt.messageId !== messageId) {
+        throw invalidResponse(method, "Subagent message receipt does not match the request");
+      }
+      return receipt;
+    },
     interruptSubagent: (params) => request(options, {
       method: "turn/interruptSubagent", params,
     }, AppServerResultSchemas["turn/interruptSubagent"]),
