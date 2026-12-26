@@ -73,7 +73,8 @@ function Assignments({ team, text, sendChat, canSendChat, options, close, accept
   const share = JSON.stringify([prompt, context, reviewers.map(routeKey)]);
   const approved = permission === share;
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
-  const valid = !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
+  const needsChoice = !picked && (suggestion.overflow || suggestion.unresolved.length > 0);
+  const valid = !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
     (lead !== "chat" || (canSendChat && approved));
   const filtered = options.filter(option =>
     [option.account, option.label, option.modelId].some(label => label.toLowerCase().includes(search.trim().toLowerCase())));
@@ -126,9 +127,12 @@ function Assignments({ team, text, sendChat, canSendChat, options, close, accept
         <span className="max-w-40 truncate">{model.model}</span><X size={12} /></button>)}
       <span className="ml-auto text-zinc-500">{reviewers.length}/4</span>
     </div>
-    {!picked && suggestion.unresolved.length > 0 && <p className="text-amber-300">
-      Choose the exact accounts for {suggestion.unresolved.join(", ")}. Only selected models will run.
-    </p>}
+    {needsChoice && <div className="flex flex-wrap items-center gap-2 text-amber-300">
+      {suggestion.overflow && <span>Choose up to four reviewers.</span>}
+      {suggestion.unresolved.length > 0 && <span>Choose a model and account for {suggestion.unresolved.join(", ")}.</span>}
+      {(reviewers.length > 0 || proposal) &&
+        <button type="button" className="underline" onClick={() => setPicked(reviewers)}>Use only selected agents</button>}
+    </div>}
     <details open={!reviewers.length} className="group">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-blue-400">Choose reviewers <ChevronDown size={13} /></summary>
       <input type="search" placeholder="Search connected models and accounts" aria-label="Filter reviewers" value={search}
@@ -151,7 +155,10 @@ function Assignments({ team, text, sendChat, canSendChat, options, close, accept
     </details>
     <HandoffPreview {...preview} disabled={sending} />
     {lead === "chat" ? <>
-      <p className="text-zinc-400">Check the model in the chat picker first. The current chat runs the prompt once. Keep this conversation open until reviews begin.</p>
+      <p className="text-zinc-400">{suggestion.builder
+        ? <>Select <strong className="font-medium text-zinc-200">{suggestion.builder}</strong> in the chat picker first. </>
+        : "Check the chat model first. "}
+        The current model runs this request once. Keep the chat open until reviews begin.</p>
       <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
         Share the completed reply or saved patch and selected history with these cloud reviewers.</label>
       {!canSendChat && <p className="text-amber-300">Choose an available chat model before sending.</p>}
