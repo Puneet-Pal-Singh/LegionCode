@@ -111,6 +111,7 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
   const mentions = (value.match(name) ?? []).filter(raw => raw.startsWith("@"));
   const tokens = [...((named || (mentions.length ? "" : value)).match(name) ?? []), ...mentions];
   const reviewers: TeamModel[] = [];
+  const mentioned: TeamProfile[] = [];
   const unresolved = builder && findProfile(builder, profiles) ? [builder] : [];
   const seen = new Set<string>();
   for (const raw of tokens) {
@@ -118,6 +119,7 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
     if (token === builder || token.length < 2 || ignore.has(token) || seen.has(token)) continue;
     const profile = findProfile(token, profiles);
     if (profile && !named && !raw.startsWith("@")) continue;
+    if (profile) mentioned.push(profile);
     seen.add(token);
     const matches = resolveMention(token, models, profiles);
     const candidate = matches[0];
@@ -126,5 +128,5 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
     } else if (profile || named || raw.startsWith("@") || matches.length) unresolved.push(token);
     if (seen.size >= 12) break;
   }
-  return { build, builder, reviewFirst, reviewers: reviewers.slice(0, 4), unresolved, overflow: reviewers.length > 4 || seen.size >= 12 };
+  return { build, builder, reviewFirst, mentioned, reviewers: reviewers.slice(0, 4), unresolved, overflow: reviewers.length > 4 || seen.size >= 12 };
 }
