@@ -53,7 +53,18 @@ export interface ContextAssemblyPort {
   }): Promise<RuntimeContext>;
 }
 
+const agentTools = new Set([
+  "spawn_agents", "spawn_agent", "list_agents", "send_message", "followup_task",
+  "wait_agent", "interrupt_agent", "close_agent",
+]);
+
+export function isAgentTool(name: string) {
+  return agentTools.has(name);
+}
+
 export interface ProviderPort {
+  /** Fence background child operations before the parent leaves its execution loop. */
+  stopAgents?(): Promise<void>;
   generateNext(input: ProviderCallInput): Promise<ProviderStep>;
   /** Provider-only inference. Never dispatch this call to a workspace worker. */
   spawnAgents?(

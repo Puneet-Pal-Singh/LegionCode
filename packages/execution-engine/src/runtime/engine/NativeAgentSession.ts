@@ -1,0 +1,155 @@
+import type { JsonRecord, ObservedDelegation, ToolCallItemContent } from "@repo/platform-protocol";
+import type { CoreMessage } from "ai";
+import { agentControls } from "../tools/NativeAgentTool.js";
+import { identify, runChild, type Batch } from "./NativeAgentBatch.js";
+import { runWithNativeCancellationPolling } from "./NativeRunCancellation.js";
+import type { CloudChildControls } from "./CloudChildLoop.js";
+
+type Worker = {
+  identity: ObservedDelegation;
+  controller: AbortController;
+  generation: number;
+  history: CoreMessage[];
+  inbox: string[];
+  job?: Promise<void>;
+  result?: JsonRecord;
+  unread: boolean;
+  closed: boolean;
+};
+
+function describe(worker: Worker): JsonRecord {
+  return {
+    agent_id: worker.identity.delegationId, name: worker.identity.title,
+    status: worker.closed ? "closed" : worker.result?.status ?? "working",
+    unread: worker.unread,
+  };
+}
+
+/** Scoped to an admitted attempt. Only the runtime owns controllers and raw tool context. */
+export class NativeAgentSession {
+  private readonly workers = new Map<string, Worker>();
+  private failure?: { cause: unknown };
+  private readonly shutdown = new AbortController();
+  private readonly changed = new Set<() => void>();
+
+  constructor(readonly reserve: CloudChildControls["reserve"]) {}
+
+  get hasRoom() { return this.workers.size < 3; }
+  get pending() {
+    return [...this.workers.values()].some(worker => !worker.closed && (!worker.result || worker.unread));
+  }
+
+  check() {
+    if (this.failure) throw this.failure.cause;
+    this.shutdown.signal.throwIfAborted();
+  }
+
+  wake() {
+    for (const notify of this.changed) notify();
+  }
+
+  private lookup(target: string) {
+    return this.workers.get(target) ?? [...this.workers.values()].find(worker =>
+      worker.identity.title.toLowerCase() === target.toLowerCase());
+  }
+
+  async start(batch: Batch & { cloud: CloudChildControls }, target?: string): Promise<JsonRecord> {
+    this.check();
+    const task = batch.tasks[0]!;
+    let worker = target ? this.lookup(target) : undefined;
+    if (target && (!worker || worker.closed || !worker.result || worker.unread))
+      return { error: "Wait for the current result before following up with an open agent." };
+    if (!worker) {
+      if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name, up to three agents per turn." };
+      const identity = await identify(batch, task.name, 0);
+      worker = { identity, controller: new AbortController(), generation: 0,
+        history: [], inbox: [], unread: false, closed: false };
+      this.workers.set(identity.delegationId, worker);
+    }
+    const current = worker;
+    current.controller = new AbortController();
+    current.result = undefined;
+    current.generation++;
+    const signal = batch.signal ? AbortSignal.any([batch.signal, this.shutdown.signal]) : this.shutdown.signal;
+    const cloud = { ...batch.cloud, generation: current.generation, history: current.history, inbox: current.inbox };
+    const job = runChild({ ...batch, cloud }, task, 0, signal, current);
+    current.job = job.then(result => {
+      current.result = current.inbox.length ? { ...result, undeliveredMessages: current.inbox.length } : result;
+      current.inbox.length = 0;
+      current.unread = true;
+    }, cause => {
+      if (!signal.aborted) this.failure ??= { cause };
+    }).finally(() => this.wake());
+    return describe(current);
+  }
+
+  followup(target: string, message: string) {
+    const worker = this.lookup(target);
+    return worker && !worker.closed && worker.result && !worker.unread
+      ? { name: worker.identity.title, task: message, evidence: "Use your previous work." } : undefined;
+  }
+
+  async control(call: ToolCallItemContent, signal: AbortSignal | undefined, cancelled: Batch["isRunCancelled"]): Promise<JsonRecord> {
+    this.check();
+    if (call.toolName === "list_agents") return { agents: [...this.workers.values()].map(describe) };
+    if (call.toolName === "wait_agent") {
+      const { targets, timeout_ms } = agentControls.wait_agent.parameters.parse(call.input);
+      const selected = targets ? targets.map(target => this.lookup(target)) : [...this.workers.values()];
+      const valid = selected.filter((worker): worker is Worker => Boolean(worker && !worker.closed));
+      if (!valid.length || valid.length !== selected.length) return { error: "Unknown or closed agent." };
+      const read = () => valid.filter(w => w.unread);
+      if (!read().length && valid.some(w => !w.result)) {
+        await this.wait(timeout_ms ?? 30000, signal, cancelled);
+      }
+      this.check();
+      const ready = read();
+      for (const worker of ready) worker.unread = false;
+      return { results: ready.map(worker => worker.result!), agents: valid.map(describe) };
+    }
+    const target = call.input.target;
+    const worker = typeof target === "string" ? this.lookup(target) : undefined;
+    if (!worker || worker.closed) return { error: "Unknown or closed agent." };
+    if (call.toolName === "send_message" || call.toolName === "followup_task") {
+      if (worker.result) return { error: "Read the result with wait_agent, then use followup_task." };
+      if (worker.inbox.length >= 4) return { error: "Message queue full." };
+      worker.inbox.push(agentControls.send_message.parameters.parse(call.input).message);
+      return { queued: true, ...describe(worker) };
+    }
+    if (call.toolName !== "close_agent" && call.toolName !== "interrupt_agent")
+      return { error: "Unknown agent control." };
+    worker.controller.abort();
+    await worker.job;
+    this.check();
+    if (call.toolName === "close_agent") {
+      worker.history.length = 0;
+      worker.closed = true;
+    }
+    worker.unread = false;
+    return { ...worker.result, ...describe(worker) };
+  }
+
+  private async wait(ms: number, signal: AbortSignal | undefined, cancelled: Batch["isRunCancelled"]) {
+    let wake!: () => void;
+    const change = new Promise<void>(resolve => { wake = resolve; });
+    this.changed.add(wake);
+    const timer = setTimeout(wake, ms);
+    signal?.addEventListener("abort", wake, { once: true });
+    try {
+      signal?.throwIfAborted();
+      await runWithNativeCancellationPolling(change, cancelled);
+      signal?.throwIfAborted();
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", wake);
+      this.changed.delete(wake);
+    }
+  }
+
+  async stop() {
+    this.shutdown.abort();
+    this.wake();
+    await Promise.all([...this.workers.values()].map(worker => worker.job));
+    this.workers.clear();
+    if (this.failure) throw this.failure.cause;
+  }
+}

@@ -13,19 +13,23 @@ export interface CloudChildControls {
   admit: (ids: string[]) => boolean;
   countStep: () => void;
   reserve: ReturnType<typeof childReservations>;
+  history?: LLMTextRequest["messages"];
+  inbox?: string[];
+  generation?: number;
 }
 
 type Estimate = { input: number; output: number };
 
 // Batch admission covers the first request of every child before any can
 // start. A fast child must not spend the allowance of a slower sibling.
-export function childReservations(parent: Usage, initial: Map<NativeAssignment, Estimate>,
+export function childReservations(parent: Usage, initial: Map<object, Estimate>,
   allowed: (usage: Usage) => Promise<boolean>) {
   const holds = new Map(initial);
+  const settling = new Set<object>();
   let queue = Promise.resolve();
   let notifyRelease: (() => void) | undefined;
   return {
-    async acquire(task: NativeAssignment, step: number, request: LLMTextRequest) {
+    async acquire(task: object, step: number, request: LLMTextRequest, parentRequest = false) {
       if (!step) return;
       // Serialize only budget decisions. Provider requests run concurrently.
       const admission = queue.then(async () => {
@@ -36,22 +40,27 @@ export function childReservations(parent: Usage, initial: Map<NativeAssignment, 
         // A receipt can reach the ledger before the corresponding hold is
         // released. On denial, retry after an older hold drains. No later
         // admission can add holds while this decision owns the queue.
+        const expires = performance.now() + 5000;
         while (true) {
           request.signal?.throwIfAborted();
           const pending = holds.size;
-          let promptTokens = parent.promptTokens + proposed.input;
-          let completionTokens = parent.completionTokens + proposed.output;
+          let promptTokens = (parentRequest ? 0 : parent.promptTokens) + proposed.input;
+          let completionTokens = (parentRequest ? 0 : parent.completionTokens) + proposed.output;
           for (const hold of holds.values()) {
             promptTokens += hold.input;
             completionTokens += hold.output;
           }
           if (await allowed({ ...parent, promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }))
             break;
-          if (!pending) throw new Error("Insufficient budget for additional inspection");
+          if (!pending || performance.now() >= expires) throw new Error("Insufficient budget for additional inspection");
           if (holds.size === pending) {
             request.signal?.throwIfAborted();
             await new Promise<void>(resolve => {
+              const deadline = setTimeout(() => {
+                wake();
+              }, 5000);
               const wake = () => {
+                clearTimeout(deadline);
                 request.signal?.removeEventListener("abort", wake);
                 notifyRelease = undefined;
                 resolve();
@@ -66,7 +75,16 @@ export function childReservations(parent: Usage, initial: Map<NativeAssignment, 
       queue = admission.catch(() => undefined);
       return admission;
     },
-    release(task: NativeAssignment) {
+    track(task: object, transport: Promise<unknown>) {
+      settling.add(task);
+      const done = () => {
+        settling.delete(task);
+        if (holds.delete(task)) notifyRelease?.();
+      };
+      void transport.then(done, done);
+    },
+    release(task: object) {
+      if (settling.has(task)) return;
       if (holds.delete(task)) notifyRelease?.();
     },
   };
@@ -86,10 +104,12 @@ export async function inspectIndependently(
   signal: AbortSignal, observe: (event: ObservedDelegation) => Promise<void>,
   generate: (request: LLMTextRequest) => Promise<LLMTextResponse>,
 ): Promise<LLMTextResponse> {
-  const messages: LLMTextRequest["messages"] = [{ role: "user", content: JSON.stringify(task) }];
+  const messages = controls.history ?? [];
+  messages.push({ role: "user", content: JSON.stringify(task) });
   const seen = new Set<string>();
   for (let step = 0; step < controls.steps; step++) {
     signal.throwIfAborted();
+    for (const text of controls.inbox?.splice(0) ?? []) messages.push({ role: "user", content: text });
     const final = step === controls.steps - 1 || seen.size >= 12;
     const request: LLMTextRequest = {
       ...base, signal, messages,
@@ -97,18 +117,23 @@ export async function inspectIndependently(
       tools: final ? undefined : controls.workspace.tools,
       system: inspectionPrompt + (final ? " Finish now with the evidence available. No tools remain." : ""),
     };
-    await controls.reserve.acquire(task, step, request);
+    await controls.reserve.acquire(task, controls.generation ? step + 1 : step, request);
     let response: LLMTextResponse;
     try {
       signal.throwIfAborted();
-      if (step) controls.countStep();
-      response = await generate(request);
+      if (step || controls.generation) controls.countStep();
+      response = await generate({
+        ...request, onTransport: original => controls.reserve.track(task, original),
+      });
     } finally {
       controls.reserve.release(task);
     }
     signal.throwIfAborted();
     const calls = response.toolCalls;
-    if (!calls?.length) return response;
+    if (!calls?.length) {
+      if (controls.inbox?.length && !final) continue;
+      return response;
+    }
     if (final || calls.length > 3 || seen.size + calls.length > 12 ||
         response.finishReason === "error" || response.finishReason === "content-filter")
       throw new Error("Invalid cloud inspection batch");
@@ -117,15 +142,15 @@ export async function inspectIndependently(
         throw new Error("Repeated or unavailable cloud inspection");
       seen.add(call.id);
     }
-    const ids = calls.map((_, i) => `toolcall_${child.delegationId}_${step}_${i}`);
+    const ids = calls.map((_, i) => `toolcall_${child.delegationId}_${controls.generation ?? 0}_${step}_${i}`);
     if (!controls.admit(ids)) throw new Error("Inspection limit reached");
-    messages.push(buildAssistantMessage("", calls));
+
     const results: AgenticLoopToolResult[] = [];
     for (const [index, call] of calls.entries()) {
       const result = await controls.workspace.inspect(child, ids[index]!, call.toolName, call.args, signal, observe);
       results.push({ toolId: call.id, toolName: call.toolName, result });
     }
-    messages.push(buildToolResultMessage(results));
+    messages.push(buildAssistantMessage("", calls), buildToolResultMessage(results));
   }
   throw new Error("No model steps available");
 }

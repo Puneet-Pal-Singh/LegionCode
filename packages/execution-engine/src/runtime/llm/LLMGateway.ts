@@ -151,6 +151,7 @@ export class LLMGateway implements ILLMGateway {
         ? req.onVisibleDelta : undefined;
     try {
       result = await observeProviderRequest({
+        onTransport: req.onTransport,
         owner: this.deps.requestOwner,
         signal: req.signal,
         timeoutMs,
