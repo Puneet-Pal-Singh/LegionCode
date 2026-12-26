@@ -45,7 +45,10 @@ export function observeDelegation(
     if (!childTurnId || data.status !== "working" || data.provider === "opencode" ||
         childTurnId === previous?.childTurnId || retired.includes(childTurnId)) return reports;
   } else if (previous) {
-    if (previous.childTurnId !== childTurnId) return reports;
+    // The first scoped observation can arrive before a start notification.
+    // It may identify an unfinished worker, never replace a known turn.
+    if (previous.childTurnId !== childTurnId &&
+        (previous.childTurnId !== undefined || !unfinished(previous.status))) return reports;
     if (!unfinished(previous.status) && previous.status !== data.status) return reports;
   }
 
