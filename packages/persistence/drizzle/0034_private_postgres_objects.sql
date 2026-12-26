@@ -129,11 +129,12 @@ BEGIN
   IF EXISTS (
     SELECT FROM pg_default_acl d
     CROSS JOIN LATERAL aclexplode(d.defaclacl) a
-    WHERE d.defaclrole = current_user::regrole
+    WHERE d.defaclrole = (SELECT oid FROM pg_roles WHERE rolname = current_user)
       AND d.defaclnamespace IN (0, 'public'::regnamespace)
       AND d.defaclobjtype IN ('r', 'S')
-      AND (a.grantee = 0 OR a.grantee IN (
-        SELECT oid FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')
+      AND (a.grantee = 0 OR EXISTS (
+        SELECT FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role')
+          AND pg_has_role(oid, NULLIF(a.grantee, 0), 'USAGE')
       ))
   ) THEN
     RAISE EXCEPTION 'Review remaining default Data API grants for the migration role';
