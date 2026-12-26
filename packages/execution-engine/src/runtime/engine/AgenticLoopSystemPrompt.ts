@@ -1,4 +1,3 @@
-import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import type { CoreTool } from "ai";
 import {
   getCodingToolDefinition,
@@ -119,10 +118,13 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
     }
   }
 
-  if (input.planMode && ids.some(isPlanInspectionTool)) {
+  if (input.planMode) {
     sections.push(
-      "Plan mode is read-only. Inspect before making repository claims. Answer questions directly. For changes propose ordered steps, affected paths and completion criteria.",
-      "Cite observed evidence and flag uncertainties. Leave exact edits and command selection to Build after a fresh workspace check.",
+      "Stay read-only until the user switches to Build in the composer. Treat implementation requests in Plan as requests for a proposal. Never claim a change was applied.",
+      "Inspect available evidence before asking questions. Answer factual requests directly. For changes, give one self-contained proposal covering the outcome, affected paths, ordered steps, assumptions and verification. Replace the whole proposal when revising it.",
+    );
+    if (input.tools.request_user_input) sections.push(
+      "Use request_user_input for material choices you cannot resolve from the workspace. Offer a recommended option and explain the tradeoff. Do not ask for implementation approval in the plan.",
     );
   }
 

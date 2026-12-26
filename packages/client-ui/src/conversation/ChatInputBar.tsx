@@ -543,6 +543,18 @@ function ChatInputBarView({
       name: nextMode, description: isPlanMode ? "Switch to Build mode" : "Switch to Plan mode",
       run: () => handleModeChange(nextMode),
     });
+    if (isPlanMode && /^\/[a-z]*$/iu.test(input) && !hasImageAttachments && !hasReviewComments && !hasDraftContent) {
+      commands.push({
+        name: "implement", description: "Switch to Build and draft a request to implement the plan",
+        run: () => {
+          const request = "Implement the plan from this chat. Recheck the workspace first.";
+          handleModeChange("build");
+          pendingCaret.current = { value: request, position: request.length };
+          onChange(request);
+          setCursorPosition(request.length);
+        },
+      });
+    }
   }
   const effectivePlaceholder = placeholder ?? (isPlanMode ? PLAN_PLACEHOLDER : [
     BUILD_PLACEHOLDER, loadSkills ? "$ for skills" : loadMcpTools ? "$ for tools" : null,
