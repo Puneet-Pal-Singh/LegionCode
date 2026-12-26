@@ -10,11 +10,11 @@ export default function CloudPage() {
     <>
       <Header />
       <main className="mx-auto max-w-[1320px] px-5 sm:px-8">
-        <section className="mx-auto max-w-3xl pt-14 pb-12 text-center sm:pt-20 sm:pb-16">
+        <section className="mx-auto max-w-5xl pt-14 pb-12 text-center sm:pt-20 sm:pb-16">
           <p className="mb-5 text-sm font-medium text-blue-300">
             LegionCode Cloud
           </p>
-          <h1 className="text-[clamp(2.6rem,6vw,5rem)] leading-[1.05] font-medium tracking-[-0.06em] text-balance">
+          <h1 className="text-[clamp(1.75rem,8.5vw,5rem)] leading-[1.05] font-medium tracking-[-0.06em] text-balance">
             Close your laptop. <br />
             Your agents keep going.
           </h1>

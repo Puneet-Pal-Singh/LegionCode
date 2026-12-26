@@ -42,7 +42,7 @@ export function RunStatusPanel({
             ? "Command declined"
             : "Allow this command?"}
       </div>
-      <code className="my-3 block break-all text-xs text-zinc-300">
+      <code className="my-3 block [overflow-wrap:anywhere] text-xs text-zinc-300">
         {task.command}
       </code>
       {status === "Needs approval" ? (

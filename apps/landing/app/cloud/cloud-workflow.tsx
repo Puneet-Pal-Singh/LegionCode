@@ -43,13 +43,28 @@ export default function CloudWorkflow() {
         <h2 className="mb-5 text-sm font-medium text-zinc-400">
           Try the Cloud workflow
         </h2>
+        <div className="mb-5 flex gap-1 rounded-xl bg-zinc-900 p-1 lg:hidden">
+          {["Setup", "Tasks", "Approval", "Review"].map((label, i) => (
+            <button
+              key={label}
+              aria-pressed={index === i}
+              onClick={() => select(i)}
+              className="flex-1 rounded-lg py-2.5 text-xs font-medium text-zinc-400 aria-pressed:bg-zinc-700 aria-pressed:text-white"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         {stages.map(({ title, body, guide }, i) => (
-          <div key={title} className="border-t border-white/15 last:border-b">
+          <div
+            key={title}
+            className={`lg:border-t lg:border-white/15 lg:last:border-b ${index === i ? "" : "hidden lg:block"}`}
+          >
             <button
               aria-expanded={index === i}
               aria-controls={`stage-${i}`}
               onClick={() => select(i)}
-              className="flex w-full cursor-pointer items-center gap-4 py-4 text-left text-lg font-medium tracking-tight text-zinc-400 hover:text-zinc-200 aria-expanded:text-white sm:text-xl"
+              className="hidden w-full cursor-pointer lg:flex items-center gap-4 py-4 text-left text-lg font-medium tracking-tight text-zinc-400 hover:text-zinc-200 aria-expanded:text-white sm:text-xl"
             >
               <span
                 className={`font-mono text-xs ${index === i ? "text-blue-300" : "text-zinc-500"}`}
@@ -58,7 +73,14 @@ export default function CloudWorkflow() {
               </span>
               {title}
             </button>
-            <div id={`stage-${i}`} hidden={index !== i} className="pb-5 pl-8">
+            <div
+              id={`stage-${i}`}
+              hidden={index !== i}
+              className="pb-5 lg:pl-8"
+            >
+              <h3 className="mb-2 text-xl font-medium tracking-tight lg:hidden">
+                {title}
+              </h3>
               <p className="text-[15px] leading-relaxed text-zinc-400">
                 {body}
               </p>

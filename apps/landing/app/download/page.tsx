@@ -51,13 +51,14 @@ export default function DownloadPage() {
               <br />
               for macOS
             </h1>
-            <p className="mt-6 text-lg text-zinc-200">
-              Apple silicon (M1 or newer) · Node.js and npm
+            <p className="mt-6 text-base text-zinc-200 sm:text-lg">
+              Apple silicon (M1 or newer) ·{" "}
+              <span className="whitespace-nowrap">Node.js and npm</span>
             </p>
             <p className="mt-3 max-w-md leading-relaxed text-zinc-400">
-              This preview is unsigned and unnotarized. Use it for a first
-              installation only. It can’t upgrade or repair an existing
-              installation.
+              First installs only. This unsigned, unnotarized preview can’t
+              upgrade or repair an existing installation. Use a disposable
+              profile for evaluation.
             </p>
             <div className="mt-7 flex flex-wrap items-center gap-x-6 gap-y-4 text-sm font-medium">
               <a
@@ -115,7 +116,10 @@ export default function DownloadPage() {
           </code>
         </details>
         <div className="flex flex-wrap gap-x-7 gap-y-4 py-10 text-sm text-zinc-300">
-          <a href="/docs/local-development/#build-desktop" className="hover:underline">
+          <a
+            href="/docs/local-development/#build-desktop"
+            className="hover:underline"
+          >
             Build from source ↗
           </a>
           <a href={site.desktopReleases} className="hover:underline">
