@@ -75,13 +75,14 @@ export function ChatToolRow({ item, className }: { item: WorkflowItem; className
 export function CreatedChats({ request, className }: { request: WorkflowRequest; className: string }) {
   const { host, related, byId } = useChatDirectory();
   const result = request.answers[0]?.value ?? "";
+  const admitted = new Set(startedChats(request).map(chat => chat.id));
   const workers = related.filter(s => s.dispatch && s.dispatch.source.id === host?.source.id &&
     s.dispatch.source.kind === host.source.kind && s.dispatch.proposalId === request.requestId &&
-    result.split(/[,\s.]+/u).includes(s.id)).sort((a, b) => a.dispatch!.worker - b.dispatch!.worker);
+    admitted.has(s.id)).sort((a, b) => a.dispatch!.worker - b.dispatch!.worker);
   const status = request.state === "pending" ? "Review Cloud assignments" :
     result.startsWith("Declined.") ? "Cloud work declined" :
       result.includes("Unconfirmed requests") ? "Cloud launch unconfirmed" :
-        result.startsWith("Admitted workers ") ? "Started Cloud chats" : "Cloud request";
+        admitted.size ? "Started Cloud chats" : "Cloud request";
   return <div className={cn("flex flex-wrap items-center gap-x-3 text-zinc-400", className)}>
     <span>{status}</span>
     {workers.map(s => {
