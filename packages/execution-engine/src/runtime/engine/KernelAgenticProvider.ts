@@ -471,7 +471,7 @@ export class KernelAgenticProvider implements ProviderPort {
       this.stepsExecuted += 1;
       await this.recordModelStepCompleted(input, finishReason, responseUsage);
       if (reachedModelOutputLimit(finishReason)) {
-        this.addUsage(responseUsage);
+        this.recordUsage(input, responseUsage);
         await input.discardPreview?.();
         this.stopAtLimit("model_output_limit_exceeded");
       }
@@ -491,7 +491,7 @@ export class KernelAgenticProvider implements ProviderPort {
         })
       ) {
         await input.discardPreview?.();
-        if (responseUsage) this.addUsage(responseUsage);
+        if (responseUsage) this.recordUsage(input, responseUsage);
         this.recoveryAttempt += 1;
         continue;
       }
@@ -844,21 +844,18 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   recordUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): UsageCostSnapshot {
-    return toUsageSnapshot(usage, input, this.addUsage(usage));
-  }
-
-  private addUsage(usage: LLMTextResponse["usage"]): {
-    cumulativeTokens: number;
-    cumulativeCost: number | null;
-  } {
-    this.cumulativeTokens += usage.totalTokens;
-    this.cumulativeCost = this.cumulativeCost == null || usage.cost == null
-      ? null
-      : this.cumulativeCost + usage.cost;
-    return {
-      cumulativeTokens: this.cumulativeTokens,
-      cumulativeCost: this.cumulativeCost,
-    };
+    if (!usage) {
+      throw new RuntimeKernelError("provider_failed", "Provider returned no usage record");
+    }
+    const snapshot = toUsageSnapshot(usage, input, {
+      cumulativeTokens: this.cumulativeTokens + usage.totalTokens,
+      cumulativeCost: this.cumulativeCost == null || usage.cost == null
+        ? null
+        : this.cumulativeCost + usage.cost,
+    });
+    this.cumulativeTokens = snapshot.cumulativeThreadTokens;
+    this.cumulativeCost = snapshot.cumulativeThreadCost;
+    return snapshot;
   }
 
   private shiftQueuedToolCallOrThrow(): ProviderStep {
