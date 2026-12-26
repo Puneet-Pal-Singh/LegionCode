@@ -11,6 +11,12 @@ import {
 
 export type CloudModel = Readonly<{ providerId?: string; modelId?: string }>;
 
+export class CloudTurnError extends Error {
+  constructor(readonly step: "resolve the worker model" | "reserve the worker turn" | "confirm delivery of the assignment", status?: string) {
+    super(`Couldn’t ${step}${status ? " (" + status + ")" : ""}. Recheck to continue this same worker.`);
+  }
+}
+
 interface CloudExecution {
   client: AppServerClient;
   session: HostedSession;
@@ -53,7 +59,7 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
     await interruptAndAwaitTerminal({ ...hostedLifecycleClient(client, scope, identity),
       interruptTurn: request => client.interruptTurn(request) }, scope, () => undefined);
   };
-  let step = "resolve the worker model";
+  let step: CloudTurnError["step"] = "resolve the worker model";
   const outcome = await submitConversationMessage({
     sessionId, runId, runScopeGeneration: 0, clientMessageId: requestId,
     intentKey: `explicit:${requestId}`, intentFingerprint: JSON.stringify([requestId, prompt, selection?.providerId, selection?.modelId]), lifecycleClient,
@@ -92,7 +98,7 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
   });
   if (outcome.status !== "accepted") {
     const status = outcome.status === "unconfirmed" && outcome.message.match(/HTTP [45]\d\d\b/)?.[0];
-    throw new Error(`Couldn’t ${step}${status ? " (" + status + ")" : ""}. Recheck to continue this same worker.`);
+    throw new CloudTurnError(step, status || undefined);
   }
   if (outcome.scope.sessionId !== sessionId || outcome.scope.runId !== runId)
     throw new Error("Cloud admission returned a different task.");

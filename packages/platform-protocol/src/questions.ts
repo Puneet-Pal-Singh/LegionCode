@@ -129,3 +129,13 @@ export function chatLaunchForm(action: "start_child_chats" | "wait_for_chat") {
       required: true, multiple: false, allowCustom: true, customMultiple: false, maxAnswerLength: 8192, options: [] }],
   });
 }
+
+// A receipt can be persisted and replayed. Only display known statuses,
+// never a server error body or the CLI's stderr.
+export const chatLaunchIssues = [
+  "Local launch unconfirmed.", "Cloud project lookup failed.", "Cloud checkout unavailable.",
+  "Cloud destination unavailable.", "Cloud launch context changed.", "Cloud session unconfirmed.",
+  "Check GitHub access in Settings → Git & worktrees → Choose repository.",
+  "GitHub is temporarily unavailable. Try again later.",
+  "Cloud model unavailable.", "Cloud reservation unconfirmed.", "Cloud delivery unconfirmed.",
+] as const;

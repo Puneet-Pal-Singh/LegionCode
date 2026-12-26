@@ -1,5 +1,5 @@
-import { createAppServerLifecycleClient, type LifecycleProjection } from "@legioncode/sdk";
-import { RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema } from "@repo/platform-protocol";
+import { AppServerClientError, CloudTurnError, createAppServerLifecycleClient, type LifecycleProjection } from "@legioncode/sdk";
+import { chatLaunchIssues, RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema } from "@repo/platform-protocol";
 import { admitWorker, planWorkers, type CloudHost, type LocalPeer } from "./cloudDispatch.js";
 import { safeChatText } from "./chatExchange.js";
 import { CloudWorkerActivity } from "./cloudWorkerActivity.js";
@@ -25,18 +25,35 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
   let pair = launches.get(launch.ticket);
   if (!pair && wait) return "Original launch unavailable. Check the project. Do not relaunch.";
   const startCloud = async () => {
-    const project = await host.client.readHostedWorkspaceConfiguration({
-      workspaceId: launch.workspaceId, includeEnvironments: true,
-    });
-    if (!active() || !project.checkoutAuthority) throw new Error("Cloud project unavailable");
-    const [job] = planWorkers(host, project, [launch.cloud], {
-      turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId,
-    });
-    if (!job) throw new Error("Missing Cloud assignment");
+    let issue: typeof chatLaunchIssues[number] = "Cloud project lookup failed.";
     try {
-      return { client: host.client, scope: await admitWorker(host, job, active) };
-    } finally {
-      if (active()) void host.refresh(job.sessionId).catch(() => undefined);
+      const project = await host.client.readHostedWorkspaceConfiguration({
+        workspaceId: launch.workspaceId, includeEnvironments: true,
+      });
+      issue = !active() ? "Cloud launch context changed." : "Cloud checkout unavailable.";
+      if (!active() || !project.checkoutAuthority) throw new Error(issue);
+      issue = "Cloud destination unavailable.";
+      const [job] = planWorkers(host, project, [launch.cloud], {
+        turnId: projection.turnId, attemptId: attempt.runAttemptId, proposalId: requestId,
+      });
+      if (!job) throw new Error("Missing Cloud assignment");
+      issue = "Cloud session unconfirmed.";
+      try {
+        return { client: host.client, scope: await admitWorker(host, job, active) };
+      } finally {
+        if (active()) void host.refresh(job.sessionId).catch(() => undefined);
+      }
+    } catch (error) {
+      if (error instanceof CloudTurnError) {
+        issue = error.step === "resolve the worker model" ? "Cloud model unavailable."
+          : error.step === "reserve the worker turn" ? "Cloud reservation unconfirmed." : "Cloud delivery unconfirmed.";
+      }
+      if (error instanceof AppServerClientError && error.serverError && "operationCode" in error.serverError &&
+          error.serverError.operationCode === "CLOUD_DESTINATION_ACCESS") {
+        issue = error.serverError.retryable ? "GitHub is temporarily unavailable. Try again later."
+          : "Check GitHub access in Settings → Git & worktrees → Choose repository.";
+      }
+      throw new Error(active() ? issue : "Cloud launch context changed.");
     }
   };
   if (!pair) {
@@ -47,7 +64,10 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
   signal.throwIfAborted();
   const reports = await Promise.all(receipts.map(async (entry, index) => {
     const where = index === 0 ? "Local" : "Cloud";
-    if (entry.status === "rejected") return { where, status: "Launch unconfirmed. Check the project." };
+    if (entry.status === "rejected") {
+      const issue = chatLaunchIssues.find(value => entry.reason instanceof Error && entry.reason.message === value);
+      return { where, status: index === 0 ? "Local launch unconfirmed." : issue ?? "Cloud session unconfirmed." };
+    }
     const { scope } = entry.value;
     const id = "sessionId" in scope ? String(scope.sessionId) : scope.threadId;
     if (!wait) return { where, id, status: "Admitted" };

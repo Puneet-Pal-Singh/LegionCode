@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { chatLaunchForm, childChatRequest, ItemIdSchema, type HarnessNextSelection, type TurnAdmission } from "@repo/platform-protocol";
+import { chatLaunchIssues, chatLaunchForm, childChatRequest, ItemIdSchema, type HarnessNextSelection, type TurnAdmission } from "@repo/platform-protocol";
 import { NativeUserInput, RuntimeLifecycleCoordinator, type RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
 import type { LocalTurnExecutor } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
@@ -33,9 +33,11 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
     signal.throwIfAborted();
     if (!pair) return run(route, prompt, binding, signal);
     const receipt = await input.ask(item(), randomUUID(), chatLaunchForm("start_child_chats"));
-    const confirmed = receipt.answers.chatExchange?.answers[0]?.startsWith("Child chats admitted.");
+    const report = receipt.answers.chatExchange?.answers[0] ?? "";
+    const confirmed = report.startsWith("Child chats admitted.");
+    const issues = chatLaunchIssues.filter(issue => report.includes(JSON.stringify(issue)));
     const summary = confirmed ? "Started one local chat and one Cloud chat."
-      : "Could not confirm both launches. Check the chats before retrying.";
+      : (issues.join(" ") || "Could not confirm both launches.") + " Check the chats before retrying.";
     if (!pair.parent) return summary;
     binding.assertCurrent();
     signal.throwIfAborted();
