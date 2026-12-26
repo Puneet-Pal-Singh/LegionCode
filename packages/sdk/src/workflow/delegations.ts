@@ -7,6 +7,7 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
   readonly lastSequence: number;
   readonly replies: readonly NonNullable<ObservedDelegation["reportedReply"]>[];
   readonly parentEnded?: boolean;
+  readonly omittedReplies?: number;
 }
 
 const replyLimit = 16;
@@ -25,6 +26,7 @@ export function observeDelegation(
   if (previous && previous.lastSequence >= event.sequence) return reports;
 
   const replies = previous?.replies ?? [];
+  const appendReply = reportedReply && !replies.some(reply => reply.id === reportedReply.id);
   const report: WorkflowDelegation = {
     ...data,
     runAttemptId: event.runAttemptId,
@@ -36,8 +38,8 @@ export function observeDelegation(
     reportedModel: data.reportedModel ?? previous?.reportedModel ?? null,
     reportedAgentPath: data.reportedAgentPath ?? previous?.reportedAgentPath,
     reportedReasoningEffort: data.reportedReasoningEffort ?? previous?.reportedReasoningEffort,
-    replies: reportedReply && !replies.some(reply => reply.id === reportedReply.id)
-      ? [...replies, reportedReply].slice(-replyLimit) : replies,
+    omittedReplies: (previous?.omittedReplies ?? 0) + (appendReply && replies.length === replyLimit ? 1 : 0),
+    replies: appendReply ? [...replies, reportedReply].slice(-replyLimit) : replies,
   };
   return previous ? reports.map(item => item === previous ? report : item) : [...reports, report];
 }

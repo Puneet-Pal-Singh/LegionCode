@@ -5,7 +5,7 @@ export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
-    "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "parentEnded"> & {
+    "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "parentEnded" | "omittedReplies"> & {
     firstObservedAt?: string;
     lastObservedAt?: string;
   };

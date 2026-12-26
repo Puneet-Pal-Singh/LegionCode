@@ -607,10 +607,10 @@ export function createAppServerClient(
       const scope = { workspaceId, threadId, runId, turnId, runAttemptId, child };
       const method = "turn/subagentLifecycleEvents";
       const result = await replayWithEventBytes(method, { turnId: scope.child.turnId, afterSequence },
-        () => request(options, { method, params: verified }, AppServerResultSchemas[method]),
+        () => request(options, { method, params: verified }, AppServerResultSchemas[method], signal),
         ({ eventId, sha256, sequence, offset, limit }) => request(options, {
           method: "turn/subagentLifecycleEventChunk", params: { ...scope, eventId, sha256, sequence, offset, limit },
-        }, AppServerResultSchemas["turn/subagentLifecycleEventChunk"]), signal);
+        }, AppServerResultSchemas["turn/subagentLifecycleEventChunk"], signal), signal);
       if (result.events.some((event) => event.turnId !== scope.child.turnId ||
           event.threadId !== scope.child.threadId || event.runAttemptId !== scope.child.runAttemptId))
         throw invalidResponse(method, "Child lifecycle event did not match the requested scope");

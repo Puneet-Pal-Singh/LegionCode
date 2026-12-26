@@ -41,6 +41,9 @@ function Replies({ agent }: { agent: Subagent }) {
       onScroll={({ currentTarget: node }) => {
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
       }}>
+      {report.omittedReplies ? <p className="mb-3 text-xs text-zinc-400">
+        Showing the latest {report.replies.length} replies. {report.omittedReplies} earlier {report.omittedReplies === 1 ? "reply" : "replies"} omitted.
+      </p> : null}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
       {report.replies.length ? report.replies.map(reply => (
         <article key={reply.id} className="border-b border-[var(--lc-color-border)] py-3 first:pt-0 last:border-0">
@@ -113,7 +116,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         </div>
       </header>
       {current.detail
-        ? <div className="min-h-0 flex-1 overflow-auto px-4 py-3">{current.detail}</div>
+        ? visible && <div key={current.id} className="min-h-0 flex-1 overflow-auto px-4 py-3">{current.detail}</div>
         : <Replies key={current.id} agent={current} />}
     </section>
   );

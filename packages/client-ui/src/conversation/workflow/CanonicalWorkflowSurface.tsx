@@ -64,19 +64,19 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [override, setOverride] = useState<boolean>();
   const expanded = turnDisclosure?.expanded ?? override ?? expandWorkflow;
-  const items = useMemo(() => {
-    const slice = precedingActivity ?? projection.items;
-    return projection.nativeSubagentSpawnWorkerId && (subagents || precedingActivity)
-      ? withoutSubagentTools(slice) : slice;
-  }, [precedingActivity, projection.items, projection.nativeSubagentSpawnWorkerId, subagents]);
+  const hideControls = Boolean(projection.nativeSubagentSpawnWorkerId && (subagents || precedingActivity));
+  const items = precedingActivity ?? projection.items;
   const edits = useMemo(() => settledEdits(projection), [projection]);
   const activity = useMemo(() => {
-    if (!edits?.size) return groupToolActivity(items, activityStart);
-    return groupToolActivity(items.slice(activityStart).filter(item => {
+    if (!edits?.size && !hideControls) return groupToolActivity(items, activityStart);
+    const slice = items.slice(activityStart);
+    const visible = hideControls ? withoutSubagentTools(slice) : slice;
+    if (!edits?.size) return groupToolActivity(visible);
+    return groupToolActivity(visible.filter(item => {
       const edit = edits.get(item.itemId);
       return !edit || edit.operations[0]?.itemId === item.itemId;
     }));
-  }, [items, activityStart, edits]);
+  }, [items, activityStart, edits, hideControls]);
   const hasTools = Boolean(terminal) && projection.items.some(isCollapsibleOperation);
   const collapsible = Boolean(terminal && (hasTools || terminal.state !== "completed"));
   const showSummary = collapsible && (!turnDisclosure || turnDisclosure.first);
@@ -138,7 +138,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
           />
         </WorkflowEdits.Provider>
       ) : null}
-      {subagents && <div hidden={Boolean(terminal) && !expanded} className="mt-1">{subagents}</div>}
+      {subagents}
       {agents?.length ? <SubagentActivity agents={agents} /> : null}
     </section>
   );
