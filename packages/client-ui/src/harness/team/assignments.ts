@@ -18,7 +18,10 @@ export function captureTarget({ harness, instanceId, connectionId, modelId, labe
 function instruction(text: string) {
   return text.slice(0, 31_000)
     .replace(/^ *~~~[\s\S]*?(?:^ *~~~.*$|(?![\s\S]))/gmu, " ")
-    .replace(/^ *>.*$/gm, " ")
+    // The SDK prepends an unquoted attribution line to copied results.
+    // It can include a real nickname, but is never a routing instruction.
+    .replace(/^[ \t]*Quoted reply from [^\r\n]* for review only[ \t]*$/gimu, " ")
+    .replace(/^(?:[ \t]*>| {0,3}\t| {4}).*$/gmu, " ")
     .replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60{2}[^\n]*?\x60{2}|\x60[^\x60]*(?:\x60|$)|"[^"]*(?:"|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|(?:^|[\s,(])'[^']*(?:'|$)/gu, " ")
     .toLowerCase()
     // Discard emails, paths and malformed mentions as a whole. A qualified
