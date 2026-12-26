@@ -116,6 +116,8 @@ export class CloudWorkerActivity {
         this.terminal = "Completed";
         return "Worker completed";
       case "turn.interrupted":
+        // Tool errors remain in history. They are not the reason this turn stopped.
+        this.issue = null;
         this.terminal = "Stopped";
         return "Worker stopped";
       case "turn.failed":
