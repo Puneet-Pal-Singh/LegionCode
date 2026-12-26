@@ -91,6 +91,20 @@ export class TurnAdmissionConflictError extends Error {
   }
 }
 
+function assertExpectedCredential(
+  input: AdmitTurnWithPromptInput,
+  binding: NativeProviderBinding | null,
+): void {
+  if (input.expectedCredentialId === undefined) return;
+  if (input.executionRoute !== "native" || binding?.kind !== "byok" ||
+      binding.credential.connectionId !== input.expectedCredentialId) {
+    throw new TurnAdmissionConflictError(
+      "The selected provider account is unavailable. Check your account selection and submit again.",
+      "native_credential_conflict",
+    );
+  }
+}
+
 function assertOwnedTaskScope(
   session: AdmissionRow,
   userId: string,
@@ -614,6 +628,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       }
       await this.captureHarnessSelection(tx, input, existing);
       if (existing.state === "admitted") {
+        assertExpectedCredential(input, existing.nativeProviderBinding);
         if (existing.requestFingerprint !== input.requestFingerprint) {
           throw new TurnAdmissionConflictError("Admitted prompt fingerprint does not match", "fingerprint_conflict");
         }
@@ -641,6 +656,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         await this.assertNativeRootSelectionWithin(tx, { ...input, workspaceId: existing.workspaceId, threadId: existing.threadId });
       }
       return this.withProviderBinding(tx, admissionBindingScope(existing), input, async (tx, binding) => {
+        assertExpectedCredential(input, binding);
         const orderResult = await tx.query<AdmissionRow>(ALLOCATE_ADMISSION_ORDER_SQL, [input.sessionId]);
         const admissionOrderValue = orderResult.rows[0]?.admission_order;
         if (admissionOrderValue === undefined || admissionOrderValue === null) {
