@@ -6,7 +6,8 @@ import type { HostedWorkspaceConfiguration } from "@repo/platform-protocol";
 import { cloudRequest } from "./cloudIntent.js";
 import { rememberCloudBatch } from "./cloudSupervision.js";
 import { cloudChildren, launchWorker, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
-import { CloudWorkerTray } from "./CloudWorkerTray.js";
+import type { SpawnedChat } from "./ChatPopup.js";
+import { ChatTray } from "./CloudWorkerTray.js";
 
 export const CloudWorkerHost = createContext<CloudHost | null>(null);
 type Review = { key: string; original: string; count: 1 | 2; assignments?: string[]; proposal?: Proposal };
@@ -28,7 +29,7 @@ async function deliver(host: CloudHost, jobs: CloudJob[], active: () => boolean,
 type Direct = { key: string; original: string; jobs?: CloudJob[]; error?: string };
 
 export function useCloudWorkers(input: string, write: (text: string) => void, binding?: CloudHost | null,
-  selection?: CloudHost["selection"]) {
+  selection?: CloudHost["selection"], local: readonly SpawnedChat[] = []) {
   const context = useContext(CloudWorkerHost);
   const source = binding === undefined ? context : binding;
   const host = source && selection ? { ...source, selection: {
@@ -41,7 +42,8 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
   const [direct, setDirect] = useState<Direct>();
   const active = useRef<Direct | undefined>(undefined);
   useLayoutEffect(() => () => { active.current = undefined; }, [key, host?.client]);
-  if (!host || host.sessions.some(s => host.source.kind === "hosted" && s.id === host.source.id && s.dispatch)) return {};
+  if (!host) return { panel: local.length ? <ChatTray local={local} sessions={[]} /> : null };
+  if (host.sessions.some(s => host.source.kind === "hosted" && s.id === host.source.id && s.dispatch)) return {};
   const children = cloudChildren(host);
   const current = review?.key === key ? review : undefined;
   const pending = direct?.key === key ? active.current || direct.error ? direct :
@@ -92,7 +94,7 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
         return begin({ key, count: request.count, original: input, assignments: request.assignments });
       void send(host, { key, original: input }, request.assignments);
     } : undefined,
-    panel: pending || current || children.length ? <div key={key}>
+    panel: pending || current || children.length || local.length ? <div key={key}>
       {pending && <div className="mb-1 flex flex-wrap items-center gap-2 px-3 py-1.5 text-xs text-zinc-300">
         {pending.error ? <>
           <span role="alert" className="min-w-0 flex-1 text-amber-200 [overflow-wrap:anywhere]">{pending.error}</span>
@@ -110,7 +112,7 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
           if (latest.current === current.original) write("");
           setReview(undefined);
         }} />}
-      {children.length > 0 && <CloudWorkerTray host={host} sessions={children} />}
+      {(children.length > 0 || local.length > 0) && <ChatTray host={host} sessions={children} local={local} />}
     </div> : null,
   };
 }

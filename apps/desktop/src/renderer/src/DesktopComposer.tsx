@@ -1,5 +1,4 @@
-import { Laptop } from "lucide-react";
-import { useDesktopCloudWorkers, type useLocalChats } from "./useDesktopCloudWorkers";
+import { useDesktopCloudWorkers } from "./useDesktopCloudWorkers";
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { resolveImageInputSupport } from "@repo/shared-types";
@@ -10,6 +9,7 @@ import {
   ChatErrorNotice,
   ChatInputBar,
   LocalAgentButton,
+  type SpawnedChat,
   type ChatInputBarProps,
   type ChatSubmitAttachments,
   type ComposerDelivery,
@@ -51,7 +51,7 @@ export interface DesktopComposerProps {
   grantedAt: LocalWorkspaceGrant["grantedAt"] | null;
   fileAvailability: { available: true } | { available: false; reason: string };
   threadId: ThreadId | null;
-  localChats?: ReturnType<typeof useLocalChats>;
+  localChats?: readonly SpawnedChat[];
   providerReady?: boolean;
   unboundDraft?: DesktopComposerDraftBinding;
   draft?: DesktopComposerDraftBinding;
@@ -307,7 +307,7 @@ function ThreadComposer({
   const workers = useDesktopCloudWorkers("local", workspaceId, threadId,
     viewActive && !isHidden && layout !== "hero", input, changeInput,
     !localChoice && canReport ? (text, requestId) => onCloudReport(text, requestId, selectedRoute) : undefined,
-    !localChoice && showNativeRoute && selectedRoute ? selectedRoute : undefined);
+    !localChoice && showNativeRoute && selectedRoute ? selectedRoute : undefined, localChats);
   const cloudReview = !configurationLocked && !submitting && !deliveryPending && !imageDraft?.isReading &&
     !imageDraft?.attachments.length && !browserDraft?.entries.length && !attached?.length && !contextAction
     ? workers.review ? () => workers.review?.(configuration.mode !== "build" || Boolean(goal)) : handoff.command?.reviewRequest
@@ -465,13 +465,6 @@ function ThreadComposer({
           onOpenToolSettings("mcp");
         } : undefined}
       />}
-      {localChats.length > 0 && <div aria-label="Started chats" className="mx-2 max-h-28 overflow-y-auto px-2.5">
-        {localChats.map(child => <button type="button" key={child.id} onClick={child.open}
-          className="flex min-h-8 w-full items-center gap-1.5 text-sm text-[#71baff] hover:underline">
-          <Laptop size={14} aria-hidden /><span className="truncate">{child.title}</span>
-          <span className="ml-auto text-xs text-zinc-400">{child.status.replaceAll("_", " ")}</span>
-        </button>)}
-      </div>}
       {workers.panel}
     {handoff.panel}
       <ChatInputBar

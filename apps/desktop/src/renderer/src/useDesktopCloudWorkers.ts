@@ -1,4 +1,4 @@
-import { useCloudWorkers } from "@legioncode/client-ui";
+import { useCloudWorkers, type SpawnedChat } from "@legioncode/client-ui";
 import type { Thread, ThreadId } from "@repo/platform-protocol";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 
@@ -7,10 +7,11 @@ export function useDesktopCloudWorkers(
   enabled: boolean, input: string, write: (text: string) => void,
   reportLocal?: (text: string, requestId: string) => Promise<void>,
   selection?: import("@legioncode/sdk").CloudModel,
+  localChats?: readonly SpawnedChat[],
 ) {
   const host = useDesktopWorkerHost(location, workspace, thread, enabled);
   return useCloudWorkers(input, write, host && location === "local" && reportLocal
-    ? { ...host, reportLocal } : host, selection);
+    ? { ...host, reportLocal } : host, selection, localChats);
 }
 
 export function useDesktopWorkerHost(
@@ -31,18 +32,19 @@ export function useDesktopWorkerHost(
     } : null;
 }
 
-export function useLocalChats(source: Thread | null, threads?: readonly Thread[]) {
+export function useLocalChats(source: Thread | null, threads?: readonly Thread[]): SpawnedChat[] {
   const { open } = useProjectNavigation();
   if (!source || source.status !== "active" || source.archivedAt || !threads) return [];
   return threads.flatMap(chat => {
     if (chat.parentThreadId !== source.id || chat.id === source.id || chat.status !== "active" || chat.archivedAt ||
         chat.workspaceId !== source.workspaceId || chat.userId !== source.userId) return [];
     const activity = chat.activity;
-    const status = activity && "outcome" in activity ? activity.outcome :
-      activity?.blocking === "waiting_for_user_input" ? "waiting_for_input" :
-      activity?.blocking === "waiting_for_approval" ? "waiting_for_approval" :
-      chat.activeRunId || activity ? "running" : "idle";
-    return [{ id: chat.id, title: chat.title, status, harness: chat.activityContext?.harness,
+    const phase = activity && "outcome" in activity ?
+      ({ completed: "Completed", failed: "Failed", stopped: "Stopped" })[activity.outcome] :
+      activity?.blocking === "waiting_for_user_input" ? "Waiting for input" :
+      activity?.blocking === "waiting_for_approval" ? "Waiting for approval" :
+      chat.activeRunId || activity ? "Working" : "Idle";
+    return [{ id: chat.id, title: chat.title, phase, harness: chat.activityContext?.harness,
       createdAt: chat.createdAt, open: () => open("local", { kind: "thread", id: chat.id }) }];
   });
 }

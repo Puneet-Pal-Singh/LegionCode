@@ -252,4 +252,5 @@ export { useSubagentTab, type SubagentTab } from "./workspace/useSubagentTab.js"
 
 export { WorkerAdmission } from "./conversation/hosted/WorkerAdmission.js";
 export type { LocalPeer } from "./conversation/hosted/cloudDispatch.js";
+export type { SpawnedChat } from "./conversation/hosted/ChatPopup.js";
 export { CloudWorkerHost, useCloudWorkers } from "./conversation/hosted/CloudWorkers.js";
