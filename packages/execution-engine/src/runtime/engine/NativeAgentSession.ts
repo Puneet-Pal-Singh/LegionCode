@@ -54,7 +54,7 @@ export class NativeAgentSession {
       worker.identity.title.toLowerCase() === target.toLowerCase());
   }
 
-  async start(batch: Batch & { cloud: CloudChildControls }, target?: string): Promise<JsonRecord> {
+  async start(batch: Batch & { cloud: CloudChildControls }, target?: string, role?: string): Promise<JsonRecord> {
     this.check();
     const task = batch.tasks[0]!;
     let worker = target ? this.lookup(target) : undefined;
@@ -65,6 +65,8 @@ export class NativeAgentSession {
       const identity = await identify(batch, task.name, 0);
       worker = { identity, controller: new AbortController(), generation: 0,
         history: [], inbox: [], unread: false, closed: false };
+      identity.reportedAgentNickname = task.name;
+      identity.reportedAgentRole = role;
       this.workers.set(identity.delegationId, worker);
     }
     const current = worker;
