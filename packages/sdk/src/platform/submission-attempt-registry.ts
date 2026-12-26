@@ -225,6 +225,9 @@ export function finishSubmissionAttempt(
   }
   if (!record) return;
   record.outcome = outcome;
+  if (outcome.status === "accepted" && !attempt.stopRequested) {
+    reviewCaptures.get(attempt.sessionId)?.observe(attempt, outcome.scope);
+  }
   if (record.retireWhenInactive || (outcome.status === "inactive" && !record.scope && !record.wireBody)) {
     attempt.wireBody = null;
     deleteSubmissionRecord(record.key, record);
@@ -358,4 +361,46 @@ function isTerminalOutcome(
     outcome?.status === "accepted" ||
     (outcome?.status === "cancelled" && outcome.admission !== "unconfirmed")
   );
+}
+
+// Observe the exact acknowledged send while the host still owns its frozen body.
+// A different turn arriving via replay must never cause an automatic transfer.
+const reviewCaptures = new Map<string, {
+  observe(attempt: SubmissionAttempt, scope: ConversationScope): void;
+}>();
+
+export async function captureReviewedSubmission(
+  sessionId: string,
+  prompt: string,
+  submit: () => Promise<boolean | void>,
+): Promise<ConversationScope | null> {
+  if (reviewCaptures.has(sessionId) || submitting.has(sessionId)) return null;
+  const observed: ConversationScope[] = [];
+  reviewCaptures.set(sessionId, {
+    observe(attempt, scope) {
+      if (scope.sessionId !== sessionId || !attempt.wireBody || !attempt.dispatched) return;
+      try {
+        const body = JSON.parse(attempt.wireBody)?.params;
+        const message = body?.messages?.at(-1);
+        if (body?.clientMessageId !== attempt.clientMessageId || body?.identity?.turnId !== scope.turnId ||
+            body?.identity?.runAttemptId !== scope.runAttemptId || message?.role !== "user") return;
+        const text = Array.isArray(message.content)
+          ? message.content.map((part: unknown) => {
+              if (!part || typeof part !== "object" || !("type" in part) || part.type !== "text" ||
+                  !("text" in part) || typeof part.text !== "string") throw new TypeError();
+              return part.text;
+            }).join("\n")
+          : message.content;
+        if (typeof text === "string" && text.trim() === prompt.trim()) observed.push(scope);
+      } catch {
+        // Unrecognized submissions remain ordinary turns with no automatic review.
+      }
+    },
+  });
+  try {
+    const sent = await submit();
+    return sent !== false && observed.length === 1 ? observed[0] ?? null : null;
+  } finally {
+    reviewCaptures.delete(sessionId);
+  }
 }

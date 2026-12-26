@@ -34,6 +34,7 @@ export {
 } from "./platform/conversation-lifecycle.js";
 export {
   acquireSubmissionAttempt,
+  captureReviewedSubmission,
   findSubmissionAttempt,
   finishSubmissionAttempt,
   freezeSubmissionWireBody,
