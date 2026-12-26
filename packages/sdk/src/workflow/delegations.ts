@@ -9,6 +9,7 @@ interface WorkerActivity {
 
 export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply" | "inspection" | "messagesApplied">> {
   readonly runAttemptId: LifecycleEvent["runAttemptId"];
+  readonly firstSequence?: number;
   readonly firstObservedAt: string;
   readonly lastObservedAt: string;
   readonly lastSequence: number;
@@ -107,6 +108,7 @@ export function observeDelegation(
     ...historyUpdate,
     ...data,
     runAttemptId: event.runAttemptId,
+    firstSequence: previous?.firstSequence ?? event.sequence,
     firstObservedAt: childTurnStarted ? event.createdAt : previous?.firstObservedAt ?? event.createdAt,
     lastObservedAt: event.createdAt,
     lastSequence: event.sequence,
