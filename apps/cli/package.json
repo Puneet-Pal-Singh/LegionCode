@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@legioncode/sdk": "workspace:*",
+    "@repo/harness-codex": "workspace:*",
     "@repo/platform-protocol": "workspace:*",
     "@repo/shared-types": "workspace:*",
     "zod": "3.25.1"
