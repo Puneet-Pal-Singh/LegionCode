@@ -6,6 +6,7 @@ import { ProviderIcon } from "../../provider/ProviderIcon.js";
 import { captureTarget, resolveMention, routeKey, suggestAssignments, type TeamModel } from "./assignments.js";
 import { isWorking, type TeamRequest, type TeamSession } from "./TeamSession.js";
 import { ChatBuilderPicker } from "./ChatBuilderPicker.js";
+import { TeamProfiles, useTeamProfiles } from "./TeamProfiles.js";
 import { containsCredential } from "./reviewSource.js";
 import { useTeamCatalog } from "./useTeamCatalog.js";
 import { MAX_HARNESS_TEAM_RUNS, type HarnessStatusRequest } from "@repo/platform-protocol";
@@ -79,7 +80,8 @@ const icon = (agent: string) => agent === "antigravity" ? "gemini" : agent;
 type Lead = "chat" | "review" | TeamModel;
 
 function Assignments({ team, chatLead, builders = [], text, sendChat, canSendChat, options, close, accepted }: Props & { options: TeamModel[] }) {
-  const suggestion = useMemo(() => suggestAssignments(text, options), [text, options]);
+  const profiles = useTeamProfiles();
+  const suggestion = useMemo(() => suggestAssignments(text, options, profiles), [text, options, profiles]);
   const [leadChoice, setLead] = useState<Lead>();
   const lead = leadChoice ?? (suggestion.build && !suggestion.reviewFirst ? "chat" : "review");
   const [changing, setChanging] = useState(false);
@@ -105,7 +107,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const sensitive = containsCredential(prompt, context);
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
   const unresolved = suggestion.unresolved.filter(token =>
-    !resolveMention(token, options).some(model => reviewers.includes(model)));
+    !resolveMention(token, options, profiles).some(model => reviewers.includes(model)));
   const selection = JSON.stringify([text, reviewers.map(routeKey), proposal && routeKey(proposal)]);
   const needsChoice = confirmedSelection !== selection && (suggestion.overflow || unresolved.length > 0);
   const valid = !changing && !sensitive && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
@@ -212,6 +214,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
         {!filtered.length && <p>No matching connected model.</p>}
       </div>
     </details>
+    <TeamProfiles options={options} />
     {reviewers.length > 0 && <label className="flex min-w-0 items-center gap-2">
       <span className="shrink-0 text-zinc-400">Final answer</span>
       {synthesis && <ProviderIcon providerId={icon(synthesis.harness)} />}

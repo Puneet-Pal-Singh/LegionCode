@@ -8,6 +8,7 @@ import { ComposerSuggestions } from "./ComposerSuggestions.js";
 import { useSkillPicker } from "./SkillPicker.js";
 import { useContext, useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
 import { suggestsTeam } from "../harness/team/assignments.js";
+import { useTeamProfiles } from "../harness/team/TeamProfiles.js";
 import { TeamHost } from "../harness/team/TeamSession.js";
 import { TeamPlanner, type ChatBuilder, type ChatLead } from "../harness/team/TeamPlanner.js";
 import { nativeChatBuilders } from "./nativeChatBuilders.js";
@@ -275,7 +276,8 @@ function ChatInputBarView({
   const teamEligible = !!team && !isHidden && viewActive && !inputReadOnly && !setupRequest &&
     !isComposerActiveRun && !hasImageAttachments && !hasReviewComments && !imageDraft.isReading && !hasDraftContent;
   const planning = teamEligible && teamSetup === team;
-  const suggested = teamEligible && declined !== input && suggestsTeam(input);
+  const profiles = useTeamProfiles();
+  const suggested = teamEligible && declined !== input && suggestsTeam(input, profiles);
   const currentDraft = useRef({ input, team, sessionId, change: onChange });
   useLayoutEffect(() => {
     currentDraft.current = { input, team, sessionId, change: onChange };
