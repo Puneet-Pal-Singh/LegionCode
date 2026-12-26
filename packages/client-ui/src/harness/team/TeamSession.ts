@@ -20,7 +20,7 @@ interface TeamState {
   pending: number;
   notice?: string;
   waiting?: { request: TeamRequest; turn?: ConversationScope };
-  uncertain?: string;
+  uncertain?: Exclude<HarnessTeamCommand, { type: "stop" }>;
 }
 
 const initial: TeamState = { runs: [], status: "loading", pending: 0 };
@@ -62,7 +62,11 @@ export class TeamSession {
   connect = () => {
     const generation = ++this.generation;
     void this.refresh();
+    window.addEventListener("focus", this.refresh);
+    window.addEventListener("online", this.refresh);
     return () => {
+      window.removeEventListener("focus", this.refresh);
+      window.removeEventListener("online", this.refresh);
       if (generation !== this.generation) return;
       ++this.generation;
       clearTimeout(this.timer);
@@ -91,7 +95,8 @@ export class TeamSession {
       const scope = this.state.scope ?? { workspaceId, sessionId, environmentId: handshake.environmentId };
       const { runs } = await client.readHarnessTeam(scope, controller.signal);
       if (generation !== this.generation || version !== this.readVersion) return;
-      const found = runs.some(run => run.id === this.state.uncertain);
+      const uncertain = this.state.uncertain;
+      const found = uncertain?.type === "start" && runs.some(run => run.id === uncertain.runId);
       this.update({ scope, runs, status: "ready", ...(found ? { uncertain: undefined, notice: undefined } : {}) });
     } catch {
       if (generation !== this.generation || version !== this.readVersion) return;
@@ -105,7 +110,7 @@ export class TeamSession {
     const send = this.owner.client.commandHarnessTeam;
     const key = JSON.stringify([command.type, command.runId, "childId" in command ? command.childId : ""]);
     if (!scope || !send || this.sending.has(key)) return false;
-    if (command.type !== "stop" && (waiting || pending || uncertain || this.state.runs.some(isWorking))) return false;
+    if (command.type !== "stop" && (waiting || pending || (uncertain && command !== uncertain) || this.state.runs.some(isWorking))) return false;
     const generation = this.generation;
     this.sending.add(key);
     this.update({ pending: this.sending.size, notice: undefined });
@@ -115,7 +120,7 @@ export class TeamSession {
       if (generation !== this.generation) return false;
       if (!runs.some(run => run.id === command.runId)) throw new Error();
       ++this.readVersion;
-      this.update({ runs, status: "ready" });
+      this.update({ runs, status: "ready", ...(command === uncertain ? { uncertain: undefined } : {}) });
       return true;
     } catch (error) {
       if (generation !== this.generation) return false;
@@ -126,7 +131,7 @@ export class TeamSession {
         return false;
       }
       this.update({ notice: "Delivery could not be confirmed. Check the saved run before trying again.",
-        uncertain: command.type === "start" ? command.runId : undefined });
+        ...(command.type === "stop" ? {} : { uncertain: command }) });
       return false;
     } finally {
       if (generation === this.generation) {
@@ -138,8 +143,12 @@ export class TeamSession {
   };
 
   dismiss = () => {
-    this.update({ notice: undefined, uncertain: undefined });
+    if (!this.state.uncertain) this.update({ notice: undefined });
     this.schedule();
+  };
+  resend = () => {
+    const request = this.state.uncertain;
+    if (request) void this.command(request);
   };
   cancelReview = () => this.update({ waiting: undefined });
 
