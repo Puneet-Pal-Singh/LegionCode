@@ -1,3 +1,4 @@
+import { canAcknowledgeChildMessages } from "./NativeProviderFinalRecoveryPolicy.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
 import type { ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
@@ -166,9 +167,9 @@ export async function inspectIndependently(
       controls.reserve.release(task);
     }
     signal.throwIfAborted();
-    // Publish only the count after the model has consumed this batch.
-    if (updates.length) await observe({ ...child, messagesApplied: updates.length });
     const calls = response.toolCalls;
+    if (updates.length && canAcknowledgeChildMessages(response.finishReason, calls?.length ?? 0, response.parts))
+      await observe({ ...child, messagesApplied: updates.length });
     if (!calls?.length) {
       if (controls.inbox?.length && !final) {
         await observe(child);

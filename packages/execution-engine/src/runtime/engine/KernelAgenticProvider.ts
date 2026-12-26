@@ -49,7 +49,7 @@ import {
   type AgenticLoopToolResult,
   type StopReason,
 } from "./AgenticLoop.js";
-import { shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
+import { canAcknowledgeChildMessages, shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
 import { buildNativeProviderMessages } from "./NativeProviderFinalRecoveryMessages.js";
 import {
   ExecutionBudgetTracker,
@@ -681,9 +681,6 @@ export class KernelAgenticProvider implements ProviderPort {
       await this.acknowledgeStagedThreadInputs(input);
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
       assertSignalNotAborted(input.signal);
-      // A channel is scoped to one admitted generation. Acknowledge the
-      // drained batch only after a model response, never on enqueue or retry.
-      if (updates.length) await updates[0]!.applied(updates.length);
       this.stepsExecuted += 1;
       await this.recordModelStepCompleted(input, finishReason, responseUsage);
       if (reachedModelOutputLimit(finishReason)) {
@@ -697,6 +694,9 @@ export class KernelAgenticProvider implements ProviderPort {
           "The model requested tools during tool-free final recovery.",
         );
       }
+      // Every entry in this batch belongs to the same admitted generation.
+      if (updates.length && canAcknowledgeChildMessages(finishReason, toolCalls.length, responseParts))
+        await updates[0]!.applied(updates.length);
       // A message accepted during inference must reach the child before it can finish.
       if (channel && !toolCalls.length && channel.inbox.length) {
         await input.discardPreview?.();
