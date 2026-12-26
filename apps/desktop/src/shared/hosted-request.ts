@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AppServerEnvironmentIdSchema, HostedSessionParamsSchema, WorkspaceScopeIdSchema } from "@repo/platform-protocol";
 import { HostedTargetSchema } from "./hosted-account";
 import {
   AppServerRequestSchema,
@@ -32,7 +33,8 @@ export type HostedRequest = z.infer<typeof HostedRequestSchema>;
 /** The host checks this independently of the renderer. Leaving a view
  * must never interrupt a prompt, approval, or other state-changing request. */
 export function isCancelableHostedRequest(method: AppServerRequest["method"]): boolean {
-  return method === "harness/generate" || method === "session/history" ||
+  return method === "harness/team/read" || method === "harness/team/command" ||
+    method === "harness/selection/read" || method === "harness/generate" || method === "session/history" ||
     method === "session/workspaceContext" || method === "session/pullRequests" ||
     method === "turn/scope" || method === "turn/lifecycleEvents" ||
     method === "turn/lifecycleEventChunk" || method === "media/readImage" ||
@@ -103,6 +105,7 @@ const HOSTED_METHODS: ReadonlySet<AppServerRequest["method"]> = new Set([
   "provider/credentials/validate",
   "media/readImage",
   "harness/connections/list", "harness/setup", "harness/status", "harness/models", "harness/generate",
+  "harness/selection/read", "harness/selection/select", "harness/team/read", "harness/team/command",
 ]);
 
 /** These are the existing hosted ingress hints, derived only from a validated method. */
@@ -122,11 +125,36 @@ export function parseHostedEnvelope(serializedEnvelope: string): AppServerReques
   if ((request.method === "provider/preferences/read" || request.method === "provider/preferences/update") && request.params.localScope !== undefined) {
     throw new Error("Local provider scope cannot use the hosted connection");
   }
-  const limit = request.method === "harness/generate" ? 200 * 1024 :
+  const limit = request.method === "harness/team/command" ? 256 * 1024 :
+    request.method === "harness/generate" ? 200 * 1024 :
     request.method === "turn/userInput" ? 68 * 1024 :
     Object.keys(hostedRequestHeaders(request.method)).length ? MAX_IMAGE_REQUEST_BYTES : MAX_REQUEST_BYTES;
   if (new TextEncoder().encode(serializedEnvelope).byteLength > limit) throw new Error("Hosted request is too large");
   return request;
+}
+
+/** Brain authorizes the conversation against the authenticated principal. */
+export function assertHostedHarnessScope(request: AppServerRequest, scope: HostedRequestScope): void {
+  const { expectedWorkspaceId } = scope;
+  switch (request.method) {
+    case "harness/team/read":
+    case "harness/team/command":
+    case "harness/selection/read":
+    case "harness/selection/select":
+      HostedSessionParamsSchema.shape.sessionId.parse(request.params.sessionId);
+      AppServerEnvironmentIdSchema.parse(request.params.environmentId);
+      break;
+    case "harness/connections/list":
+    case "harness/setup":
+    case "harness/status":
+    case "harness/models":
+    case "harness/generate":
+      break;
+    default:
+      return;
+  }
+  if (request.params.workspaceId !== expectedWorkspaceId || !WorkspaceScopeIdSchema.safeParse(expectedWorkspaceId).success)
+    throw new Error("Hosted agent settings require the current workspace");
 }
 
 export function sameHostedScope(left: HostedRequestScope, right: HostedRequestScope): boolean {
