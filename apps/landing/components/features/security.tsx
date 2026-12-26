@@ -1,4 +1,4 @@
-import { ArrowUpRight, Box, GitBranch, GlobeLock, KeyRound } from "lucide-react";
+import { ArrowUpRight, Box, GitBranch, KeyRound, ShieldCheck } from "lucide-react";
 import { site } from "@/lib/site";
 
 const controls = [
@@ -21,11 +21,10 @@ const controls = [
     slug: "credentials",
   },
   {
-    Icon: GlobeLock,
-    title: "Network access",
-    copy: "Choose which domains Cloud agents can reach, from package registries to your staging API.",
-    slug: "permissions",
-    anchor: "#cloud-network-access",
+    Icon: ShieldCheck,
+    title: "Sandboxed execution",
+    copy: "Cloud agents run in isolated environments, keeping their commands, dependencies and file changes separate from your machine.",
+    slug: "execution",
   },
 ];
 
@@ -125,10 +124,10 @@ export default function Security() {
         </a>
       </div>
       <div className="relative mt-12 grid gap-x-8 gap-y-9 sm:grid-cols-2 md:mt-20 lg:grid-cols-4">
-        {controls.map(({ Icon, title, copy, slug, anchor = "" }) => (
+        {controls.map(({ Icon, title, copy, slug }) => (
           <a
             key={slug}
-            href={`/docs/${slug}/${anchor}`}
+            href={`/docs/${slug}/`}
             className="group border-t border-white/15 pt-6 hover:border-white/40"
           >
             <Icon className="text-zinc-300" size={22} strokeWidth={1.5} />
