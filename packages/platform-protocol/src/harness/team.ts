@@ -18,12 +18,15 @@ export const HarnessTeamCommandSchema = z.discriminatedUnion("type", [
     type: z.literal("start"), runId: reference, prompt,
     context: z.string().max(31_000).optional(), sourceTurnId: reference.optional(),
     lead: HarnessTeamTargetSchema.optional(), reviewers: z.array(HarnessTeamTargetSchema).max(4),
+    synthesis: HarnessTeamTargetSchema.optional(),
   }).strict(),
   z.object({ type: z.literal("stop"), runId: reference, childId: reference.optional() }).strict(),
   z.object({ type: z.literal("retry"), runId: reference, childId: reference, commandId: reference }).strict(),
 ]).superRefine((command, ctx) => {
   if (command.type !== "start") return;
-  if (!command.lead && !command.reviewers.length)
+  if (command.synthesis && !command.reviewers.length)
+    ctx.addIssue({ code: "custom", message: "Synthesis requires at least one reviewer" });
+  else if (!command.lead && !command.reviewers.length)
     ctx.addIssue({ code: "custom", message: "Select a lead or reviewer" });
   // Reserve space for instructions and the entire lead proposal inside the draft limit.
   const limit = command.lead && command.reviewers.length ? 15_000 : 31_000;
@@ -36,13 +39,13 @@ export const HarnessTeamScopeSchema = z.object({
 }).strict();
 export const HarnessTeamRequestSchema = HarnessTeamScopeSchema.extend({ command: HarnessTeamCommandSchema });
 export const HarnessTeamChildSchema = z.object({
-  id: reference, role: z.enum(["lead", "reviewer"]), target: HarnessTeamTargetSchema,
+  id: reference, role: z.enum(["lead", "reviewer", "synthesis"]), target: HarnessTeamTargetSchema,
   state: z.enum(["queued", "running", "completed", "failed", "stopped", "interrupted"]),
   output: z.string().min(1).max(16_000).optional(), error: z.string().max(512).optional(),
 }).strict();
 export const HarnessTeamRunSchema = z.object({
   id: reference, prompt, createdAt: z.string().datetime(), sourceTurnId: reference.optional(),
-  children: z.array(HarnessTeamChildSchema).min(1).max(5),
+  children: z.array(HarnessTeamChildSchema).min(1).max(6),
 }).strict();
 export const MAX_HARNESS_TEAM_RUNS = 12;
 export const HarnessTeamResponseSchema = z.object({
