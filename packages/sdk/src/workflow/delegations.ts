@@ -17,6 +17,11 @@ function unfinished(status: WorkflowDelegation["status"]) {
   return status === "working" || status === "unknown";
 }
 
+function closeInspections(history: WorkflowDelegation["inspections"]) {
+  return history?.map(item => item.state === "running"
+    ? { ...item, state: "interrupted" as const } : item);
+}
+
 export function observeDelegation(
   reports: readonly WorkflowDelegation[] = [],
   event: Extract<LifecycleEvent, { type: "delegation.observed" }>,
@@ -32,16 +37,17 @@ export function observeDelegation(
   const inspections = !inspection ? history : history.some(item => item.id === inspection.id)
     ? history.map(item => item.id === inspection.id && item.state === "running" ? inspection : item)
     : [...history, inspection].slice(-16);
+  const status = previous && (!unfinished(previous.status) || data.status === "unknown")
+    ? previous.status : data.status;
   const report: WorkflowDelegation = {
     ...data,
     runAttemptId: event.runAttemptId,
     firstObservedAt: previous?.firstObservedAt ?? event.createdAt,
     lastObservedAt: event.createdAt,
     lastSequence: event.sequence,
-    status: previous && (!unfinished(previous.status) || data.status === "unknown")
-      ? previous.status : data.status,
+    status,
     cloudTask: data.cloudTask ?? previous?.cloudTask,
-    inspections,
+    inspections: unfinished(status) ? inspections : closeInspections(inspections),
     reportedModel: data.reportedModel ?? previous?.reportedModel ?? null,
     reportedAgentPath: data.reportedAgentPath ?? previous?.reportedAgentPath,
     reportedReasoningEffort: data.reportedReasoningEffort ?? previous?.reportedReasoningEffort,
@@ -59,8 +65,7 @@ export function endDelegations(
   return reports?.map(report =>
     unfinished(report.status) && (!attemptOnly || report.runAttemptId === event.runAttemptId)
       ? { ...report, status: "interrupted", parentEnded: true,
-          inspections: report.inspections?.map(item => item.state === "running"
-            ? { ...item, state: "interrupted" as const } : item),
+          inspections: closeInspections(report.inspections),
           lastObservedAt: event.createdAt, lastSequence: event.sequence }
       : report);
 }
