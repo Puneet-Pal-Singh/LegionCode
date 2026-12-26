@@ -18,6 +18,11 @@ export const active = (child: HarnessTeamChild) => child.state === "running" || 
 const conflict = (message: string) => new AppServerOperationError(409, "conflict", message, undefined, false);
 const lease = (owner: string) => ({ owner, expires: Date.now() + 90_000 });
 
+export function readyForSynthesis({ run }: Entry) {
+  return run.children.some(child => child.role === "reviewer") &&
+    run.children.every(child => child.role === "synthesis" || (child.state === "completed" && !!child.output?.trim()));
+}
+
 function reconcile(entry: Entry) {
   const lead = entry.run.children.find(child => child.role === "lead");
   for (const child of entry.run.children) {
@@ -47,6 +52,7 @@ export function admit(entries: Entry[], command: HarnessTeamCommand, owner: stri
       type: "start", runId: run.id, prompt: run.prompt, context, sourceTurnId: run.sourceTurnId,
       lead: run.children.find(child => child.role === "lead")?.target,
       reviewers: run.children.filter(child => child.role === "reviewer").map(child => child.target),
+      synthesis: run.children.find(child => child.role === "synthesis")?.target,
     };
     if (JSON.stringify(command) !== JSON.stringify(original)) throw conflict("Team run ID already used.");
     return;
@@ -62,9 +68,11 @@ export function admit(entries: Entry[], command: HarnessTeamCommand, owner: stri
   if (entries.some(item => item.lease)) throw conflict("A team is already running in this conversation.");
   if (command.type === "retry") {
     const child = entry?.run.children.find(item => item.id === command.childId);
-    if (!entry || child?.role !== "reviewer" || child.state !== "failed")
-      throw conflict("Only a failed reviewer can be retried.");
-    if (entry.attempts.length >= 64) throw conflict("Reviewer retry limit reached.");
+    if (!entry || !child || child.role === "lead" || child.state !== "failed")
+      throw conflict("Only a failed reviewer or synthesis can be retried.");
+    if (child.role === "synthesis" && !readyForSynthesis(entry))
+      throw conflict("Synthesis requires a complete proposal (if selected) and all reviews.");
+    if (entry.attempts.length >= 64) throw conflict("Team retry limit reached.");
     entry.attempts.push({ commandId: command.commandId, childId: child.id });
     child.state = "queued";
     delete child.error;
@@ -73,11 +81,12 @@ export function admit(entries: Entry[], command: HarnessTeamCommand, owner: stri
   }
   // Never evict a receipt and accidentally authorize the same spend again.
   if (entries.length >= MAX_HARNESS_TEAM_RUNS) throw conflict("Team history full. Start a new conversation.");
-  const { runId, prompt, sourceTurnId, context, lead, reviewers } = command;
+  const { runId, prompt, sourceTurnId, context, lead, reviewers, synthesis } = command;
   const children: HarnessTeamChild[] = [];
   if (lead) children.push({ id: crypto.randomUUID(), role: "lead", target: lead, state: "queued" });
   for (const target of reviewers)
     children.push({ id: crypto.randomUUID(), role: "reviewer", target, state: "queued" });
+  if (synthesis) children.push({ id: crypto.randomUUID(), role: "synthesis", target: synthesis, state: "queued" });
   entries.unshift({
     run: { id: runId, prompt, sourceTurnId, createdAt: new Date().toISOString(), children },
     context, attempts: [], lease: lease(owner),

@@ -77,6 +77,9 @@ export function createAppServerHttpTransport(
       if (options.signal?.aborted || signal?.aborted) controller.abort();
       // A cold agent can require a sandbox boot and a verified runtime download.
       const teamCommand = envelope.method === "harness/team/command";
+      // Allow ten minutes per sequential generation phase plus transport overhead.
+      const threePhases = teamCommand && envelope.params.command.type === "start" &&
+        envelope.params.command.lead && envelope.params.command.synthesis;
       const teamRequest = teamCommand || envelope.method === "harness/team/read";
       const agentRequest = envelope.method === "harness/models" || envelope.method === "harness/generate";
       const action = envelope.method === "workspace/configuration/update" && envelope.params.patch.environmentChange?.action;
@@ -87,7 +90,7 @@ export function createAppServerHttpTransport(
       const timeout = options.timeoutMs === null ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, options.timeoutMs ?? (teamCommand ? 1_260_000 : teamRequest ? 20_000 : building ? 900_000 : agentRequest || inspecting ? 300_000 : inspection ? 20_000 : 5_000));
+      }, options.timeoutMs ?? (threePhases ? 1_860_000 : teamCommand ? 1_260_000 : teamRequest ? 20_000 : building ? 900_000 : agentRequest || inspecting ? 300_000 : inspection ? 20_000 : 5_000));
 
       try {
         const assertPreparedRequest = options.prepareRequest?.(envelope);
