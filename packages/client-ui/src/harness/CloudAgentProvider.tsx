@@ -3,10 +3,11 @@ import type { HarnessConnectionSettingsClient } from "./HarnessConnectionSetting
 import type { ComposerHandoff } from "./composerHandoff.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
 import type { HandoffMessage, AppServerClient } from "@legioncode/sdk";
-import { WorkspaceScopeIdSchema, type HarnessInstanceStatus } from "@repo/platform-protocol";
+import { WorkspaceScopeIdSchema, type HarnessStatusRequest, type HarnessInstanceStatus } from "@repo/platform-protocol";
 import { PickerModal } from "../workspace/PickerModal.js";
 import { WorkspaceDialogFrame } from "../workspace/WorkspaceDialogFrame.js";
 import { ProviderIcon } from "../provider/ProviderIcon.js";
+import { ParallelCloudReview } from "./ParallelCloudReview.js";
 import { CloudAgentDraft, type DraftTarget } from "./CloudAgentDraft.js";
 import { loadHarnessModels, matchesScope } from "./HarnessConnectionDetails.js";
 import { harnessControlClass, harnessLabels } from "./HarnessConnectionSetup.js";
@@ -19,17 +20,19 @@ export const OpenCloudDraft = createContext<OpenDraft | null>(null);
 
 // The popup belongs to the hosted account and workspace. Changing either
 // drops the draft and any late results without remounting the conversation.
-export function CloudAgentProvider({ client, workspaceId, sessionId, children }: {
+export function CloudAgentProvider({ client, workspaceId, sessionId, localDraft, children }: {
   client: AppServerClient | null;
   workspaceId?: string | null;
   sessionId?: string | null;
+  localDraft?: { identity: string; project: string };
   children: ReactNode;
 }) {
+  const identity = localDraft?.identity;
   const owner = useMemo(() => {
     const id = WorkspaceScopeIdSchema.safeParse(workspaceId);
     return client?.generateHarnessText && id.success
-      ? { client, sessionId, workspaceId: id.data, generate: client.generateHarnessText } : null;
-  }, [client, workspaceId, sessionId]);
+      ? { client, sessionId, identity, workspaceId: id.data, generate: client.generateHarnessText } : null;
+  }, [client, workspaceId, sessionId, identity]);
   const team = useMemo(() => owner?.sessionId && owner.client.readHarnessTeam && owner.client.commandHarnessTeam
     ? new TeamSession({ client: owner.client, sessionId: owner.sessionId, workspaceId: owner.workspaceId })
     : null, [owner]);
@@ -47,13 +50,16 @@ export function CloudAgentProvider({ client, workspaceId, sessionId, children }:
   return <OpenCloudDraft.Provider value={owner ? open : null}>
     <TeamHost.Provider value={team}>{children}</TeamHost.Provider>
     {owner && dialog?.owner === owner && (
-      <CloudAgentSession {...owner} initialize={owner.client.initialize} source={dialog.source} initialHistory={dialog.history} manage={dialog.manage} close={() => setDialog(undefined)} />
+      <CloudAgentSession {...owner}
+        localReview={localDraft && !owner.sessionId ? { client: owner.client, project: localDraft.project } : undefined}
+        initialize={owner.client.initialize} source={dialog.source} initialHistory={dialog.history} manage={dialog.manage} close={() => setDialog(undefined)} />
     )}
   </OpenCloudDraft.Provider>;
 }
 
-export function CloudAgentSession({ client, workspaceId, source, initialHistory, generate, manage, close, initialTarget, initialize }: {
+export function CloudAgentSession({ client, workspaceId, source, initialHistory, generate, localReview, manage, close, initialTarget, initialize }: {
   client: HarnessConnectionSettingsClient;
+  localReview?: { client: AppServerClient; project: string };
   initialTarget?: DraftTarget;
   initialize?: AppServerClient["initialize"];
   workspaceId: HarnessInstanceStatus["workspaceId"];
@@ -67,6 +73,8 @@ export function CloudAgentSession({ client, workspaceId, source, initialHistory,
   const preferred = useDevicePreference("preferredHarness");
   const [history, setHistory] = useState(initialHistory);
   const [text, setText] = useState(source?.text ?? "");
+  const [scope, setScope] = useState<HarnessStatusRequest>();
+  const [parallel, setParallel] = useState(false);
   const [accounts, setAccounts] = useState<HarnessInstanceStatus[]>();
   const [loading, setLoading] = useState<string>();
   const [error, setError] = useState("");
@@ -77,6 +85,7 @@ export function CloudAgentSession({ client, workspaceId, source, initialHistory,
   useEffect(() => {
     if (target) return;
     let active = true;
+    setScope(undefined);
     setAccounts(undefined);
     setError("");
     void (async () => {
@@ -85,6 +94,7 @@ export function CloudAgentSession({ client, workspaceId, source, initialHistory,
       const environmentId = initialTarget?.scope.environmentId ?? (handshake?.environment === "hosted" && handshake.environmentId);
       if (!environmentId) throw new Error("Hosted scope required");
       const scope = { workspaceId, environmentId };
+      if (active) setScope(scope);
       const { instances } = await client.getHarnessStatus(scope);
       if (instances.some(item => !matchesScope(scope, item))) throw new Error("Agent scope changed");
       if (active) setAccounts(instances.filter(item => item.accountLabel && item.connectionId &&
@@ -117,7 +127,10 @@ export function CloudAgentSession({ client, workspaceId, source, initialHistory,
   const content = <>
         {!initialTarget && <h2 className="text-lg font-semibold" id={title}>Cloud agents</h2>}
         {initialTarget && !target && <button type="button" className="justify-self-start underline" onClick={close}>Back to connections</button>}
-        {target ? (
+        {parallel && localReview && scope && source ? (
+          <ParallelCloudReview {...localReview} scope={scope} initialPrompt={text} history={history} source={source}
+            back={() => setParallel(false)} close={close} />
+        ) : target ? (
           <CloudAgentDraft target={target} generate={generate} repositoryClient={client}
             initialPrompt={text} initialHistory={history} onBusy={setBusy} onClose={initialTarget && close}
             onTransfer={(next, prompt) => { setHistory(next); setText(prompt); setTarget(undefined); }}
@@ -128,6 +141,10 @@ export function CloudAgentSession({ client, workspaceId, source, initialHistory,
             })} />
         ) : (
           <>
+            {localReview && source && scope && <button type="button" className={harnessControlClass}
+              disabled={Boolean(loading)} onClick={() => setParallel(true)}>
+              Parallel text review · {localReview.project}
+            </button>}
             {!accounts && !error && <p role="status">Loading saved accounts…</p>}
             {accounts && <p className="text-zinc-400">{accounts.length
               ? "Choose an account to load its models. You can review the text from your composer before sending."

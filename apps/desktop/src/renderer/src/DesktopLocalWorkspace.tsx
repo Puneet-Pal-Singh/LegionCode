@@ -6,6 +6,7 @@ import { DesktopProjectSources } from "./DesktopProjectSources";
 import type { DesktopHostedAccountControls } from "./useDesktopHostedAccount";
 import { useDesktopBrowserDraft } from "./DesktopBrowserDraft";
 import {
+  CloudAgentProvider,
   ClientShell,
   ClientShellLoading,
   readDevicePreferences,
@@ -935,7 +936,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const { cloud, lists } = navigation;
   const linkedProject = !projectless && lists.selectedLocal ? lists.localToCloud.get(lists.selectedLocal) : undefined;
   const targetId = linkedProject ?? lists.selectedCloud ?? cloud.sessions.workspaceSelection?.workspaceId;
-  const cloudWorkspace = active && cloud.projectItems.find(item => item.id === targetId)?.id;
+  const cloudProject = active ? cloud.projectItems.find(item => item.id === targetId) : undefined;
+  const cloudWorkspace = cloudProject?.id;
   const cloudBinding = cloud.binding;
   const cloudClient = useMemo(() => cloudBinding && cloudWorkspace && build
     ? createHostedDesktopClient({ ...cloudBinding, expectedWorkspaceId: cloudWorkspace }, { clientVersion: build.version })
@@ -968,11 +970,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     ? localBranchSource(() => appServerClient.listGitComparisonRefs({ workspaceId: branchWorkspace }))
     : null, [appServerClient, branchWorkspace, workspace?.grantedAt, workspace?.branch]);
 
-  const previewComparison = usePreviewComparison(
-    build && environment && active && sdkReady && selectedThread?.status === "active" && workspace?.readiness === "ready" &&
+  const localChatIdentity = build && environment && active && sdkReady && selectedThread?.status === "active" && workspace?.readiness === "ready" &&
     selectedThread.workspaceId === workspace.workspaceId && !workspaceUnconfirmed && !projects.intent
-      ? JSON.stringify([cloud.accountKey, workspace.workspaceId, workspace.grantedAt, selectedThread.id]) : null,
-  );
+      ? JSON.stringify([cloud.accountKey, workspace.workspaceId, workspace.grantedAt, selectedThread.id]) : null;
+  const previewComparison = usePreviewComparison(localChatIdentity);
 
   if (!build || !environment) {
     return <ClientShellLoading label="Loading Desktop" />;
@@ -1290,6 +1291,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           selectedThread &&
           appServerClient &&
           sdkReady ? (
+            <CloudAgentProvider client={localChatIdentity ? cloudClient : null} workspaceId={cloudWorkspace}
+              localDraft={localChatIdentity && cloudProject ? { identity: localChatIdentity, project: cloudProject.label } : undefined}>
             <DesktopConversation
               active={active}
               onPlacementChange={onPlacementChange}
@@ -1340,6 +1343,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 setRightPanelOpen(true);
               } : undefined}
             />
+            </CloudAgentProvider>
           ) : (
             <DesktopWorkspaceBootstrapHero
               showProjectChip={false}
