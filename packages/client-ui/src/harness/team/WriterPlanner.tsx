@@ -1,13 +1,12 @@
-import { useState } from "react";
+import { useSyncExternalStore } from "react";
 import { GitBranch, Plus, X } from "lucide-react";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
 import { captureTarget, routeKey, type TeamModel } from "./assignments.js";
 import { containsCredential } from "./reviewSource.js";
 import type { ChatBuilder } from "./TeamPlanner.js";
-import type { TeamSession, WriterJob } from "./TeamSession.js";
+import type { TeamSession, WriterJob, WriterTask } from "./TeamSession.js";
 
 type Choice = { key: string; name: string; icon: string; target: WriterJob["target"] };
-type Task = { key: string; prompt: string };
 
 function choices(builders: readonly ChatBuilder[], options: TeamModel[]): Choice[] {
   const routes: Choice[] = [];
@@ -16,10 +15,10 @@ function choices(builders: readonly ChatBuilder[], options: TeamModel[]): Choice
     const ids = accounts.get(builder.source) ?? new Set<string>();
     accounts.set(builder.source, ids.add(builder.accountId));
   }
-  for (const { key, label, source, modelId } of builders) {
+  for (const { key, label, source, modelId, accountId } of builders) {
     if (accounts.get(source)?.size !== 1) continue;
     routes.push({ key, name: label, icon: source, target: {
-      harness: "native", providerId: source, modelId, label: source.slice(0, 120),
+      harness: "native", providerId: source, credentialId: accountId, modelId, label: source.slice(0, 120),
     } });
   }
   for (const model of options) {
@@ -35,8 +34,10 @@ export function WriterPlanner({ team, builders = [], options, text, close, refre
   team: TeamSession; builders?: readonly ChatBuilder[]; options: TeamModel[]; text: string;
   close: () => void; refresh: () => Promise<void>; count: number; pending: boolean;
 }) {
-  const [tasks, setTasks] = useState<Task[]>(() => [{ key: "", prompt: text }]);
-  const [submitted, setSubmitted] = useState(false);
+  const { writerDraft } = useSyncExternalStore(team.subscribe, team.snapshot);
+  const tasks = writerDraft?.tasks ?? [{ key: "", prompt: text }];
+  const submitted = writerDraft?.unconfirmed;
+  const setTasks = (next: WriterTask[]) => team.editWriters(next);
   const routes = choices(builders, options);
   const limit = Math.min(4, 8 - count);
   const jobs = tasks.flatMap(task => {
@@ -49,15 +50,14 @@ export function WriterPlanner({ team, builders = [], options, text, close, refre
   const ready = !pending && !submitted && !sensitive && !duplicate && !tooLong && jobs.length === tasks.length && jobs.length <= limit;
   async function start() {
     if (!ready) return;
-    setSubmitted(true);
     const failures = await team.launch(jobs, refresh);
     if (failures?.length === 0) close();
   }
 
-  if (limit <= 0) return <p>This chat has eight writers. Start another chat for more builds.</p>;
-  if (!routes.length) return <p role="status">Connect one workspace account for a provider in Settings.
-    External agents need repository access and approval support to build.</p>;
+  if (limit <= 0 && !writerDraft) return <p>This chat has eight writers. Start another chat for more builds.</p>;
   return <div className="grid min-w-0 gap-2">
+    {!routes.length && <p role="status">Connect one workspace account for a provider in Settings.
+      External agents need repository access and approval support to build.</p>}
     <div className="flex items-start gap-2 text-zinc-400">
       <GitBranch aria-hidden size={15} className="mt-0.5 shrink-0" />
       <span>Each writer starts from the selected branch in a separate checkout. Only its task is sent.
@@ -66,34 +66,35 @@ export function WriterPlanner({ team, builders = [], options, text, close, refre
     <div className="max-h-[32vh] min-w-0 divide-y divide-white/10 overflow-y-auto">
       {tasks.map((task, index) => {
         const route = routes.find(item => item.key === task.key);
-        function edit(change: Partial<Task>) {
-          setTasks(previous => previous.map((item, i) => i === index ? { ...item, ...change } : item));
+        function edit(change: Partial<WriterTask>) {
+          setTasks(tasks.map((item, i) => i === index ? { ...item, ...change } : item));
         }
-        return <fieldset key={index} disabled={pending || submitted} className="grid min-w-0 gap-1.5 py-2">
+        return <fieldset key={index} disabled={pending} className="grid min-w-0 gap-1.5 py-2">
           <div className="flex min-w-0 items-center gap-2">
             <span className="text-zinc-400">{index + 1}</span>
             {route && <ProviderIcon providerId={route.icon} className="!size-4 shrink-0" />}
-            <select aria-label={"Model for task " + (index + 1)} value={route?.key ?? ""}
+            <select disabled={submitted} aria-label={"Model for task " + (index + 1)} value={route?.key ?? ""}
               onChange={event => edit({ key: event.currentTarget.value })}
               className="min-w-0 flex-1 truncate rounded-md bg-zinc-800 p-1.5 text-zinc-100">
               <option value="" disabled>Choose a writer</option>
               {routes.map(item => <option key={item.key} value={item.key}>{item.name}</option>)}
             </select>
-            {tasks.length > 1 && <button type="button" aria-label={"Remove task " + (index + 1)}
+            {tasks.length > 1 && !submitted && <button type="button" aria-label={"Remove task " + (index + 1)}
               onClick={() => setTasks(tasks.filter(item => item !== task))} className={action}><X size={14} /></button>}
           </div>
           <textarea aria-label={"Task " + (index + 1)} rows={2} maxLength={24000} placeholder="What should this writer change?"
             className="min-w-0 resize-y rounded-md border border-white/10 bg-transparent p-2 focus:border-[var(--lc-color-accent)]"
-            value={task.prompt} onChange={event => edit({ prompt: event.currentTarget.value })}
+            readOnly={submitted} value={task.prompt} onChange={event => edit({ prompt: event.currentTarget.value })}
             onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }} />
         </fieldset>;
       })}
     </div>
-    {sensitive ? <p role="alert">Remove credentials from the task before sharing.</p>
+    {submitted ? <div role="status">Only unconfirmed tasks remain. Check the child chats for duplicates first.
+      <button type="button" className={action + " underline"} onClick={() => setTasks(tasks)}>Resume editing</button>
+    </div> : sensitive ? <p role="alert">Remove credentials from the task before sharing.</p>
       : tooLong ? <p role="alert">Shorten each task to 24,000 characters.</p>
       : tasks.length > limit ? <p role="alert">Remove a task to stay within eight writers.</p>
       : duplicate ? <p role="alert">Give each writer a distinct assignment.</p>
-      : submitted && !pending ? <p role="status">Check the launch results above. Reopen setup to start another build.</p>
       : <p className="text-zinc-400">Workspace models use the provider’s connected account. Review-only agents are hidden.</p>}
     <div className="flex flex-wrap justify-between gap-1">
       <button type="button" className={action} disabled={tasks.length >= limit || pending || submitted}

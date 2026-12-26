@@ -11,8 +11,9 @@ import { scheduledReview } from "./reviewSource.js";
 
 export type WriterJob = {
   prompt: string;
-  target: HarnessTeamTarget | { harness: "native"; providerId: string; modelId: string; label: string };
+  target: HarnessTeamTarget | { harness: "native"; providerId: string; credentialId: string; modelId: string; label: string };
 };
+export type WriterTask = { key: string; prompt: string };
 
 export type TeamRequest = Extract<HarnessTeamCommand, { type: "start" }>;
 export type TeamOwner = { client: AppServerClient; workspaceId: HarnessStatusRequest["workspaceId"]; sessionId: string };
@@ -27,6 +28,8 @@ interface TeamState {
   scope?: HarnessStatusRequest & { sessionId: string };
   pending: number;
   launching?: boolean;
+  writersStale?: boolean;
+  writerDraft?: { tasks: WriterTask[]; unconfirmed: boolean };
   notice?: string;
   waiting?: { request: TeamRequest };
   uncertain?: Exclude<HarnessTeamCommand, { type: "stop" }>;
@@ -123,9 +126,15 @@ export class TeamSession {
     this.schedule();
   };
 
+  editWriters(tasks: WriterTask[]) {
+    if (!this.state.launching) this.update({ writerDraft: { tasks, unconfirmed: false } });
+  }
+
   async launch(jobs: WriterJob[], refresh: () => Promise<void>) {
     const { scope, status, launching } = this.state;
-    if (!scope || launching || status !== "ready" || !jobs.length || jobs.length > 4) return;
+    const draft = this.state.writerDraft;
+    if (!scope || !draft || draft.unconfirmed || launching || status !== "ready" ||
+        !jobs.length || jobs.length > 4 || jobs.length !== draft.tasks.length) return;
     const generation = this.generation;
     const controller = this.writerController = new AbortController();
     this.update({ launching: true, notice: undefined });
@@ -140,10 +149,18 @@ export class TeamSession {
     const failures = results.flatMap((result, index) => result.status === "rejected"
       ? ["Task " + (index + 1) + " · " + (result.reason instanceof HostedWriterError
         ? result.reason.message : "Check child chats before starting again.")] : []);
-    this.update({ launching: false, notice: failures.length
-      ? failures.join(" ")
-      : stale ? "Builds started. Refresh to see your writers." : undefined });
+    const retained = draft.tasks.filter((_, i) => results[i]?.status === "rejected");
+    this.update({ launching: false, writersStale: stale,
+      writerDraft: failures.length ? { tasks: retained, unconfirmed: true } : undefined,
+      notice: failures.length ? failures.join(" ") : undefined });
     return failures;
+  }
+
+  async refreshWriters(reload: () => Promise<void>) {
+    const generation = this.generation;
+    let stale = false;
+    try { await reload(); } catch { stale = true; }
+    if (generation === this.generation) this.update({ writersStale: stale });
   }
 
   command = async (command: HarnessTeamCommand) => {

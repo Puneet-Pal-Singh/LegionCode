@@ -490,13 +490,16 @@ export function useSessionManager(options: UseSessionManagerOptions = {}) {
     onServerSessions: mergeServerSessions,
   });
 
-  const refreshSessionProjections = useCallback(async (): Promise<void> => {
+  const refreshSessionProjections = useCallback(async (reason?: "resume" | "poll" | "writer"): Promise<void> => {
     try {
       const serverSessions = await readProjections();
       if (isMountedRef.current && currentReader.current === readProjections) {
         mergeServerSessions(serverSessions);
+      } else if (reason === "writer") {
+        throw new Error("The active workspace changed.");
       }
     } catch (error) {
+      if (reason === "writer") throw error;
       console.warn("[useSessionManager] Failed to refresh session projections:", error);
     }
   }, [readProjections, mergeServerSessions]);
