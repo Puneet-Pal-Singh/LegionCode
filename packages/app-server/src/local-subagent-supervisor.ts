@@ -18,6 +18,15 @@ import { createChildPolicy } from "./local-subagent-policy.js";
 import { createChildWorkspace } from "./local-subagent-workspace.js";
 import type { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 
+type Worker = {
+  name: string;
+  role: LocalSubagentAssignment["role"];
+  turnId: TurnId;
+  active: boolean;
+  closed: boolean;
+  channel: NonNullable<Parameters<typeof createLocalNativeProviderPorts>[0]["childChannel"]>;
+};
+
 type Results = LocalPersistence["childResults"];
 type Root = Parameters<Results["openRoot"]>[0];
 type Options = {
@@ -60,20 +69,27 @@ export function createSubagentSupervisor(options: Options) {
   const childLifetime = AbortSignal.any([signal, binding.signal, reader.signal]);
   const children = new Map<TurnId, LocalTurnExecutor>();
   const jobs: Promise<boolean>[] = [];
-  const live = new Map<string, { name: string; turnId: TurnId; active: boolean; closed: boolean }>();
+  const live = new Map<string, Worker>();
+  const continuations = new Map<ToolCallId, string>();
+  const lookup = (target: string) => live.has(target) ? target :
+    [...live].find(([, worker]) => worker.name === target)?.[0];
   const pending = new Set<Promise<boolean>>();
   let collected = 0;
   let failedRelease = false;
   const calls = new Map<ToolCallId, LocalSubagentAssignment>();
   const waits = new Set<ToolCallId>();
 
-  function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[]) {
+  function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[], resume?: string) {
     assertActive();
-    if (!assignments.length || calls.size + assignments.length > 3)
-      throw new Error("Only three investigations are supported per turn.");
+    const agentId = resume && lookup(resume);
+    if (resume && (!agentId || assignments.length !== 1 || continuations.size >= 3))
+      throw new Error("Invalid continuation.");
+    if (!assignments.length || (!resume && calls.size - continuations.size + assignments.length > 3))
+      throw new Error("Only three workers are supported per turn.");
     return assignments.map(({ id, args }) => {
       const callId = ToolCallIdSchema.parse(id);
       if (calls.has(callId)) throw new Error("Duplicate assignment.");
+      if (agentId) continuations.set(callId, agentId);
       calls.set(callId, LocalSubagentAssignmentSchema.parse(args));
       const waitId = ToolCallIdSchema.parse(`toolcall_${randomUUID()}`);
       waits.add(waitId);
@@ -96,6 +112,10 @@ export function createSubagentSupervisor(options: Options) {
     opened = true;
     assertActive();
     const agent = LOCAL_SUBAGENT_ROLES[role];
+    const resume = continuations.get(callId);
+    const previous = resume ? live.get(resume) : undefined;
+    if (resume && (!previous?.channel.history || previous.active || previous.closed || previous.name !== title || previous.role !== role))
+      throw new Error("The original worker is no longer available.");
     const now = new Date().toISOString();
     const thread = ThreadSchema.parse({
       id: createThreadId(), userId: scope.root.userId, workspaceId: scope.root.workspaceId,
@@ -115,7 +135,12 @@ export function createSubagentSupervisor(options: Options) {
       providerId: admission.run.providerId, modelId: admission.run.modelId,
     }, "plan");
     const receipt = results.admitChild(scope, callId, DelegationIdSchema.parse(`dlg_${randomUUID()}`), thread, child);
+    const agentId = resume ?? receipt.binding.delegationId;
     if (receipt.status === "registered") {
+      const worker: Worker = {
+        name: title, role, turnId: child.turn.id, active: true, closed: false,
+        channel: { accepting: true, inbox: [], history: previous?.channel.history },
+      };
       const policy = createChildPolicy(child.run, options.toolAuthorization);
       const workspace = createChildWorkspace(reader, policy.permits);
       const executor = new LocalTurnExecutor({
@@ -145,7 +170,7 @@ export function createSubagentSupervisor(options: Options) {
             ...createLocalNativeProviderPorts({
               admission: child, messages: [{ role: "user", content: prompt }], signal: childSignal, gateway,
               metadata: options.configuration.reasoningEffort ? { reasoningEffort: options.configuration.reasoningEffort } : undefined,
-              childInspection: true,
+              childInspection: true, childChannel: worker.channel,
             }),
             workspaceManifests, approvals: options.approvals, toolAuthorization: policy.authorization,
           };
@@ -153,18 +178,22 @@ export function createSubagentSupervisor(options: Options) {
       });
       children.set(child.turn.id, executor);
       const settled = () => executor.awaitResourceRelease(child.turn.id);
-      const worker = { name: title, turnId: child.turn.id, active: true, closed: false };
-      live.set(receipt.binding.delegationId, worker);
-      const job = executor.execute(child).then(settled, settled).catch(() => false);
+      live.set(agentId, worker);
+      const job = executor.execute(child).then(settled, () => {
+        worker.channel.history = undefined;
+        return settled();
+      }).catch(() => false);
       pending.add(job);
       jobs.push(job);
       void job.then(released => {
         pending.delete(job);
         worker.active = false;
+        worker.channel.accepting = false;
+        if (worker.closed || !released) worker.channel.history = undefined;
         if (!released) failedRelease = true;
       });
     }
-    return { name: title, delegationId: receipt.binding.delegationId };
+    return { name: title, agent_id: agentId, delegationId: receipt.binding.delegationId };
   }
 
   const drain = async () => (await Promise.all(jobs)).every(Boolean);
@@ -197,18 +226,37 @@ export function createSubagentSupervisor(options: Options) {
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
       gateway, custody: bindCustody(results, scope), schedule,
-      async control(name: string, target?: string): Promise<JsonRecord> {
+      followup(target: string, message: string) {
+        assertActive();
+        const id = lookup(target);
+        const worker = id && live.get(id);
+        if (!worker || worker.closed || worker.active || !worker.channel.history || collected !== calls.size) return;
+        const parsed = LocalSubagentAssignmentSchema.safeParse({ title: worker.name, role: worker.role, task: message });
+        return parsed.success ? parsed.data : undefined;
+      },
+      async control(name: string, target?: string, message?: string): Promise<JsonRecord> {
         assertActive();
         const agents = [...live].map(([agent_id, worker]) => ({
           agent_id, name: worker.name, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
         }));
         if (name === "list_agents") return { agents };
-        const match = agents.find(agent => agent.agent_id === target || agent.name === target);
-        const worker = match && live.get(match.agent_id);
-        if (!worker || worker.closed || (name !== "interrupt_agent" && name !== "close_agent"))
-          return { error: "Unknown or closed agent." };
+        const id = target && lookup(target);
+        const worker = id && live.get(id);
+        if (!worker || worker.closed) return { error: "Unknown or closed agent." };
+        if (name === "send_message") {
+          if (!worker.active || !worker.channel.accepting) return { error: "Collect reports before sending a follow-up." };
+          if (!message || worker.channel.inbox.length >= 4) return { error: "Message missing or queue full." };
+          worker.channel.inbox.push(message);
+          return { name: worker.name, queued: true };
+        }
+        if (name !== "interrupt_agent" && name !== "close_agent") return { error: "Unknown control." };
         if (worker.active) await children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent");
         worker.closed = name === "close_agent";
+        worker.channel.accepting = false;
+        if (worker.closed) {
+          worker.channel.inbox.length = 0;
+          worker.channel.history = undefined;
+        }
         return { name: worker.name, status: worker.closed ? "closed" : worker.active ? "stop_requested" : "settled" };
       },
       async finish() {

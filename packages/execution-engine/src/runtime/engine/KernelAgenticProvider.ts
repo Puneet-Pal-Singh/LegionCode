@@ -133,6 +133,12 @@ export interface NativeModelStepProgress {
   readonly requiresMutation: boolean;
 }
 
+export interface LocalChildChannel {
+  accepting: boolean;
+  inbox: string[];
+  history?: readonly CoreMessage[];
+}
+
 export class KernelAgenticProvider implements ProviderPort {
   readonly outputBudget: ReturnType<typeof resolveNativeOutputBudget>;
   private readonly messages: CoreMessage[];
@@ -162,6 +168,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private agents?: NativeAgentSession;
   private readonly localWaits: AgenticLoopToolCall[] = [];
   private readonly localAssignments: unknown[] = [];
+  private localFollowups = 0;
   private receivedLocalResult = false;
   private childSteps = 0;
   private get spent() { return this.stepsExecuted + this.childSteps; }
@@ -211,12 +218,14 @@ export class KernelAgenticProvider implements ProviderPort {
       llmGateway: Pick<ILLMGateway, "generateText">;
       cloudChildren?: CloudChildWorkspace;
       attachedSourcesOnly?: boolean;
+      childChannel?: LocalChildChannel;
       childResultInference?: {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
-        control?: (name: string, target?: string) => Promise<ToolResult["output"]>;
+        control?: (name: string, target?: string, message?: string) => Promise<ToolResult["output"]>;
+        followup?: (target: string, message: string) => Record<string, unknown> | undefined;
         finish?: () => Promise<void>;
-        schedule?: (assignments: readonly AgenticLoopToolCall[]) => AgenticLoopToolCall[];
+        schedule?: (assignments: readonly AgenticLoopToolCall[], resume?: string) => AgenticLoopToolCall[];
       };
       budget?: Pick<IBudgetManager, "isOverBudget"> &
         Partial<Pick<IBudgetManager, "isOverSessionBudget" | "checkBudget" | "checkSessionBudget">>;
@@ -330,6 +339,14 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     if (this.localAssignments.length && this.options.childResultInference?.control) {
       tools.list_agents = agentControls.list_agents;
+      if (this.localWaits.length) tools.send_message = agentControls.send_message;
+      if (this.options.childResultInference.followup && !this.localWaits.length && this.localFollowups < 3 &&
+          this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(2)) {
+        tools.followup_task = {
+          ...agentControls.followup_task,
+          description: "After collecting all reports, continue one successful worker with its private context. Send this call alone. Maximum 2000 characters.",
+        };
+      }
       tools.interrupt_agent = agentControls.interrupt_agent;
       tools.close_agent = agentControls.close_agent;
     }
@@ -415,8 +432,9 @@ export class KernelAgenticProvider implements ProviderPort {
   ): Promise<ToolResult["output"]> {
     const local = this.options.childResultInference;
     if (local?.control && local.custody.runAttemptId === input.runAttemptId && this.localAssignments.length &&
-        ["list_agents", "interrupt_agent", "close_agent"].includes(call.toolName)) {
-      return local.control(call.toolName, typeof call.input.target === "string" ? call.input.target : undefined);
+        ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
+      return local.control(call.toolName, typeof call.input.target === "string" ? call.input.target : undefined,
+        typeof call.input.message === "string" ? call.input.message : undefined);
     }
     const workspace = this.options.cloudChildren;
     if (!this.options.maxToolCalls || this.options.attachedSourcesOnly || this.options.childResultInference ||
@@ -551,6 +569,13 @@ export class KernelAgenticProvider implements ProviderPort {
       if (this.recoveryAttempt) await this.checkCost();
       await this.recordModelStepStarted(input);
       const finalRecovery = this.recoveryAttempt > 0;
+      const channel = this.options.childChannel;
+      if (channel) {
+        channel.accepting = !finalRecovery && this.execution.canRequestModel(this.spent + 1);
+        for (const message of channel.inbox.splice(0)) {
+          this.messages.push({ role: "user", content: "Parent task update (same permissions and scope): " + message });
+        }
+      }
       const offered = finalRecovery ? undefined : this.requestTools;
       // A staged steering input isn't canonical until provider acknowledgement.
       const onVisibleDelta = this.threadInputBuffer.hasStaged() || this.localWaits.length || this.agents?.pending
@@ -650,7 +675,16 @@ export class KernelAgenticProvider implements ProviderPort {
           "The model requested tools during tool-free final recovery.",
         );
       }
-      const assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
+      // A message accepted during inference must reach the child before it can finish.
+      if (channel && !toolCalls.length && channel.inbox.length) {
+        await input.discardPreview?.();
+        const usage = this.recordUsage(input, responseUsage);
+        await input.onIntermediateUsage?.(usage);
+        await this.checkCost();
+        continue;
+      }
+      if (channel && !toolCalls.length) channel.accepting = false;
+      let assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
       const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
       const schedule = this.options.childResultInference?.schedule;
       this.agents?.check();
@@ -662,8 +696,20 @@ export class KernelAgenticProvider implements ProviderPort {
         if (!offered?.[call.toolName] || !Object.hasOwn(agentControls, call.toolName)) return true;
         return !agentControls[call.toolName as keyof typeof agentControls].parameters.safeParse(call.args).success;
       });
-      const invalidDelegation = invalidControl || toolCalls.some(call => call.toolName === "subagent_wait") ||
-        (assignments.length > 0 && (!schedule || !offered?.subagent_spawn ||
+      // A local continuation needs a fresh admission, binding and verified wait.
+      // Resolve the worker before scheduling, never from model-supplied history.
+      const follow = schedule && toolCalls.find(call => call.toolName === "followup_task");
+      let resume: string | undefined;
+      if (follow && !invalidControl && toolCalls.length === 1) {
+        const { target, message } = agentControls.followup_task.parameters.parse(follow.args);
+        const args = this.options.childResultInference?.followup?.(target, message);
+        if (args) {
+          resume = target;
+          assignments = [{ ...follow, toolName: "subagent_spawn", args }];
+        }
+      }
+      const invalidDelegation = invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
+        (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
           assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
           !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
         (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
@@ -681,11 +727,13 @@ export class KernelAgenticProvider implements ProviderPort {
         continue;
       }
       if (schedule && assignments.length) {
+        toolCalls = assignments;
         const waits = schedule(assignments.map(call => ({
           ...call, id: toProtocolId("toolcall", call.id),
-        })));
+        })), resume);
         this.localWaits.push(...waits);
-        this.localAssignments.push(...assignments.map(call => call.args));
+        if (resume) this.localFollowups++;
+        else this.localAssignments.push(...assignments.map(call => call.args));
         this.delegated = true;
       } else if (this.localWaits.length && (!toolCalls.length || toolCalls[0]?.toolName === "wait_agent")) {
         // Only the host mints canonical wait carriers. A request to finish
@@ -739,6 +787,7 @@ export class KernelAgenticProvider implements ProviderPort {
     this.messages.push(buildAssistantMessage(visibleText, toolCalls));
     if (toolCalls.length === 0) {
       const terminal = this.transcript.complete(responseParts);
+      if (this.options.childChannel) this.options.childChannel.history = [...this.messages];
       this.stopReason = "llm_stop";
       return {
         kind: "complete",

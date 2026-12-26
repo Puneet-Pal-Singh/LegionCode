@@ -48,6 +48,7 @@ export function createLocalNativeProviderPorts(options: {
   readonly metadata?: RunInput["metadata"];
   readonly repositoryContext?: RunInput["repositoryContext"];
   readonly childInspection?: boolean;
+  readonly childChannel?: KernelAgenticProviderOptions["childChannel"];
   readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
   readonly maxSteps?: number;
   readonly budget?: KernelAgenticProviderOptions["budget"];
@@ -90,6 +91,7 @@ export function createLocalNativeProviderPorts(options: {
       options.childResultInference || options.skillContext)) {
     throw new Error("Child inspection requires an isolated Plan provider");
   }
+  if (options.childChannel && !options.childInspection) throw new Error("Only a child may receive parent updates");
   const tools: Record<string, CoreTool> = options.execution
     ? { ...selectLocalCapturedTools(options.execution) }
     : {};
@@ -128,7 +130,7 @@ export function createLocalNativeProviderPorts(options: {
         "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
         "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
-        "Issue up to three calls in one batch. Reports return automatically. Only the parent may make changes.",
+        "Start up to three named workers. Continue independent work and use wait_agent for reports. Only the parent may make changes.",
       ].join(" "),
       parameters: LocalSubagentAssignmentSchema,
     };
@@ -142,7 +144,8 @@ export function createLocalNativeProviderPorts(options: {
     conversationId: admission.run.threadId,
     agentType: input.agentType,
     input,
-    messages: options.messages,
+    childChannel: options.childChannel,
+    messages: [...(options.childChannel?.history ?? []), ...options.messages],
     settledCallIds: options.settledCallIds,
     tools,
     workspaceReadiness: [
