@@ -22,6 +22,7 @@ import { probeNativeWriterIntentABI } from "@legioncode/execution-engine/runtime
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { LocalAppServerStartMessage } from "../shared/desktop-api";
+import { createDesktopHarnessTurns } from "./local-harness-turns";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
 import { createWorkspaceFileComposition } from "./workspace-file-composition";
 import { getDesktopProtectedProfilePath } from "./desktop-private-profile";
@@ -38,6 +39,7 @@ export async function createDesktopNativeComposition(
   const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
   const discovery = {
     ...files,
+    createHarnessTurns: createDesktopHarnessTurns(credentials),
     connectionInventory: {
       async listConnections(params: import("@repo/platform-protocol").HarnessConnectionsListRequest) {
         // Capture reads only reference columns in the private provider store.
@@ -80,6 +82,10 @@ export async function createDesktopNativeComposition(
   const hostBroker = leases ? await connectDesktopNativeHostBroker(config.nativeHostBroker) : undefined;
   return {
     ...discovery,
+    createHarnessTurns: createDesktopHarnessTurns(credentials, {
+      writerFence: Boolean(leases),
+      codexProbe: hostBroker?.codexProbeAvailable === true,
+    }),
     createWorktreeSourceObservation: leases
       ? (workspaces) => new LocalWorktreeSourceObservation(workspaces, hostBroker, leases) : undefined,
     createWorkspaceGitReadsService: (workspaces, grants) => new LocalWorkspaceGitReads(async (workspaceId) => {

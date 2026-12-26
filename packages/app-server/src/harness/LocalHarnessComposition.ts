@@ -76,7 +76,7 @@ export class LocalHarnessComposition {
       },
       resolveBinding: async (input) => {
         if (!this.runtimeServices) throw new AppServerOperationError(503, "server_unavailable",
-          "Local credential, lease, artifact and enforced launch services are not available", "LOCAL_HARNESS_CAPABILITY_UNAVAILABLE", false);
+          "The selected local harness execution is unavailable", "local_harness_execution_unavailable", false);
         return this.runtimeServices.resolveBinding(input);
       },
       recoverExecution: (runtime, input) => this.harnessExecution.reconcilePriorGeneration({
