@@ -3,7 +3,7 @@ import { hostedLeadSelection, useDesktopHostedLead } from "./useDesktopHostedLea
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ChatErrorNotice,
   ChatInputBar,
@@ -15,7 +15,7 @@ import {
   type HostedNativeDraft, type SetupLaunch,
 } from "@legioncode/client-ui";
 import { PRODUCT_MODES, RunModeSchema, resolveImageInputSupport, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
-import { DesktopHostedModelPicker } from "./DesktopHostedModelPicker";
+import { DesktopHostedModelPicker, hostedPickerPolicy } from "./DesktopHostedModelPicker";
 import type { useDesktopHostedProviderSettings } from "./useDesktopHostedProviderSettings";
 
 function CloudProviderNotice({ controls, onConnect }: {
@@ -102,6 +102,11 @@ export function DesktopHostedComposer({
     layout === "hero", draft.input, changeInput);
   const lead = useDesktopHostedLead(active ? leadTarget : undefined);
   const selection = controls.selection;
+  const { status, catalog, credentials, selectedCredentialId, providerModels, visibleModelIds, applySessionSelection } = controls.provider;
+  const canChooseBuilder = status === "ready" && !lead.selected && !lead.blocked && !locked && !hidden;
+  const teamBuilders = useMemo(() => canChooseBuilder ? ChatInputBar.nativeBuilders(hostedPickerPolicy, {
+    catalog, credentials, selectedCredentialId, providerModels, visibleModelIds, applySessionSelection,
+  }) : undefined, [canChooseBuilder, catalog, credentials, selectedCredentialId, providerModels, visibleModelIds, applySessionSelection]);
   const selectedModel = selection && controls.picker.pages[selection.providerId]?.models
     .find((model) => model.id === selection.modelId);
   const acceptsImages = !lead.selected && resolveImageInputSupport(selectedModel ?? undefined) === true;
@@ -219,6 +224,7 @@ export function DesktopHostedComposer({
       </div>}
     <ChatInputBar
       setupRequest={setupRequest}
+      teamBuilders={teamBuilders}
       teamLead={lead.selected ? {
         source: lead.selected.harness, modelId: lead.selected.modelId, accountId: lead.selected.connectionId,
       } : selection ? {
