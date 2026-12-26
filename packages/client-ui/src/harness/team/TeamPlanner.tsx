@@ -93,7 +93,11 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const [sending, setSending] = useState(false);
   const reviewers = picked ?? suggestion.reviewers;
   const [focus, setFocus] = useState<Record<string, TeamRequest["reviewers"][number]["focus"]>>({});
-  const targets = reviewers.map(model => ({ ...captureTarget(model), focus: focus[routeKey(model)] }));
+  const targets = reviewers.map(model => {
+    const profile = suggestion.mentioned.find(item => item.modelId === model.modelId && item.harness === model.harness);
+    const label = profile ? "@" + profile.name + " · " + model.label : model.label;
+    return { ...captureTarget(model), label, focus: focus[routeKey(model)] };
+  });
   const [summaryKey, setSummaryKey] = useState("");
   const synthesis = reviewers.length ? options.find(option => routeKey(option) === summaryKey) : undefined;
   const readHistory = useContext(HandoffHistory);
@@ -181,12 +185,12 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     </>}
     <div className="flex flex-wrap items-center gap-1.5">
       <span className="mr-1 text-zinc-400">Reviewers</span>
-      {reviewers.map(model => <div key={routeKey(model)} className="flex min-w-0 max-w-full items-center rounded-md border border-white/10 bg-white/5">
+      {reviewers.map((model, index) => <div key={routeKey(model)} className="flex min-w-0 max-w-full items-center rounded-md border border-white/10 bg-white/5">
         <button type="button" className={button + " min-w-0 !border-0"}
         title={model.label + " · " + model.account} aria-label={"Remove " + model.label + " · " + model.account}
         onClick={() => setPicked(reviewers.filter(item => item !== model))}>
         <ProviderIcon providerId={icon(model.harness)} className="!size-4" />
-        <span className="max-w-40 truncate">{model.model}</span>
+        <span className="max-w-40 truncate">{targets[index]?.label}</span>
         <span className="max-w-24 truncate text-zinc-400">{model.account}</span><X className="shrink-0" size={12} /></button>
         <select aria-label={"Review focus for " + model.label + " · " + model.account}
           className="max-w-28 rounded-md bg-zinc-800 px-1 py-1.5 text-zinc-100"
