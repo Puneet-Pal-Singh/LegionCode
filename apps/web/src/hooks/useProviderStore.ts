@@ -216,7 +216,18 @@ export function useProviderStore(
   const prepareForChat = useCallback(async () => {
     if (runId && sessionId) await store.prepareForChat(runId, sessionId);
   }, [runId, sessionId, store]);
-  const resolveForChat = useCallback(() => store.resolveForChat(), [store]);
+  // Admission may await the hosted lead before resolving Native. A newer
+  // picker choice must never redirect a previously confirmed message.
+  const { selectedProviderId, selectedModelId, selectedCredentialId } = scopedState;
+  const resolveForChat = useCallback(async () => {
+    const resolved = await store.resolveForChat();
+    if (selectedProviderId && selectedModelId && selectedCredentialId &&
+        (store.getActiveWorkspaceId() !== activeWorkspaceId || resolved.providerId !== selectedProviderId ||
+          resolved.modelId !== selectedModelId || resolved.credentialId !== selectedCredentialId)) {
+      throw new Error("The chat model or account changed. Review the selection before sending.");
+    }
+    return resolved;
+  }, [store, activeWorkspaceId, selectedProviderId, selectedModelId, selectedCredentialId]);
   const toggleModelVisibility = useCallback(
     (providerId: string, modelId: string) =>
       store.toggleModelVisibility(providerId, modelId),
