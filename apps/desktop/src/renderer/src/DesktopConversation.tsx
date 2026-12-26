@@ -8,6 +8,7 @@ import {
   ChatErrorNotice,
   CloudWorkerHost,
   QuestionDock,
+  hasPendingChatExchange,
   hasPendingQuestion,
   ConversationContinuationNotice,
   ChatInterfaceView,
@@ -253,7 +254,7 @@ function SelectedConversation({
   const workerHost = cloud && { ...cloud, reportIds, localPeer };
   const questionVisible = active && execution.available && !conversation.loading &&
     !conversation.hasNewerPages && hasPendingQuestion(projection);
-  const composerHidden = isApprovalVisible || questionVisible;
+  const composerHidden = isApprovalVisible || (questionVisible && !hasPendingChatExchange(projection));
   const comparison = useContext(PreviewComparison);
   const preview = browserDraft && comparison?.item;
   const unavailableReason =

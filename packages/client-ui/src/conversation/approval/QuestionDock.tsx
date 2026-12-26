@@ -28,6 +28,10 @@ export function hasPendingQuestion(projection: Props["projection"]): boolean {
   return Boolean(pendingQuestion(projection));
 }
 
+export function hasPendingChatExchange(projection: Props["projection"]): boolean {
+  return Boolean(pendingQuestion(projection)?.request?.form?.chatExchange);
+}
+
 export function QuestionDock({ projection, client, canRespond, onStop, workerHost, localPeer }: Props) {
   const context = useContext(CloudWorkerHost);
   const pending = pendingQuestion(projection);

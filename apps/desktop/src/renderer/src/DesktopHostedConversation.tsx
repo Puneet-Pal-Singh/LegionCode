@@ -4,6 +4,7 @@ import { useDesktopSavedRead } from "./DesktopSavedRead";
 import {
   ApprovalDock,
   QuestionDock, CloudWorkerHost,
+  hasPendingChatExchange,
   hasPendingQuestion,
   ChatErrorNotice,
   ChatInterfaceView,
@@ -201,7 +202,7 @@ export function DesktopHostedConversation({
   const workerHost = useDesktopWorkerHost("cloud", session.workspaceId, null, active);
   const questionVisible = active && mutationsAllowed && controller.historyReady && !controller.loading &&
     !controller.recoveryRequired && hasPendingQuestion(projection);
-  const composerHidden = approvalVisible || questionVisible;
+  const composerHidden = approvalVisible || (questionVisible && !hasPendingChatExchange(projection));
   const approvalKey = approval && controller.scope
     ? JSON.stringify([scopeKey, controller.scope.turnId, controller.scope.runAttemptId, approval.approvalId]) : null;
   const reviewScope = useMemo(() => ({ active, enabled, client, scopeKey, savedReviewCustody }),

@@ -74,7 +74,7 @@ export * from "./review/reviewComments.js";
 export { InlineCommentComposer } from "./review/InlineCommentComposer.js";
 export { CanonicalWorkflowSurface } from "./conversation/workflow/CanonicalWorkflowSurface.js";
 export { PendingWorkflowSurface } from "./conversation/workflow/PendingWorkflowSurface.js";
-export { QuestionDock, hasPendingQuestion } from "./conversation/approval/QuestionDock.js";
+export { QuestionDock, hasPendingChatExchange, hasPendingQuestion } from "./conversation/approval/QuestionDock.js";
 export { ApprovalDock } from "./conversation/approval/ApprovalDock.js";
 export { getDisplayedApprovalDecisions } from "./conversation/approval/approvalDecisions.js";
 export { TurnControls } from "./conversation/TurnControls.js";
