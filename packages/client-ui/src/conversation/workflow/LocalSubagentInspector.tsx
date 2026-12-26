@@ -7,7 +7,7 @@ import {
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
 import { SubagentActivity } from "./SubagentActivity.js";
 import { usePublishSubagents, useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
-import { ChatMessage } from "../ChatMessage.js";
+import { SubagentReply } from "./SubagentReply.js";
 import { LocalSubagentRequests } from "./LocalSubagentRequests.js";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
 
@@ -373,8 +373,7 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
       {projection.pendingApproval && !projection.terminal ? renderApproval?.(projection) : null}
       {projection.lastSequence > 0 ? <CanonicalWorkflowSurface projection={projection} live={!projection.terminal} /> : null}
       {assistantText ? (
-        <ChatMessage message={{ id: child.scope.turnId, role: "assistant", content: assistantText }}
-          metadata={child.settledAt ? { modeLabel: "", timeLabel: new Date(child.settledAt).toLocaleTimeString() } : undefined} />
+        <SubagentReply text={assistantText} at={child.settledAt} />
       ) : null}
       {terminal && terminal.state !== "completed" ? (
         <p role="status">{terminal.content || (terminal.state === "failed_runtime" ? "This subagent failed." : "This subagent was stopped.")}</p>

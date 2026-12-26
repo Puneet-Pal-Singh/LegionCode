@@ -1,4 +1,4 @@
-import { ChatMessage } from "../ChatMessage.js";
+import { SubagentReply } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight, LoaderCircle } from "lucide-react";
@@ -62,16 +62,6 @@ function Assignment({ task }: { task: string }) {
   );
 }
 
-function Reply({ reply }: { reply: Subagent["report"]["replies"][number] }) {
-  return (
-    <article className="mb-4 last:mb-0">
-      <ChatMessage message={{ id: reply.id, role: "assistant", content: reply.text }}
-        metadata={reply.createdAt ? { modeLabel: "", timeLabel: new Date(reply.createdAt).toLocaleTimeString() } : undefined} />
-      {reply.truncated && <p className="mt-2 text-xs text-zinc-400">Reply truncated</p>}
-    </article>
-  );
-}
-
 function Replies({ agent }: { agent: Subagent }) {
   const { report } = agent;
   const historical = (reply: typeof report.replies[number]) =>
@@ -96,7 +86,7 @@ function Replies({ agent }: { agent: Subagent }) {
       {earlier.map(reply => (
         <div key={reply.id} className="mb-4">
           {reply.cloudTask && <Assignment task={reply.cloudTask} />}
-          <Reply reply={reply} />
+          <SubagentReply text={reply.text} at={reply.createdAt} truncated={reply.truncated} />
         </div>
       ))}
       {report.cloudTask && <Assignment task={report.cloudTask} />}
@@ -112,7 +102,7 @@ function Replies({ agent }: { agent: Subagent }) {
         </ol>
       )}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
-      {current.map(reply => <Reply key={reply.id} reply={reply} />)}
+      {current.map(reply => <SubagentReply key={reply.id} text={reply.text} at={reply.createdAt} truncated={reply.truncated} />)}
       {report.cloudPreview ? (
         <p aria-busy="true" className="whitespace-pre-wrap">{report.cloudPreview}<span aria-hidden className="motion-safe:animate-pulse"> ▍</span></p>
       ) : !current.length && (
