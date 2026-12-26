@@ -3,7 +3,7 @@ import { executeSignedCodex } from "@repo/harness-codex/standalone";
 import { homedir, tmpdir } from "node:os";
 import { CloudCliError } from "./errors.js";
 import { parseArgs, stripVTControlCharacters } from "node:util";
-import { cloudDestination, executeCloudTurn, planCloudWorkers, hostedConversationScope, hostedConversationIdentity } from "@legioncode/sdk";
+import { AppServerClientError, cloudDestination, executeCloudTurn, planCloudWorkers, hostedConversationScope, hostedConversationIdentity } from "@legioncode/sdk";
 import { HostedSessionParamsSchema, RunIdSchema } from "@repo/platform-protocol";
 import { account, login, logout } from "./account.js";
 import { inspectChats } from "./chats.js";
@@ -207,6 +207,13 @@ main().catch(error => {
   const message = error instanceof CloudCliError
     ? stripVTControlCharacters(error.message) : error instanceof TypeError && "code" in error && String(error.code).startsWith("ERR_PARSE_ARGS")
       ? "Invalid command options. See legioncode --help." : failure;
-  emit({ type: "error", message });
+  const diagnostic = error instanceof AppServerClientError ? [
+    error.method, error.code, error.serverCode, error.serverError?.statusCode,
+    error.serverError && "operationCode" in error.serverError && /^[A-Z0-9_]{1,80}$/u.test(error.serverError.operationCode ?? "")
+      ? error.serverError.operationCode : undefined,
+  ].filter(Boolean).join(" ") : "";
+  const hint = diagnostic.includes("403 CLOUD_DESTINATION_ACCESS")
+    ? "Check the branch and reconnect GitHub repository access in Settings → Git → Choose repository." : message;
+  emit({ type: "error", message: diagnostic ? hint + " (" + diagnostic + ")" : message });
   process.exitCode = 1;
 });
