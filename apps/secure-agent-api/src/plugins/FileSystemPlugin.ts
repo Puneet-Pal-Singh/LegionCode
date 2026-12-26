@@ -158,7 +158,8 @@ export class FileSystemPlugin implements IPlugin {
       if (files && parsedPayload.action !== "edit_file" && parsedPayload.action !== "write_file" && parsedPayload.action !== "multi_edit") {
         return await cloudFileOperation(files, parsedPayload);
       }
-      const prepared = toolboxContext.borrowedLease || files ? undefined : await runSafeCommand(
+      const inspection = ["read_file", "list_files", "glob"].includes(parsedPayload.action);
+      const prepared = inspection || toolboxContext.borrowedLease || files ? undefined : await runSafeCommand(
         sandbox,
         withToolboxCommandContext(
           { command: "mkdir", args: ["-p", workspaceRoot], runId },
