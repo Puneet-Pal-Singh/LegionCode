@@ -1,0 +1,232 @@
+import {
+  AppServerEnvironmentIdSchema, HarnessTeamTargetSchema, HostedWriterSchema, RunIdSchema,
+  type HarnessNextSelection, type HarnessSelectionResponse, type HarnessTeamTarget,
+  type HostedSession, type HostedWriter,
+} from "@repo/platform-protocol";
+import { z } from "zod";
+import type { AppServerClient } from "./app-server-client.js";
+import type { ConversationScope } from "./conversation-scope.js";
+
+export class HostedWriterError extends Error {
+  override readonly name = "HostedWriterError";
+}
+
+const linkSchema = z.object({
+  parentSessionId: z.string().uuid(),
+  workspaceId: z.string().uuid(),
+  childSessionId: z.string().uuid(),
+});
+type Link = z.infer<typeof linkSchema>;
+const nativeTarget = z.object({
+  harness: z.literal("native"),
+  providerId: z.string().trim().min(1).max(256),
+  modelId: z.string().trim().min(1).max(256),
+  label: z.string().trim().min(1).max(120),
+}).strict();
+const launchSchema = linkSchema.extend({
+  environmentId: AppServerEnvironmentIdSchema,
+  target: z.union([HarnessTeamTargetSchema, nativeTarget]),
+  prompt: z.string().refine(value => !!value.trim()),
+}).strict();
+
+function requireWriter(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new HostedWriterError(message);
+}
+
+function sameTarget(a: HostedWriter["target"] | null, b: HostedWriter["target"]) {
+  if (a?.harness === "native" || b.harness === "native")
+    return a?.harness === "native" && b.harness === "native" &&
+      a.providerId === b.providerId && a.modelId === b.modelId;
+  return a?.harness === b.harness && a.instanceId === b.instanceId &&
+    a.connectionId === b.connectionId && a.modelId === b.modelId;
+}
+
+function parentOf(sessions: HostedSession[], link: Link) {
+  const parent = sessions.find(item => item.id === link.parentSessionId);
+  requireWriter(parent && !parent.archivedAt && parent.workspaceId === link.workspaceId &&
+    parent.repository && parent.id.toLowerCase() !== link.childSessionId.toLowerCase(),
+  "Open the original session in its active repository project.");
+  return parent;
+}
+
+function verifyChild(parent: HostedSession, child: HostedSession | undefined, link: Link,
+  writer?: HostedWriter): asserts child is HostedSession {
+  requireWriter(child && child.id === link.childSessionId && child.userId === parent.userId &&
+    !child.archivedAt && child.workspaceId === link.workspaceId && child.repository === parent.repository &&
+    child.taskId !== parent.taskId && (!child.threadId || child.threadId !== parent.threadId) &&
+    child.writer?.parentSessionId === parent.id &&
+    (!writer || (child.writer.label === writer.label && sameTarget(child.writer.target, writer.target) &&
+      child.mode === "build" && child.status === "idle" && !child.activeRunId && !child.latestRunId &&
+      !child.lastTerminalTurnId && !child.lastTerminalTurn)),
+  "The writer session changed or is already in use. Refresh sessions before continuing.");
+}
+
+async function projectFor(client: AppServerClient, session: HostedSession, signal?: AbortSignal) {
+  const context = await client.getSessionWorkspaceContext(session.id, undefined, signal);
+  const { repository, selectedBranch } = context;
+  requireWriter(context.sessionId === session.id && context.workspaceId === session.workspaceId &&
+    context.threadId === session.threadId && context.workspaceStatus === "active" &&
+    repository && repository.fullName === session.repository &&
+    repository.fullName === repository.owner + "/" + repository.name && selectedBranch && selectedBranch.trim(),
+  "Refresh the project and select an active repository branch.");
+  return { repository, selectedBranch };
+}
+
+async function checkTarget(client: AppServerClient, placement: { workspaceId: string; environmentId: string },
+  target: HarnessNextSelection) {
+  const { instanceId, connectionId } = target;
+  const { instances } = await client.getHarnessStatus(placement);
+  requireWriter(instances.some(item => item.workspaceId === placement.workspaceId &&
+    item.environmentId === placement.environmentId && item.instanceId === instanceId &&
+    item.connectionId === connectionId && item.harness === target.harness && item.state === "ready" &&
+    item.runtimeVersion && item.protocolVersion && item.capabilities.approvals),
+  "Choose a ready repository agent that supports approval requests.");
+  const models = await client.getHarnessModels({ ...placement, instanceId, connectionId });
+  requireWriter(models.workspaceId === placement.workspaceId && models.environmentId === placement.environmentId &&
+    models.instanceId === instanceId && models.connectionId === connectionId && models.availability === "available" &&
+    models.models.some(model => model.id === target.modelId),
+  "Refresh the agent and choose an available model.");
+}
+
+async function checkProvider(client: AppServerClient, parent: HostedSession,
+  { providerId, modelId }: z.infer<typeof nativeTarget>) {
+  // Before admission there is no owned run. Setup reads use the current workspace.
+  const accounts = (await client.listProviderCredentials()).filter(item =>
+    item.providerId === providerId && item.status === "connected" && !item.deletedAt);
+  const account = accounts[0];
+  requireWriter(accounts.length === 1 && account && account.userId === parent.userId &&
+    account.workspaceId === parent.workspaceId, "Select the project and connect one workspace account for this provider.");
+  // Resolution can echo an override even when the model is absent from discovery.
+  const unavailable = "Refresh the workspace provider and choose an available model.";
+  const visited = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await client.getProviderModels(providerId, undefined, { view: "all", surface: "picker", limit: 200, cursor });
+    requireWriter(page.providerId === providerId && page.metadata.status === "available", unavailable);
+    if (page.models.some(model => model.providerId === providerId && model.id === modelId)) break;
+    cursor = page.page.nextCursor;
+    requireWriter(page.page.hasMore && cursor && !visited.has(cursor), unavailable);
+    visited.add(cursor);
+  }
+  const resolved = await client.resolveProviderPreferences(undefined, { providerId, modelId });
+  requireWriter(resolved.providerId === providerId && resolved.modelId === modelId &&
+    resolved.credentialId === account.credentialId, "Review the workspace provider and model before launching.");
+}
+
+const launching = new Set<string>();
+const uncertain = "Writer submission is unconfirmed. Check the child session before launching again.";
+
+export async function launchHostedWriter(client: AppServerClient,
+  input: Link & { environmentId: string; target: HarnessTeamTarget | z.infer<typeof nativeTarget>; prompt: string },
+  signal?: AbortSignal,
+): Promise<{ session: HostedSession; scope: ConversationScope }> {
+  const parsed = launchSchema.safeParse(input);
+  requireWriter(parsed.success, "Check the project, agent and writer prompt.");
+  const link = parsed.data;
+  const { childSessionId: sessionId, workspaceId, environmentId, parentSessionId, target, prompt } = link;
+  const { harness, modelId, label } = target;
+  const route = target.harness === "native" ? { harness, providerId: target.providerId, modelId }
+    : { harness, instanceId: target.instanceId, connectionId: target.connectionId, modelId };
+  const metadata = HostedWriterSchema.safeParse({ parentSessionId, label, target: route });
+  requireWriter(metadata.success, "Choose an agent with a valid writer label.");
+  const writer = metadata.data;
+  const key = sessionId.toLowerCase();
+  requireWriter(!launching.has(key), "This writer is already launching. Check its session.");
+  launching.add(key);
+  let dispatched = false;
+  const checkOwner = () => requireWriter(!signal?.aborted, "Writer launch cancelled. Refresh sessions.");
+  try {
+    checkOwner();
+    const sessions = await client.listSessions({ includeActivity: true });
+    const parent = parentOf(sessions, link);
+    const archived = await client.listArchivedSessions();
+    const existing = [...sessions, ...archived];
+    requireWriter(!existing.some(item =>
+      item.id.toLowerCase() === key || item.taskId.toLowerCase() === key),
+    "This writer ID is already in use. Check the existing session.");
+    const project = await projectFor(client, parent, signal);
+    checkOwner();
+    const placement = { workspaceId, environmentId };
+    const selection = writer.target.harness === "native" ? null : writer.target;
+    if (selection) await checkTarget(client, placement, selection);
+    if (target.harness === "native") await checkProvider(client, parent, target);
+    checkOwner();
+    const created = await client.createSession({
+      sessionId, workspaceId, repository: parent.repository, mode: "build", title: writer.label, writer,
+    });
+    verifyChild(parent, created, link, writer);
+    requireWriter(!existing.some(item => item.taskId === created.taskId),
+      "The writer needs an independent task. Refresh sessions.");
+
+    // These two client-owned keys identify one first prompt across tabs. Brain
+    // reserves the actual thread, turn and attempt before selection is possible.
+    const runId = RunIdSchema.parse("run_" + key.replaceAll("-", ""));
+    const clientMessageId = "writer_" + key;
+    checkOwner();
+    const identity = await client.reserveTurnScope({ sessionId, runId, clientMessageId });
+    const { threadId } = identity;
+    requireWriter(identity.workspaceId === workspaceId && threadId !== parent.threadId &&
+      (!created.threadId || created.threadId === threadId) && !identity.revisionOfTurnId && !identity.continuationOfTurnId,
+    "Could not confirm a new writer thread. Refresh sessions.");
+    requireWriter(!existing.some(item => item.threadId === threadId),
+      "The writer needs an independent thread. Refresh sessions.");
+    const childProject = await projectFor(client, { ...created, threadId }, signal);
+    const { repository, selectedBranch } = project;
+    requireWriter(childProject.repository.id === repository.id && childProject.selectedBranch === selectedBranch,
+      "The project or branch changed. Review the child session.");
+
+    const owner = { ...placement, sessionId, threadId };
+    const matches = (receipt: HarnessSelectionResponse) =>
+      receipt.sessionId === sessionId && receipt.threadId === threadId &&
+      receipt.environmentId === environmentId && receipt.workspaceId === workspaceId;
+    const changed = "The writer selection changed. Review the child agent before sending.";
+    checkOwner();
+    const selected = selection ? await client.selectHarness({
+      ...owner, clientCommandId: crypto.randomUUID(), expectedRevision: 0, selection,
+    }) : await client.readHarnessSelection(owner);
+    const expected = (receipt: HarnessSelectionResponse) => matches(receipt) &&
+      (selection ? receipt.revision === 1 && sameTarget(receipt.selection, selection)
+        : receipt.revision === 0 && receipt.selection === null);
+    requireWriter(expected(selected), changed);
+    checkOwner();
+    const current = await client.listSessions({ includeActivity: true });
+    const liveParent = parentOf(current, link);
+    requireWriter(liveParent.taskId === parent.taskId && liveParent.userId === parent.userId &&
+      liveParent.repository === parent.repository && liveParent.threadId === parent.threadId,
+    "The parent session changed. Refresh the project.");
+    const child = current.find(item => item.id === sessionId);
+    verifyChild(liveParent, child, link, writer);
+    requireWriter(child.threadId === threadId && child.taskId === created.taskId &&
+      !current.some(item => item.id !== sessionId && (item.taskId === child.taskId || item.threadId === threadId)), changed);
+    const live = await client.readHarnessSelection(owner);
+    requireWriter(expected(live), changed);
+    checkOwner();
+    const latest = await projectFor(client, child, signal);
+    requireWriter(latest.repository.id === repository.id && latest.selectedBranch === selectedBranch,
+      "The project or branch changed. Review the child session.");
+    checkOwner();
+    dispatched = true;
+    const ack = await client.submitHostedChat({
+      sessionId, runId, clientMessageId, identity, mode: "build", productMode: "ask_always",
+      harnessId: "cloudflare-sandbox",
+      ...(target.harness === "native" ? { providerId: target.providerId, modelId } : { harnessMode: "delegated" as const }),
+      harnessSelection: { environmentId, selectionRevision: selected.revision, selection },
+      repositoryOwner: repository.owner, repositoryName: repository.name,
+      repositoryBaseUrl: repository.repoUrl, repositoryBranch: selectedBranch,
+      messages: [{ id: clientMessageId, role: "user", content: prompt }],
+    }, envelope => {
+      checkOwner();
+      return envelope;
+    });
+    requireWriter(!signal?.aborted && ack.httpStatus >= 200 && ack.httpStatus < 300 &&
+      ack.runtimeStatus >= 200 && ack.runtimeStatus < 300 && ack.runId === runId &&
+      ack.threadId === threadId && ack.turnId === identity.turnId && ack.runAttemptId === identity.runAttemptId, uncertain);
+    return { session: child, scope: { ...identity, sessionId, runId } };
+  } catch (error) {
+    if (!dispatched) checkOwner();
+    if (error instanceof HostedWriterError) throw error;
+    throw new HostedWriterError(dispatched ? uncertain : "Could not prepare the writer. Refresh sessions and check agent access.");
+  } finally {
+    launching.delete(key);
+  }
+}
