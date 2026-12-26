@@ -1,0 +1,145 @@
+import { createContext } from "react";
+import {
+  captureReviewedSubmission, workspaceIdFromExternalId,
+  type AppServerClient, type ConversationScope, type HarnessTeamCommand, type HarnessTeamRun,
+} from "@legioncode/sdk";
+import type { HarnessStatusRequest } from "@repo/platform-protocol";
+
+export type TeamRequest = Extract<HarnessTeamCommand, { type: "start" }>;
+export type TeamOwner = { client: AppServerClient; workspaceId: HarnessStatusRequest["workspaceId"]; sessionId: string };
+export const TeamHost = createContext<TeamSession | null>(null);
+export function isWorking(run: HarnessTeamRun) {
+  return run.children.some(child => child.state === "running" || child.state === "queued");
+}
+
+interface TeamState {
+  runs: readonly HarnessTeamRun[];
+  status: "loading" | "ready" | "offline";
+  scope?: HarnessStatusRequest & { sessionId: string };
+  pending: number;
+  notice?: string;
+  waiting?: { request: TeamRequest; turn?: ConversationScope };
+  uncertain?: string;
+}
+
+const initial: TeamState = { runs: [], status: "loading", pending: 0 };
+
+/** Session-scoped projection of server receipts. No generated text or credentials
+ * are copied to browser storage. A transport loss only schedules reads. */
+export class TeamSession {
+  private state = initial;
+  private readonly listeners = new Set<() => void>();
+  private timer?: ReturnType<typeof setTimeout>;
+  private generation = 0;
+  private readVersion = 0;
+  private readController?: AbortController;
+  private readonly sending = new Set<string>();
+  constructor(readonly owner: TeamOwner) {}
+
+  subscribe = (notify: () => void) => {
+    this.listeners.add(notify);
+    return () => { this.listeners.delete(notify); };
+  };
+  snapshot = () => this.state;
+  private update(change: Partial<TeamState>) {
+    this.state = { ...this.state, ...change };
+    for (const notify of this.listeners) notify();
+  }
+  connect = () => {
+    const generation = ++this.generation;
+    void this.refresh();
+    return () => {
+      if (generation !== this.generation) return;
+      ++this.generation;
+      clearTimeout(this.timer);
+      this.readController?.abort();
+      this.sending.clear();
+      this.state = initial;
+    };
+  };
+  private schedule() {
+    clearTimeout(this.timer);
+    if (this.state.pending || this.state.uncertain || this.state.runs.some(isWorking)) {
+      this.timer = setTimeout(this.refresh, this.state.status === "offline" ? 8000 : 2000);
+    }
+  }
+  refresh = async () => {
+    const { client, workspaceId, sessionId } = this.owner;
+    const generation = this.generation;
+    const version = ++this.readVersion;
+    this.readController?.abort();
+    const controller = this.readController = new AbortController();
+    try {
+      const handshake = this.state.scope ?? await client.initialize();
+      if (generation !== this.generation || version !== this.readVersion) return;
+      if (("environment" in handshake && handshake.environment !== "hosted") ||
+          !handshake.environmentId || !client.readHarnessTeam || !client.commandHarnessTeam) throw new Error();
+      const scope = this.state.scope ?? { workspaceId, sessionId, environmentId: handshake.environmentId };
+      const { runs } = await client.readHarnessTeam(scope, controller.signal);
+      if (generation !== this.generation || version !== this.readVersion) return;
+      const found = runs.some(run => run.id === this.state.uncertain);
+      this.update({ scope, runs, status: "ready", ...(found ? { uncertain: undefined, notice: undefined } : {}) });
+    } catch {
+      if (generation !== this.generation || version !== this.readVersion) return;
+      this.update({ status: "offline" });
+    }
+    this.schedule();
+  };
+
+  command = async (command: HarnessTeamCommand) => {
+    const { scope, waiting, pending, uncertain } = this.state;
+    const send = this.owner.client.commandHarnessTeam;
+    const key = JSON.stringify([command.type, command.runId, "childId" in command ? command.childId : ""]);
+    if (!scope || !send || this.sending.has(key)) return false;
+    if (command.type === "start" && (waiting || pending || uncertain || this.state.runs.some(isWorking))) return false;
+    const generation = this.generation;
+    this.sending.add(key);
+    this.update({ pending: this.sending.size, notice: undefined });
+    this.schedule();
+    try {
+      const { runs } = await send({ ...scope, command });
+      if (generation !== this.generation) return false;
+      if (!runs.some(run => run.id === command.runId)) throw new Error();
+      ++this.readVersion;
+      this.update({ runs, status: "ready" });
+      return true;
+    } catch {
+      if (generation !== this.generation) return false;
+      this.update({ notice: "Delivery could not be confirmed. Check the saved run before trying again.",
+        uncertain: command.type === "start" ? command.runId : undefined });
+      return false;
+    } finally {
+      if (generation === this.generation) {
+        this.sending.delete(key);
+        this.update({ pending: this.sending.size });
+        void this.refresh();
+      }
+    }
+  };
+
+  dismiss = () => {
+    this.update({ notice: undefined, uncertain: undefined });
+    this.schedule();
+  };
+  cancelReview = () => this.update({ waiting: undefined });
+
+  async afterChat(request: TeamRequest, submit: () => Promise<boolean | void>) {
+    if (this.state.waiting || this.state.pending || this.state.uncertain || this.state.runs.some(isWorking)) return;
+    this.update({ waiting: { request }, notice: undefined });
+    const scope = await captureReviewedSubmission(this.owner.sessionId, request.prompt, submit).catch(() => null);
+    if (this.snapshot().waiting?.request !== request) return;
+    if (!scope || workspaceIdFromExternalId(scope.workspaceId) !== workspaceIdFromExternalId(this.owner.workspaceId)) {
+      this.update({ waiting: undefined, notice: "Could not confirm this chat turn. No review was sent. Check its status before resending." });
+      return;
+    }
+    this.update({ waiting: { request, turn: scope } });
+  }
+
+  settleReview(turn: ConversationScope, result: { context: string } | { error: string }) {
+    const waiting = this.state.waiting;
+    if (!waiting || waiting.turn !== turn) return;
+    this.cancelReview();
+    if ("error" in result) { this.update({ notice: result.error }); return; }
+    void this.command({ ...waiting.request, context: result.context, sourceTurnId: turn.turnId });
+  }
+}
