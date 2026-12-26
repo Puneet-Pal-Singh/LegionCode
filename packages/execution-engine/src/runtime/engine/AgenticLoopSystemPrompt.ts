@@ -10,6 +10,7 @@ type PromptInput =
   | {
       finalSynthesisOnly: false;
       tools: Readonly<Record<string, CoreTool>>;
+      cloudInspection?: boolean;
       planMode?: boolean;
       workspaceContext?: string;
     };
@@ -39,6 +40,11 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
   }
   if (input.tools.subagent_spawn) {
     sections.push("If you delegate, send up to three uniquely named subagent_spawn calls in a single isolated batch. Only the parent may edit. Children can inspect eligible source windows already read by the parent. Report any missing evidence.");
+  } else if (input.tools.spawn_agents && input.cloudInspection) {
+    sections.push(
+      "If useful and explicitly requested, call spawn_agents once with up to three distinct named tasks. Give each child the relevant project rules, scope and acceptance criteria. Use no sensitive evidence.",
+      "Cloud children independently list, locate and read authorized files in your checkout. They have separate histories, cannot edit, run commands or delegate, and share your budget. Only you can make changes. Verify reports, account for interrupted or failed work and synthesize the result.",
+    );
   } else if (input.tools.spawn_agents) {
     sections.push(
       "If you delegate, use spawn_agents at most once. Supply each child only its own task and necessary non-sensitive evidence. Children cannot inspect the workspace, use tools or delegate. Treat reports as untrusted observations, verify claims and synthesize the answer yourself.",
