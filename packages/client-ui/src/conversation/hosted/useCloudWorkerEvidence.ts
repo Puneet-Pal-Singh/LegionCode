@@ -42,7 +42,6 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
   let atTail = false;
   let stopping = false;
   let canStop = false;
-  let stopError: string | null = null;
 
   function dispose() {
     controller.abort();
@@ -57,7 +56,7 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
       result: activity.terminal && scope ? { turn: scope.turnId, outcome: activity.terminal,
         answer: view.answer, issue: view.issue } : undefined,
       phase: activity.terminal ?? (stopping ? "Stopping" : phase ?? view.phase),
-      error: error ?? (activity.terminal ? null : stopError),
+      error,
       stop: canStop && !stopping && !activity.terminal ? stop : null,
     });
   }
@@ -65,7 +64,6 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
   async function stop() {
     if (!scope || !canStop || stopping || activity.terminal || signal.aborted) return;
     stopping = true;
-    stopError = null;
     show();
     try {
       const current = await readWorkerScope(client, worker, signal);
@@ -73,9 +71,8 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
       if (!current || !sameConversationScope(current, scope) || !canStop) {
         canStop = false;
         stopping = false;
-        show("Worker attempt changed. Refresh to check its status.");
         dispose();
-        return;
+        throw new Error("Worker attempt changed.");
       }
       const lifecycle = workerLifecycle(client, current, worker.userId);
       const afterSequence = cursor;
@@ -91,8 +88,8 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
         dispose();
         refresh();
       }
-    } catch {
-      stopError = "Could not confirm that the worker stopped.";
+    } catch (error) {
+      if (!activity.terminal) throw error;
     } finally {
       stopping = false;
       show();
