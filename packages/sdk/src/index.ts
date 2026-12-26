@@ -482,4 +482,4 @@ export {
 } from "@repo/platform-protocol";
 export type { HarnessTeamTarget, HarnessTeamCommand, HarnessTeamChild, HarnessTeamRun, HarnessTeamScope, HarnessTeamRequest, HarnessTeamResponse } from "@repo/platform-protocol";
 
-export { launchHostedWriter, HostedWriterError } from "./platform/hosted-writer.js";
+export { launchHostedWriter, stopHostedWriter, HostedWriterError } from "./platform/hosted-writer.js";

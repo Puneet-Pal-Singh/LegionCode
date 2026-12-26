@@ -230,3 +230,32 @@ export async function launchHostedWriter(client: AppServerClient,
     launching.delete(key);
   }
 }
+
+export async function stopHostedWriter(client: AppServerClient, input: Link & { runId: string }): Promise<void> {
+  const parsed = linkSchema.extend({ runId: RunIdSchema }).strict().safeParse(input);
+  const stale = "The active writer changed. Refresh sessions before stopping it.";
+  requireWriter(parsed.success, stale);
+  const link = parsed.data;
+  const { childSessionId: sessionId, runId, workspaceId } = link;
+  try {
+    const sessions = await client.listSessions({ includeActivity: true });
+    const parent = parentOf(sessions, link);
+    const child = sessions.find(item => item.id === sessionId);
+    verifyChild(parent, child, link);
+    requireWriter(child.threadId && child.activeRunId === runId && parent.activeRunId !== runId, stale);
+    const scope = await client.getTurnScope({ sessionId, runId });
+    requireWriter(scope && scope.workspaceId === workspaceId && scope.threadId === child.threadId, stale);
+    const { threadId, turnId, runAttemptId } = scope;
+    const result = await client.interruptTurn({
+      workspaceId, sessionId, runId, threadId, turnId, runAttemptId, reason: "User stopped the writer.",
+    });
+    const event = result.terminalEvent;
+    requireWriter(result.runId === runId && (event
+      ? event.threadId === threadId && event.turnId === turnId && event.runAttemptId === runAttemptId &&
+        (event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted")
+      : result.accepted), stale);
+  } catch (error) {
+    if (error instanceof HostedWriterError) throw error;
+    throw new HostedWriterError("Could not confirm the stop request. Refresh the writer session.");
+  }
+}
