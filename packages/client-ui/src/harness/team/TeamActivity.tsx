@@ -10,7 +10,7 @@ export function TeamActivity() {
 
 function SessionActivity({ team }: { team: TeamSession }) {
   const state = useSyncExternalStore(team.subscribe, team.snapshot);
-  if (!state.runs.length && !state.pending && !state.waiting && !state.notice && !state.uncertain) return null;
+  if (state.status !== "offline" && !state.runs.length && !state.pending && !state.waiting && !state.notice && !state.uncertain) return null;
   const blocked = state.status !== "ready" || !!state.pending || !!state.waiting || state.runs.some(isWorking);
   return <section aria-label="Agent activity" className="my-3 grid min-w-0 gap-3 text-sm">
     {[...state.runs].sort((a, b) => a.createdAt.localeCompare(b.createdAt)).map(run =>
@@ -22,7 +22,8 @@ function SessionActivity({ team }: { team: TeamSession }) {
     </div>}
     {state.pending > 0 && !state.runs.some(isWorking) && <span role="status" className="text-xs text-[var(--lc-color-text-secondary)]">Waiting for agent confirmation…</span>}
     {(state.notice || state.uncertain || state.status === "offline") && <div role="status" className="text-xs text-amber-600">
-      {state.notice || (state.uncertain ? "Checking delivery…" : "Live agent updates paused.")}
+      {state.notice || (state.uncertain ? "Checking delivery…" : state.runs.length
+        ? "Live agent updates paused." : "Couldn’t load agent activity. Retrying automatically.")}
       <button type="button" className={action} onClick={team.refresh}>Refresh</button>
       {state.uncertain ? <button type="button" className={action} onClick={team.resend}
         disabled={blocked}>Retry same request</button>
