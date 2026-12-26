@@ -1,4 +1,5 @@
 import { useCloudWorkers, type SpawnedChat } from "@legioncode/client-ui";
+import type { DesktopLocalPeer } from "./useDesktopLocalPeer";
 import type { Thread, ThreadId } from "@repo/platform-protocol";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 
@@ -33,7 +34,7 @@ export function useDesktopWorkerHost(
 }
 
 export function useLocalChats(source: Thread | null, threads?: readonly Thread[],
-  stop?: (id: string, run: string, turn: string) => Promise<void>): SpawnedChat[] {
+  stop?: DesktopLocalPeer["stopChat"]): SpawnedChat[] {
   const { open } = useProjectNavigation();
   if (!source || source.status !== "active" || source.archivedAt || !threads) return [];
   return threads.flatMap(chat => {

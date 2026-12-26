@@ -10,6 +10,10 @@ function busy(thread: Thread) {
   return thread.activity ? "blocking" in thread.activity : thread.activeRunId !== null;
 }
 
+export interface DesktopLocalPeer extends LocalPeer {
+  stopChat: (id: string, run: string, turn: string) => Promise<void>;
+}
+
 export type LocalLaunch = {
   admission: TurnAdmission; local: string; cloud: string; owner: string; workspaceId: string; requestId: string;
 };
@@ -18,7 +22,7 @@ export type LocalLaunch = {
 export function useDesktopLocalPeer(
   client: AppServerClient, thread: Thread, grantedAt: string, environmentId: string | null, enabled: boolean,
   launch?: LocalLaunch, onThreadsChanged?: () => void,
-): (LocalPeer & { stopChat: (id: string, run: string, turn: string) => Promise<void> }) | undefined {
+): DesktopLocalPeer | undefined {
   const { open, location } = useProjectNavigation();
   const refresh = useRef(onThreadsChanged);
   refresh.current = onThreadsChanged;
@@ -162,6 +166,6 @@ export function useDesktopLocalPeer(
         assertReceiptMatchesPrompt(receipt, request);
         return { client, scope: { threadId, turnId: receipt.turn.id, runAttemptId: receipt.runAttemptId } };
       },
-    } satisfies LocalPeer;
+    } satisfies DesktopLocalPeer;
   }, [available, owner, client, sourceId, userId, workspaceId, grantedAt, environmentId, launch]);
 }
