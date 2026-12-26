@@ -33,11 +33,15 @@ function groupAssignments(children: readonly Member[]) {
   });
 }
 
-function assignmentActivity(assignments: readonly Member[]) {
+function assignmentActivity(assignments: readonly Member[], messages: Props["messages"], attempt: string) {
   const activity: NonNullable<Subagent["report"]["activity"]>[number][] = [];
   for (const task of assignments) {
     if (task.startedAt) {
       activity.push({ kind: (task.worker?.generation ?? 1) > 1 ? "followup" : "started", at: task.startedAt });
+    }
+    for (const receipt of messages ?? []) {
+      if (receipt.attempt === attempt && receipt.worker === task.worker?.id && receipt.turn === task.scope.turnId)
+        activity.push({ kind: "queued", at: receipt.at });
     }
     const kind = task.executionEvidence;
     if (task.settledAt && (kind === "completed" || kind === "failed" || kind === "interrupted")) {
@@ -52,6 +56,7 @@ const button = "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs fo
 type Props = {
   client: Client;
   scope: Scope;
+  messages?: LifecycleProjection["localAgentMessages"];
   renderApproval?: (context: {
     scope: Scope;
     projection: LifecycleProjection;
@@ -60,17 +65,17 @@ type Props = {
   }) => ReactNode;
 };
 
-export function LocalSubagentInspector({ client, scope, renderApproval }: Props) {
+export function LocalSubagentInspector({ client, scope, messages, renderApproval }: Props) {
   const { workspaceId, threadId, runId, turnId, runAttemptId } = scope;
   const stable = useMemo(() => ({ workspaceId, threadId, runId, turnId, runAttemptId }),
     [workspaceId, threadId, runId, turnId, runAttemptId]);
   const [owner] = useState(createLocalSubagentGraphReadOwner);
   const transcriptDrain = useRef<Promise<void> | null>(null);
   return <GraphPage key={JSON.stringify(stable)} client={client} scope={stable}
-    owner={owner} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
+    owner={owner} messages={messages} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
 }
 
-function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Props & {
+function GraphPage({ client, scope, messages, owner, transcriptDrain, renderApproval }: Props & {
   owner: ReturnType<typeof createLocalSubagentGraphReadOwner>;
   transcriptDrain: TranscriptDrain;
 }) {
@@ -165,7 +170,7 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
       id, name: member.name, attemptId: scope.runAttemptId,
       report: {
         title: member.name, provider: "native", status, replies: [],
-        activity: assignmentActivity([...previous, member]),
+        activity: assignmentActivity([...previous, member], messages, scope.runAttemptId),
         reportedAgentRole: member.worker ? LOCAL_SUBAGENT_ROLES[member.worker.role].name : undefined,
         firstObservedAt: member.startedAt, lastObservedAt: member.settledAt ?? member.startedAt,
         reportedModel: member.modelId, reportedReasoningEffort: member.reasoningEffort,
@@ -188,7 +193,7 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
           send={draft => void message(member, draft)} />
       </>,
     };
-  }), [graph, drafts, message, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
+  }), [graph, drafts, messages, message, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
   usePublishSubagents(agents);
 
   return (

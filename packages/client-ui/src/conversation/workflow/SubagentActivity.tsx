@@ -47,8 +47,9 @@ function timeline(agents: readonly Subagent[]) {
     }];
     return report.activity.map(({ kind, at, sequence, count }, index) => ({
       agent, time: at, key: JSON.stringify([agent.id, sequence ?? index]), sequence,
-      message: kind === "message" || kind === "followup", failed: kind === "failed",
-      label: kind === "message" ? (count && count > 1 ? "Sent " + count + " messages to " : "Sent message to ") + name
+      message: kind === "message" || kind === "queued" || kind === "followup", failed: kind === "failed",
+      label: kind === "queued" ? "Queued message for " + name
+        : kind === "message" ? (count && count > 1 ? "Sent " + count + " messages to " : "Sent message to ") + name
         : kind === "followup" ? (report.provider === "native" ? "Sent follow-up to " + name : name + " resumed working")
         : name + " " + (kind === "started" ? verbs.working : verbs[kind]),
     }));

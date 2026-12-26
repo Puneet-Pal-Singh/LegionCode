@@ -1,7 +1,7 @@
 import type { LifecycleEvent, ObservedDelegation } from "@repo/platform-protocol";
 
 interface WorkerActivity {
-  readonly kind: "started" | "followup" | "message" | "completed" | "failed" | "interrupted";
+  readonly kind: "started" | "followup" | "queued" | "message" | "completed" | "failed" | "interrupted";
   readonly at: string;
   readonly sequence?: number;
   readonly count?: number;

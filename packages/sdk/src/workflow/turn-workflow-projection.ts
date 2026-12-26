@@ -166,6 +166,12 @@ export interface WorkflowTerminal {
 
 export interface TurnWorkflowProjection {
   readonly nativeSubagentSpawnWorkerId?: string;
+  readonly localAgentMessages?: readonly {
+    readonly attempt: string;
+    readonly worker: string;
+    readonly turn: string;
+    readonly at: string;
+  }[];
   readonly delegations?: readonly WorkflowDelegation[];
   readonly turnId: TurnId;
   readonly revisionOfTurnId?: TurnId | null;
@@ -352,7 +358,17 @@ function applyKnownEvent(
       };
     }
     case "delegation.observed":
-      return projection.terminal ? projection : {
+      if (projection.terminal) return projection;
+      // A queue receipt cannot create a second directory entry. Only the
+      // authorized local graph may attach it to an admitted generation.
+      if (event.payload.localMessageQueued) {
+        if (event.producer.kind !== "runtime_kernel" || event.producer.id !== projection.nativeSubagentSpawnWorkerId ||
+            !event.payload.childTurnId || event.sequence <= projection.lastSequence) return projection;
+        const receipt = { attempt: event.runAttemptId, worker: event.payload.delegationId,
+          turn: event.payload.childTurnId, at: event.createdAt };
+        return { ...projection, localAgentMessages: [...(projection.localAgentMessages ?? []), receipt].slice(-64) };
+      }
+      return {
         ...projection, delegations: observeDelegation(projection.delegations, event),
       };
     case "run_attempt.succeeded":
