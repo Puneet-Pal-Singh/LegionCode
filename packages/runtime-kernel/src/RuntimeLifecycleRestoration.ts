@@ -1,4 +1,5 @@
 import { HookInvocationLifecycleAuditSchema } from "@repo/hook-protocol";
+import { JsonRecordSchema, TurnWorkspaceSnapshotSchema } from "@repo/platform-protocol";
 import type {
   ItemId,
   JsonRecord,
@@ -27,6 +28,39 @@ import {
   type TurnStatus,
 } from "@repo/platform-protocol/lifecycle";
 import type { RuntimeLifecycleCoordinatorOptions } from "./RuntimeLifecycleCoordinator.js";
+
+/** A fenced Native Stop can close a logical attempt, but cannot certify
+ * workspace quiescence, finish a hook invocation or take over another owner. */
+export function validateNativeStopHistory(
+  events: readonly LifecycleEvent[],
+  producerId: string,
+): { needsSnapshotDisposition: boolean } {
+  const attempt = events[2];
+  if (attempt?.type !== "run_attempt.started" ||
+      (attempt.payload.executionCapability !== "repository" && attempt.payload.executionCapability !== "conversation"))
+    throw new Error("Native Stop requires a started Cloud attempt");
+  let needsSnapshotDisposition = attempt.payload.executionCapability === "repository";
+  const hooks = new Set<string>();
+  for (const event of events) {
+    if (event.producer.id !== producerId || event.type.startsWith("harness."))
+      throw invalid(event, "Native Stop history belongs to another runtime owner");
+    if (event.type.startsWith("hook.invocation.")) {
+      const audit = HookInvocationLifecycleAuditSchema.parse(event.payload);
+      if (audit.eventType !== event.type || audit.invocation.threadId !== event.threadId)
+        throw invalid(event, "Hook audit does not match the interrupted thread");
+      if (event.type === "hook.invocation.started") hooks.add(audit.invocation.invocationId);
+      else hooks.delete(audit.invocation.invocationId);
+    } else if (event.type === "workspace.snapshot_unavailable") {
+      needsSnapshotDisposition = false;
+    } else if (event.type === "workspace.snapshot_captured") {
+      const snapshot = TurnWorkspaceSnapshotSchema.parse(JsonRecordSchema.parse(event.payload.snapshot).snapshot);
+      if (snapshot.turnId !== event.turnId) throw invalid(event, "Workspace snapshot changed turn");
+      if (snapshot.phase === "terminal") needsSnapshotDisposition = false;
+    }
+  }
+  if (hooks.size) throw new Error("Native Stop cannot settle an open hook invocation");
+  return { needsSnapshotDisposition };
+}
 
 export interface RestoredItemSettlement {
   status: Exclude<ItemStatus, "not_started" | "active">;

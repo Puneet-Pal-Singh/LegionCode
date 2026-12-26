@@ -304,7 +304,7 @@ export class ProviderModelDiscoveryService {
     providerId: string,
     models: ProviderModelCacheRecord["models"],
   ): Promise<ProviderModelCacheRecord["models"]> {
-    const catalog = await this.getModelDevCatalog();
+    const catalog = await this.measureStage(providerId, "metadata", () => this.getModelDevCatalog());
     const enriched = models.map((model) =>
       catalog ? enrichModelFromModelDev(catalog, providerId, model) : model,
     );
@@ -364,6 +364,19 @@ export class ProviderModelDiscoveryService {
     });
   }
 
+  private async measureStage<T>(
+    providerId: string,
+    stage: "cache" | "provider" | "metadata",
+    load: () => Promise<T>,
+  ): Promise<T> {
+    const startedAt = performance.now();
+    try {
+      return await load();
+    } finally {
+      this.observability.recordStage(providerId, stage, performance.now() - startedAt);
+    }
+  }
+
   private async getModelDevCatalog() {
     return (await this.modelDevCatalogSource?.getCatalog()) ?? null;
   }
@@ -371,11 +384,12 @@ export class ProviderModelDiscoveryService {
   private async getCatalogWithCache(
     providerId: string,
   ): Promise<ProviderModelCacheRecord & { staleReason?: string }> {
-    const cached = await this.readCache(providerId);
+    const cached = await this.measureStage(providerId, "cache", () => this.readCache(providerId));
     if (cached && !isExpired(cached.expiresAt)) {
       this.observability.recordCacheHit(providerId);
       return {
         ...cached,
+        source: "cache",
         models: await this.enrichCatalogModels(providerId, cached.models),
       };
     }
@@ -526,7 +540,7 @@ export class ProviderModelDiscoveryService {
     }
     let discoveredModels: BYOKDiscoveredProviderModel[];
     if (providerId === "cloudflare-ai-gateway") {
-      const catalog = await this.getModelDevCatalog();
+      const catalog = await this.measureStage(providerId, "metadata", () => this.getModelDevCatalog());
       if (!catalog) {
         throw new ProviderModelCacheError(
           "Cloudflare AI Gateway model catalog is unavailable.",
@@ -540,7 +554,7 @@ export class ProviderModelDiscoveryService {
           `No discovery adapter is registered for provider "${providerId}".`,
         );
       }
-      discoveredModels = await adapter.fetchAll(providerId, {
+      discoveredModels = await this.measureStage(providerId, "provider", () => adapter.fetchAll(providerId, {
         apiKey,
         connectionConfig,
         // Keep the canonical cached inventory complete. Picker responses are
@@ -549,7 +563,7 @@ export class ProviderModelDiscoveryService {
         ...(providerId === "openrouter"
           ? { outputModalities: "all" as const }
           : {}),
-      });
+      }));
     }
     // Persist the canonical enriched model record, not the sparse provider
     // inventory. Subsequent picker loads can then render context, pricing, and
@@ -635,17 +649,18 @@ export class ProviderModelDiscoveryService {
       adapter: OpenRouterModelCatalogPort,
     ) => Promise<BYOKDiscoveredProviderModel[]>,
   ): Promise<ProviderModelCacheRecord> {
-    const cached = await this.readCache(cacheKey);
+    const cached = await this.measureStage("openrouter", "cache", () => this.readCache(cacheKey));
     if (cached && !isExpired(cached.expiresAt)) {
       this.observability.recordCacheHit(cacheKey);
       return {
         ...cached,
+        source: "cache",
         models: await this.enrichCatalogModels("openrouter", cached.models),
       };
     }
 
     const adapter = this.getOpenRouterAdapter();
-    const models = await loader(adapter);
+    const models = await this.measureStage("openrouter", "provider", () => loader(adapter));
     const fetchedAt = new Date().toISOString();
     const expiresAt = new Date(Date.now() + MODEL_CACHE_TTL_MS).toISOString();
     const record: ProviderModelCacheRecord = {
@@ -666,20 +681,21 @@ export class ProviderModelDiscoveryService {
     cacheKey: string,
     apiKey: string,
   ): Promise<ProviderModelCacheRecord> {
-    const cached = await this.readUserCache({
+    const cached = await this.measureStage("openrouter", "cache", () => this.readUserCache({
       providerId: "openrouter",
       credentialId: cacheKey,
-    });
+    }));
     if (cached) {
       this.observability.recordCacheHit("openrouter");
       return {
         ...cached,
+        source: "cache",
         models: await this.enrichCatalogModels("openrouter", cached.models),
       };
     }
 
     const adapter = this.getOpenRouterAdapter();
-    const models = await adapter.fetchUserModels("openrouter", { apiKey });
+    const models = await this.measureStage("openrouter", "provider", () => adapter.fetchUserModels("openrouter", { apiKey }));
     const fetchedAt = new Date().toISOString();
     const expiresAt = new Date(Date.now() + MODEL_CACHE_TTL_MS).toISOString();
     const record: ProviderModelCacheRecord = {

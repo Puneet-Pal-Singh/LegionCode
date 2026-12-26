@@ -1,3 +1,4 @@
+import { composeCloudInspection } from "../integration/app-server/HostedCloudInspection";
 import { AppServerEnvironmentIdSchema } from "@repo/platform-protocol";
 import { composeHostedHarnessOperations } from "../integration/app-server/HostedHarnessOperations";
 import { composeHostedCheckoutReads } from "../integration/app-server/HostedCheckoutReads";
@@ -35,6 +36,8 @@ import { getCorsHeaders } from "../lib/cors";
 import type { Env } from "../types/ai";
 
 const MAX_REQUEST_BYTES = 32 * 1024;
+// A 64 KiB protocol response plus the App Server envelope and request identity.
+const MAX_USER_INPUT_BYTES = 68 * 1024;
 const MAX_TOTAL_CHAT_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_CHAT_SUBMISSION_BYTES =
   MAX_REQUEST_BYTES + 4 * Math.ceil(MAX_TOTAL_CHAT_IMAGE_BYTES / 3) + 4 * 256;
@@ -53,7 +56,9 @@ export const AppServerController = {
     const preferenceUpdate = methodHint === "provider/preferences/update";
     const largeThreadInput = methodHint !== null && LARGE_THREAD_INPUT_METHODS.has(methodHint);
     const chatSubmission = methodHint === "turn/submit";
-    const authenticatedLargeBody = preferenceUpdate || largeThreadInput || chatSubmission;
+    const userInput = methodHint === "turn/userInput";
+    const agentDraft = methodHint === "harness/generate";
+    const authenticatedLargeBody = agentDraft || preferenceUpdate || largeThreadInput || chatSubmission || userInput;
     let earlyAuth: Awaited<ReturnType<typeof getAuthenticatedUserSession>> | undefined;
     if (authenticatedLargeBody) {
       try {
@@ -66,7 +71,7 @@ export const AppServerController = {
             code: "unauthorized",
             message: "Unauthorized",
             ...(largeThreadInput ? { statusCode: 401, operationCode: "AUTH_FAILED", retryable: false } : {}),
-            ...(chatSubmission ? turnAuthFailureDetails("turn/submit", 401) : {}),
+            ...(chatSubmission || userInput ? turnAuthFailureDetails(methodHint, 401) : {}),
           },
         });
       } catch (error) {
@@ -79,14 +84,16 @@ export const AppServerController = {
             code: "server_unavailable",
             message: largeThreadInput ? "Thread input operation failed" : "Authentication is unavailable",
             ...(largeThreadInput ? { statusCode, operationCode: "THREAD_INPUT_FAILED", retryable: true } : {}),
-            ...(chatSubmission ? turnAuthFailureDetails("turn/submit", statusCode) : {}),
+            ...(chatSubmission || userInput ? turnAuthFailureDetails(methodHint, statusCode) : {}),
           },
         });
       }
     }
     const body = await readBoundedBody(
       request,
-      chatSubmission ? MAX_CHAT_SUBMISSION_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
+      // Allow the bounded 32k character prompt even with JSON escapes.
+      agentDraft ? 200 * 1024 : chatSubmission ? MAX_CHAT_SUBMISSION_BYTES :
+        userInput ? MAX_USER_INPUT_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
     );
     if (body.oversized) {
       return json(env, request, 413, {
@@ -111,6 +118,7 @@ export const AppServerController = {
     let hostedThreadInputOperationsService: ReturnType<typeof composeHostedThreadInputOperations> | undefined;
     let hostedLifecycleOperationsService: ReturnType<typeof composeHostedLifecycleOperations> | undefined;
     let hostedEditArtifactReadsService: ReturnType<typeof composeHostedEditArtifactReads> | undefined;
+    let inspectCheckout: ReturnType<typeof composeCloudInspection> | undefined;
     let hostedCheckoutReadsService: ReturnType<typeof composeHostedCheckoutReads> | undefined;
     let hostedGitOperationsService: ReturnType<typeof composeHostedGitOperations> | undefined;
     let hostedCodeArtifactReadsService: ReturnType<typeof composeHostedCodeArtifactReads> | undefined;
@@ -122,7 +130,7 @@ export const AppServerController = {
     let envelope: unknown;
     try { envelope = JSON.parse(body.value); } catch { /* Dispatcher validates malformed input. */ }
     const parsed = AppServerRequestSchema.safeParse(envelope);
-    if ((preferenceUpdate || largeThreadInput || chatSubmission) &&
+    if (authenticatedLargeBody &&
       (!parsed.success || parsed.data.method !== methodHint)) {
       return json(env, request, 400, { code: "invalid_request", message: "App Server method does not match the request routing hint" });
     }
@@ -132,6 +140,15 @@ export const AppServerController = {
         if (!auth) return json(env, request, 401, {
           protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
           ok: false, error: { code: "unauthorized", message: "Unauthorized", ...threadInputAuthFailureDetails(parsed.data.method, 401), ...turnAuthFailureDetails(parsed.data.method, 401) },
+        });
+        const expectedOwner = request.headers.get("X-LegionCode-Account");
+        if (expectedOwner !== null && expectedOwner !== auth.userId) return json(env, request, 403, {
+          protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
+          ok: false, error: { code: "forbidden", message: "Account changed. Refresh the page." },
+        });
+        if (!auth.cloudAccess) return json(env, request, 403, {
+          protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
+          ok: false, error: { code: "forbidden", message: "Cloud invitation required" },
         });
         harnessOperations = composeHostedHarnessOperations(request, env, auth.userId, environmentId);
         hostedProviderCredentialService = composeHostedProviderCredentials(request, env, auth.userId);
@@ -146,6 +163,7 @@ export const AppServerController = {
         hostedThreadInputOperationsService = composeHostedThreadInputOperations(request, env, auth.userId, executionContext);
         hostedLifecycleOperationsService = composeHostedLifecycleOperations(request, env, auth.userId);
         hostedEditArtifactReadsService = composeHostedEditArtifactReads(env, auth.userId);
+        inspectCheckout = composeCloudInspection(request, env, auth.userId);
         hostedCheckoutReadsService = composeHostedCheckoutReads(request, env, auth.userId);
         hostedGitOperationsService = composeHostedGitOperations(request, env, auth.userId);
         hostedCodeArtifactReadsService = composeHostedCodeArtifactReads(env, auth.userId);
@@ -242,8 +260,10 @@ export const AppServerController = {
         hostedThreadInputOperationsService,
         hostedLifecycleOperationsService,
         hostedEditArtifactReadsService,
+        inspectCheckout,
         hostedCheckoutReadsService,
         hostedGitOperationsService,
+        hostedSavedCommitService: environmentId ? hostedGitOperationsService?.savedCommit : undefined,
         hostedCodeArtifactReadsService,
         hostedRepositoryReadService,
         hostedChatMediaService,
@@ -279,7 +299,7 @@ function turnAuthFailureDetails(method: string, statusCode: number) {
       retryable: statusCode >= 500 || statusCode === 408 || statusCode === 429,
     };
   }
-  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/approval" || method === "turn/compact" || method === "turn/interrupt") {
+  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/approval" || method === "turn/userInput" || method === "turn/permissions" || method === "turn/compact" || method === "turn/interrupt") {
     return {
       statusCode,
       operationCode: "API_ERROR",

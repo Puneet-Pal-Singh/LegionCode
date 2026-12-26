@@ -1,19 +1,24 @@
-import { useSubagentWorkspace } from "@legioncode/client-ui";
-import { useCallback, useEffect, useState } from "react";
+import { useDesktopSavedRead, type SavedRead } from "./DesktopSavedRead";
+import { useSubagentTab, type SubagentTab, changesTab, createLauncherTab, openWorkspaceTool, closeWorkspaceTool } from "@legioncode/client-ui";
+import type { TerminalOpen, TerminalModel } from "../../shared/desktop-terminal";
+import type { HarnessKind } from "@repo/platform-protocol";
+import { useCallback, useLayoutEffect, useState } from "react";
 import { BROWSER_TAB_LIMIT } from "../../shared/desktop-browser";
 
-export type DesktopSidebarTabKind = "new" | "files" | "changes" | "terminal" | "subagents";
+export type LocalAgentTab = { kind: HarnessKind; setup?: TerminalOpen["setup"]; model?: TerminalModel; draft?: string; append?: (proposal: string) => boolean };
+
+export type DesktopSidebarTabKind = "new" | "files" | "changes" | "environment" | "terminal";
 export type DesktopSidebarTab = { id: string; title: string } & (
-  | { kind: DesktopSidebarTabKind }
+  | { kind: Exclude<DesktopSidebarTabKind, "terminal"> }
+  | { kind: "terminal"; agent?: LocalAgentTab }
+  | SubagentTab
+  | SavedRead
   | { kind: "browser"; initialUrl?: string }
 );
 
-const newTab = (): DesktopSidebarTab => ({ id: crypto.randomUUID(), kind: "new", title: "New tab" });
-const changesTab: DesktopSidebarTab = { id: "changes", kind: "changes", title: "Changes" };
-
 export function useDesktopSidebarTabs(showChanges = false) {
   const [state, setState] = useState<{ tabs: DesktopSidebarTab[]; activeId: string; floatingId: string | null }>(() => {
-    const tab = showChanges ? changesTab : newTab();
+    const tab = showChanges ? changesTab : createLauncherTab();
     return { tabs: [tab], activeId: tab.id, floatingId: null };
   });
 
@@ -27,48 +32,35 @@ export function useDesktopSidebarTabs(showChanges = false) {
       ? { ...current, floatingId: id } : current);
   const hideFloatingBrowser = () => setState((current) => ({ ...current, floatingId: null }));
   const addTab = () => {
-    const tab = newTab();
+    const tab = createLauncherTab();
     setState((current) => ({ ...current, tabs: [...current.tabs, tab], activeId: tab.id }));
   };
   const closeTab = (id: string) => {
-    const replacement = newTab();
-    setState((current) => {
-      const index = current.tabs.findIndex((tab) => tab.id === id);
-      const tabs = current.tabs.filter((tab) => tab.id !== id);
-      if (!tabs.length) return { tabs: [replacement], activeId: replacement.id, floatingId: null };
-      return {
-        floatingId: current.floatingId === id ? null : current.floatingId,
-        tabs,
-        activeId: current.activeId === id
-          ? tabs[Math.min(index, tabs.length - 1)]!.id
-          : current.activeId,
-      };
-    });
+    const replacement = createLauncherTab();
+    setState((current) => ({
+      ...closeWorkspaceTool(current, id, replacement),
+      floatingId: current.floatingId === id ? null : current.floatingId,
+    }));
   };
   const openTool = useCallback((tool: DesktopSidebarTab) => {
-    setState((current) => {
-      const floatingId = tool.kind === "browser" ? null : current.floatingId;
-      if (current.tabs.some((tab) => tab.id === tool.id)) {
-        return {
-          floatingId,
-          tabs: current.tabs.filter((tab) => tab.id !== current.activeId || tab.kind !== "new"),
-          activeId: tool.id,
-        };
-      }
-      const fromLauncher = current.tabs.some((tab) => tab.id === current.activeId && tab.kind === "new");
-      return {
-        floatingId,
-        tabs: fromLauncher
-          ? current.tabs.map((tab) => tab.id === current.activeId ? tool : tab)
-          : [...current.tabs, tool],
-        activeId: tool.id,
-      };
-    });
+    setState((current) => ({
+      ...openWorkspaceTool(current, tool),
+      floatingId: tool.kind === "browser" ? null : current.floatingId,
+    }));
   }, []);
-  const agentRequest = useSubagentWorkspace()?.request;
-  useEffect(() => {
-    if (agentRequest) openTool({ id: "subagents", kind: "subagents", title: "Subagents" });
-  }, [agentRequest, openTool]);
+  useSubagentTab(openTool);
+  const reader = useDesktopSavedRead();
+  useLayoutEffect(() => {
+    if (!reader) return;
+    reader.destination.current = openTool;
+    return () => {
+      reader.destination.current = null;
+      const replacement = createLauncherTab();
+      setState(current => current.tabs.some(tab => tab.kind === "file")
+        ? { ...current, ...closeWorkspaceTool(current, "saved-read", replacement) }
+        : current);
+    };
+  }, [reader, openTool]);
   const renameTab = useCallback((id: string, title: string) => {
     setState((current) => {
       if (!current.tabs.some((tab) => tab.id === id && tab.title !== title)) return current;

@@ -1,11 +1,11 @@
 import {
-  ChatErrorNotice,
   ClientShellLoading,
   ConversationHero,
 } from "@legioncode/client-ui";
 import type { AppServerClient, LocalTurnConfigurationOptions } from "@legioncode/sdk";
 import type { AppServerInitializeResponse, LocalWorkspaceGrant } from "@repo/platform-protocol";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { FolderOpen } from "lucide-react";
 
 type BootstrapClient = AppServerClient;
 
@@ -167,54 +167,49 @@ export function useDesktopWorkspaceBootstrap(options: BootstrapOptions) {
 
 export function DesktopWorkspaceBootstrapHero({
   workspace,
+  pendingProjectName,
   state,
   threadLoadState,
-  threadError,
-  onRetryThreads,
   onChoose,
-  onRetry,
   onRetryRetainedSelection,
   canRetry,
   showProjectChip = true,
   children,
 }: {
   workspace: LocalWorkspaceGrant | null;
+  pendingProjectName?: string | null;
   state: DesktopWorkspaceBootstrapState;
   threadLoadState: "loading" | "ready" | "error";
-  threadError: string | null;
-  onRetryThreads: () => void;
   onChoose: () => void;
-  onRetry: () => void;
   onRetryRetainedSelection?: () => void;
   canRetry: boolean;
   showProjectChip?: boolean;
   children?: ReactNode;
 }) {
+  if (pendingProjectName && state.status === "ready") {
+    if (!canRetry) return <BootstrapLoading label="Checking project access" />;
+    return (
+      <section className="m-auto flex max-w-md flex-col items-center px-6 py-8 text-center" aria-live="polite">
+        <FolderOpen size={30} strokeWidth={1.5} className="mb-4 text-zinc-400" aria-hidden="true" />
+        <h1 className="text-lg font-medium tracking-tight [overflow-wrap:anywhere]">
+          {onRetryRetainedSelection ? "Check access to" : "Reconnect"} {pendingProjectName}
+        </h1>
+        <p className="mt-2 text-sm text-zinc-400">
+          {onRetryRetainedSelection ? "LegionCode couldn’t verify project access." :
+            "Choose the original project folder to continue with your saved chats."}
+        </p>
+        <button type="button" onClick={onRetryRetainedSelection ?? onChoose}
+          className="mt-5 rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 hover:bg-white">
+          {onRetryRetainedSelection ? "Retry" : "Choose folder"}
+        </button>
+      </section>
+    );
+  }
   return (
     <div className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
     <ConversationHero projectName={workspace?.displayName} onProjectClick={onChoose} showProjectChip={showProjectChip}>
       {state.status === "connecting" || state.status === "loading" ? (
         <BootstrapLoading label={state.status === "connecting" ? "Connecting Desktop" : "Restoring workspace access"} />
-      ) : state.status === "error" ? (
-        <ChatErrorNotice
-          message={state.message}
-          remediation="Try loading the saved workspace again."
-          actionLabel="Retry"
-          onOpen={canRetry ? onRetry : undefined}
-        />
-      ) : onRetryRetainedSelection ? (
-        <ChatErrorNotice
-          message="Project access could not be confirmed."
-          actionLabel="Retry"
-          onOpen={canRetry ? onRetryRetainedSelection : undefined}
-        />
-      ) : workspace?.readiness === "ready" && (threadError || threadLoadState === "error") ? (
-        <ChatErrorNotice
-          message={threadError ?? "The local task list could not be loaded."}
-          remediation={threadError ? "Select an existing task or use New task to try again." : "Try loading the project's tasks again."}
-          actionLabel="Retry"
-          onOpen={!threadError && canRetry ? onRetryThreads : undefined}
-        />
       ) : workspace?.readiness === "ready" && threadLoadState === "loading" ? (
         <BootstrapLoading label="Loading conversation" />
       ) : null}

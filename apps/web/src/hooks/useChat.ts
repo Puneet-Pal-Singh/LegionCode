@@ -76,6 +76,7 @@ export function useChat(
   isSessionPersistenceReady = true,
   onRunIdChange?: (runId: string) => void,
   workspaceContext?: HostedSessionWorkspaceContext | null,
+  turnSignal?: string,
 ): UseChatResult {
   const [transcriptState, setTranscriptState] = useState<{
     sessionId: string;
@@ -124,26 +125,22 @@ export function useChat(
     onServerProjectionAvailable,
     onRunIdChange,
     workspaceContext,
+    turnSignal,
   );
 
   const messages = useMemo(() => {
-    const verifiedIds = new Set(verifiedMessages.map((message) => message.id));
-    return [
-      ...verifiedMessages,
-      ...(optimisticUserMessage && !verifiedIds.has(optimisticUserMessage.id)
-        ? [optimisticUserMessage]
-        : []),
-    ];
+    if (!optimisticUserMessage || verifiedMessages.some((message) => message.id === optimisticUserMessage.id)) {
+      return verifiedMessages;
+    }
+    return [...verifiedMessages, optimisticUserMessage];
   }, [optimisticUserMessage, verifiedMessages]);
-  const restoredUserMessageIds = useMemo(
-    () =>
-      new Set(
-        verifiedMessages
-          .filter((message) => message.role === "user")
-          .map((message) => message.id),
-      ),
-    [verifiedMessages],
-  );
+  const restoredUserMessageIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of verifiedMessages) {
+      if (message.role === "user") ids.add(message.id);
+    }
+    return ids;
+  }, [verifiedMessages]);
 
 
   // Handle message hydration

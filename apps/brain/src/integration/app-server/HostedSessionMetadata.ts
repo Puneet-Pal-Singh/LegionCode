@@ -1,5 +1,7 @@
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
-import { SessionReadReceiptError, type SessionRecord } from "@repo/persistence";
+import { ReviewedHandoffResponse, SidebarPreferencesSchema } from "@legioncode/app-server/protocol";
+import { withSharedPersistenceClient } from "../../services/sessions/TranscriptPersistenceFactory";
+import { PostgresReviewedHandoffs, PostgresSidebarPreferences, SessionReadReceiptError, type SessionRecord } from "@repo/persistence";
 import type { HostedSessionWorkspaceContextRequest } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
 import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
@@ -7,6 +9,7 @@ import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
 import { withSessionReadReceiptRepository } from "../../services/sessions/SessionReadReceiptPersistenceFactory";
 import { withWorkspaceRepository } from "../../services/workspaces/WorkspacePersistenceFactory";
 import { readPersistedThreadTitleScope, ThreadTitleService } from "../../services/thread-titles";
+import { chatEnvironmentNames } from "../../services/workspaces/CloudEnvironments";
 import { createPersistedSession } from "./HostedSessionCreation";
 
 /** Bound only to a cookie-verified principal by the hosted controller. */
@@ -23,9 +26,32 @@ export function composeHostedSessionMetadata(
     return { session: await withReadState(session) };
   };
   return {
-    list: () => unavailableOnFailure(async () => {
+    reviewedHandoffs: params => unavailableOnFailure(async () => {
+      if (params.owner !== userId) throw new AppServerOperationError(403, "forbidden", "Account changed. Refresh the page.");
+      const result = await withSharedPersistenceClient(env, client =>
+        new PostgresReviewedHandoffs(client).apply(userId, params.workspaceId, params));
+      switch (result.status) {
+        case "missing": throw new AppServerOperationError(404, "not_found", "Workspace unavailable.");
+        case "conflict": throw new AppServerOperationError(409, "conflict", "This copy already exists with different messages.");
+        case "full": throw new AppServerOperationError(409, "conflict", "Delete a saved copy before sharing another.");
+        case "ok": return ReviewedHandoffResponse.parse({ items: result.items });
+      }
+    }),
+    sidebar: ({ owner, update }) => unavailableOnFailure(async () => {
+      if (owner !== userId) throw new AppServerOperationError(403, "forbidden", "Account changed. Refresh the page.");
+      return withSharedPersistenceClient(env, async client => {
+        const store = new PostgresSidebarPreferences(client);
+        if (update && await store.save(userId, update.revision, update.preferences)) {
+          return { conflict: false, revision: update.revision + 1, preferences: update.preferences };
+        }
+        const saved = await store.read(userId);
+        return { conflict: !!update, revision: saved?.revision ?? 0,
+          preferences: saved ? SidebarPreferencesSchema.parse(saved.preferences) : { sections: [], placements: [] } };
+      });
+    }),
+    list: (params) => unavailableOnFailure(async () => {
       const listed = await withTranscriptRepository(env, (repository) => repository.listSessions(userId));
-      return { ...listed, sessions: await attachReadStates(env, userId, listed.sessions) };
+      return { ...listed, sessions: await attachReadStates(env, userId, listed.sessions, params?.includeActivity, params?.includeActivityContext) };
     }),
     listArchived: () => unavailableOnFailure(async () => {
       const sessions = await withTranscriptRepository(env, (repository) => repository.listArchivedSessions(userId));
@@ -56,10 +82,34 @@ export function composeHostedSessionMetadata(
         throw error;
       }
     }),
+    setActivityReview: (params) => unavailableOnFailure(async () => {
+      try {
+        const activityReview = await withSessionReadReceiptRepository(env, (repository) => {
+          if (!repository.setActivityReview) {
+            throw new AppServerOperationError(503, "server_unavailable", "Activity review is unavailable");
+          }
+          return repository.setActivityReview({
+            ...params,
+            viewerId: userId,
+            settledAt: new Date().toISOString(),
+          });
+        });
+        return { sessionId: params.sessionId, activityReview };
+      } catch (error) {
+        if (error instanceof SessionReadReceiptError) {
+          throw new AppServerOperationError(
+            error.code === "session_not_found" ? 404 : 409,
+            error.code === "session_not_found" ? "not_found" : "conflict",
+            error.message,
+          );
+        }
+        throw error;
+      }
+    }),
     create: (params) => unavailableOnFailure(async () => {
       if (params.workspaceId !== undefined) {
         const authorized = await withWorkspaceRepository(env, async (repository) =>
-          (await repository.listWorkspaces(userId)).some(({ workspace }) => workspace.id === params.workspaceId && workspace.status === "active"),
+          (await repository.listWorkspaces(userId, params.workspaceId)).some(({ workspace }) => workspace.id === params.workspaceId && workspace.status === "active"),
         );
         if (!authorized) throw new AppServerOperationError(404, "not_found", "Workspace not found");
       }
@@ -90,27 +140,30 @@ async function readWorkspaceContext(
   userId: string,
   params: HostedSessionWorkspaceContextRequest,
 ) {
-  const session = await withTranscriptRepository(env, async (repository) => {
-    const active = (await repository.listSessions(userId)).sessions.find(
+  type ContextSession = Pick<SessionRecord, "id" | "userId" | "threadId" | "workspaceId" | "repository" | "activeRunId" | "latestRunId">;
+  const session = await withTranscriptRepository<ContextSession | null>(env, async (repository) => {
+    // A specific run already identifies the desired context. Only implicit
+    // restores need to derive the latest admission from lifecycle history.
+    if (params.runId) return repository.findSessionScope(userId, { sessionId: params.sessionId, includeArchived: true });
+    const active = (await repository.listSessions(userId, params.sessionId)).sessions.find(
       (candidate) => candidate.id === params.sessionId,
     );
     if (active) return active;
-    return (await repository.listArchivedSessions(userId)).find(
+    return (await repository.listArchivedSessions(userId, params.sessionId)).find(
       (candidate) => candidate.id === params.sessionId,
     ) ?? null;
   });
-  if (!session || session.userId !== userId) {
+  if (!session || session.id !== params.sessionId || session.userId !== userId) {
     throw new AppServerOperationError(404, "not_found", "Session not found");
   }
 
-  const run = await withRunRepository(env, async (repository) => {
-    const runIds = params.runId
-      ? [params.runId]
-      : [...new Set([session.activeRunId, session.latestRunId].filter((id): id is string => Boolean(id)))];
+  const runIds = params.runId
+    ? [params.runId]
+    : [...new Set([session.activeRunId, session.latestRunId].filter((id): id is string => Boolean(id)))];
+  const run = !runIds.length ? null : await withRunRepository(env, async (repository) => {
     for (const runId of runIds) {
       const candidate = await repository.getRun(runId, userId);
       if (candidate) return candidate;
-      if (params.runId) break;
     }
     return null;
   });
@@ -123,8 +176,9 @@ async function readWorkspaceContext(
   }
 
   const workspaceId = run?.workspaceId ?? session.workspaceId;
-  const workspaces = await withWorkspaceRepository(env, (repository) =>
-    repository.listWorkspaces(userId),
+  // Only unbound legacy sessions need a repository-name search across workspaces.
+  const workspaces = !workspaceId && !session.repository ? [] : await withWorkspaceRepository(env, (repository) =>
+    repository.listWorkspaces(userId, workspaceId ?? undefined),
   );
   const boundWorkspace = workspaceId
     ? workspaces.find(({ workspace }) => workspace.id === workspaceId && workspace.userId === userId)
@@ -159,16 +213,29 @@ async function attachReadStates(
   env: Env,
   userId: string,
   sessions: SessionRecord[],
+  includeActivity = false,
+  includeActivityContext = false,
 ): Promise<SessionRecord[]> {
-  const states = await withSessionReadReceiptRepository(env, (repository) =>
-    repository.listReadStates(userId, sessions.map(({ id }) => id)),
-  );
+  if (sessions.length === 0) return sessions;
+  const ids = sessions.map(({ id }) => id);
+  const [states, names] = await Promise.all([
+    withSessionReadReceiptRepository(env, repository => repository.listReadStates(userId, ids, { includeActivity })),
+    includeActivity && includeActivityContext ? chatEnvironmentNames(env, userId, ids) : undefined,
+  ]);
   const bySession = new Map(states.map((state) => [state.sessionId, state]));
-  return sessions.map((session) => {
+  return sessions.map(({ waitingForInputTurnId, activityContext, ...session }) => {
     const state = bySession.get(session.id);
     return {
       ...session,
+      ...(names && (activityContext || names.has(session.id)) ? {
+        activityContext: { ...activityContext, environmentName: names.get(session.id) },
+      } : {}),
       lastTerminalTurnId: state?.lastTerminalTurnId ?? null,
+      ...(includeActivity ? {
+        waitingForInputTurnId: waitingForInputTurnId ?? null,
+        lastTerminalTurn: state?.lastTerminalTurn ?? null,
+        activityReview: state?.activityReview ?? null,
+      } : {}),
       lastAcknowledgedTerminalTurnId: state?.lastAcknowledgedTerminalTurnId ?? null,
     };
   });

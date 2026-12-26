@@ -1,6 +1,6 @@
 import type { CoreTool } from "ai";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
-import type { ChatRunMode, LocalTurnConfigurationOptions } from "@repo/platform-protocol";
+import type { ChatRunMode, LocalTurnConfigurationOptions, ProtocolError } from "@repo/platform-protocol";
 import type {
   RuntimeGitSnapshotPort,
   RuntimeTurnArtifactPort,
@@ -28,7 +28,8 @@ export type LocalQuiescentWorker = WorkerProtocolPort &
   Required<Pick<WorkerProtocolPort, "awaitQuiescence">>;
 
 export interface LocalCapturedDelegation {
-  readonly remember: (file: { path: string; content: string; bytes: number }) => void;
+  readonly remember: (input: Parameters<import("./NativeFilesystemBridge.js").NativeFilesystemBridge["readWindow"]>[0],
+    window: Awaited<ReturnType<import("./NativeFilesystemBridge.js").NativeFilesystemBridge["readWindow"]>>) => void;
   readonly execute: WorkerProtocolPort["executeTool"];
 }
 
@@ -43,6 +44,7 @@ export interface LocalCapturedExecutionPorts {
   readonly gitSnapshots: RuntimeGitSnapshotPort;
   readonly turnArtifacts: RuntimeTurnArtifactPort;
   readonly mutationLease: LocalMutationLease;
+  readonly mcpCatalogFailure?: ProtocolError;
   readonly availableToolIds: readonly string[];
   readonly backendCapabilities: readonly ToolBackendCapability[];
   /** Canonical registry-produced definitions after backend capability filtering. */

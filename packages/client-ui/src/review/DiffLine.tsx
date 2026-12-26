@@ -61,6 +61,7 @@ const DiffLine = memo(
         role={onClick ? "button" : undefined}
         tabIndex={onClick ? 0 : undefined}
         aria-pressed={onClick ? isSelected : undefined}
+        data-lc-diff={line.type}
         style={CODE_TYPOGRAPHY_STYLE}
         className={`group relative flex min-w-full border-l-2 text-left font-mono transition-colors ${
           wrap ? "w-full" : "w-max"

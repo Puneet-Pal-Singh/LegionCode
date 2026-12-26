@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createChatImageAttachment,
+  hasUnknownFileType,
   validateNextImageAttachment,
   type ChatImageAttachment,
 } from "./chatImageAttachments.js";
@@ -12,6 +13,9 @@ interface DraftCell {
   readonly detached: Map<string, ChatImageAttachment>;
   error: string | null;
   dragging: boolean;
+  revision: number;
+  pending: number;
+  tail: Promise<void>;
 }
 interface DraftOwner {
   active: boolean;
@@ -31,7 +35,7 @@ export function useChatImageAttachmentDraft(
   let selected = owner.cells.get(key);
   if (!selected) {
     selected = { attachments: owner.cells.size === 0 ? initialAttachments : [],
-      detached: new Map(), error: null, dragging: false };
+      detached: new Map(), error: null, dragging: false, revision: 0, pending: 0, tail: Promise.resolve() };
     owner.cells.set(key, selected);
   }
   const cell = selected;
@@ -59,10 +63,8 @@ export function useChatImageAttachmentDraft(
     publish();
   }, [cell, isActive, publish]);
 
-  const addFiles = useCallback(
-    async (files: File[], source: AttachmentSource) => {
-      const generation = owner.generation;
-      const acceptsDelivery = () => isActive() && owner.generation === generation;
+  const readBatch = useCallback(
+    async (files: File[], source: AttachmentSource, acceptsDelivery: () => boolean) => {
       let firstError: string | null = null;
       let added = false;
 
@@ -70,7 +72,7 @@ export function useChatImageAttachmentDraft(
         if (!acceptsDelivery()) return false;
         const validationError = validateNextImageAttachment({
           file,
-          existingAttachments: cell.attachments,
+          existingAttachments: [...cell.detached.values(), ...cell.attachments],
         });
         if (validationError) {
           firstError ??= validationError;
@@ -82,15 +84,6 @@ export function useChatImageAttachmentDraft(
           if (!acceptsDelivery()) {
             URL.revokeObjectURL(attachment.previewUrl);
             return false;
-          }
-          const latestValidationError = validateNextImageAttachment({
-            file,
-            existingAttachments: cell.attachments,
-          });
-          if (latestValidationError) {
-            URL.revokeObjectURL(attachment.previewUrl);
-            firstError ??= latestValidationError;
-            continue;
           }
           replaceAttachments([...cell.attachments, attachment]);
           added = true;
@@ -110,16 +103,43 @@ export function useChatImageAttachmentDraft(
       }
       return added;
     },
-    [cell, owner, isActive, replaceAttachments, setError],
+    [cell, replaceAttachments, setError],
   );
+
+  // Serialize picker, paste and drop batches per draft. A fast second paste
+  // must not overtake the first file or land in the next message after Send.
+  const addFiles = useCallback((files: File[], source: AttachmentSource) => {
+    if (!isActive() || !files.length) return Promise.resolve(false);
+    const generation = owner.generation;
+    const revision = cell.revision;
+    const acceptsDelivery = () => isActive() && owner.generation === generation && cell.revision === revision;
+    cell.pending += 1;
+    publish();
+    const batch = cell.tail.then(() => readBatch(files, source, acceptsDelivery));
+    cell.tail = batch.then(() => undefined, () => undefined);
+    return batch.finally(() => {
+      cell.pending -= 1;
+      publish();
+    });
+  }, [cell, isActive, owner, publish, readBatch]);
 
   const remove = useCallback(
     (attachmentId: string) => {
       if (!isActive()) return;
+      // History can confirm a send while its original promise is still pending.
+      // A late rejection must not put that confirmed attachment back.
+      const submitted = cell.detached.get(attachmentId);
+      if (submitted) {
+        cell.detached.delete(attachmentId);
+        URL.revokeObjectURL(submitted.previewUrl);
+        publish();
+        return;
+      }
       const removed = cell.attachments.find(
         (attachment) => attachment.id === attachmentId,
       );
-      if (removed) URL.revokeObjectURL(removed.previewUrl);
+      if (!removed) return;
+      URL.revokeObjectURL(removed.previewUrl);
       replaceAttachments(
         cell.attachments.filter(
           (attachment) => attachment.id !== attachmentId,
@@ -127,11 +147,12 @@ export function useChatImageAttachmentDraft(
       );
       setError(null);
     },
-    [cell, isActive, replaceAttachments, setError],
+    [cell, isActive, publish, replaceAttachments, setError],
   );
 
   const clear = useCallback(() => {
     if (!isActive()) return;
+    cell.revision += 1;
     for (const attachment of cell.attachments) {
       URL.revokeObjectURL(attachment.previewUrl);
     }
@@ -144,7 +165,7 @@ export function useChatImageAttachmentDraft(
     const target = owner.cells.get(targetKey);
     if (target === cell) return true;
     if (owner.cells.get(key) !== cell || target &&
-        (target.attachments.length > 0 || target.detached.size > 0 || target.error !== null)) return false;
+        (target.pending > 0 || target.attachments.length > 0 || target.detached.size > 0 || target.error !== null)) return false;
     owner.cells.set(targetKey, cell);
     owner.cells.delete(key);
     publish();
@@ -152,7 +173,7 @@ export function useChatImageAttachmentDraft(
   }, [owner, cell, key, isActive, publish]);
 
   const detachForSubmit = useCallback(() => {
-    if (!isActive()) return [];
+    if (!isActive() || cell.pending) return [];
     const detached = cell.attachments;
     for (const attachment of detached) {
       cell.detached.set(attachment.id, attachment);
@@ -168,14 +189,14 @@ export function useChatImageAttachmentDraft(
         for (const attachment of detached) URL.revokeObjectURL(attachment.previewUrl);
         return;
       }
-      for (const attachment of detached) {
-        cell.detached.delete(attachment.id);
-      }
+      const pending = detached.filter((attachment) => cell.detached.delete(attachment.id));
+      if (!pending.length) return;
 
       if (accepted) {
-        for (const attachment of detached) {
+        for (const attachment of pending) {
           URL.revokeObjectURL(attachment.previewUrl);
         }
+        publish();
         return;
       }
 
@@ -183,21 +204,21 @@ export function useChatImageAttachmentDraft(
         cell.attachments.map((attachment) => attachment.id),
       );
       replaceAttachments([
-        ...detached.filter((attachment) => !currentIds.has(attachment.id)),
+        ...pending.filter((attachment) => !currentIds.has(attachment.id)),
         ...cell.attachments,
       ]);
     },
-    [cell, isActive, replaceAttachments, setError],
+    [cell, isActive, publish, replaceAttachments],
   );
 
   const handlePaste = useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      const files = Array.from(event.clipboardData.items)
-        .filter(
-          (item) => item.kind === "file" && item.type.startsWith("image/"),
-        )
+      const items = Array.from(event.clipboardData.items ?? [])
+        .filter((item) => item.kind === "file" && (hasUnknownFileType(item.type) || item.type.startsWith("image/")))
         .map((item) => item.getAsFile())
         .filter((file): file is File => file !== null);
+      const files = items.length ? items : Array.from(event.clipboardData.files ?? [])
+        .filter((file) => hasUnknownFileType(file.type) || file.type.startsWith("image/"));
       if (files.length === 0) return;
       event.preventDefault();
       void addFiles(files, "paste");
@@ -307,10 +328,13 @@ export function useChatImageAttachmentDraft(
   }, [owner, cell, isActive, setIsDraggingImages]);
   const reportError = setError;
 
+  const attachments = cell.attachments;
   return {
-    attachments: cell.attachments,
+    attachments,
     error: cell.error,
     isDraggingImages: cell.dragging,
+    isReading: cell.pending > 0,
+    canDetach: () => isActive() && cell.attachments === attachments && !cell.pending && !cell.detached.size,
     addFiles,
     remove,
     clear,

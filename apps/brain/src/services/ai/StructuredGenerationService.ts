@@ -95,8 +95,12 @@ export function buildStructuredGenerationUsage({
     completionTokens?: number;
   };
 }): LLMUsage {
-  const promptTokens = usage?.promptTokens ?? 0;
-  const completionTokens = usage?.completionTokens ?? 0;
+  const valid = (tokens: number | undefined): tokens is number =>
+    tokens !== undefined && Number.isSafeInteger(tokens) && tokens >= 0;
+  const input = usage?.promptTokens;
+  const output = usage?.completionTokens;
+  const promptTokens = valid(input) ? input : 0;
+  const completionTokens = valid(output) ? output : 0;
 
   return {
     provider: inferUsageProvider(provider, providerId, baseURL),
@@ -104,5 +108,7 @@ export function buildStructuredGenerationUsage({
     promptTokens,
     completionTokens,
     totalTokens: promptTokens + completionTokens,
+    measurementSource: valid(input) && valid(output) ? "provider" : "estimate",
+    ...(valid(input) !== valid(output) ? { reportedSide: valid(input) ? "input" : "output" } : {}),
   };
 }

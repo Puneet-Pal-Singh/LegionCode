@@ -42,6 +42,7 @@ export { artifactProvenanceMigration } from "./migrations/0024-artifact-provenan
 export { taskWorkspacesMigration } from "./migrations/0025-task-workspaces.js";
 export { sessionTitleVersionMigration } from "./migrations/0026-session-title-version.js";
 export { hookDefinitionsMigration } from "./migrations/0029-hook-definitions.js";
+export { hostedReviewedPublicationsMigration } from "./migrations/0055-hosted-reviewed-publications.js";
 export {
   runtimeEventInboxMigration,
   persistenceMigrations,
@@ -77,6 +78,16 @@ export type {
   ResolvedHarnessAdmissionSelection, HarnessAdmissionCredentialMetadata,
 } from "./harness/PostgresHarnessControlPlaneRepository.js";
 export { PostgresTurnAdmissionRepository, TurnAdmissionConflictError } from "./turn-admissions/PostgresTurnAdmissionRepository.js";
+export {
+  HostedReviewedPublicationLocatorSchema,
+  HostedReviewedPublicationRecordSchema,
+  HostedReviewedPublicationScopeSchema,
+  PostgresHostedReviewedPublicationRepository,
+  type HostedReviewedPublicationLocator,
+  type HostedReviewedPublicationRecord,
+  type HostedReviewedPublicationScope,
+  type HostedReviewedPublicationSessionRecord,
+} from "./hosted-publications/PostgresHostedReviewedPublicationRepository.js";
 export {
   NativeProviderBindingScopeSchema,
   NativeProviderBindingSchema,
@@ -114,11 +125,13 @@ export { InMemoryEventRepository } from "./memory/InMemoryEventRepository.js";
 export { PostgresMemoryEventRepository } from "./memory/PostgresMemoryEventRepository.js";
 export { PostgresEventStore } from "./canonical-events/PostgresEventStore.js";
 export { PostgresLifecycleEventStore } from "./lifecycle-events/PostgresLifecycleEventStore.js";
+export { PostgresHarnessObservationRepository } from "./harness/PostgresHarnessObservationRepository.js";
+export type { HostedObservationOwner } from "./harness/PostgresHarnessObservationRepository.js";
 export {
   PostgresLifecycleApprovalGrantReader,
   type MatchingInChatApprovalGrantQuery,
 } from "./lifecycle-events/PostgresLifecycleApprovalGrantReader.js";
-export { MemoryEventStore, MemoryLifecycleEventStore } from "@repo/event-store";
+export { MemoryEventStore, MemoryLifecycleEventStore, withLiveLifecycleReads } from "@repo/event-store";
 export type {
   LifecycleEventStore,
   ReplayLifecycleEventsInput,
@@ -227,6 +240,7 @@ export {
 } from "./providers/index.js";
 export type {
   EncryptedOAuthToken,
+  AccountSignIn, ProviderIdentity, IdentityProvider,
   GitHubIdentitySessionInput,
   IdentitySessionRecord,
   IdentitySessionRepository,
@@ -400,11 +414,22 @@ export {
 } from "./schema/index.js";
 
 export { sessionReadReceiptsMigration } from "./migrations/0033-session-read-receipts.js";
+export { sessionActivityReviewMigration } from "./migrations/0053-session-activity-review.js";
 export { PostgresSessionReadReceiptRepository } from "./session-read-receipts/PostgresSessionReadReceiptRepository.js";
 export { SessionReadReceiptError } from "./session-read-receipts/types.js";
-export type { SessionReadState, SessionReadReceipt, SessionReadReceiptRepository } from "./session-read-receipts/types.js";
+export type {
+  SessionActivityReview,
+  SessionReadState,
+  SessionReadStateOptions,
+  SessionReadReceipt,
+  SessionReadReceiptRepository,
+  SessionTerminalTurn,
+  SetSessionActivityReviewInput,
+} from "./session-read-receipts/types.js";
 
 export { PostgresCredentialDefaultFence } from "./providers/PostgresCredentialDefaultFence.js";
 export type { CredentialDefaultScope, CredentialDefaultWriteResult } from "./providers/PostgresCredentialDefaultFence.js";
 export { providerCredentialDefaultEpochs } from "./schema/credential-default-epochs.js";
 export { providerConnectionCustodyMigration } from "./migrations/0037-provider-connection-custody.js";
+export { PostgresReviewedHandoffs } from "./identity/PostgresReviewedHandoffs.js";
+export { PostgresSidebarPreferences } from "./identity/PostgresSidebarPreferences.js";

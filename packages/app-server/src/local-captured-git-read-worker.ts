@@ -1,4 +1,5 @@
 import type { DefaultGitService, GitStatusEntry } from "@repo/git-service";
+import { GitServiceError } from "@repo/git-service/errors";
 import { buildGitStatusResponse } from "@repo/shared-types";
 import {
   TurnAdmissionSchema,
@@ -10,7 +11,7 @@ import type {
   WorkerProtocolPort,
   WorkerToolResult,
 } from "@repo/runtime-kernel";
-import { RuntimeWorkspaceScope } from "@legioncode/execution-engine/runtime/engine/RuntimeWorkspaceScope";
+import { RuntimeWorkspaceScope, RuntimeWorkspaceScopeError } from "@legioncode/execution-engine/runtime/engine/RuntimeWorkspaceScope";
 import {
   GIT_DIFF_TOOL_INPUT_SCHEMA,
   GIT_STATUS_TOOL_INPUT_SCHEMA,
@@ -43,7 +44,7 @@ export class LocalCapturedGitReadWorker implements WorkerProtocolPort {
 
   executeTool(input: ExecutionInput): Promise<WorkerToolResult> {
     if (this.pending.size >= 4)
-      return Promise.resolve(failure("Local Git reads are busy"));
+      return Promise.resolve(failure("worker_unavailable", "Local Git reads are busy"));
     let captured: ExecutionInput;
     try {
       captured = {
@@ -52,16 +53,24 @@ export class LocalCapturedGitReadWorker implements WorkerProtocolPort {
         toolCall: ToolCallItemContentSchema.parse(input.toolCall),
       };
     } catch {
-      return Promise.resolve(failure("Invalid local Git read"));
+      return Promise.resolve(failure("validation_failed", "Invalid local Git read"));
     }
     // Custody precedes every asynchronous binding or process collaborator.
     const operation = Promise.resolve()
       .then(() => this.read(captured))
-      .catch(() =>
-        failure(
-          "Local Git read failed; its original resource owner retains any uncertain cleanup",
-        ),
-      );
+      .catch((error: unknown) => {
+        if (captured.signal?.aborted || this.options.binding.signal.aborted)
+          return { kind: "cancelled" as const, reason: "Local Git read interrupted" };
+        if (error instanceof RuntimeWorkspaceScopeError)
+          return failure(error.code === "workspace_escape_denied" ? "path_denied" : "validation_failed", "Invalid Git path");
+        if (error instanceof GitServiceError) {
+          if (error.code === "invalid_git_input")
+            return failure("validation_failed", "Invalid Git read");
+          if (error.code === "git_command_failed" || error.code === "malformed_status_output" || error.code === "unsupported_status_record")
+            return readFailure(error.context.truncated === true);
+        }
+        return failure("internal_error", "Local Git read authority or process closure could not be verified");
+      });
     this.pending.add(operation);
     void operation.then(() => this.pending.delete(operation));
     return operation;
@@ -118,11 +127,12 @@ export class LocalCapturedGitReadWorker implements WorkerProtocolPort {
     };
     const name = input.toolCall.toolName;
     if (name !== "git_status" && name !== "git_diff")
-      throw new Error("Tool is outside the local Git read capability");
+      return failure("tool_unavailable_in_backend", "Tool is outside the local Git read capability");
     const parsed =
       name === "git_status"
-        ? GIT_STATUS_TOOL_INPUT_SCHEMA.parse(input.toolCall.input)
-        : GIT_DIFF_TOOL_INPUT_SCHEMA.parse(input.toolCall.input);
+        ? GIT_STATUS_TOOL_INPUT_SCHEMA.safeParse(input.toolCall.input)
+        : GIT_DIFF_TOOL_INPUT_SCHEMA.safeParse(input.toolCall.input);
+    if (!parsed.success) return failure("validation_failed", "Invalid local Git input");
     const normalized = new RuntimeWorkspaceScope({
       workspaceId: run.workspaceId,
       threadId: run.threadId,
@@ -130,20 +140,22 @@ export class LocalCapturedGitReadWorker implements WorkerProtocolPort {
       turnId: turn.id,
       runAttemptId,
       root: binding.filesystemRoot,
-    }).normalizeToolInput(parsed);
+    }).normalizeToolInput(parsed.data);
     const path = typeof normalized.path === "string" ? normalized.path : ".";
     if (isReservedNativeWorkspacePath(path))
-      throw new Error("Reserved workspace paths cannot be read through Git");
+      return failure("path_denied", "Reserved workspace paths cannot be read through Git");
     await check();
     const status = await this.options.git.getStatus({
       workspaceRoot: binding.filesystemRoot,
       runId: run.id,
+      // Limit the original status read, too. A full inventory can overflow
+      // the native output budget before this adapter can select one path.
+      ...(name === "git_diff" && path !== "." ? { path } : {}),
     });
     await check();
     const entries = status.entries.filter(publicEntry);
-    if (entries.length > MAX_FILES)
-      throw new Error("Local Git read exceeds its file bound");
     if (name === "git_status") {
+      if (entries.length > MAX_FILES) return readFailure(true);
       const result = buildGitStatusResponse(
         { branch: status.branch, entries },
         null,
@@ -170,12 +182,13 @@ export class LocalCapturedGitReadWorker implements WorkerProtocolPort {
       ),
     ];
     if (paths.length > MAX_FILES)
-      throw new Error("Local Git diff exceeds its file bound");
+      return readFailure(true);
     // Explicit observed paths exclude the native reader's reserved namespace.
     // Empty here means no matching observed change, not an unrestricted pathspec.
     const patch = paths.length
       ? (
           await this.options.git.getDiff({
+            context: "compact",
             workspace: {
               runId: run.id,
               filesystemRoot: binding.filesystemRoot,
@@ -209,16 +222,35 @@ function output(
 ): WorkerToolResult {
   const value = { content, metadata };
   if (appServerJsonByteLength(value) > MAX_BYTES)
-    throw new Error("Local Git output exceeds its byte bound");
+    return readFailure(true);
   return { kind: "completed", output: value };
 }
 
-function failure(message: string): WorkerToolResult {
+function readFailure(oversized: boolean): WorkerToolResult {
   return {
     kind: "failed",
-    disposition: "terminal",
+    disposition: "recoverable",
     failure: {
-      code: "policy_denied",
+      code: "command_failed",
+      message: oversized
+        ? "Git output is too large. Request a single changed file or read a smaller range."
+        : "Git could not complete this read.",
+      details: { reason: oversized ? "git_output_too_large" : "git_read_failed" },
+      retryable: false,
+      correlationId: null,
+    },
+  };
+}
+
+function failure(
+  code: "worker_unavailable" | "validation_failed" | "path_denied" | "tool_unavailable_in_backend" | "internal_error",
+  message: string,
+): WorkerToolResult {
+  return {
+    kind: "failed",
+    disposition: code === "internal_error" ? "terminal" : "recoverable",
+    failure: {
+      code,
       message,
       details: null,
       retryable: false,

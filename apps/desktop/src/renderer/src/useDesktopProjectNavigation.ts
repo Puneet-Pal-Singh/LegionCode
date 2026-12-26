@@ -1,5 +1,6 @@
 import type { AppServerClient } from "@legioncode/sdk";
-import type { LocalWorkspaceProjectsResponse, ThreadId, WorkspaceId } from "@repo/platform-protocol";
+import { samePollSnapshot } from "./samePollSnapshot";
+import type { LocalWorkspaceProjectsResponse, Thread, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 export type DesktopProjectIntent = {
@@ -24,10 +25,11 @@ export function useDesktopProjectNavigation(input: {
   const refresh = useCallback(async (quiet = false): Promise<void> => {
     if (!input.client || !input.enabled) return;
     const id = ++request.current;
+    if (!quiet) setStatus(current => current === "error" ? "loading" : current);
     try {
       const result = await input.client.listLocalWorkspaceProjects();
       if (id !== request.current || context.current.client !== input.client || !context.current.enabled) return;
-      setNavigation(result);
+      setNavigation((current) => samePollSnapshot(current, result) ? current : result);
       setStatus("ready");
     } catch {
       if (id !== request.current || context.current.client !== input.client || !context.current.enabled) return;
@@ -47,15 +49,26 @@ export function useDesktopProjectNavigation(input: {
   useEffect(() => {
     if (!hasWorkingChats) return;
     let active = true;
-    let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      timer = setTimeout(async () => {
-        await refresh(true);
-        if (active) schedule();
-      }, 2000);
+    let refreshing = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      if (!active || refreshing || document.hidden) return;
+      refreshing = true;
+      await refresh(true);
+      refreshing = false;
+      if (active && !document.hidden) timer = setTimeout(poll, 2000);
     };
-    schedule();
-    return () => { active = false; clearTimeout(timer); };
+    const onVisibilityChange = () => {
+      clearTimeout(timer);
+      if (!document.hidden) void poll();
+    };
+    if (!document.hidden) timer = setTimeout(poll, 2000);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [hasWorkingChats, refresh]);
 
   const capture = useCallback((next: DesktopProjectIntent) => {
@@ -69,5 +82,17 @@ export function useDesktopProjectNavigation(input: {
     setIntent(null);
   }, []);
 
-  return { navigation, status, refresh, intent, currentIntent, capture, clear };
+  // Apply only the receipt. A bulk review must not replay every project after each chat.
+  const applyReview = useCallback((updated: Thread) => {
+    if (context.current.client !== input.client || !context.current.enabled) return;
+    request.current += 1;
+    setNavigation(current => current && ({
+      ...current,
+      threads: current.threads.map(thread => thread.id === updated.id && thread.workspaceId === updated.workspaceId
+        ? { ...thread, activityReview: updated.activityReview }
+        : thread),
+    }));
+  }, [input.client]);
+
+  return { navigation, status, refresh, applyReview, intent, currentIntent, capture, clear };
 }

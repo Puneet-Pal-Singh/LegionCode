@@ -1,7 +1,10 @@
 export { LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema, type LocalSubagentLifecycleEventsParams, type LocalSubagentLifecycleEventChunkParams } from "./local-subagent-graph-schema.js";
 import { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, LocalSubagentLifecycleEventsParamsSchema, LocalSubagentLifecycleEventChunkParamsSchema } from "./local-subagent-graph-schema.js";
 export { LocalSubagentGraphParamsSchema, LocalSubagentGraphResultSchema, LocalSubagentRequestsParamsSchema, LocalSubagentRequestsResultSchema, type LocalSubagentGraphParams, type LocalSubagentGraphResult, type LocalSubagentRequestsParams, type LocalSubagentRequestsResult } from "./local-subagent-graph-schema.js";
-import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
+import { CloudInspectionSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
+import { LocalSkillsParamsSchema, LocalSkillsResultSchema } from "./skills/contract.js";
+export { LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult } from "./skills/contract.js";
+import { HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema, HarnessSetupRequestSchema, HarnessSetupResponseSchema, HarnessStatusRequestSchema, HarnessStatusResponseSchema, HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessGenerateRequestSchema, HarnessGenerateResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectionResponseSchema, HarnessSelectRequestSchema } from "@repo/platform-protocol";
 import { HarnessOpenCodeGoQuotaRequestSchema, HarnessOpenCodeGoQuotaResponseSchema } from "@repo/platform-protocol";
 import { BYOKPreferenceSchema, BYOKPreferencesUpdateRequestSchema, BYOKResolutionSchema, BYOKResolveRequestSchema } from "@repo/shared-types";
 import { BYOKCredentialSchema, BYOKCredentialConnectRequestSchema, BYOKCredentialUpdateRequestSchema, BYOKCredentialValidateRequestSchema, BYOKCredentialValidateResponseSchema } from "@repo/shared-types";
@@ -12,6 +15,7 @@ import {
   HostedSessionWorkspaceContextRequestSchema, HostedSessionWorkspaceContextSchema,
   HostedSessionPullRequestsResponseSchema,
   HostedSessionReadReceiptRequestSchema, HostedSessionReadReceiptSchema,
+  HostedSessionActivityReviewRequestSchema, HostedSessionActivityReviewResponseSchema,
   HostedSessionsResponseSchema, HostedArchivedSessionsResponseSchema, HostedSessionResponseSchema,
   RepositoryBranchesRequestSchema, RepositoryBranchesResponseSchema,
   RepositoryContentsRequestSchema, RepositoryContentsResultSchema,
@@ -58,10 +62,16 @@ import {
   GetTurnDiffResponseSchema,
   CommitTurnArtifactRequestSchema,
   CommitTurnArtifactResponseSchema,
+  ReadTurnArtifactCommitRequestSchema,
+  ReadTurnArtifactCommitResponseSchema,
   SubmitLifecycleApprovalRequestSchema,
+  SubmitUserInputResponseRequestSchema,
+  TurnPermissionsParamsSchema,
   CompactTurnRequestSchema,
+  TurnPermissionsResultSchema,
   CompactTurnResponseSchema,
   LifecycleEventSchema,
+  type LifecycleEvent,
   InterruptTurnRequestSchema,
   InterruptTurnResponseSchema,
   EnqueueThreadInputCommandSchema,
@@ -90,12 +100,147 @@ import {
   PromptArtifactReviewSourceSchema,
 } from "@repo/shared-types";
 import { z } from "zod";
+import { ReviewedHandoffRequest, ReviewedHandoffResponse } from "./reviewed-handoffs.js";
+export { ReviewedHandoffResponse, reviewedHandoffMessagesSchema, type ReviewedHandoffSnapshot, type ReviewedHandoffResult } from "./reviewed-handoffs.js";
 
+
+const SectionName = z.string().trim().min(1).max(64).regex(/^[^\x00-\x1f\x7f]+$/u);
+export const SidebarPreferencesSchema = z.object({
+  sections: z.array(SectionName).max(64),
+  sectionOrder: z.array(z.string().max(72)).max(68).optional(),
+  placements: z.array(z.object({
+    key: z.string().max(200).regex(/^(?:chat:[0-9a-f-]{36}|project:[a-z0-9_.-]+\/[a-z0-9_.-]+)$/u),
+    section: SectionName.nullable(),
+    position: z.number().int().nonnegative().max(1_000_000).optional(),
+    pinned: z.boolean().optional(),
+  }).strict()).max(1000),
+}).strict().refine(({ sections, sectionOrder, placements }) =>
+  (!sectionOrder || (new Set(sectionOrder).size === sectionOrder.length &&
+    sectionOrder.every(id => ["pinned", "projects", "recents", "archived"].includes(id) ||
+      (id.startsWith("section:") && sections.includes(id.slice(8)))))) &&
+  new Set(sections.map(name => name.toLowerCase())).size === sections.length &&
+  new Set(placements.map(item => item.key)).size === placements.length &&
+  placements.every(item => item.section === null || sections.includes(item.section)));
+export type SidebarPreferences = z.infer<typeof SidebarPreferencesSchema>;
+const SidebarRequest = z.object({
+  owner: z.string().uuid(),
+  update: z.object({ revision: z.number().int().nonnegative(), preferences: SidebarPreferencesSchema }).strict().optional(),
+}).strict();
+const SidebarResponse = z.object({
+  conflict: z.boolean(), revision: z.number().int().nonnegative(), preferences: SidebarPreferencesSchema,
+}).strict();
+export type SidebarResult = z.infer<typeof SidebarResponse>;
 
 const GitRequestContextSchema = z.object({
   runId: z.string().min(1),
   sessionId: z.string().min(1).optional(),
 }).strict();
+
+const HostedArtifactIdSchema = z.string().regex(/^art_[a-f0-9]{64}$/u);
+const HostedArtifactDigestSchema = z.string().regex(/^[a-f0-9]{64}$/u);
+const HostedSavedCommitApprovalLineSchema = z.string().min(1).max(512)
+  .refine((value) => value === value.trim() && !/[\x00-\x1f\x7f<>]/u.test(value));
+export const HostedSavedCommitTargetRequestSchema = z.object({
+  sessionId: z.string().min(1).max(160),
+  turnId: TurnIdSchema,
+  artifactSha256: HostedArtifactDigestSchema,
+}).strict();
+export const HostedSavedCommitRecoveryRequestSchema = HostedSavedCommitTargetRequestSchema.extend({
+  artifactId: HostedArtifactIdSchema,
+}).strict();
+export const HostedSavedCommitRequestSchema = HostedSavedCommitRecoveryRequestSchema.extend({
+  message: z.string().min(1).max(1024)
+    .refine((value) => value === value.trim() && !/[\x00-\x1f\x7f]/u.test(value)),
+  authorName: HostedSavedCommitApprovalLineSchema,
+  authorEmail: HostedSavedCommitApprovalLineSchema.refine((value) => /^[^\s@]+@[^\s@]+$/u.test(value)),
+}).strict();
+const HostedPublicationCommitShaSchema = z.string().regex(/^[a-f0-9]{40}(?![\s\S])/u);
+const HostedPublicationStageSchema = z.enum(["push", "pull_request"]);
+const HostedPublicationBranchSchema = z.string().regex(/^legioncode\/[a-f0-9]{32}(?![\s\S])/u);
+const HostedPublicationBaseSchema = z.object({
+  owner: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]{0,38}(?![\s\S])/u),
+  repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}(?![\s\S])/u),
+  branch: z.string().min(1).max(240),
+  sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/u),
+}).strict();
+export const HostedSavedDraftBodySchema = z.string().max(8192).refine((value) =>
+  !value.includes("\u0000") && new TextEncoder().encode(JSON.stringify(value)).byteLength <= 16 * 1024);
+const HostedSavedDraftSchema = z.object({
+  title: z.string().min(1).max(256).refine((value) => value === value.trim() && !/[\x00-\x1f\x7f]/u.test(value)),
+  body: HostedSavedDraftBodySchema,
+}).strict();
+const HostedSavedPublicationIdentityShape = {
+  commitSha: HostedPublicationCommitShaSchema,
+  base: HostedPublicationBaseSchema.extend({ sha: HostedPublicationCommitShaSchema }),
+};
+export const HostedSavedPublicationRequestSchema = HostedSavedCommitRequestSchema.extend({
+  action: z.enum(["publish", "lookup", "complete_draft"]),
+  ...HostedSavedPublicationIdentityShape,
+  draft: HostedSavedDraftSchema,
+}).strict();
+const HostedRecoveredSavedPublicationIdentitySchema = HostedSavedCommitRecoveryRequestSchema.extend(
+  HostedSavedPublicationIdentityShape,
+);
+export const HostedRecoveredSavedPublicationRequestSchema = z.discriminatedUnion("action", [
+  HostedRecoveredSavedPublicationIdentitySchema.extend({ action: z.literal("lookup") }).strict(),
+  HostedRecoveredSavedPublicationIdentitySchema.extend({ action: z.literal("publish"), draft: HostedSavedDraftSchema }).strict(),
+  HostedRecoveredSavedPublicationIdentitySchema.extend({ action: z.literal("complete_draft"), draft: HostedSavedDraftSchema }).strict(),
+]);
+export const HostedSavedPublicationResultSchema = z.discriminatedUnion("state", [
+  z.object({
+    state: z.literal("published"), commitSha: HostedPublicationCommitShaSchema, branch: HostedPublicationBranchSchema,
+    pullRequestNumber: z.number().int().positive().safe(),
+    baseChanged: z.boolean(),
+    pullRequestUrl: z.string().max(256).regex(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+\/pull\/[1-9][0-9]*(?![\s\S])/u),
+  }).strict(),
+  z.object({
+    state: z.literal("pushed"), commitSha: HostedPublicationCommitShaSchema, branch: HostedPublicationBranchSchema,
+    canCreateDraft: z.boolean(),
+  }).strict(),
+  z.object({ state: z.literal("collision"), stage: HostedPublicationStageSchema }).strict(),
+  z.object({ state: z.literal("indeterminate"), stage: HostedPublicationStageSchema }).strict(),
+  z.object({ state: z.literal("unavailable") }).strict(),
+]);
+export type HostedSavedPublicationRequest = z.infer<typeof HostedSavedPublicationRequestSchema>;
+export type HostedRecoveredSavedPublicationRequest = z.infer<typeof HostedRecoveredSavedPublicationRequestSchema>;
+export type HostedSavedPublicationResult = z.infer<typeof HostedSavedPublicationResultSchema>;
+
+const HostedSavedCommitBranchSchema = z.string().regex(/^task\/[A-Za-z0-9_.-]+$/u);
+export const HostedSavedCommitTargetSchema = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("unavailable") }).strict(),
+  HostedSavedCommitTargetRequestSchema.extend({
+    state: z.literal("available"),
+    artifactId: HostedArtifactIdSchema,
+    branch: HostedSavedCommitBranchSchema,
+    commitAvailable: z.boolean(),
+    publicationBase: HostedPublicationBaseSchema.optional(),
+  }).strict(),
+]);
+const HostedSavedCommitReceiptSchema = z.object({
+  state: z.literal("committed"),
+  commitSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
+  branch: HostedSavedCommitBranchSchema,
+}).strict();
+const HostedSavedCommitUnavailableSchema = z.object({ state: z.literal("unavailable") }).strict();
+export const HostedSavedCommitRecoveryResultSchema = z.discriminatedUnion("state", [
+  HostedSavedCommitReceiptSchema,
+  HostedSavedCommitUnavailableSchema,
+]);
+export const HostedSavedCommitResultSchema = z.discriminatedUnion("state", [
+  HostedSavedCommitReceiptSchema,
+  z.object({ state: z.literal("unchanged") }).strict(),
+  z.object({ state: z.literal("closed_before_ref") }).strict(),
+  z.object({ state: z.literal("pending") }).strict(),
+  z.object({ state: z.literal("reconciliation_required") }).strict(),
+  HostedSavedCommitUnavailableSchema,
+]);
+export type HostedSavedCommitTargetRequest = z.infer<typeof HostedSavedCommitTargetRequestSchema>;
+export type HostedSavedCommitRecoveryRequest = z.infer<typeof HostedSavedCommitRecoveryRequestSchema>;
+export type HostedSavedCommitRecoveryResult = z.infer<typeof HostedSavedCommitRecoveryResultSchema>;
+export type HostedSavedCommitRequest = z.infer<typeof HostedSavedCommitRequestSchema>;
+export type HostedSavedCommitTarget = z.infer<typeof HostedSavedCommitTargetSchema>;
+export type HostedSavedCommitResult = z.infer<typeof HostedSavedCommitResultSchema>;
+
 const GitFileStatusSchema = z.object({
   path: z.string(),
   status: z.enum(["modified", "added", "deleted", "renamed", "untracked"]),
@@ -114,6 +259,7 @@ const GitStatusResponseSchema = z.union([
     files: z.array(GitFileStatusSchema), ahead: z.number(), behind: z.number(),
     branch: z.string(), comparisonBase: z.string().optional(), comparisonSnapshot: z.string().uuid().optional(), comparisonTruncated: z.boolean().optional(),
     lineCountsPartial: z.literal(true).optional(), repoIdentity: z.string().nullable().optional(),
+    headSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable().optional(),
     commitIdentity: GitCommitIdentitySchema.nullable().optional(),
     hasStaged: z.boolean(), hasUnstaged: z.boolean(), gitAvailable: z.literal(true),
   }).strict(),
@@ -135,6 +281,7 @@ const GitMutationSuccessSchema = z.object({ success: z.literal(true) }).strict()
 const GitBranchResultSchema = z.object({ success: z.literal(true), branch: z.string() }).strict();
 const GitPushResultSchema = z.object({ success: z.literal(true), branch: z.string(), remote: z.string() }).strict();
 const GitPullRequestResultSchema = z.object({ success: z.literal(true), pullRequest: z.object({
+  draft: z.boolean().optional(),
   number: z.number(), title: z.string(), url: z.string(), state: z.enum(["open", "closed"]), head: z.string(), base: z.string(),
 }).strict() }).strict();
 const GitCommitRequestSchema = z.object({
@@ -228,6 +375,7 @@ export function assertLocalAppServerRequestBudget(request: AppServerRequest, ser
 export const LocalTurnStartParamsSchema = z.object({
   workspaceId: WorkspaceIdSchema,
   threadId: ThreadIdSchema,
+  queuedSource: RemoveThreadInputCommandSchema.pick({ threadId: true, itemId: true, expectedVersion: true }).optional(),
   clientRequestId: EventIdempotencyKeySchema,
   prompt: z.string().max(24_000),
   images: z.array(ThreadInputImageSchema).max(MAX_LOCAL_APP_SERVER_IMAGES).optional(),
@@ -235,11 +383,17 @@ export const LocalTurnStartParamsSchema = z.object({
   productMode: LocalTurnConfigurationSchema.shape.productMode.optional(),
   harnessSelection: HarnessAdmissionSelectionSchema.optional(),
   reasoningEffort: LocalTurnConfigurationSchema.shape.reasoningEffort,
+  contextAction: LocalTurnConfigurationSchema.shape.contextAction,
+  mcpTools: LocalTurnConfigurationSchema.shape.mcpTools,
   expectedSelection: z.object({
     providerId: ProviderIdSchema,
     modelId: ModelIdSchema,
   }).strict().optional(),
 }).strict().superRefine((value, context) => {
+  if (value.mcpTools !== undefined && value.mode !== "build") {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ["mcpTools"],
+      message: "MCP tools are available only in local Build mode." });
+  }
   if (value.reasoningEffort !== undefined && value.expectedSelection === undefined) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ["expectedSelection"],
       message: "Reasoning effort requires an explicit provider and model" });
@@ -362,6 +516,11 @@ export const CheckoutReadParamsSchema = z.object({
   runAttemptId: RunAttemptIdSchema,
   sessionId: z.string().min(1),
   path: z.string().min(1).max(4096),
+}).strict();
+export const InspectionParamsSchema = z.object({
+  sessionId: z.string().min(1).max(256),
+  runId: RunIdSchema.optional(),
+  operation: CloudInspectionSchema,
 }).strict();
 export const CheckoutListFilesParamsSchema = CheckoutReadParamsSchema.extend({
   offset: z.number().int().min(0).optional(),
@@ -553,7 +712,7 @@ const GitPushParamsSchema = GitRequestContextSchema.extend({
 const GitPullRequestParamsSchema = GitRequestContextSchema.extend({
   payload: z.object({
     owner: z.string().min(1), repo: z.string().min(1), title: z.string().min(1),
-    body: z.string().optional(), base: z.string().min(1).optional(),
+    body: z.string().optional(), base: z.string().min(1).optional(), draft: z.boolean().optional(),
   }).strict(),
 }).strict();
 
@@ -563,6 +722,7 @@ export const AppServerMethodSchema = z.enum([
   "harness/setup",
   "harness/status",
   "harness/models",
+  "harness/generate",
   "harness/selection/read",
   "harness/selection/select",
   "initialize",
@@ -570,6 +730,8 @@ export const AppServerMethodSchema = z.enum([
   "session/list",
   "session/create",
   "session/rename",
+  "sidebar/preferences",
+  "handoff/reviewed",
   "session/pin",
   "session/unpin",
   "session/archive",
@@ -577,6 +739,7 @@ export const AppServerMethodSchema = z.enum([
   "session/delete",
   "session/archived",
   "session/readReceipt",
+  "session/activityReview",
   "session/workspaceContext",
   "session/pullRequests",
   "turn/start",
@@ -602,10 +765,13 @@ export const AppServerMethodSchema = z.enum([
   "turn/lifecycleEventChunk",
   "turn/diff",
   "turn/approval",
+  "turn/userInput",
+  "turn/permissions",
   "turn/compact",
   "artifact/reviewLatest",
   "artifact/reviewByMessage",
   "artifact/diff",
+  "checkout/inspect",
   "checkout/listFiles",
   "checkout/readFile",
   "git/status",
@@ -614,6 +780,13 @@ export const AppServerMethodSchema = z.enum([
   "git/stage",
   "git/commit",
   "git/commitTurnArtifact",
+  "git/readTurnArtifactCommit",
+  "git/hostedSavedCommitTarget",
+  "git/commitHostedSavedArtifact",
+  "git/lookupHostedSavedCommit",
+  "git/publishHostedSavedArtifact",
+  "git/recoverHostedSavedCommit",
+  "git/publishRecoveredHostedSavedArtifact",
   "git/branch",
   "git/push",
   "git/pullRequest",
@@ -628,6 +801,7 @@ export const AppServerMethodSchema = z.enum([
   "repository/tree",
   "repository/contents",
   "workspace/listFiles",
+  "workspace/skills",
   "workspace/fileMentions",
   "media/readImage",
   "workspace/readFile",
@@ -678,6 +852,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("harness/setup"), params: HarnessSetupRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/status"), params: HarnessStatusRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/models"), params: HarnessModelsRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("harness/generate"), params: HarnessGenerateRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/selection/read"), params: HarnessSelectionReadRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("harness/selection/select"), params: HarnessSelectRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/configuration/read"), params: HostedWorkspaceConfigurationReadRequestSchema }).strict(),
@@ -688,9 +863,11 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("repository/branches"), params: RepositoryBranchesRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("repository/tree"), params: RepositoryTreeRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("repository/contents"), params: RepositoryContentsRequestSchema }).strict(),
-  z.object({ ...AppServerRequestShape, method: z.literal("session/list"), params: EmptyParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("session/list"), params: z.object({ includeActivity: z.boolean().optional(), includeActivityContext: z.boolean().optional() }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/create"), params: HostedSessionCreateRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/rename"), params: HostedSessionRenameRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("sidebar/preferences"), params: SidebarRequest }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("handoff/reviewed"), params: ReviewedHandoffRequest }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/pin"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/unpin"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/archive"), params: HostedSessionParamsSchema }).strict(),
@@ -698,6 +875,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("session/delete"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/archived"), params: EmptyParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/readReceipt"), params: HostedSessionReadReceiptRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("session/activityReview"), params: HostedSessionActivityReviewRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/workspaceContext"), params: HostedSessionWorkspaceContextRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("session/pullRequests"), params: HostedSessionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/start"), params: LocalTurnStartParamsSchema }).strict(),
@@ -723,10 +901,13 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("turn/lifecycleEventChunk"), params: ReadLifecycleEventChunkRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/diff"), params: GetTurnDiffRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/approval"), params: SubmitLifecycleApprovalRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("turn/userInput"), params: SubmitUserInputResponseRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("turn/permissions"), params: TurnPermissionsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/compact"), params: CompactTurnRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/reviewLatest"), params: ArtifactReviewLatestParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/reviewByMessage"), params: ArtifactReviewByMessageParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("artifact/diff"), params: ArtifactDiffParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("checkout/inspect"), params: InspectionParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/listFiles"), params: CheckoutListFilesParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("checkout/readFile"), params: CheckoutReadParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/comparisonRefs"), params: LocalWorkspaceGitComparisonRefsParamsSchema }).strict(),
@@ -735,6 +916,13 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("git/stage"), params: GitStageParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/commit"), params: GitCommitParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/commitTurnArtifact"), params: CommitTurnArtifactRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/readTurnArtifactCommit"), params: ReadTurnArtifactCommitRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/hostedSavedCommitTarget"), params: HostedSavedCommitTargetRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/commitHostedSavedArtifact"), params: HostedSavedCommitRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/lookupHostedSavedCommit"), params: HostedSavedCommitRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/publishHostedSavedArtifact"), params: HostedSavedPublicationRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/recoverHostedSavedCommit"), params: HostedSavedCommitRecoveryRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/publishRecoveredHostedSavedArtifact"), params: HostedRecoveredSavedPublicationRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/branch"), params: GitBranchParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/push"), params: GitPushParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/pullRequest"), params: GitPullRequestParamsSchema }).strict(),
@@ -743,6 +931,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("session/history"), params: ConversationHistoryRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("initialize"), params: z.object({ client: ClientSchema, requestedCapabilities: z.array(z.string().min(1).max(120)).max(100) }).strict() }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/listFiles"), params: LocalWorkspaceListFilesParamsSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("workspace/skills"), params: LocalSkillsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/fileMentions"), params: LocalWorkspaceFileMentionsParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("media/readImage"), params: ChatImageReadParamsSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("workspace/readFile"), params: LocalWorkspaceReadFileParamsSchema }).strict(),
@@ -783,6 +972,16 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
 export type AppServerRequest = z.infer<typeof AppServerRequestSchema>;
 export type AppServerMethod = z.infer<typeof AppServerMethodSchema>;
 
+const ApprovalReceiptSchema: z.ZodType<LifecycleEvent, z.ZodTypeDef, unknown> = LifecycleEventSchema.refine(
+  (event) => event.type === "approval.decided",
+  "Expected a recorded approval decision",
+);
+
+const UserInputReceiptSchema: z.ZodType<LifecycleEvent, z.ZodTypeDef, unknown> = LifecycleEventSchema.refine(
+  (event) => event.type === "user_input.responded",
+  "Expected a recorded user input response",
+);
+
 const subagentResults = {
   "thread/subagentGraph": LocalSubagentGraphResultSchema,
   "thread/subagentRequests": LocalSubagentRequestsResultSchema,
@@ -796,6 +995,7 @@ const serverResults = {
   "harness/setup": HarnessSetupResponseSchema,
   "harness/status": HarnessStatusResponseSchema,
   "harness/models": HarnessModelsResponseSchema,
+  "harness/generate": HarnessGenerateResponseSchema,
   "harness/selection/read": HarnessSelectionResponseSchema,
   "harness/selection/select": HarnessSelectionResponseSchema,
   "workspace/configuration/read": HostedWorkspaceConfigurationSchema,
@@ -809,6 +1009,8 @@ const serverResults = {
   "session/list": HostedSessionsResponseSchema,
   "session/create": HostedSessionResponseSchema,
   "session/rename": HostedSessionResponseSchema,
+  "sidebar/preferences": SidebarResponse,
+  "handoff/reviewed": ReviewedHandoffResponse,
   "session/pin": HostedSessionResponseSchema,
   "session/unpin": HostedSessionResponseSchema,
   "session/archive": HostedSessionResponseSchema,
@@ -816,6 +1018,7 @@ const serverResults = {
   "session/delete": z.object({ deleted: z.literal(true) }).strict(),
   "session/archived": HostedArchivedSessionsResponseSchema,
   "session/readReceipt": HostedSessionReadReceiptSchema,
+  "session/activityReview": HostedSessionActivityReviewResponseSchema,
   "session/workspaceContext": HostedSessionWorkspaceContextSchema,
   "session/pullRequests": HostedSessionPullRequestsResponseSchema,
   "turn/start": z.object({ admission: TurnAdmissionSchema }).strict(),
@@ -836,11 +1039,14 @@ const serverResults = {
   "turn/lifecycleEvents": ReplayLifecycleEventsResponseSchema,
   "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/diff": GetTurnDiffResponseSchema,
-  "turn/approval": LifecycleEventSchema,
+  "turn/approval": ApprovalReceiptSchema,
+  "turn/userInput": UserInputReceiptSchema,
+  "turn/permissions": TurnPermissionsResultSchema,
   "turn/compact": CompactTurnResponseSchema,
   "artifact/reviewLatest": ArtifactReviewLookupResultSchema,
   "artifact/reviewByMessage": ArtifactReviewLookupResultSchema,
   "artifact/diff": EditArtifactDiffResponseSchema,
+  "checkout/inspect": CloudInspectionResultSchema,
   "checkout/listFiles": CheckoutListFilesResultSchema,
   "checkout/readFile": CheckoutReadFileResultSchema,
   "git/status": GitStatusResponseSchema,
@@ -849,6 +1055,13 @@ const serverResults = {
   "git/stage": GitMutationSuccessSchema,
   "git/commit": GitMutationSuccessSchema,
   "git/commitTurnArtifact": CommitTurnArtifactResponseSchema,
+  "git/readTurnArtifactCommit": ReadTurnArtifactCommitResponseSchema,
+  "git/hostedSavedCommitTarget": HostedSavedCommitTargetSchema,
+  "git/commitHostedSavedArtifact": HostedSavedCommitResultSchema,
+  "git/lookupHostedSavedCommit": HostedSavedCommitResultSchema,
+  "git/publishHostedSavedArtifact": HostedSavedPublicationResultSchema,
+  "git/recoverHostedSavedCommit": HostedSavedCommitRecoveryResultSchema,
+  "git/publishRecoveredHostedSavedArtifact": HostedSavedPublicationResultSchema,
   "git/branch": GitBranchResultSchema,
   "git/push": GitPushResultSchema,
   "git/pullRequest": GitPullRequestResultSchema,
@@ -857,6 +1070,7 @@ const serverResults = {
   "session/history": ConversationHistoryResponseSchema,
   initialize: AppServerInitializeResponseSchema,
   "workspace/listFiles": LocalWorkspaceListFilesResultSchema,
+  "workspace/skills": LocalSkillsResultSchema,
   "workspace/fileMentions": LocalWorkspaceFileMentionsResultSchema,
   "media/readImage": ChatImageReadResultSchema,
   "workspace/readFile": LocalWorkspaceReadFileResultSchema,
@@ -908,6 +1122,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("harness/setup", AppServerResultSchemas["harness/setup"]),
   success("harness/status", AppServerResultSchemas["harness/status"]),
   success("harness/models", AppServerResultSchemas["harness/models"]),
+  success("harness/generate", AppServerResultSchemas["harness/generate"]),
   success("harness/selection/read", AppServerResultSchemas["harness/selection/read"]),
   success("harness/selection/select", AppServerResultSchemas["harness/selection/select"]),
   success("workspace/configuration/read", AppServerResultSchemas["workspace/configuration/read"]),
@@ -921,6 +1136,8 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("session/list", AppServerResultSchemas["session/list"]),
   success("session/create", AppServerResultSchemas["session/create"]),
   success("session/rename", AppServerResultSchemas["session/rename"]),
+  success("sidebar/preferences", AppServerResultSchemas["sidebar/preferences"]),
+  success("handoff/reviewed", AppServerResultSchemas["handoff/reviewed"]),
   success("session/pin", AppServerResultSchemas["session/pin"]),
   success("session/unpin", AppServerResultSchemas["session/unpin"]),
   success("session/archive", AppServerResultSchemas["session/archive"]),
@@ -928,6 +1145,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("session/delete", AppServerResultSchemas["session/delete"]),
   success("session/archived", AppServerResultSchemas["session/archived"]),
   success("session/readReceipt", AppServerResultSchemas["session/readReceipt"]),
+  success("session/activityReview", AppServerResultSchemas["session/activityReview"]),
   success("session/workspaceContext", AppServerResultSchemas["session/workspaceContext"]),
   success("session/pullRequests", AppServerResultSchemas["session/pullRequests"]),
   success("turn/start", AppServerResultSchemas["turn/start"]),
@@ -953,10 +1171,13 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("turn/lifecycleEventChunk", AppServerResultSchemas["turn/lifecycleEventChunk"]),
   success("turn/diff", AppServerResultSchemas["turn/diff"]),
   success("turn/approval", AppServerResultSchemas["turn/approval"]),
+  success("turn/userInput", AppServerResultSchemas["turn/userInput"]),
+  success("turn/permissions", AppServerResultSchemas["turn/permissions"]),
   success("turn/compact", AppServerResultSchemas["turn/compact"]),
   success("artifact/reviewLatest", AppServerResultSchemas["artifact/reviewLatest"]),
   success("artifact/reviewByMessage", AppServerResultSchemas["artifact/reviewByMessage"]),
   success("artifact/diff", AppServerResultSchemas["artifact/diff"]),
+  success("checkout/inspect", AppServerResultSchemas["checkout/inspect"]),
   success("checkout/listFiles", AppServerResultSchemas["checkout/listFiles"]),
   success("checkout/readFile", AppServerResultSchemas["checkout/readFile"]),
   success("git/status", AppServerResultSchemas["git/status"]),
@@ -965,6 +1186,13 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("git/stage", AppServerResultSchemas["git/stage"]),
   success("git/commit", AppServerResultSchemas["git/commit"]),
   success("git/commitTurnArtifact", AppServerResultSchemas["git/commitTurnArtifact"]),
+  success("git/readTurnArtifactCommit", AppServerResultSchemas["git/readTurnArtifactCommit"]),
+  success("git/hostedSavedCommitTarget", AppServerResultSchemas["git/hostedSavedCommitTarget"]),
+  success("git/commitHostedSavedArtifact", AppServerResultSchemas["git/commitHostedSavedArtifact"]),
+  success("git/lookupHostedSavedCommit", AppServerResultSchemas["git/lookupHostedSavedCommit"]),
+  success("git/publishHostedSavedArtifact", AppServerResultSchemas["git/publishHostedSavedArtifact"]),
+  success("git/recoverHostedSavedCommit", AppServerResultSchemas["git/recoverHostedSavedCommit"]),
+  success("git/publishRecoveredHostedSavedArtifact", AppServerResultSchemas["git/publishRecoveredHostedSavedArtifact"]),
   success("git/branch", AppServerResultSchemas["git/branch"]),
   success("git/push", AppServerResultSchemas["git/push"]),
   success("git/pullRequest", AppServerResultSchemas["git/pullRequest"]),
@@ -973,6 +1201,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("session/history", AppServerResultSchemas["session/history"]),
   success("initialize", AppServerResultSchemas.initialize),
   success("workspace/listFiles", AppServerResultSchemas["workspace/listFiles"]),
+  success("workspace/skills", AppServerResultSchemas["workspace/skills"]),
   success("workspace/fileMentions", AppServerResultSchemas["workspace/fileMentions"]),
   success("media/readImage", AppServerResultSchemas["media/readImage"]),
   success("workspace/readFile", AppServerResultSchemas["workspace/readFile"]),

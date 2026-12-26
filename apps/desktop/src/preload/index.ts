@@ -1,12 +1,19 @@
+import { STORAGE_CHANNEL, StorageCommand, StorageResult } from "../shared/storage";
+import { DEVICE_KEY_CLOUD_CHANNEL, DeviceKeyCloudRequest, DeviceKeyCloudReceipt } from "../shared/device-key-cloud";
+import { agentDiscovery, MCP_DISCOVERY } from "../shared/mcpDiscovery";
+import { MCP_CONTENT, contentRequest, contentReply, MCP_PICKER, pickerRequest, pickerReply } from "../shared/mcp-content";
+import { WEB_MCP_LIST, webPages } from "../shared/web-mcp";
+import { MCP_CHANNEL, command as mcpCommand, reply as mcpReply } from "../shared/mcp";
 import { PROFILE_CHANNEL, CATALOG_CHANNEL, CatalogKind, CatalogResult, ProfileCommand, ProfileSnapshot } from "../shared/local-provider-profile";
 import { ENTIRE_CHANNEL, EntireCommandSchema, EntireStatusSchema } from "../shared/entire-connector";
 import { BrowserElementSchema } from "../shared/browser-annotation";
 import { BROWSER_COMMAND_CHANNEL, BROWSER_EVENT_CHANNEL, BrowserCommandSchema, BrowserEventSchema, BrowserScreenshotSchema } from "../shared/desktop-browser";
 import { TERMINAL_COMMAND_CHANNEL, TERMINAL_EVENT_CHANNEL, TerminalCommandSchema, TerminalEventSchema } from "../shared/desktop-terminal";
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webFrame } from "electron";
+import { windowZoomFactor, windowZoomPercent } from "../shared/window-zoom";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema, HostedAccountSnapshotSchema } from "../shared/hosted-account";
 import {
-  HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, HostedRequestSchema,
+  CANCEL_HOSTED_DRAFT, CancelHostedDraftSchema, HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, HostedRequestSchema,
   HostedRequestResultSchema, HostedResponseEventSchema, parseHostedEnvelope, sameHostedScope,
   type HostedResponseMetadata,
 } from "../shared/hosted-request";
@@ -29,8 +36,8 @@ import {
   ENVIRONMENT_STATUS_CHANNEL,
   ENVIRONMENT_RESTART_CHANNEL,
   WORKSPACE_PICK_CHANNEL,
-  HOSTED_AGENTS_OPEN_CHANNEL,
-  HostedAgentsOpenResultSchema,
+  WorkspacePickRequestSchema,
+  AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent,
   INSTALLED_HARNESSES_CHANNEL,
   InstalledDesktopHarnessSchema,
   LOCAL_CODEX_CONNECTION_SAVE_CHANNEL,
@@ -38,8 +45,12 @@ import {
   DesktopLocalCodexConnectionResultSchema,
   CODEX_RUNTIME_PREPARE_CHANNEL,
   DesktopCodexRuntimePreparationSchema,
+  PROJECT_DISPLAY_PATH_CHANNEL, ProjectDisplayId, ProjectDisplayPath,
   WORKSPACE_OPEN_FILE_CHANNEL,
   DesktopOpenWorkspaceFileSchema,
+  OPEN_FILE_COPY_CHANNEL,
+  DesktopOpenFileCopySchema,
+  DesktopOpenFileCopyResultSchema,
   WORKSPACE_OPEN_REQUESTED_CHANNEL,
   CREDENTIAL_COMMAND_CHANNEL,
   DesktopCredentialCommandSchema,
@@ -69,16 +80,40 @@ const BuildInfoSchema = z
   })
   .strict();
 
+// Only a real activation of this provider's Cloud button can authorize one copy.
+// The renderer serializes writes, so a short delay before the IPC call is possible.
+let keyActivation: { provider: string; workspace: string; expires: number } | undefined;
+window.addEventListener("click", event => {
+  if (!event.isTrusted) return;
+  const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>("button[data-cloud-key]") : null;
+  const provider = button?.dataset.cloudKey;
+  const workspace = button?.dataset.cloudWorkspace;
+  keyActivation = provider && workspace && !button?.disabled
+    ? { provider, workspace, expires: performance.now() + 5000 } : undefined;
+}, true);
+
 const desktopApi: DesktopApi = {
+  getWindowZoom: () => windowZoomPercent(webFrame.getZoomFactor()),
+  setWindowZoom: percent => webFrame.setZoomFactor(windowZoomFactor(z.number().int().min(25).max(500).parse(percent))),
   localHooks: command => ipcRenderer.invoke(LOCAL_HOOKS_CHANNEL, command),
   hostedHooks: command => ipcRenderer.invoke(HOSTED_HOOKS_CHANNEL, command),
   entire: async command => EntireStatusSchema.parse(
     await ipcRenderer.invoke(ENTIRE_CHANNEL, EntireCommandSchema.parse(command)),
   ),
+  projectDisplayPath: async id => ProjectDisplayPath.parse(
+    await ipcRenderer.invoke(PROJECT_DISPLAY_PATH_CHANNEL, ProjectDisplayId.parse(id)),
+  ),
+  storage: async command => StorageResult.parse(await ipcRenderer.invoke(STORAGE_CHANNEL, StorageCommand.parse(command))),
   openWorkspaceFile: async (command) => {
     await ipcRenderer.invoke(WORKSPACE_OPEN_FILE_CHANNEL, DesktopOpenWorkspaceFileSchema.parse(command));
   },
+  openFileCopy: async command => DesktopOpenFileCopyResultSchema.parse(
+    await ipcRenderer.invoke(OPEN_FILE_COPY_CHANNEL, DesktopOpenFileCopySchema.parse(command)),
+  ),
   browser: async (command) => { await ipcRenderer.invoke(BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse(command)); },
+  captureLocalPreview: async (id, url) => BrowserScreenshotSchema.parse(await ipcRenderer.invoke(
+    BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "compare-preview", id, url }),
+  )),
   captureBrowser: async (id) => BrowserScreenshotSchema.parse(await ipcRenderer.invoke(
     BROWSER_COMMAND_CHANNEL, BrowserCommandSchema.parse({ operation: "capture", id }),
   )),
@@ -105,9 +140,21 @@ const desktopApi: DesktopApi = {
     ipcRenderer.on(TERMINAL_EVENT_CHANNEL, handler);
     return () => ipcRenderer.removeListener(TERMINAL_EVENT_CHANNEL, handler);
   },
+  useDeviceKeyInCloud: async (value) => {
+    const activation = keyActivation;
+    keyActivation = undefined;
+    const request = DeviceKeyCloudRequest.parse(value);
+    if (!activation || activation.expires < performance.now() ||
+        activation.provider !== request.providerId || activation.workspace !== request.workspaceId)
+      throw new Error("Select Use in Cloud again.");
+    return DeviceKeyCloudReceipt.parse(await ipcRenderer.invoke(DEVICE_KEY_CLOUD_CHANNEL, request));
+  },
   hostedAccount: async (command) => HostedAccountSnapshotSchema.parse(
     await ipcRenderer.invoke(HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema.parse(command)),
   ),
+  cancelHostedDraft: async (value) => {
+    await ipcRenderer.invoke(CANCEL_HOSTED_DRAFT, CancelHostedDraftSchema.parse(value));
+  },
   hostedRequest: async (value, onResponse) => {
     const input = HostedRequestSchema.parse(value);
     parseHostedEnvelope(input.serializedEnvelope);
@@ -176,15 +223,21 @@ const desktopApi: DesktopApi = {
     ipcRenderer.on(WORKSPACE_OPEN_REQUESTED_CHANNEL, handler);
     return () => ipcRenderer.removeListener(WORKSPACE_OPEN_REQUESTED_CHANNEL, handler);
   },
-  pickWorkspace: async () => {
-    const selection: unknown = await ipcRenderer.invoke(WORKSPACE_PICK_CHANNEL);
+  pickWorkspace: async (request = "open-folder") => {
+    const selection: unknown = await ipcRenderer.invoke(WORKSPACE_PICK_CHANNEL, WorkspacePickRequestSchema.parse(request));
     return selection === null ? null : WorkspaceSelectionSchema.parse(selection);
-  },
-  openCloudAgents: async () => {
-    return HostedAgentsOpenResultSchema.parse(await ipcRenderer.invoke(HOSTED_AGENTS_OPEN_CHANNEL));
   },
   localProviderProfile: async (kind, command) => ProfileSnapshot.parse(await ipcRenderer.invoke(PROFILE_CHANNEL, CatalogKind.parse(kind), ProfileCommand.parse(command))),
   localProviderCatalog: async kind => CatalogResult.parse(await ipcRenderer.invoke(CATALOG_CHANNEL, CatalogKind.parse(kind))),
+  mcpPicker: async request => pickerReply.parse(await ipcRenderer.invoke(MCP_PICKER, pickerRequest.parse(request))),
+  mcpContent: async request => contentReply.parse(await ipcRenderer.invoke(MCP_CONTENT, contentRequest.parse(request))),
+  listWebMcp: async discover => webPages.parse(await ipcRenderer.invoke(WEB_MCP_LIST, discover === true)),
+  publicInstructions: url => ipcRenderer.invoke("desktop:public-instructions", url),
+  discoverMcp: async () => agentDiscovery.parse(await ipcRenderer.invoke(MCP_DISCOVERY)),
+  manageMcp: async command => mcpReply.parse(await ipcRenderer.invoke(MCP_CHANNEL, mcpCommand.parse(command))),
+  openAgentInstallGuide: async (kind, page) => {
+    await ipcRenderer.invoke(AGENT_INSTALL_GUIDE_CHANNEL, GuideAgent.parse(kind), page);
+  },
   listInstalledHarnesses: async () => z.array(InstalledDesktopHarnessSchema)
     .max(InstalledDesktopHarnessSchema.options.length)
     .parse(await ipcRenderer.invoke(INSTALLED_HARNESSES_CHANNEL)),

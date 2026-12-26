@@ -43,6 +43,7 @@ export {
   type AcceptedThreadInput,
   type AppliedThreadInput,
   type ApprovalResolution,
+  type WorkerToolApproval,
   type ProviderCallInput,
   type ProviderStep,
   type RuntimeContext,
@@ -55,6 +56,7 @@ export {
 } from "./types.js";
 export type { DelegatedHarnessPort, HarnessObservationCommitPort, HarnessObservationRecovery } from "./harness/DelegatedHarnessPort.js";
 export { DelegatedTurnCoordinator, type DelegatedExecutionDependencies } from "./harness/DelegatedTurnCoordinator.js";
+export { createHarnessObservationRecovery } from "./harness/ObservationRecovery.js";
 export { HarnessObservationIngestor } from "./harness/HarnessObservationIngestor.js";
 
 export type { HookDefinition } from "@repo/hook-protocol";

@@ -6,14 +6,16 @@ declare const __LEGIONCODE_DESKTOP_HOSTED_TARGET__: string;
 export const DESKTOP_HOSTED_TARGETS = Object.freeze({
   production: Object.freeze({
     target: "production" as const,
+    appOrigin: "https://app.legioncode.dev",
     brainOrigin: "https://brain.legioncode.dev",
     frontendOrigin: "https://legioncode.dev",
     partition: "persist:legioncode-hosted-production-v1",
   }),
   development: Object.freeze({
     target: "development" as const,
+    appOrigin: "https://app-dev.legioncode.dev",
     brainOrigin: "https://brain-dev.legioncode.dev",
-    frontendOrigin: "https://legioncode-web-dev.pages.dev",
+    frontendOrigin: "https://app-dev.legioncode.dev",
     partition: "persist:legioncode-hosted-development-v1",
   }),
 });

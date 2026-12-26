@@ -23,8 +23,10 @@ import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFacto
 import { assertChatImageModelSupport } from "../chat/ChatImageModelPolicy";
 import { ThreadInputConflictError } from "@repo/persistence";
 import { readRunTerminal } from "./AdmittedTurnExecutionService";
-import { RunAdmissionService } from "../../runtime/RunAdmissionService";
-import type { ClaimedNativeAttempt } from "../../runtime/RetainedNativeAttempt";
+import { RunAdmissionService, type RunAdmissionGrant } from "../../runtime/RunAdmissionService";
+import { hasUserCloudAccess } from "../AuthService";
+import type { DeferredQueueStart, QueueCapacityWakeup } from "./QueueCapacityWakeup";
+import type { ClaimedNativeAttempt, NativeAttemptDisposition } from "../../runtime/RetainedNativeAttempt";
 import { toRuntimeRunMode } from "../chat/RuntimeRunMode";
 import { resolveSessionRepositoryContext } from "../workspaces/SessionRepositoryContext";
 
@@ -42,10 +44,14 @@ type StartedThreadInputReceipt = z.infer<
 
 /** Owns commands that reserve and dispatch a whole admitted turn. */
 export class ThreadInputCommandService {
-  constructor(private readonly env: Env) {}
+  constructor(private readonly env: Env, private readonly wakeup?: QueueCapacityWakeup) {}
 
   /** Called by the retained original attempt only after its resource receipt. */
-  async onNativeAttemptSettled(request: Request, attempt: ClaimedNativeAttempt): Promise<void> {
+  async onNativeAttemptSettled(
+    request: Request,
+    attempt: ClaimedNativeAttempt,
+    disposition: NativeAttemptDisposition = "closed",
+  ): Promise<void> {
     const admitted = attempt.admission;
     const current = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(admitted.turnId));
     if (!current || !admitted.workspaceId || current.state !== "admitted" ||
@@ -59,10 +65,40 @@ export class ThreadInputCommandService {
       threadId: admitted.threadId, runAttemptId: admitted.runAttemptId,
     });
     if (!type) throw new Error("Settled Native attempt has no canonical terminal receipt");
-    await new RunAdmissionService(this.env).releaseAttempt(admitted.runAttemptId, attempt.admissionLease, attempt.claimId, attempt.correlationId);
-    await this.onTurnTerminal({ type, request,
+    const admission = new RunAdmissionService(this.env);
+    if (disposition === "retained_for_review") {
+      if (type !== "turn.completed" || current.executionState !== "settled") {
+        throw new Error("Retained checkout lacks completed turn evidence");
+      }
+      await admission.retainCheckout(admitted.runAttemptId, attempt.admissionLease, attempt.claimId, attempt.correlationId);
+    } else {
+      await admission.releaseAttempt(admitted.runAttemptId, attempt.admissionLease, attempt.claimId, attempt.correlationId);
+    }
+    await this.onTurnTerminal({ type, request, completedRunId: admitted.runId,
       userId: admitted.userId, sessionId: admitted.sessionId, threadId: admitted.threadId,
       workspaceId: admitted.workspaceId, correlationId: attempt.correlationId });
+  }
+
+  async retryCapacityBlockedHead(request: Request): Promise<void> {
+    const retry = await this.wakeup?.take();
+    if (!retry) return;
+    const { userId, sessionId, command, completedRunId } = retry;
+    if (!await hasUserCloudAccess(request, this.env, userId)) return;
+    const { sessions } = await withTranscriptRepository(this.env, repo => repo.listSessions(userId, sessionId));
+    const session = sessions.find(entry => entry.id === sessionId);
+    if (!session?.repository || session.userId !== userId || session.threadId !== command.threadId ||
+        session.workspaceId !== command.workspaceId || session.activeRunId || session.archivedAt ||
+        session.status !== "completed" || session.latestRunId !== completedRunId) return;
+    const queue = await hostedThreadInputRepository(this.env).list({
+      userId, sessionId, threadId: command.threadId, workspaceId: command.workspaceId,
+    });
+    if (queue.paused || queue.activeRunId || queue.revision !== command.expectedThreadRevision) return;
+    const head = queue.items.find(item => item.delivery === "queue" || !item.receipt);
+    if (head?.itemId !== command.itemId || head.version !== command.expectedVersion ||
+        head.delivery !== "queue" || head.state !== "pending" || head.receipt) return;
+    // No conflict loop on wake. Only the exact previously selected head may start.
+    await this.startQueuedInput({ request, userId, sessionId, command, completedRunId, retry,
+      explicitStart: false, correlationId: crypto.randomUUID() });
   }
 
   async reconcileTerminal(input: {
@@ -285,6 +321,8 @@ export class ThreadInputCommandService {
     readonly command: StartQueuedThreadInputCommand;
     readonly correlationId: string;
     readonly explicitStart?: boolean;
+    readonly completedRunId?: string;
+    readonly retry?: DeferredQueueStart;
   }): Promise<
     | StartedThreadInputReceipt
     | import("@repo/platform-protocol").ThreadInputReceipt
@@ -312,6 +350,8 @@ export class ThreadInputCommandService {
     });
     if (
       item.delivery !== "queue" ||
+      (input.retry && (item.state !== "pending" || item.receipt || !repositoryContext ||
+        input.retry.repositoryFingerprint !== await fingerprint(repositoryContext))) ||
       (item.state === "pending" && item.version !== command.expectedVersion)
     ) {
       return ThreadInputReceiptSchema.parse({
@@ -346,16 +386,34 @@ export class ThreadInputCommandService {
       ...scope, ...identities, clientMessageId: `thread-input:${item.itemId}`,
     });
     const admissionService = new RunAdmissionService(this.env);
-    const grant = await admissionService.enforce(
-      {
+    let grant: RunAdmissionGrant;
+    try {
+      grant = await admissionService.enforce({
         userId: input.userId,
         workspaceId: command.workspaceId,
         threadId: command.threadId,
         runAttemptId: identities.runAttemptId,
         mode: admissionMode(item.configuration.mode),
-      },
-      input.correlationId,
-    );
+      }, input.correlationId);
+    } catch (error) {
+      // Only an automatic start rejected before acquiring a lease is safe
+      // to defer. Reservation or dispatch errors below are never retried.
+      if (input.explicitStart !== false || !input.completedRunId || !repositoryContext ||
+          item.state !== "pending" || item.receipt || !this.wakeup ||
+          !await this.wakeup.schedule(error, identities.runAttemptId, {
+            userId: input.userId, sessionId: input.sessionId, command,
+            completedRunId: input.completedRunId, repositoryFingerprint: await fingerprint(repositoryContext),
+          }, input.retry)) throw error;
+      return ThreadInputReceiptSchema.parse({
+        status: "pending", itemId: item.itemId, clientInputId: item.clientInputId,
+        version: item.version, order: item.order, revision: command.expectedThreadRevision,
+      });
+    }
+    if (input.retry && grant.lease.created !== true) {
+      return ThreadInputReceiptSchema.parse({
+        status: "conflict", code: "queue_item_changed", message: "Queue item already has an admission lease.",
+      });
+    }
     let leaseTransferred = false;
     let preserveLease = false;
     let leaseReleased = false;
@@ -386,16 +444,10 @@ export class ThreadInputCommandService {
       if (item.mediaRefs.length > 0) assertChatImageModelSupport(modelMetadata);
       const session = await withTranscriptRepository(
         this.env,
-        async (repository) => {
-          const listed = await repository.listSessions(input.userId);
-          return (
-            listed.sessions.find(
-              (candidate) => candidate.id === input.sessionId,
-            ) ?? null
-          );
-        },
+        (repository) => repository.findSessionScope(input.userId, { sessionId: input.sessionId }),
       );
-      if (!session) throw new Error("Conversation not found.");
+      if (!session || session.id !== input.sessionId || session.userId !== input.userId)
+        throw new Error("Conversation not found.");
       const requestFingerprint = await fingerprint({
         itemId: item.itemId,
         version: command.expectedVersion,
@@ -558,6 +610,7 @@ export class ThreadInputCommandService {
 
   async onTurnTerminal(input: {
     readonly type: "turn.completed" | "turn.failed" | "turn.interrupted";
+    readonly completedRunId?: string;
     readonly request: Request;
     readonly executionContext?: ExecutionContext;
     readonly userId: string;
@@ -580,6 +633,7 @@ export class ThreadInputCommandService {
     await advanceThreadInputQueue(scope, {
       repository,
       startQueued: ({ command, explicitStart }) => this.startQueuedInput({
+        completedRunId: input.completedRunId,
         request: input.request, executionContext: input.executionContext, userId: input.userId,
         sessionId: input.sessionId, correlationId: input.correlationId, command, explicitStart,
       }),

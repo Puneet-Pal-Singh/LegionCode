@@ -103,22 +103,14 @@ function readMessageMetadata(
 
 function collapseRepeatedMessageIds<TMessage extends ConversationMessage>(
   messages: TMessage[],
-): TMessage[] {
+): IterableIterator<TMessage> {
+  // Replacing a Map value preserves its first insertion position. Iterate
+  // directly so hydration needs neither a second ID set nor a copy of the list.
   const latestById = new Map<string, TMessage>();
   for (const message of messages) {
     latestById.set(message.id, message);
   }
-
-  const emittedIds = new Set<string>();
-  const collapsed: TMessage[] = [];
-  for (const message of messages) {
-    if (emittedIds.has(message.id)) {
-      continue;
-    }
-    emittedIds.add(message.id);
-    collapsed.push(latestById.get(message.id) ?? message);
-  }
-  return collapsed;
+  return latestById.values();
 }
 
 export function resolveMessageTimestamp(

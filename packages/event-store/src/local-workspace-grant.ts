@@ -23,15 +23,28 @@ export type StoredLocalWorkspaceGrant = {
   readonly version: 2;
   readonly path: string;
   readonly grant: LocalWorkspaceGrant;
+  readonly profileAnchor?: LocalFilesystemWorkspaceIdentity;
   /** Opaque native identity; interpreted only by the canonical grant/NativeFS owner. */
   readonly gitMetadataIdentity: string;
 } | {
   readonly version: 3;
   readonly path: string;
   readonly grant: LocalWorkspaceGrant;
+  readonly profileAnchor?: LocalFilesystemWorkspaceIdentity;
   /** Actual held directory identity, never a synthetic Git metadata identity. */
   readonly filesystemIdentity: LocalFilesystemWorkspaceIdentity;
 };
+
+export const GIT_IDENTITY_CHANGED = "Workspace or Git metadata identity changed; explicit regrant is required";
+
+// Only the former native identity mismatch retained a complete Git receipt.
+// Revoked grants, other failures and already anchored grants are ineligible.
+export function isLegacyGitMismatch(value: StoredLocalWorkspaceGrant): boolean {
+  const { grant } = value;
+  return value.version === 2 && !value.profileAnchor && grant.readiness === "missing" &&
+    grant.reason === GIT_IDENTITY_CHANGED && grant.capabilities.length === 0 &&
+    grant.branch === null && grant.repositoryIdentity === null && grant.githubRepository == null;
+}
 
 export function parseStoredGrant(value: unknown): StoredLocalWorkspaceGrant {
   // Legacy records remain readable, but only explicit grant can establish identity.
@@ -41,12 +54,14 @@ export function parseStoredGrant(value: unknown): StoredLocalWorkspaceGrant {
       version: z.literal(2),
       path: LocalWorkspaceGrantPathSchema,
       grant: LocalWorkspaceGrantSchema,
+      profileAnchor: LocalFilesystemWorkspaceIdentitySchema.optional(),
       gitMetadataIdentity: z.string().min(1).max(512),
     }).strict(),
     z.object({
       version: z.literal(3),
       path: LocalWorkspaceGrantPathSchema,
       grant: LocalWorkspaceGrantSchema,
+      profileAnchor: LocalFilesystemWorkspaceIdentitySchema.optional(),
       filesystemIdentity: LocalFilesystemWorkspaceIdentitySchema,
     }).strict().superRefine((record, context) => {
       if (record.grant.repositoryIdentity !== null || record.grant.branch !== null ||

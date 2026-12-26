@@ -3,31 +3,41 @@ import { isSubagentSource } from "@repo/platform-protocol";
 const SENSITIVE = /-----BEGIN [^\n]*PRIVATE KEY-----|(?:api[_-]?key|password|secret|access[_-]?token)\s*["']?\s*[:=]\s*["'][^"']{8,}|\b(?:sk-|ghp_|github_pat_)[\w-]{16,}/iu;
 
 
-type File = Awaited<ReturnType<NativeFilesystemBridge["readFile"]>>;
+type Read = NativeFilesystemBridge["readWindow"];
+type Window = Awaited<ReturnType<Read>>;
 
-/** Only reuse eligible reads made by the parent through its authorized bridge.
- * Once the first child starts, all siblings see exactly the same bytes. */
+/** Retain bounded windows already authorized for the parent. No extra disk reads. */
 export function createSubagentSnapshot() {
-  const files = new Map<string, File>();
+  const files = new Map<string, Map<string, Window>>();
   let frozen = false;
   let bytes = 0;
+  let count = 0;
   return {
-    remember(file: File) {
-      if (frozen || !isSubagentSource(file.path) || file.content.includes("\0") || SENSITIVE.test(file.content)) return;
-      const size = bytes + file.bytes - (files.get(file.path)?.bytes ?? 0);
-      if (size > 512 * 1024 || (files.size >= 8 && !files.has(file.path))) return;
-      files.set(file.path, Object.freeze({ path: file.path, content: file.content, bytes: file.bytes }));
-      bytes = size;
+    remember({ path, offset, byteColumn }: Parameters<Read>[0], window: Window) {
+      if (frozen || !isSubagentSource(path) || !window.content || window.content.includes("\0") ||
+          SENSITIVE.test(window.content)) return;
+      const windows = files.get(path) ?? new Map<string, Window>();
+      const key = offset + ":" + byteColumn;
+      if ((!files.has(path) && files.size >= 8) || windows.has(key) || count >= 32) return;
+      const size = Buffer.byteLength(window.content, "utf8");
+      if (bytes + size > 512 * 1024) return;
+      windows.set(key, Object.freeze({ ...window }));
+      files.set(path, windows);
+      bytes += size;
+      count++;
     },
     freeze() {
       frozen = true;
-      return [...files.keys()];
+      return [...files].map(([path, windows]) =>
+        path + " (offset:byteColumn " + [...windows.keys()].join(", ") + ")");
     },
-    async readFile({ path, signal }: { path: string; signal: AbortSignal }) {
+    async readWindow({ path, signal, offset, byteColumn, limit }: Parameters<Read>[0]) {
       signal.throwIfAborted();
-      const file = files.get(path);
-      if (!frozen || !file) throw new Error("Only the attached source files are available.");
-      return file;
+      const window = files.get(path)?.get(offset + ":" + byteColumn);
+      if (!frozen || !window) throw new Error("Only the listed source windows are attached.");
+      const lines = window.content.split("\n");
+      if (lines.length <= limit) return window;
+      return { ...window, content: lines.slice(0, limit).join("\n") + "\n", partial: false };
     },
   };
 }

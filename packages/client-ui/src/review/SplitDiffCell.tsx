@@ -42,6 +42,7 @@ export function SplitDiffCell({
       role="button"
       tabIndex={0}
       aria-pressed={isSelected}
+      data-lc-diff={line.type}
       style={CODE_TYPOGRAPHY_STYLE}
       className={`group relative flex min-h-8 min-w-full border-b border-l-2 border-zinc-900/80 font-mono ${
         isSelected ? "ring-1 ring-inset ring-sky-500/50" : ""

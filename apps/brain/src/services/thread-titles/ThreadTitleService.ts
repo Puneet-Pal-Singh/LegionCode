@@ -67,11 +67,12 @@ export class ThreadTitleService {
   async persistFailure(
     input: Omit<PersistThreadTitleInput, "title" | "source" | "titleStatus"> & {
       prompt: string;
+      previewTitle?: string;
     },
   ): Promise<SessionRecord | null> {
     return await this.persist({
       ...input,
-      title: buildThreadTitlePreview(input.prompt),
+      title: input.previewTitle ?? buildThreadTitlePreview(input.prompt),
       source: "preview",
       titleStatus: "failed",
     });

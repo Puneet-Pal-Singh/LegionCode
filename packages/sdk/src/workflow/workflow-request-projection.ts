@@ -1,3 +1,4 @@
+import { UserInputRequestSchema } from "@repo/platform-protocol";
 import type {
   ApprovalId,
   ItemId,
@@ -36,6 +37,7 @@ export function requestApproval(
     completedAt: null,
     request: {
       requestId: approvalId,
+      requestedAt: event.createdAt,
       questions: [{ id: approvalId, question }],
       answers: [],
       state: "pending",
@@ -80,6 +82,8 @@ export function decideApproval(
     completedAt: event.createdAt,
     request: {
       requestId: approvalId,
+      requestedAt: request?.requestedAt,
+      settledAt: event.createdAt,
       questions: request?.questions ?? [],
       answers: request?.questions.map((question) => ({
         questionId: question.id,
@@ -102,7 +106,8 @@ export function requestUserInput(
 ): TurnWorkflowProjection {
   const requestId = requireRequestId(event);
   const itemId = requireItemId(event);
-  const questions = readRequestQuestions(event.payload);
+  const form = UserInputRequestSchema.safeParse(event.payload);
+  const questions = form.success ? form.data.questions : readRequestQuestions(event.payload);
   const existing = projection.items.find((item) => item.itemId === itemId);
   const prompt = readString(event.payload, "prompt");
   const requestItem: WorkflowItem = {
@@ -119,6 +124,8 @@ export function requestUserInput(
     completedAt: null,
     request: {
       requestId,
+      requestedAt: event.createdAt,
+      ...(form.success ? { form: form.data } : {}),
       questions:
         questions.length > 0
           ? questions
@@ -144,13 +151,13 @@ export function respondToUserInput(
       candidate.itemId === itemId && candidate.request?.requestId === requestId,
   );
   if (!item?.request || item.kind !== "user_input_request") return projection;
-  const answers = readRequestAnswers(event.payload, item.request.questions);
+  const answers = readRequestAnswers(event.payload, item.request);
   return {
     ...updateItem(projection, item.itemId, (current) => ({
       ...current,
       status: "completed",
       completedAt: event.createdAt,
-      request: { ...item.request!, answers, state: "answered" },
+      request: { ...item.request!, answers, state: "answered", settledAt: event.createdAt },
     })),
     phase: "working",
   };
@@ -181,7 +188,7 @@ export function resolveRequest(
       ...current,
       status: current.status === "active" ? "completed" : current.status,
       completedAt: current.completedAt ?? event.createdAt,
-      request: { ...item.request!, state },
+      request: { ...item.request!, state, settledAt: item.request!.settledAt ?? event.createdAt },
     })),
     phase: "working",
   };
@@ -197,7 +204,7 @@ export function cancelPendingRequests(
       ...item,
       status: "interrupted",
       completedAt: event.createdAt,
-      request: { ...item.request, state: "cancelled" },
+      request: { ...item.request, state: "cancelled", settledAt: event.createdAt },
     };
   });
 }
@@ -207,6 +214,7 @@ function approvalDecisionLabel(
   grantScope: string | null,
 ): string {
   if (state === "approved") {
+    if (grantScope === "workspace_edits_in_chat") return "Accepted small workspace edits in this chat";
     return grantScope === "matching_in_chat"
       ? "Accepted for matching actions in this chat"
       : "Accepted";
@@ -236,8 +244,9 @@ function readRequestQuestions(
 
 function readRequestAnswers(
   payload: Record<string, unknown>,
-  questions: readonly WorkflowRequestQuestion[],
+  request: WorkflowRequest,
 ): WorkflowRequestAnswer[] {
+  const { questions } = request;
   const response = readRecord(payload.response) ?? payload;
   const value = response.value;
   if (typeof value === "string" && value.trim()) {
@@ -258,8 +267,9 @@ function readRequestAnswers(
               (entry): entry is string => typeof entry === "string",
             )
           : [];
+    const options = request.form?.questions.find((candidate) => candidate.id === question.id)?.options;
     const resolved = resolvedValues
-      .map((entry) => entry.trim())
+      .map((entry) => options?.find((option) => option.id === entry)?.label ?? entry.trim())
       .filter(Boolean);
     return resolved.length > 0
       ? [{ questionId: question.id, value: resolved.join("\n") }]

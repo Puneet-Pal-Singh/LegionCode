@@ -144,6 +144,7 @@ async function readAuthorizedContext(
   if (!auth) {
     return errorResponse(request, env, "Unauthorized", 401);
   }
+  if (!auth.cloudAccess) return errorResponse(request, env, "Cloud invitation required", 403);
 
   const route = parseHookDefinitionRoute(new URL(request.url).pathname);
   if (!route || (routeKind === "item" && !route.handlerId)) {
@@ -151,7 +152,7 @@ async function readAuthorizedContext(
   }
 
   const ownsWorkspace = await withWorkspaceRepository(env, async (repository) =>
-    (await repository.listWorkspaces(auth.userId)).some(
+    (await repository.listWorkspaces(auth.userId, route.workspaceId)).some(
       (entry) => entry.workspace.id === route.workspaceId,
     ),
   );

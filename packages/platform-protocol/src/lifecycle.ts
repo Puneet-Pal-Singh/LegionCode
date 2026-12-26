@@ -2,6 +2,7 @@ import {
   HarnessActivityMeasuredPayloadSchema,
   HarnessProviderLimitNotifiedPayloadSchema,
 } from "./harness/observation-events.js";
+import { ProductModeSchema } from "./permissions.js";
 import { z } from "zod";
 import {
   EventSequenceSchema,
@@ -148,7 +149,7 @@ export const ApprovalStatusSchema = z.enum([
 ]);
 export type ApprovalStatus = z.infer<typeof ApprovalStatusSchema>;
 
-export const ApprovalGrantScopeSchema = z.enum(["matching_in_chat"]);
+export const ApprovalGrantScopeSchema = z.enum(["matching_in_chat", "workspace_edits_in_chat"]);
 export type ApprovalGrantScope = z.infer<typeof ApprovalGrantScopeSchema>;
 
 export const ItemKindSchema = z.enum([
@@ -269,6 +270,8 @@ export const ContextBudgetSnapshotSchema = z
     toolDefinitionTokens: NullableNonNegativeTokenSchema,
     attachmentTokens: NullableNonNegativeTokenSchema,
     repositoryContextTokens: NullableNonNegativeTokenSchema,
+    // Skills are a subset of retained reference tokens.
+    skillTokens: NullableNonNegativeTokenSchema.optional(),
     reservedOutputTokens: NonNegativeTokenSchema,
     safetyReserveTokens: NonNegativeTokenSchema,
     effectiveInputBudget: NonNegativeTokenSchema,
@@ -298,6 +301,15 @@ export const UsageCostSnapshotSchema = z
     inputTokens: NonNegativeTokenSchema,
     outputTokens: NonNegativeTokenSchema,
     cachedInputTokens: NullableNonNegativeTokenSchema,
+    cacheWriteTokens: NullableNonNegativeTokenSchema.optional(),
+    requestEstimate: z.object({
+      systemTokens: NonNegativeTokenSchema,
+      conversationTokens: NonNegativeTokenSchema,
+      toolDefinitionTokens: NonNegativeTokenSchema,
+      attachmentTokens: NonNegativeTokenSchema,
+      skillTokens: NonNegativeTokenSchema,
+      inputTokens: NonNegativeTokenSchema,
+    }).strict().optional(),
     reasoningTokens: NullableNonNegativeTokenSchema,
     totalTokens: NonNegativeTokenSchema,
     currentTurnCost: z.number().finite().nonnegative().nullable(),
@@ -305,6 +317,8 @@ export const UsageCostSnapshotSchema = z
     cumulativeThreadCost: z.number().finite().nonnegative().nullable(),
     currency: z.string().min(1).max(12),
     measurementSource: UsageMeasurementSourceSchema,
+    // Only this side was measured when the aggregate is an estimate.
+    reportedSide: z.enum(["input", "output"]).optional(),
   })
   .strict();
 export type UsageCostSnapshot = z.infer<typeof UsageCostSnapshotSchema>;
@@ -346,6 +360,22 @@ export const CompactTurnRequestSchema = z
   })
   .strict();
 export type CompactTurnRequest = z.infer<typeof CompactTurnRequestSchema>;
+
+// Omit change to read the live policy. Writes compare the revision from that read.
+export const TurnPermissionsParamsSchema = CompactTurnRequestSchema.omit({ backend: true })
+  .partial({ sessionId: true })
+  .extend({
+    change: z.object({
+      mode: ProductModeSchema,
+      expectedRevision: z.number().int().nonnegative(),
+    }).strict().optional(),
+  });
+export type TurnPermissionsParams = z.infer<typeof TurnPermissionsParamsSchema>;
+export const TurnPermissionsResultSchema = z.object({
+  mode: ProductModeSchema,
+  revision: z.number().int().nonnegative(),
+}).strict();
+export type TurnPermissionsResult = z.infer<typeof TurnPermissionsResultSchema>;
 
 export const CompactTurnResponseSchema = z
   .object({

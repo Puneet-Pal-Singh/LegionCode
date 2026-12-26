@@ -1,3 +1,9 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import type { RuntimeCredentialClient } from "./runtime-credentials";
+import { executableIdentity, keyName } from "./agent-key-access";
+import type { TerminalLaunch } from "./terminal-profile";
+import { resolveLocalAgent } from "./local-agent-executable";
 import type { LocalAppServerProcessControl } from "@legioncode/app-server/local-process";
 import type { MessagePortMain } from "electron";
 import type { IPty } from "node-pty";
@@ -28,23 +34,48 @@ async function loadPty() {
   return import("node-pty");
 }
 
+function terminalArguments({ agent, model, setup }: TerminalOpen, modernOpenCode: boolean): string[] {
+  if (setup) {
+    if (agent === "opencode" && typeof setup === "string") {
+      if (!modernOpenCode) throw new Error("Refresh the OpenCode provider list.");
+      return ["auth", "login", setup];
+    }
+    if (agent === "claude" || agent === "opencode") return ["auth", "login"];
+    if (agent === "codex") return ["login"];
+    if (agent === "antigravity") return []; // agy starts the interactive Google sign-in flow.
+    throw new Error("Unknown sign-in method");
+  }
+  if (!agent) return ["-l"];
+  // An update dialog can take focus after a handoff was inserted. Suppress
+  // that startup question for this interactive invocation only.
+  const defaults = agent === "codex" ? ["-c", "check_for_update_on_startup=false"] : [];
+  if (!model) return defaults;
+  if (agent === "opencode") return [...(modernOpenCode ? ["mini"] : []), "--model", model.modelId];
+  if (agent === "claude" || agent === "antigravity") return ["--model", model.modelId];
+  if (agent !== "codex") throw new Error("This agent selects its own model");
+  const args = [...defaults, "--model", model.modelId];
+  if (model.effort) args.push("-c", "model_reasoning_effort=" + JSON.stringify(model.effort));
+  return args;
+}
+
 export class DesktopTerminalHost {
+  constructor(private readonly credentials: RuntimeCredentialClient) {}
   private readonly sessions = new Map<MessagePortMain, { stop: () => void; finished: Promise<void> }>();
   private stopping = false;
   private failedToReleaseWorkspace = false;
 
-  attach(request: TerminalOpen, port: MessagePortMain, bindWorkspace: BindWorkspace): void {
+  attach(launch: TerminalLaunch, port: MessagePortMain, bindWorkspace: BindWorkspace): void {
     if (this.stopping || this.sessions.size >= LOCAL_TERMINAL_LIMIT) {
-      port.postMessage({ type: "error", id: request.id } satisfies TerminalEvent);
+      port.postMessage({ type: "error", id: launch.request.id } satisfies TerminalEvent);
       port.close();
       return;
     }
     const stop = new AbortController();
     port.once("close", () => stop.abort());
     port.start();
-    const finished = this.run(request, port, bindWorkspace, stop).catch(() => {
+    const finished = this.run(launch, port, bindWorkspace, stop).catch(() => {
       this.failedToReleaseWorkspace = true;
-      if (!stop.signal.aborted) port.postMessage({ type: "error", id: request.id } satisfies TerminalEvent);
+      if (!stop.signal.aborted) port.postMessage({ type: "error", id: launch.request.id } satisfies TerminalEvent);
     }).finally(() => {
       this.sessions.delete(port);
       port.close();
@@ -60,7 +91,7 @@ export class DesktopTerminalHost {
     if (this.failedToReleaseWorkspace) throw new Error("Terminal workspace could not be released");
   }
 
-  private async run(request: TerminalOpen, port: MessagePortMain, bindWorkspace: BindWorkspace, stop: AbortController) {
+  private async run({ request, profile }: TerminalLaunch, port: MessagePortMain, bindWorkspace: BindWorkspace, stop: AbortController) {
     let binding: Awaited<ReturnType<BindWorkspace>> | undefined;
     let terminal: IPty | undefined;
     let exit: Promise<void> | undefined;
@@ -95,9 +126,61 @@ export class DesktopTerminalHost {
       const shell = user.shell && isAbsolute(user.shell) ? user.shell : "/bin/sh";
       const env = Object.fromEntries(Object.entries(process.env).filter(([key, value]) =>
         value !== undefined && /^(PATH|TMPDIR|LANG|LC_[A-Z_]+)$/.test(key)));
-      terminal = spawn(shell, ["-l"], {
+      const agent = request.agent && await resolveLocalAgent(request.agent, user.homedir, env.PATH, filesystemRoot, profile);
+      if (agent === null) {
+        notify({ type: "agent_missing", id });
+        return;
+      }
+      binding.assertCurrent();
+      stop.signal.throwIfAborted();
+      signal.throwIfAborted();
+      let modernOpenCode = false;
+      if (agent && request.agent === "opencode" && (request.model || profile?.grant || typeof request.setup === "string")) {
+        const { stdout } = await promisify(execFile)(agent.executable, ["--version"], {
+          cwd: user.homedir, env: { HOME: user.homedir, PATH: agent.path, NO_COLOR: "1" },
+          signal: stop.signal, timeout: 6000, maxBuffer: 4096,
+        });
+        const major = stdout.trim().match(/(?:^|\s)v?(\d+)\.\d+\.\d+/)?.[1];
+        if (!major) throw new Error("Could not identify OpenCode version.");
+        modernOpenCode = Number(major) >= 2;
+        binding.assertCurrent();
+        signal.throwIfAborted();
+        stop.signal.throwIfAborted();
+      }
+      const args = terminalArguments(request, modernOpenCode);
+      if (request.agent === "claude" && !request.setup && profile?.chrome) args.push("--chrome");
+      let home = user.homedir;
+      if (profile?.grant && agent && request.agent) {
+        try {
+          const { identity, references } = profile.grant;
+          if (executableIdentity(agent.executable) !== identity) throw new Error();
+          for (const ref of references) {
+            const name = keyName(request.agent, ref.providerId);
+            const credential = await this.credentials.acquireRuntimeCredential(ref, stop.signal);
+            if (!credential || credential.connectionConfig) throw new Error();
+            env[name] = credential.apiKey;
+          }
+          if (modernOpenCode) args.unshift("--standalone");
+          if (request.agent === "antigravity") {
+            if (!profile.geminiHome) throw new Error();
+            home = profile.geminiHome;
+          }
+          if (request.agent === "codex") args.push(
+            "-c", 'model_provider="legion_openai"',
+            "-c", 'model_providers.legion_openai={name="OpenAI",base_url="https://api.openai.com/v1",env_key="LEGIONCODE_OPENAI_KEY",wire_api="responses"}',
+          );
+          if (executableIdentity(agent.executable) !== identity) throw new Error();
+        } catch {
+          notify({ type: "agent_access_changed", id });
+          return;
+        }
+        binding.assertCurrent();
+        stop.signal.throwIfAborted();
+        signal.throwIfAborted();
+      }
+      terminal = spawn(agent?.executable ?? shell, args, {
         cwd: filesystemRoot, name: "xterm-256color", cols: request.cols, rows: request.rows,
-        env: { ...env, HOME: user.homedir, USER: user.username, LOGNAME: user.username, SHELL: shell,
+        env: { ...env, ...(agent && { PATH: agent.path, ...(agent.codexHome && { CODEX_HOME: agent.codexHome }) }), HOME: home, USER: user.username, LOGNAME: user.username, SHELL: shell,
           TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "LegionCode" },
       });
       const running = terminal;

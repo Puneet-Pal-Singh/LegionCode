@@ -1,4 +1,4 @@
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import {
   DefaultGitService,
   GitServiceError,
@@ -68,6 +68,7 @@ const GitPayloadSchema = z.object({
   files: z.array(z.string()).optional(),
   remote: z.string().optional(),
   staged: z.boolean().optional(),
+  compact: z.boolean().optional(),
   patch: z.string().optional(),
   baselineTree: z.string().optional(),
   startTree: z.string().optional(),
@@ -116,7 +117,7 @@ export class GitPlugin implements IPlugin {
 
       switch (parsed.action) {
         case "git_status":
-          return await this.getStatus(sandbox, worktree, toolboxContext, runId);
+          return await this.getStatus(sandbox, worktree, toolboxContext, runId, parsed.baseCommitSha);
         case "git_patch_capture":
           return await this.capturePatch(
             sandbox,
@@ -166,6 +167,7 @@ export class GitPlugin implements IPlugin {
             worktree,
             parsed.path,
             parsed.staged,
+            parsed.compact === true,
             toolboxContext,
             runId,
           );
@@ -217,6 +219,7 @@ export class GitPlugin implements IPlugin {
             toolboxContext,
             runId,
             onLog,
+            context?.nativeCommands,
           );
         case "git_pull":
           return await this.pull(
@@ -293,6 +296,7 @@ export class GitPlugin implements IPlugin {
     toolboxContext: ReturnType<typeof readToolboxCommandContext>,
     runId: string,
     onLog?: LogCallback,
+    nativeCommands?: PluginExecutionContext["nativeCommands"],
   ): Promise<PluginResult> {
     const safeUrl = validateCloneUrl(url);
     const authEnvironment = this.buildGitAuthEnvironment(token);
@@ -310,6 +314,13 @@ export class GitPlugin implements IPlugin {
       toolboxContext,
       runId,
     );
+    if (result.exitCode === 0 && nativeCommands) {
+      // Only the persisted Native-domain capability can provision this UID.
+      // Git resolves paths; the held-FD helper supplies physical authority.
+      const metadataPaths = await this.createGitService(sandbox, toolboxContext, "git.native_metadata")
+        .readRepositoryMetadataPaths({ workspaceRoot: worktree });
+      await nativeCommands.prepareWorkspace(metadataPaths);
+    }
     return buildGitResult(result, "Repository cloned successfully");
   }
 
@@ -364,6 +375,7 @@ export class GitPlugin implements IPlugin {
     worktree: string,
     toolboxContext: ReturnType<typeof readToolboxCommandContext>,
     runId: string,
+    baseCommitSha?: string,
   ): Promise<PluginResult> {
     const gitService = this.createGitService(
       sandbox,
@@ -388,6 +400,17 @@ export class GitPlugin implements IPlugin {
       commitIdentity,
       { excludePath: (path) => this.isInternalStatusEntry(path) },
     );
+
+    // The checkout bootstrapper alone supplies a pinned base. It needs proof
+    // that a resumed private branch still contains the authorized commit.
+    if (baseCommitSha) {
+      const containsBase = parsed.headSha && await gitService.containsCommit(
+        { runId, filesystemRoot: worktree }, parsed.headSha, baseCommitSha,
+      );
+      return { success: true, output: JSON.stringify({
+        ...parsed, verifiedBaseSha: containsBase ? baseCommitSha : null,
+      }) };
+    }
 
     if (parsed.files.length > 0) {
       const lineCounts = await this.loadFileChangeLineCounts(
@@ -477,6 +500,7 @@ export class GitPlugin implements IPlugin {
     worktree: string,
     filePath: string | undefined,
     staged: boolean | undefined,
+    compact: boolean,
     toolboxContext: ReturnType<typeof readToolboxCommandContext>,
     runId: string,
   ): Promise<PluginResult> {
@@ -492,6 +516,7 @@ export class GitPlugin implements IPlugin {
       workspace: { runId, filesystemRoot: worktree },
       paths: safeFilePath ? [safeFilePath] : [],
       staged: staged === true,
+      ...(compact ? { context: "compact" as const } : {}),
     });
 
     if (safeFilePath && !staged && diffResult.patch.trim().length === 0) {
@@ -507,6 +532,14 @@ export class GitPlugin implements IPlugin {
       }
     }
 
+    // The sidebar consumes full structured file diffs. Agent calls need a
+    // unified patch across paths without the entire unchanged file content.
+    if (compact) {
+      return {
+        success: true,
+        output: diffResult.patch || (staged ? "No staged changes." : "No unstaged tracked changes. Check git_status for untracked files."),
+      };
+    }
     const parsedDiff = this.parseDiff(diffResult.patch, filePath);
     return { success: true, output: JSON.stringify(parsedDiff) };
   }
@@ -1307,6 +1340,11 @@ export class GitPlugin implements IPlugin {
       workspace: { runId, filesystemRoot: worktree },
     });
     return { success: true, output: result.output };
+  }
+
+  /** Only the private original-session bootstrap uses this existing auth owner. */
+  nativeBootstrapAuthEnvironment(token: string | undefined): Record<string, string> | undefined {
+    return this.buildGitAuthEnvironment(token);
   }
 
   private buildGitAuthEnvironment(

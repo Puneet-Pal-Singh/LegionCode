@@ -96,7 +96,9 @@ export function buildLLMGateway(
   };
 
   const llmGateway = new LLMGatewayImpl({
-    aiService: llmRuntimeService,
+    // The gateway owns the full operation, including late cost reconciliation.
+    aiService,
+    requestOwner: providerRequests,
     budgetPolicy: budgetingComponents.budgetManager,
     costLedger: budgetingComponents.costLedger,
     pricingResolver: budgetingComponents.pricingResolver,

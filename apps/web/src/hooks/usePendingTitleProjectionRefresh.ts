@@ -6,6 +6,7 @@ type ServerSessions = Awaited<ReturnType<typeof SessionMetadata.hydrateSessionsF
 interface PendingTitleProjectionRefreshInput {
   enabled: boolean;
   sessions: AgentSession[];
+  readProjection?: typeof SessionMetadata.hydrateSessionsFromServer;
   onServerSessions: (sessions: ServerSessions) => void;
 }
 const getRecords = (sessions: ServerSessions) => Object.values(sessions);
@@ -18,7 +19,7 @@ export function usePendingTitleProjectionRefresh(input: PendingTitleProjectionRe
   useSharedPendingTitleProjectionRefresh({
     enabled: input.enabled,
     records: input.sessions,
-    readProjection: SessionMetadata.hydrateSessionsFromServer,
+    readProjection: input.readProjection ?? SessionMetadata.hydrateSessionsFromServer,
     getRecords,
     onProjection: input.onServerSessions,
     onError,

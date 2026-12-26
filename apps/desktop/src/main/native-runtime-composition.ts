@@ -1,8 +1,12 @@
+import { type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
+import { HarnessConnectionsListResponseSchema } from "@repo/platform-protocol";
+import type { LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import type { LocalObserverStore } from "./hooks/local-observers";
 import { commandHookConnection } from "./hooks/command-runtime";
 import { connectEntireHooks } from "./hooks/entire-runtime";
 import { resolveTrustedMacGitExecutable } from "@legioncode/app-server/local-mac-git-execution";
 import { createLocalNativeRuntime } from "@legioncode/app-server/local-native-runtime";
+import { searchWithExa } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
 import { createLocalProviderModelDiscovery } from "@legioncode/app-server/local-provider-model-discovery";
 import { createLocalReadOnlyGitService } from "@legioncode/app-server/local-readonly-git";
 import { LocalWorkspaceGitReads } from "@legioncode/app-server/local-workspace-git-reads";
@@ -12,15 +16,15 @@ import { prepareLocalNativeQueuedExecution, type LocalNativeQueuedPreparationInp
 import { createCaptureGitService } from "@legioncode/app-server/local-capture-git";
 import { createArtifactGitService } from "@legioncode/app-server/local-artifact-git";
 import { createLocalArtifactCommitComposition, createLocalReviewedCommitExport } from "@legioncode/app-server/local-artifact-commit-composition";
-import type { LocalAppServerCompositionOptions } from "@legioncode/app-server/local-process";
+import { LocalWorktreeSourceObservation, type LocalAppServerCompositionOptions } from "@legioncode/app-server/local-process";
 import { NativePermissionPolicyResolver } from "@legioncode/execution-engine/runtime/engine/NativePermissionPolicyResolver";
 import { probeNativeWriterIntentABI } from "@legioncode/execution-engine/runtime/desktop/NativeWriterFence";
 import { PermissionProfileIdSchema, WorkerIdSchema } from "@repo/platform-protocol";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { LocalAppServerStartMessage } from "../shared/desktop-api";
-import { getDesktopProtectedProfilePath } from "./desktop-private-profile";
 import type { RuntimeCredentialClient } from "./runtime-credentials";
 import { createWorkspaceFileComposition } from "./workspace-file-composition";
+import { getDesktopProtectedProfilePath } from "./desktop-private-profile";
 import { connectDesktopNativeHostBroker } from "./native-host-broker-composition";
 
 /** Trusted host adapters only; runtime owns admission, tools and lifecycle settlement. */
@@ -28,11 +32,27 @@ export async function createDesktopNativeComposition(
   config: LocalAppServerStartMessage,
   credentials: RuntimeCredentialClient,
   observers: LocalObserverStore,
+  mcp?: LocalMcpPort & { pullRequests: PullRequestPort },
 ): Promise<LocalAppServerCompositionOptions | undefined> {
   const protectedCredentialDirectory = getDesktopProtectedProfilePath(config.storageDirectory);
   const files = createWorkspaceFileComposition(config, protectedCredentialDirectory);
   const discovery = {
     ...files,
+    connectionInventory: {
+      async listConnections(params: import("@repo/platform-protocol").HarnessConnectionsListRequest) {
+        // Capture reads only reference columns in the private provider store.
+        const reference = await credentials.captureRuntimeCredentialReference(ProviderIdSchema.parse("openai"));
+        if (reference && reference.providerId !== "openai") throw new Error("Connection identity mismatch");
+        return HarnessConnectionsListResponseSchema.parse({
+          environmentId: params.environmentId, workspaceId: params.workspaceId, harness: params.harness ?? null,
+          connections: reference ? [{
+            connectionId: reference.connectionId, providerId: reference.providerId,
+            credentialKind: "api_key" as const, label: "OpenAI API key", status: "saved" as const,
+          }] : [],
+          availability: "available" as const, reason: null, observedAt: new Date().toISOString(),
+        });
+      },
+    },
     providerModelCatalog: createLocalProviderModelDiscovery({
       resolveCredential: (providerId) => credentials.resolveRuntimeCredential(ProviderIdSchema.parse(providerId)),
     }),
@@ -60,6 +80,8 @@ export async function createDesktopNativeComposition(
   const hostBroker = leases ? await connectDesktopNativeHostBroker(config.nativeHostBroker) : undefined;
   return {
     ...discovery,
+    createWorktreeSourceObservation: leases
+      ? (workspaces) => new LocalWorktreeSourceObservation(workspaces, hostBroker, leases) : undefined,
     createWorkspaceGitReadsService: (workspaces, grants) => new LocalWorkspaceGitReads(async (workspaceId) => {
       const binding = await workspaces.bindForExecution(workspaceId);
       const authorizeResult = async () => {
@@ -94,22 +116,26 @@ export async function createDesktopNativeComposition(
       ...input,
       leases,
       reviewedCommitExport: createLocalReviewedCommitExport({
-        ...input, gitExecutable, processHelperPath,
+        ...input, gitExecutable, processHelperPath, protectedCredentialDirectory,
       }),
-      createGitService: (lease, binding) => createArtifactGitService(lease, {
+      requireCommonGitWriterFence: true,
+      createGitService: (lease, binding, common) => createArtifactGitService(lease, {
         gitExecutable,
         processHelperPath,
         protectedCredentialDirectory,
         filesystemHelperPath,
         metadataIdentity: binding.metadataIdentity,
         inspectMetadataLayout: binding.inspectMetadataLayout,
-      }),
+      }, common),
     }) : undefined,
-    createTurnRuntime: (persistence, media) => {
+    createTurnRuntime: (persistence, media, skills) => {
       const captured = leases ? (reservedLease?: LocalCapturedReservedLease) => createLocalCapturedExecutionCapability({
         persistence,
         leases,
         reservedLease,
+        mcp,
+        webSearch: searchWithExa,
+        pullRequests: mcp?.pullRequests,
         hostBroker,
         storageDirectory: config.storageDirectory,
         filesystemHelperPath,
@@ -130,6 +156,7 @@ export async function createDesktopNativeComposition(
         loadBuildObservers: workspace => observers.load(workspace),
         persistence,
         media,
+        skills,
         capability: captured?.(),
         prepareQueuedExecution: leases && captured ? (input: LocalNativeQueuedPreparationInput) => prepareLocalNativeQueuedExecution({
           persistence, leases, createCapturedCapability: (reservedLease) => captured(reservedLease),

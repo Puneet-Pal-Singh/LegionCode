@@ -2,8 +2,10 @@ import {
   LifecycleEventSchema, RunSchema, TurnSchema,
   type LifecycleEvent, type Run as ProtocolRun, type RunAttemptId, type Turn,
 } from "@repo/platform-protocol";
+import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import type { RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
-import { PlanSchema, type Plan } from "../planner/index.js";
+import type { Plan } from "../planner/index.js";
+import { PlanProposalSchema } from "../planner/PlanProposal.js";
 import { Run } from "../run/index.js";
 import { buildPlanModeResponse, persistPlanArtifact } from "./RunPlanModePolicy.js";
 
@@ -23,7 +25,7 @@ export interface CanonicalPlanCompletion {
 }
 
 export function capturePlanCompletion(run: Run, value: Plan): CapturedPlanCompletion {
-  const plan = PlanSchema.parse(value);
+  const plan = PlanProposalSchema.parse(value);
   const artifact = persistPlanArtifact(run, plan);
   return Object.freeze({
     plan: JSON.stringify(plan), artifact: JSON.stringify(artifact), output: buildPlanModeResponse(artifact),
@@ -42,6 +44,9 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
     turn.threadId !== protocolRun.threadId) throw invalid();
 
   const events: LifecycleEvent[] = [];
+  const calls = new Map<string, { itemId: string; name: string }>();
+  const inspectionItems = new Set<string>();
+  const compactions = new Set<string>();
   let afterSequence = 0;
   while (true) {
     const page = await input.lifecycleEvents.replay({ turnId: turn.id, afterSequence, limit: 100 });
@@ -51,7 +56,19 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
       if (event.turnId !== turn.id || event.threadId !== protocolRun.threadId ||
         event.runAttemptId !== input.runAttemptId || event.sequence !== events.length + 1 ||
         event.producer.kind !== "runtime_kernel" || event.producer.id !== "runtime-kernel-native") throw invalid();
-      if (event.type.startsWith("tool_call.") || event.type.startsWith("approval.") ||
+      if (event.type === "item.started" && event.payload.kind === "context_compaction") compactions.add(event.itemId);
+      if (event.type === "tool_call.started") {
+        const name = event.payload.toolName;
+        if (!name || !isPlanInspectionTool(name) ||
+          calls.has(event.toolCallId) || inspectionItems.has(event.itemId)) throw invalid();
+        calls.set(event.toolCallId, { itemId: event.itemId, name });
+        inspectionItems.add(event.itemId);
+      } else if ("toolCallId" in event && event.type.startsWith("tool_call.")) {
+        const call = calls.get(event.toolCallId);
+        if (!call || call.itemId !== event.itemId ||
+          ("toolName" in event.payload && event.payload.toolName && event.payload.toolName !== call.name)) throw invalid();
+      }
+      if (event.type.startsWith("approval.") ||
         event.type.startsWith("hook.") || event.type.startsWith("workspace.") || event.type === "artifact.created") throw invalid();
       events.push(event);
     }
@@ -74,7 +91,7 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
   if (terminal.type === "turn.completed") {
     const captured = input.captured;
     if (!captured) throw invalid();
-    const plan = PlanSchema.parse(JSON.parse(captured.plan));
+    const plan = PlanProposalSchema.parse(JSON.parse(captured.plan));
     const artifact = run.metadata.planArtifact;
     if (!artifact || JSON.stringify(artifact) !== captured.artifact || !Number.isFinite(Date.parse(artifact.createdAt))) throw invalid();
     // Reuse the plan/artifact owner to verify all task and handoff fields.
@@ -82,8 +99,15 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
     const expected = persistPlanArtifact(copy, plan);
     expected.createdAt = artifact.createdAt;
     if (JSON.stringify(expected) !== captured.artifact || buildPlanModeResponse(artifact) !== captured.output || output !== captured.output) throw invalid();
-    const started = events.filter((event): event is LifecycleEvent & { type: "item.started" } => event.type === "item.started");
-    const completed = events.filter((event) => event.type === "item.completed");
+    const planEvents = events.filter(event => {
+      if (!("itemId" in event) || !event.itemId) return true;
+      if (compactions.has(event.itemId) && event.itemId !== itemId) return false;
+      if (!inspectionItems.has(event.itemId)) return true;
+      if (event.itemId === itemId || (event.type === "item.started" && event.payload.kind !== "tool_call")) throw invalid();
+      return false;
+    });
+    const started = planEvents.filter((event): event is LifecycleEvent & { type: "item.started" } => event.type === "item.started");
+    const completed = planEvents.filter((event) => event.type === "item.completed");
     if (started.length !== 1 || started[0]?.itemId !== itemId || started[0]?.payload.kind !== "assistant_message" ||
       completed.length !== 1 || completed[0]?.itemId !== itemId || completed[0]?.payload.result.output !== output ||
       events.at(-2)?.type !== "run_attempt.succeeded") throw invalid();

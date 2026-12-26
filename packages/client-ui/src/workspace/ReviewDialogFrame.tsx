@@ -10,10 +10,14 @@ import { X } from "lucide-react";
 
 export function ReviewDialogFrame({
   isOpen,
+  compact = false,
+  closeLabel = "Close git review",
   onClose,
   children,
 }: {
   isOpen: boolean;
+  compact?: boolean;
+  closeLabel?: string;
   onClose: () => void;
   children: (context: {
     titleId: string;
@@ -80,7 +84,8 @@ export function ReviewDialogFrame({
       <button
         type="button"
         className="absolute inset-0 cursor-default"
-        aria-label="Close git review"
+        aria-label={closeLabel}
+        tabIndex={-1}
         onClick={onClose}
       />
       <div
@@ -88,7 +93,9 @@ export function ReviewDialogFrame({
         role="dialog"
         aria-modal="true"
         aria-labelledby={dialogTitleId}
-        className="ui-surface-modal relative flex h-[92vh] w-[94vw] max-w-[1600px] flex-col overflow-hidden"
+        className={`ui-surface-modal relative flex flex-col overflow-hidden ${compact
+          ? "max-h-[85dvh] w-full max-w-3xl"
+          : "h-[92vh] w-[94vw] max-w-[1600px]"}`}
       >
         {children({ titleId: dialogTitleId, closeButtonRef })}
       </div>
@@ -99,8 +106,10 @@ export function ReviewDialogFrame({
 export function ReviewDialogCloseButton({
   onClose,
   buttonRef,
+  label = "Close review",
 }: {
   onClose: () => void;
+  label?: string;
   buttonRef?: Ref<HTMLButtonElement>;
 }) {
   return (
@@ -109,7 +118,7 @@ export function ReviewDialogCloseButton({
       type="button"
       onClick={onClose}
       className="rounded-lg p-2 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-white"
-      aria-label="Close review"
+      aria-label={label}
     >
       <X size={16} />
     </button>

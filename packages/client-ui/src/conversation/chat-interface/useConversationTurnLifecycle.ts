@@ -26,8 +26,11 @@ export function useConversationTurnLifecycle(
   shouldFollow: boolean,
   lifecycleClient: ConversationLifecycleClient,
 ) {
-  const parsed = TurnIdSchema.safeParse(turnId?.trim());
-  const canonicalTurnId = parsed.success ? parsed.data : null;
+  const canonicalTurnId = useMemo(() => {
+    if (!turnId) return null;
+    const parsed = TurnIdSchema.safeParse(turnId.trim());
+    return parsed.success ? parsed.data : null;
+  }, [turnId]);
   const emptyProjection = useMemo(
     () => canonicalTurnId ? createLifecycleProjection(canonicalTurnId) : null,
     [canonicalTurnId],
@@ -53,6 +56,9 @@ export function useConversationTurnLifecycle(
     if (!canonicalTurnId || !shouldFollow) return;
     const controller = new AbortController();
     const scope = { turnId: canonicalTurnId, client: lifecycleClient };
+    // This SDK subscription orders events and pins the attempt. Reconcile
+    // against prior readers only until this one catches up.
+    let lastFromReader: LifecycleProjection | null = null;
     void followConversationLifecycleProjection({
       turnId: canonicalTurnId,
       lifecycleClient,
@@ -61,15 +67,20 @@ export function useConversationTurnLifecycle(
         if (controller.signal.aborted || currentRead.current.turnId !== canonicalTurnId ||
             currentRead.current.client !== lifecycleClient || !currentRead.current.shouldFollow) return;
         const current = projectionRef.current;
+        const previous = current?.turnId === canonicalTurnId && current.client === lifecycleClient
+          ? current.projection : null;
+        if (previous === projection) return;
+        const advancing = previous && previous === lastFromReader &&
+          !previous.recovery && !projection.recovery && !previous.terminal &&
+          projection.lastSequence > previous.lastSequence;
+        lastFromReader = projection;
         const next = {
           ...scope,
-          projection: mergeLifecycleProjections(
-            {},
-            current?.turnId === canonicalTurnId && current.client === lifecycleClient
-              ? { [canonicalTurnId]: current.projection } : {},
-            projection,
-          )[canonicalTurnId]!,
+          projection: previous && !advancing
+            ? mergeLifecycleProjections({}, { [canonicalTurnId]: previous }, projection)[canonicalTurnId]!
+            : projection,
         };
+        if (next.projection === previous) return;
         // Command guards read the same SDK projection before React commits it.
         projectionRef.current = next;
         setProjectionState(next);

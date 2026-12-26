@@ -3,14 +3,6 @@ import type {
   LLMTextRequest,
   LLMTextResponse,
 } from "../llm/types.js";
-import { shouldForceNativeFinalSynthesis } from "./NativeProviderStepBudget.js";
-
-export function initialNativeFinalRecoveryAttempts(
-  stepsExecuted: number,
-  maxSteps: number,
-): 0 | 1 {
-  return shouldForceNativeFinalSynthesis(stepsExecuted, maxSteps) ? 1 : 0;
-}
 
 export type NativeProviderFinalRecoveryRequest = Omit<
   LLMTextRequest,

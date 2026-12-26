@@ -118,23 +118,6 @@ export class EditArtifactCaptureService {
     );
   }
 
-  async captureBaseline(input: {
-    sessionId: string;
-    runId: string;
-    workspaceScope: SecureExecutionWorkspaceScope;
-    executionSession: SecureExecutionSessionPort;
-  }): Promise<string> {
-    return await new SecureGitArtifactClient(
-      this.env,
-      input.sessionId,
-      input.runId,
-      input.workspaceScope,
-      input.executionSession,
-    )
-      .captureWorktreeSnapshot()
-      .then(({ treeSha }) => treeSha);
-  }
-
   private async persistCapturedArtifact(
     repository: ArtifactRepository,
     input: CaptureAfterRunInput,
@@ -450,12 +433,6 @@ export class EditArtifactCaptureService {
 }
 
 interface EditArtifactCapturePort {
-  captureBaseline(input: {
-    sessionId: string;
-    runId: string;
-    workspaceScope: SecureExecutionWorkspaceScope;
-    executionSession: SecureExecutionSessionPort;
-  }): Promise<string>;
   captureAfterRunMutation(input: CaptureAfterRunInput): Promise<void>;
 }
 
@@ -465,7 +442,7 @@ interface EditArtifactMessageContext {
 }
 
 interface EditArtifactCoordinator {
-  prepare(): Promise<void>;
+  setBaseline(treeId: string): void;
   handleEvent(event: RunEvent): void;
   setMessageContext(context: EditArtifactMessageContext): void;
   waitForPendingCapture(): Promise<void>;
@@ -498,21 +475,8 @@ export class EditArtifactRunCaptureCoordinator implements EditArtifactCoordinato
     },
   ) {}
 
-  async prepare(): Promise<void> {
-    try {
-      this.baselineTree = await this.service.captureBaseline({
-        sessionId: this.context.sessionId,
-        runId: this.context.runId,
-        workspaceScope: this.context.workspaceScope,
-        executionSession: this.context.executionSession,
-      });
-    } catch (error) {
-      this.baselineTree = undefined;
-      console.warn("[edit-artifacts/baseline] capture unavailable", {
-        runId: this.context.runId,
-        error,
-      });
-    }
+  setBaseline(treeId: string): void {
+    this.baselineTree = treeId;
   }
 
   handleEvent(event: RunEvent): void {
@@ -621,7 +585,7 @@ export function createEditArtifactCoordinator(input: {
 }
 
 class NoopEditArtifactCoordinator implements EditArtifactCoordinator {
-  async prepare(): Promise<void> {
+  setBaseline(): void {
     return;
   }
 

@@ -8,7 +8,7 @@
  */
 
 import type { DurableObjectState } from "@cloudflare/workers-types";
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import {
   SandboxExecutionPort,
   SessionStatePort,

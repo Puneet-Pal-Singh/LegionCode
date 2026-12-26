@@ -11,8 +11,10 @@ import type {
   ReplayLifecycleEventsRequest,
   ReplayLifecycleEventsResponse,
   SubmitLifecycleApprovalRequest,
+  SubmitUserInputResponseRequest,
 } from "@repo/platform-protocol";
 import {
+  TurnPermissionsResultSchema,
   CompactTurnResponseSchema,
   GetTurnDiffResponseSchema,
   LifecycleEventSchema,
@@ -28,6 +30,9 @@ import { HOSTED_TURN_DIFF_OWNER_HEADER } from "../../services/edit-artifacts/Hos
 import { isSessionStoreUnavailableError } from "../../services/AuthService";
 import { withTurnAdmissionRepository } from "../../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
+import { settleUnclaimedStartupFailure } from "../../services/thread-inputs/AdmittedTurnExecutionService";
+import { buildAdmissionPolicy } from "../../runtime/RunAdmissionPolicy";
+import { admissionIdentity } from "./HostedTurnScope";
 import type { Env } from "../../types/ai";
 import { z } from "zod";
 
@@ -43,6 +48,23 @@ export function composeHostedLifecycleOperations(
     replayLifecycleEvents: (params) => replay(request, env, userId, params),
     getTurnDiff: (params) => getDiff(request, env, userId, params),
     submitLifecycleApproval: (params) => submitApproval(request, env, userId, params),
+    submitUserInputResponse: (params) => submitUserInputResponse(request, env, userId, params),
+    async turnPermissions(params) {
+      const runId = runIdFromTurnId(params.turnId);
+      try {
+        if (!params.sessionId || !(await verifyRunOwnership(env, runId, userId))) throw notFound("Run not found");
+        const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+          method: "POST",
+          path: "/permissions",
+          body: JSON.stringify(params),
+          headers: { "Content-Type": "application/json" },
+          signal: request.signal,
+        });
+        return await readRuntimeResponse(response, TurnPermissionsResultSchema);
+      } catch (error) {
+        throw mapLifecycleFailure(error);
+      }
+    },
     compactTurn: (params) => compact(request, env, userId, params),
   };
 }
@@ -67,23 +89,49 @@ async function replay(
     const query = new URLSearchParams({ turnId: params.turnId });
     if (params.afterSequence != null) query.set("afterSequence", String(params.afterSequence));
     if (params.limit !== undefined) query.set("limit", String(params.limit));
-    const response = await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {
-      method: "GET",
-      path: `/lifecycle-events?${query.toString()}`,
-      signal: request.signal,
-    });
-    const replay = await readRuntimeResponse(response, ReplayLifecycleEventsResponseSchema);
+    if (params.waitForChange) query.set("waitForChange", "1");
+    const readPage = async () => readRuntimeResponse(
+      await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {
+        method: "GET",
+        path: `/lifecycle-events?${query.toString()}`,
+        signal: request.signal,
+      }),
+      ReplayLifecycleEventsResponseSchema,
+    );
+    const replay = await readPage();
     if (params.backend !== undefined && params.backend !== "execution-engine-v1") return replay;
+    // A terminal page is already settled and never receives a recovery projection.
+    if (replay.events.some(event => event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted")) return replay;
     // The cookie principal and actual PG run/admission tuple own this projection.
     // No private claim identity or physical-closure assertion crosses this DTO.
     const admission = await withTurnAdmissionRepository(env, repository => repository.getByTurnId(params.turnId));
-    if (admission?.state !== "admitted" || admission.executionState !== "recovery_required" ||
+    if (admission?.state !== "admitted" ||
         admission.userId !== userId || admission.turnId !== params.turnId || admission.runId !== runId || !admission.workspaceId) return replay;
+    if (admission.executionState === "pending") {
+      // Age only bounds the dispatch window. Only winning the exact PG
+      // pending -> claimed transition proves that no executor started.
+      if (replay.events.length || params.afterSequence || !admission.admittedAt) return replay;
+      const admittedAt = Date.parse(admission.admittedAt);
+      const policy = buildAdmissionPolicy({
+        userId, workspaceId: admission.workspaceId, threadId: admission.threadId, runAttemptId: admission.runAttemptId,
+      }, env);
+      if (!Number.isFinite(admittedAt) || Date.now() < admittedAt + policy.leaseTtlSeconds * 1_000) return replay;
+    } else if (admission.executionState !== "recovery_required") return replay;
     const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
     if (!run || run.sessionId !== admission.sessionId || !run.workspaceId ||
         workspaceIdFromExternalId(run.workspaceId) !== workspaceIdFromExternalId(admission.workspaceId) ||
-        replay.events.some(event => event.threadId !== admission.threadId || event.turnId !== admission.turnId || event.runAttemptId !== admission.runAttemptId) ||
-        replay.events.some(event => event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted")) return replay;
+        replay.events.some(event => event.threadId !== admission.threadId || event.turnId !== admission.turnId || event.runAttemptId !== admission.runAttemptId)) return replay;
+    if (admission.executionState === "pending") {
+      const settled = await settleUnclaimedStartupFailure({
+        env, userId, sessionId: admission.sessionId, workspaceId: admission.workspaceId,
+        run, identity: admissionIdentity(admission.workspaceId, admission),
+        correlationId: crypto.randomUUID(),
+        error: new Error("The Cloud task timed out before an agent started. Start a new task to try again."),
+      });
+      if (!settled) return replay;
+      query.delete("waitForChange");
+      return await readPage();
+    }
     return { ...replay, recovery: NativeExecutionRecoveryProjectionSchema.parse({
       state: "recovery_required", reason: "execution_owner_lost",
       userId: userIdFromExternalId(admission.userId), workspaceId: workspaceIdFromExternalId(admission.workspaceId),
@@ -139,6 +187,42 @@ async function submitApproval(
       signal: request.signal,
     });
     return await readRuntimeResponse(response, LifecycleEventSchema);
+  } catch (error) {
+    throw mapLifecycleFailure(error);
+  }
+}
+
+async function submitUserInputResponse(
+  request: Request,
+  env: Env,
+  userId: string,
+  params: SubmitUserInputResponseRequest,
+): Promise<LifecycleEvent> {
+  const respondedBy = userIdFromExternalId(userId);
+  if (params.respondedBy !== null && params.respondedBy !== respondedBy) {
+    throw new AppServerOperationError(403, "forbidden", "Account changed. Refresh the page.", "API_ERROR", false);
+  }
+  let runId: string;
+  try {
+    runId = runIdFromTurnId(params.turnId);
+  } catch {
+    throw notFound("Turn not found");
+  }
+  try {
+    if (!(await verifyRunOwnership(env, runId, userId))) throw notFound("Run not found");
+    const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+      method: "POST",
+      path: "/lifecycle-user-input",
+      body: JSON.stringify({ ...params, respondedBy }),
+      headers: { "Content-Type": "application/json" },
+      signal: request.signal,
+    });
+    const event = await readRuntimeResponse(response, LifecycleEventSchema);
+    if (event.type !== "user_input.responded" || event.turnId !== params.turnId ||
+        event.requestId !== params.requestId || event.payload.respondedBy !== respondedBy) {
+      throw new AppServerOperationError(502, "server_unavailable", "Question response mismatch", "INVALID_RESPONSE_CONTRACT", false);
+    }
+    return event;
   } catch (error) {
     throw mapLifecycleFailure(error);
   }

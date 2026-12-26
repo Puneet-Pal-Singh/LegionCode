@@ -1,4 +1,10 @@
-export { APP_SERVER_PROTOCOL_VERSION } from "@legioncode/app-server/protocol";
+export { integrationOutput, redactIntegrationValue } from "./workflow/integration-output.js";
+export { deleteHostedAccount, type AccountDeletionResult } from "./platform/account-deletion.js";
+export { prepareAgentHandoff, quoteAgentReply, type HandoffMessage, type HandoffMode, type HandoffOptions } from "./workflow/agent-handoff.js";
+export {
+  APP_SERVER_PROTOCOL_VERSION, type SidebarPreferences, type SidebarResult,
+  reviewedHandoffMessagesSchema, type ReviewedHandoffSnapshot, type ReviewedHandoffResult,
+} from "@legioncode/app-server/protocol";
 export {
   createProviderAppServerTransport,
   type ProviderAppServerTransportOptions,
@@ -19,6 +25,7 @@ export { ConversationScopeHttpError } from "./platform/conversation-scope-error.
 export { sameConversationScope, type ConversationScope } from "./platform/conversation-scope.js";
 export { createConversationInputCommands, createChatThreadInputConfiguration } from "./platform/conversation-input-commands.js";
 export { interruptAndAwaitTerminal } from "./platform/conversation-interruption.js";
+export { settledTurnCache } from "./platform/settled-turn-cache.js";
 export {
   followConversationLifecycleProjection,
   replayConversationLifecycleProjection,
@@ -35,6 +42,7 @@ export {
   retainSubmissionReservation,
   retireSessionSubmissionAttempts,
   retireSubmissionIntent,
+  watchPendingSubmission,
 } from "./platform/submission-attempt-registry.js";
 export type {
   SubmissionAttempt,
@@ -147,6 +155,7 @@ export {
   ThreadInputImageSchema,
   ThreadInputQueueItemSchema,
   ThreadInputQueueSnapshotSchema,
+  ThreadInputWorkspaceIdSchema,
   ThreadInputReceiptSchema,
   ThreadInputUpdateContentSchema,
   UpdateThreadInputCommandSchema,
@@ -177,6 +186,7 @@ export {
   parseConversationHistoryPage,
   projectConversationHistoryMessages,
   readConversationHistory,
+  readConversationHistoryItems,
   type ConversationHistoryContentPart,
   type ConversationHistoryDisplayRecord,
   type ConversationHistoryPartKind,
@@ -250,6 +260,7 @@ export {
 } from "./providers/client.js";
 export {
   deriveSelectionSnapshot,
+  sameHostedProviderSettings,
   getSelectableModelsForProvider,
   resolveConstrainedModelId,
   resolveModelForResolvedProvider,
@@ -341,6 +352,12 @@ export {
 } from "./workflow/approval-presentation.js";
 export {
   groupToolActivity,
+  isCollapsibleOperation,
+  checkoutGitCommand,
+  integrationInvocation,
+  integrationLabel,
+  pullRequestAttachment,
+  toolIntegrationName,
   buildSegmentTitle,
   buildActiveWorkflowTrace,
   type ActiveWorkflowTraceProjection,

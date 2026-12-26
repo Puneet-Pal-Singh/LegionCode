@@ -1,6 +1,10 @@
+import { ProviderError } from "../provider/base/ProviderAdapter.js";
+import { classifyProviderRejection, providerRetryDelay } from "../provider/ProviderRequestPolicy.js";
+
 const DEFAULT_RATE_LIMIT_DELAY_MS = 60_000;
 const DEFAULT_TRANSIENT_DELAY_MS = 1_000;
-const MAX_RATE_LIMIT_DELAY_MS = 60_000;
+const MAX_AUTOMATIC_WAIT_MS = 60_000;
+const MAX_JITTER_MS = 250;
 
 export interface ProviderRequestRecoveryResult<T> {
   readonly value: T;
@@ -27,93 +31,105 @@ export async function runWithProviderRequestRecovery<T>(
   let retryCount = 0;
 
   while (true) {
+    options.signal?.throwIfAborted();
     try {
       return { value: await operation(retryCount), retryCount };
     } catch (error) {
-      if (retryCount >= maxRetries || !isProviderRecoveryError(error)) {
+      options.signal?.throwIfAborted();
+      const failure = diagnoseProviderFailure(error);
+      if (failure.rejection) {
+        throw new ProviderError("native", "Provider rejected the request", undefined, {
+          statusCode: failure.status,
+          retryable: false,
+          code: failure.rejection,
+        });
+      }
+      if (!failure.retryable) throw error;
+      const minimum = failure.minimum;
+      if (minimum > MAX_AUTOMATIC_WAIT_MS ||
+          (retryCount >= maxRetries && failure.hinted)) {
+        // Never shorten Retry-After to fit the automatic wait budget.
+        throw new ProviderError("native", "Provider requested a longer cooldown", undefined, {
+          statusCode: failure.status,
+          code: "PROVIDER_COOLDOWN",
+          retryable: false,
+          retryAtMs: Date.now() + minimum,
+        });
+      }
+      if (retryCount >= maxRetries) {
+        if (failure.network) {
+          throw new ProviderError("native", "Provider connection failed", undefined, {
+            code: "NETWORK_ERROR",
+            retryable: true,
+          });
+        }
         throw error;
       }
       retryCount += 1;
-      const delayMs = resolveProviderRetryDelayMs(error);
-      await options.onRetry?.(
-        delayMs,
-        retryCount,
-        isProviderRateLimitError(error) ? "rate_limit" : "transient",
-      );
+      const jitter = Math.floor(Math.random() * (MAX_JITTER_MS + 1));
+      const delayMs = Math.min(MAX_AUTOMATIC_WAIT_MS, minimum + jitter);
+      await options.onRetry?.(delayMs, retryCount, failure.rateLimited ? "rate_limit" : "transient");
       await sleep(delayMs, options.signal);
     }
   }
 }
 
-export function isProviderRateLimitError(error: unknown): boolean {
-  return errorChain(error).some((candidate) => {
-    const statusCode = readNumericProperty(candidate, "statusCode");
-    if (statusCode === 429) return true;
-    const message = readErrorMessage(candidate).toLowerCase();
-    return (
-      message.includes("rate limit") ||
-      message.includes("quota exceeded") ||
-      message.includes("resource_exhausted") ||
-      message.includes("too many requests") ||
-      /\bstatus(?: code)?[=: ]+429\b/u.test(message)
-    );
-  });
-}
-
-/**
- * Provider failures are recoverable only when the adapter explicitly marks
- * them retryable or the transport gives us a transient HTTP/network signal.
- * Deterministic 4xx responses (bad auth, invalid model, malformed request)
- * must settle the run immediately instead of multiplying provider calls.
- */
-export function isProviderRecoveryError(error: unknown): boolean {
+/** Interpret HTTP, adapter and SDK evidence once. Do not carry vendor
+ * messages, raw request bodies or credentials into public diagnostics. */
+function diagnoseProviderFailure(error: unknown) {
   const chain = errorChain(error);
+  let status: number | undefined;
+  let explicit: boolean | undefined;
+  let hint: number | undefined;
+  const clues: string[] = [];
   for (const candidate of chain) {
-    const explicit = readBooleanProperty(candidate, "retryable");
-    if (explicit !== null) return explicit;
+    if (typeof candidate === "string") clues.push(candidate);
+    if (!candidate || typeof candidate !== "object") continue;
+    const detail = candidate as Record<string, unknown>;
+    const http = detail.statusCode ?? detail.status;
+    if (typeof http === "number" && Number.isInteger(http) && http >= 100 && http <= 599) status ??= http;
+    const retryable = detail.retryable ?? detail.isRetryable;
+    if (typeof retryable === "boolean") explicit ??= retryable;
+    const message = typeof detail.message === "string" ? detail.message : "";
+    clues.push(message);
+    if (typeof detail.code === "string") clues.push(detail.code);
+    const delay = readRetryDelay(detail, message);
+    if (delay != null) hint = Math.max(hint ?? 0, delay);
   }
-  return chain.some((candidate) => {
-    const statusCode = readNumericProperty(candidate, "statusCode");
-    if (
-      statusCode === 408 ||
-      statusCode === 429 ||
-      (statusCode !== null && statusCode >= 500 && statusCode < 600)
-    ) {
-      return true;
-    }
-    const message = readErrorMessage(candidate).toLowerCase();
-    return (
-      message.includes("failed to fetch") ||
-      message.includes("network error") ||
-      message.includes("network request failed") ||
-      message.includes("connection reset") ||
-      message.includes("socket hang up") ||
-      message.includes("timed out")
-    );
-  });
+  const evidence = clues.join(" ");
+  const rejection = error instanceof ProviderError &&
+    (error.code === "PROVIDER_QUOTA" || error.code === "PROVIDER_OFFLINE")
+    ? error.code : classifyProviderRejection(status ?? null, evidence);
+  const rateLimited = status === 429 || /\b(?:rate limit|quota exceeded|resource_exhausted|too many requests|status(?: code)?[=: ]+429)\b/iu.test(evidence);
+  const network = status === undefined && /\b(?:failed to fetch|fetch failed|network[ _]error|network request failed|connection reset|socket hang up|ECONNRESET|ENOTFOUND)\b/iu.test(evidence);
+  const transient = status === 408 || rateLimited || (status !== undefined && status >= 500) ||
+    network || /\btimed out\b/iu.test(evidence);
+  const permanent = status != null && status >= 400 && status < 500 && status !== 408 && status !== 429;
+  return {
+    status,
+    rejection,
+    rateLimited,
+    network,
+    retryable: !rejection && !permanent && (explicit ?? transient),
+    hinted: hint != null,
+    minimum: hint == null ? (rateLimited ? DEFAULT_RATE_LIMIT_DELAY_MS : DEFAULT_TRANSIENT_DELAY_MS)
+      : Math.max(DEFAULT_TRANSIENT_DELAY_MS, Math.ceil(hint)),
+  } as const;
 }
 
-export function resolveProviderRetryDelayMs(error: unknown): number {
-  for (const candidate of errorChain(error)) {
-    const retryAfterHeader = readRetryAfterHeader(candidate);
-    if (retryAfterHeader !== null) {
-      return clampRetryDelay(retryAfterHeader);
-    }
-    const retryAfter = readNumericProperty(candidate, "retryAfterSeconds");
-    if (retryAfter !== null) {
-      return clampRetryDelay(retryAfter * 1_000);
-    }
-    const message = readErrorMessage(candidate);
-    const match = message.match(
-      /(?:please\s+)?retry\s+(?:after|in)\s+([0-9]+(?:\.[0-9]+)?)\s*s(?:econds?)?/iu,
-    );
-    if (match?.[1]) {
-      return clampRetryDelay(Number(match[1]) * 1_000);
-    }
+function readRetryDelay(detail: Record<string, unknown>, message: string) {
+  if (typeof detail.retryAtMs === "number" && detail.retryAtMs > 0) {
+    return Math.max(0, detail.retryAtMs - Date.now());
   }
-  return isProviderRateLimitError(error)
-    ? DEFAULT_RATE_LIMIT_DELAY_MS
-    : DEFAULT_TRANSIENT_DELAY_MS;
+  const headers = detail.responseHeaders ?? detail.headers;
+  let header: unknown;
+  if (headers instanceof Headers) {
+    header = headers.get("retry-after");
+  } else if (headers && typeof headers === "object") {
+    const values = headers as Record<string, unknown>;
+    header = values["retry-after"] ?? values["Retry-After"];
+  }
+  return providerRetryDelay(header ?? detail.retryAfter ?? detail.retryAfterSeconds, message);
 }
 
 function errorChain(error: unknown): unknown[] {
@@ -126,59 +142,9 @@ function errorChain(error: unknown): unknown[] {
     if (typeof current !== "object") break;
     const record = current as Record<string, unknown>;
     current =
-      record.causeError ?? record.cause ?? record.lastError ?? record.error;
+      record.causeError ?? record.cause ?? record.lastError ?? record.error ?? record.data;
   }
   return values;
-}
-
-function readNumericProperty(value: unknown, key: string): number | null {
-  if (!value || typeof value !== "object") return null;
-  const candidate = (value as Record<string, unknown>)[key];
-  return typeof candidate === "number" && Number.isFinite(candidate)
-    ? candidate
-    : null;
-}
-
-function readBooleanProperty(value: unknown, key: string): boolean | null {
-  if (!value || typeof value !== "object") return null;
-  const candidate = (value as Record<string, unknown>)[key];
-  return typeof candidate === "boolean" ? candidate : null;
-}
-
-function readRetryAfterHeader(value: unknown): number | null {
-  if (!value || typeof value !== "object") return null;
-  const record = value as Record<string, unknown>;
-  const direct = record.retryAfter;
-  if (typeof direct === "number" && Number.isFinite(direct)) {
-    return direct * 1_000;
-  }
-  const headers = record.headers;
-  if (!headers || typeof headers !== "object") return null;
-  const headerRecord = headers as Record<string, unknown>;
-  const raw = headerRecord["retry-after"] ?? headerRecord["Retry-After"];
-  if (typeof raw !== "string") return null;
-  const seconds = Number(raw.trim());
-  if (Number.isFinite(seconds)) return seconds * 1_000;
-  const date = Date.parse(raw);
-  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : null;
-}
-
-function readErrorMessage(value: unknown): string {
-  if (value instanceof Error) return value.message;
-  if (typeof value === "string") return value;
-  if (!value || typeof value !== "object") return "";
-  const message = (value as Record<string, unknown>).message;
-  return typeof message === "string" ? message : "";
-}
-
-function clampRetryDelay(delayMs: number): number {
-  if (!Number.isFinite(delayMs)) {
-    return DEFAULT_RATE_LIMIT_DELAY_MS;
-  }
-  return Math.min(
-    MAX_RATE_LIMIT_DELAY_MS,
-    Math.max(1_000, Math.ceil(delayMs)),
-  );
 }
 
 function waitForRetryWindow(

@@ -17,6 +17,7 @@ type EditorState = {
   name: string;
   branch: string;
   branches: readonly { name: string }[];
+  branchConfirmed: boolean;
   branchState: "loading" | "ready" | "error";
   error: EditorError | null;
   notice: string | null;
@@ -24,7 +25,7 @@ type EditorState = {
 
 const emptyState = (scope: Scope): EditorState => ({
   scope, status: "loading", configuration: null, name: "", branch: "",
-  branches: [], branchState: "loading", error: null, notice: null,
+  branches: [], branchConfirmed: false, branchState: "loading", error: null, notice: null,
 });
 
 function describeError(error: unknown, saving: boolean): EditorError {
@@ -88,7 +89,8 @@ export function useHostedWorkspaceConfiguration({ client, workspaceId, scopeKey,
       // A saved branch may be outside the first response page; retain its acknowledged value.
       const names = [...new Set([configuration.selectedBranch, ...result.branches.map((branch) => branch.name)])];
       setStored((value) => value.scope === scope
-        ? { ...value, branches: names.map((name) => ({ name })), branchState: "ready" }
+        ? { ...value, branches: names.map((name) => ({ name })), branchState: "ready",
+            branchConfirmed: result.branches.some(branch => branch.name === configuration.selectedBranch) }
         : value);
     } catch {
       if (isCurrent(requestGeneration) && branchRequest.current === request)
@@ -173,6 +175,7 @@ export function useHostedWorkspaceConfiguration({ client, workspaceId, scopeKey,
       ? { ...value, status: "ready", configuration: saved,
           name: saved.name, branch: saved.selectedBranch, error: null, notice: "Project settings saved." }
       : value);
+    if (branchChanged) void loadBranches(saved, requestGeneration);
     try {
       await savedCallback.current?.(saved);
     } catch {

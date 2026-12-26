@@ -13,6 +13,10 @@ export class NativeTurnInputBuffer {
     this.pending.push(input);
   }
 
+  hasStaged(): boolean {
+    return this.staged.length > 0;
+  }
+
   hasPending(): boolean {
     return this.pending.length > 0;
   }

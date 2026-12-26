@@ -1,3 +1,5 @@
+import { readProfileAnchor } from "./local-workspace-remount.js";
+import { LocalSkills } from "./skills/service.js";
 import { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
 import { createLocalThreadInputOperations, readQueuedInputMediaOwnership } from "./local-thread-inputs.js";
 import type { LocalQueuedInputMediaPort } from "./local-queued-input-media.js";
@@ -34,12 +36,20 @@ import { LocalChatMediaReads } from "./local-chat-media-reads.js";
 import { LocalSubagentGraphReads } from "./local-subagent-graph-reads.js";
 import { LocalLifecycleReplay } from "./local-lifecycle-replay.js";
 import type { LocalTurnMediaPort } from "./local-turn-media.js";
+import type { LocalWorktreeSourceObservation } from "./local-worktree-source-observation.js";
+
+export {
+  LocalWorktreeSourceObservation, LocalWorktreeSourceDescriptionSchema,
+  LocalWorktreeSourceRequestSchema, LocalWorktreeSourceReplySchema, LocalWorktreeSourceBoundSchema,
+  type LocalWorktreeSourceRequest, type LocalWorktreeSourceReply,
+} from "./local-worktree-source-observation.js";
 
 export type LocalAppServerStartConfig = {
   credential: string;
   serverVersion: string;
   storageDirectory: string;
   protectedHostRoots?: readonly string[];
+  reservedStorageRoots?: readonly string[];
   nativeFilesystemHelperPath?: string;
   nativeProcessHelperPath?: string;
 };
@@ -54,6 +64,7 @@ export type LocalAppServerProcessControl = {
   requestShutdown(): Promise<void>;
   exportReviewedCommit?: LocalReviewedCommitExport;
   bindWorkspaceFiles?: (workspaceId: WorkspaceId) => Promise<LocalWorkspaceFilesystemBinding>;
+  worktreeSource?: LocalWorktreeSourceObservation["request"];
 };
 
 export type LocalAppServerParentPort = {
@@ -61,13 +72,15 @@ export type LocalAppServerParentPort = {
 };
 
 export type LocalAppServerCompositionOptions = {
+  connectionInventory?: import("./harness/LocalHarnessOperations.js").LocalHarnessConnectionInventory;
   providerModelCatalog?: LocalProviderModelCatalog;
   workspaceTerminals?: LocalShutdownOwner;
   createMetadataInspector?: LocalWorkspaceServiceOptions["createMetadataInspector"];
   createProbeExecution?: (authority: Pick<VerifiedMacGitOptions, "probeRoot" | "withRootAuthority">) => Promise<VerifiedMacGitExecution>;
   createWorkspaceFilesService?(workspaces: LocalWorkspaceService): NonNullable<AppServerComposition["localWorkspaceFilesService"]>;
   createWorkspaceGitReadsService?(workspaces: LocalWorkspaceService, grants: WorktreeGrantReads): NonNullable<AppServerComposition["localWorkspaceGitReadsService"]> & LocalShutdownOwner;
-  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "threadInputs" | "childResults">, media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>): LocalTurnRuntime;
+  createWorktreeSourceObservation?(workspaces: LocalWorkspaceService): LocalWorktreeSourceObservation;
+  createTurnRuntime?(persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "threadInputs" | "childResults">, media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>, skills?: LocalSkills): LocalTurnRuntime;
   createArtifactCommitService?(input: {
     persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "turnArtifacts" | "workspaceGrants">;
     workspaces: LocalWorkspaceService;
@@ -88,6 +101,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
   try {
     const createProbeExecution = options?.createProbeExecution;
     const workspaceService = new LocalWorkspaceService({
+      profileAnchor: await readProfileAnchor(config.storageDirectory),
       workspaceGrants: persistence.workspaceGrants,
       createMetadataInspector: options?.createMetadataInspector,
       createProbeService: createProbeExecution ? async (authority) => {
@@ -95,6 +109,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
         const git = new DefaultGitService(createNodeGitExecutor({ macExecution }));
         return { probeRepository: (input) => git.probeRepository(input) };
       } : undefined,
+      reservedStorageRoots: config.reservedStorageRoots,
       protectedHostRoots: [
         config.storageDirectory, ...(config.protectedHostRoots ?? []),
         ...(config.nativeFilesystemHelperPath ? [config.nativeFilesystemHelperPath] : []),
@@ -103,6 +118,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     });
     const threadService = new LocalThreadService({
       events: persistence.events,
+      listProjects: persistence.workspaceGrants.listProjects,
       getWorkspace: (workspaceId) => workspaceId === undefined
         ? workspaceService.getAuthorizedCurrent()
         : workspaceService.getAuthorized(workspaceId),
@@ -113,6 +129,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     const harnessOperations = new LocalHarnessOperations({
       environmentId: persistence.environmentId, workspaceService, threadService,
       controlPlane: persistence.createHarnessControlPlane(LOCAL_USER_ID),
+      connectionInventory: options?.connectionInventory,
     });
     const providerService = new LocalProviderService({
       selectionStore: persistence.providerSelection,
@@ -126,13 +143,16 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
       providers: providerService,
     });
     const workspaceFilesService = options?.createWorkspaceFilesService?.(workspaceService);
+    const skills = workspaceFilesService && config.nativeFilesystemHelperPath
+      ? new LocalSkills(workspaceService, persistence, config.nativeFilesystemHelperPath) : undefined;
     const workspaceGitReads = options?.createWorkspaceGitReadsService?.(workspaceService, persistence.workspaceGrants);
+    const worktreeSource = options?.createWorktreeSourceObservation?.(workspaceService);
     const media = new LocalChatMediaStore({
       storageDirectory: config.storageDirectory,
       lookupAdmission: (scope) => persistence.turnAdmissions.getByTurn(scope.turnId),
       lookupThreadInput: (scope) => readQueuedInputMediaOwnership(persistence, scope),
     });
-    const runtime = options?.createTurnRuntime?.(persistence, media);
+    const runtime = options?.createTurnRuntime?.(persistence, media, skills);
     if (runtime) await reconcileLostLocalTurns(persistence, runtime);
     let threadInputs: ReturnType<typeof createLocalThreadInputOperations> | undefined;
     const turnService = runtime ? new LocalTurnService({
@@ -162,10 +182,10 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     }) : undefined;
     const requests = createLocalHttpRequestDrain();
     const server = createServer((request, response) => {
-      void requests.track(() => handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, workspaceGitReads, turnService, providerPreferences, artifactReads, imageReads, artifactCommits, threadInputs, harnessOperations, () => requests.stopping));
+      void requests.track(() => handleRequest(request, response, config, workspaceService, threadService, providerService, persistence, workspaceFilesService, workspaceGitReads, turnService, providerPreferences, artifactReads, imageReads, artifactCommits, threadInputs, harnessOperations, skills?.request, () => requests.stopping));
     });
     const owner = attachLocalServerShutdown(
-      server, persistence, combineLocalShutdownOwners(turnService, artifactCommits, workspaceGitReads, options?.workspaceTerminals, requests),
+      server, persistence, combineLocalShutdownOwners(turnService, artifactCommits, workspaceGitReads, worktreeSource, options?.workspaceTerminals, requests),
       () => workspaceService.hasUnsettledResources,
     );
     // Attach the actual shutdown owner before invoking metadata recovery. Its
@@ -175,11 +195,13 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     return Object.defineProperties(owner, {
       bindWorkspaceFiles: { value: workspaceService.bindForFilesystem.bind(workspaceService), enumerable: false },
       localTitleInitialization: { value: localTitleInitialization, enumerable: false },
+      worktreeSource: { value: worktreeSource?.request.bind(worktreeSource), enumerable: false },
       exportReviewedCommit: { value: artifactCommits?.exportReviewedCommit, enumerable: false },
     }) as typeof owner & {
       readonly bindWorkspaceFiles: NonNullable<LocalAppServerProcessControl["bindWorkspaceFiles"]>;
       readonly localTitleInitialization: Promise<void>;
       readonly exportReviewedCommit?: LocalReviewedCommitExport;
+      readonly worktreeSource?: LocalWorktreeSourceObservation["request"];
     };
   } catch (error) {
     persistence.close();
@@ -235,6 +257,7 @@ export async function runLocalAppServerProcess(
     requestShutdown: () => exitAfterSettlement(0),
     bindWorkspaceFiles: server.bindWorkspaceFiles,
     ...(server.exportReviewedCommit ? { exportReviewedCommit: server.exportReviewedCommit } : {}),
+    ...(server.worktreeSource ? { worktreeSource: server.worktreeSource } : {}),
   };
 
   async function startListening(): Promise<void> {
@@ -281,6 +304,7 @@ async function handleRequest(
   artifactCommits?: AppServerComposition["localTurnArtifactCommitService"],
   threadInputs?: AppServerComposition["hostedThreadInputOperationsService"],
   harnessOperations?: LocalHarnessOperations,
+  localSkills?: AppServerComposition["localSkills"],
   isShuttingDown: () => boolean = () => false,
 ): Promise<void> {
   const baseInput = {
@@ -299,6 +323,7 @@ async function handleRequest(
     credential: config.credential,
     workspaceService,
     localWorkspaceFilesService: workspaceFilesService,
+    localSkills,
     localWorkspaceGitReadsService: workspaceGitReads,
     localTurnService: turnService,
     harnessOperations,

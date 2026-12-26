@@ -1,9 +1,11 @@
+import { MenuItem } from "../MenuItem.js";
 import {
   Check,
   ClipboardCopy,
   Copy,
   Ellipsis,
-  Image,
+  BookOpen,
+  CodeXml,
   WrapText,
   type LucideIcon,
 } from "lucide-react";
@@ -46,17 +48,17 @@ export function FileOptionsMenu({
     }
   }
 
-  const options: FileAction[] = [
-    { label: "Copy path", icon: copied === path ? Check : ClipboardCopy, onClick: () => void copy(path, true) },
-  ];
+  const options: FileAction[] = [];
+  const format = /\.html?$/i.test(path) ? "HTML" : "Markdown";
+  if (onRichPreviewChange) options.push({
+    label: richPreview ? `Show ${format} source` : `Show ${format} preview`,
+    icon: richPreview ? CodeXml : BookOpen, onClick: () => onRichPreviewChange(!richPreview),
+  });
   if (content !== undefined) options.push({
     label: "Copy file contents", icon: Copy, onClick: () => void copy(content),
   });
-  if (onRichPreviewChange) options.push({
-    label: richPreview ? "Disable rich preview" : "Enable rich preview",
-    icon: Image, pressed: richPreview, onClick: () => onRichPreviewChange(!richPreview),
-  });
-  options.push({
+  options.push({ label: "Copy path", icon: copied === path ? Check : ClipboardCopy, onClick: () => void copy(path, true) });
+  if (!richPreview) options.push({
     label: wordWrap ? "Disable word wrap" : "Enable word wrap",
     icon: WrapText, pressed: wordWrap, onClick: () => onWordWrapChange(!wordWrap),
   });
@@ -82,14 +84,13 @@ export function FileOptionsMenu({
         <Ellipsis size={16} aria-hidden="true" />
       </button>
       {isOpen ? (
-        <div role="menu" className="absolute right-0 top-9 z-50 min-w-48 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl">
+        <div role="menu" className="ui-surface-popover absolute right-0 top-9 z-50 min-w-48 p-1.5">
           {options.map(({ label, icon: Icon, onClick }) => (
-            <button key={label} type="button" role="menuitem"
-              className="flex w-full items-center gap-2 rounded-md px-3 py-2 text-left text-sm text-zinc-200 hover:bg-zinc-900"
+            <MenuItem key={label}
               onClick={() => { onClick(); close(); trigger.current?.focus(); }}>
               <Icon size={14} aria-hidden="true" />
               {label}
-            </button>
+            </MenuItem>
           ))}
         </div>
       ) : null}

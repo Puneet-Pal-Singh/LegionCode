@@ -1,29 +1,19 @@
 import type { Env } from "../../types/ai";
 
-interface PrivateAlphaAccessContext {
-  requestUrl?: string;
-}
+const LOCALHOST_NAMES = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-const LOCALHOST_NAMES = new Set(["localhost", "127.0.0.1", "::1"]);
-
-export function hasPrivateAlphaAccess(
-  login: string,
+export async function hasCloudAccess(
+  request: Request,
   env: Env,
-  context: PrivateAlphaAccessContext = {},
-): boolean {
-  if (isLocalhostRequest(context.requestUrl)) return true;
-
+  checkInvitation: (logins: string[]) => Promise<boolean>,
+): Promise<boolean> {
   const mode = env.PRIVATE_ALPHA_ACCESS_MODE?.trim().toLowerCase();
   if (mode === "open") return true;
+  if (!mode && isLocalhostRequest(request.url)) return true;
   if (mode !== "allowlist") return false;
-
-  const allowedLogins = new Set(
-    (env.PRIVATE_ALPHA_GITHUB_LOGINS ?? "")
-      .split(",")
-      .map((value) => value.trim().toLowerCase())
-      .filter(Boolean),
-  );
-  return allowedLogins.has(login.trim().toLowerCase());
+  const logins = (env.PRIVATE_ALPHA_GITHUB_LOGINS ?? "")
+    .split(",").map((login) => login.trim().toLowerCase()).filter(Boolean);
+  return logins.length > 0 && await checkInvitation(logins);
 }
 
 export function getPrivateAlphaWaitlistUrl(env: Env): string {

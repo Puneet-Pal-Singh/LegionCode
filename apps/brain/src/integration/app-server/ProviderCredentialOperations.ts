@@ -37,17 +37,23 @@ export async function loadConnectedCredentials(
   correlationId: string,
   policy: ProviderProductPolicy,
 ): Promise<BYOKCredential[]> {
-  const runtime = await fetchRuntimeConnections(req, env, scope, correlationId);
-  const metadata = await loadWorkspaceByokMetadata(
-    req,
-    env,
-    scope,
-    correlationId,
-  );
+  const [runtime, metadata] = await Promise.all([
+    fetchRuntimeConnections(req, env, scope, correlationId),
+    loadWorkspaceByokMetadata(req, env, scope, correlationId),
+  ]);
+  return projectConnectedCredentials(runtime.connections, metadata, scope, policy);
+}
+
+export function projectConnectedCredentials(
+  connections: readonly ProviderConnection[],
+  metadata: WorkspaceByokMetadata,
+  scope: AuthorizedProviderScope,
+  policy: ProviderProductPolicy,
+): BYOKCredential[] {
   const now = new Date().toISOString();
   const credentials: BYOKCredential[] = [];
 
-  for (const connection of runtime.connections) {
+  for (const connection of connections) {
     if (connection.status !== "connected") {
       continue;
     }

@@ -9,9 +9,10 @@ import {
   createCloudSandboxRunCapabilityManifest,
   RunCapabilityManifestSchema,
 } from "../capabilities/RuntimeCapabilityManifest.js";
-import { RuntimeToolGateway } from "../engine/RuntimeToolGateway.js";
+import { classifyToolFailure, RuntimeToolGateway } from "../engine/RuntimeToolGateway.js";
 import type { RuntimeFolderReadScope } from "@repo/runtime-kernel/ports";
 import { RuntimeWorkspaceScope } from "../engine/RuntimeWorkspaceScope.js";
+import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 
 export type LocalDelegationOperation = (
@@ -98,6 +99,7 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
 
     // This allowlist is a backend capability, independent of approval or model input.
     if (
+      isPrivatePlanPath(input.toolCall.input.path) ||
       !LOCAL_READ_ONLY_TOOL_IDS.some((id) => id === input.toolCall.toolName)
     ) {
       return failure("Local read-only execution does not expose this tool");
@@ -143,9 +145,9 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
     if (result.kind === "cancelled")
       return { kind: "cancelled", reason: "Local read cancelled" };
     if (result.kind === "failed") {
-      const message = result.result.error?.message ?? "Local read failed";
-      this.toolTracker?.recordToolFailed(input.toolCall, message, true);
-      return failure(message);
+      const rejected = classifyToolFailure(result);
+      this.toolTracker?.recordToolFailed(input.toolCall, rejected.failure.message, rejected.disposition === "terminal");
+      return rejected;
     }
     this.toolTracker?.recordToolCompleted(input.toolCall, result.result);
     return {

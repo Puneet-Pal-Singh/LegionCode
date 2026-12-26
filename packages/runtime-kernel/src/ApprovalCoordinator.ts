@@ -215,12 +215,12 @@ export class ApprovalCoordinator {
       }
       if (
         !pending.request.options.some(
-          (option) => option.id === "allow_matching_in_chat",
+          (option) => option.id === `allow_${resolution.grantScope}`,
         )
       ) {
         throw new RuntimeKernelError(
           "invalid_approval_grant_scope",
-          "The approval request did not offer matching-in-chat permission.",
+          "The approval request did not offer this permission scope.",
         );
       }
     }

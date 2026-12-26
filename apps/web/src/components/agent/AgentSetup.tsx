@@ -1,29 +1,25 @@
 import {
   useState,
   useRef,
-  useEffect,
   useCallback,
   useImperativeHandle,
   type Ref,
-  type Dispatch,
-  type SetStateAction,
 } from "react";
 import { DEFAULT_RUN_MODE, type ProductMode, type RunMode } from "@repo/shared-types";
 import { motion } from "framer-motion";
 import { useGitHub } from "../github/GitHubContextProvider";
 import { useRunContext } from "../../hooks/useRunContext.js";
 import { useWorkspaceState } from "../layout/workspace/useWorkspaceState";
-import { SidebarHeader } from "../layout/workspace/SidebarHeader";
-import { useWorkspaceViewport } from "../../hooks/useWorkspaceViewport";
-import { SidebarContent } from "../layout/workspace/SidebarContent";
+import { SidebarContent, type WebPanelHost } from "../layout/workspace/SidebarContent";
 import { useGitHubTree } from "../layout/workspace/useGitHubTree";
 import { useFileLoader } from "../layout/workspace/useFileLoader";
-import { Resizer } from "../ui/Resizer";
 import type { FileExplorerHandle } from "../FileExplorer";
 import {
-  ConversationHero,
+  type EnvironmentProject,
+  CloudEnvironments, ConversationHero, ResumeCloudSetup,
   useChatImageAttachmentDraft,
   type ChatSubmitAttachments,
+  ProjectChooser,
   type ComposerWorkspaceBarProps,
 } from "@legioncode/client-ui";
 import { WebChatInputBar } from "../chat/WebChatInputBar";
@@ -31,23 +27,20 @@ import { ChatBranchSelector } from "../chat/ChatBranchSelector";
 import { WebComposerWorkspaceBar } from "../chat/WebComposerWorkspaceBar";
 import { GitReviewDialog } from "../git/GitReviewDialog";
 import { GitReviewProvider } from "../git/GitReviewContext";
-import { ProjectChooser } from "./ProjectChooser";
 import type { AgentSetupDraft, AgentSetupDraftReader } from "./setupDraft";
 
 interface AgentSetupProps {
+  environmentProject?: EnvironmentProject;
+  sessionTitle?: string;
   initialDraft?: AgentSetupDraft;
   draftRef?: Ref<AgentSetupDraftReader>;
   sessionId: string;
   productMode: ProductMode;
   onProductModeChange: (mode: ProductMode) => void;
-  isRightSidebarOpen?: boolean;
-  rightSidebarWidth: number;
-  setRightSidebarWidth: Dispatch<SetStateAction<number>>;
-  onCloseRightSidebar: () => void;
+  panel: WebPanelHost;
   mode?: RunMode;
   onModeChange?: (mode: RunMode) => void;
   requiresRepository?: boolean;
-  reviewSidebarFocusRequest?: number;
   onStart: (config: {
     repo: string;
     branch: string;
@@ -67,16 +60,14 @@ export function AgentSetup({
   sessionId,
   productMode,
   onProductModeChange,
+  environmentProject,
+  sessionTitle,
   initialDraft,
   draftRef,
-  isRightSidebarOpen = false,
-  rightSidebarWidth: sidebarWidth,
-  setRightSidebarWidth: setSidebarWidth,
-  onCloseRightSidebar,
+  panel,
   mode: sessionMode,
   onModeChange,
   requiresRepository = false,
-  reviewSidebarFocusRequest = 0,
   onStart,
   onRepoClick,
   projects = [],
@@ -90,6 +81,9 @@ export function AgentSetup({
   const mode = sessionMode ?? setupMode;
   const starting = useRef(false);
   const [task, setTask] = useState(initialDraft?.task ?? "");
+  const [launch, setLaunch] = useState(initialDraft?.setupLaunch);
+  const recover = !task && sessionTitle?.startsWith("Set up ");
+  const cloudSetup = recover || task.startsWith("Cloud environment setup · ");
   const imageDraft = useChatImageAttachmentDraft(
     true,
     initialDraft?.imageAttachments,
@@ -106,35 +100,9 @@ export function AgentSetup({
     currentDraft,
   ]);
   const [isGitReviewOpen, setIsGitReviewOpen] = useState(false);
-  const previousReviewFocusRequestRef = useRef(reviewSidebarFocusRequest);
   const explorerRef = useRef<FileExplorerHandle>(null);
   const activeRunId = runId ?? "";
-  const {
-    activeTab,
-    setActiveTab,
-    contentTabs,
-    activeContentTabId,
-    selectContentTab,
-    closeContentTab,
-    openFilesTab,
-    isResizing,
-    setIsResizing,
-    selectedFile,
-    selectedDiff,
-    openFileTab,
-    isViewingContent,
-    setIsViewingContent,
-    isLoadingContent,
-    setIsLoadingContent,
-    contentError,
-    setContentError,
-  } = useWorkspaceState();
-  const { isCompact, isMobile } = useWorkspaceViewport();
-  const renderedSidebarWidth = isMobile
-    ? "100vw"
-    : isCompact
-      ? "min(560px, 86vw)"
-      : sidebarWidth;
+  const sidebar = useWorkspaceState();
   const {
     repoTree,
     isLoadingTree,
@@ -144,45 +112,20 @@ export function AgentSetup({
     branch: githubBranch,
     isGitHubLoaded,
   } = useGitHubTree();
-  const handleOpenFileTab = useCallback(
-    (file: { path: string; content: string }) => {
-      openFileTab(file);
-      setActiveTab("review");
-    },
-    [openFileTab, setActiveTab],
-  );
-  const toggleChangesPanel = useCallback(() => {
-    setIsViewingContent(false);
-    setActiveTab((current) => (current === "changes" ? "review" : "changes"));
-  }, [setActiveTab, setIsViewingContent]);
   const { handleFileClick, handleGitHubFileSelect } = useFileLoader({
     sessionId,
     runId: activeRunId,
-    setIsLoadingContent,
-    setContentError,
-    openFileTab: handleOpenFileTab,
+    setIsLoadingContent: sidebar.setIsLoadingContent,
+    setContentError: sidebar.setContentError,
+    openFileTab: sidebar.openFileTab,
   });
 
   const hasRepositoryContext = Boolean(repo?.full_name);
   const missingRepository = requiresRepository && !hasRepositoryContext;
 
-  const handleSidebarDiffSelected = useCallback(() => {
-    setActiveTab("review");
-    setIsViewingContent(false);
-  }, [setActiveTab, setIsViewingContent]);
-
-  useEffect(() => {
-    if (previousReviewFocusRequestRef.current === reviewSidebarFocusRequest) {
-      return;
-    }
-
-    previousReviewFocusRequestRef.current = reviewSidebarFocusRequest;
-    setActiveTab("review");
-    setIsViewingContent(false);
-  }, [reviewSidebarFocusRequest, setActiveTab, setIsViewingContent]);
-
   const submit = async (attachments?: ChatSubmitAttachments) => {
     if (starting.current || missingRepository) return false;
+    launch?.cancel();
     starting.current = true;
     try {
       await onStart({
@@ -206,11 +149,11 @@ export function AgentSetup({
       ? (trigger) => (
           <ProjectChooser
             key={projectScope}
-            currentProject={repo?.full_name}
-            projects={projects}
+            currentProject={projects.includes(repo?.full_name ?? "") ? repo?.full_name : repo?.name}
+            projects={projects.map(id => ({ id, label: id.split("/").at(-1) || id, detail: id.includes("/") ? id.split("/")[0] : undefined }))}
             onSelect={(project) => onProjectSelect?.(project, currentDraft())}
             onNewProject={() => onRepoClick?.(currentDraft())}
-            onNoProject={() => onNoProject?.(currentDraft())}
+            onNoProject={onNoProject && (() => onNoProject(currentDraft()))}
           >
             {trigger}
           </ProjectChooser>
@@ -221,9 +164,7 @@ export function AgentSetup({
     <GitReviewProvider
       key={`${sessionId}:${activeRunId}`}
       isReviewOpen={isGitReviewOpen}
-      isReviewActive={
-        isGitReviewOpen || activeTab === "review" || activeTab === "changes"
-      }
+      isReviewActive={isGitReviewOpen || (panel.visible && sidebar.activeId === "changes")}
       isReviewDataEnabled={isGitReviewOpen}
       onReviewOpenChange={setIsGitReviewOpen}
     >
@@ -235,17 +176,23 @@ export function AgentSetup({
         transition={{ duration: 0.3 }}
       >
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4">
-          <ConversationHero
+          <ConversationHero cloudSetup={cloudSetup}
             projectName={repo?.name}
+            onNoProject={onNoProject && (() => onNoProject(currentDraft()))}
             showProjectChip={false}
             renderProjectTrigger={renderProjectTrigger}
           >
+            {recover && sessionTitle && environmentProject && <ResumeCloudSetup project={environmentProject} title={sessionTitle} sessionId={sessionId}
+              restore={(prompt, request) => { setLaunch(request); setTask(prompt); }} />}
+            {cloudSetup && !recover && environmentProject && <CloudEnvironments project={environmentProject} composer={{ input: task, onChange: setTask }} />}
             <WebChatInputBar
               layout="hero"
+              setupLaunch={environmentProject && repo?.full_name === launch?.repository &&
+                productMode === "ask_always" && !imageDraft.attachments.length ? launch : undefined}
               requireProvider
               sessionId={sessionId}
               input={task}
-              onChange={setTask}
+              onChange={input => { launch?.cancel(); setTask(input); }}
               onSubmit={submit}
               submissionUnavailableReason={missingRepository ? "Connect a repository to start." : undefined}
               imageDraft={imageDraft}
@@ -258,103 +205,28 @@ export function AgentSetup({
               repoTreeError={repoTreeError}
               retryRepoTree={retryRepoTree}
               workspaceBar={
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <WebComposerWorkspaceBar
-                    scopeKey={projectScope}
-                    projectName={repo?.name}
-                    renderProjectTrigger={renderProjectTrigger}
-                  />
-                  {hasRepositoryContext ? (
-                    <ChatBranchSelector placement="below" onBranchSelect={onBranchSelect} />
-                  ) : null}
-                </div>
+                <WebComposerWorkspaceBar
+                  scopeKey={projectScope}
+                  projectName={repo?.name}
+                  renderProjectTrigger={renderProjectTrigger}
+                  environments={environmentProject ? { project: environmentProject, composer: { input: task, onChange: setTask } } : undefined}
+                  branchControl={hasRepositoryContext ? <ChatBranchSelector onBranchSelect={onBranchSelect} /> : null}
+                />
               }
             />
           </ConversationHero>
         </main>
 
-        {isRightSidebarOpen ? (
-          <SidebarHeader
-            sidebarWidth={renderedSidebarWidth}
-            isViewingContent={isViewingContent}
-            contentTabs={contentTabs}
-            activeContentTabId={activeContentTabId}
-            onSelectReview={() => {
-              setIsViewingContent(false);
-              setActiveTab("review");
-            }}
-            onSelectContent={(id) => {
-              selectContentTab(id);
-              setActiveTab("review");
-            }}
-            onCloseReview={onCloseRightSidebar}
-            onCloseContent={closeContentTab}
-            onOpenFiles={() => {
-              openFilesTab();
-              setActiveTab("files");
-            }}
-            onOpenChanges={toggleChangesPanel}
-            onExpand={() => setIsGitReviewOpen(true)}
-            onCloseSidebar={onCloseRightSidebar}
-          />
-        ) : null}
-        <motion.aside
-          initial={false}
-          animate={{
-            width: isRightSidebarOpen ? renderedSidebarWidth : 0,
+        <SidebarContent
+          host={panel}
+          state={sidebar}
+          files={{
+            repo: githubRepo, isGitHubLoaded, repoTree, isLoadingTree: Boolean(isLoadingTree),
+            repoTreeError, retryRepoTree, branch: githubBranch || "main", explorerRef,
+            sandboxId: sessionId, runId: activeRunId,
+            onGitHubFileSelect: handleGitHubFileSelect, onLocalFileSelect: handleFileClick,
           }}
-          transition={
-            isResizing
-              ? { duration: 0 }
-              : { duration: 0.15, ease: [0.23, 1, 0.32, 1] }
-          }
-          className={`border-l border-zinc-800 bg-black flex flex-col overflow-hidden shrink-0 relative max-[1100px]:absolute max-[1100px]:inset-y-0 max-[1100px]:right-0 max-[1100px]:z-50 ${
-            !isRightSidebarOpen ? "border-transparent" : ""
-          }`}
-        >
-          {isRightSidebarOpen && (
-            <Resizer
-              side="right"
-              onResizeStart={() => setIsResizing(true)}
-              onResizeEnd={() => setIsResizing(false)}
-              onResize={(delta) =>
-                setSidebarWidth((prev) =>
-                  Math.max(320, Math.min(720, prev + delta)),
-                )
-              }
-            />
-          )}
-
-          <div
-            className="flex-1 flex flex-col min-w-0"
-            style={{ width: renderedSidebarWidth }}
-          >
-            <SidebarContent
-              isViewingContent={isViewingContent}
-              activeTab={activeTab}
-              isLoadingContent={isLoadingContent}
-              contentError={contentError}
-              selectedFile={selectedFile}
-              selectedDiff={selectedDiff}
-              repo={githubRepo}
-              isGitHubLoaded={isGitHubLoaded}
-              repoTree={repoTree}
-              isLoadingTree={!!isLoadingTree}
-              repoTreeError={repoTreeError}
-              retryRepoTree={retryRepoTree}
-              branch={githubBranch || "main"}
-              handleGitHubFileSelect={handleGitHubFileSelect}
-              handleFileClick={handleFileClick}
-              onDiffSelected={handleSidebarDiffSelected}
-              explorerRef={explorerRef}
-              sandboxId={sessionId}
-              runId={activeRunId}
-              onOpenFiles={() => setActiveTab("files")}
-              onCloseTree={() => setActiveTab("review")}
-              onToggleChanges={toggleChangesPanel}
-            />
-          </div>
-        </motion.aside>
+        />
 
         <GitReviewDialog
           key={`${activeRunId}:${isGitReviewOpen ? "open" : "closed"}:review`}

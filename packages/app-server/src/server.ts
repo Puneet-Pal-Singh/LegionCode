@@ -1,8 +1,12 @@
 import type { LocalSubagentGraphReads } from "./local-subagent-graph-reads.js";
 import { LOCAL_SUBAGENT_GRAPH_MAX_RESPONSE_BYTES, LOCAL_SUBAGENT_REQUESTS_MAX_RESPONSE_BYTES } from "./local-subagent-graph-schema.js";
+import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
+export { UserInputResponses } from "./user-input-responses.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
+import type { HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationRequest, HostedSavedPublicationResult } from "./protocol.js";
+import type { HostedRecoveredSavedPublicationRequest, HostedSavedCommitRecoveryRequest, HostedSavedCommitRecoveryResult } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
 import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceGitComparisonRefsResult, LocalWorkspaceWorktreesParams, LocalWorkspaceWorktreesResult } from "./protocol.js";
@@ -25,25 +29,30 @@ import type {
   RepositoryTreeRequest,
   RepositoryTreeResponse,
 } from "@repo/platform-protocol";
-import type { HostedSession, HostedSessionCreateRequest, HostedSessionPullRequestsResponse, HostedSessionReadReceipt, HostedSessionRenameRequest, HostedSessionWorkspaceContext, HostedSessionWorkspaceContextRequest, HostedSessionsResponse, TurnId, TurnScopeBootstrap } from "@repo/platform-protocol";
+import type { HostedSession, HostedSessionActivityReviewRequest, HostedSessionActivityReviewResponse, HostedSessionCreateRequest, HostedSessionPullRequestsResponse, HostedSessionReadReceipt, HostedSessionRenameRequest, HostedSessionWorkspaceContext, HostedSessionWorkspaceContextRequest, HostedSessionsResponse, TurnId, TurnScopeBootstrap } from "@repo/platform-protocol";
 import type { ConversationHistoryRequest, ConversationHistoryResponse, AppServerError, LocalTurnConfigurationOptions } from "@repo/platform-protocol";
 import type {
   TurnAdmission,
   ChatRequestBody,
   HostedChatSubmissionResult,
+  TurnPermissionsParams,
   CompactTurnRequest,
+  TurnPermissionsResult,
   CompactTurnResponse,
   InterruptTurnResponse,
   GetTurnDiffRequest,
   GetTurnDiffResponse,
   CommitTurnArtifactRequest,
   CommitTurnArtifactResponse,
+  ReadTurnArtifactCommitRequest,
+  ReadTurnArtifactCommitResponse,
   LifecycleEvent,
   ReplayLifecycleEventsRequest,
   ReplayLifecycleEventsResponse,
   ReadLifecycleEventChunkRequest,
   ReadLifecycleEventChunkResponse,
   SubmitLifecycleApprovalRequest,
+  SubmitUserInputResponseRequest,
   ThreadInputCommand,
 } from "@repo/platform-protocol";
 import {
@@ -54,6 +63,8 @@ import {
   AppServerRequestSchema,
   AppServerResponseSchema,
   type AppServerMethod,
+  type ReviewedHandoffResult,
+  type SidebarResult,
   type AppServerRequest,
   type AppServerResponse,
 } from "./protocol.js";
@@ -66,6 +77,7 @@ import type { LocalProviderService, ProviderConfiguration } from "./local-provid
 import type { EditArtifactDiffResponse, PromptArtifactReviewSource } from "@repo/shared-types";
 
 export type AppServerComposition = {
+  localSkills?: (params: LocalSkillsParams) => Promise<LocalSkillsResult>;
   harnessOperations?: HarnessOperations;
   environment: "local" | "hosted";
   serverId: string;
@@ -108,8 +120,10 @@ export type AppServerComposition = {
     startTurn(params: LocalTurnStartParams): Promise<TurnAdmission>;
     getTurn(turnId: TurnId): Promise<TurnAdmission>;
     readHistory(params: LocalThreadHistoryParams): Promise<LocalThreadHistoryResult>;
+    turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
     interruptTurn(params: LocalTurnInterruptParams): Promise<InterruptTurnResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+    submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   };
   providerService?: LocalProviderService;
   hostedProviderDiscoveryService?: {
@@ -137,9 +151,12 @@ export type AppServerComposition = {
   };
   providerConfiguration?: ProviderConfiguration;
   sessionMetadataService?: {
-    list(): Promise<HostedSessionsResponse>;
+    sidebar(params: Extract<AppServerRequest, { method: "sidebar/preferences" }>["params"]): Promise<SidebarResult>;
+    reviewedHandoffs(params: Extract<AppServerRequest, { method: "handoff/reviewed" }>["params"]): Promise<ReviewedHandoffResult>;
+    list(params?: { includeActivity?: boolean; includeActivityContext?: boolean }): Promise<HostedSessionsResponse>;
     listArchived(): Promise<{ sessions: HostedSession[] }>;
     readReceipt(params: { sessionId: string; terminalTurnId: TurnId }): Promise<HostedSessionReadReceipt>;
+    setActivityReview(params: HostedSessionActivityReviewRequest): Promise<HostedSessionActivityReviewResponse>;
     workspaceContext(params: HostedSessionWorkspaceContextRequest): Promise<HostedSessionWorkspaceContext>;
     create(params: HostedSessionCreateRequest): Promise<{ session: HostedSession }>;
     rename(params: HostedSessionRenameRequest): Promise<{ session: HostedSession }>;
@@ -177,6 +194,8 @@ export type AppServerComposition = {
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+    submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
+    turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
     compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
   };
   hostedEditArtifactReadsService?: {
@@ -184,6 +203,8 @@ export type AppServerComposition = {
     reviewByMessage(params: Extract<AppServerRequest, { method: "artifact/reviewByMessage" }>["params"]): Promise<ArtifactReviewLookupResult>;
     diff(params: Extract<AppServerRequest, { method: "artifact/diff" }>["params"]): Promise<EditArtifactDiffResponse>;
   };
+  inspectCheckout?: (params: Extract<AppServerRequest, { method: "checkout/inspect" }>["params"]) =>
+    Promise<import("@repo/platform-protocol").CloudInspectionResult>;
   hostedCheckoutReadsService?: {
     listFiles(params: Extract<AppServerRequest, { method: "checkout/listFiles" }>["params"]): Promise<CheckoutListFilesResult>;
     readFile(params: Extract<AppServerRequest, { method: "checkout/readFile" }>["params"]): Promise<CheckoutReadFileResult>;
@@ -193,6 +214,7 @@ export type AppServerComposition = {
   };
   localTurnArtifactCommitService?: {
     commitTurnArtifact(request: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
+    readTurnArtifactCommit?(request: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
   };
   hostedGitOperationsService?: {
     status(params: Extract<Extract<AppServerRequest, { method: "git/status" }>['params'], { runId: string }>): Promise<GitStatusResponse>;
@@ -202,6 +224,14 @@ export type AppServerComposition = {
     branch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
     push(params: Extract<AppServerRequest, { method: "git/push" }>['params']): Promise<GitPushMutationResult>;
     pullRequest(params: Extract<AppServerRequest, { method: "git/pullRequest" }>['params']): Promise<GitPullRequestMutationResult>;
+  };
+  hostedSavedCommitService?: {
+    target(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
+    commit(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    lookup(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    publish(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
+    recover?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
+    publishRecovered?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
   };
   hostedCodeArtifactReadsService?: {
     codeContent(params: Extract<AppServerRequest, { method: "artifact/codeContent" }>["params"]): Promise<{ content: string }>;
@@ -386,7 +416,8 @@ async function dispatch(
   switch (request.method) {
     case "harness/connections/list": {
       if (!composition.harnessOperations?.listConnections ||
-          (request.params.providerId !== undefined && composition.environment !== "hosted")) {
+          (composition.environment !== "hosted" &&
+            (request.params.providerId !== undefined || request.params.harness === "antigravity"))) {
         throw new AppServerOperationError(503, "server_unavailable", "Harness connection inventory is unavailable", undefined, false);
       }
       return composition.harnessOperations.listConnections(request.params);
@@ -398,6 +429,8 @@ async function dispatch(
       return composition.harnessOperations.checkOpenCodeGoQuota(request.params);
     }
     case "harness/setup": {
+      if (request.params.harness === "antigravity" && composition.environment !== "hosted")
+        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account setup requires a hosted workspace");
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.setup(request.params);
     }
@@ -409,11 +442,18 @@ async function dispatch(
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.models(request.params);
     }
+    case "harness/generate": {
+      if (composition.environment !== "hosted" || !composition.harnessOperations?.generate)
+        throw new AppServerOperationError(503, "server_unavailable", "Cloud agent drafts are unavailable", undefined, false);
+      return composition.harnessOperations.generate(request.params);
+    }
     case "harness/selection/read": {
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.readSelection(request.params);
     }
     case "harness/selection/select": {
+      if (request.params.selection?.harness === "antigravity" && composition.environment !== "hosted")
+        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account selection requires a hosted workspace");
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.select(request.params);
     }
@@ -435,7 +475,7 @@ async function dispatch(
     }
     case "session/list": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
-      return composition.sessionMetadataService.list();
+      return composition.sessionMetadataService.list(request.params);
     }
     case "session/archived": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -444,6 +484,10 @@ async function dispatch(
     case "session/readReceipt": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
       return composition.sessionMetadataService.readReceipt(request.params);
+    }
+    case "session/activityReview": {
+      if (!composition.sessionMetadataService) throw new Error("unsupported");
+      return composition.sessionMetadataService.setActivityReview(request.params);
     }
     case "session/workspaceContext": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -551,6 +595,18 @@ async function dispatch(
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
       return composition.hostedLifecycleOperationsService.submitLifecycleApproval(request.params);
     }
+    case "turn/userInput": {
+      const service = composition.environment === "local"
+        ? composition.localTurnService : composition.hostedLifecycleOperationsService;
+      if (!service) throw new Error("unsupported");
+      return service.submitUserInputResponse(request.params);
+    }
+    case "turn/permissions": {
+      const local = composition.environment === "local";
+      const service = local ? composition.localTurnService : composition.hostedLifecycleOperationsService;
+      if (!service || local !== (request.params.sessionId === undefined)) throw new Error("unsupported");
+      return service.turnPermissions(request.params);
+    }
     case "turn/compact": {
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
       return composition.hostedLifecycleOperationsService.compactTurn(request.params);
@@ -566,6 +622,10 @@ async function dispatch(
     case "artifact/diff": {
       if (!composition.hostedEditArtifactReadsService) throw new Error("unsupported");
       return composition.hostedEditArtifactReadsService.diff(request.params);
+    }
+    case "checkout/inspect": {
+      if (!composition.inspectCheckout) throw new Error("unsupported");
+      return composition.inspectCheckout(request.params);
     }
     case "checkout/listFiles": {
       if (!composition.hostedCheckoutReadsService) throw new Error("unsupported");
@@ -623,6 +683,32 @@ async function dispatch(
       }
       return composition.localTurnArtifactCommitService.commitTurnArtifact(request.params);
     }
+    case "git/hostedSavedCommitTarget":
+    case "git/commitHostedSavedArtifact":
+    case "git/lookupHostedSavedCommit":
+    case "git/publishHostedSavedArtifact": {
+      const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
+      if (!service) throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit is unavailable.", undefined, false);
+      if (request.method === "git/hostedSavedCommitTarget") return service.target(request.params);
+      if (request.method === "git/commitHostedSavedArtifact") return service.commit(request.params);
+      if (request.method === "git/publishHostedSavedArtifact") return service.publish(request.params);
+      return service.lookup(request.params);
+    }
+    case "git/recoverHostedSavedCommit":
+    case "git/publishRecoveredHostedSavedArtifact": {
+      const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
+      if (request.method === "git/recoverHostedSavedCommit" && service?.recover)
+        return service.recover(request.params);
+      if (request.method === "git/publishRecoveredHostedSavedArtifact" && service?.publishRecovered)
+        return service.publishRecovered(request.params);
+      throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit recovery is unavailable.", undefined, false);
+    }
+    case "git/readTurnArtifactCommit": {
+      const commits = composition.localTurnArtifactCommitService;
+      if (composition.environment !== "local" || !commits?.readTurnArtifactCommit)
+        throw new AppServerOperationError(503, "server_unavailable", "Local saved commit recovery is unavailable");
+      return commits.readTurnArtifactCommit(request.params);
+    }
     case "git/commit": {
       if (!composition.hostedGitOperationsService) throw new Error("unsupported");
       return composition.hostedGitOperationsService.commit(request.params);
@@ -650,6 +736,14 @@ async function dispatch(
     case "session/rename": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
       return composition.sessionMetadataService.rename(request.params);
+    }
+    case "handoff/reviewed": {
+      if (!composition.sessionMetadataService) throw new Error("unsupported");
+      return composition.sessionMetadataService.reviewedHandoffs(request.params);
+    }
+    case "sidebar/preferences": {
+      if (!composition.sessionMetadataService) throw new Error("unsupported");
+      return composition.sessionMetadataService.sidebar(request.params);
     }
     case "session/pin": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -722,6 +816,12 @@ async function dispatch(
         throw new AppServerOperationError(503, "server_unavailable", "Grant-scoped workspace reads are unavailable");
       }
       return composition.localWorkspaceFilesService.listFiles(request.params);
+    }
+    case "workspace/skills": {
+      if (composition.environment !== "local" || !composition.localSkills) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local skills are unavailable", undefined, false);
+      }
+      return composition.localSkills(request.params);
     }
     case "workspace/fileMentions": {
       if (composition.environment !== "local" || !composition.localWorkspaceFilesService?.fileMentions) {

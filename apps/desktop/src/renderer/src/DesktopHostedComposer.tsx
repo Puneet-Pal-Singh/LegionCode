@@ -1,31 +1,51 @@
+import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
+import { useDesktopHandoff } from "./useDesktopHandoff";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ChatErrorNotice,
   ChatInputBar,
   captureHostedNativeDraft,
+  startHostedReplyTiming,
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
   type ChatSubmitAttachments,
-  type HostedNativeDraft,
+  type HostedNativeDraft, type SetupLaunch,
 } from "@legioncode/client-ui";
-import { PRODUCT_MODES, RunModeSchema, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
+import { PRODUCT_MODES, RunModeSchema, resolveImageInputSupport, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
 import { DesktopHostedModelPicker } from "./DesktopHostedModelPicker";
 import type { useDesktopHostedProviderSettings } from "./useDesktopHostedProviderSettings";
 
+function CloudProviderNotice({ controls, onConnect }: {
+  controls: DesktopHostedComposerProps["controls"];
+  onConnect: () => void;
+}) {
+  const { provider } = controls;
+  const error = provider.deviceKeys?.error ?? provider.error;
+  if (!error || provider.status === "idle" || provider.status === "loading") return null;
+  return <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+    <span role="alert" className="min-w-40 flex-1">{error}</span>
+    <button type="button" className="shrink-0 rounded-full border border-white/15 px-2.5 py-1 text-zinc-200 hover:bg-white/10"
+      onClick={onConnect}>Provider settings</button>
+  </div>;
+}
+
 export interface DesktopHostedComposerDraft {
   readonly input: string;
+  readonly setupLaunch?: SetupLaunch;
   readonly mode: RunMode;
   readonly productMode: ProductMode;
   readonly reasoningEffort?: ReasoningEffort;
   readonly reasoningBinding?: string;
 }
 export interface DesktopHostedComposerProps {
+  readonly allowSetup?: boolean;
   readonly draft: DesktopHostedComposerDraft;
   readonly imageDraft: ChatImageAttachmentDraftBinding;
   readonly browserDraft?: BrowserDraftBinding;
   readonly onDraftChange: (patch: Partial<DesktopHostedComposerDraft>) => void;
   readonly controls: ReturnType<typeof useDesktopHostedProviderSettings>;
+  readonly workspaceId: string | null;
   /** Actual account/generation/workspace/session view identity; never a new runtime ID. */
   readonly scopeKey: string;
   readonly active: boolean;
@@ -40,7 +60,8 @@ export interface DesktopHostedComposerProps {
   onManageAgents?: () => void;
   readonly onManageModels: () => void;
   readonly unavailableReason?: string;
-  readonly onSubmit: (draft: HostedNativeDraft, selection: BYOKResolution, annotationIds: readonly string[]) => Promise<boolean>;
+  readonly canStartPair?: boolean;
+  readonly onSubmit: (draft: HostedNativeDraft, selection: BYOKResolution, annotationIds: readonly string[], companion?: string) => Promise<boolean>;
   readonly onFollowUpSubmit?: (draft: HostedNativeDraft, selection: BYOKResolution, delivery: "queue" | "steer", annotationIds: readonly string[]) => Promise<boolean>;
 }
 const availableModes = RunModeSchema.options;
@@ -48,11 +69,12 @@ const availablePermissionModes = Object.values(PRODUCT_MODES);
 
 /** Shared composer presentation; the host owns draft persistence, admission and retry identity. */
 export function DesktopHostedComposer({
-  draft, imageDraft, browserDraft, onDraftChange, controls, scopeKey, active, layout, workspaceBar, isHidden = false,
+  allowSetup, draft, imageDraft, browserDraft, onDraftChange, controls, workspaceId, scopeKey, active, layout, workspaceBar, isHidden = false,
   configurationLocked = false, busy, canStop, onStop, onConnectProvider, onManageAgents, onManageModels,
-  unavailableReason, onSubmit, onFollowUpSubmit,
+  unavailableReason, onSubmit, onFollowUpSubmit, canStartPair,
 }: DesktopHostedComposerProps) {
   const preferences = useComposerPreferences();
+  const [openRequest, requestModel] = useState(0);
   const inputDomId = useId();
   const lifetime = useRef(0);
   const submitting = useRef<symbol | null>(null);
@@ -71,6 +93,14 @@ export function DesktopHostedComposer({
   }, [scopeKey, active, isHidden]);
   const hidden = !active || isHidden;
   const locked = configurationLocked || busy || preparing;
+  const setupRequest = allowSetup && draft.setupLaunch?.matches(draft.input);
+  const changeInput = (input: string) => { if (!hidden) { draft.setupLaunch?.cancel(); onDraftChange({ input }); setError(null); } };
+  const handoff = useDesktopHandoff("cloud", workspaceId, scopeKey, !locked && !hidden,
+    layout === "hero", draft.input, changeInput);
+  const selection = controls.selection;
+  const selectedModel = selection && controls.picker.pages[selection.providerId]?.models
+    .find((model) => model.id === selection.modelId);
+  const acceptsImages = resolveImageInputSupport(selectedModel ?? undefined) === true;
   const reasoning = controls.reasoning;
   const selectedEffort = reasoning && draft.reasoningEffort && draft.reasoningBinding === reasoning.key &&
     reasoning.efforts.includes(draft.reasoningEffort) ? draft.reasoningEffort : undefined;
@@ -84,14 +114,20 @@ export function DesktopHostedComposer({
     : preparing ? "Confirming the selected hosted provider…"
       : unavailableReason ?? configurationUnavailable ?? reasoningUnavailable ?? controls.unavailableReason;
 
-  const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer"): Promise<boolean> => {
+  const pair = canStartPair ? handoff.pair : undefined;
+  const pairBlocked = Boolean(blocked || locked || draft.input || imageDraft.attachments.length ||
+    imageDraft.isReading || browserDraft?.entries.length || draft.setupLaunch);
+  const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer", launch?: typeof pair): Promise<boolean> => {
     const annotations = browserDraft?.entries ?? [];
-    if (blocked || submitting.current || (!draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
+    if (launch && (pairBlocked || delivery || attachments)) return false;
+    if (blocked || submitting.current || (attachments?.imageAttachments.length && !acceptsImages) || (!launch && !draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
       (delivery ? !busy || !onFollowUpSubmit : busy)) return false;
     // Freeze the human's draft before any provider request can yield to editing or navigation.
+    draft.setupLaunch?.cancel();
     const captured = Object.freeze({ ...draft });
     const capturedImages = Object.freeze((attachments?.imageAttachments ?? []).map((image) => Object.freeze({ ...image })));
     const messageId = crypto.randomUUID();
+    if (!delivery) startHostedReplyTiming(messageId);
     const capturedLifetime = lifetime.current;
     const token = Symbol();
     submitting.current = token;
@@ -104,16 +140,17 @@ export function DesktopHostedComposer({
       if (capturedLifetime !== lifetime.current || submitting.current !== token) return false;
       resolved = true;
       const outgoing = captureHostedNativeDraft({
-        id: messageId, prompt: desktopDraftPrompt(captured.input, annotations),
+        id: messageId, prompt: launch?.first ?? desktopDraftPrompt(captured.input, annotations),
         ...(capturedImages.length > 0 ? { imageAttachments: capturedImages } : {}),
         configuration: Object.freeze({ providerId: selection.providerId, modelId: selection.modelId,
           mode: captured.mode, productMode: captured.productMode,
           ...(captured.reasoningEffort ? { reasoningEffort: captured.reasoningEffort } : {}) }),
       });
       const ids = annotations.map(({ id }) => id);
-      return delivery
-        ? await onFollowUpSubmit!(outgoing, selection, delivery, ids)
-        : await onSubmit(outgoing, selection, ids);
+      if (delivery) return await onFollowUpSubmit!(outgoing, selection, delivery, ids);
+      const pending = onSubmit(outgoing, selection, ids, launch?.second);
+      launch?.dismiss();
+      return await pending;
     } catch {
       if (capturedLifetime === lifetime.current) setError({ provider: !resolved,
         message: resolved ? "The message could not be confirmed. Your draft has been kept."
@@ -127,19 +164,60 @@ export function DesktopHostedComposer({
     }
   };
 
+  useEffect(() => {
+    const launch = draft.setupLaunch;
+    if (!allowSetup || !launch || blocked || locked || !selection || draft.productMode !== "ask_always" ||
+        imageDraft.attachments.length || browserDraft?.entries.length) return;
+    // Defer past the development StrictMode lifetime reset before consuming the launch.
+    const timer = window.setTimeout(() => { if (launch.claim(draft.input)) void submit(); }, 0);
+    return () => window.clearTimeout(timer);
+  });
+
   return <>
     {!hidden && error ? <ChatErrorNotice message={error.message}
       remediation={error.provider ? "Reconnect or select a hosted provider and model, then try again."
         : "Check the task status before retrying. Your existing draft has been kept."}
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
+    {handoff.panel}
+    {pair && <section aria-label="Review two Cloud chats" className="composer-surface mb-2 space-y-2 text-sm">
+      <p>Two separate chats will use the project, branch and model below. Each uses your Cloud provider.</p>
+      {[pair.first, pair.second].map((prompt, index) => <details key={index}>
+        <summary className="cursor-pointer">Agent {index + 1}</summary>
+        <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words text-xs">{prompt}</pre>
+      </details>)}
+      {pairBlocked && <p role="status">{blocked ?? "Use an empty draft without attachments to start both chats."}</p>}
+      <div className="flex justify-end gap-4">
+        <button type="button" onClick={pair.dismiss}>Discard</button>
+        <button type="button" className="rounded-full bg-zinc-100 px-3 py-1.5 text-zinc-950 disabled:opacity-50"
+          disabled={pairBlocked} onClick={() => void submit(undefined, undefined, pair)}>Start two Cloud chats</button>
+      </div>
+    </section>}
+    {setupRequest && !hidden && !locked && !selection && controls.provider.status !== "loading" &&
+      <div className="mb-3 flex flex-wrap items-center justify-center gap-2 text-sm text-zinc-400">
+        {controls.provider.credentials.some(key => key.status === "connected")
+          ? "Choose a model below to start setup."
+          : <>Connect a provider to start setup.
+            <button type="button" className="rounded-full bg-white px-3 py-1 text-zinc-900" onClick={onConnectProvider}>
+              Connect provider
+            </button>
+          </>}
+      </div>}
     <ChatInputBar
+      setupRequest={setupRequest}
+      composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked ? [
+        { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
+      ] : [])]}
       imageDraft={imageDraft}
+      attachmentsAvailable={!selection || acceptsImages}
+      attachmentsUnavailableReason="Choose a cloud model with confirmed image support or remove the attachments."
       draftContext={browserDraft?.entries.some((entry) => entry.kind === "browser") ? <DesktopBrowserDraftChips draft={browserDraft} /> : undefined}
       reviewComments={browserDraft?.reviewComments}
       onRemoveReviewComment={(id) => browserDraft?.remove([id])}
-      workspaceBar={workspaceBar}
+      workspaceBar={workspaceBar ?? (handoff.command && !handoff.panel ? (
+          <DesktopHandoffMenu onReview={handoff.command.run} />
+        ) : null)}
       input={draft.input}
-      onChange={(input) => { if (!hidden) { onDraftChange({ input }); setError(null); } }}
+      onChange={changeInput}
       sessionId={`${scopeKey}:${inputDomId}`}
       layout={layout}
       isHidden={hidden}
@@ -159,15 +237,16 @@ export function DesktopHostedComposer({
       showContextWindowUsage={preferences.showContextWindowUsage}
       submissionUnavailableReason={blocked}
       showSubmissionUnavailableNotice={false}
-      renderModelPicker={hidden ? undefined : (onModelSwitchWarning) => (
+      renderModelPicker={!active || (hidden && !busy) ? undefined : (onModelSwitchWarning) => (
         <DesktopHostedModelPicker
+          openRequest={openRequest}
           controls={{ ...controls, selectModel: async (providerId, modelId) => {
             const capturedLifetime = lifetime.current;
             const changed = controls.provider.selectedProviderId !== providerId || controls.provider.selectedModelId !== modelId;
             await controls.selectModel(providerId, modelId);
             if (changed && capturedLifetime === lifetime.current) onModelSwitchWarning();
           } }}
-          disabled={locked}
+          disabled={configurationLocked || preparing || (busy && !canStop)}
           onConnectProvider={onConnectProvider}
           onManageAgents={onManageAgents}
           onManageModels={onManageModels}
@@ -196,7 +275,7 @@ export function DesktopHostedComposer({
           onClick={() => onDraftChange({ reasoningEffort: undefined, reasoningBinding: reasoning.key })}>
           Use Default
         </button> : null}
-      </div> : undefined}
+      </div> : !hidden && !locked ? <CloudProviderNotice controls={controls} onConnect={onConnectProvider} /> : undefined}
       isLoading={busy}
       canStop={!hidden && canStop && !stopPending && Boolean(onStop)}
       onStop={onStop ? () => {

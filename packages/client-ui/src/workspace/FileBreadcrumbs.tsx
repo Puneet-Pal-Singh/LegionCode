@@ -42,7 +42,7 @@ export function FileBreadcrumbs({ path, workspaceName, scrollable = false }: {
       {segments.map((segment, index) => (
         <div key={`${segment}:${index}`} className={`flex items-center ${scrollable ? "shrink-0 whitespace-nowrap" : "min-w-0"}`}>
           {index > 0 ? (
-            <ChevronRight size={13} className="mx-0.5 shrink-0" />
+            <ChevronRight size={scrollable ? 11 : 13} className="mx-0.5 shrink-0" />
           ) : null}
           <span
             className={

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { lstat, realpath, type FileHandle } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Readable } from "node:stream";
 
@@ -24,23 +25,26 @@ export class NativeWriterFenceUnavailableError extends Error {
 export async function acquireNativeWriterFence(input: {
   readonly helperPath: string;
   readonly leaseFile: FileHandle;
-  readonly rootDirectory: FileHandle;
+  readonly rootDirectory: BorrowedNativeWriterDirectory;
   readonly fenceDirectory: FileHandle;
+  readonly purpose?: "git-common";
   /** True only when this owner created the named inode with O_EXCL. */
   readonly initializeEmpty: boolean;
   readonly signal: AbortSignal;
 }): Promise<"acquired" | "busy"> {
   const { code, receipt } = await runFenceHelper({
     helperPath: input.helperPath, signal: input.signal,
-    args: ["--acquire-lease-fd", "6", "--root-fd", "5", "--namespace-fd", "7", "--initialize-empty", input.initializeEmpty ? "1" : "0"],
+    args: ["--acquire-lease-fd", "6", "--root-fd", "5", "--namespace-fd", "7", "--initialize-empty", input.initializeEmpty ? "1" : "0",
+      ...(input.purpose === "git-common" ? ["--git-common-fence"] : [])],
     pins: [
       { slot: 5, handle: input.rootDirectory, directory: true },
       { slot: 6, handle: input.leaseFile, directory: false },
       { slot: 7, handle: input.fenceDirectory, directory: true },
     ],
   });
-  const acquired = Buffer.from('{"v":2,"event":"lease","state":"acquired","intentVersion":1}\n');
-  const busy = Buffer.from('{"v":2,"event":"lease","state":"busy","intentVersion":1}\n');
+  const role = input.purpose === "git-common" ? ',"fenceRole":"git-common"' : "";
+  const acquired = Buffer.from(`{"v":2,"event":"lease","state":"acquired","intentVersion":1${role}}\n`);
+  const busy = Buffer.from(`{"v":2,"event":"lease","state":"busy","intentVersion":1${role}}\n`);
   if (code === 0 && receipt.equals(acquired)) return "acquired";
   if (code === 75 && receipt.equals(busy)) return "busy";
   throw new NativeWriterFenceUnavailableError();
@@ -58,7 +62,9 @@ export async function probeNativeWriterIntentABI(input: {
   ));
 }
 
-type BorrowedPin = { readonly slot: number; readonly handle: FileHandle; readonly directory: boolean };
+export type BorrowedNativeWriterDirectory = Readonly<{ fd: number; stat(): Promise<Stats> }>;
+
+type BorrowedPin = { readonly slot: number; readonly handle: BorrowedNativeWriterDirectory; readonly directory: boolean };
 
 async function runFenceHelper(input: {
   readonly helperPath: string; readonly signal: AbortSignal;

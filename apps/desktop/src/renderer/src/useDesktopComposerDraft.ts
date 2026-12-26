@@ -4,18 +4,24 @@ import {
   type LocalTurnConfiguration,
   type LocalTurnConfigurationOptions,
 } from "@legioncode/sdk";
+import { DEFAULT_PRODUCT_MODE, PRODUCT_MODES } from "@repo/shared-types";
 import type { Thread, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 
 export interface DesktopComposerDraftValue {
   readonly input: string;
+  readonly goal?: string;
+  readonly mcpTools?: LocalTurnConfiguration["mcpTools"];
   readonly harnessChoice?: { harnessId: string; modelId: string; effort?: string };
   readonly configuration: LocalTurnConfiguration;
   readonly configurationTouched: boolean;
   readonly reasoning?: { readonly modelKey: string; readonly effort: NonNullable<LocalTurnConfiguration["reasoningEffort"]> };
 }
 
+type SubmittedDraft = { sent: string; raw: string; annotationIds: string[] };
+
 export interface DesktopComposerDraftBinding {
   readonly value: DesktopComposerDraftValue;
+  readonly outstanding?: { current: SubmittedDraft | null };
   update(update: (current: DesktopComposerDraftValue) => DesktopComposerDraftValue): void;
 }
 
@@ -33,7 +39,7 @@ export interface DesktopComposerDraftHandoff {
 }
 
 export function createDesktopComposerDraft(
-  configuration = LocalTurnConfigurationSchema.parse({}),
+  configuration = LocalTurnConfigurationSchema.parse({ productMode: DEFAULT_PRODUCT_MODE }),
 ): DesktopComposerDraftValue {
   return { input: "", configuration: { ...configuration }, configurationTouched: false };
 }
@@ -72,7 +78,7 @@ export function useDesktopComposerDraft() {
     if (pendingTicket.current !== ticket || ticket.draftId !== currentDraft.current.id) return false;
     pendingTicket.current = null;
     const value = currentDraft.current.value;
-    setTransfer(value.input.length > 0 || value.configurationTouched ? {
+    setTransfer(value.input.length > 0 || value.configurationTouched || value.mcpTools !== undefined ? {
       id: ticket.id,
       workspaceId: thread.workspaceId,
       threadId: thread.id,
@@ -105,7 +111,7 @@ export function useDesktopComposerDraft() {
 
   return {
     unbound,
-    hasUnboundDraft: draft.value.input.length > 0 || draft.value.configurationTouched,
+    hasUnboundDraft: draft.value.input.length > 0 || draft.value.configurationTouched || draft.value.mcpTools !== undefined,
     captureHandoff,
     adoptCreatedThread,
     cancelHandoff,
@@ -125,9 +131,18 @@ export function useDesktopThreadComposerDraft(input: {
     input.handoff.threadId === input.threadId ? input.handoff : null;
   const initialMode = input.initialConfiguration?.mode ?? (input.configurationOptions
     ? input.configurationOptions.modes.includes("build") ? "build" : "plan" : undefined);
+  // Default only fresh drafts. Keep explicit supervision and never silently
+  // renew full access from a previous admission.
+  const offered = input.configurationOptions?.productModesByMode?.[initialMode ?? "plan"]
+    ?? input.configurationOptions?.productModes;
+  const previous = input.initialConfiguration?.productMode;
+  const preferred = previous === PRODUCT_MODES.FULL_AGENT ? PRODUCT_MODES.ASK_ALWAYS
+    : previous ?? DEFAULT_PRODUCT_MODE;
+  const productMode = !offered || offered.includes(preferred) ? preferred : PRODUCT_MODES.ASK_ALWAYS;
   const [value, setValue] = useState<DesktopComposerDraftValue>(() => matchingHandoff?.value ??
-    createDesktopComposerDraft(LocalTurnConfigurationSchema.parse({ mode: initialMode ?? "plan" })));
+    createDesktopComposerDraft(LocalTurnConfigurationSchema.parse({ mode: initialMode ?? "plan", productMode })));
   const current = useRef(value);
+  const outstanding = useRef<SubmittedDraft | null>(null);
   const active = useRef(true);
   const edited = useRef(false);
   const adoptedHandoff = useRef(matchingHandoff?.id ?? null);
@@ -158,10 +173,10 @@ export function useDesktopThreadComposerDraft(input: {
   }, [matchingHandoff]);
   useEffect(() => {
     if (!active.current || adoptedHandoff.current !== null || current.current.configurationTouched || !initialMode) return;
-    if (current.current.configuration.mode === initialMode) return;
-    const next = { ...current.current, configuration: { ...current.current.configuration, mode: initialMode } };
+    if (current.current.configuration.mode === initialMode && current.current.configuration.productMode === productMode) return;
+    const next = { ...current.current, configuration: { ...current.current.configuration, mode: initialMode, productMode } };
     current.current = next;
     setValue(next);
-  }, [initialMode]);
-  return useMemo(() => ({ value, update }), [value, update]);
+  }, [initialMode, productMode]);
+  return useMemo(() => ({ value, update, outstanding }), [value, update]);
 }

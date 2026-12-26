@@ -11,8 +11,6 @@ import type {
 } from "../types.js";
 import { projectVisibleTranscriptText } from "@repo/platform-protocol";
 import type { Task } from "../task/index.js";
-import type { Plan, PlanContext } from "../planner/index.js";
-import { PlanSchema } from "../planner/index.js";
 import { BaseAgent } from "./BaseAgent.js";
 import { validateSafePath, extractStructuredField } from "./validation.js";
 import {
@@ -34,10 +32,7 @@ import {
   formatTaskOutput,
 } from "./ResultFormatter.js";
 import { buildGroundedTaskSummary } from "../engine/RunGroundedSummary.js";
-import {
-  normalizeWorkspaceShellCommand,
-  resolveWorkspaceRelativeShellPath,
-} from "../lib/WorkspaceShellCommand.js";
+import { validateShellCwd } from "../lib/WorkspaceShellCommand.js";
 import {
   classifyWriteFilePreflightFailure,
   resolveWriteFileExpectedSha256,
@@ -46,33 +41,6 @@ import {
 
 export class CodingAgent extends BaseAgent {
   readonly type: AgentType = "coding";
-
-  async plan(context: PlanContext): Promise<Plan> {
-    console.log(`[agents/coding] Generating plan for run ${context.run.id}`);
-
-    const messages = this.buildPlanMessages(context.run, context.prompt);
-    const result = await this.llmGateway.generateStructured({
-      context: {
-        runId: context.run.id,
-        sessionId: context.run.sessionId,
-        agentType: this.type,
-        phase: "planning",
-      },
-      messages,
-      schema: PlanSchema,
-      model: context.run.input.modelId,
-      providerId: context.run.input.providerId,
-      runtimeModelId: context.run.input.runtimeModelId,
-      providerTransport: context.run.input.providerTransport,
-      providerEndpoint: context.run.input.providerEndpoint,
-      temperature: 0.2,
-    });
-
-    console.log(
-      `[agents/coding] Generated plan with ${result.object.tasks.length} tasks`,
-    );
-    return result.object as Plan;
-  }
 
   async executeTask(
     task: Task,
@@ -169,61 +137,6 @@ export class CodingAgent extends BaseAgent {
       { name: "test_run", description: "Run test suites" },
       { name: "shell_execute", description: "Execute shell commands" },
     ];
-  }
-
-  protected getPlanSystemPrompt(): string {
-    return `You are a coding assistant planner. Break down the user's coding request into atomic tasks.
-
-Output a JSON object with this structure:
-{
-  "tasks": [
-    { "id": "1", "type": "analyze|edit|test|review|git|shell", "description": "...", "dependsOn": [], "expectedOutput": "...", "input": {...} }
-  ],
-  "metadata": { "estimatedSteps": 3, "reasoning": "..." }
-}
-
-CRITICAL: Every task MUST have properly structured "input" fields. NEVER put descriptions/titles in the input - use concrete values only.
-
-ANALYZE: MUST extract the actual file path to read
-{ "type": "analyze", "description": "Read the README", "input": { "path": "README.md" } }
-✗ WRONG: { "input": { "path": "Analyze the current workspace" } }
-
-EDIT: MUST have both path AND the exact content to write
-{ "type": "edit", "description": "Create new config file", "input": { "path": "config.json", "content": "{...}" } }
-✗ WRONG: { "input": { "path": "src/app.ts", "content": "the new code" } }
-
-TEST: MUST have the exact command to execute
-{ "type": "test", "description": "Run tests", "input": { "command": "npm test -- src/service.test.ts" } }
-✗ WRONG: { "input": { "command": "If tests fail, fix them" } }
-
-SHELL: MUST have the exact shell command
-{ "type": "shell", "description": "Check Node version", "input": { "command": "node --version" } }
-✗ WRONG: { "input": { "command": "Check if node is installed" } }
-
-GIT: MUST have the git action (git_commit, git_push, git_status, git_clone, git_branch_list, etc)
-{ "type": "git", "description": "Commit changes", "input": { "action": "git_commit", "message": "feat: add new feature" } }
-✗ WRONG: { "input": { "action": "commit changes" } }
-
-IMPORTANT TOOL ROUTING:
-- NEVER use shell tasks for git commands (git ...)
-- Use task type "git" for repository status/diff/branch/commit actions
-- Valid git actions: git_clone, git_diff, git_commit, git_push, git_pull, git_fetch, git_branch_create, git_branch_switch, git_branch_list, git_stage, git_unstage, git_status
-- Use analyze tasks for file inspection and directory listing
-
-REVIEW: Only LLM task, no input needed - just use description
-
-VALIDATION RULES:
-1. Every non-review task MUST have a non-empty "input" object
-2. ANALYZE tasks: input.path must be a real file path (max 500 chars)
-3. EDIT tasks: input.path AND input.content must both be provided
-4. TEST/SHELL: input.command must be an executable command (max 500 chars)
-5. GIT: input.action must be a valid git action (git_commit, git_push, git_status, git_clone, etc)
-6. NEVER use task description or placeholders in input fields
-7. If the user only asks to inspect/read/check, NEVER create edit tasks
-8. Only create edit tasks when the user explicitly asks to modify files
-9. Start with "analyze" tasks to understand codebase
-10. End with "test" tasks only when code changes were requested
-11. Keep tasks atomic and under 20 total`;
   }
 
   private async executeAnalyze(task: Task): Promise<TaskResult> {
@@ -836,33 +749,8 @@ VALIDATION RULES:
     cwd?: string,
   ): Promise<TaskResult> {
     validateShellCommand(command);
-    const normalizedInput = normalizeWorkspaceShellCommand({
-      command,
-      cwd: cwd ? normalizeTaskPath(cwd) : undefined,
-    });
-    const normalizedCommand = normalizedInput.command.trim();
-    const normalizedCwd = normalizedInput.cwd
-      ? normalizeTaskPath(normalizedInput.cwd)
-      : undefined;
-    if (/^ls(\s|$)/i.test(normalizedCommand)) {
-      const path = resolveWorkspaceRelativeShellPath(
-        normalizedCwd,
-        extractDirectoryFromLsCommand(normalizedCommand),
-      );
-      if (path !== ".") {
-        validateSafePath(path);
-      }
-      return this.listDirectory(taskId, path);
-    }
-
-    if (normalizedCwd && normalizedCwd !== ".") {
-      validateSafePath(normalizedCwd);
-    }
-
-    const result = await this.executeGatewayPlugin("bash", {
-      command: normalizedCommand,
-      cwd: normalizedCwd,
-    });
+    validateShellCwd(cwd);
+    const result = await this.executeGatewayPlugin("bash", { command, cwd });
     const failure = extractExecutionFailure(result);
     if (failure) {
       return this.buildFailureResult(taskId, failure);
@@ -1090,18 +978,6 @@ function requiresDiscoveryBeforeRead(path: string): boolean {
   return /^(this|that|the|a|an)?\s*(file|files|repo|repository|project|code|folder|directory)$/i.test(
     path.trim(),
   );
-}
-
-function extractDirectoryFromLsCommand(command: string): string {
-  const segments = command.split(/\s+/).slice(1);
-  for (let i = segments.length - 1; i >= 0; i -= 1) {
-    const segment = segments[i];
-    if (!segment || segment.startsWith("-")) {
-      continue;
-    }
-    return segment;
-  }
-  return ".";
 }
 
 function deriveGlobPatternFromHint(targetHint: string): string | null {

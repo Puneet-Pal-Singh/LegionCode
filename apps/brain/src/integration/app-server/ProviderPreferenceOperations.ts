@@ -1,6 +1,6 @@
 import type { BYOKPreferencesUpdateRequest } from "@repo/shared-types";
 import { resolveBrainProviderProductPolicy } from "../../lib/provider-product-policy";
-import { loadConnectedCredentials } from "./ProviderCredentialOperations";
+import { projectConnectedCredentials } from "./ProviderCredentialOperations";
 import { fetchRuntimeCatalog } from "./ProviderRuntimeProxy";
 import { z } from "zod";
 import {
@@ -12,6 +12,7 @@ import {
   ProviderIdSchema,
   type BYOKCredential,
   type BYOKPreference,
+  type BYOKPreferences,
   type ProviderProductPolicy,
   type BYOKResolution,
   type BYOKResolveRequest,
@@ -31,6 +32,7 @@ import {
   proxyByokOperation,
   readProxyResponseJson,
   fetchRuntimePreferences,
+  fetchRuntimeConnections,
   buildRuntimeModelsPath,
 } from "./ProviderRuntimeProxy";
 import { buildVirtualCredentialId } from "./ProviderCredentialOperations";
@@ -146,6 +148,14 @@ export async function loadWorkspacePreference(
   policy: ProviderProductPolicy,
 ): Promise<BYOKPreference> {
   const runtime = await fetchRuntimePreferences(req, env, scope, correlationId);
+  return projectWorkspacePreference(runtime, scope, policy);
+}
+
+function projectWorkspacePreference(
+  runtime: BYOKPreferences,
+  scope: AuthorizedProviderScope,
+  policy: ProviderProductPolicy,
+): BYOKPreference {
   const canUseDefaultProvider =
     runtime.defaultProviderId === undefined ||
     canUseProviderAtRuntime(policy, runtime.defaultProviderId);
@@ -533,21 +543,19 @@ export async function resolveProviderPreferences(
   request: BYOKResolveRequest,
 ) {
   const policy = resolveBrainProviderProductPolicy(env);
-  const credentials = await loadConnectedCredentials(
-    req,
-    env,
+  // Labels and model selection must use the same workspace preferences.
+  const [runtime, preferences, catalog] = await Promise.all([
+    fetchRuntimeConnections(req, env, scope, correlationId),
+    fetchRuntimePreferences(req, env, scope, correlationId),
+    fetchRuntimeCatalog(req, env, scope, correlationId),
+  ]);
+  const credentials = projectConnectedCredentials(
+    runtime.connections,
+    { credentialLabels: preferences.credentialLabels ?? {} },
     scope,
-    correlationId,
     policy,
   );
-  const preference = await loadWorkspacePreference(
-    req,
-    env,
-    scope,
-    correlationId,
-    policy,
-  );
-  const catalog = await fetchRuntimeCatalog(req, env, scope, correlationId);
+  const preference = projectWorkspacePreference(preferences, scope, policy);
 
   const resolution = resolveSelection(
     request,

@@ -1,8 +1,34 @@
-import { RunAttemptIdSchema, ThreadIdSchema, type LifecycleEvent, type TurnId } from "@repo/platform-protocol";
-import type { ConversationScope } from "./conversation-scope.js";
+import { RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema, type LifecycleEvent, type TurnId } from "@repo/platform-protocol";
+import { sameConversationScope, type ConversationScope } from "./conversation-scope.js";
+import { acceptLifecycleReplayPage, createLifecycleOrderingState } from "./lifecycle-ordering.js";
 import type { PlatformClient } from "./types.js";
 
 const DEFAULT_CANONICAL_EVIDENCE_TIMEOUT_MS = 2_000;
+
+/** Only a verified empty replay permits resending a retained envelope. The
+ * normal lifecycle reader continues from the start even when we find evidence. */
+export async function reconcileRetainedSubmission(
+  lifecycleClient: Pick<PlatformClient, "replayLifecycleEvents">,
+  scope: ConversationScope,
+): Promise<boolean> {
+  try {
+    const turnId = TurnIdSchema.parse(scope.turnId);
+    const ordering = createLifecycleOrderingState(turnId, 0, {
+      threadId: ThreadIdSchema.parse(scope.threadId),
+      runAttemptId: RunAttemptIdSchema.parse(scope.runAttemptId),
+    });
+    const page = acceptLifecycleReplayPage(await lifecycleClient.replayLifecycleEvents(
+      { turnId, afterSequence: 0, limit: 1 },
+      { signal: AbortSignal.timeout(DEFAULT_CANONICAL_EVIDENCE_TIMEOUT_MS) },
+    ), ordering);
+    if (page.recovery && !sameConversationScope(page.recovery, scope)) {
+      throw new Error("Recovery belongs to a different submission.");
+    }
+    return page.events.length > 0 || Boolean(page.recovery);
+  } catch {
+    throw new Error("Could not verify the previous delivery. Your message was kept. Reload the conversation before retrying.");
+  }
+}
 
 /**
  * A chat HTTP connection is only a submission transport. A failure is

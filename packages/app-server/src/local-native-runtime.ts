@@ -1,5 +1,9 @@
 import { createSubagentSnapshot } from "./local-subagent-snapshot.js";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
+import { mcpCatalogFailure } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import { contextAction, contextAdmissions } from "./local-context-history.js";
+import type { LocalSkills } from "./skills/service.js";
+import { skillContext } from "./skills/activation.js";
 import {
   createLocalBuildHooks, type LocalBuildHookConnection, type LocalBuildHookTarget,
   type LocalBuildObservers, type LocalCommandHookConnection, type LocalCommandHookTarget,
@@ -8,7 +12,7 @@ export type {
   LocalBuildHookConnection, LocalBuildHookEvent, LocalBuildHookTarget,
   LocalCommandHookConnection, LocalCommandHookEvent, LocalCommandHookTarget,
 } from "./local-build-hooks.js";
-import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
+import { resolveImageInputSupport, type BYOKDiscoveredProviderModel } from "@repo/shared-types";
 import type { StoredThreadInput } from "@repo/event-store";
 import { localQueuedInputMediaRead, type LocalQueuedInputMediaPort } from "./local-queued-input-media.js";
 import { lstat } from "node:fs/promises";
@@ -22,6 +26,7 @@ import {
   type PermissionPolicy,
 } from "@repo/permission-policy";
 import {
+  isExecutionLimitCode,
   PermissionProfileIdSchema,
   ProviderIdSchema,
   LocalTurnConfigurationSchema,
@@ -29,7 +34,6 @@ import {
   PRODUCT_MODES,
   UserIdSchema,
   WorkerIdSchema,
-  type EventCursor,
   type LifecycleEvent,
   type PermissionProfileId,
   type TurnAdmission,
@@ -47,13 +51,14 @@ import {
   parseWorkspaceManifest,
 } from "@repo/workspace-core";
 import { RegistryToolAuthorization } from "@legioncode/execution-engine/runtime/contracts/RegistryToolAuthorization";
+import { supportsLocalToolAuthorization } from "@legioncode/execution-engine/runtime/desktop/LocalToolApproval";
 import { reconcileLocalNativePlanTurn } from "@legioncode/execution-engine/runtime/desktop/LocalNativePlanRecovery";
 import { createLocalTurnAdmission } from "@legioncode/execution-engine/runtime/desktop/LocalTurnAdmission";
 import { LocalTurnPreparationFailure } from "@legioncode/execution-engine/runtime/desktop/LocalTurnPreparationFailure";
 import { LocalTurnExecutor } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalTurnAttemptIdentity } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import type { LocalTurnExecutionCapability } from "@legioncode/execution-engine/runtime/desktop/LocalTurnExecutionCapability";
-import { createLocalNativeProviderPorts } from "@legioncode/execution-engine/runtime/desktop/LocalNativeProviderPorts";
+import { applyContextAction, createLocalNativeProviderPorts } from "@legioncode/execution-engine/runtime/desktop/LocalNativeProviderPorts";
 import { createNativeReadExecutionService } from "@legioncode/execution-engine/runtime/desktop/LocalNativeReadExecutionService";
 import { NativeFilesystemBridge } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import {
@@ -101,6 +106,7 @@ export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialP
   readonly workerId: WorkerId;
   readonly permissionProfileId: PermissionProfileId;
   readonly resolvePermissionPolicy: (productMode: ProductMode) => Promise<PermissionPolicy>;
+  readonly skills?: LocalSkills;
   readonly nativeFilesystemHelperPath: string;
   readonly media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>;
   readonly capability?: LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding>;
@@ -198,15 +204,39 @@ export function createLocalNativeRuntime(
           },
         } : repositoryCapability;
       let permissionPolicy: Promise<PermissionPolicy> | undefined;
-      const resolvePolicy = () => permissionPolicy ??= Promise.resolve()
-        .then(() => options.resolvePermissionPolicy(configuration.productMode))
+      let liveMode = configuration.productMode;
+      let revision = 0;
+      let running = false;
+      const readPolicy = (mode: ProductMode) => Promise.resolve()
+        .then(() => options.resolvePermissionPolicy(mode))
         .then((policy) => PermissionPolicySchema.parse(policy));
+      const resolvePolicy = () => permissionPolicy ??= readPolicy(liveMode);
+      const availableToolIds = new Set<string>();
       const toolAuthorization = new RegistryToolAuthorization({
+        revision: () => revision,
         async resolve(profileId) {
           if (profileId !== selectedProfileId) throw new Error("Unknown native permission profile");
           return resolvePolicy();
         },
-      });
+      }, capability.artifactCapture === "required" ? {
+        workspaceGrantedAt: binding.workspace.grantedAt,
+        supportsTool: supportsLocalToolAuthorization,
+        async hasMatchingInChatGrant(query) {
+          binding.assertCurrent();
+          const { run } = preparedAdmission;
+          if (query.userId !== run.userId || query.threadId !== run.threadId || query.workspaceId !== run.workspaceId ||
+              query.workspaceId !== binding.workspace.workspaceId || selectedProfileId !== run.permissionProfileId)
+            throw new Error("Local approval scope does not match the active admission");
+          const granted = await options.persistence.turnAdmissions.hasMatchingInChatGrant({
+            ...query,
+            userId: run.userId,
+            permissionProfileId: selectedProfileId,
+            workspaceGrantedAt: binding.workspace.grantedAt,
+          });
+          binding.assertCurrent();
+          return granted;
+        },
+      } : undefined, preparedAdmission.run.userId, availableToolIds);
       const filesystem = new NativeFilesystemBridge({
         helperPath,
         rootDirectory: binding.rootDirectory,
@@ -294,6 +324,8 @@ export function createLocalNativeRuntime(
             admittedConfiguration.mode !== configuration.mode ||
             admittedConfiguration.productMode !== configuration.productMode ||
             admittedConfiguration.reasoningEffort !== configuration.reasoningEffort ||
+            admittedConfiguration.contextAction !== configuration.contextAction ||
+            !isDeepStrictEqual(admittedConfiguration.mcpTools, configuration.mcpTools) ||
             admission.run.mode !== (configuration.mode === "build" ? "auto_edit" : "plan")
           ) {
             throw new Error(
@@ -312,38 +344,59 @@ export function createLocalNativeRuntime(
               runAttemptId: admission.runAttemptId,
             },
             binding: bound,
-            readFile: async (input) => {
-              const file = await filesystem.readFile(input);
-              if (!input.signal.aborted && file.path === input.path) snapshot?.remember(file);
-              return file;
+            readFile: filesystem.readFile.bind(filesystem),
+            readWindow: async input => {
+              const window = await filesystem.readWindow(input);
+              if (!input.signal.aborted) snapshot?.remember(input, window);
+              return window;
             },
             listDirectory: filesystem.listDirectory.bind(filesystem),
           });
         },
         async createKernelPorts(admission, bound, signal, execution) {
           signal.throwIfAborted();
+          // A server can be disabled or a tab can navigate after the composer
+          // checks its references. Never silently run a different task.
+          if (configuration.mcpTools?.length && !execution?.tools["mcp_call"]) {
+            const failure = execution?.mcpCatalogFailure ?? mcpCatalogFailure("mcp_selection_stale");
+            throw new RuntimeKernelError("worker_failed", failure.message, failure);
+          }
           const credentialReference = await readLocalNativeCredentialReference(options.persistence.turnAdmissions, admission);
           signal.throwIfAborted();
           await resolvePolicy();
           signal.throwIfAborted();
           const manifests = new MemoryWorkspaceManifestRepository();
-          let manifest: Awaited<ReturnType<typeof readManifest>> | undefined;
-          if (!("folderAnchor" in bound)) try {
-            const git = await options.createGitService(bound, signal);
-            manifest = await readManifest(admission, bound, git, signal);
-            await manifests.create(manifest);
-          } catch (error) {
-            // A Git rejection (including constructor failure after spawn) is not
-            // positive physical closure. Retain this exact host binding/fence.
-            manifestGitClosureUnknown = true;
-            throw error;
-          }
-          const messages = await readConversation(
-            options.persistence,
-            admission,
-            signal,
-            options.media,
-          );
+          // These reads share the granted binding but neither depends on
+          // the other's result. Drain both before releasing any resources.
+          const loadManifest = async () => {
+            if ("folderAnchor" in bound) return;
+            try {
+              const git = await options.createGitService(bound, signal);
+              const manifest = await readManifest(admission, bound, git, signal);
+              await manifests.create(manifest);
+              return manifest;
+            } catch (error) {
+              // A rejected Git operation does not prove physical closure.
+              manifestGitClosureUnknown = true;
+              throw error;
+            }
+          };
+          const [loaded, conversation] = await Promise.allSettled([
+            loadManifest(),
+            readConversation(options.persistence, admission, signal, options.media),
+          ]);
+          if (loaded.status === "rejected") throw loaded.reason;
+          const manifest = loaded.value;
+          if (conversation.status === "rejected") throw conversation.reason;
+          const { messages, settledCallIds } = conversation.value;
+          bound.assertCurrent();
+          signal.throwIfAborted();
+          const user = admission.userMessage;
+          const text = user.type === "user_message" ? user.content.text : undefined;
+          const context = options.skills && typeof text === "string"
+            ? await options.skills.withCatalog(bound, signal, access =>
+                skillContext(access, text, modelSnapshot.contextWindow, configuration.mode))
+            : undefined;
           bound.assertCurrent();
           signal.throwIfAborted();
           const protectedGateway = createProtectedProviderGateway({
@@ -359,6 +412,7 @@ export function createLocalNativeRuntime(
               providerRequests.track(() => {
                 signal.throwIfAborted();
                 request.signal?.throwIfAborted();
+                bound.assertCurrent();
                 return protectedGateway.generateText(request);
               }),
           };
@@ -372,18 +426,21 @@ export function createLocalNativeRuntime(
             childResultInference: supervisor?.childResultInference,
             admission,
             messages,
+            settledCallIds,
+            skillContext: context,
             gateway,
-            ...(modelSnapshot.contextWindow !== undefined || configuration.reasoningEffort !== undefined ? {
-              metadata: {
-                ...(modelSnapshot.contextWindow !== undefined
-                  ? { contextWindowTokens: modelSnapshot.contextWindow } : {}),
-                ...(configuration.reasoningEffort !== undefined
-                  ? { reasoningEffort: configuration.reasoningEffort } : {}),
-              },
-            } : {}),
+            metadata: {
+              modelCapabilities: modelSnapshot.capabilities,
+              ...(modelSnapshot.contextWindow !== undefined
+                ? { contextWindowTokens: modelSnapshot.contextWindow } : {}),
+              ...(configuration.reasoningEffort !== undefined
+                ? { reasoningEffort: configuration.reasoningEffort } : {}),
+            },
             signal,
             execution,
           });
+          // The provider has verified these tools against the captured backend.
+          for (const id of execution ? Object.keys(execution.tools) : provider.availableToolIds) availableToolIds.add(id);
           let hooks: ReturnType<typeof createLocalBuildHooks> | undefined;
           if (execution && admission.run.mode === "auto_edit" && !("folderAnchor" in bound)) {
             hookTarget = await options.connectBuildHooks?.(bound) ?? null;
@@ -452,7 +509,22 @@ export function createLocalNativeRuntime(
               "Native host executor already owns a different admitted attempt",
             );
           attempt ??= Object.freeze(identity);
-          return executor.execute(admission);
+          running = true;
+          return executor.execute(admission).finally(() => { running = false; });
+        },
+        async turnPermissions(change) {
+          if (!running || configuration.mode !== "build") return null;
+          binding.assertCurrent();
+          if (change) {
+            if (change.expectedRevision !== revision) return null;
+            const policy = await readPolicy(change.mode);
+            binding.assertCurrent();
+            if (!running || change.expectedRevision !== revision) return null;
+            permissionPolicy = Promise.resolve(policy);
+            liveMode = change.mode;
+            revision++;
+          }
+          return { mode: liveMode, revision };
         },
         child: (turnId) => supervisor?.child(turnId),
         async interrupt(turnId, reason) {
@@ -461,8 +533,9 @@ export function createLocalNativeRuntime(
           } else await executor.interrupt(turnId, reason);
         },
         acceptThreadInputAttempt: executor.acceptThreadInputAttempt.bind(executor),
-        supportsImageInput: modelSnapshot.capabilities?.supportsVision === true,
+        supportsImageInput: resolveImageInputSupport(modelSnapshot) === true,
         resolveApproval: executor.resolveApproval,
+        respondUserInput: executor.respondUserInput,
         async awaitResourceRelease(turnId) {
           if (!(await proveRelease(turnId))) return false;
           if (capability.artifactCapture === "omitted_read_only" && !heldCapability) {
@@ -611,17 +684,22 @@ async function readManifest(
   signal: AbortSignal,
 ) {
   await assertHeldRoot(binding, signal);
-  const probe = await git.probeRepository({
-    workspaceRoot: binding.filesystemRoot,
-  });
-  const status = await git.getStatus({
-    runId: admission.run.id,
-    workspaceRoot: binding.filesystemRoot,
-  });
-  const head = await git.readRepositoryHead({
-    runId: admission.run.id,
-    workspaceRoot: binding.filesystemRoot,
-  });
+  const input = { runId: admission.run.id, workspaceRoot: binding.filesystemRoot };
+  // HEAD is independently read twice by the Git owner. Keep the branch
+  // and status observations ordered and cross-check all three below.
+  const readWorkspace = async () => {
+    const probe = await git.probeRepository({ workspaceRoot: input.workspaceRoot });
+    signal.throwIfAborted();
+    return { probe, status: await git.getStatus(input) };
+  };
+  const [workspace, revision] = await Promise.allSettled([
+    readWorkspace(),
+    Promise.resolve().then(() => git.readRepositoryHead(input)),
+  ]);
+  if (workspace.status === "rejected") throw workspace.reason;
+  if (revision.status === "rejected") throw revision.reason;
+  const { probe, status } = workspace.value;
+  const head = revision.value;
   await assertHeldRoot(binding, signal);
   const objectIdLength = head.objectFormat === "sha1" ? 40 : head.objectFormat === "sha256" ? 64 : 0;
   const absentHead = "0".repeat(objectIdLength);
@@ -698,69 +776,68 @@ async function readConversation(
   current: TurnAdmission,
   signal: AbortSignal,
   media?: LocalTurnMediaPort & Partial<LocalQueuedInputMediaPort>,
-): Promise<NativeMessages> {
-  const messages: NativeMessages = [];
-  let afterCursor: EventCursor | null = null;
-  do {
+): Promise<{ messages: NativeMessages; settledCallIds: string[] }> {
+  let settledCallIds: string[] = [];
+  let messages: NativeMessages = [];
+  const history = await contextAdmissions(persistence.turnAdmissions,
+    { id: current.run.threadId, workspaceId: current.run.workspaceId }, () => signal.throwIfAborted(), current);
+  for (const admission of history) {
     signal.throwIfAborted();
-    const page = await persistence.turnAdmissions.listByThread({
-      threadId: current.run.threadId,
-      afterCursor,
-      limit: 100,
-    });
-    for (const admission of page.admissions) {
-      if (admission.run.workspaceId !== current.run.workspaceId)
-        throw new Error("Native history crosses a workspace boundary");
-      if (admission.turn.id === current.turn.id) {
-        messages.push(await localUserProviderMessage(current, media, signal));
-        return messages;
-      }
-      messages.push(await localUserProviderMessage(admission, media, signal));
-      const events = await readLifecycle(
-        persistence.lifecycleEvents,
-        admission.turn.id,
-        signal,
-      );
-      const assistantIds = new Set(
-        events.flatMap((event) =>
-          event.type === "item.started" &&
-          event.payload.kind === "assistant_message"
-            ? [event.itemId]
-            : [],
-        ),
-      );
-      if (events.some((event) => event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
-          event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId))
+    messages.push(await localUserProviderMessage(admission, media, signal));
+    if (contextAction(admission) === "compact" && admission.userMessage.type === "user_message") {
+      const prompt = admission.userMessage.content.text;
+      messages = applyContextAction(messages, "compact", typeof prompt === "string" ? prompt : "");
+    }
+    if (admission === current) break;
+    const events = await readLifecycle(
+      persistence.lifecycleEvents,
+      admission.turn.id,
+      signal,
+    );
+    const assistantIds = new Set<string>();
+    let hasAppliedInput = false;
+    for (const event of events) {
+      if (event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
+          event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId)
         throw new Error("Native history lifecycle crosses canonical admission scope");
-      const nativeInputOwner = admission.run.harnessSelection?.selection == null &&
-        admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
-      const inputs = nativeInputOwner ? await persistence.threadInputs?.listAcceptedForTurn({ sessionId: admission.run.threadId,
-        threadId: admission.run.threadId, workspaceId: admission.run.workspaceId, userId: admission.run.userId,
-        turnId: admission.turn.id, runAttemptId: admission.runAttemptId }) : undefined;
+      if (event.type === "item.started" && event.payload.kind === "assistant_message") assistantIds.add(event.itemId);
+      if (event.type === "turn.input.applied") hasAppliedInput = true;
+    }
+    // Carry only identities across consecutive limited turns, never raw tool outputs.
+    const limited = events.some(event => event.type === "turn.failed" &&
+      isExecutionLimitCode(event.payload.outcome.failure.code));
+    if (limited) {
       for (const event of events) {
-        if (nativeInputOwner && event.type === "turn.input.applied") {
-          const input = inputs?.find((item) => item.itemId === event.payload.inputId && item.receipt?.status === "applied" &&
-            item.receipt.acceptedSequence === event.payload.acceptedSequence && item.receipt.appliedSequence === event.sequence);
-          if (!input) throw new Error("Applied Native input has no canonical durable inbox owner");
-          messages.push(await queuedUserProviderMessage(input, media, signal));
-        }
-        if (
-          event.type === "item.completed" &&
-          assistantIds.has(event.itemId) &&
-          typeof event.payload.result.output === "string"
-        ) {
-          messages.push({
-            role: "assistant",
-            content: event.payload.result.output,
-          });
-        }
+        if (event.type === "tool_call.completed") settledCallIds.push(event.toolCallId);
+      }
+    } else {
+      settledCallIds = [];
+    }
+    const nativeInputOwner = admission.run.harnessSelection?.selection == null &&
+      admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection === undefined;
+    const inputs = nativeInputOwner && hasAppliedInput ? await persistence.threadInputs?.listAcceptedForTurn({ sessionId: admission.run.threadId,
+      threadId: admission.run.threadId, workspaceId: admission.run.workspaceId, userId: admission.run.userId,
+      turnId: admission.turn.id, runAttemptId: admission.runAttemptId }) : undefined;
+    for (const event of events) {
+      if (nativeInputOwner && event.type === "turn.input.applied") {
+        const input = inputs?.find((item) => item.itemId === event.payload.inputId && item.receipt?.status === "applied" &&
+          item.receipt.acceptedSequence === event.payload.acceptedSequence && item.receipt.appliedSequence === event.sequence);
+        if (!input) throw new Error("Applied Native input has no canonical durable inbox owner");
+        messages.push(await queuedUserProviderMessage(input, media, signal));
+      }
+      if (
+        event.type === "item.completed" &&
+        assistantIds.has(event.itemId) &&
+        typeof event.payload.result.output === "string"
+      ) {
+        messages.push({
+          role: "assistant",
+          content: event.payload.result.output,
+        });
       }
     }
-    afterCursor = page.nextCursor;
-  } while (afterCursor !== null);
-  throw new Error(
-    "Native admission is missing from canonical conversation history",
-  );
+  }
+  return { messages, settledCallIds };
 }
 
 async function queuedUserProviderMessage(item: StoredThreadInput,
@@ -778,12 +855,12 @@ async function readLifecycle(
   store: LifecycleStore,
   turnId: TurnAdmission["turn"]["id"],
   signal?: AbortSignal,
+  afterSequence: number | null = null,
 ): Promise<LifecycleEvent[]> {
   const events: LifecycleEvent[] = [];
-  let afterSequence: number | null = null;
   do {
     signal?.throwIfAborted();
-    const page = await store.replay({ turnId, afterSequence, limit: 1000 });
+    const page = await store.replay({ turnId, afterSequence, limit: 1000, endAtTail: true });
     events.push(...page.events);
     afterSequence = page.nextSequence;
   } while (afterSequence !== null);
@@ -796,10 +873,14 @@ function createApprovalWaitPort(
 ): RuntimeKernelDependencies["approvals"] {
   return {
     async waitForDecision(input) {
+      // The canonical stream is append-only. Each wait starts with a full
+      // read, then consumes only rows committed since the previous poll.
+      let afterSequence: number | null = null;
       while (true) {
         input.signal?.throwIfAborted();
-        const events = await readLifecycle(store, input.turnId, input.signal);
+        const events = await readLifecycle(store, input.turnId, input.signal, afterSequence);
         for (const event of events) {
+          afterSequence = event.sequence;
           if (event.runAttemptId !== input.runAttemptId) continue;
           if (
             event.type === "approval.decided" &&

@@ -3,7 +3,7 @@
   "name": "legioncode-api-dev",
   "main": "src/index.ts",
   "compatibility_date": "2025-05-06",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "enable_ctx_exports"],
   "limits": {
     "cpu_ms": 60000,
   },
@@ -19,11 +19,20 @@
   },
   "containers": [
     {
-      "name": "legioncode-api-sandbox-dev",
-      "class_name": "Sandbox",
-      "image": "./Dockerfile",
-      "instance_type": "lite",
-      "max_instances": 3,
+      "name": "legioncode-api-workspace-dev",
+      "class_name": "WorkspaceSandbox",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "sandbox": { "dockerfile": "./Dockerfile" }
+      },
+    },
+    {
+      "name": "legioncode-api-native-sandbox-dev",
+      "class_name": "NativeSandbox",
+      "scheduling_policy": "durable_object",
+      "images": {
+        "sandbox": { "dockerfile": "./Dockerfile" }
+      },
     },
   ],
   "durable_objects": {
@@ -34,7 +43,15 @@
       },
       {
         "name": "Sandbox",
-        "class_name": "Sandbox",
+        "class_name": "WorkspaceSandbox",
+      },
+      {
+        "name": "SANDBOX_CAPACITY",
+        "class_name": "SandboxCapacity"
+      },
+      {
+        "name": "NativeSandbox",
+        "class_name": "NativeSandbox",
       },
       {
         "name": "LAUNCH_RATE_LIMITER",
@@ -51,6 +68,18 @@
       "tag": "v4-launch-rate-limiter",
       "new_sqlite_classes": ["LaunchRateLimiter"],
     },
+    {
+      "tag": "v5-sandbox-capacity",
+      "new_sqlite_classes": ["SandboxCapacity"]
+    },
+    {
+      "tag": "v6-native-sandbox-basic",
+      "new_sqlite_classes": ["NativeSandbox"],
+    },
+    {
+      "tag": "v7-managed-workspace",
+      "new_sqlite_classes": ["WorkspaceSandbox"],
+    },
   ],
   "r2_buckets": [
     {
@@ -65,9 +94,13 @@
       "service": "legioncode-brain-dev",
     },
   ],
+  "version_metadata": {
+    "binding": "CF_VERSION_METADATA",
+  },
   "vars": {
+    "SANDBOX_MAX_INSTANCES": "6",
     "ENVIRONMENT": "development",
-    "CORS_ALLOWED_ORIGINS": "https://legioncode-web-dev.pages.dev",
+    "CORS_ALLOWED_ORIGINS": "https://app-dev.legioncode.dev",
     "CORS_ALLOW_DEV_ORIGINS": "false",
     "LAUNCH_EMERGENCY_SHUTOFF_MODE": "off",
     "LAUNCH_RATE_LIMIT_REQUIRED": "true",

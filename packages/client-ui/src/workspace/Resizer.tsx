@@ -1,3 +1,4 @@
+import { layoutScale } from "../layoutGeometry.js";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { cn } from "../classnames.js";
 
@@ -44,7 +45,7 @@ export function Resizer({
           side === "left"
             ? currentPos - lastPos.current
             : lastPos.current - currentPos;
-        onResize(delta);
+        onResize(delta / layoutScale());
         lastPos.current = currentPos;
       }
     },

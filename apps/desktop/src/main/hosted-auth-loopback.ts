@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
+import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
 const LOOPBACK_HOST = "127.0.0.1";
 const CALLBACK_PATH = "/legioncode-auth";
@@ -51,10 +52,17 @@ export async function listenForHostedAuth(
     }
     void redeem(code).then(
       () => {
-        send(response, 200, "Signed in. You can return to LegionCode.");
+        if (signal.aborted) return settle("signed-in");
+        response.writeHead(303, {
+          Location: new URL("/desktop-auth", DESKTOP_HOSTED_TARGET.appOrigin).href,
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+        });
+        response.end();
         settle("signed-in");
       },
       () => {
+        if (signal.aborted) return settle("cancelled");
         send(response, 400, "Desktop sign-in could not be completed. Return to LegionCode to try again.");
         settle("failed");
       },
@@ -69,7 +77,8 @@ export async function listenForHostedAuth(
   function abort(): void {
     close();
     server.closeAllConnections();
-    settle("cancelled");
+    // Once accepted, redemption owns the result until any cookie write settles.
+    if (!accepted) settle("cancelled");
   }
 
   signal.addEventListener("abort", abort, { once: true });

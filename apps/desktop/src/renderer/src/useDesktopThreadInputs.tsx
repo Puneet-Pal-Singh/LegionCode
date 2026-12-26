@@ -6,7 +6,7 @@ import {
 import {
   createChatThreadInputConfiguration, createConversationInputCommands, readChatImage,
   type AppServerClient, type LocalTurnConfiguration, type LocalTurnStartParams,
-  type ThreadInputQueueSnapshot, type ThreadInputReceipt,
+  type ThreadInputQueueSnapshot,
 } from "@legioncode/sdk";
 import { ModelIdSchema, type Thread, type TurnId } from "@repo/platform-protocol";
 import type { useDesktopConversation } from "./useDesktopConversation";
@@ -23,12 +23,8 @@ interface Options {
 export type OpenSideChat = (
   item: ThreadInputQueueSnapshot["items"][number],
   turnId: TurnId,
-  remove: () => Promise<boolean>,
+  refresh: () => Promise<unknown>,
 ) => Promise<void>;
-
-function confirmedRemoval(receipt: ThreadInputReceipt | null, id: string) {
-  return receipt?.status === "cancelled" && receipt.itemId === id;
-}
 
 /** Bind the shared inbox to the current grant's admitted turn. A queue receipt
  * can invalidate saved history, but only history selects the next turn. */
@@ -79,8 +75,16 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
     images: LocalTurnStartParams["images"],
   ) {
     if (!allowed || !target || !admission) return false;
+    // The strict inbox contract rejects turn-only keys even when their value
+    // is undefined after a successful send or a cancelled context action.
+    if (configuration.contextAction || configuration.mcpTools !== undefined)
+      throw new Error("Send tool selections and context changes after the active turn finishes.");
     const captured = createChatThreadInputConfiguration({
-      ...configuration, providerId: provider.providerId, modelId: ModelIdSchema.parse(provider.modelId),
+      mode: configuration.mode,
+      productMode: configuration.productMode,
+      ...(configuration.reasoningEffort ? { reasoningEffort: configuration.reasoningEffort } : {}),
+      providerId: provider.providerId,
+      modelId: ModelIdSchema.parse(provider.modelId),
     });
     const content = { text, images: images ?? [] };
     const receipt = await commands.submitFollowUp(client, {
@@ -111,10 +115,17 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
         resolveImageSource={previews.resolve}
         resolveImageSourceId={previews.sourceId}
         onUpdate={queue.update}
+        onUseSelectedModel={async (item) => {
+          const selection = await client.getProviderSelection();
+          if (!selection) throw new Error("Select a provider and model before updating this message.");
+          const { mode, productMode } = item.configuration;
+          return queue.update(item.itemId, item.version, item.text, {
+            mode, productMode, providerId: selection.providerId, modelId: ModelIdSchema.parse(selection.modelId),
+          });
+        }}
         onRemove={queue.remove}
         onOpenSideChat={openSideChat && admission ? (item) =>
-          openSideChat(item, admission.turn.id, async () =>
-            confirmedRemoval(await queue.remove(item.itemId, item.version), item.itemId)) : undefined}
+          openSideChat(item, admission.turn.id, queue.refresh) : undefined}
         onSteer={target ? queue.steer : undefined}
         onStart={projection?.terminal ? queue.start : undefined}
         queuingEnabled={preferences.followUpBehavior === "queue"}
@@ -126,9 +137,10 @@ export function useDesktopThreadInputs({ client, thread, conversation, enabled, 
 
 function useQueuedPreviews(client: AppServerClient, turnId: TurnId | undefined, snapshot: ThreadInputQueueSnapshot | null) {
   const sources = useMemo(() => !turnId ? [] : (snapshot?.items ?? []).flatMap((item) => {
-    const reference = item.mediaRefs[0];
-    if (!reference || item.delivery !== "queue" || item.state !== "pending") return [];
-    return [{ token: `queued:${item.itemId}:${reference.attachmentId}`, turnId, queuedItemId: item.itemId, reference }];
+    if (item.delivery !== "queue" || item.state !== "pending") return [];
+    return item.mediaRefs.map((reference) => ({
+      token: `queued:${item.itemId}:${reference.attachmentId}`, turnId, queuedItemId: item.itemId, reference,
+    }));
   }), [turnId, snapshot]);
   const readOriginal = useCallback((source: typeof sources[number], options: { signal: AbortSignal }) =>
     readChatImage(client, { turnId: source.turnId, queuedItemId: source.queuedItemId, reference: source.reference }, options), [client]);

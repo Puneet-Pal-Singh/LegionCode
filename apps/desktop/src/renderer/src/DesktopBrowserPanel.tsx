@@ -1,3 +1,4 @@
+import { ComparePreviewButton } from "./DesktopPreviewComparison";
 import { ArrowLeft, ArrowRight, Camera, CircleCheck, EllipsisVertical, Globe2, PanelRight, PictureInPicture2, RotateCw, X } from "lucide-react";
 import type { ChatImageAttachmentDraftBinding } from "@legioncode/client-ui";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -26,7 +27,7 @@ function visibleBrowserBounds(viewport: HTMLElement, stage?: HTMLElement | null)
 
   // A native guest is drawn above the renderer, so yield its rectangle to open menus and dialogs.
   const overlays = document.querySelectorAll<HTMLElement>(
-    '[role="dialog"], [role="menu"], .ui-overlay, .lc-picker-backdrop, .lc-workspace-sidebar-backdrop',
+    'dialog[open], [role="dialog"], [role="menu"], [role="listbox"], .ui-overlay, .lc-picker-backdrop, .lc-workspace-sidebar-backdrop',
   );
   for (const overlay of overlays) {
     if (overlay.contains(viewport) || !overlay.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
@@ -396,6 +397,7 @@ export function DesktopBrowserPanel({
             aria-label="Save screenshot" title="Save screenshot"
             disabled={capturing || optionsOpen || Boolean(saved) || (!annotation && !hasPreview)}
             onClick={() => void capture("save")}><Camera size={16} /></button>
+          <ComparePreviewButton id={id} url={url} disabled={captureDisabled || capturing || Boolean(annotation)} />
           <button ref={floatButton} type="button" className="desktop-sidebar-tab-action"
             aria-label="Float preview over chat" title="Float preview over chat"
             disabled={browserPaused || optionsOpen || Boolean(saved)}

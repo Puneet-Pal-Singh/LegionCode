@@ -34,6 +34,8 @@ export interface Env {
   // Existing bindings
   AI: Ai;
   SECURE_API: Fetcher;
+  CLOUD_SSH_GATEWAY?: Fetcher;
+  NATIVE_CHECKOUT_MODE?: "signed";
 
   EDIT_ARTIFACTS?: R2Bucket;
   CHAT_IMAGE_AUTO_RESIZE?: "true" | "false";
@@ -80,10 +82,17 @@ export interface Env {
   MAX_SESSION_BUDGET?: string;
 
   // ✅ GitHub OAuth & Session Management
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_REDIRECT_URI?: string;
   GITHUB_CLIENT_ID: string;
   GITHUB_CLIENT_SECRET: string;
   GITHUB_REDIRECT_URI: string;
   GITHUB_TOKEN_ENCRYPTION_KEY: string;
+  DESKTOP_GITHUB_PUBLICATION_APP_ID?: string;
+  DESKTOP_GITHUB_PUBLICATION_APP_PRIVATE_KEY?: string;
+  DESKTOP_GITHUB_PUBLICATION_CUSTODY_KEY?: string;
+  DESKTOP_GITHUB_PUBLICATION_CUSTODY?: DurableObjectNamespace;
   BYOK_CREDENTIAL_ENCRYPTION_KEY?: string;
   BYOK_CREDENTIAL_ENCRYPTION_KEY_VERSION?: string;
   BYOK_CREDENTIAL_ENCRYPTION_KEY_PREVIOUS?: string;
@@ -95,6 +104,8 @@ export interface Env {
   BYOK_VALIDATE_RATE_LIMIT_MAX?: string;
   BYOK_VALIDATE_RATE_LIMIT_WINDOW_SECONDS?: string;
   SESSION_SECRET: string;
+  DESKTOP_APP_ORIGIN?: string;
+  AGENTS_ORIGIN?: string;
   FRONTEND_URL: string;
   PRIVATE_ALPHA_ACCESS_MODE?: "open" | "allowlist";
   PRIVATE_ALPHA_GITHUB_LOGINS?: string;

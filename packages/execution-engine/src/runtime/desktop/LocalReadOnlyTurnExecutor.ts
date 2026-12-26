@@ -535,6 +535,11 @@ export class LocalTurnExecutor<
     await kernel.resolveApproval(turnId, approvalId, resolution);
   };
 
+  readonly respondUserInput: RuntimeKernel["respondUserInput"] = async (input) => {
+    const kernel = await this.requireKernel(input.turnId);
+    await kernel.respondUserInput(input);
+  };
+
   private requireKernel(turnId: string): Promise<RuntimeKernel> {
     const owned = this.turns.get(turnId);
     if (!owned)
@@ -629,6 +634,7 @@ function trackCapturedWorker(
   if (!tracker) return worker;
   return {
     executionCapability: worker.executionCapability,
+    leasedFileReads: worker.leasedFileReads,
     awaitQuiescence: (input) => worker.awaitQuiescence(input),
     executeTool: async (input) => {
       tracker.recordToolStarted(input.toolCall);

@@ -1,4 +1,4 @@
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../../ports/Sandbox";
 import type {
   ToolboxCommandExecutionOptions,
   ToolboxCommandExecutor,
@@ -9,20 +9,12 @@ export class CloudflareToolboxAdapter implements ToolboxCommandExecutor {
   constructor(private sandbox: Sandbox) {}
 
   async execute(
-    command: string,
+    argv: string[],
     options?: ToolboxCommandExecutionOptions,
   ): Promise<ToolboxCommandResult> {
-    if (options?.borrowedLease) {
-      return await this.sandbox.execIfRunning(command, {
-        cwd: options.cwd,
-        env: options.env,
-      });
-    }
-    // An SDK/session error does not prove that the command never ran. Setup
-    // recovery belongs before dispatch; this execution is attempted only once.
-    return await this.sandbox.exec(command, {
-      cwd: options?.cwd,
-      env: options?.env,
-    });
+    // A lost reply does not prove the command never ran. Dispatch once.
+    return options?.borrowedLease
+      ? this.sandbox.execIfRunning(argv, options)
+      : this.sandbox.exec(argv, options);
   }
 }

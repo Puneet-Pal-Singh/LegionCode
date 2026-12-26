@@ -1,4 +1,7 @@
+import { isPullRequestTool, pullRequestCapabilities } from "../tools/PullRequestTools.js";
+import { discoveryDefinition } from "../tools/ToolDiscovery.js";
 import { z } from "zod";
+import { webSearchDefinition } from "../tools/WebSearchTool.js";
 import {
   getCodingToolDefinitions,
   MAX_TOOL_READ_LINES,
@@ -253,10 +256,14 @@ function createModelToolProfileIfConfigured(
 function buildToolCapabilities(
   input: RunCapabilityManifestInput,
 ): ToolCapability[] {
-  const definitions = getCodingToolDefinitions();
   const allowedIds = input.availableToolIds
     ? new Set(input.availableToolIds)
     : null;
+  const definitions = getCodingToolDefinitions([
+    ...(allowedIds && [...allowedIds].some(isPullRequestTool) ? pullRequestCapabilities : []),
+    ...(allowedIds?.has(webSearchDefinition.id) ? webSearchDefinition.requiredBackendCapabilities : []),
+    ...(allowedIds?.has(discoveryDefinition.id) ? discoveryDefinition.requiredBackendCapabilities : []),
+  ]);
   return definitions
     .filter((definition) => !allowedIds || allowedIds.has(definition.id))
     .map(buildToolCapability);
@@ -338,14 +345,19 @@ function buildNetworkPolicy(
 
 function buildGitPolicy(tools: readonly ToolCapability[]): GitPolicySnapshot {
   const gitTools = tools.filter((tool) => tool.sandboxClass === "git");
+  const commands = tools.filter(tool => tool.id === "bash" || tool.id === "run_executable");
+  const routes = [...gitTools, ...commands];
   return {
-    mode: gitTools.length > 0 ? "ask" : "deny",
-    mutationRequiresApproval: gitTools.some(
-      (tool) => tool.availability === "approval_required",
-    ),
+    mode: routes.length ? "ask" : "deny",
+    mutationRequiresApproval: routes.some(tool => tool.availability === "approval_required"),
     dedicatedToolsAvailable: gitTools.length > 0,
-    details:
-      "Use dedicated git tools for repository status, diff, and mutations.",
+    details: commands.length
+      ? gitTools.length
+        ? "Choose permitted Git commands or dedicated Git tools."
+        : "Git commands can run through available command tools if Git is installed."
+      : gitTools.length
+        ? "Only the listed Git tools are available."
+        : "No Git tools or commands are available.",
   };
 }
 
@@ -358,7 +370,7 @@ function buildApprovalPolicy(
   return {
     mode: hasApprovalTools ? "ask" : "auto",
     details: hasApprovalTools
-      ? "Mutating tools require user approval before execution."
+      ? "Approval-gated tools require user approval before execution."
       : "Available tools can run without explicit approval.",
   };
 }

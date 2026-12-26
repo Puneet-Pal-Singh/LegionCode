@@ -29,6 +29,9 @@ export const NativeProviderBindingSchema = z.discriminatedUnion("kind", [
     providerId: ProviderIdSchema,
     modelId: Reference,
     credential: CredentialAcquisitionSchema,
+    // Only account defaults explicitly selected in another owned workspace.
+    // Older bindings remain strictly local to their original workspace.
+    accountDefaultOrigin: Reference.optional(),
   }).strict(),
   z.object({
     v: z.literal(1),

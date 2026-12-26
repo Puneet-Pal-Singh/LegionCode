@@ -11,6 +11,7 @@
  */
 
 import { z } from "zod";
+import { modelRelease } from "./modelRelease.js";
 import {
   ReasoningEffortSchema,
   type BYOKDiscoveredProviderModel,
@@ -21,7 +22,8 @@ import {
 const MODEL_DEV_CATALOG_URL = "https://models.dev/api.json";
 const MODEL_DEV_CATALOG_TTL_MS = 60 * 60 * 1000;
 const MODEL_DEV_CATALOG_FAILURE_TTL_MS = 60 * 1000;
-const MODEL_DEV_REQUEST_TIMEOUT_MS = 10_000;
+// Leave time for the provider request within the client discovery budget.
+const MODEL_DEV_REQUEST_TIMEOUT_MS = 3_000;
 const MODEL_DEV_REQUEST_ATTEMPTS = 3;
 
 let sharedCatalogCache: {
@@ -31,6 +33,7 @@ let sharedCatalogCache: {
 let sharedCatalogFetchPromise: Promise<ModelDevCatalog | null> | null = null;
 
 const ModelDevModelSchema = z.object({
+  release_date: z.string().optional().catch(undefined),
   name: z.string().min(1).optional(),
   provider: z
     .object({
@@ -108,6 +111,7 @@ export interface ModelDevCatalog {
 }
 
 export interface ModelDevModel {
+  release_date?: string;
   name?: string;
   provider?: { npm?: string; api?: string };
   limit?: { context?: number; input?: number; output?: number };
@@ -315,6 +319,7 @@ export function enrichModelFromModelDev(
   }
 
   const next: BYOKDiscoveredProviderModel = { ...model };
+  if (!next.releasedAt) next.releasedAt = modelRelease(entry.release_date);
   let metadataChanged = false;
   if (
     entry.name &&

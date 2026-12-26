@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
 import {
   type TurnWorkflowProjection,
   type WorkflowItem,
 } from "@legioncode/sdk";
 
+import { useState, useEffect } from "react";
 export function useWorkflowClock(settled: boolean, intervalMs = 1_000): number {
   const [now, setNow] = useState(() => Date.now());
 
@@ -37,6 +37,12 @@ export function formatElapsedTime(seconds: number): string {
     : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+export function hasDeliveredAnswer(projection: TurnWorkflowProjection): boolean {
+  if (!projection.assistantText.trim()) return false;
+  const answer = projection.items.filter(item => item.kind === "assistant_message").at(-1);
+  return answer?.status === "completed";
+}
+
 export function resolveWorkflowTitle(
   projection: TurnWorkflowProjection,
   duration: string,
@@ -45,7 +51,7 @@ export function resolveWorkflowTitle(
   const subagents = count ? ` · ${count} ${count === 1 ? "subagent" : "subagents"}` : "";
   const terminal = projection.terminal;
   if (terminal) {
-    if (terminal.state === "completed") return `Worked for ${duration}${subagents}`;
+    if (terminal.state === "completed" || (terminal.state !== "interrupted" && hasDeliveredAnswer(projection))) return `Worked for ${duration}${subagents}`;
     if (terminal.state === "interrupted") return `Stopped after ${duration}${subagents}`;
     return `Failed after ${duration}${subagents}`;
   }

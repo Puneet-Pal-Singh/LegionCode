@@ -1,3 +1,4 @@
+import { MenuItem } from "../../MenuItem.js";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { QueueIcon, queueButton } from "./QueueControls.js";
@@ -6,12 +7,12 @@ import { shouldIgnoreGlobalKeyDown } from "../../hooks/global-keydown.js";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { getVisibleViewportBounds, useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
 
-const itemStyle = "lc-queue-action flex min-h-8 w-full items-center gap-2 rounded-lg px-2.5 text-left text-sm";
-
-export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onQueuingChange, disabled = false }: {
+export function QueueActionsMenu({ queuingEnabled, editDisabled, onEdit, onOpenSideChat, onUseSelectedModel, onQueuingChange, disabled = false }: {
   queuingEnabled: boolean;
+  editDisabled?: boolean;
   onEdit: () => void;
   onOpenSideChat?: () => void;
+  onUseSelectedModel?: () => void;
   onQueuingChange: (enabled: boolean) => void;
   disabled?: boolean;
 }) {
@@ -28,7 +29,7 @@ export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onQue
   useEffect(() => {
     if (!isOpen || position.visibility !== "visible" || !pendingFocus.current) return;
     pendingFocus.current = false;
-    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+    menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])')?.focus();
   }, [isOpen, position.visibility]);
   useEffect(() => {
     if (!isOpen) return;
@@ -89,7 +90,7 @@ export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onQue
         <div
           ref={menuRef}
           role="menu"
-          className="fixed z-50 w-max ui-surface-popover min-w-44 overflow-y-auto overscroll-contain p-1.5"
+          className="fixed z-50 w-max ui-surface-popover min-w-48 overflow-y-auto overscroll-contain p-1.5"
           style={position}
           onKeyDown={onKeyDown}
           onBlur={(event) => {
@@ -97,19 +98,28 @@ export function QueueActionsMenu({ queuingEnabled, onEdit, onOpenSideChat, onQue
             if (!(next instanceof Node) || (!event.currentTarget.contains(next) && !triggerRef.current?.contains(next))) close();
           }}
         >
-          <button type="button" role="menuitem" className={itemStyle} onClick={() => { close(); onEdit(); }}>
+          <MenuItem disabled={editDisabled}
+            title={editDisabled ? "Finish editing the other message first" : undefined}
+            onClick={() => { close(); onEdit(); }}>
             <Pencil size={16} aria-hidden="true" className="text-zinc-400" />Edit message
-          </button>
+          </MenuItem>
+          {onUseSelectedModel ? (
+            <MenuItem
+              title="Use the selected model with its default reasoning effort"
+              onClick={() => { close(); onUseSelectedModel(); }}>
+              <QueueIcon />Use selected model
+            </MenuItem>
+          ) : null}
           {onOpenSideChat ? (
-            <button type="button" role="menuitem" className={itemStyle}
+            <MenuItem
               onClick={() => { close(); onOpenSideChat(); }}>
               <MessageCirclePlus size={16} aria-hidden="true" className="text-zinc-400" />
               Open in side chat
-            </button>
+            </MenuItem>
           ) : null}
-          <button type="button" role="menuitem" className={itemStyle} onClick={() => { close(); triggerRef.current?.focus(); onQueuingChange(!queuingEnabled); }}>
+          <MenuItem onClick={() => { close(); triggerRef.current?.focus(); onQueuingChange(!queuingEnabled); }}>
               <QueueIcon />{queuingEnabled ? "Turn off queueing" : "Turn on queueing"}
-          </button>
+          </MenuItem>
         </div>, document.body,
       ) : null}
     </>

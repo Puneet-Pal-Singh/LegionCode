@@ -1,3 +1,4 @@
+import { AXIS_PROVIDER_ID, getLaunchSupportedProviders } from "@repo/shared-types";
 import type {
   BYOKCredentialConnectRequest,
   BYOKPreference,
@@ -5,6 +6,11 @@ import type {
   ProviderRegistryEntry,
 } from "@repo/shared-types";
 import type { ModelPickerModel } from "./modelPickerTypes.js";
+
+export function apiKeyProviders(catalog?: ProviderRegistryEntry[]) {
+  return getLaunchSupportedProviders(catalog).filter(entry =>
+    entry.providerId !== AXIS_PROVIDER_ID && entry.authModes.includes("api_key"));
+}
 
 /** Metadata only. Native credentials are identified by their actual provider;
  * hosted credentials additionally retain their canonical credential ID. */
@@ -15,6 +21,10 @@ export interface ProviderSettingsCredential {
   keyFingerprint?: string;
   status?: string;
 }
+export function isUsableCredential({ status }: ProviderSettingsCredential): boolean {
+  return status === undefined || status === "present" || status === "connected";
+}
+
 export type ProviderSettingsModel = ModelPickerModel & { provider?: string };
 export const providerCredentialKey = (
   credential: ProviderSettingsCredential,
@@ -23,7 +33,16 @@ export const providerCredentialKey = (
 export interface ProviderSettingsPort {
   status: "idle" | "loading" | "ready" | "error";
   error: string | null;
+  credentialScopeKey?: string;
   credentialStorage?: "device" | "cloud";
+  /** Device-only keys offered for explicit copying, never usable Cloud credentials. */
+  deviceKeys?: {
+    workspaceId: string;
+    providers: ReadonlyArray<Pick<ProviderRegistryEntry, "providerId" | "displayName">>;
+    pendingProviderId?: string;
+    error?: string;
+    requestCopy(providerId: string): void;
+  };
   catalog: ProviderRegistryEntry[];
   credentials: ProviderSettingsCredential[];
   savedProviderAccess?: {

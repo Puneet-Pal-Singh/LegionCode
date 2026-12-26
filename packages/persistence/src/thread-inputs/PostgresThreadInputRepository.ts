@@ -143,7 +143,7 @@ export class PostgresThreadInputRepository implements ThreadInputRepository {
       await assertOwnedScope(tx, input);
       await lockState(tx, input);
       const current = await readOwnedInput(tx, input, input.itemId);
-      if (!current || current.state !== "pending" || current.version !== input.expectedVersion) {
+      if (!current || current.delivery !== "queue" || current.state !== "pending" || current.version !== input.expectedVersion) {
         return { status: "conflict", code: current && current.state !== "pending" ? "queue_item_consumed" : "queue_item_changed" };
       }
       const content = {
@@ -200,7 +200,7 @@ export class PostgresThreadInputRepository implements ThreadInputRepository {
       await assertOwnedScope(tx, input);
       await lockState(tx, input);
       const current = await readOwnedInput(tx, input, input.itemId);
-      if (!current || current.state !== "pending" || current.version !== input.expectedVersion) {
+      if (!current || current.delivery !== "queue" || current.state !== "pending" || current.version !== input.expectedVersion) {
         return { status: "conflict", code: current && current.state !== "pending" ? "queue_item_consumed" : "queue_item_changed" };
       }
       const result = await tx.query<InputRow>(REMOVE_INPUT_SQL, [input.sessionId, input.itemId, input.expectedVersion]);

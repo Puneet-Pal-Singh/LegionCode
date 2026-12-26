@@ -11,7 +11,7 @@ import type {
   ProductMode,
   RunMode,
 } from "@repo/shared-types";
-import type { WorkflowApprovalOption } from "@legioncode/sdk";
+import type { WorkflowApprovalOption, SubmitLifecycleApprovalRequest } from "@legioncode/sdk";
 import type { ProviderId } from "../../../types/provider";
 import type { ChatSubmitAttachments } from "@legioncode/client-ui";
 import type { ReviewCommentDraft } from "@legioncode/client-ui";
@@ -19,11 +19,12 @@ import { ApprovalDock } from "@legioncode/client-ui";
 import { WebChatInputBar as ChatInputBar } from "../WebChatInputBar";
 import type { ContextBudgetSnapshot, UsageCostSnapshot } from "@legioncode/sdk";
 
-import { buildApprovalCategoryLabel, buildApprovalQuestion } from "./approvalLabels";
+import { buildApprovalCategoryLabel } from "./approvalLabels";
 
 export type ComposerLayout = "docked" | "hero";
 
 interface ChatComposerControlsProps {
+  questionVisible: boolean;
   layout: ComposerLayout;
   workspaceBar?: ReactNode;
   error?: ChatErrorNoticeProps | null;
@@ -34,11 +35,11 @@ interface ChatComposerControlsProps {
   } | null;
   approval: {
     pending: ApprovalRequest | null;
-    matchingInChatOption: WorkflowApprovalOption | null;
+    grantOptions: readonly WorkflowApprovalOption[];
     decisions: ApprovalDecisionKind[];
     busyDecision: ApprovalDecisionKind | null;
     error: string | null;
-    onResolve: (decision: ApprovalDecisionKind) => Promise<void>;
+    onResolve: (decision: ApprovalDecisionKind, scope?: SubmitLifecycleApprovalRequest["grantScope"]) => Promise<void>;
   };
   input: string;
   onInputChange: (value: string) => void;
@@ -79,21 +80,16 @@ interface ChatComposerControlsProps {
 }
 
 export function ChatComposerControls(props: ChatComposerControlsProps) {
+  const composerHidden = props.questionVisible || Boolean(props.approval.pending);
   const hasAuxiliaryContent = Boolean(
     props.error ||
     props.continuation ||
     props.resumeUnavailableMessage,
   );
   return (
-    <div className="flex max-h-[min(50vh,28rem)] min-h-0 flex-col">
+    <div className="min-w-0">
       {hasAuxiliaryContent ? (
-        <div
-          className={
-            props.layout === "docked"
-              ? "flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain"
-              : "min-h-0 flex-1 overflow-y-auto overscroll-contain"
-          }
-        >
+        <div className="max-h-[min(25dvh,14rem)] overflow-y-auto overscroll-contain">
           {props.error ? (
             <div className="mb-4 max-h-28 overflow-y-auto">
               <ChatErrorNotice {...props.error} />
@@ -112,14 +108,15 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
           ) : null}
         </div>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        {props.approval.pending ? (
+      {props.approval.pending ? (
+        <div className="max-h-[min(50dvh,28rem)] overflow-y-auto overscroll-contain">
           <ApprovalDock
-            question={buildApprovalQuestion(props.approval.pending)}
+            key={props.approval.pending.actionFingerprint}
+            question={props.approval.pending.reason}
             categoryLabel={buildApprovalCategoryLabel(props.approval.pending)}
             title={props.approval.pending.title}
             command={props.approval.pending.command}
-            matchingInChatOption={props.approval.matchingInChatOption}
+            grantOptions={props.approval.grantOptions}
             decisions={props.approval.decisions}
             busyDecision={props.approval.busyDecision}
             error={props.approval.error}
@@ -127,43 +124,43 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
             onStop={props.onStop}
             canStop={props.canStop}
           />
-        ) : null}
-        <div hidden={Boolean(props.approval.pending)}>
-          {props.layout === "docked" ? props.queuePanel : null}
-          <ChatInputBar
-            workspaceBar={props.workspaceBar}
-            isHidden={Boolean(props.approval.pending)}
-            input={props.input}
-            onChange={props.onInputChange}
-            onSubmit={props.onSubmit}
-            onFollowUpSubmit={props.onFollowUpSubmit}
-            canResume={props.canResume}
-            onResume={props.onResume}
-            reviewComments={props.reviewComments}
-            onRemoveReviewComment={props.onRemoveReviewComment}
-            reviewCommentError={props.reviewCommentError}
-            onStop={props.approval.pending ? undefined : props.onStop}
-            canStop={props.canStop}
-            isLoading={props.isLoading}
-            sessionId={props.sessionId}
-            runId={props.runId}
-            mode={props.mode}
-            onModeChange={props.onModeChange}
-            hasMessages={props.hasMessages}
-            onModelSelect={props.onModelSelect}
-            repoTree={props.repoTree}
-            isLoadingRepoTree={props.isLoadingRepoTree}
-            repoTreeError={props.repoTreeError}
-            retryRepoTree={props.retryRepoTree}
-            layout={props.layout}
-            contextBudget={props.contextBudget}
-            usage={props.usage}
-            onCompact={props.onCompact}
-            onContextOpen={props.onContextOpen}
-            permissionMode={props.permissionMode}
-            onPermissionModeChange={props.onPermissionModeChange}
-          />
         </div>
+      ) : null}
+      <div hidden={composerHidden}>
+        {props.layout === "docked" ? props.queuePanel : null}
+        <ChatInputBar
+          workspaceBar={props.workspaceBar}
+          isHidden={composerHidden}
+          input={props.input}
+          onChange={props.onInputChange}
+          onSubmit={props.onSubmit}
+          onFollowUpSubmit={props.onFollowUpSubmit}
+          canResume={props.canResume}
+          onResume={props.onResume}
+          reviewComments={props.reviewComments}
+          onRemoveReviewComment={props.onRemoveReviewComment}
+          reviewCommentError={props.reviewCommentError}
+          onStop={composerHidden ? undefined : props.onStop}
+          canStop={props.canStop}
+          isLoading={props.isLoading}
+          sessionId={props.sessionId}
+          runId={props.runId}
+          mode={props.mode}
+          onModeChange={props.onModeChange}
+          hasMessages={props.hasMessages}
+          onModelSelect={props.onModelSelect}
+          repoTree={props.repoTree}
+          isLoadingRepoTree={props.isLoadingRepoTree}
+          repoTreeError={props.repoTreeError}
+          retryRepoTree={props.retryRepoTree}
+          layout={props.layout}
+          contextBudget={props.contextBudget}
+          usage={props.usage}
+          onCompact={props.onCompact}
+          onContextOpen={props.onContextOpen}
+          permissionMode={props.permissionMode}
+          onPermissionModeChange={props.onPermissionModeChange}
+        />
       </div>
     </div>
   );

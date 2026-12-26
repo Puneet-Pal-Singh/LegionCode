@@ -181,7 +181,7 @@ static inline pid_t lc_host_signal_uid(const lc_host_principal *principal, int f
 }
 
 typedef struct {
-  uint32_t magic, uid, gid;
+  uint32_t magic, uid, gid, codex_probe;
   lc_host_file_identity root, fence;
   char cwd[512], command[501], work[PATH_MAX], path[8192];
   lc_host_writer_binding binding;
@@ -239,11 +239,12 @@ static inline bool lc_host_enter_cwd(int root, const char *relative) {
 static inline int lc_host_bootstrap_target(void) {
   lc_host_bootstrap input; lc_host_file_identity root, fence;
   if (getuid() != 0 || geteuid() != 0 || !lc_host_io(8, &input, sizeof(input), false) ||
-      input.magic != LC_HOST_BOOTSTRAP_MAGIC || input.uid <= 501 || input.gid <= 501 ||
+      input.magic != LC_HOST_BOOTSTRAP_MAGIC || input.codex_probe > 1 || input.uid <= 501 || input.gid <= 501 ||
       !memchr(input.cwd, 0, sizeof(input.cwd)) || !memchr(input.command, 0, sizeof(input.command)) ||
       !memchr(input.work, 0, sizeof(input.work)) || !memchr(input.path, 0, sizeof(input.path)) ||
       !lc_host_identity(5, true, &root) || !lc_host_identity(6, false, &fence) ||
-      !lc_host_same(root, input.root) || !lc_host_same(fence, input.fence) || !lc_host_enter_cwd(5, input.cwd)) return 126;
+      !lc_host_same(root, input.root) || !lc_host_same(fence, input.fence) ||
+      (!input.codex_probe && !lc_host_enter_cwd(5, input.cwd))) return 126;
   unsigned char granted[32], expected[32], extra; ssize_t gate;
   lc_host_bootstrap_token(&input, expected);
   if (!lc_host_bootstrap_identity(&input) || !lc_host_io(8, granted, sizeof(granted), false) ||
@@ -270,6 +271,14 @@ static inline int lc_host_bootstrap_target(void) {
   char path[sizeof(input.path) + 6], home[PATH_MAX + 6], temporary[PATH_MAX + 8];
   snprintf(path, sizeof(path), "PATH=%s", input.path); snprintf(home, sizeof(home), "HOME=%s", input.work);
   snprintf(temporary, sizeof(temporary), "TMPDIR=%s", input.work);
+  if (input.codex_probe) {
+    if (chdir(input.work)) return 126;
+    char codex_home[PATH_MAX + 12];
+    snprintf(codex_home, sizeof(codex_home), "CODEX_HOME=%s", input.work);
+    char *environment[] = { path, home, temporary, codex_home, "LANG=C.UTF-8", "LC_ALL=C.UTF-8", NULL };
+    char *args[] = { LC_HOST_CODEX_PATH, "app-server", NULL };
+    execve(args[0], args, environment); return 127;
+  }
   char *environment[] = { path, home, temporary, "LANG=C.UTF-8", "LC_ALL=C.UTF-8", "npm_config_script_shell=/bin/bash", NULL };
   char *args[] = { "/bin/bash", "--noprofile", "--norc", "-c", input.command, NULL };
   execve(args[0], args, environment); return 127;

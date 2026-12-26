@@ -21,12 +21,11 @@ export const HarnessScopeSchema = z.object({
 const InventoryReference = z.string().min(1).max(256)
   .refine((value) => value.trim() === value, "Stored identities must not be normalized")
   .pipe(Reference);
-const InventoryHarness = HarnessKindSchema.or(z.literal("antigravity"));
 const OpenCodeGoProvider = z.literal("opencode-go");
 export const HarnessConnectionsListRequestSchema = z.object({
   environmentId: InventoryReference,
   workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
-  harness: InventoryHarness.optional(),
+  harness: HarnessKindSchema.optional(),
   providerId: OpenCodeGoProvider.optional(),
 }).strict().refine(
   (input) => input.providerId
@@ -44,7 +43,7 @@ export const HarnessConnectionMetadataSchema = z.object({
 export const HarnessConnectionsListResponseSchema = z.object({
   environmentId: InventoryReference,
   workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
-  harness: InventoryHarness.nullable(),
+  harness: HarnessKindSchema.nullable(),
   providerId: OpenCodeGoProvider.optional(),
   connections: z.array(HarnessConnectionMetadataSchema).max(200),
   availability: z.enum(["available", "unavailable"]),
@@ -100,6 +99,15 @@ export const HarnessSetupRequestSchema = HarnessScopeSchema.extend({
 }).strict();
 export const HarnessStatusRequestSchema = HarnessScopeSchema;
 export const HarnessModelsRequestSchema = HarnessInstanceScopeSchema.extend({ connectionId: Reference }).strict();
+/** Stateless text generation has no checkout, thread, or Run Attempt. */
+export const HarnessGenerateRequestSchema = HarnessModelsRequestSchema.extend({
+  modelId: ModelIdSchema,
+  prompt: z.string().trim().min(1).max(32_000),
+}).strict();
+export const HarnessGenerateResponseSchema = HarnessModelsRequestSchema.extend({
+  modelId: ModelIdSchema,
+  output: z.string().trim().min(1).max(96_000),
+}).strict();
 export const HarnessSelectionReadRequestSchema = HarnessScopeSchema.extend({
   sessionId: Reference,
   threadId: ThreadIdSchema,
@@ -153,6 +161,8 @@ export type HarnessStatusRequest = z.infer<typeof HarnessStatusRequestSchema>;
 export type HarnessStatusResponse = z.infer<typeof HarnessStatusResponseSchema>;
 export type HarnessModelsRequest = z.infer<typeof HarnessModelsRequestSchema>;
 export type HarnessModelsResponse = z.infer<typeof HarnessModelsResponseSchema>;
+export type HarnessGenerateRequest = z.infer<typeof HarnessGenerateRequestSchema>;
+export type HarnessGenerateResponse = z.infer<typeof HarnessGenerateResponseSchema>;
 export type HarnessSelectionReadRequest = z.infer<typeof HarnessSelectionReadRequestSchema>;
 export type HarnessSelectRequest = z.infer<typeof HarnessSelectRequestSchema>;
 export type HarnessSelectionResponse = z.infer<typeof HarnessSelectionResponseSchema>;

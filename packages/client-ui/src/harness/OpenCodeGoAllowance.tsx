@@ -41,11 +41,9 @@ const outcomeLabels = {
 } satisfies Record<Exclude<HarnessOpenCodeGoQuotaResponse["outcome"], "verified">, string>;
 
 export function OpenCodeGoAllowance({ client, scope, onOpenProviders }: Props) {
-  const title = useId();
   const connectionInput = useId();
   const { environmentId, workspaceId } = scope;
   const [inventory, setInventory] = useState<Inventory>({ state: "loading" });
-  const [revision, setRevision] = useState(0);
   const [connectionId, setConnectionId] = useState("");
   const [allowance, setAllowance] = useState<Allowance>({ state: "idle" });
   const activeCheck = useRef<AbortController | null>(null);
@@ -91,7 +89,7 @@ export function OpenCodeGoAllowance({ client, scope, onOpenProviders }: Props) {
       activeCheck.current?.abort();
       activeCheck.current = null;
     };
-  }, [client, environmentId, workspaceId, revision]);
+  }, [client, environmentId, workspaceId]);
 
   function resetCheck() {
     activeCheck.current?.abort();
@@ -139,8 +137,7 @@ export function OpenCodeGoAllowance({ client, scope, onOpenProviders }: Props) {
 
   const connections = inventory.state === "available" ? inventory.connections : [];
   return (
-    <section aria-labelledby={title} className="my-4 grid gap-3 border-t border-[var(--lc-color-border-subtle)] pt-4 text-sm">
-      <h3 id={title} className="text-base font-semibold">OpenCode Go allowance</h3>
+    <section aria-label="OpenCode Go allowance" className="grid gap-3 text-sm">
       {connections.length > 0 && (
         <div className="flex flex-wrap items-end gap-2">
           <label htmlFor={connectionInput} className="grid gap-1">
@@ -182,21 +179,11 @@ export function OpenCodeGoAllowance({ client, scope, onOpenProviders }: Props) {
         {allowance.state === "unavailable" && <p>OpenCode Go allowance is unavailable.</p>}
         {allowance.state === "observed" && <AllowanceReading result={allowance.result} />}
       </div>
-      <div className="flex flex-wrap gap-2">
-        {inventory.state !== "loading" && (
-          <button type="button" className={harnessControlClass} onClick={() => {
-            resetCheck();
-            setRevision((value) => value + 1);
-          }}>
-            Refresh connections
-          </button>
-        )}
-        {inventory.state === "available" && connections.length === 0 && onOpenProviders && (
-          <button type="button" className={harnessControlClass} onClick={onOpenProviders}>
-            Open Providers
-          </button>
-        )}
-      </div>
+      {inventory.state === "available" && connections.length === 0 && onOpenProviders && (
+        <button type="button" className={harnessControlClass} onClick={onOpenProviders}>
+          Open Providers
+        </button>
+      )}
     </section>
   );
 }

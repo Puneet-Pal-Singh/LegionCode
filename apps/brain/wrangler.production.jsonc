@@ -12,6 +12,10 @@
       "pattern": "brain.legioncode.dev",
       "custom_domain": true,
     },
+    {
+      "pattern": "app.legioncode.dev",
+      "custom_domain": true,
+    },
   ],
   "observability": {
     "enabled": true,
@@ -43,6 +47,10 @@
         "name": "RUN_ADMISSION_LIMITER",
         "class_name": "RunAdmissionLimiter",
       },
+      {
+        "name": "DESKTOP_GITHUB_PUBLICATION_CUSTODY",
+        "class_name": "DesktopGitHubPublicationCustody",
+      },
     ],
   },
   "migrations": [
@@ -70,13 +78,19 @@
       "tag": "v6-quarantine-run-engine-agent",
       "deleted_classes": ["RunEngineAgent"],
     },
+    {
+      "tag": "v7-desktop-github-publication-custody",
+      "new_sqlite_classes": ["DesktopGitHubPublicationCustody"],
+    },
   ],
   "vars": {
+    "DESKTOP_APP_ORIGIN": "https://app.legioncode.dev",
     "FRONTEND_URL": "https://legioncode.dev/agents",
     "PRIVATE_ALPHA_ACCESS_MODE": "allowlist",
     "PRIVATE_ALPHA_GITHUB_LOGINS": "Puneet-Pal-Singh",
     "PRIVATE_ALPHA_WAITLIST_URL": "https://legioncode.dev/cloud/?access=pending",
     "GITHUB_REDIRECT_URI": "https://brain.legioncode.dev/auth/github/callback",
+    "GOOGLE_REDIRECT_URI": "https://brain.legioncode.dev/auth/google/callback",
     "CORS_ALLOWED_ORIGINS": "https://legioncode.dev",
     "CORS_ALLOW_DEV_ORIGINS": "false",
     "DATABASE_MIGRATIONS_MODE": "manual",

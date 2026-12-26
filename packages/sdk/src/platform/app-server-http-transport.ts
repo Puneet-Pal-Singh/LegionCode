@@ -75,10 +75,17 @@ export function createAppServerHttpTransport(
       options.signal?.addEventListener("abort", abort, { once: true });
       signal?.addEventListener("abort", abort, { once: true });
       if (options.signal?.aborted || signal?.aborted) controller.abort();
+      // A cold agent can require a sandbox boot and a verified runtime download.
+      const agentRequest = envelope.method === "harness/models" || envelope.method === "harness/generate";
+      const action = envelope.method === "workspace/configuration/update" && envelope.params.patch.environmentChange?.action;
+      const building = action === "build" || action === "setup";
+      const inspection = envelope.method === "checkout/inspect" ? envelope.params.operation : undefined;
+      // Opening a pinned preview can clone and verify multiple repositories.
+      const inspecting = inspection?.kind === "changes" || (inspection?.kind === "desktop" && inspection.action === "open");
       const timeout = options.timeoutMs === null ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, options.timeoutMs ?? 5_000);
+      }, options.timeoutMs ?? (building ? 900_000 : agentRequest || inspecting ? 300_000 : inspection ? 20_000 : 5_000));
 
       try {
         const assertPreparedRequest = options.prepareRequest?.(envelope);
@@ -89,6 +96,7 @@ export function createAppServerHttpTransport(
           if (normalizedName === "accept" || normalizedName === "content-type" || normalizedName === "authorization") continue;
           headers.set(name, value);
         }
+        if (envelope.method === "harness/generate" || envelope.method === "turn/userInput") headers.set("X-LegionCode-AppServer-Method", envelope.method);
         headers.set("Accept", "application/json");
         headers.set("Content-Type", "application/json");
         if (options.credential) headers.set("Authorization", `Bearer ${options.credential}`);
@@ -213,7 +221,7 @@ export function createAppServerHttpTransport(
 function isHostedLifecycleMethod(method: AppServerRequest["method"]): boolean {
   return method === "turn/interrupt" || method === "turn/lifecycleEvents" ||
     method === "turn/lifecycleEventChunk" || method === "turn/diff" ||
-    method === "turn/approval" || method === "turn/compact";
+    method === "turn/approval" || method === "turn/permissions" || method === "turn/compact";
 }
 
 function isThreadInputMethod(method: AppServerRequest["method"]): boolean {

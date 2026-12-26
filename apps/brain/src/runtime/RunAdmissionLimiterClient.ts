@@ -125,6 +125,14 @@ export class RunAdmissionLimiterClient {
     if (!result.claimed) throw new DomainError("RUN_ADMISSION_LEASE_HANDOFF_FAILED", "Admission ownership could not be transferred to this execution claim.", 409, false, correlationId);
   }
 
+  async retainCheckout(lease: RunAdmissionLease, claimId: string, correlationId: string): Promise<void> {
+    const result = parseResponse(z.object({ retained: z.boolean() }), await this.post("/retain-checkout", {
+      leaseId: lease.leaseId, expectedGeneration: lease.generation, claimId,
+    }, correlationId), correlationId);
+    if (!result.retained) throw new DomainError("RUN_ADMISSION_LEASE_NOT_FOUND",
+      "The completed run no longer owns its checkout reservation.", 409, false, correlationId);
+  }
+
   async release(
     lease: RunAdmissionLease,
     correlationId: string,
@@ -155,7 +163,7 @@ export class RunAdmissionLimiterClient {
   }
 
   private async post(
-    path: "/enforce" | "/acquire-concurrency" | "/claim-concurrency" | "/release-concurrency",
+    path: "/enforce" | "/acquire-concurrency" | "/claim-concurrency" | "/release-concurrency" | "/retain-checkout",
     body: Record<string, unknown>,
     correlationId: string,
   ): Promise<unknown> {

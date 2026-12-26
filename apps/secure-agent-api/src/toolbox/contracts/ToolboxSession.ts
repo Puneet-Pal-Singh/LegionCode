@@ -36,6 +36,8 @@ export interface ToolboxExecutionResult {
   stdout: string;
   stderr: string;
   durationMs: number;
+  policyDenied?: true;
+  confirmedExit?: true;
 }
 
 export interface ToolboxPolicyDecision {
@@ -44,12 +46,15 @@ export interface ToolboxPolicyDecision {
 }
 
 export interface ToolboxCommandResult {
+  /** Only the physical command owner can attest an admitted, closed foreground exit. */
+  confirmedExit?: true;
   exitCode: number;
   stdout: string;
   stderr: string;
 }
 
 export interface ToolboxCommandExecutionOptions {
+  timeoutMs?: number;
   cwd?: string;
   env?: Record<string, string | undefined>;
   borrowedLease?: boolean;
@@ -57,7 +62,7 @@ export interface ToolboxCommandExecutionOptions {
 
 export interface ToolboxCommandExecutor {
   execute(
-    command: string,
+    argv: string[],
     options?: ToolboxCommandExecutionOptions,
   ): Promise<ToolboxCommandResult>;
 }

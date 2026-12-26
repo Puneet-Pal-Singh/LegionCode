@@ -327,7 +327,8 @@ export class DelegatedTurnCoordinator {
   }
 
   async requireQuiescence(): Promise<Quiescent> {
-    if (!this.session)
+    const session = this.session;
+    if (!session)
       throw new RuntimeKernelError(
         "worker_failed",
         "Harness process identity is unknown; retain lease for recovery",
@@ -335,23 +336,23 @@ export class DelegatedTurnCoordinator {
     this.quiescent = null;
     const evidence = HarnessQuiescenceSchema.parse(
       await this.options.dependencies.harness.awaitQuiescence({
-        session: this.session,
+        session,
         timeoutMs: 2_000,
       }),
     );
-    if (sameHarnessSession(evidence.session, this.session) &&
+    if (sameHarnessSession(evidence.session, session) &&
       ((evidence.status === "unknown" && evidence.reason === "observation_integrity_lost") ||
        (evidence.status === "quiescent" && evidence.observationIntegrity === "lost"))) {
       // Cleanup outlives execution cancellation. Stop must not prevent the
       // canonical owner from recording integrity loss and retaining the lease.
       await this.resolveObservationIntegrity({
         command: this.options.command,
-        session: this.session,
+        session,
         signal: AbortSignal.timeout(2_000),
       });
     }
     if (
-      !sameHarnessSession(evidence.session, this.session) ||
+      !sameHarnessSession(evidence.session, session) ||
       evidence.status !== "quiescent" || evidence.observationIntegrity !== "complete"
     ) {
       throw new RuntimeKernelError(
@@ -359,8 +360,25 @@ export class DelegatedTurnCoordinator {
         "Harness quiescence is unproven; retain lease for recovery",
       );
     }
-    this.quiescent = evidence;
-    return evidence;
+    // The host must report the same barrier the canonical ingress acknowledged.
+    // A successful status request alone cannot authorize capture or release.
+    const committed = this.ingestor
+      ? this.ingestor.committedQuiescence
+      : (await this.options.dependencies.observations.recover(session)).quiescence;
+    if (
+      committed?.status !== "quiescent" ||
+      committed.observationIntegrity !== "complete" ||
+      !sameHarnessSession(committed.session, session) ||
+      committed.evidenceId !== evidence.evidenceId ||
+      committed.observedAt !== evidence.observedAt
+    ) {
+      throw new RuntimeKernelError(
+        "worker_failed",
+        "Harness quiescence does not match committed observations; retain lease for recovery",
+      );
+    }
+    this.quiescent = committed;
+    return committed;
   }
 
   async resolveObservationIntegrity(input: {

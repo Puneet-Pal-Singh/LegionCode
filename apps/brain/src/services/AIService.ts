@@ -1,4 +1,5 @@
-import { generateObject, type CoreMessage, type CoreTool } from "ai";
+import { type VisibleDeltaSink } from "@legioncode/execution-engine/runtime/provider/streamingGeneration";
+import { generateObject, NoObjectGeneratedError, type CoreMessage, type CoreTool } from "ai";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
@@ -74,6 +75,7 @@ export class AIService {
   }
 
   async generateText({
+    onVisibleDelta,
     messages,
     model,
     providerId,
@@ -99,6 +101,7 @@ export class AIService {
     system?: string;
     tools?: Record<string, CoreTool>;
     signal?: AbortSignal;
+    onVisibleDelta?: VisibleDeltaSink;
   }): Promise<GenerateTextResult> {
     const selection = await resolveSelectionWithPreferences({
       providerId,
@@ -108,6 +111,7 @@ export class AIService {
         this.resolveModelSelection(selectedProviderId, selectedModelId),
     });
     return generateTextWithSelection({
+      onVisibleDelta,
       selection,
       defaultAdapter: this.adapter,
       env: this.env,
@@ -137,7 +141,9 @@ export class AIService {
     temperature = 0.2,
     maxTokens,
     abortSignal,
+    onUsage,
   }: StructuredGenerationInput<T>): Promise<GenerateStructuredResult<T>> {
+    abortSignal?.throwIfAborted();
     const selection = await resolveSelectionWithPreferences({
       providerId,
       modelId: model,
@@ -145,13 +151,15 @@ export class AIService {
       resolveSelection: (selectedProviderId, selectedModelId) =>
         this.resolveModelSelection(selectedProviderId, selectedModelId),
     });
+    abortSignal?.throwIfAborted();
     const configuration = await resolveStructuredGenerationConfiguration({
       selection, env: this.env, providerConfigService: this.providerConfigService,
       runtimeModelId, providerTransport, providerEndpoint,
     });
+    abortSignal?.throwIfAborted();
     if (configuration.kind === "responses") {
       return createStructuredProviderInferenceAdapter(configuration.config).generate({
-        messages, schema, model: configuration.model, temperature,
+        messages, schema, model: configuration.model, temperature, onUsage,
         ...(maxTokens !== undefined ? { maxOutputTokens: maxTokens } : {}),
         ...(abortSignal ? { signal: abortSignal } : {}),
       });
@@ -159,6 +167,12 @@ export class AIService {
     const { config: sdkModelConfig, nativeStructured } = configuration;
     const sdkModel = this.createSDKModel(sdkModelConfig);
 
+    const usageContext = {
+      provider: nativeStructured ? sdkModelConfig.provider : selection.runtimeProvider,
+      providerId: selection.providerId,
+      baseURL: sdkModelConfig.baseURL,
+      model: sdkModelConfig.model,
+    };
     const result = await generateObject({
       model: sdkModel,
       messages,
@@ -168,17 +182,16 @@ export class AIService {
       ...(abortSignal ? { abortSignal } : {}),
       mode: getStructuredGenerationMode(nativeStructured ? sdkModelConfig.provider : selection.runtimeProvider),
       maxRetries: PROVIDER_SDK_MAX_RETRIES,
+    }).catch((error: unknown) => {
+      if (NoObjectGeneratedError.isInstance(error) && error.usage) {
+        onUsage?.(buildStructuredGenerationUsage({ ...usageContext, usage: error.usage }));
+      }
+      throw error;
     });
 
     return {
       object: result.object,
-      usage: buildStructuredGenerationUsage({
-        provider: nativeStructured ? sdkModelConfig.provider : selection.runtimeProvider,
-        providerId: selection.providerId,
-        baseURL: sdkModelConfig.baseURL,
-        model: sdkModelConfig.model,
-        usage: result.usage,
-      }),
+      usage: buildStructuredGenerationUsage({ ...usageContext, usage: result.usage }),
     };
   }
 

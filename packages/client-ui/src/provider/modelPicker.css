@@ -1,0 +1,60 @@
+.lc-provider-glass {
+  background: var(--lc-color-surface-elevated);
+  color: var(--lc-color-text-primary);
+  border: 1px solid rgb(255 255 255 / 10%);
+  border-radius: 1rem;
+  box-shadow: 0 16px 52px rgb(0 0 0 / 42%), inset 0 1px rgb(255 255 255 / 3%);
+}
+
+@supports (backdrop-filter: blur(1px)) {
+  .lc-provider-glass {
+    background: color-mix(in srgb, var(--lc-color-surface-elevated) 76%, transparent);
+    backdrop-filter: blur(26px) saturate(135%);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .lc-provider-glass {
+    background: var(--lc-color-surface-elevated);
+    backdrop-filter: none;
+  }
+}
+
+.lc-model-picker {
+  --active: var(--lc-color-text-primary);
+}
+
+.lc-model-picker .ui-muted-divider {
+  border-color: rgb(255 255 255 / 7%);
+}
+
+.lc-model-picker section > div:has(> input:focus) {
+  border-bottom-color: #538bff;
+}
+
+.lc-model-picker .ui-popover-item {
+  min-height: 2.4rem;
+  line-height: 1.35;
+}
+.lc-model-picker .ui-popover-item:hover { background: rgb(255 255 255 / 6%); }
+.lc-model-picker .ui-popover-item:is([aria-pressed=true], [aria-checked=true]) {
+  color: white;
+  background: rgb(255 255 255 / 9%);
+}
+
+.lc-model-picker nav { scrollbar-width: none; }
+.lc-source-group { padding: .16rem; }
+.lc-source-chevron {
+  position: absolute;
+  bottom: -1px;
+  color: var(--lc-color-text-secondary);
+}
+.lc-source-group[data-expanded=true] .lc-source-chevron { transform: rotate(180deg); }
+.lc-source-group[data-expanded=true] {
+  background: rgb(255 255 255 / 5%);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 4%);
+}
+.lc-source-group [role=group] button[aria-pressed=true] {
+  background: rgb(255 255 255 / 9%);
+}
+.lc-source-group button:is(:hover, [aria-pressed=true]) > span { color: inherit; }

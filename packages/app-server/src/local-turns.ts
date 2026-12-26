@@ -1,3 +1,4 @@
+import { contextAdmissions } from "./local-context-history.js";
 import type { LocalHarnessOperations } from "./harness/LocalHarnessOperations.js";
 import { LocalHarnessControlPlaneError } from "@repo/event-store";
 import { isDeepStrictEqual } from "node:util";
@@ -6,7 +7,7 @@ import type { LocalTurnAttemptIdentity, LocalTurnAttemptInput } from "@legioncod
 import { ThreadInputConflictError, type StoredThreadInput, type ThreadInputScope } from "@repo/event-store";
 import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.js";
 import type { InputCommand } from "./thread-inputs/ports.js";
-import type { BYOKDiscoveredProviderModel, RuntimeCredentialReference } from "@repo/shared-types";
+import { resolveImageInputSupport, type BYOKDiscoveredProviderModel, type RuntimeCredentialReference } from "@repo/shared-types";
 import {
   TurnAdmissionSchema,
   parseLocalQueuedInputConfiguration,
@@ -31,6 +32,9 @@ import type {
   TurnId,
   LifecycleEvent,
   SubmitLifecycleApprovalRequest,
+  TurnPermissionsParams,
+  TurnPermissionsResult,
+  SubmitUserInputResponseRequest,
   ReplayLifecycleEventsRequest,
 } from "@repo/platform-protocol";
 import type {
@@ -48,6 +52,7 @@ import type { LocalThreadService } from "./local-threads.js";
 import type { LocalProviderService, ProviderSelection } from "./local-providers.js";
 import { AppServerOperationError } from "./server.js";
 import { LocalApprovalService } from "./local-approvals.js";
+import { UserInputResponses } from "./user-input-responses.js";
 import type { LocalTurnMediaPort, LocalTurnPreparedMedia } from "./local-turn-media.js";
 import { localTurnImageReferences } from "./local-turn-images.js";
 import { assertLocalTurnReasoningEffort, captureLocalTurnModel } from "./local-turn-model.js";
@@ -61,6 +66,7 @@ import {
 
 /** Runtime objects and ports only; this host never produces lifecycle events. */
 export type LocalTurnExecutor = {
+  turnPermissions?(change: TurnPermissionsParams["change"]): Promise<TurnPermissionsResult | null>;
   execute(admission: TurnAdmission): Promise<unknown>;
   child?(turnId: TurnId): Pick<LocalTurnExecutor, "interrupt" | "resolveApproval"> | undefined;
   /** Frozen admitted model capability; never rediscovered during Steer. */
@@ -75,6 +81,7 @@ export type LocalTurnExecutor = {
   resolveApproval: ConstructorParameters<
     typeof LocalApprovalService
   >[0]["resolveApproval"];
+  respondUserInput(input: SubmitUserInputResponseRequest): Promise<void>;
 };
 export type LocalTurnServiceOptions = {
   persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "readThreadUserHistory">;
@@ -83,7 +90,7 @@ export type LocalTurnServiceOptions = {
   providers: LocalProviderService;
   harnessSelection?: { environmentId: string; operations: LocalHarnessOperations };
   media?: LocalTurnMediaPort;
-  queuedInputs?: Pick<LocalPersistence["threadInputs"], "reserveQueuedStart" | "listAcceptedForTurn">;
+  queuedInputs?: Pick<LocalPersistence["threadInputs"], "reserveQueuedStart" | "listAcceptedForTurn" | "admitSideChat">;
   onResourcesReleased?(admission: TurnAdmission): Promise<void>;
   runtime?: {
     readonly configurationOptions: LocalTurnConfigurationOptions;
@@ -125,6 +132,7 @@ export type LocalTurnRuntime = NonNullable<LocalTurnServiceOptions["runtime"]>;
 export class LocalTurnService {
   private readonly resources: LocalTurnResources;
   private readonly approvals: LocalApprovalService;
+  private readonly userInputs = new UserInputResponses();
   private readonly interruption: LocalInterruptionService;
   private readonly titles: LocalThreadTitleGeneration;
   private shutdownPromise?: Promise<void>;
@@ -197,7 +205,16 @@ export class LocalTurnService {
 
   async startTurn(input: LocalTurnStartParams): Promise<TurnAdmission> {
     const params = LocalTurnStartParamsSchema.parse(input);
-    return this.resources.prepare((preparation) => this.startPreparedTurn(params, preparation));
+    try {
+      return await this.resources.prepare((preparation) => this.startPreparedTurn(params, preparation));
+    } catch (error) {
+      // Only classify a busy writer after unused preparation cleanup succeeded.
+      if (params.queuedSource && error instanceof LocalWorkspaceWriterLeaseError &&
+          error.code === "workspace_writer_busy" && error.awaitAcquisitionQuiescence) {
+        throw new AppServerOperationError(409, "conflict", "Another task is writing to this workspace.", "local_queue_source_busy", false);
+      }
+      throw error;
+    }
   }
 
   async startQueuedTurn(input: {
@@ -319,6 +336,8 @@ export class LocalTurnService {
     const configuration = LocalTurnConfigurationSchema.parse({
       mode: params.mode,
       productMode: params.productMode,
+      ...(params.contextAction ? { contextAction: params.contextAction } : {}),
+      ...(params.mcpTools !== undefined ? { mcpTools: params.mcpTools } : {}),
       ...(params.reasoningEffort !== undefined ? { reasoningEffort: params.reasoningEffort } : {}),
     });
     const productModes = runtime.configurationOptions.productModesByMode?.[configuration.mode]
@@ -353,8 +372,10 @@ export class LocalTurnService {
       );
       assertLocalTurnReasoningEffort(model, configuration.reasoningEffort);
       const imageCount = queued?.item.mediaRefs.length ?? images.length;
-      const hasImages = imageCount > 0 || await this.hasImageHistory(thread.id);
-      if (hasImages && model.capabilities?.supportsVision !== true) {
+      // Only a model that cannot accept images needs a history preflight.
+      // Execution still resolves and validates each attachment from its owner.
+      if (resolveImageInputSupport(model) !== true &&
+          (imageCount > 0 || (configuration.contextAction !== "clear" && await this.hasImageHistory(thread)))) {
         throw new AppServerOperationError(409, "conflict", "The selected model does not support image input", "local_image_model_unsupported", false);
       }
       const mediaSignal = AbortSignal.any([binding.signal, this.resources.admissionSignal]);
@@ -389,7 +410,9 @@ export class LocalTurnService {
       // Construct ports before admission; providers execute only through execute().
       let predecessorTurnId: TurnId | null = null;
       let executor: LocalTurnExecutor;
-      if (queued) {
+      // A moved build needs the writer before admission consumes its source.
+      // Read-only side chats can still run alongside the original turn.
+      if (queued || (params.queuedSource && configuration.mode === "build")) {
         if ("folderAnchor" in binding || !runtime.prepareQueuedExecution) throw new AppServerOperationError(
           503, "server_unavailable", "Native queued execution requires the physical successor owner",
           "local_queue_writer_unavailable", false,
@@ -414,13 +437,22 @@ export class LocalTurnService {
       assertProviderSelection(await this.options.providers.getSelection(), selection);
       binding.assertCurrent();
       this.resources.assertAcceptingAdmission();
+      if (params.queuedSource && (!this.options.queuedInputs || "folderAnchor" in binding)) {
+        throw new AppServerOperationError(409, "conflict", "This workspace cannot move queued inputs.", "local_queue_source_unavailable", false);
+      }
       const { admission, newlyAdmitted } =
         await (queued ? this.options.queuedInputs!.reserveQueuedStart({ ...queued.scope, itemId: queued.item.itemId,
           expectedVersion: queued.command.expectedVersion, expectedRevision: queued.command.expectedThreadRevision,
           explicitStart: queued.explicitStart, expectedPredecessorTurnId: predecessorTurnId, candidate,
-          credentialAcquisition: credentialReference }) : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
+          credentialAcquisition: credentialReference })
+          : params.queuedSource ? this.options.queuedInputs!.admitSideChat(candidate, params.queuedSource, credentialReference)
+          : this.options.persistence.turnAdmissions.admit(candidate, credentialReference, "folderAnchor" in binding ? binding.folderAnchor : undefined));
       published();
       if (newlyAdmitted) this.resources.ownExecution(preparation, admission, executor);
+      // The initial preview can only be created at version one. A title
+      // already present before this admission belongs to an earlier turn or
+      // the user, so this turn cannot claim initial title generation either.
+      if (thread.titleSource !== "none" || thread.titleVersion !== 1) return admission;
       return await this.confirmAdmission(admission, newlyAdmitted ? model : undefined);
     } catch (error) {
       // Another identical request can commit while this request prepares its
@@ -457,6 +489,9 @@ export class LocalTurnService {
         }
         published();
         return await this.confirmAdmission(validated);
+      }
+      if (params.queuedSource && error instanceof ThreadInputConflictError) {
+        throw new AppServerOperationError(409, "conflict", "The original queued message changed or already started.", "local_queue_source_changed", false);
       }
       if (error instanceof LocalHarnessControlPlaneError) {
         if (error.code === "revision_conflict") throw localHarnessSelectionChanged();
@@ -508,21 +543,18 @@ export class LocalTurnService {
     }
   }
 
-  private async hasImageHistory(threadId: Thread["id"]): Promise<boolean> {
-    let afterCursor: LocalThreadHistoryParams["afterCursor"] = null;
-    do {
+  private async hasImageHistory(thread: Thread): Promise<boolean> {
+    const history = await contextAdmissions(this.options.persistence.turnAdmissions, thread,
+      () => this.resources.assertAcceptingAdmission());
+    for (const admission of history) {
       this.resources.assertAcceptingAdmission();
-      const page = await this.options.persistence.turnAdmissions.listByThread({ threadId, afterCursor, limit: 100 });
-      for (const admission of page.admissions) {
-        if (localTurnImageReferences(admission).length > 0) return true;
-        if (this.options.queuedInputs) {
-          const inputs = await this.options.queuedInputs.listAcceptedForTurn({ sessionId: threadId, threadId,
-            userId: admission.run.userId, workspaceId: admission.run.workspaceId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId });
-          if (inputs.some((item) => item.receipt?.status === "applied" && item.mediaRefs.length)) return true;
-        }
+      if (localTurnImageReferences(admission).length > 0) return true;
+      if (this.options.queuedInputs) {
+        const inputs = await this.options.queuedInputs.listAcceptedForTurn({ sessionId: thread.id, threadId: thread.id,
+          userId: admission.run.userId, workspaceId: admission.run.workspaceId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId });
+        if (inputs.some((item) => item.receipt?.status === "applied" && item.mediaRefs.length)) return true;
       }
-      afterCursor = page.nextCursor;
-    } while (afterCursor !== null);
+    }
     return false;
   }
 
@@ -561,8 +593,8 @@ export class LocalTurnService {
         "not_found",
         "Local turn was not found",
       );
-    const thread = await this.options.threads.get(admission.run.threadId);
-    if (thread.workspaceId !== admission.run.workspaceId) {
+    const thread = await this.options.threads.authorizeRead(admission.run.threadId);
+    if (thread.workspaceId !== admission.run.workspaceId || thread.userId !== admission.run.userId) {
       throw new AppServerOperationError(
         404,
         "not_found",
@@ -593,6 +625,19 @@ export class LocalTurnService {
     return page;
   }
 
+  async turnPermissions(params: TurnPermissionsParams) {
+    const { run, runAttemptId } = await this.getTurn(params.turnId);
+    const executor = this.resources.getExecutor(params.turnId);
+    if (run.id !== params.runId || run.workspaceId !== params.workspaceId ||
+        run.threadId !== params.threadId || runAttemptId !== params.runAttemptId ||
+        run.mode !== "auto_edit" || !executor?.turnPermissions) {
+      throw new AppServerOperationError(409, "conflict", "This turn is not available for permission changes.");
+    }
+    const state = await executor.turnPermissions(params.change);
+    if (!state) throw new AppServerOperationError(409, "conflict", "Refresh the current turn permissions.");
+    return state;
+  }
+
   async interruptTurn(params: LocalTurnInterruptParams) {
     await this.getTurn(params.turnId);
     try {
@@ -609,6 +654,25 @@ export class LocalTurnService {
     params: SubmitLifecycleApprovalRequest,
   ): Promise<LifecycleEvent> {
     return this.approvals.submitLifecycleApproval(params);
+  }
+
+  async submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent> {
+    const { run, runAttemptId } = await this.getTurn(params.turnId);
+    if (params.respondedBy !== null && params.respondedBy !== run.userId) {
+      throw new AppServerOperationError(403, "forbidden", "This question belongs to another user.");
+    }
+    const result = await this.userInputs.submit(
+      { ...params, respondedBy: run.userId },
+      { threadId: run.threadId, runAttemptId, producerId: run.workerId },
+      this.options.persistence.lifecycleEvents,
+      () => this.resources.getExecutor(params.turnId)?.respondUserInput,
+    );
+    if (!result.ok) {
+      const code = result.status === 400 ? "invalid_request" : result.status === 409 ? "conflict" : "server_unavailable";
+      throw new AppServerOperationError(result.status, code, result.message);
+    }
+    await this.getTurn(params.turnId);
+    return result.event;
   }
 
   private requireExecutor(turnId: TurnId): LocalTurnExecutor {
@@ -632,6 +696,7 @@ function validateSavedAdmission(
 ): TurnAdmission {
   const configuration = LocalTurnConfigurationSchema.parse({
     mode: params.mode, productMode: params.productMode, reasoningEffort: params.reasoningEffort,
+    mcpTools: params.mcpTools, contextAction: params.contextAction,
   });
   const saved = admission.userMessage.type === "user_message"
     ? admission.userMessage.content.configuration
@@ -643,6 +708,8 @@ function validateSavedAdmission(
     admission.userMessage.type !== "user_message" ||
     admission.userMessage.content.text !== params.prompt ||
     admission.userMessage.content.imageFingerprint !== imageFingerprint ||
+    savedConfiguration?.contextAction !== configuration.contextAction ||
+    !isDeepStrictEqual(savedConfiguration?.mcpTools, configuration.mcpTools) ||
     (params.harnessSelection !== undefined &&
       !isDeepStrictEqual(admission.run.harnessSelection, params.harnessSelection)) ||
     (params.expectedSelection !== undefined && (

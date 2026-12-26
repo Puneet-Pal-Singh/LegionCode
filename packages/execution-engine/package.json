@@ -85,6 +85,7 @@
     "@repo/shared-types": "workspace:*",
     "@legioncode/orchestrator-core": "workspace:*",
     "safe-regex": "^2.1.1",
+    "eventsource-parser": "3.0.6",
     "zod": "^3.22.0",
     "ai": "4.1.0",
     "@ai-sdk/anthropic": "1.1.0",

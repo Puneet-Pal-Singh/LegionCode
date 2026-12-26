@@ -1,4 +1,4 @@
-import { MemoryProviderModelCacheStore } from "@repo/persistence";
+import { MemoryProviderModelCacheStore } from "@repo/persistence/local";
 import { builtinProviderRegistry } from "@repo/provider-core";
 import {
   HttpModelDevCatalogSource,

@@ -88,7 +88,7 @@ function LocalHooks({ workspaceId, grantedAt, projectName }: LocalScope & { proj
         </span>
         <button type="button" aria-label="Refresh Entire status" className={button + " ml-auto"}
           disabled={busy} onClick={() => void run("status")}>
-          <RotateCw size={14} className={busy ? "animate-spin motion-reduce:animate-none" : ""} />
+          <RotateCw size={14} />
         </button>
       </div>
       <p className="text-zinc-400">Link local Build conversations to Git commits in this repository. Plan runs and external agents use their own settings.</p>

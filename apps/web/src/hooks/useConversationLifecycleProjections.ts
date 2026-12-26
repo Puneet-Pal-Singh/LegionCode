@@ -1,22 +1,56 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TurnIdSchema } from "@legioncode/sdk";
-import type { ConversationTurn, PlatformClient, TurnId } from "@legioncode/sdk";
+import type { ConversationScope, ConversationTurn, PlatformClient } from "@legioncode/sdk";
 import { useAuthenticatedConversationLifecycleClient } from "./useAuthenticatedConversationLifecycleClient";
+import { useAuth } from "../contexts/AuthContext";
 import {
   replayConversationLifecycleProjection,
+  readConversationHistoryItems,
+  settledTurnCache,
   type LifecycleProjection,
 } from "@legioncode/sdk";
 
+// The current turn is excluded from the historical reader below. Reuse its
+// immutable workflow for display only while a fresh, authorized replay loads.
+// Mutations, recovery and live controls still use the current reader.
+export function useSettledTurnPreview(
+  turns: readonly ConversationTurn[],
+  scope: ConversationScope | null | undefined,
+  projection: LifecycleProjection | null,
+  restoring: boolean,
+): LifecycleProjection | null {
+  const { user, isAuthenticated } = useAuth();
+  const sessionId = scope?.sessionId;
+  const cache = useMemo(() => user && isAuthenticated && sessionId
+    ? settledTurnCache(user, JSON.stringify([user.id, sessionId])) : null, [user, isAuthenticated, sessionId]);
+  useEffect(() => {
+    if (projection?.terminal && scope && projection.turnId === scope.turnId &&
+        projection.runtimeAttempt?.threadId === scope.threadId &&
+        projection.runtimeAttempt.runAttemptId === scope.runAttemptId) cache?.remember(projection);
+  }, [cache, projection, scope]);
+  return useMemo(() => {
+    if (!restoring || !scope || !projection || projection.turnId !== scope.turnId ||
+        !turns.some(turn => turn.turnId === projection.turnId)) return projection;
+    const saved = cache?.read(projection.turnId);
+    return saved?.runtimeAttempt?.threadId === scope.threadId &&
+      saved.runtimeAttempt.runAttemptId === scope.runAttemptId ? saved : projection;
+  }, [cache, projection, restoring, scope, turns]);
+}
+
+const REPLAY_CONCURRENCY = 3;
 type ProjectionMap = Readonly<Record<string, LifecycleProjection>>;
+const EMPTY_PROJECTIONS: ProjectionMap = Object.freeze({});
 
 interface ConversationLifecycleProjectionState {
   readonly scope: HistoricalReadScope;
   readonly projections: ProjectionMap;
+  readonly complete: boolean;
 }
 
 interface HistoricalReadScope {
   readonly client: Pick<PlatformClient, "replayLifecycleEvents">;
   readonly turnIdsKey: string;
+  readonly sessionId?: string;
 }
 
 export interface ConversationLifecycleProjections {
@@ -35,81 +69,76 @@ export function useConversationLifecycleProjections(
   turns: readonly ConversationTurn[],
   activeTurnId: string | null | undefined,
   injectedClient?: Pick<PlatformClient, "replayLifecycleEvents">,
+  sessionId?: string,
 ): ConversationLifecycleProjections {
+  const { user } = useAuth();
+  // The authenticated client changes when the account changes. A refreshed
+  // profile object for that same account must not restart the replay loop.
+  const account = useRef(user);
+  useLayoutEffect(() => { account.current = user; }, [user]);
   const { client, hasAuthenticatedOwner } = useAuthenticatedConversationLifecycleClient(injectedClient);
-  const turnIds = useMemo(
-    () => [
-      ...new Set(
-        turns
-          .map((turn) => TurnIdSchema.safeParse(turn.turnId))
-          .filter((result) => result.success)
-          .map((result) => result.data)
-          .filter((turnId) => turnId !== activeTurnId),
-      ),
-    ],
-    [activeTurnId, turns],
-  );
-  const turnIdsKey = turnIds.join("\u0000");
+  const turnIdsKey = useMemo(() => [...new Set(turns.flatMap((turn) => {
+    const parsed = TurnIdSchema.safeParse(turn.turnId);
+    return parsed.success && parsed.data !== activeTurnId ? [parsed.data] : [];
+  }))].join("\u0000"), [activeTurnId, turns]);
   const ownedReadScope = useMemo<HistoricalReadScope>(
-    () => Object.freeze({ client, turnIdsKey }),
-    [client, turnIdsKey],
+    () => Object.freeze({ client, turnIdsKey, sessionId }),
+    [client, turnIdsKey, sessionId],
   );
   const [state, setState] =
     useState<ConversationLifecycleProjectionState | null>(null);
+  const previous = useRef<ConversationLifecycleProjectionState | null>(null);
 
   useEffect(() => {
-    if (!hasAuthenticatedOwner) return;
+    if (!hasAuthenticatedOwner || !turnIdsKey) {
+      previous.current = null;
+      return;
+    }
     const abortController = new AbortController();
-    void Promise.all(
-      turnIds.map((turnId) =>
-        replaySettledTurn(client, turnId, abortController),
-      ),
-    ).then((replayed) => {
-      if (abortController.signal.aborted) return;
-      setState({
-        scope: ownedReadScope,
-        projections: Object.fromEntries(
-          replayed
-            .filter(
-              (projection): projection is LifecycleProjection =>
-                projection !== null,
-            )
-            .map((projection) => [projection.turnId, projection]),
-        ),
-      });
+    const owner = account.current;
+    const completed = owner && sessionId && !injectedClient
+      ? settledTurnCache(owner, JSON.stringify([owner.id, sessionId])) : null;
+    const ids = turnIdsKey.split("\u0000").map((id) => TurnIdSchema.parse(id)).reverse();
+    // Reuse only immutable terminal snapshots still in this account's transcript.
+    const retained = previous.current?.scope.client === client && previous.current.scope.sessionId === sessionId
+      ? previous.current.projections : {};
+    const projections: Record<string, LifecycleProjection> = {};
+    const pending = ids.filter((id) => {
+      const saved = retained[id] ?? completed?.read(id);
+      if (!saved?.terminal) return true;
+      projections[id] = saved;
+      return false;
+    });
+    const publish = (complete: boolean) => {
+      const next = { scope: ownedReadScope, projections: { ...projections }, complete };
+      previous.current = next;
+      setState(next);
+    };
+    let remaining = pending.length;
+    if (remaining !== ids.length) publish(remaining === 0);
+    void readConversationHistoryItems(pending, {
+      concurrency: REPLAY_CONCURRENCY,
+      signal: abortController.signal,
+      read: (turnId, signal) => replayConversationLifecycleProjection({ turnId, lifecycleClient: client, signal }),
+      publish: (id, result) => {
+        remaining--;
+        if (result.status === "fulfilled" && result.value) {
+          completed?.remember(result.value);
+          projections[id] = result.value;
+        } else if (result.status === "rejected") {
+          console.warn("[workflow/replay] Historical lifecycle unavailable.");
+        }
+        publish(remaining === 0);
+      },
     });
     return () => abortController.abort();
-  }, [client, hasAuthenticatedOwner, ownedReadScope, turnIds]);
+  }, [client, hasAuthenticatedOwner, ownedReadScope, turnIdsKey, sessionId, injectedClient]);
 
   // Before cleanup runs, an old completion can only write its captured scope.
   // Identical turn IDs never make another account's historical state visible.
   const isCurrent = hasAuthenticatedOwner && state?.scope === ownedReadScope;
   return {
-    projections: isCurrent ? state.projections : {},
-    isLoading: hasAuthenticatedOwner && turnIds.length > 0 && !isCurrent,
+    projections: isCurrent ? state.projections : EMPTY_PROJECTIONS,
+    isLoading: hasAuthenticatedOwner && Boolean(turnIdsKey) && (!isCurrent || !state.complete),
   };
-}
-
-async function replaySettledTurn(
-  client: Pick<PlatformClient, "replayLifecycleEvents">,
-  turnId: TurnId,
-  abortController: AbortController,
-): Promise<LifecycleProjection | null> {
-  try {
-    return await replayConversationLifecycleProjection({
-      turnId,
-      lifecycleClient: client,
-      signal: abortController.signal,
-    });
-  } catch (error) {
-    // The transcript remains usable if an old lifecycle is unavailable.
-    // Current-turn failures are surfaced by useActiveTurnProjection.
-    if (!abortController.signal.aborted) {
-      console.warn(
-        `[workflow/replay] Historical lifecycle unavailable for turn ${turnId}`,
-        error,
-      );
-    }
-    return null;
-  }
 }

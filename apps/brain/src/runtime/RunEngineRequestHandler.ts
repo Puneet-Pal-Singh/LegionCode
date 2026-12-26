@@ -1,6 +1,8 @@
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
-import type { CoreMessage, CoreTool } from "ai";
+import type { CoreMessage } from "ai";
+import { UserInputResponses } from "@legioncode/app-server/server";
 import { z } from "zod";
+import { withLiveLifecycleReads } from "@repo/persistence";
 import type {
   LifecycleEventStore,
   TurnAdmissionRecord,
@@ -14,6 +16,8 @@ import {
 } from "@repo/shared-types";
 import {
   ApprovalDecisionSchema,
+  ApprovalGrantScopeSchema,
+  type ApprovalGrantScope,
   ApprovalIdSchema,
   createRunAttemptId,
   EventSequenceSchema,
@@ -25,8 +29,12 @@ import {
   TurnScopeBootstrapRequestSchema,
   TurnScopeBootstrapSchema,
   TurnIdSchema,
+  TurnPermissionsParamsSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
+  SubmitUserInputResponseRequestSchema,
+  runIdFromTurnId,
+  userIdFromExternalId,
   type TurnId,
   type ProtocolError,
   workspaceIdFromExternalId,
@@ -44,10 +52,7 @@ import {
 } from "@legioncode/execution-engine/runtime";
 import type { Env } from "../types/ai";
 import { parseExecuteRunRequest } from "./parsing/RunEngineRequestParser";
-import {
-  SerializableToolDefinitionSchema,
-  type ExecuteRunPayload,
-} from "./parsing/ExecuteRunPayloadSchema";
+import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/InitialThreadTitleScheduler";
 import { prepareRuntimeExecutionResources } from "./RuntimeExecutionResources";
 import { RunAdmissionService, settledAdmissionRejection } from "./RunAdmissionService";
@@ -85,7 +90,7 @@ import {
   InMemoryRunInterruptRegistry,
   type RunInterruptRegistry,
 } from "./RunInterruptRegistry";
-import { settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
+import { settleEmptyRuntimeLifecycle, settleFencedNativeStop, settleOwnedStartupFailure } from "./RuntimeLifecycleSettlement";
 import { acknowledgePersistedNativeStop } from "./PersistedNativeStop";
 import {
   InMemoryRunContextCompactionRegistry,
@@ -110,10 +115,6 @@ import { ChatImageAttachmentRefSchema } from "@repo/shared-types";
 import { ChatMediaStore } from "../services/chat/ChatMediaStore";
 import { resolveChatImageSettings } from "../services/chat/ChatImageSettings";
 import { BrainLifecycleEventStore } from "../services/lifecycle/BrainLifecycleEventStore";
-import {
-  getCodingCoreToolRegistry,
-  enforceCodingToolFloor,
-} from "@legioncode/execution-engine/runtime";
 import { RuntimeWorkspaceScopeResponseSchema } from "./RuntimeWorkspaceScope";
 import {
   TaskCheckoutExecutionOrchestrator,
@@ -130,7 +131,7 @@ const LifecycleApprovalDecisionRequestSchema = z
     turnId: TurnIdSchema,
     approvalId: ApprovalIdSchema,
     decision: ApprovalDecisionSchema,
-    grantScope: z.enum(["once", "matching_in_chat"]).optional(),
+    grantScope: ApprovalGrantScopeSchema.or(z.literal("once")).optional(),
     decidedBy: z.string().nullable().optional(),
     reason: z.string().nullable().optional(),
   })
@@ -193,9 +194,22 @@ const TurnRuntimeIdentitySchema = RunInterruptIdentitySchema.extend({
   continuationOfTurnId: TurnIdSchema.optional(),
   originalPromptId: z.string().min(1).optional(),
   plannedExecutionClaimId: z.string().uuid().optional(),
+  preparing: z.boolean().optional(),
   pendingInterruptReason: z.string().min(1).max(2_000).optional(),
 }).strict();
 type TurnRuntimeIdentity = z.infer<typeof TurnRuntimeIdentitySchema>;
+
+function settlementIdentity(identity: TurnRuntimeIdentity) {
+  return {
+    turnId: identity.turnId,
+    runAttemptId: identity.runAttemptId,
+    threadId: identity.threadId,
+    workspaceId: workspaceIdFromExternalId(identity.workspaceId),
+    revisionOfTurnId: identity.revisionOfTurnId,
+    continuationOfTurnId: identity.continuationOfTurnId,
+    originalPromptId: identity.originalPromptId,
+  };
+}
 
 function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmissionRecord | null): admission is TurnAdmissionRecord {
   return admission !== null && admission.state === "admitted" && admission.userId === identity.ownerUserId &&
@@ -208,6 +222,7 @@ function sameRuntimeAdmission(identity: TurnRuntimeIdentity, admission: TurnAdmi
 }
 
 export class RunEngineRequestHandler {
+  private readonly lifecycleStore: LifecycleEventStore;
   private readonly turnToRunMap = new Map<string, string>();
   private readonly turnRuntimeIdentities = new Map<
     string,
@@ -215,6 +230,8 @@ export class RunEngineRequestHandler {
   >();
   private readonly interruptRegistry: RunInterruptRegistry;
   private readonly approvalResolutionRegistry: RunApprovalResolutionRegistry;
+  private readonly userInputResponses = new UserInputResponses();
+  private readonly permissionOwners = new Map<TurnId, RuntimeKernelNativeRunner>();
   private readonly contextCompactionRegistry: RunContextCompactionRegistry;
   private readonly threadInputRegistry: RunThreadInputRegistry;
   private turnToRunMapLoaded = false;
@@ -229,6 +246,10 @@ export class RunEngineRequestHandler {
     _removedEventStream?: never,
     private readonly dependencies: RunEngineRequestHandlerDependencies = {},
   ) {
+    // Interleaved reads and execution in this run share commit notifications.
+    this.lifecycleStore = withLiveLifecycleReads(
+      dependencies.lifecycleEventStore ?? new BrainLifecycleEventStore(env),
+    );
     this.interruptRegistry =
       dependencies.interruptRegistry ?? new InMemoryRunInterruptRegistry();
     this.approvalResolutionRegistry =
@@ -247,13 +268,30 @@ export class RunEngineRequestHandler {
     for (const identity of this.turnRuntimeIdentities.values()) {
       const claimId = identity.plannedExecutionClaimId;
       if (!claimId || !identity.ownerUserId || this.interruptRegistry.hasActiveOwner(identity.turnId)) continue;
+      // Replay, Stop and Steer must not wait behind a running continuation
+      // for a previous turn sharing its run ID. Revisit it on the next wake.
+      if (this.withExecutionLock.hasQueuedOrActiveRun(identity.runId)) continue;
       await this.withExecutionLock(identity.runId, async () => {
         if (this.interruptRegistry.hasActiveOwner(identity.turnId)) return;
         const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(identity.turnId));
         if (!sameRuntimeAdmission(identity, admission) || admission.executionState !== "running") return;
         // An exact claim CAS is the only authority to mark lost ownership.
         // Provider/tool/lease obligations remain unknown and unreleased.
-        await withTurnAdmissionRepository(this.env, repository => repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
+        const fenced = await withTurnAdmissionRepository(this.env, repository =>
+          repository.markRecoveryRequired({ turnId: identity.turnId, claimId }));
+        if (!fenced || !identity.preparing) return;
+        // Only new attempts carry this durable pre-runtime marker. Older
+        // claims and any attempt already handed to the runtime stay fenced.
+        await settleEmptyRuntimeLifecycle({
+          store: this.lifecycleStore,
+          identity: settlementIdentity(identity),
+          outcome: identity.pendingInterruptReason
+            ? { type: "interrupted", reason: identity.pendingInterruptReason }
+            : { type: "failed", failure: {
+                code: "workspace_prepare_failed", retryable: false, correlationId: null, details: null,
+                message: "Cloud workspace setup stopped before the agent started. Check the environment and start a new task.",
+              } },
+        });
       });
     }
   }
@@ -264,7 +302,12 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, input.message, 400);
     }
 
-    const replay = await this.createLifecycleEventStore().replay(input.value);
+    const replay = await this.lifecycleStore.replay({
+      ...input.value,
+      endAtTail: true,
+      waitForChange: new URL(request.url).searchParams.get("waitForChange") === "1",
+      signal: request.signal,
+    });
     return runEngineJsonResponse(request, this.env, replay);
   }
 
@@ -281,7 +324,7 @@ export class RunEngineRequestHandler {
     try {
       const result = await readLatestTurnDiff(
         this.env,
-        this.createLifecycleEventStore(),
+        this.lifecycleStore,
         userId,
         input.value.turnId,
       );
@@ -428,7 +471,7 @@ export class RunEngineRequestHandler {
       );
     }
 
-    const store = this.createLifecycleEventStore();
+    const store = this.lifecycleStore;
     const admission = await withTurnAdmissionRepository(
       this.env,
       (repository) => repository.getByTurnId(payload.turnId),
@@ -490,6 +533,14 @@ export class RunEngineRequestHandler {
           userId: current.userId, sessionId: current.sessionId, workspaceId: current.workspaceId!,
           runId: current.runId, threadId: current.threadId, turnId: current.turnId, runAttemptId: current.runAttemptId,
         })),
+      interruptFenced: async () => {
+        const result = await settleFencedNativeStop({
+          store,
+          identity: settlementIdentity(durableIdentity),
+          reason: payload.reason,
+        });
+        return "terminalEvent" in result ? result.terminalEvent : undefined;
+      },
       reportUnresolved: () => console.warn(formatDiagnosticLogLine("run/runtime", "persisted-stop-delivery-unresolved", {
         runId: payload.runId, turnId: payload.turnId,
       })),
@@ -523,7 +574,7 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, "Steering identity does not match the admitted turn", 409, "target_superseded");
     }
 
-    const history = await readAllLifecycleEvents(this.createLifecycleEventStore(), payload.turnId);
+    const history = await readAllLifecycleEvents(this.lifecycleStore, payload.turnId);
     const priorAcceptance = history.find((event) =>
       event.type === "turn.input.accepted" && event.payload.inputId === payload.inputId,
     );
@@ -590,6 +641,26 @@ export class RunEngineRequestHandler {
     });
   }
 
+  async handleTurnPermissionsRequest(request: Request): Promise<Response> {
+    let payload: z.infer<typeof TurnPermissionsParamsSchema>;
+    try {
+      payload = TurnPermissionsParamsSchema.parse(await parseRequestBody(request, "turn-permissions"));
+    } catch {
+      return runEngineErrorResponse(request, this.env, "Invalid turn permissions request", 400);
+    }
+    await this.ensureTurnToRunMapLoaded();
+    const identity = this.turnRuntimeIdentities.get(payload.turnId);
+    if (!identity || !payload.sessionId || !sameTurnRuntimeIdentity(
+      { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
+      { ...payload, sessionId: payload.sessionId },
+    )) {
+      return runEngineErrorResponse(request, this.env, "Turn identity mismatch", 409);
+    }
+    const state = this.permissionOwners.get(payload.turnId)?.turnPermissions(payload.turnId, payload.change);
+    return state ? runEngineJsonResponse(request, this.env, state)
+      : runEngineErrorResponse(request, this.env, "Refresh the current turn permissions.", 409);
+  }
+
   async handleContextCompactionRequest(request: Request): Promise<Response> {
     let payload: z.infer<typeof CompactTurnRequestSchema>;
     try {
@@ -621,7 +692,7 @@ export class RunEngineRequestHandler {
       );
     }
     const replayEvents = await readAllLifecycleEvents(
-      this.createLifecycleEventStore(),
+      this.lifecycleStore,
       payload.turnId,
     );
     const terminalEvent = replayEvents.find(isTerminalLifecycleEvent);
@@ -786,6 +857,32 @@ export class RunEngineRequestHandler {
     });
   }
 
+  async handleUserInputResponse(request: Request): Promise<Response> {
+    let input: z.infer<typeof SubmitUserInputResponseRequestSchema>;
+    let runId: string;
+    try {
+      input = SubmitUserInputResponseRequestSchema.parse(await parseRequestBody(request, "lifecycle-user-input"));
+      runId = runIdFromTurnId(input.turnId);
+    } catch {
+      return runEngineErrorResponse(request, this.env, "Invalid question response", 400);
+    }
+    await this.ensureTurnToRunMapLoaded();
+    const identity = this.turnRuntimeIdentities.get(input.turnId);
+    if (!identity?.ownerUserId || identity.runId !== runId ||
+        userIdFromExternalId(identity.ownerUserId) !== input.respondedBy) {
+      return runEngineErrorResponse(request, this.env, "Turn not found", 404);
+    }
+    const result = await this.userInputResponses.submit(input, identity, this.lifecycleStore);
+    if (result.ok) return runEngineJsonResponse(request, this.env, result.event);
+    return runEngineJsonResponse(request, this.env, {
+      code: result.status === 409 ? "conflict" : result.status === 400 ? "validation_failed" : "worker_unavailable",
+      message: result.message,
+      retryable: result.status === 502,
+      details: null,
+      correlationId: null,
+    } satisfies ProtocolError, result.status);
+  }
+
   async handleLifecycleApprovalRequest(request: Request): Promise<Response> {
     let payload: z.infer<typeof LifecycleApprovalDecisionRequestSchema>;
     try {
@@ -822,20 +919,19 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, "Run not found", 404);
     }
 
-    const lifecycleStore = this.createLifecycleEventStore();
+    const lifecycleStore = this.lifecycleStore;
     const lifecycleApproval = await findLifecycleApprovalEvents(
       lifecycleStore,
       payload.turnId,
       payload.approvalId,
     );
+    const grantScope = payload.grantScope === "once" ? undefined : payload.grantScope;
     if (lifecycleApproval.decided) {
       if (
         !isMatchingLifecycleApprovalDecision(
           lifecycleApproval.decided,
           payload.decision,
-          payload.grantScope === "matching_in_chat"
-            ? "matching_in_chat"
-            : undefined,
+          grantScope,
         )
       ) {
         return runEngineErrorResponse(
@@ -852,12 +948,22 @@ export class RunEngineRequestHandler {
       );
     }
 
-    if (payload.grantScope === "matching_in_chat") {
-      const identity = this.turnRuntimeIdentities.get(payload.turnId);
+    // The durable admission owns the actor. Never accept a client-selected
+    // identity or create a reusable grant for legacy turns without an owner.
+    const identity = this.turnRuntimeIdentities.get(payload.turnId);
+    const decidedBy = identity?.ownerUserId && identity.runId === runId
+      ? userIdFromExternalId(identity.ownerUserId) : null;
+    if (payload.decidedBy != null && payload.decidedBy !== decidedBy) {
+      return runEngineErrorResponse(request, this.env, "Approval owner changed.", 409);
+    }
+    if (grantScope) {
       if (
         !lifecycleApproval.requested ||
-        !identity ||
+        !identity || !decidedBy ||
+        identity.threadId !== lifecycleApproval.requested.threadId ||
+        identity.runAttemptId !== lifecycleApproval.requested.runAttemptId ||
         !isMatchingInChatGrantRequest(
+          grantScope,
           lifecycleApproval.requested,
           workspaceIdFromExternalId(identity.workspaceId),
         )
@@ -865,7 +971,7 @@ export class RunEngineRequestHandler {
         return runEngineErrorResponse(
           request,
           this.env,
-          "This approval request does not allow a matching-in-chat grant.",
+          "This approval request does not allow that scope.",
           409,
         );
       }
@@ -898,11 +1004,8 @@ export class RunEngineRequestHandler {
         payload.approvalId,
         {
           decision: payload.decision,
-          grantScope:
-            payload.grantScope === "matching_in_chat"
-              ? "matching_in_chat"
-              : undefined,
-          decidedBy: null,
+          grantScope,
+          decidedBy,
           reason: payload.reason ?? null,
         },
       );
@@ -1223,6 +1326,7 @@ export class RunEngineRequestHandler {
     // Clear the receipt synchronously before handing capability to that owner.
     let preparationCleanup: NativePreparationCleanupReceipt | undefined = { kind: "no_exposure" };
     let retainedOwnerClaimed = false;
+    let startupPhase = "provider-binding";
     let startupOwner = false;
     const attemptController = new AbortController();
     let payload: ExecuteRunPayload;
@@ -1362,7 +1466,7 @@ export class RunEngineRequestHandler {
           // Persist intent BEFORE the PG claim. A crash on either side can only
           // reconcile this ID; a replay cannot overwrite a live/recovery owner.
           this.turnRuntimeIdentities.set(turnId, TurnRuntimeIdentitySchema.parse({
-            ...recordedIdentity, ownerUserId: payload.userId, plannedExecutionClaimId: claimId,
+            ...recordedIdentity, ownerUserId: payload.userId, plannedExecutionClaimId: claimId, preparing: true,
           }));
           await this.persistTurnToRunMap();
         }
@@ -1427,6 +1531,7 @@ export class RunEngineRequestHandler {
         });
         const effectivePayload: ExecuteRunPayload = { ...payload,
           input: resolveNativeAdmissionExecutionInput(payload.input, nativeCredentials, payload.correlationId) };
+        startupPhase = "attempt-lease";
         await new RunAdmissionService(this.env).claimAttempt(runAttemptId, payload.admissionLease, claimId, payload.correlationId);
         retainedOwnerClaimed = true;
         nativeObserver?.claimed(Object.freeze({
@@ -1444,7 +1549,17 @@ export class RunEngineRequestHandler {
         }
         const runtimeState = this.createRuntimeState();
         preparationCleanup = undefined;
-        const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, nativeCredentials, receipt => { preparationCleanup = receipt; });
+        const assertCanStartCheckout = () => {
+          startupInterruptReason ??= this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ??
+            this.interruptRegistry.takePendingRequest(turnId);
+          if (!startupInterruptReason) return;
+          attemptController.abort(new DOMException("Run cancelled", "AbortError"));
+          throw new DOMException("Run cancelled before Native checkout reservation", "AbortError");
+        };
+        startupPhase = "workspace-scope";
+        const resources = await prepareRuntimeExecutionResources(this.ctx, this.env, effectivePayload, nativeCredentials,
+          receipt => { preparationCleanup = receipt; }, assertCanStartCheckout, attemptController.signal,
+          phase => { startupPhase = phase; });
         const taskCheckoutLifecycle = resources.checkoutLifecycle;
         const editArtifactCoordinator = resources.artifacts;
         let titleOperation: Promise<unknown> | undefined;
@@ -1453,13 +1568,19 @@ export class RunEngineRequestHandler {
         let artifactsSettled = false;
         let checkoutSettled = taskCheckoutLifecycle === undefined;
         try {
+          // Commit the handoff before any title, model or tool call. Preserve
+          // a concurrent Stop written while checkout preparation was pending.
+          await this.mapTurnToRun(turnId, payload.runId, {
+            ...this.turnRuntimeIdentities.get(turnId)!, preparing: false,
+          });
+          assertCanStartCheckout();
+          startupPhase = "runtime";
           const userMessageId = readLatestUserMessageId(effectivePayload.messages);
           editArtifactCoordinator?.setMessageContext({ userMessageId: userMessageId ?? undefined });
           const runtimeRunner = new RuntimeKernelNativeRunner(runtimeState, {
             env: this.env, sessionId: effectivePayload.sessionId, runId: effectivePayload.runId, userId: effectivePayload.userId,
             correlationId: effectivePayload.correlationId, requestOrigin: effectivePayload.requestOrigin,
           }, resources.agent, resources.runEngineDeps);
-          const runtimeTools = resources.workspace ? toRuntimeCoreTools(effectivePayload.tools) : {};
           const hookOrchestration = resources.hooks;
           this.threadInputRegistry.register(turnId, async (threadInput) =>
             await runtimeRunner.acceptThreadInput(threadInput),
@@ -1487,9 +1608,11 @@ export class RunEngineRequestHandler {
               );
             },
           );
+          this.permissionOwners.set(turnId, runtimeRunner);
           this.contextCompactionRegistry.register(turnId, async () => {
             await runtimeRunner.compact(turnId);
           });
+          this.userInputResponses.register(turnId, input => runtimeRunner.respondUserInput(input));
           if (nativeObserver && resources.runEngineDeps.aiService && !attemptController.signal.aborted) {
             await scheduleClaimedInitialThreadTitle(this.env, {
               admission: claimedAdmission, identity, prompt: effectivePayload.input.prompt,
@@ -1513,9 +1636,11 @@ export class RunEngineRequestHandler {
           // this attempt's checkout and execution ownership until that body drains.
           const executionResponse = await runtimeRunner.execute({
             input: effectivePayload.input,
-            messages: effectivePayload.messages as CoreMessage[],
-            tools: runtimeTools,
-            lifecycleEvents: this.createLifecycleEventStore(),
+            messages: resources.cloudContext
+              ? [{ role: "user", content: resources.cloudContext }, ...effectivePayload.messages as CoreMessage[]]
+              : effectivePayload.messages as CoreMessage[],
+            tools: effectivePayload.tools,
+            lifecycleEvents: this.lifecycleStore,
             hookOrchestration,
             turnId,
             runAttemptId,
@@ -1575,7 +1700,7 @@ export class RunEngineRequestHandler {
           await editArtifactCoordinator?.waitForPendingCapture();
           artifactsSettled = true;
           const lifecycleEvents = await readAllLifecycleEvents(
-            this.createLifecycleEventStore(),
+            this.lifecycleStore,
             turnId,
           );
           const terminalLifecycleEvent = lifecycleEvents.find(
@@ -1651,9 +1776,12 @@ export class RunEngineRequestHandler {
             // A void checkout/session release (including HTTP 404) proves no
             // physical closure. Repository Plan also acquired that owner, so
             // retain its grant until an exact cleanup/retention receipt exists.
-            const physicalResourcesClosed = !resources.workspace && taskCheckoutLifecycle === undefined;
-            if (providerDrained && bodyDrained && artifactsSettled && checkoutSettled && physicalResourcesClosed) {
-              nativeObserver?.cleanupSettled();
+            if (providerDrained && bodyDrained && artifactsSettled && checkoutSettled) {
+              if (!resources.workspace && taskCheckoutLifecycle === undefined) {
+                nativeObserver?.resourcesSettled("closed");
+              } else if (taskCheckoutLifecycle?.retainedForReview) {
+                nativeObserver?.resourcesSettled("retained_for_review");
+              }
             }
           } finally {
             startupInterruptReason =
@@ -1661,6 +1789,8 @@ export class RunEngineRequestHandler {
               startupInterruptReason;
             this.interruptRegistry.unregister(turnId);
             this.approvalResolutionRegistry.unregister(turnId);
+            this.userInputResponses.unregister(turnId);
+            this.permissionOwners.delete(turnId);
             this.contextCompactionRegistry.unregister(turnId);
             this.threadInputRegistry.unregister(turnId);
           }
@@ -1676,16 +1806,28 @@ export class RunEngineRequestHandler {
         claimId: string;
       } | null;
       if (claimedExecution) {
+        // Keep upstream prose, repository data and credential bindings out of diagnostics.
+        if (this.env.ENVIRONMENT === "development" && startupPhase !== "runtime") {
+          console.warn(formatDiagnosticLogLine("run/runtime", "startup-failed", {
+            runId: payload.runId,
+            phase: startupPhase,
+            domainCode: domainError && /^[A-Z][A-Z0-9_]{1,79}$/.test(domainError.code) ? domainError.code : "UNCLASSIFIED",
+            status: domainError?.status,
+            retryable: domainError?.retryable,
+          }));
+        }
         startupInterruptReason =
           this.interruptRegistry.takePendingRequest(claimedExecution.turnId) ??
           startupInterruptReason;
         this.interruptRegistry.unregister(claimedExecution.turnId);
         try {
           const identity = payload.identity;
-          if (identity && payload.userId && preparationCleanup?.kind === "no_exposure") {
+          if (identity && payload.userId && startupPhase !== "runtime") {
             await settleOwnedStartupFailure({
-              disposition: preparationCleanup,
-              store: this.createLifecycleEventStore(),
+              // Preparation can fail after checkout acquisition. Keep the
+              // physical grant until its own cleanup receipt or expiry.
+              disposition: preparationCleanup ?? { kind: "preparation_failed" },
+              store: this.lifecycleStore,
               claim: claimedExecution,
               identity: {
                 turnId: identity.turnId,
@@ -1716,11 +1858,13 @@ export class RunEngineRequestHandler {
                   repository.getByTurnId(claimedExecution.turnId),
                 ),
               interruptReason: startupInterruptReason,
-              failure: toStartupLifecycleFailure(
-                error,
-                domainError,
-                payload.correlationId,
-              ),
+              failure: preparationCleanup
+                ? toStartupLifecycleFailure(error, domainError, payload.correlationId)
+                : {
+                    code: "workspace_prepare_failed", retryable: false, correlationId: payload.correlationId,
+                    message: "Cloud workspace setup failed before the agent started. Check the environment and available capacity.",
+                    details: { phase: startupPhase },
+                  },
             });
           } else {
             await withTurnAdmissionRepository(this.env, (repository) =>
@@ -1766,7 +1910,7 @@ export class RunEngineRequestHandler {
     } finally {
       // This receipt comes from the preparation owner, after known no-exposure
       // or successful compensation. An arbitrary preparation Error grants nothing.
-      if (preparationCleanup && executionClaim && retainedOwnerClaimed) nativeObserver?.cleanupSettled();
+      if (preparationCleanup && executionClaim && retainedOwnerClaimed) nativeObserver?.resourcesSettled("closed");
       if (startupOwner && payload.identity) this.interruptRegistry.unregister(payload.identity.turnId);
     }
   }
@@ -1789,13 +1933,6 @@ export class RunEngineRequestHandler {
     return (
       this.dependencies.canonicalEventSink ??
       new RunEngineCanonicalEventSink(this.env)
-    );
-  }
-
-  private createLifecycleEventStore(): LifecycleEventStore {
-    return (
-      this.dependencies.lifecycleEventStore ??
-      new BrainLifecycleEventStore(this.env)
     );
   }
 
@@ -1913,6 +2050,10 @@ function toStartupLifecycleFailure(
       ? {
           domainCode: sanitizeLogText(domainError.code),
           httpStatus: domainError.status,
+          ...(domainError.code === "TASK_SNAPSHOT_AUTH_REQUIRED" ||
+          domainError.code === "TASK_SNAPSHOT_AUTH_INVALID"
+            ? { reason: "github_repository_access_required" }
+            : {}),
         }
       : null,
   };
@@ -1956,28 +2097,6 @@ function readLatestUserMessageId(
     return message.id?.trim() || null;
   }
   return null;
-}
-
-function toRuntimeCoreTools(
-  tools: ExecuteRunPayload["tools"],
-): Record<string, CoreTool> {
-  const parsedTools: Record<string, CoreTool> = {};
-  if (tools) {
-    for (const [toolName, definition] of Object.entries(tools)) {
-      const validatedDefinition =
-        SerializableToolDefinitionSchema.parse(definition);
-      parsedTools[toolName] = {
-        ...validatedDefinition,
-        parameters: validatedDefinition.parameters ?? {},
-      } as CoreTool;
-    }
-  }
-
-  if (Object.keys(parsedTools).length === 0) {
-    return getCodingCoreToolRegistry();
-  }
-
-  return enforceCodingToolFloor(parsedTools);
 }
 
 type ParsedLifecycleQuery<T> =
@@ -2144,6 +2263,7 @@ async function findLifecycleApprovalEvents(
 }
 
 function isMatchingInChatGrantRequest(
+  grantScope: ApprovalGrantScope,
   event: Extract<LifecycleEvent, { type: "approval.requested" }>,
   workspaceId: string,
 ): boolean {
@@ -2155,7 +2275,7 @@ function isMatchingInChatGrantRequest(
         typeof option === "object" &&
         option !== null &&
         "id" in option &&
-        option.id === "allow_matching_in_chat",
+        option.id === `allow_${grantScope}`,
     )
   ) {
     return false;
@@ -2178,7 +2298,7 @@ function isMatchingInChatGrantRequest(
 function isMatchingLifecycleApprovalDecision(
   event: LifecycleEvent,
   decision: z.infer<typeof ApprovalDecisionSchema>,
-  grantScope?: "matching_in_chat",
+  grantScope?: ApprovalGrantScope,
 ): boolean {
   return (
     event.type === "approval.decided" &&

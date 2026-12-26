@@ -1,6 +1,7 @@
 import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findLifecycleAuthorityViolations } from "./lifecycle-authority-rules.mjs";
 import {
   APP_IMPORT_POLICY,
   APP_PRIVATE_IMPORT_POLICY,
@@ -40,6 +41,7 @@ export async function validateArchitecture(root) {
   await validateHarnessProductPathGuards(root, violations);
   await validateClientSideTurnIdDerivation(root, violations);
   await validateActiveStateRunSummaryAuthority(root, violations);
+  violations.push(...findLifecycleAuthorityViolations(root));
   return violations;
 }
 

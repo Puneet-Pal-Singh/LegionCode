@@ -106,12 +106,15 @@ export const ExecuteRunPayloadSchema = z.object({
       authMode: AuthModeSchema,
       metadata: z
         .object({
+          maxOutputTokens: z.number().int().safe().positive().optional(),
           contextWindowTokens: z.number().int().safe().positive().optional(),
           pricing: BYOKModelPricingSchema.optional(),
           modelCapabilities: BYOKModelCapabilitySchema.optional(),
           reasoningEffort: ReasoningEffortSchema.optional(),
           featureFlags: z
             .object({
+              agenticLoopMaxSteps: z.number().int().min(1).max(128).optional(),
+              agenticLoopMaxToolCalls: z.number().int().min(0).max(400).optional(),
               agenticLoopV1: z.boolean().optional(),
               reviewerPassV1: z.boolean().optional(),
               ghCliLaneEnabled: z.boolean().optional(),

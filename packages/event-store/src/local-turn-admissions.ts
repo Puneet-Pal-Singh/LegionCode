@@ -53,6 +53,10 @@ function folderDigest(value: unknown): string {
   return createHash("sha256").update(createStableEventFingerprint(value)).digest("hex");
 }
 
+const READ_LAST_TURN_EVENT = `SELECT event_json FROM events
+  WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id
+  ORDER BY sequence DESC LIMIT 1`;
+
 /** Identity and references only: all product records remain in canonical events. */
 export class LocalTurnAdmissions {
   constructor(
@@ -178,8 +182,9 @@ export class LocalTurnAdmissions {
     if (prior.length && this.database.prepare(`SELECT 1 FROM events WHERE family='platform' AND stream_type='thread'
         AND stream_id=? AND sequence=1 AND json_extract(event_json,'$.producer.id')='local-subagent'`).get(candidate.run.threadId))
       throw new EventStoreError("idempotency_conflict", "An attached thread accepts only its original task");
+    const readLast = this.database.prepare(READ_LAST_TURN_EVENT);
     for (const row of prior) {
-      const last = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1").get(row.turn_id) as { event_json: string } | undefined;
+      const last = readLast.get(row.turn_id) as { event_json: string } | undefined;
       const event = last ? LifecycleEventSchema.parse(JSON.parse(last.event_json)) : null;
       if (event) this.assertLifecycleIdentity(event);
       if (!event || !["turn.completed", "turn.failed", "turn.interrupted"].includes(event.type)) {
@@ -248,7 +253,7 @@ export class LocalTurnAdmissions {
   recordFolderClosure(input: TurnAdmission, anchor: LocalFolderAnchor, terminal: LifecycleEvent): void {
     this.database.transaction(() => {
       const saved = this.getByTurn(input.turn.id);
-      const row = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1")
+      const row = this.database.prepare(READ_LAST_TURN_EVENT)
         .get(input.turn.id) as { event_json: string } | undefined;
       if (!saved || saved.run.executionCapability !== "folder_read_only" ||
           folderDigest(saved) !== folderDigest(input) || folderDigest(this.readFolderAnchor(input.turn.id)) !== folderDigest(anchor) ||
@@ -481,7 +486,7 @@ export class LocalTurnAdmissions {
   private reconstruct(row: AdmissionRow): TurnAdmission {
     try {
       const admission = this.readCanonicalAdmission(row);
-      const lifecycleRows = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ?").iterate(row.turn_id) as Iterable<{ event_json: string }>;
+      const lifecycleRows = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND turn_id = stream_id").iterate(row.turn_id) as Iterable<{ event_json: string }>;
       for (const saved of lifecycleRows) this.assertLifecycleIdentity(LifecycleEventSchema.parse(JSON.parse(saved.event_json)));
       this.assertAdmissionFingerprint(row, admission);
       this.parseCredentialAcquisition(row, admission);
@@ -497,7 +502,7 @@ export class LocalTurnAdmissions {
         .get(folderKey(admission.turn.id, "receipt")) as { value: string } | undefined;
       if (receiptRow) {
         const receipt = FolderReceiptSchema.parse(JSON.parse(receiptRow.value));
-        const terminalRow = this.database.prepare("SELECT event_json FROM events WHERE family = 'lifecycle' AND turn_id = ? ORDER BY sequence DESC LIMIT 1")
+        const terminalRow = this.database.prepare(READ_LAST_TURN_EVENT)
           .get(admission.turn.id) as { event_json: string } | undefined;
         const terminal = terminalRow && LifecycleEventSchema.parse(JSON.parse(terminalRow.event_json));
         if (!anchor || !terminal || !["turn.completed", "turn.failed", "turn.interrupted"].includes(terminal.type) ||

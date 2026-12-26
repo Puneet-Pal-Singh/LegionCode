@@ -8,10 +8,12 @@ export interface ClaimedNativeAttempt {
   readonly admissionLease?: import("./RunAdmissionLimiterClient").RunAdmissionLease;
 }
 
+export type NativeAttemptDisposition = "closed" | "retained_for_review";
+
 export interface NativeAttemptObserver {
   claimed(attempt: ClaimedNativeAttempt): void;
   /** Called only by the original attempt after its physical resource owners settle. */
-  cleanupSettled(): void;
+  resourcesSettled(disposition: NativeAttemptDisposition): void;
 }
 
 /** Issued by the preparation owner at a known capability boundary, never from an error code. */
@@ -27,7 +29,7 @@ export function retainNativeAttempt(input: {
   readonly owner: { waitUntil(operation: Promise<unknown>): void };
   readonly execute: (observer: NativeAttemptObserver) => Promise<Response>;
   readonly accepted: (attempt: ClaimedNativeAttempt) => Response;
-  readonly settled: (attempt: ClaimedNativeAttempt) => Promise<void>;
+  readonly settled: (attempt: ClaimedNativeAttempt, disposition: NativeAttemptDisposition) => Promise<void>;
   readonly reportError: (error: unknown) => void;
 }): Promise<Response> {
   let resolveResponse!: (response: Response) => void;
@@ -39,7 +41,7 @@ export function retainNativeAttempt(input: {
   let start!: () => void;
   const gate = new Promise<void>(resolve => { start = resolve; });
   let claim: ClaimedNativeAttempt | undefined;
-  let cleanupSettled = false;
+  let disposition: NativeAttemptDisposition | undefined;
   const original = gate.then(() => input.execute({
     claimed(attempt) {
       if (claim) throw new Error("Native attempt was claimed twice");
@@ -52,9 +54,9 @@ export function retainNativeAttempt(input: {
         throw error;
       }
     },
-    cleanupSettled() {
+    resourcesSettled(outcome) {
       if (!claim) throw new Error("Unclaimed Native attempt cannot settle resources");
-      cleanupSettled = true;
+      disposition = outcome;
     },
   })).then(async result => {
     if (!claim) {
@@ -64,7 +66,7 @@ export function retainNativeAttempt(input: {
     }
     // The original response producer belongs to the retained DO operation too.
     await result.arrayBuffer();
-    if (cleanupSettled) await input.settled(claim);
+    if (disposition) await input.settled(claim, disposition);
   }).catch((error: unknown) => {
     rejectResponse(error); // Harmless once an admission ACK has already resolved.
     try {

@@ -6,9 +6,9 @@ import { EnvironmentSummaryMenu } from "../layout/workspace/EnvironmentSummaryMe
 export interface TopEnvironmentSummaryProps {
   repo: Repository | null;
   branch: string;
+  cloudName?: string | null;
   pullRequestResult?: HostedSessionPullRequestsResponse;
   savedSources?: SavedChatSourcesProjection;
-  changedFileCount?: number;
   onBranchChange?: (branch: string) => void;
   onOpenChanges?: () => void;
   onOpenCommit?: () => void;
@@ -19,9 +19,9 @@ export interface TopEnvironmentSummaryProps {
 export function TopEnvironmentSummary({
   repo,
   branch,
+  cloudName,
   pullRequestResult,
   savedSources,
-  changedFileCount,
   onBranchChange,
   onOpenChanges,
   onOpenCommit,
@@ -30,9 +30,9 @@ export function TopEnvironmentSummary({
 }: TopEnvironmentSummaryProps) {
   return (
     <EnvironmentSummaryMenu
+      location={{ kind: "cloud", name: cloudName || repo?.name || "Cloud" }}
       repo={repo}
       branch={branch || repo?.default_branch || "main"}
-      changedFileCount={changedFileCount}
       pullRequestResult={pullRequestResult}
       savedSources={savedSources}
       onBranchChange={onBranchChange}

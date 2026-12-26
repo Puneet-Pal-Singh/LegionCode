@@ -224,7 +224,8 @@ export class SecureGitArtifactClient {
             workspaceScope: this.workspaceScope,
             ...payload,
           },
-          timeout: 20_000,
+          // A snapshot includes multiple bounded Git commands and a full index scan.
+          timeout: action === "git_worktree_snapshot" ? 90_000 : 20_000,
         }),
       },
     );

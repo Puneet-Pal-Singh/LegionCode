@@ -1,10 +1,25 @@
-import { ComposerWorkspaceBar, RetryIcon, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
+import { DesktopBranchPicker } from "./DesktopBranchPicker";
+import { ComposerWorkspaceBar, ProjectChooser, RetryIcon, type ComposerWorkspaceBarProps } from "@legioncode/client-ui";
+
+export interface LocalProjectChoices {
+  environments?: ComposerWorkspaceBarProps["environments"];
+  cloudProjects?: ComposerWorkspaceBarProps["cloudProjects"];
+  onNoProject?: () => void;
+  onClone?: () => void;
+  onOpenFolder?: () => void;
+  branchPicker?: React.ComponentProps<typeof DesktopBranchPicker>;
+  onWorktrees?: () => void;
+  currentProject?: string;
+  projects: { id: string; label: string }[];
+  onSelect: (id: string) => void;
+}
 
 /** Native selection stays with Main's existing picker/token/grant owner. */
 export function DesktopComposerWorkspaceBar({
   scopeKey,
   localMachine,
   projectName,
+  choices,
   onChooseProject,
   projectUnavailableReason,
   disabledReason,
@@ -16,6 +31,7 @@ export function DesktopComposerWorkspaceBar({
   localMachine: ComposerWorkspaceBarProps["localMachine"];
   projectName?: string;
   /** The existing host chooser reports command failures through its own notice. */
+  choices?: LocalProjectChoices;
   onChooseProject?: () => void;
   projectUnavailableReason?: string;
   disabledReason?: string;
@@ -27,11 +43,19 @@ export function DesktopComposerWorkspaceBar({
     <ComposerWorkspaceBar
       scopeKey={scopeKey}
       localMachine={localMachine}
+      renderProjectTrigger={choices && onChooseProject ? trigger => (
+        <ProjectChooser key={scopeKey} {...choices} onNewProject={onChooseProject}>{trigger}</ProjectChooser>
+      ) : undefined}
       project={{
         label: projectName ?? "Choose project",
         onOpen: onChooseProject,
         unavailableReason: projectUnavailableReason ?? disabledReason,
       }}
+      onWorktrees={!projectUnavailableReason && !disabledReason ? choices?.onWorktrees : undefined}
+      branchControl={active && !projectUnavailableReason && !disabledReason && choices?.branchPicker &&
+        <DesktopBranchPicker key={scopeKey} {...choices.branchPicker} />}
+      environments={active && onPlacementChange ? choices?.environments : undefined}
+      cloudProjects={active && onPlacementChange ? choices?.cloudProjects : undefined}
       placement="local"
       onPlacementChange={onPlacementChange}
       placementOptions={[

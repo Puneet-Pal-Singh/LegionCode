@@ -1,9 +1,11 @@
+import { WebMcpSettings } from "../mcp/WebMcpSettings";
 import { useCallback, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   HarnessConnectionSettings,
   OpenCodeGoAllowance,
   SharedSettingsDialog,
+  type SharedSettingsDialogProps,
   useCloudHarnessConnectionLoader,
   type HarnessConnectionSettingsProps,
 } from "@legioncode/client-ui";
@@ -30,6 +32,7 @@ interface SettingsDialogProps {
   harnessScope?: HarnessConnectionSettingsProps["scope"];
   harnessAccountId?: string | null;
   hookAudits?: readonly HookSettingsAuditReadModel[];
+  environment?: SharedSettingsDialogProps["environment"];
   initialSection?: SettingsSection;
   onUnarchiveSession?: (sessionId: string) => Promise<void>;
   onClose: () => void;
@@ -43,10 +46,12 @@ export function SettingsDialog({
   harnessAccountId = null,
   hookAudits = [],
   initialSection = "general",
+  environment,
   onUnarchiveSession = async () => undefined,
   onClose,
 }: SettingsDialogProps) {
   const store = useProviderStore(runId, undefined, workspaceId);
+  const provider = providerSettingsAdapter(store);
   // Retain an in-flight setup's identity when agent settings are hidden or closed.
   const [harnessContainer] = useState(() => document.createElement("div"));
   const harnessSlot = useRef<HTMLDivElement | null>(null);
@@ -64,36 +69,33 @@ export function SettingsDialog({
 
   return (
     <>
-      {createPortal(
+      {harnessScope && createPortal(
         <HarnessConnectionSettings
           key={JSON.stringify([harnessAccountId, harnessScope?.workspaceId, harnessScope?.environmentId])}
           client={harnessClient}
           scope={harnessScope}
           placement="cloud"
+          cloudProvider={harnessScope.workspaceId === workspaceId ? { ...provider, catalog: provider.catalog.filter(p => isProviderVisible(p.providerId)) } : undefined}
           loadConnections={loadHarnessConnections}
+          openCodeAllowance={harnessAccountId && harnessClient?.listHarnessConnections && harnessClient.checkOpenCodeGoQuota
+            ? <OpenCodeGoAllowance client={harnessClient} scope={harnessScope} />
+            : undefined}
           active={isOpen && harnessAttached && Boolean(harnessClient && harnessScope)}
         />,
         harnessContainer,
       )}
       <SharedSettingsDialog
+        key={JSON.stringify([harnessAccountId, workspaceId])}
         isOpen={isOpen}
         onClose={onClose}
         initialSection={initialSection}
-        provider={providerSettingsAdapter(store)}
+        environment={environment}
+        mcpContent={<WebMcpSettings />}
+        gitAvailable
+        provider={provider}
         isProviderVisible={isProviderVisible}
-        agentConnections={
-          <>
-            <div ref={mountHarnessSettings} />
-            {harnessClient?.listHarnessConnections && harnessClient.checkOpenCodeGoQuota &&
-              harnessAccountId && harnessScope ? (
-                <OpenCodeGoAllowance
-                  key={JSON.stringify([harnessAccountId, harnessScope.workspaceId, harnessScope.environmentId])}
-                  client={harnessClient}
-                  scope={harnessScope}
-                />
-              ) : null}
-          </>
-        }
+        agentConnections={harnessScope ? <div ref={mountHarnessSettings} /> :
+          <p role="status" className="lc-settings-note">Open a connected cloud project to manage its coding agents.</p>}
         composerSettings={<ComposerSettingsSection />}
         archivedContent={
           <ArchivedChatsSettings

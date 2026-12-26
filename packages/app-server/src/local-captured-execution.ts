@@ -1,8 +1,13 @@
+import { LocalMcpWorker, loadLocalMcpCatalog, type LocalMcpPort } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
+import { pullRequestCapabilities, pullRequestTools, type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
+import { LocalIntegrationWorker } from "@legioncode/execution-engine/runtime/desktop/LocalIntegrationWorker";
+import type { WebSearchPort } from "@legioncode/execution-engine/runtime/mcp/ExaWebSearch";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
   TurnAdmissionSchema,
+  LocalTurnConfigurationSchema,
   TurnWorkspaceSnapshotSchema,
   type TurnAdmission,
 } from "@repo/platform-protocol";
@@ -32,14 +37,18 @@ import type {
   LocalWorkspaceWriterLeaseOwner,
 } from "./local-workspace-writer-lease.js";
 import { LocalWorkspaceWriterLeaseError } from "./local-workspace-writer-lease.js";
+import { LocalCommandSessions } from "./local-command-sessions.js";
 import { LocalCapturedGitReadWorker } from "./local-captured-git-read-worker.js";
 
 const AVAILABLE_TOOL_IDS = [
   "read_file",
   "list_files",
+  "glob",
+  "grep",
   "write_file",
   "edit_file",
   "run_executable",
+  "shell_session",
   "git_status",
   "git_diff",
 ] as const;
@@ -58,6 +67,9 @@ export interface LocalCapturedReservedLease {
 }
 
 export interface LocalCapturedExecutionOptions {
+  readonly mcp?: LocalMcpPort;
+  readonly pullRequests?: PullRequestPort;
+  readonly webSearch?: WebSearchPort;
   readonly persistence: Pick<
     LocalPersistence,
     "turnArtifacts" | "lifecycleEvents"
@@ -91,8 +103,8 @@ export function createLocalCapturedExecutionCapability(
   // Snapshot this trusted backend once. A supplied broker's failures never
   // select the restricted executable worker as a substitute for bash.
   const hostBroker = options.hostBroker;
-  const availableToolIds = hostBroker ? [...AVAILABLE_TOOL_IDS, "bash"] as const : AVAILABLE_TOOL_IDS;
-  const backendCapabilities = hostBroker ? [...BACKEND_CAPABILITIES, "shell"] as const : BACKEND_CAPABILITIES;
+  const builtins = hostBroker ? [...AVAILABLE_TOOL_IDS, "bash"] as const : AVAILABLE_TOOL_IDS;
+  const capabilities = hostBroker ? [...BACKEND_CAPABILITIES, "shell"] as const : BACKEND_CAPABILITIES;
   const reserved = options.reservedLease ? Object.freeze({ ...options.reservedLease,
     admission: TurnAdmissionSchema.parse(options.reservedLease.admission) }) : undefined;
   return {
@@ -128,6 +140,9 @@ export function createLocalCapturedExecutionCapability(
           reserved.lease.rootDirectory !== binding.rootDirectory || reserved.lease.filesystemRoot !== binding.filesystemRoot ||
           Object.keys(attempt).some((key) => reserved.lease.attempt[key as keyof LocalTurnAttemptIdentity] !== attempt[key as keyof LocalTurnAttemptIdentity])))
         throw new Error("Reserved captured lease belongs to a different exact admission or binding");
+      const selection = admission.userMessage.type === "user_message"
+        ? LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools
+        : [];
       const throwIfStopped = (lease?: LocalWorkspaceWriterLease) => {
         if (!signal.aborted) return;
         if (!lease) signal.throwIfAborted();
@@ -159,17 +174,21 @@ export function createLocalCapturedExecutionCapability(
           }
           throw error;
         });
+      // Read metadata before exposing the lease to any physical worker so
+      // cancellation during catalog IPC can prove this preparation unused.
+      const activeSignal = AbortSignal.any([signal, binding.signal, lease.signal]);
+      const lookup = await loadLocalMcpCatalog(options.mcp, admission.run, activeSignal, selection)
+        .catch((error: unknown) => {
+          throw new LocalTurnPreparationFailure({
+            attempt, awaitQuiescence: () => lease.proveUnusedPreparation(),
+          }, error);
+        });
       // Construction below may hand authority to native owners. Only a Stop
       // observed before entering it can use the unused-preparation proof.
       throwIfStopped(lease);
       try {
         const scope = { userId: admission.run.userId, ...attempt };
         const artifacts = options.persistence.turnArtifacts.forAttempt(scope);
-        const activeSignal = AbortSignal.any([
-          signal,
-          binding.signal,
-          lease.signal,
-        ]);
         const assertActive = async () => {
           activeSignal.throwIfAborted();
           binding.assertCurrent();
@@ -257,10 +276,11 @@ export function createLocalCapturedExecutionCapability(
           createNativeReadExecutionService({
             attempt,
             binding: workerBinding,
-            readFile: async (input) => {
-              const file = await filesystem.readFile(input);
-              if (!input.signal.aborted && file.path === input.path) delegation?.remember(file);
-              return file;
+            readFile: filesystem.readFile.bind(filesystem),
+            readWindow: async input => {
+              const window = await filesystem.readWindow(input);
+              if (!input.signal.aborted) delegation?.remember(input, window);
+              return window;
             },
             listDirectory: filesystem.listDirectory.bind(filesystem),
           }),
@@ -278,6 +298,7 @@ export function createLocalCapturedExecutionCapability(
         });
         const executable = new LocalSingleExecutableWorker({
           admission,
+          toolAuthorization,
           protectedCredentialDirectory: options.protectedCredentialDirectory,
           lease,
           processHelperPath: options.processHelperPath,
@@ -285,25 +306,62 @@ export function createLocalCapturedExecutionCapability(
           assertMutationReady,
         });
         const hostCommands = hostBroker ? new LocalHostCommandWorker({
-          admission, lease, broker: hostBroker,
+          admission, lease, broker: hostBroker, toolAuthorization,
           lifecycleEvents: options.persistence.lifecycleEvents,
           assertMutationReady,
         }) : undefined;
         const git = await options.createCaptureGitService(lease, binding, activeSignal);
         await assertActive();
         const gitReads = new LocalCapturedGitReadWorker({ admission, binding: workerBinding, git });
-        const otherWorkers = [reader, files, executable, gitReads];
+        const mcp = options.mcp && lookup.kind === "ready" ? new LocalMcpWorker(
+          options.mcp, lookup.catalog, { admission, lifecycleEvents: options.persistence.lifecycleEvents },
+          () => assertMutationReady(attempt), activeSignal, selection,
+        ) : undefined;
+        const discovery = lookup.kind !== "empty";
+        const port = options.pullRequests;
+        const identity = binding.workspace.repositoryIdentity?.toLowerCase();
+        const pullRequests: PullRequestPort | undefined = port && identity?.startsWith("github.com/")
+          ? async (command, signal) => {
+              if (identity !== `github.com/${command.owner}/${command.repo}`.toLowerCase())
+                throw new Error("Pull request outside the granted repository");
+              await assertActive();
+              return port(command, signal);
+            }
+          : undefined;
+        const integrations = options.webSearch || pullRequests ? new LocalIntegrationWorker(
+          { admission, toolAuthorization, lifecycleEvents: options.persistence.lifecycleEvents },
+          () => assertMutationReady(attempt), activeSignal, options.webSearch, pullRequests,
+        ) : undefined;
+        const availableToolIds = [
+          ...builtins, ...(pullRequests ? pullRequestTools.map(t => t.id) : []), ...(mcp ? ["mcp_call"] as const : []),
+          ...(discovery ? ["tool_discover"] as const : []), ...(options.webSearch ? ["web_search"] as const : []),
+        ] as const;
+        const backendCapabilities = [
+          ...capabilities, ...(pullRequests ? pullRequestCapabilities : []), ...(mcp ? ["mcp"] as const : []),
+          ...(discovery ? ["tool_discovery"] as const : []), ...(options.webSearch ? ["web_search", "network"] as const : []),
+        ] as const;
+        const otherWorkers = [reader, files, executable, gitReads, ...(mcp ? [mcp] : []), ...(integrations ? [integrations] : [])];
+        const sessions = new LocalCommandSessions();
         const worker: LocalQuiescentWorker = {
+          // The writer lease pins this checkout throughout the turn. Reads
+          // use separate descriptor-scoped helpers and never request approval.
+          leasedFileReads: true,
           // The existing executor's tracked wrapper forwards provider results;
           // these adapters never add a second tracker or lifecycle producer.
           executeTool(
             tool: Parameters<LocalQuiescentWorker["executeTool"]>[0],
           ) {
+            const blocked = sessions.guard(tool.toolCall.toolName);
+            if (blocked) return Promise.resolve(blocked);
             switch (tool.toolCall.toolName) {
+              case "shell_session":
+                return sessions.control(tool);
               case "subagent_spawn":
               case "subagent_wait":
               case "read_file":
               case "list_files":
+              case "grep":
+              case "glob":
                 return reader.executeTool(tool);
               case "git_status":
               case "git_diff":
@@ -311,10 +369,28 @@ export function createLocalCapturedExecutionCapability(
               case "write_file":
               case "edit_file":
                 return files.executeTool(tool);
+              case "tool_discover":
+                if (lookup.kind === "failed") {
+                  const cancelled = activeSignal.aborted || tool.signal?.aborted;
+                  return Promise.resolve(cancelled
+                    ? { kind: "cancelled", reason: "MCP discovery interrupted" } as const
+                    : { kind: "failed", disposition: "recoverable", failure: lookup.failure } as const);
+                }
+                if (!mcp) return Promise.reject(new Error("MCP discovery is unavailable"));
+                return mcp.executeTool(tool);
+              case "mcp_call":
+                if (!mcp) return Promise.reject(new Error("MCP is unavailable"));
+                return mcp.executeTool(tool);
+              case "github_pr_update":
+              case "github_pr_merge":
+              case "github_pr_attach":
+              case "web_search":
+                if (!integrations) return Promise.reject(new Error("Integration unavailable"));
+                return integrations.executeTool(tool);
               case "run_executable":
-                return executable.executeTool(tool);
+                return sessions.start(tool, (input, ready) => executable.executeTool(input, ready));
               case "bash":
-                if (hostCommands) return hostCommands.executeTool(tool);
+                if (hostCommands) return sessions.start(tool, (input, ready) => hostCommands.executeTool(input, ready));
                 return Promise.reject(new Error("Native host command backend is unavailable"));
               default:
                 return Promise.reject(
@@ -326,6 +402,7 @@ export function createLocalCapturedExecutionCapability(
             request: Parameters<LocalQuiescentWorker["awaitQuiescence"]>[0],
           ) {
             if (request.turnId !== attempt.turnId) return false;
+            sessions.close();
             const results = await Promise.all([
               ...otherWorkers.map((owner) => owner.awaitQuiescence(request)),
               hostCommands?.awaitQuiescence(request) ?? Promise.resolve(true),
@@ -378,6 +455,7 @@ export function createLocalCapturedExecutionCapability(
           gitSnapshots,
           turnArtifacts: artifacts,
           mutationLease: lease,
+          ...(lookup.kind === "failed" ? { mcpCatalogFailure: lookup.failure } : {}),
           availableToolIds,
           backendCapabilities,
           tools,

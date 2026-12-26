@@ -5,6 +5,7 @@
  * Returns standardized LLMUsage for cost tracking.
  */
 
+import { type VisibleDeltaSink, generateWithVisibleDeltas } from "@legioncode/execution-engine/runtime/provider/streamingGeneration";
 import type { CoreMessage, CoreTool } from "ai";
 import type { LLMUsage } from "@legioncode/execution-engine/runtime/cost";
 import type { ProviderTranscriptPart } from "@legioncode/execution-engine/runtime/llm";
@@ -36,6 +37,7 @@ export interface GenerateTextResult {
 export async function generateText(
   adapter: ProviderAdapter,
   params: {
+    onVisibleDelta?: VisibleDeltaSink;
     messages: CoreMessage[];
     system?: string;
     tools?: Record<string, CoreTool>;
@@ -57,7 +59,7 @@ export async function generateText(
     signal: params.signal,
   };
 
-  const result = await adapter.generate(generationParams);
+  const result = await generateWithVisibleDeltas(adapter, generationParams, params.onVisibleDelta);
 
   return {
     text: result.content,

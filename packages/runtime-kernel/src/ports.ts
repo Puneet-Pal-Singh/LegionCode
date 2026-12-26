@@ -15,6 +15,7 @@ import type { LifecycleEventStore } from "@repo/event-store";
 import type { WorkspaceManifest } from "@repo/workspace-core";
 import type {
   ApprovalResolution,
+  WorkerToolApproval,
   AcceptedThreadInput,
   ProviderCallInput,
   ProviderStep,
@@ -26,21 +27,23 @@ import type {
 export type ContextCompactionMode = "automatic" | "manual";
 
 export interface ContextCompactionPort {
+  /** A manual checkpoint can preserve an existing projection without replacing input. */
   compact(input: {
     run: Run;
     turn: Turn;
     context: RuntimeContext;
     mode: ContextCompactionMode;
+    overflow?: boolean;
     signal?: AbortSignal;
-  }): Promise<{
-    context: RuntimeContext;
+  }): Promise<({
     preservedContextReference: string;
     summary: string;
-  }>;
+  } & ({ context: RuntimeContext } | { unchanged: true })) | null>;
 }
 
 export interface ContextAssemblyPort {
   assemble(input: {
+    previousContext?: RuntimeContext;
     run: Run;
     turn: Turn;
     workspace: WorkspaceManifest | null;
@@ -52,6 +55,10 @@ export interface ContextAssemblyPort {
 export interface ProviderPort {
   generateNext(input: ProviderCallInput): Promise<ProviderStep>;
   enqueueThreadInput?(input: AcceptedThreadInput): void;
+  /** The next step drains an admitted call without requesting a model. */
+  hasQueuedToolCalls?(): boolean;
+  /** Peek only at the very next admitted sibling. Never scan past another tool. */
+  queuedFileReadPath?(): string | undefined;
   hasPendingThreadInputs?(): boolean;
   flushThreadInputs?(): Promise<boolean>;
 }
@@ -62,6 +69,12 @@ export interface ToolAuthorizationPort {
     itemId: ItemId;
     toolCall: ToolCallItemContent;
   }): Promise<ToolAuthorizationResult>;
+}
+
+export const PLAN_INSPECTION_TOOLS = Object.freeze(["read_file", "list_files", "glob", "grep"] as const);
+
+export function isPlanInspectionTool(name: string): boolean {
+  return PLAN_INSPECTION_TOOLS.some(id => id === name);
 }
 
 /** Host-owned scope for file reads in a pinned non-Git folder. */
@@ -78,6 +91,9 @@ export interface RuntimeFolderReadScope {
 }
 
 export interface WorkerProtocolPort {
+  /** Opt in only for non-streaming file reads on the same exclusive writer
+   * lease, without worker-side approval, tool selection or mutation. */
+  readonly leasedFileReads?: true;
   /** A hard backend restriction: all mutating and unclassified routes are unavailable. */
   readonly executionCapability?: "read_only" | "guarded_mutation";
   /** Resolves only after every workspace-mutating tool operation has stopped. */
@@ -96,7 +112,7 @@ export interface WorkerProtocolPort {
     turnId: Turn["id"];
     workspace: WorkspaceManifest;
     toolCall: ToolCallItemContent;
-    approval: ApprovalResolution | null;
+    approval: WorkerToolApproval | null;
     signal?: AbortSignal;
     /** Data only; runtime binds the active tool/attempt. UTF-8 admission is
      * limited to 16 KiB per delta and 64 KiB per tool; resolves after persistence. */

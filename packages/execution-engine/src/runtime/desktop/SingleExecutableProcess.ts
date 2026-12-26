@@ -4,6 +4,7 @@ export {
   type SingleProcessMacSandbox,
 } from "./SingleProcessMacSandbox.js";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
+import type { NativeGitMetadataIdentity } from "./NativeFilesystemBridge.js";
 import { GuardianProcess } from "./GuardianProcess.js";
 export { SingleProcessMacLifetimeUncertainError } from "./GuardianProcess.js";
 
@@ -13,11 +14,25 @@ export type SingleExecutableProcessInput = {
   args: readonly string[];
   cwd: string;
   signal: AbortSignal;
+  /** Data only for user command progress. Never invoked by private Git profiles. */
+  onStdout?: (chunk: Buffer) => void;
   sandbox: SingleProcessMacSandbox;
   /** Trusted packaged guardian path supplied only by the private runtime composition. */
   processHelperPath: string;
   /** Optional private writer-fence open description; never model or renderer input. */
   writerLease?: { readonly fd: number };
+  /** Trusted common-Git-directory loan. The guardian retains this second fence
+   * and journals the same target on it. No descriptor goes to the executable. */
+  commonGitFence?: Readonly<{
+    directoryFd: number;
+    directoryIdentity: Readonly<{ device: bigint; inode: bigint; birthtimeNs?: bigint }>;
+    writerLeaseFd: number;
+    metadataIdentity: NativeGitMetadataIdentity;
+  }>;
+  /** Same original private Git loan; rechecked at the native target's exec gate. */
+  assertBeforeGitStart?: () => void;
+  /** Absolute Darwin continuous-clock deadline for the saved-commit ref CAS. */
+  gitStartDeadlineNs?: bigint;
   /** The same held workspace directory descriptor supplied by the grant owner. */
   cwdFd: number;
   /** Canonical Git owner only; not run_executable/model/renderer inputs. */

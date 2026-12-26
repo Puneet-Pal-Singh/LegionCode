@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
 import { RunIdSchema, ToolCallIdSchema, TurnIdSchema, type ToolCallId } from "@repo/platform-protocol";
+import { PricingRegistry, registerRuntimeModelPricing } from "../cost/PricingRegistry.js";
+import { PricingResolver } from "../cost/PricingResolver.js";
+import { estimateRequest, reconcileUsage } from "../llm/RequestAccounting.js";
+import { builtinProviderRegistry } from "@repo/provider-core";
+import { generateWithVisibleDeltas } from "./streamingGeneration.js";
 import { ProviderIdSchema } from "@repo/shared-types";
 import type { ILLMGateway, LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import { normalizeProviderTextResponse } from "../llm/ProviderTextResponse.js";
@@ -134,6 +139,17 @@ export function createProtectedProviderGateway(
     ...options,
     providerId: providerId.data,
   });
+  const streaming = builtinProviderRegistry.getProvider(providerId.data)?.capabilities.streaming;
+  // Use the admitted catalog snapshot only. The lifecycle cost currency is USD.
+  const registry = new PricingRegistry({});
+  if (options.model.pricing?.currency === "USD") {
+    registerRuntimeModelPricing(registry, {
+      providerId: adapter.provider,
+      modelId: options.modelId,
+      pricing: options.model.pricing,
+    });
+  }
+  const pricing = new PricingResolver(registry, { unknownPricingMode: "warn" });
   const normalizer = new LegacyProviderTranscriptPartNormalizer();
   function readIdentity(request: LLMTextRequest) {
     const runId = RunIdSchema.safeParse(request.context.runId);
@@ -152,6 +168,15 @@ export function createProtectedProviderGateway(
       );
     }
     return { runId: runId.data, turnId: turnId.data };
+  }
+  function account(request: LLMTextRequest, result: GenerationResult) {
+    const usage = reconcileUsage(result.usage, estimateRequest({
+      ...request, providerId: adapter.provider,
+      providerTransport: options.model.runtimeRoute?.transport ?? request.providerTransport,
+    }));
+    const price = pricing.resolve({ ...usage, model: options.modelId });
+    if (price.pricingSource !== "unknown") usage.cost = price.calculatedCostUsd;
+    return { ...result, usage };
   }
   function normalize(
     result: GenerationResult,
@@ -175,7 +200,8 @@ export function createProtectedProviderGateway(
   return {
     async generateText(request) {
       const identity = readIdentity(request);
-      return normalize(await adapter.generate(generationParams(request)), request.context.phase, identity);
+      const result = await generateWithVisibleDeltas(adapter, generationParams(request), streaming ? request.onVisibleDelta : undefined);
+      return normalize(account(request, result), request.context.phase, identity);
     },
     async generateChildResultText(request, custody, readRegisteredProviderCallId, readRegisteredCanonicalCallId) {
       const identity = readIdentity(request);
@@ -235,7 +261,7 @@ export function createProtectedProviderGateway(
         });
         if (!dispatch) throw invalidChildProviderRequest();
         const { raw: _raw, ...usage } = result.usage;
-        const response = normalize({ ...result, usage }, phase, identity);
+        const response = normalize(account({ ...request, messages: projected.messages }, { ...result, usage }), phase, identity);
         const responseJson = JSON.stringify(response);
         const applied = await custody.settleProviderRequest({ ...dispatch, responseJson });
         if (
@@ -262,8 +288,8 @@ export function createProtectedProviderGateway(
 }
 
 function generationParams(request: LLMTextRequest) {
-  const { messages, system, tools, model, temperature, reasoningEffort, signal } = request;
-  return { messages, system, tools, model, temperature, reasoningEffort, signal };
+  const { messages, system, tools, model, temperature, maxOutputTokens, reasoningEffort, signal } = request;
+  return { messages, system, tools, model, temperature, maxOutputTokens, reasoningEffort, signal };
 }
 
 function readChildResultContext(messages: LLMTextRequest["messages"]): ReadonlySet<string> {

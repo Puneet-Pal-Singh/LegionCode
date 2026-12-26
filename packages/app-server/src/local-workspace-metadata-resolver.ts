@@ -7,6 +7,25 @@ import {
 import { realpath, type FileHandle } from "node:fs/promises";
 import { isAbsolute, relative, sep } from "node:path";
 
+/** Only for associating a newly consented grant with saved history at the same
+ * canonical path. Never use this to authorize reads or execution. macOS can
+ * renumber st_dev on remount. Every pinned inode and birth timestamp must
+ * still match, and all pins must belong to a single device in each receipt. */
+export function isRemountedGitIdentity(previous: string, selected: string): boolean {
+  if (process.platform !== "darwin") return false;
+  const before = parseNativeGitMetadataIdentity(previous).split(":");
+  const after = parseNativeGitMetadataIdentity(selected).split(":");
+  if (before[0] !== after[0] || before[1] === after[1]) return false;
+  for (let device = 1; device < before.length; device += 4) {
+    if (before[device] !== before[1] || after[device] !== after[1] ||
+        before[device + 1] === "0" || before[device + 2] === "0" ||
+        before[device + 1] !== after[device + 1] ||
+        before[device + 2] !== after[device + 2] ||
+        before[device + 3] !== after[device + 3]) return false;
+  }
+  return true;
+}
+
 /** One private host owner for Git metadata discovery and protected-path checks.
  * The native helper resolves Git records; ordinary file-tool guards are unchanged.
  * Pre/post identity checks implement the approved cooperative namespace contract,
@@ -18,6 +37,7 @@ export class LocalWorkspaceMetadataResolver {
   constructor(
     private readonly options: {
       readonly protectedHostRoots: readonly string[];
+      readonly reservedStorageRoots?: readonly string[];
       readonly createInspector?: (
         rootDirectory: FileHandle,
         observeExecution: (execution: NativeFilesystemExecution) => void,
@@ -89,6 +109,12 @@ export class LocalWorkspaceMetadataResolver {
   async assertOutsideProtectedRoots(path: string): Promise<void> {
     if (!isAbsolute(path) || /[\0\r\n]/u.test(path))
       throw new Error("Workspace metadata path is invalid");
+    // Output directories are canonical and symlink-free at publication. Reserve
+    // their names even when an optional drive is offline or a folder was removed.
+    for (const root of this.options.reservedStorageRoots ?? []) {
+      if (path === root || path.startsWith(root + sep) || root.startsWith(path + sep))
+        throw new Error("Workspace overlaps private LegionCode storage");
+    }
     for (const configuredRoot of this.protectedHostRoots) {
       if (!isAbsolute(configuredRoot) || configuredRoot.includes("\0"))
         throw new Error("Protected host root configuration is invalid");

@@ -11,6 +11,7 @@ import {
   HarnessObservationSchema,
   type HarnessCommitAck,
   type HarnessObservation,
+  type HarnessQuiescence,
   type HarnessSession,
 } from "@repo/worker-protocol";
 import { RuntimeLifecycleCoordinator } from "../RuntimeLifecycleCoordinator.js";
@@ -33,6 +34,7 @@ type Terminal = Extract<
   HarnessObservation["payload"],
   { kind: "external_terminal" }
 >;
+type Quiescent = Extract<HarnessQuiescence, { status: "quiescent" }>;
 type UserInput = Extract<
   HarnessObservation["payload"],
   { kind: "user_input_requested" }
@@ -48,7 +50,7 @@ export class HarnessObservationIngestor {
   private externalTurnId: string | null = null;
   private terminal: Terminal | null = null;
   private toolCount = 0;
-  private quiescent = false;
+  private quiescent: Quiescent | null = null;
   private initialized: Promise<void> | null = null;
   private fenced = false;
   private lastSequence = 0;
@@ -91,6 +93,10 @@ export class HarnessObservationIngestor {
       : this.externalTurnId;
   }
 
+  get committedQuiescence(): Quiescent | null {
+    return this.fenced ? null : this.quiescent;
+  }
+
   get hasPriorIngress(): boolean {
     return this.lastSequence > 0;
   }
@@ -111,7 +117,7 @@ export class HarnessObservationIngestor {
     this.tools.clear();
     this.toolCount = 0;
     this.terminal = null;
-    this.quiescent = false;
+    this.quiescent = null;
     this.lastSequence = recovered.lastSequence;
     this.externalTurnId = recovered.externalTurnId;
     for (const event of recovered.lifecycleEvents) {
@@ -143,7 +149,7 @@ export class HarnessObservationIngestor {
       const evidence = HarnessQuiescenceSchema.parse(recovered.quiescence);
       if (!sameHarnessSession(evidence.session, this.options.session))
         this.reject("Recovery quiescence identity mismatch");
-      this.quiescent = evidence.status === "quiescent";
+      if (evidence.status === "quiescent") this.quiescent = evidence;
     }
     this.pendingRequests.clear();
     for (const input of recovered.pendingRequests) {
@@ -400,7 +406,7 @@ export class HarnessObservationIngestor {
         payload.kind === "quiescence" &&
         payload.evidence.status === "quiescent"
       )
-        this.quiescent = true;
+        this.quiescent = payload.evidence;
       if (
         payload.kind === "user_input_requested" ||
         payload.kind === "approval_requested"

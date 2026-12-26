@@ -1,16 +1,20 @@
-import { useRef, type ReactNode } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { X } from "lucide-react";
 import { useModalFocus } from "../hooks/modal-focus.js";
 
 /** Existing project-picker frame; hosts retain portal and background-inert ownership. */
 export function WorkspaceDialogFrame({
   labelledBy,
+  initialFocusRef,
+  className = "",
   onClose,
   closeDisabled = false,
   closeLabel = "Close",
   children,
 }: {
   labelledBy: string;
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  className?: string;
   onClose?: () => void;
   closeDisabled?: boolean;
   closeLabel?: string;
@@ -20,6 +24,7 @@ export function WorkspaceDialogFrame({
   useModalFocus({
     isOpen: true,
     modalRef: dialogRef,
+    initialFocusRef,
     onClose: () => { if (!closeDisabled) onClose?.(); },
   });
 
@@ -30,7 +35,7 @@ export function WorkspaceDialogFrame({
       aria-modal="true"
       aria-labelledby={labelledBy}
       tabIndex={-1}
-      className="relative flex max-h-[calc(100dvh-3rem)] min-h-0 w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111113] text-zinc-100 shadow-2xl"
+      className={`relative flex max-h-[calc(100dvh-3rem)] min-h-0 w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#111113] text-zinc-100 shadow-2xl ${className}`}
     >
       {onClose ? (
         <button type="button" onClick={onClose} disabled={closeDisabled} aria-label={closeLabel}

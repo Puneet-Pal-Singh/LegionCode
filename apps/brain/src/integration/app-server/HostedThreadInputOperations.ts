@@ -151,11 +151,10 @@ async function resolveThreadScope(
 ): Promise<InputScope> {
   const threadId = ThreadIdSchema.parse(identity.threadId);
   const workspaceId = WorkspaceScopeIdSchema.parse(identity.workspaceId);
-  const session = await withTranscriptRepository(env, async (repository) => {
-    const result = await repository.listSessions(userId);
-    return result.sessions.find((candidate) => candidate.threadId === threadId) ?? null;
-  });
-  if (!session || session.workspaceId !== workspaceId) {
+  const session = await withTranscriptRepository(env, (repository) =>
+    repository.findSessionScope(userId, { threadId }),
+  );
+  if (!session || session.userId !== userId || session.threadId !== threadId || session.workspaceId !== workspaceId) {
     throw new ThreadInputConflictError(
       "Conversation thread or workspace scope does not match",
       "thread_scope_conflict",

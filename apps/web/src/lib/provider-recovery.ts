@@ -15,6 +15,10 @@ export type ProviderRecoveryTarget =
   | "scope"
   | "general";
 
+export function sandboxCapacityNotice(message?: string | null): string | undefined {
+  return message?.match(/Sandbox capacity is currently full\. Retry in \d+s\./u)?.[0];
+}
+
 export function getProviderRecoveryAdvice(
   rawMessage: string | null | undefined,
   scopeError?: ConversationScopeHttpError | null,
@@ -53,6 +57,16 @@ export function getProviderRecoveryAdvice(
       remediation: scopeError.message,
       technicalDetails,
       recoveryTarget: "scope",
+    };
+  }
+
+  const capacity = sandboxCapacityNotice(message);
+  if (capacity) {
+    return {
+      message: capacity,
+      actionLabel: "View details",
+      remediation: "Wait for capacity, then retry your saved message.",
+      recoveryTarget: "general",
     };
   }
 
@@ -189,6 +203,8 @@ function containsPlanningError(message: string): boolean {
     message.includes("PLAN_SCHEMA_MISMATCH") ||
     message.includes("PLAN_GENERATION_TIMEOUT") ||
     message.includes("did not match schema") ||
+    message.includes("could not produce a valid proposal") ||
+    message.includes("Planning timed out before the proposal was ready") ||
     message.includes("failed to produce a valid structured execution plan") ||
     message.includes(
       "Planning timed out before executable tasks could be generated",

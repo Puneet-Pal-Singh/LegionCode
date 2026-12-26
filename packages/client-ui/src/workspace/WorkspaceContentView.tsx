@@ -1,6 +1,8 @@
-import { AlertCircle, Folders, Loader2 } from "lucide-react";
+import { AlertCircle, Folders } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { ArtifactView } from "../files/ArtifactView.js";
+import { useDevicePreferences } from "../settings/devicePreferences.js";
+import { useChangesPanelViewState } from "../review/useChangesPanelViewState.js";
 import { DiffViewer } from "../review/DiffViewer.js";
 import { WorkspaceFileNavigationBar } from "./WorkspaceFileNavigationBar.js";
 import { ResizableWorkspaceRail } from "./ResizableWorkspaceRail.js";
@@ -51,18 +53,19 @@ export function WorkspaceContentView({
   keepFilesRailMounted = false,
   renderCodePreview,
 }: WorkspaceContentViewProps) {
-  const [wordWrap, setWordWrap] = useState(true);
+  const { richMarkdown } = useDevicePreferences();
+  const { diffLayout, setDiffLayout, wordWrap, setWordWrap } = useChangesPanelViewState();
   const [richPreviewByPath, setRichPreviewByPath] = useState<
     Record<string, boolean>
   >({});
   const selectedPath =
     pathOverride ?? selectedFile?.path ?? selectedDiff?.path ?? "/";
-  const markdownPath =
-    selectedFile && /\.mdx?$/i.test(selectedFile.path)
+  const previewPath =
+    selectedFile && /\.(?:mdx?|html?)$/i.test(selectedFile.path)
       ? selectedFile.path
       : null;
-  const richPreview = markdownPath
-    ? (richPreviewByPath[markdownPath] ?? true)
+  const richPreview = previewPath
+    ? (richPreviewByPath[previewPath] ?? (/\.html?$/i.test(previewPath) || richMarkdown))
     : false;
 
   return (
@@ -80,11 +83,11 @@ export function WorkspaceContentView({
         inlineFileActions={inlineFileActions}
         richPreview={richPreview}
         onRichPreviewChange={
-          markdownPath
+          previewPath
             ? (enabled) =>
                 setRichPreviewByPath((current) => ({
                   ...current,
-                  [markdownPath]: enabled,
+                  [previewPath]: enabled,
                 }))
             : undefined
         }
@@ -93,7 +96,7 @@ export function WorkspaceContentView({
         <div className="min-w-0 flex-1 overflow-y-auto bg-[#111113]">
           {isLoading ? (
             <div className="flex h-full items-center justify-center">
-              <Loader2 size={24} className="animate-spin text-zinc-600" />
+              <span role="status" className="text-sm text-zinc-400">Loading file…</span>
             </div>
           ) : error ? (
             <FileLoadError message={error} />
@@ -113,6 +116,8 @@ export function WorkspaceContentView({
           ) : selectedDiff ? (
             <DiffViewer
               diff={selectedDiff.content}
+              layout={diffLayout}
+              onLayoutChange={setDiffLayout}
               className="h-full"
               wordWrap={wordWrap}
               onWordWrapChange={setWordWrap}

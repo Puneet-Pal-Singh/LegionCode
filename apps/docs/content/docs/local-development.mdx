@@ -140,6 +140,14 @@ process cannot be reused by port detection.
 
 ## Run and verify
 
+To run Desktop against the hosted dev services, start it from the repository root.
+
+```bash
+LEGIONCODE_DESKTOP_HOSTED_TARGET=development pnpm --filter @legioncode/desktop dev
+```
+
+The command builds the execution engine before starting Electron. Without the environment variable, Desktop connects to production. Use the location menu below the composer to switch between local execution and Cloud.
+
 Start each service in its own terminal:
 
 ```bash

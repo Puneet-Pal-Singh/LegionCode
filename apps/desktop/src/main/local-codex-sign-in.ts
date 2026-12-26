@@ -52,7 +52,7 @@ export async function withVerifiedCodex<T>(
     await runFile("/bin/cp", ["-c", executable, privateBinary], options);
     await runFile("/usr/bin/codesign", [
       "--verify", "--strict", signingRequirement, privateBinary,
-    ], options);
+    ], { ...options, timeout: 45_000 });
 
     return await operation(privateBinary, options);
   } catch {

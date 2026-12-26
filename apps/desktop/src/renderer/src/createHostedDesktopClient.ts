@@ -5,6 +5,7 @@ import {
 } from "@legioncode/sdk";
 import {
   HostedRequestScopeSchema,
+  isCancelableHostedRequest,
   parseHostedEnvelope,
   type HostedRequestScope,
   type HostedResponseMetadata,
@@ -25,7 +26,7 @@ function responseMetadata(value: HostedResponseMetadata): { status: number; head
 /** Capture one authenticated placement. The host never silently retargets this client. */
 export function createHostedDesktopTransport(scope: HostedRequestScope): AppServerTransport {
   const captured = Object.freeze(HostedRequestScopeSchema.parse(scope));
-  const requestWithMetadata: NonNullable<AppServerTransport["requestWithMetadata"]> = async (
+  const dispatch = (signal?: AbortSignal): NonNullable<AppServerTransport["requestWithMetadata"]> => async (
     envelope, serializedEnvelope, onResponse, beforeSend,
   ) => {
     const candidate = serializedEnvelope ?? JSON.stringify(envelope);
@@ -34,19 +35,26 @@ export function createHostedDesktopTransport(scope: HostedRequestScope): AppServ
     const parsed = parseHostedEnvelope(body);
     if (parsed.method !== envelope.method) throw new Error("Hosted request method changed before dispatch");
     let metadata: ReturnType<typeof responseMetadata> | null = null;
+    signal?.throwIfAborted();
+    const requestId = crypto.randomUUID();
+    const cancel = () => {
+      void window.desktop.cancelHostedDraft({ requestId, scope: captured }).catch(() => {});
+    };
+    if (isCancelableHostedRequest(parsed.method)) signal?.addEventListener("abort", cancel, { once: true });
     const result = await window.desktop.hostedRequest({
-      requestId: crypto.randomUUID(), scope: captured, serializedEnvelope: body,
+      requestId, scope: captured, serializedEnvelope: body,
     }, (observed) => {
       metadata = responseMetadata(observed);
       onResponse?.(metadata);
-    });
+    }).finally(() => signal?.removeEventListener("abort", cancel));
+    signal?.throwIfAborted();
     if (!result.ok) throw new AppServerTransportError(result.error.code, result.error.message, result.error.statusCode);
     if (!metadata) throw new AppServerTransportError("invalid_response", "Hosted response metadata is unavailable");
     return { payload: result.payload, metadata };
   };
   return {
-    request: async (envelope, serializedEnvelope) => (await requestWithMetadata(envelope, serializedEnvelope)).payload,
-    requestWithMetadata,
+    request: async (envelope, serializedEnvelope, signal) => (await dispatch(signal)(envelope, serializedEnvelope)).payload,
+    requestWithMetadata: dispatch(),
   };
 }
 

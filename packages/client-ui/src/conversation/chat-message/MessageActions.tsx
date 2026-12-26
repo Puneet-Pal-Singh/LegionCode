@@ -1,5 +1,7 @@
+import { Pencil } from "lucide-react";
 import { useCallback } from "react";
 import { HookAuditAction } from "./HookStats.js";
+import { StoredOutput } from "../StoredOutput.js";
 import { cn } from "../../classnames.js";
 import type { HookInvocationAuditEvent } from "@legioncode/sdk";
 import type { ChatMessageMetadata } from "./types.js";
@@ -22,11 +24,11 @@ export function MessageActions({
   const metadataText = metadata
     ? isUser
       ? (metadata.timeLabel ?? "")
-      : [metadata.modeLabel, metadata.modelLabel, metadata.timeLabel]
+      : [metadata.modelLabel, metadata.timeLabel]
           .filter((value): value is string => Boolean(value?.trim()))
           .join(" · ")
     : "";
-  if (isUser && !metadataText && !onEdit) return null;
+  if (isUser && !metadataText && !onEdit && !content) return null;
   return (
     <MessageActionRow
       content={content}
@@ -63,11 +65,14 @@ function MessageActionRow({
   return (
     <div
       className={cn(
-        "mt-2 flex items-center gap-2 text-xs text-zinc-500",
-        isUser ? "justify-end" : "justify-start",
+        "mt-2 flex items-center gap-2 text-[length:var(--lc-text-meta)] text-zinc-400",
+        isUser
+          ? "justify-end transition-opacity [@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+          : "justify-start",
       )}
     >
       {!isUser && canCopy && <CopyButton onCopy={handleCopy} />}
+      {!isUser && canCopy && <StoredOutput name="Reply.md" kind="export" content={content} automatic={false} />}
       {!isUser && hookAudits.length > 0 ? (
         <HookAuditAction audits={hookAudits} />
       ) : null}
@@ -78,7 +83,7 @@ function MessageActionRow({
           className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
           aria-label="Edit prompt"
         >
-          Edit
+          <Pencil size={14} aria-hidden="true" />
         </button>
       ) : null}
       {metadataText ? (

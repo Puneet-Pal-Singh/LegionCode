@@ -53,18 +53,24 @@ export class LocalWorkspaceProjectRecords {
     return this.readAll().find((record) => recordAssociationKey(record) === key)?.project.workspaceId ?? null;
   }
 
-  rememberValidated(grant: LocalWorkspaceGrant, identity: string | LocalFilesystemWorkspaceIdentity, restoreHidden = false): void {
+  rememberValidated(grant: LocalWorkspaceGrant, identity: string | LocalFilesystemWorkspaceIdentity, restoreHidden = false, remountedIdentity?: string | LocalFilesystemWorkspaceIdentity): void {
     const existing = this.readAll();
     const key = associationKey(identity);
     const association = existing.find((record) => recordAssociationKey(record) === key);
     const previous = existing.find((record) => record.project.workspaceId === grant.workspaceId);
-    if ((association && association.project.workspaceId !== grant.workspaceId) ||
-        (previous && recordAssociationKey(previous) !== null && recordAssociationKey(previous) !== key)) {
+    const previousKey = previous && recordAssociationKey(previous);
+    const conflicts = remountedIdentity === undefined
+      ? previousKey && previousKey !== key
+      : previousKey !== associationKey(remountedIdentity) || (!restoreHidden && previous?.hidden);
+    if ((association && association.project.workspaceId !== grant.workspaceId) || conflicts) {
       throw new Error("Workspace project identity conflicts with its known association");
     }
     const project = {
         association: "known", workspaceId: grant.workspaceId, displayName: grant.displayName,
         repositoryIdentity: null, lastOpenedAt: grant.grantedAt,
+        // Physical-only reads of older grants do not re-probe the remote.
+        githubRepository: grant.githubRepository === undefined && previous?.project.association === "known"
+          ? previous.project.githubRepository : grant.githubRepository,
     } as const;
     const next: RecordValue = typeof identity === "string" ? {
       version: 1, project, gitMetadataIdentity: identity,

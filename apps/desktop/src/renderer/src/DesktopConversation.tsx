@@ -1,8 +1,12 @@
+import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
+import { TurnControls } from "@legioncode/client-ui";
+import { useDesktopSavedRead } from "./DesktopSavedRead";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
+  QuestionDock,
+  hasPendingQuestion,
   ConversationContinuationNotice,
-  ClientShellLoading,
   ChatInterfaceView,
   LocalSubagentInspector,
   useCompletedTurnReview,
@@ -15,17 +19,19 @@ import {
 import {
   LocalTurnConfigurationSchema,
   type LocalTurnConfigurationOptions,
+  type LocalTurnStartParams,
   type AppServerClient,
   buildConversationTurns,
   projectConversationHistoryMessages,
 } from "@legioncode/sdk";
-import type { HarnessKind, Thread, TurnAdmission } from "@repo/platform-protocol";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { harnessLabels } from "@legioncode/client-ui";
+import type { Thread, TurnAdmission } from "@repo/platform-protocol";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
+import { DesktopComposer, type DesktopComposerProps } from "./DesktopComposer";
 import { useQueueSideChat } from "./useQueueSideChat";
 import { useDesktopThreadInputs, type OpenSideChat } from "./useDesktopThreadInputs";
-import { DesktopComposer } from "./DesktopComposer";
-import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
+import { DesktopComposerWorkspaceBar, type LocalProjectChoices } from "./DesktopComposerWorkspaceBar";
 import {
   useDesktopImagePreviews,
 } from "./useDesktopImagePreviews";
@@ -42,7 +48,7 @@ interface Props {
   active?: boolean;
   onThreadsChanged?: () => void;
   openSideChat?: OpenSideChat;
-  beforeSideSend?: () => Promise<boolean>;
+  sideMove?: { source: NonNullable<LocalTurnStartParams["queuedSource"]>; setMoving: (value: boolean) => void };
   onPlacementChange?: (placement: "local" | "cloud") => void;
   client: AppServerClient;
   thread: Thread;
@@ -51,6 +57,8 @@ interface Props {
   environmentId: string | null;
   onConnectProvider: () => void;
   onManageAgents?: () => void;
+  onSideChat?: () => void;
+  onOpenToolSettings?: DesktopComposerProps["onOpenToolSettings"];
   onManageModels: () => void;
   harnesses?: readonly ModelPickerHarness[];
   providerRevision: number;
@@ -59,6 +67,7 @@ interface Props {
   fileAvailability: { available: true } | { available: false; reason: string };
   projectName?: string;
   localMachine: import("@legioncode/client-ui").ComposerWorkspaceBarProps["localMachine"];
+  projectChoices?: LocalProjectChoices;
   onProjectClick?: () => void;
   projectChangeUnavailableReason?: string;
   onReviewTurn?: (turn: DesktopSavedReviewTurn) => void;
@@ -70,12 +79,6 @@ interface Props {
   providerReady?: boolean;
 }
 
-const harnessNames: Record<HarnessKind, string> = {
-  codex: "Codex",
-  opencode: "OpenCode",
-  claude: "Claude Code",
-};
-
 export function DesktopConversation(props: Props) {
   return (
     <ConversationPair
@@ -86,13 +89,22 @@ export function DesktopConversation(props: Props) {
 }
 
 function ConversationPair(props: Props) {
-  const { open, side, close, imageDraft, beforeSend, moving } = useQueueSideChat(props);
+  const { open, startEmpty, side, close, imageDraft, moving, setMoving, onAdmitted } = useQueueSideChat(props);
   const [hidden, setHidden] = useState(false);
+  const [sideError, setSideError] = useState(false);
   const visible = Boolean(side && !hidden);
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1">
       <div className="flex min-h-0 min-w-0 flex-1" inert={visible}>
+        {sideError && <div role="alert" className="absolute right-4 top-3 z-20 rounded-lg bg-zinc-800 p-3 text-sm">
+          Could not open a side chat. <button className="underline" onClick={() => setSideError(false)}>Dismiss</button>
+        </div>}
         <SelectedConversation {...props} openSideChat={side ? undefined : open}
+          onSideChat={() => {
+            setSideError(false);
+            setHidden(false);
+            if (!side) void startEmpty().catch(() => setSideError(true));
+          }}
           active={props.active !== false && !visible} />
       </div>
       {side && hidden ? (
@@ -117,15 +129,15 @@ function ConversationPair(props: Props) {
               </button>
             </div>
           </div>
-          {beforeSend && (
+          {side.source && (
             <p role="status" className="px-5 pb-2 text-xs leading-5 text-[var(--lc-color-text-secondary)]">
-              This message stays in the original queue until you send it here. It may start there first.
+              The original stays queued until this chat accepts your message. It may start there first.
             </p>
           )}
-          <SelectedConversation {...props} beforeSideSend={beforeSend} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
+          <SelectedConversation {...props} sideMove={side.source ? { source: side.source, setMoving } : undefined} thread={side.thread} imageDraft={imageDraft} active={props.active !== false && visible}
             draftHandoff={side.handoff} browserDraft={undefined}
             onPlacementChange={undefined} onProjectClick={undefined} onReviewTurn={undefined}
-            onLatestReviewTurn={undefined} onAdmissionConfirmed={props.onThreadsChanged} />
+            onLatestReviewTurn={undefined} onAdmissionConfirmed={onAdmitted} />
         </aside>
       ) : null}
     </div>
@@ -135,7 +147,7 @@ function ConversationPair(props: Props) {
 function SelectedConversation({
   active = true,
   openSideChat,
-  beforeSideSend,
+  sideMove,
   onPlacementChange,
   client,
   thread,
@@ -144,6 +156,8 @@ function SelectedConversation({
   environmentId,
   onConnectProvider,
   onManageAgents,
+  onOpenToolSettings,
+  onSideChat,
   onManageModels,
   harnesses,
   providerRevision,
@@ -155,6 +169,7 @@ function SelectedConversation({
   onAdmissionConfirmed,
   projectName,
   localMachine,
+  projectChoices,
   onProjectClick,
   projectChangeUnavailableReason,
   draftHandoff,
@@ -168,7 +183,7 @@ function SelectedConversation({
   const agent = useDesktopHarnessSelection(client, thread, environmentId, showAgentSelection);
   const selectedHarness = agent.selection?.selection;
   const routeUnavailable = agent.state === "ready"
-    ? selectedHarness && `${harnessNames[selectedHarness.harness]} is unavailable for Local execution.`
+    ? selectedHarness && `${harnessLabels[selectedHarness.harness]} is unavailable for Local execution.`
     : agent.state === "loading"
       ? "Loading the saved agent selection…"
       : "The saved agent selection is unavailable.";
@@ -208,7 +223,13 @@ function SelectedConversation({
   const isApprovalVisible = Boolean(
     active && execution.available && admission && projection && pendingApproval,
   );
+  const questionVisible = active && execution.available && !conversation.loading &&
+    !conversation.hasNewerPages && hasPendingQuestion(projection);
+  const composerHidden = isApprovalVisible || questionVisible;
+  const comparison = useContext(PreviewComparison);
+  const preview = browserDraft && comparison?.item;
   const unavailableReason =
+    (preview?.phase === "starting" ? "Waiting for the first preview screenshot…" : undefined) ??
     projectChangeUnavailableReason ?? (thread.status === "archived"
       ? "Unarchive this task before sending a message."
       : !execution.available
@@ -220,7 +241,7 @@ function SelectedConversation({
   const inputs = useDesktopThreadInputs({
     client, thread, conversation, openSideChat,
     enabled: threadInputsAvailable && showAgentSelection,
-    editable: active && !isApprovalVisible && !unavailableReason && !conversation.interrupting &&
+    editable: active && !composerHidden && !unavailableReason && !conversation.interrupting &&
       !conversation.pendingConfiguration && !conversation.activeProjection?.recovery,
   });
 
@@ -253,7 +274,7 @@ function SelectedConversation({
             ? "Load the latest saved conversation before changing projects."
             : undefined);
   const projectChangeReason = workspaceControlsReason ??
-    (draft.value.input.length > 0 || imageDraft.attachments.length > 0
+    (draft.value.input.length > 0 || draft.value.mcpTools !== undefined || draft.value.configuration.contextAction || draft.value.goal || imageDraft.attachments.length > 0 || imageDraft.isReading
       ? "Send or clear your draft before changing projects."
       : undefined);
   const projectChoice = useRef({ reason: projectChangeReason, onProjectClick });
@@ -273,12 +294,14 @@ function SelectedConversation({
     admission?.userMessage.id ?? null,
   );
   const messages = useMemo(() => convertConversationHistoryMessages(projectConversationHistoryMessages(
-    conversation.messages.map((message) => ({ ...message, data: { metadata: {
-      ...message.data?.metadata,
-      imageAttachments: (imagePreviews.referencesByMessage.get(message.id) ?? []).map((source) => ({
+    conversation.messages.map((message) => {
+      const metadata = message.data?.metadata;
+      if (metadata?.imageAttachments === undefined) return message;
+      const imageAttachments = (imagePreviews.referencesByMessage.get(message.id) ?? []).map((source) => ({
         ...source.reference, src: source.token,
-      })),
-    } } })),
+      }));
+      return { ...message, data: { metadata: { ...metadata, imageAttachments } } };
+    }),
   )), [conversation.messages, imagePreviews.referencesByMessage]);
   const bounds = useMemo(() => {
     const lastUsers = new Map(conversation.messagesWindow?.lastUserByTurn.map((last) => [last.turnId, last.itemId]));
@@ -287,35 +310,46 @@ function SelectedConversation({
       return lastUserMessageId ? [[item.turn.id, { rootUserMessageId: item.userMessage.id, lastUserMessageId }]] : [];
     }));
   }, [conversation.admissions, conversation.messagesWindow]);
-  const entries = useMemo(() => buildChatEntries(buildConversationTurns(messages), conversation.projections,
+  const conversationTurns = useMemo(() => buildConversationTurns(messages), [messages]);
+  const entries = useMemo(() => buildChatEntries(conversationTurns, conversation.projections,
     conversation.activeProjection?.turnId ?? null, bounds),
-  [messages, conversation.projections, conversation.activeProjection?.turnId, bounds]);
+  [conversationTurns, conversation.projections, conversation.activeProjection?.turnId, bounds]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const lastEntry = entries.at(-1);
+  const [sendError, setSendError] = useState<string | null>(null);
   useChatAutoScroll({ activeRun: conversation.executionActive,
-    latestMessageKey: lastEntry ? lastEntry.kind === "message" ? lastEntry.message.id : lastEntry.key : null,
+    latestMessageKey: conversation.outgoing ? conversation.outgoing.clientRequestId : lastEntry ? lastEntry.kind === "message" ? lastEntry.message.id : lastEntry.key : null,
     lifecycleSequence: conversation.activeProjection?.lastSequence ?? 0,
     placeholderVisible: conversation.loading,
     scopeKey: `${thread.workspaceId}:${workspaceGrantAt}:${thread.id}`,
     scrollRef, historyNavigation: conversation.historyNavigation });
-  const showHeroComposer = !conversation.initialLoading &&
+  const showHeroComposer = !conversation.outgoing && !conversation.initialLoading &&
     !conversation.hasNewerPages && !conversation.firstPage && entries.length === 0;
   const recovery = conversation.historyError || conversation.deliveryError ? {
     label: conversation.deliveryError ? "Check message delivery" : "Retry loading chat",
     retry: conversation.reload,
   } : undefined;
+  const reader = useDesktopSavedRead();
   const unavailableArtifact = async (): Promise<never> => {
     throw new Error("This environment does not provide this saved artifact.");
   };
   return (
     <ChatInterfaceView
+      sidebarChatId={thread.id}
+      renderTurnSupplement={preview && "turnId" in preview
+        ? projection => projection.turnId === preview.turnId && <PreviewComparisonResult projection={projection} draft={imageDraft} />
+        : undefined}
+      onArtifactOpen={active ? reader?.open : undefined}
       ref={scrollRef}
+      summaryActive={active && !sideMove}
       workspaceId={thread.workspaceId}
       threadId={thread.id}
       runAttemptId={admission?.runAttemptId ?? null}
       projectName={projectName}
+      onNoProject={projectChangeReason ? undefined : projectChoices?.onNoProject}
       showProjectChip={false}
       onProjectClick={onProjectClick ? chooseProject : undefined}
+      outgoingMessage={conversation.outgoing ?? undefined}
       showHeroComposer={showHeroComposer}
       showSessionPlaceholder={conversation.initialLoading}
       placeholderError={
@@ -335,9 +369,13 @@ function SelectedConversation({
           : null
       }
       canStopPendingTurn={conversation.canStop}
-      onStopPendingTurn={conversation.stop}
       renderComposer={(layout) => (
-        <>
+        <TurnControls client={client} scope={active && execution.available && conversation.executionActive &&
+          !conversation.interrupting && admission?.run.mode === "auto_edit" && projection &&
+          projection.turnId === admission.turn.id && !projection.terminal && !projection.recovery ? {
+            workspaceId: admission.run.workspaceId, threadId: admission.run.threadId,
+            runId: admission.run.id, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
+          } : null}>
           {showProjectChangeNotice && projectChangeReason ? (
             <ChatErrorNotice
               message={projectChangeReason}
@@ -345,11 +383,8 @@ function SelectedConversation({
               actionLabel=""
             />
           ) : null}
-          {conversation.loading ? (
-            <div className="mb-3 [&>.lc-client-screen]:!h-auto [&>.lc-client-screen]:!w-full [&>.lc-client-screen]:!bg-transparent">
-              <ClientShellLoading label="Reading saved conversation…" />
-            </div>
-          ) : null}
+          {conversation.loading && !conversation.outgoing ? <span className="sr-only" role="status">Reading saved conversation</span> : null}
+          {sendError && <ChatErrorNotice message={sendError} remediation="Your draft has been kept." actionLabel="" />}
           {!showHeroComposer && conversation.deliveryError ? (
             <ChatErrorNotice
               message="Message delivery could not be confirmed."
@@ -376,14 +411,16 @@ function SelectedConversation({
               refresh={conversation.retry}
             />
           ) : null}
-          <div hidden={isApprovalVisible}>
-            {showAgentSelection ? (
+          {questionVisible &&
+            <QuestionDock client={client} projection={projection}
+              onStop={conversation.canStop ? conversation.stop : undefined}
+              canRespond={() => active && !conversation.interrupting && !conversation.hasNewerPages} />}
+          <div hidden={composerHidden}>
+            {showAgentSelection && (selectedHarness || agent.state === "unavailable" || agent.changeError) ? (
               <section aria-label="Agent for the next run" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                 <span role="status">
-                  {agent.state === "ready"
-                    ? selectedHarness
-                      ? `${harnessNames[selectedHarness.harness]} · ${selectedHarness.modelId}`
-                      : "LegionCode Native"
+                  {selectedHarness
+                    ? `${harnessLabels[selectedHarness.harness]} · ${selectedHarness.modelId}`
                     : routeUnavailable}
                 </span>
                 {agent.state === "ready" && selectedHarness ? (
@@ -400,8 +437,11 @@ function SelectedConversation({
                 {agent.changeError ? <span role="alert">{agent.changeError}</span> : null}
               </section>
             ) : null}
+            {browserDraft && <PreviewComparisonStatus
+              canStart={active && !conversation.executionActive && !unavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
             <DesktopComposer
+              machineName={localMachine?.name}
               canFollowUp={inputs.canFollowUp}
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar
@@ -410,6 +450,7 @@ function SelectedConversation({
                   onPlacementChange={onPlacementChange}
                   scopeKey={`${thread.workspaceId}:${workspaceGrantAt}:${thread.id}`}
                   projectName={projectName}
+                  choices={projectChoices}
                   onChooseProject={onProjectClick ? chooseProject : undefined}
                   projectUnavailableReason={projectChangeReason}
                   disabledReason={workspaceControlsReason}
@@ -417,9 +458,10 @@ function SelectedConversation({
                 />
               ) : undefined}
               layout={layout}
-              isHidden={!active || isApprovalVisible}
+              isHidden={!active || composerHidden}
               viewActive={active}
               showNativeRoute={agent.state === "ready" && !selectedHarness}
+              deliveryPending={conversation.deliveryPending}
               recoveredPrompt={conversation.recoveredPrompt}
               client={client}
               workspaceId={thread.workspaceId}
@@ -432,22 +474,30 @@ function SelectedConversation({
               providerReady={providerReady}
               busy={execution.available && conversation.executionActive}
               submissionUnavailableReason={unavailableReason}
-              onSubmit={(prompt, configuration, provider, images, delivery) => {
+              onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
                 if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
+                setSendError(null);
+                sideMove?.setMoving(true);
                 return conversation.submit(prompt, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
                   selection: agent.selection.selection,
-                }, images, beforeSideSend);
+                }, images, sideMove?.source, draftImageIds).catch((error: unknown) => {
+                  // The welcome composer unmounts on send. Keep a rejection with its thread.
+                  setSendError(error instanceof Error ? error.message : "Could not send the message.");
+                  return false;
+                }).finally(() => sideMove?.setMoving(false));
               }}
               onStop={
-                !isApprovalVisible && conversation.canStop
+                !composerHidden && conversation.canStop
                   ? conversation.stop
                   : undefined
               }
               onConnectProvider={onConnectProvider}
               onManageAgents={onManageAgents}
+              onSideChat={onSideChat}
+              onOpenToolSettings={onOpenToolSettings}
               onManageModels={onManageModels}
               harnesses={harnesses}
               providerRevision={providerRevision}
@@ -459,7 +509,7 @@ function SelectedConversation({
               usage={projection?.usage ?? null}
             />
           </div>
-        </>
+        </TurnControls>
       )}
       debugPanel={
         <>
@@ -523,7 +573,7 @@ function SelectedConversation({
             ? "Plan"
             : "Mode unavailable"
       }
-      resolveModelLabel={(modelId) => modelId}
+      resolveModelLabel={String}
       snapshots={{}}
       artifacts={{}}
       loadChangedFileDiff={unavailableArtifact}

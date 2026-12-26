@@ -1,4 +1,4 @@
-import type { ThreadId, WorkspaceId } from "@repo/platform-protocol";
+import type { ActivityContext, ThreadId, WorkspaceId } from "@repo/platform-protocol";
 
 export type ThreadSidebarPlacement = "local" | "hosted";
 
@@ -45,6 +45,7 @@ export type ThreadSidebarThreadInput = {
   readonly archivedAt: string | null;
   readonly displayStatus: ThreadSidebarDisplayStatus;
   readonly isUnread: boolean;
+  readonly activityContext?: ActivityContext | undefined;
   readonly activityRun?: ThreadSidebarActivityRun | undefined;
   readonly activityReview?: ThreadSidebarActivityReview | null | undefined;
 } & (
@@ -79,6 +80,7 @@ export interface ThreadSidebarItem {
   readonly pinnedAt: string | null;
   readonly archivedAt: string | null;
   readonly displayStatus: ThreadSidebarDisplayStatus;
+  readonly activityContext?: ActivityContext | undefined;
   readonly activityRun?: ThreadSidebarActivityRun;
   readonly activityReview?: ThreadSidebarActivityReview | null;
   readonly isUnread: boolean;
@@ -117,17 +119,16 @@ export function projectSidebarTerminalTurn(terminal: {
 export function projectThreadSidebar(
   input: ProjectThreadSidebarInput,
 ): ThreadSidebarReadModel {
-  const workspaceGroups = createWorkspaceGroups(input.workspaces);
   if (input.state.status === "loading") {
     return emptyReadModel(
       "loading",
       input.selectedSelectionId,
-      workspaceGroups,
+      createWorkspaceGroups(input.workspaces),
     );
   }
   if (input.state.status === "error") {
     return {
-      ...emptyReadModel("error", input.selectedSelectionId, workspaceGroups),
+      ...emptyReadModel("error", input.selectedSelectionId, createWorkspaceGroups(input.workspaces)),
       error: input.state.message,
     };
   }
@@ -135,10 +136,14 @@ export function projectThreadSidebar(
   const workspaces = new Map(
     input.workspaces.map((workspace) => [selectionId(workspace), workspace]),
   );
-  const items = input.threads.map((thread) => {
+  const grouped = new Map<string, ThreadSidebarItem[]>();
+  for (const id of workspaces.keys()) grouped.set(id, []);
+  const pinned: ThreadSidebarItem[] = [];
+  const archived: ThreadSidebarItem[] = [];
+  for (const thread of input.threads) {
     const workspaceSelectionId = selectionId(thread);
     const workspace = workspaces.get(workspaceSelectionId);
-    return {
+    const item = {
       selectionId: thread.selectionId,
       threadId: thread.threadId,
       workspaceId: thread.workspaceId,
@@ -150,6 +155,7 @@ export function projectThreadSidebar(
       pinnedAt: thread.pinnedAt,
       archivedAt: thread.archivedAt,
       displayStatus: thread.displayStatus,
+      ...(thread.activityContext ? { activityContext: thread.activityContext } : {}),
       ...(thread.activityRun ? { activityRun: thread.activityRun } : {}),
       ...(thread.activityReview !== undefined ? { activityReview: thread.activityReview } : {}),
       isUnread: thread.isUnread,
@@ -157,25 +163,16 @@ export function projectThreadSidebar(
       isArchived: thread.archivedAt !== null,
       isSelected: thread.selectionId === input.selectedSelectionId,
     } satisfies ThreadSidebarItem;
-  });
-
-  const pinned = items
-    .filter((item) => !item.isArchived && item.isPinned)
-    .sort(comparePinned);
-  const archived = items.filter((item) => item.isArchived).sort(compareUpdated);
-  const grouped = new Map<string, ThreadSidebarItem[]>(
-    workspaceGroups.map((group) => [
-      group.workspaceSelectionId,
-      [...group.threads],
-    ]),
-  );
-  for (const item of items) {
-    if (item.isArchived || item.isPinned) continue;
-    grouped.set(item.workspaceSelectionId, [
-      ...(grouped.get(item.workspaceSelectionId) ?? []),
-      item,
-    ]);
+    if (item.isArchived) archived.push(item);
+    else if (item.isPinned) pinned.push(item);
+    else {
+      const group = grouped.get(workspaceSelectionId);
+      if (group) group.push(item);
+      else grouped.set(workspaceSelectionId, [item]);
+    }
   }
+  pinned.sort(comparePinned);
+  archived.sort(compareUpdated);
 
   const projectedWorkspaceGroups = Array.from(
     grouped,

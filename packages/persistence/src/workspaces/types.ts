@@ -113,7 +113,7 @@ export interface WorkspaceRepository {
   findWorkspaceSelection(
     userId: string,
   ): Promise<WorkspaceBootstrapRecord | null>;
-  listWorkspaces(userId: string): Promise<WorkspaceListItem[]>;
+  listWorkspaces(userId: string, workspaceId?: string): Promise<WorkspaceListItem[]>;
 }
 
 export function buildWorkspaceStatusSqlList(): string {

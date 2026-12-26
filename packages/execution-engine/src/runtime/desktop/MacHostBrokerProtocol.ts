@@ -10,6 +10,12 @@ const MAX_FIELDS = 32;
 const keyPattern = /^[A-Za-z0-9]{1,63}$/u;
 const digestPattern = /^[a-f0-9]{64}$/u;
 export type MacHostFields = Readonly<Record<string, string | Buffer>>;
+export const MAC_HOST_WORKTREE_PARENT_KEYS = [
+  "operationId", "actorUid", "workspaceId", "grantedAt", "grantGeneration", "repositoryIdentity",
+  "sourceDevice", "sourceInode", "sourceBirthtimeNs", "baseCommitSha",
+  "parentDevice", "parentInode", "parentBirthtimeNs",
+] as const;
+export type MacHostWorktreeParentFields = Readonly<Record<typeof MAC_HOST_WORKTREE_PARENT_KEYS[number], string>>;
 
 export class MacHostBrokerError extends Error {
   readonly code = "native_host_execution_unavailable";
@@ -24,7 +30,10 @@ export function encodeMacHostFrame(values: MacHostFields): Buffer {
   if (!entries.length || entries.length > MAX_FIELDS) throw new MacHostBrokerError("invalid_request", false);
   let length = 2;
   const fields = entries.map(([key, value]) => {
-    if (!keyPattern.test(key) || key === "rootFd" || key === "fenceFd" || key === "namespaceFd") throw new MacHostBrokerError("invalid_request", false);
+    if (!keyPattern.test(key) || key === "rootFd" || key === "fenceFd" || key === "namespaceFd" || key === "parentFd" ||
+        key === "sourceFd" || key === "workspaceFenceFd" || key === "workspaceNamespaceFd" ||
+        key === "commonDirectoryFd" || key === "commonFenceFd")
+      throw new MacHostBrokerError("invalid_request", false);
     const name = Buffer.from(key), bytes = typeof value === "string" ? Buffer.from(value) : value;
     if (bytes.length > MAC_HOST_MAX_FRAME) throw new MacHostBrokerError("request_too_large", false);
     length += 5 + name.length + bytes.length;
@@ -75,6 +84,40 @@ export function macHostNumber(fields: ReadonlyMap<string, Buffer>, key: string):
   if (!/^(?:0|[1-9][0-9]{0,19})$/u.test(value)) throw new MacHostBrokerError("invalid_response", true);
   return BigInt(value);
 }
+
+/** Only for an authenticated, closed original command. Check all overlapping
+ * bytes against its already verified live prefix before appending the tail. */
+export function macHostCommandStream(fields: ReadonlyMap<string, Buffer>, channel: "stdout" | "stderr") {
+  const prefix = fields.get(channel);
+  if (!prefix || prefix.length > 32 * 1024) throw new MacHostBrokerError("command_output_invalid", true);
+  const packet = fields.get(channel + "Tail");
+  if (!packet) {
+    const partial = prefix.length === 32 * 1024 && macHostText(fields, "truncated", 5) === "true";
+    return {
+      bytes: prefix.length,
+      text: new TextDecoder().decode(prefix, { stream: true }) + (partial ? "\n[… broker output limit reached …]" : ""),
+    };
+  }
+  if (prefix.length !== 32 * 1024 || packet.length !== 8 + 16 * 1024 ||
+      macHostText(fields, "truncated", 5) !== "true")
+    throw new MacHostBrokerError("command_tail_invalid", true);
+  const bytes = Number(packet.readBigUInt64BE());
+  if (!Number.isSafeInteger(bytes) || bytes <= prefix.length)
+    throw new MacHostBrokerError("command_byte_count_invalid", true);
+  const tail = packet.subarray(8);
+  const overlap = prefix.length + tail.length - bytes;
+  if (overlap >= 0) {
+    if (!prefix.subarray(prefix.length - overlap).equals(tail.subarray(0, overlap)))
+      throw new MacHostBrokerError("command_tail_prefix_changed", true);
+    return { bytes, text: Buffer.concat([prefix, tail.subarray(overlap)]).toString("utf8") };
+  }
+  let start = 0;
+  while (start < tail.length && (tail[start]! & 0xc0) === 0x80) start++;
+  return {
+    bytes,
+    text: new TextDecoder().decode(prefix, { stream: true }) + "\n[… output omitted …]\n" + tail.toString("utf8", start),
+  };
+}
 export function macHostScopeDigest(attempt: LocalTurnAttemptIdentity): string {
   const hash = createHash("sha256");
   for (const key of ["workspaceId", "threadId", "runId", "turnId", "runAttemptId"] as const) hash.update(attempt[key]).update("\0");
@@ -85,7 +128,7 @@ export function macHostCommandDigest(command: string, cwd: string): string {
 }
 
 /** Frozen canonical inspector receipt; never constructed from tool/renderer fields. */
-export function macHostMetadataFields(layout: NativeGitMetadataLayout): Readonly<Record<string, string>> {
+export function macHostMetadataFields(layout: NativeGitMetadataLayout) {
   const storage = layout.storage;
   if (!storage || storage.alternates !== "absent_or_empty" || storage.grafts !== "absent_or_empty" ||
       !/^gitstorage-v1(?::[0-9a-f]{1,16}){20}$/u.test(storage.identity)) throw new MacHostBrokerError("metadata_storage_unavailable", false);

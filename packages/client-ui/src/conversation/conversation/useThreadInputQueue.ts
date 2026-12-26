@@ -10,7 +10,7 @@ import {
   RunAttemptIdSchema,
   ThreadIdSchema,
   TurnIdSchema,
-  WorkspaceScopeIdSchema,
+  ThreadInputWorkspaceIdSchema,
   type ThreadInputQueueSnapshot,
   type ThreadInputReceipt,
   type PlatformClient,
@@ -59,7 +59,9 @@ export function useThreadInputQueue(
     value: string;
   } | null>(null);
   const bindingRef = useRef<QueueBinding | null>(binding);
-  const requestVersionRef = useRef(0);
+  const allowedRef = useRef(isMutationAllowed);
+  useLayoutEffect(() => { allowedRef.current = isMutationAllowed; }, [isMutationAllowed]);
+  const pendingRead = useRef<AbortController | null>(null);
   const snapshotRef = useRef<{
     binding: QueueBinding;
     value: ThreadInputQueueSnapshot;
@@ -81,31 +83,34 @@ export function useThreadInputQueue(
 
   useLayoutEffect(() => {
     bindingRef.current = binding;
-    requestVersionRef.current += 1;
     snapshotRef.current = null;
     return () => {
       if (bindingRef.current !== binding) return;
       bindingRef.current = null;
-      requestVersionRef.current += 1;
+      pendingRead.current?.abort();
+      pendingRead.current = null;
     };
   }, [binding]);
 
   const refresh = useCallback(async () => {
     if (!threadId || !workspaceId || bindingRef.current !== binding) return null;
     const capturedBinding = binding;
-    const requestVersion = ++requestVersionRef.current;
+    // Only the list read is replaceable. Mutations keep their own lifetime.
+    pendingRead.current?.abort();
+    const controller = new AbortController();
+    pendingRead.current = controller;
     try {
       const next = await client.listThreadInputs({
         operation: "thread.input.list",
         threadId: ThreadIdSchema.parse(threadId),
-        workspaceId: WorkspaceScopeIdSchema.parse(workspaceId),
+        workspaceId: ThreadInputWorkspaceIdSchema.parse(workspaceId),
         ...(snapshotRef.current?.binding === capturedBinding
           ? { knownRevision: snapshotRef.current.value.revision }
           : {}),
-      });
+      }, { signal: controller.signal });
       if (
         bindingRef.current !== capturedBinding ||
-        requestVersionRef.current !== requestVersion
+        controller.signal.aborted
       ) {
         return null;
       }
@@ -128,7 +133,7 @@ export function useThreadInputQueue(
       setErrorState(null);
       return next;
     } catch (requestError) {
-      if (bindingRef.current === capturedBinding && requestVersionRef.current === requestVersion) {
+      if (bindingRef.current === capturedBinding && !controller.signal.aborted) {
         setErrorState({
           binding: capturedBinding,
           value:
@@ -138,6 +143,8 @@ export function useThreadInputQueue(
         });
       }
       return null;
+    } finally {
+      if (pendingRead.current === controller) pendingRead.current = null;
     }
   }, [binding, client, threadId, workspaceId]);
 
@@ -151,17 +158,20 @@ export function useThreadInputQueue(
   const shouldPoll = scopeKey !== null && Boolean(activeTarget || hasPendingItems);
   useEffect(() => {
     if (!shouldPoll) return;
-    const refreshOnFocus = () => {
-      if (document.visibilityState === "visible") void refresh();
-    };
     // Avoid overlapping reads on slow connections while a turn releases its workspace.
     let stopped = false;
-    let timer: number;
-    const poll = async () => {
-      if (document.visibilityState === "visible") await refresh();
-      if (!stopped) timer = window.setTimeout(poll, waitingForStart ? 1000 : 5000);
+    let timer: number | undefined;
+    const schedule = (delay: number) => {
+      window.clearTimeout(timer);
+      if (!stopped && !document.hidden) timer = window.setTimeout(poll, delay);
     };
-    timer = window.setTimeout(poll, waitingForStart ? 500 : 5000);
+    const poll = async () => {
+      if (stopped || document.hidden) return;
+      if (!pendingRead.current) await refresh();
+      schedule(waitingForStart ? 1000 : 5000);
+    };
+    const refreshOnFocus = () => schedule(0);
+    schedule(waitingForStart ? 500 : 5000);
     window.addEventListener("focus", refreshOnFocus);
     window.addEventListener("online", refreshOnFocus);
     document.addEventListener("visibilitychange", refreshOnFocus);
@@ -178,7 +188,7 @@ export function useThreadInputQueue(
     async (
       action: () => Promise<ThreadInputReceipt>,
     ): Promise<ThreadInputReceipt | null> => {
-      if (!scope || bindingRef.current !== binding || isMutationAllowed?.() === false) return null;
+      if (!scope || bindingRef.current !== binding || allowedRef.current?.() === false) return null;
       const capturedBinding = binding;
       try {
         const receipt = await action();
@@ -203,20 +213,22 @@ export function useThreadInputQueue(
         return null;
       }
     },
-    [binding, refresh, scope, isMutationAllowed],
+    [binding, refresh, scope],
   );
 
   const update = useCallback(
-    (itemId: string, expectedVersion: number, text: string) => {
+    (itemId: string, expectedVersion: number, text: string,
+      configuration?: ThreadInputQueueSnapshot["items"][number]["configuration"]) => {
       if (!scope) return Promise.resolve(null);
       return runMutation(() =>
         client.updateThreadInput({
           operation: "thread.input.update",
           threadId: ThreadIdSchema.parse(scope.threadId),
-          workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+          workspaceId: ThreadInputWorkspaceIdSchema.parse(scope.workspaceId),
           itemId,
           expectedVersion,
           content: { text },
+          ...(configuration ? { configuration } : {}),
         }),
       );
     },
@@ -230,7 +242,7 @@ export function useThreadInputQueue(
         client.removeThreadInput({
           operation: "thread.input.remove",
           threadId: ThreadIdSchema.parse(scope.threadId),
-          workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+          workspaceId: ThreadInputWorkspaceIdSchema.parse(scope.workspaceId),
           itemId,
           expectedVersion,
         }),
@@ -246,7 +258,7 @@ export function useThreadInputQueue(
         client.steerQueuedThreadInput({
           operation: "thread.input.steer",
           threadId: ThreadIdSchema.parse(scope.threadId),
-          workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+          workspaceId: ThreadInputWorkspaceIdSchema.parse(scope.workspaceId),
           itemId,
           expectedVersion,
           expectedTurnId: TurnIdSchema.parse(activeTarget.turnId),
@@ -270,7 +282,7 @@ export function useThreadInputQueue(
         client.startQueuedThreadInput({
           operation: "thread.input.start",
           threadId: ThreadIdSchema.parse(scope.threadId),
-          workspaceId: WorkspaceScopeIdSchema.parse(scope.workspaceId),
+          workspaceId: ThreadInputWorkspaceIdSchema.parse(scope.workspaceId),
           itemId,
           expectedVersion,
           expectedThreadRevision,

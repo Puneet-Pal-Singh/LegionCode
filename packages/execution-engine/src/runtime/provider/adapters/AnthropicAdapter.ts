@@ -1,3 +1,4 @@
+import { anthropicMessages, withProviderMetadata } from "./ProviderUsage.js";
 // Shared runtime provider adapter.
 // Phase 3.1: Direct Anthropic provider adapter with standardized usage
 
@@ -50,9 +51,8 @@ export class AnthropicAdapter implements ProviderAdapter {
     const model = params.model ?? this.defaultModel;
 
     const result = await generateText({
-      model: this.client(model),
-      messages: params.messages,
-      system: params.system,
+      model: this.client(model, { cacheControl: true }),
+      messages: anthropicMessages(params),
       tools: params.tools,
       temperature: params.temperature,
       maxTokens: params.maxOutputTokens,
@@ -61,7 +61,7 @@ export class AnthropicAdapter implements ProviderAdapter {
     });
 
     // Standardize usage to LLMUsage format
-    const usage = this.standardizeUsage(result.usage, model);
+    const usage = withProviderMetadata(this.standardizeUsage(result.usage, model), result.experimental_providerMetadata);
 
     return {
       content: result.text,
@@ -81,9 +81,8 @@ export class AnthropicAdapter implements ProviderAdapter {
     const model = params.model ?? this.defaultModel;
 
     const streamResult = streamText({
-      model: this.client(model),
-      messages: params.messages,
-      system: params.system,
+      model: this.client(model, { cacheControl: true }),
+      messages: anthropicMessages(params),
       tools: params.tools,
       temperature: params.temperature,
       maxTokens: params.maxOutputTokens,
@@ -96,11 +95,13 @@ export class AnthropicAdapter implements ProviderAdapter {
     let finishReason: string | undefined;
 
     for await (const chunk of streamResult.fullStream) {
+      if (chunk.type === "error") throw chunk.error;
       switch (chunk.type) {
         case "text-delta":
           fullText += chunk.textDelta;
           yield {
             type: "text",
+            visibility: "visible_text",
             content: chunk.textDelta,
           };
           break;
@@ -120,7 +121,7 @@ export class AnthropicAdapter implements ProviderAdapter {
           finishReason = chunk.finishReason;
           // Usage available at finish
           if (chunk.usage) {
-            finalUsage = this.standardizeUsage(chunk.usage, model);
+            finalUsage = withProviderMetadata(this.standardizeUsage(chunk.usage, model), chunk.experimental_providerMetadata);
             yield {
               type: "finish",
               usage: finalUsage,
@@ -141,7 +142,7 @@ export class AnthropicAdapter implements ProviderAdapter {
       ]);
 
     if (!finalUsage) {
-      finalUsage = this.standardizeUsage(finalUsageResult, model);
+      finalUsage = withProviderMetadata(this.standardizeUsage(finalUsageResult, model), await streamResult.experimental_providerMetadata);
     }
 
     return {

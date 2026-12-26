@@ -8,6 +8,7 @@ export interface ChangedFilesSummary {
 
 export interface ChangedFileDiffState {
   loading: boolean;
+  stats?: ChangeLineStats;
   diff?: DiffContent;
   error?: string;
 }

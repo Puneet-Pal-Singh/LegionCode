@@ -1,14 +1,14 @@
+import type { ReactNode } from "react";
 import { motion } from "framer-motion";
 import { WorkspaceReviewControls, WorkspaceTopBar } from "@legioncode/client-ui";
-import { OpenDropdown } from "../navigation/OpenDropdown";
 import { GitHubLoginButton } from "../auth/GitHubLoginButton";
-import { ChatHeaderMenu } from "../chat/ChatHeaderMenu";
+import { privateChatLink } from "../../lib/privateChatLink";
 import type { AgentSession } from "../../types/session";
 import { TopEnvironmentSummary } from "../navigation/TopEnvironmentSummary";
 import type { TopEnvironmentSummaryProps } from "../navigation/TopEnvironmentSummary";
 
 interface TopNavBarProps {
-  onOpenIde?: (ide: string) => void;
+  handoff?: ReactNode;
   isRightSidebarOpen?: boolean;
   onToggleRightSidebar?: () => void;
   threadTitle?: string;
@@ -21,10 +21,10 @@ interface TopNavBarProps {
   isAuthenticated?: boolean;
   onConnectGitHub?: () => void;
   environmentSummary?: TopEnvironmentSummaryProps;
-  isMobile?: boolean;
 }
 
 export function TopNavBar(props: TopNavBarProps) {
+  const session = props.activeSession;
   return (
     <motion.div
       initial={{ opacity: 0, y: -10 }}
@@ -33,62 +33,40 @@ export function TopNavBar(props: TopNavBarProps) {
       className="flex min-w-0 flex-1 items-center"
     >
       <WorkspaceTopBar
-        title={props.taskTitle ?? props.threadTitle}
-        leading={<TopNavSessionActions {...props} />}
+        title={props.activeSession ? props.taskTitle ?? props.threadTitle : "New thread"}
+        projectName={props.activeSession ? props.activeSession.repository?.split("/").at(-1) ?? props.environmentSummary?.repo?.name ?? null : props.environmentSummary?.repo?.name ?? null}
+        threadActions={session ? {
+          id: session.id,
+          platform: "web",
+          link: privateChatLink(session),
+          pinned: Boolean(session.pinnedAt),
+          rename: props.onRenameSession ? title => props.onRenameSession!(session.id, title) : undefined,
+          togglePin: session.archivedAt ? undefined : session.pinnedAt ? props.onUnpinSession : props.onPinSession,
+          archive: session.archivedAt ? undefined : props.onArchiveSession,
+        } : undefined}
         actions={<TopNavActions {...props} />}
       />
     </motion.div>
   );
 }
 
-function TopNavSessionActions({
-  activeSession,
-  onRenameSession,
-  onPinSession,
-  onUnpinSession,
-  onArchiveSession,
-  isMobile,
-}: Pick<
-  TopNavBarProps,
-  | "activeSession"
-  | "onRenameSession"
-  | "onPinSession"
-  | "onUnpinSession"
-  | "onArchiveSession"
-  | "isMobile"
->) {
-  return (
-    <div className="flex min-w-0 items-center">
-      {!isMobile ? (
-        <ChatHeaderMenu
-          session={activeSession ?? null}
-          onRename={onRenameSession ?? (async () => undefined)}
-          onPin={onPinSession ?? (async () => undefined)}
-          onUnpin={onUnpinSession ?? (async () => undefined)}
-          onArchive={onArchiveSession ?? (async () => undefined)}
-        />
-      ) : null}
-    </div>
-  );
-}
-
 function TopNavActions({
-  onOpenIde,
+  activeSession,
   isRightSidebarOpen = false,
   onToggleRightSidebar,
   isAuthenticated = false,
   onConnectGitHub,
+  handoff,
   environmentSummary,
-  isMobile = false,
 }: Pick<
   TopNavBarProps,
-  | "onOpenIde"
+  | "activeSession"
   | "isRightSidebarOpen"
   | "onToggleRightSidebar"
   | "isAuthenticated"
   | "onConnectGitHub"
+  | "handoff"
   | "environmentSummary"
-  | "isMobile"
 >) {
   return (
     <div
@@ -102,11 +80,9 @@ function TopNavActions({
           variant="secondary"
         />
       ) : null}
-      {!isMobile ? (
-        <OpenDropdown onSelect={onOpenIde} disabled={!onOpenIde} />
-      ) : null}
+      {handoff}
       {environmentSummary ? (
-        <TopEnvironmentSummary {...environmentSummary} />
+        <TopEnvironmentSummary key={activeSession?.id} {...environmentSummary} />
       ) : null}
       {!isRightSidebarOpen ? (
         <WorkspaceReviewControls

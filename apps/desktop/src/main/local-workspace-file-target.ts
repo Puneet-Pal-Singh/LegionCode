@@ -2,25 +2,26 @@ import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { MessagePortMain } from "electron";
 import { z } from "zod";
-import { LocalWorkspaceReadFileParamsSchema } from "@legioncode/app-server/protocol";
+import { DesktopOpenWorkspacePathSchema } from "../shared/desktop-api";
 import type { LocalAppServerProcessControl } from "@legioncode/app-server/local-process";
 import { isReservedNativeWorkspacePath } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 
-export const ResolveWorkspaceFileSchema = LocalWorkspaceReadFileParamsSchema.extend({
+export const ResolveWorkspaceFileSchema = DesktopOpenWorkspacePathSchema.extend({
   type: z.literal("resolve-workspace-file"),
 });
 export const WorkspaceFileTargetSchema = z.object({
   path: z.string().refine(isAbsolute),
 }).strict();
 
-/** Resolve a file through the current grant. Only the private Main port receives the path. */
+/** Resolve the project root or a file through the current grant. Only the private Main port receives the path. */
 export async function replyWithWorkspaceFileTarget(
   request: z.infer<typeof ResolveWorkspaceFileSchema>,
   port: MessagePortMain,
   bind: NonNullable<LocalAppServerProcessControl["bindWorkspaceFiles"]> | undefined,
 ): Promise<void> {
   try {
-    if (!bind || isReservedNativeWorkspacePath(request.path)) throw new Error("Workspace file is unavailable");
+    const root = request.path === ".";
+    if (!bind || (!root && isReservedNativeWorkspacePath(request.path))) throw new Error("Workspace file is unavailable");
     const binding = await bind(request.workspaceId);
     let path: string;
     try {
@@ -29,7 +30,7 @@ export async function replyWithWorkspaceFileTarget(
       const [canonical, file, heldRoot, namedRoot] = await Promise.all([
         realpath(path), lstat(path), binding.rootDirectory.stat(), lstat(binding.filesystemRoot),
       ]);
-      if (canonical !== path || !file.isFile() || !namedRoot.isDirectory() ||
+      if (canonical !== path || !(root ? file.isDirectory() : file.isFile()) || !namedRoot.isDirectory() ||
           heldRoot.dev !== namedRoot.dev || heldRoot.ino !== namedRoot.ino) {
         throw new Error("Workspace file is unavailable");
       }

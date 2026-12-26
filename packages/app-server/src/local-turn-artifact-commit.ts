@@ -13,6 +13,18 @@ type CommitOperation = LocalGitService["commit"];
 type CommitReceipt = Awaited<ReturnType<CommitOperation>> &
   Pick<CommitTurnArtifactResponse, "cleanupStatus">;
 
+const NANOSECONDS_PER_MILLISECOND = 1_000_000n;
+
+export function savedCommitWaitMs(deadlineNs: bigint): number {
+  const remainingNs = deadlineNs - process.hrtime.bigint();
+  return remainingNs <= 0n
+    ? 0
+    : Number(
+        (remainingNs + NANOSECONDS_PER_MILLISECOND - 1n) /
+          NANOSECONDS_PER_MILLISECOND,
+      );
+}
+
 /** Scope translation only. The existing read owner authorizes the saved source;
  * the injected Git owner still verifies publication, grant and mutation safety.
  * Trusted composition must leave this service absent while mutations are blocked.
@@ -21,8 +33,9 @@ export class LocalTurnArtifactCommitService {
   constructor(
     private readonly options: {
       readonly reads: Pick<LocalTurnArtifactReads, "getTurnDiffArtifact">;
+      readonly deliveryTimeoutMs?: number;
       readonly git: {
-        commit(command: Parameters<CommitOperation>[0]): Promise<CommitReceipt>;
+        commit(command: Parameters<CommitOperation>[0], deadlineNs?: bigint): Promise<CommitReceipt>;
       };
     },
   ) {}
@@ -30,10 +43,12 @@ export class LocalTurnArtifactCommitService {
   async commitTurnArtifact(
     input: CommitTurnArtifactRequest,
   ): Promise<CommitTurnArtifactResponse> {
+    const deadlineNs = this.options.deliveryTimeoutMs === undefined
+      ? undefined
+      : process.hrtime.bigint() +
+        BigInt(this.options.deliveryTimeoutMs) * NANOSECONDS_PER_MILLISECOND;
     const request = CommitTurnArtifactRequestSchema.parse(input);
-    const source = await this.options.reads.getTurnDiffArtifact({
-      turnId: request.turnId,
-    });
+    const source = await this.readSource(request.turnId, deadlineNs);
     if (!source) {
       throw new AppServerOperationError(
         409,
@@ -83,10 +98,13 @@ export class LocalTurnArtifactCommitService {
         "artifact_unavailable", false,
       );
     }
+    // A delayed source read must never open an already expired commit.
+    if (deadlineNs !== undefined && process.hrtime.bigint() >= deadlineNs)
+      throw preparationTimedOut();
     // The shared read just reauthorized this exact admission. No asynchronous
     // work intervenes before the Git owner's own grant/publication checks.
     try {
-      const committed = await this.options.git.commit({
+      const command: Parameters<CommitOperation>[0] = {
         workspaceId: source.admission.run.workspaceId,
         threadId: source.admission.run.threadId,
         runId: source.admission.run.id,
@@ -96,7 +114,10 @@ export class LocalTurnArtifactCommitService {
         paths,
         message: request.message,
         author: request.author,
-      });
+      };
+      const committed = await (deadlineNs === undefined
+        ? this.options.git.commit(command)
+        : this.options.git.commit(command, deadlineNs));
       // A grant change after an irreversible commit must not discard its actual
       // receipt. This adapter never manufactures a terminal event or retries Git.
       const result = CommitTurnArtifactResponseSchema.safeParse({
@@ -114,6 +135,26 @@ export class LocalTurnArtifactCommitService {
       throw transportFailure(error);
     }
   }
+
+  private readSource(turnId: CommitTurnArtifactRequest["turnId"], deadlineNs?: bigint) {
+    const original = this.options.reads.getTurnDiffArtifact({ turnId });
+    if (deadlineNs === undefined) return original;
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(preparationTimedOut()), savedCommitWaitMs(deadlineNs));
+    });
+    return Promise.race([original, timeout]).finally(() => clearTimeout(timer));
+  }
+}
+
+function preparationTimedOut(): AppServerOperationError {
+  return new AppServerOperationError(
+    503,
+    "server_unavailable",
+    "Saved artifact commit preparation exceeded its deadline",
+    "git_commit_preparation_timeout",
+    false,
+  );
 }
 
 function transportFailure(error: unknown): AppServerOperationError {

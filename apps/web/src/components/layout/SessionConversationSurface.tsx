@@ -24,14 +24,20 @@ export interface SessionConversationSurfaceContext {
   registerFileCreatedRefresh: (callback: (() => void) | null) => void;
 }
 
+export interface SessionSummaryContext {
+  savedSources: SavedChatSourcesProjection;
+  hasConversationActivity: boolean;
+}
+
 interface SessionConversationSurfaceProps {
   sessionId: string;
   runId?: string;
+  turnSignal?: string;
   mode?: RunMode;
   initialProductMode?: ProductMode;
   onInitialProductModeConsumed: (mode: ProductMode) => void;
   onServerProjectionAvailable?: () => void;
-  onSavedSourcesChange?: (projection: SavedChatSourcesProjection) => void;
+  onSummaryContextChange?: (context: SessionSummaryContext) => void;
   onRunIdChange?: (runId: string) => void;
   workspaceContext?: HostedSessionWorkspaceContext | null;
   isSessionPersistenceReady: boolean;
@@ -43,11 +49,12 @@ interface SessionConversationSurfaceProps {
 export function SessionConversationSurface({
   sessionId,
   runId,
+  turnSignal,
   mode,
   initialProductMode,
   onInitialProductModeConsumed,
   onServerProjectionAvailable,
-  onSavedSourcesChange,
+  onSummaryContextChange,
   onRunIdChange,
   workspaceContext,
   isSessionPersistenceReady,
@@ -82,6 +89,7 @@ export function SessionConversationSurface({
     isSessionPersistenceReady,
     onRunIdChange,
     workspaceContext,
+    turnSignal,
   );
   const savedSources = useMemo(
     () =>
@@ -103,19 +111,19 @@ export function SessionConversationSurface({
       chat.restoredUserMessageIds,
     ],
   );
+  const hasConversationActivity = chat.messages.length > 0 ||
+    chat.isLoading || chat.activeTurnProjection.isActive ||
+    chat.activeTurnProjection.isTransportPending;
   useEffect(() => {
-    onSavedSourcesChange?.(savedSources);
-  }, [onSavedSourcesChange, savedSources]);
+    onSummaryContextChange?.({ savedSources, hasConversationActivity });
+  }, [onSummaryContextChange, savedSources, hasConversationActivity]);
   const showWorkspace =
     isSessionPersistenceReady &&
     (hasQueuedIntent ||
-      chat.isLoading ||
-      chat.activeTurnProjection.isActive ||
-      chat.activeTurnProjection.isTransportPending ||
+      hasConversationActivity ||
       Boolean(chat.error) ||
       !chat.hasHydrated ||
-      chat.hydrationStatus !== "empty" ||
-      chat.messages.length > 0);
+      chat.hydrationStatus !== "empty");
 
   return children({
     chat,

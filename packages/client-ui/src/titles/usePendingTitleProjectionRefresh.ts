@@ -34,19 +34,27 @@ export function usePendingTitleProjectionRefresh<TProjection>({
 
   useEffect(() => {
     const pending: Array<readonly [string, number]> = JSON.parse(pendingKey);
+    const countKey = (id: string, version: number) => JSON.stringify([scopeKey, id, version]);
+    const tracked = new Set(pending.map(([id, version]) => countKey(id, version)));
+    for (const key of pollCounts.current.keys()) {
+      if (!tracked.has(key)) pollCounts.current.delete(key);
+    }
     if (!enabled || pending.length === 0) return;
     let cancelled = false;
+    let reading = false;
     let timeout: number | undefined;
     const current = () => !cancelled && latest.current.enabled &&
       latest.current.scopeKey === scopeKey && latest.current.readProjection === readProjection;
-    const countKey = (id: string, version: number) => JSON.stringify([scopeKey, id, version]);
     const schedule = () => {
+      if (document.hidden || !current()) return;
       timeout = window.setTimeout(() => void poll(), POLL_INTERVAL_MS);
     };
     const poll = async () => {
+      if (reading || document.hidden || !current()) return;
       const eligible = pending.filter(([id, version]) =>
         (pollCounts.current.get(countKey(id, version)) ?? 0) < MAX_POLLS);
-      if (!current() || eligible.length === 0) return;
+      if (eligible.length === 0) return;
+      reading = true;
       for (const [id, version] of eligible) {
         const key = countKey(id, version);
         pollCounts.current.set(key, (pollCounts.current.get(key) ?? 0) + 1);
@@ -55,7 +63,8 @@ export function usePendingTitleProjectionRefresh<TProjection>({
         const projection = await readProjection();
         if (!current()) return;
         onProjection(projection);
-        const next = new Map(getRecords(projection).map((record) => [record.id, record]));
+        const next = new Map<string, PendingTitleProjection>();
+        for (const record of getRecords(projection)) next.set(record.id, record);
         if (eligible.some(([id, version]) => {
           const record = next.get(id);
           return !record || (record.titleStatus === "pending" && (record.titleVersion ?? 0) === version);
@@ -64,11 +73,19 @@ export function usePendingTitleProjectionRefresh<TProjection>({
         if (!current()) return;
         onError?.(error);
         schedule();
+      } finally {
+        reading = false;
       }
     };
+    const visibilityChanged = () => {
+      window.clearTimeout(timeout);
+      if (!document.hidden) void poll();
+    };
+    document.addEventListener("visibilitychange", visibilityChanged);
     schedule();
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", visibilityChanged);
       if (timeout !== undefined) window.clearTimeout(timeout);
     };
   }, [enabled, scopeKey, pendingKey, readProjection, getRecords, onProjection, onError]);

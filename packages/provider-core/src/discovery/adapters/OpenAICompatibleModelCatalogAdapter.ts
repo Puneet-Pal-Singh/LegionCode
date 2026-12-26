@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { modelRelease } from "../modelRelease.js";
 import type { BYOKDiscoveredProviderModel } from "@repo/shared-types";
 import type { ProviderModelCatalogPort } from "../ProviderModelCatalogPort.js";
 import { normalizeReasoningEfforts } from "../normalizeReasoningEfforts.js";
@@ -16,6 +17,8 @@ const OpenAICompatibleModelsSchema = z.object({
   data: z.array(
     z.object({
       id: z.string().min(1),
+      created: z.unknown(),
+      created_at: z.unknown(),
       reasoning_efforts: z.array(z.string().min(1)).optional(),
       reasoningEfforts: z.array(z.string().min(1)).optional(),
       supported_reasoning_efforts: z.array(z.string().min(1)).optional(),
@@ -152,6 +155,7 @@ function toDiscoveredModel(
   );
   return {
     id: model.id,
+    releasedAt: modelRelease(model.created ?? model.created_at),
     name: model.id,
     providerId,
     ...(reasoningEfforts.length > 0

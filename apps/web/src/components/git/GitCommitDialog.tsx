@@ -1,6 +1,12 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef, type SetStateAction } from "react";
 import { Github, Sparkles, Upload } from "lucide-react";
-import { GitCommitDialogView, type CommitNextStep, type GitFlowSuccessState } from "@legioncode/client-ui";
+import {
+  GitCommitDialogView,
+  pullRequestDefaults,
+  readDevicePreferences,
+  type CommitNextStep,
+  type GitFlowSuccessState,
+} from "@legioncode/client-ui";
 import { useGitReview } from "./useGitReview";
 import { useAuth } from "../../contexts/AuthContext";
 import { useGitHub } from "../github/GitHubContextProvider";
@@ -10,15 +16,27 @@ import { saveSessionBranchPreference } from "../../lib/session-branch-preference
 import { createGitPullRequest } from "../../services/api/gitOperations";
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const DEFAULT_PR_BODY = ["## Summary", "-", "", "## Testing", "-"].join("\n");
 
 interface GitCommitDialogProps {
   isOpen: boolean;
   onClose: () => void;
 }
 
-
 export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
+  const { repo } = useGitHub();
+  return isOpen ? <OpenGitCommitDialog key={repo?.full_name} onClose={onClose} /> : null;
+}
+
+// Follow suggestions until the field has an explicit value, including a deliberate blank.
+function useSuggestedText(suggestion: string) {
+  const [edited, setEdited] = useState<string>();
+  const change = (value: SetStateAction<string>) => {
+    setEdited(previous => typeof value === "function" ? value(previous ?? suggestion) : value);
+  };
+  return [edited ?? suggestion, change] as const;
+}
+
+function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">) {
   const {
     status,
     stagedFiles,
@@ -48,9 +66,7 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
   const [useCustomAuthor, setUseCustomAuthor] = useState(false);
   const [authorName, setAuthorName] = useState("");
   const [authorEmail, setAuthorEmail] = useState("");
-  const [branchName, setBranchName] = useState("");
-  const [pullRequestTitle, setPullRequestTitle] = useState("");
-  const [pullRequestBody, setPullRequestBody] = useState(DEFAULT_PR_BODY);
+  const [preferences] = useState(readDevicePreferences);
   const [flowError, setFlowError] = useState<string | null>(null);
   const [flowSuccess, setFlowSuccess] = useState<GitFlowSuccessState | null>(
     null,
@@ -63,19 +79,15 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
   }, []);
 
   useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !submittingFlow) {
         onClose();
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+  }, [onClose, submittingFlow]);
 
   const totalChanges = status?.files.length ?? 0;
   const stagedCount = stagedFiles.size;
@@ -120,6 +132,13 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
       SIMPLE_EMAIL_PATTERN.test(authorEmail.trim()));
   const defaultBranch = repo?.default_branch?.trim() || "main";
   const currentBranch = status?.branch?.trim() || defaultBranch;
+  const fallbackMessage = resolveFlowMessage(commitMessage, totalChanges);
+  const defaults = pullRequestDefaults(preferences, fallbackMessage, "web");
+  const [branchName, setBranchName] = useSuggestedText(
+    buildSuggestedBranchName(currentBranch, defaultBranch, fallbackMessage, preferences.branchPrefix),
+  );
+  const [pullRequestTitle, setPullRequestTitle] = useSuggestedText(defaults.title);
+  const [pullRequestBody, setPullRequestBody] = useSuggestedText(defaults.body);
   const normalizedBranchName = branchName.trim();
   const requiresBranchInput = nextStep !== "commit";
   const requiresPullRequestInput = nextStep === "commit-and-pr";
@@ -128,45 +147,16 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
   const hasValidPullRequestInput =
     !requiresPullRequestInput ||
     (repo !== null && pullRequestTitle.trim().length > 0);
-  const canContinue =
-    !submittingFlow &&
-    (stagedCount > 0 ||
-      (includeUnstaged && unstagedCount > 0) ||
-      flowSuccess) &&
-    hasValidAuthorOverride &&
-    hasValidBranchInput &&
-    hasValidPullRequestInput;
+  const canContinue = !submittingFlow && (flowSuccess !== null || (
+    (stagedCount > 0 || (includeUnstaged && unstagedCount > 0)) &&
+    hasValidAuthorOverride && hasValidBranchInput && hasValidPullRequestInput
+  ));
 
   useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-
-    const fallbackMessage = resolveFlowMessage(
-      commitMessage,
-      status?.files.length ?? 0,
-    );
     setUseCustomAuthor(requiresAuthorInput);
     setAuthorName(suggestedAuthorName);
     setAuthorEmail(suggestedAuthorEmail);
-    setBranchName(
-      buildSuggestedBranchName(currentBranch, defaultBranch, fallbackMessage),
-    );
-    setPullRequestTitle(fallbackMessage);
-    setPullRequestBody(DEFAULT_PR_BODY);
-    setFlowError(null);
-    setFlowSuccess(null);
-    setSubmittingFlow(false);
-  }, [
-    commitMessage,
-    currentBranch,
-    defaultBranch,
-    isOpen,
-    requiresAuthorInput,
-    status?.files.length,
-    suggestedAuthorEmail,
-    suggestedAuthorName,
-  ]);
+  }, [requiresAuthorInput, suggestedAuthorEmail, suggestedAuthorName]);
 
   const stepOptions = useMemo(
     () => [
@@ -202,16 +192,22 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
     [defaultBranch, includeUnstaged, repo, unstagedCount, user],
   );
 
-  if (!isOpen) {
-    return null;
-  }
-
   const handleContinue = async () => {
     if (flowSuccess) {
       onClose();
       return;
     }
 
+    if (includeUnstaged && unstagedCount > 0 && readDevicePreferences().confirmUnstaged &&
+        !window.confirm("Stage all remaining changes and include them in this commit?")) return;
+
+    // A successful commit clears the editor before the push finishes.
+    // Preserve the exact branch and PR fields the user reviewed.
+    if (requiresBranchInput) setBranchName(branchName);
+    if (requiresPullRequestInput) {
+      setPullRequestTitle(pullRequestTitle);
+      setPullRequestBody(pullRequestBody);
+    }
     setFlowError(null);
     setFlowSuccess(null);
     setSubmittingFlow(true);
@@ -306,7 +302,8 @@ export function GitCommitDialog({ isOpen, onClose }: GitCommitDialogProps) {
 
   return (
     <GitCommitDialogView
-      onClose={onClose}
+      controlsDisabled={submittingFlow || flowSuccess !== null}
+      onClose={() => { if (!submittingFlow) onClose(); }}
       branchLabel={status?.branch || "No branch"}
       totalChanges={totalChanges}
       additions={additions}
@@ -363,13 +360,15 @@ function buildSuggestedBranchName(
   currentBranch: string,
   defaultBranch: string,
   message: string,
+  prefix: ReturnType<typeof readDevicePreferences>["branchPrefix"],
 ): string {
   if (currentBranch && currentBranch !== defaultBranch) {
     return currentBranch;
   }
 
   const slug = slugifyBranchSegment(message || "legioncode-update");
-  return `feat/${slug}`;
+  const suggestion = prefix === "none" ? slug : `${prefix}/${slug}`;
+  return suggestion === defaultBranch ? `${suggestion}-update` : suggestion;
 }
 
 function slugifyBranchSegment(value: string): string {

@@ -24,7 +24,7 @@ type LocalToolApprovalOptions = {
   readonly schema: { parse(value: unknown): Record<string, unknown> };
 };
 
-/** Explicit canonical approval remains mandatory for command execution. */
+/** Validate explicit decisions for the exact active request, including single-use integrations. */
 export async function assertLocalToolApproved(options: LocalToolApprovalOptions): Promise<void> {
   const { admission, input } = options;
   const { run } = admission;
@@ -61,7 +61,6 @@ export async function assertLocalToolApproved(options: LocalToolApprovalOptions)
   const matcherKey = await createGrantMatcherKey(
     input.toolCall.toolName,
     parsed,
-    run,
   );
   const metadata = request.payload.metadata;
   if (
@@ -107,22 +106,26 @@ export async function assertLocalToolApproved(options: LocalToolApprovalOptions)
   input.signal?.throwIfAborted();
 }
 
-/** File writes may reuse the same trusted policy owner selected by the kernel.
- * Commands never use this path. No approval record is synthesized or inferred.
- */
-export async function assertLocalFileToolAuthorized(
+/** Only workers which recheck the same policy at execution can reuse a grant. */
+export function supportsLocalToolAuthorization(toolId: string): boolean {
+  return ["write_file", "edit_file", "bash", "run_executable", "web_search"].includes(toolId);
+}
+
+/** Recheck the admitted mode with the same policy owner as dispatch. An
+ * existing approval request always requires its real decision receipt. */
+export async function assertLocalToolAuthorized(
   options: LocalToolApprovalOptions & { readonly toolAuthorization: ToolAuthorizationPort },
 ): Promise<void> {
   const { admission, input, schema } = options;
-  if (input.toolCall.toolName !== "write_file" && input.toolCall.toolName !== "edit_file") {
-    throw new Error("Automatic authorization is restricted to canonical file tools");
+  if (!supportsLocalToolAuthorization(input.toolCall.toolName)) {
+    throw new Error("This worker cannot recheck scoped authorization");
   }
   if (input.approval !== null) return assertLocalToolApproved(options);
   const { events, tool, parsed } = await readCanonicalLocalToolRequest(options, false);
   const attemptStarted = events[2];
   if (attemptStarted?.type !== "run_attempt.started" ||
     attemptStarted.payload.executionCapability !== admission.run.executionCapability) {
-    throw new Error("Canonical file tool execution capability changed");
+    throw new Error("Canonical tool execution capability changed");
   }
   const itemStarts = events.filter((event) => event.type === "item.started" && event.itemId === tool.itemId);
   const itemStart = itemStarts[0];
@@ -133,7 +136,7 @@ export async function assertLocalFileToolAuthorized(
         ["item.completed", "item.failed", "item.declined", "item.interrupted"].includes(event.type)) ||
       ("toolCallId" in event && event.toolCallId === input.toolCall.toolCallId &&
         ["tool_call.completed", "tool_call.failed", "tool_call.declined", "tool_call.interrupted"].includes(event.type)))) {
-    throw new Error("Canonical file tool request is no longer active");
+    throw new Error("Canonical tool request is no longer active");
   }
   const approvalItems = events.filter((event) =>
     event.type === "item.started" && event.payload.kind === "approval_request");
@@ -157,7 +160,7 @@ export async function assertLocalFileToolAuthorized(
     if (parents.length !== 1 || parent?.type !== "item.started" ||
       (requests !== null && requests.length !== 1) ||
       parent.payload.parentItemId === tool.itemId || event.itemId === tool.itemId) {
-      throw new Error("Canonical approval evidence cannot authorize an automatic file write");
+      throw new Error("Canonical approval evidence cannot authorize automatic execution");
     }
   }
   const toolCall = ToolCallItemContentSchema.parse({ ...input.toolCall, input: parsed });
@@ -168,7 +171,7 @@ export async function assertLocalFileToolAuthorized(
     authorization.toolCall.toolCallId !== toolCall.toolCallId ||
     authorization.toolCall.toolName !== toolCall.toolName ||
     JSON.stringify(schema.parse(authorization.toolCall.input)) !== JSON.stringify(parsed)) {
-    throw new Error("The canonical policy does not authorize this exact file tool request");
+    throw new Error("The canonical policy does not authorize this exact tool request");
   }
   input.signal?.throwIfAborted();
 }

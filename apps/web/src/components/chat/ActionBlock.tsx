@@ -1,4 +1,4 @@
-import { Loader2, CheckCircle2 } from "lucide-react";
+import { CheckCircle2 } from "lucide-react";
 import { cn } from "@legioncode/client-ui";
 
 interface ActionBlockProps {
@@ -24,7 +24,7 @@ export function ActionBlock({ tool, status, args }: ActionBlockProps) {
     )}>
       <div className="flex items-center justify-center w-6 h-6 rounded bg-zinc-800/50 shrink-0">
         {isRunning ? (
-          <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-400" />
+          <span role="status" className="size-2 rounded-full bg-sky-400"><span className="sr-only">Running</span></span>
         ) : (
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
         )}

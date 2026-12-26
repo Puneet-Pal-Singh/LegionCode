@@ -1,0 +1,65 @@
+:root[data-lc-theme="graphite"] {
+  --lc-color-background: #171719;
+  --lc-color-surface: #1c1c1f;
+  --lc-color-surface-elevated: #28282d;
+  --lc-color-border: #303035;
+  --lc-color-border-subtle: #39393f;
+  --lc-color-text-secondary: #b4b4be;
+  --lc-color-text-tertiary: #93939e;
+}
+
+:root[data-lc-theme="midnight"] {
+  --lc-color-background: #0c111c;
+  --lc-color-surface: #111927;
+  --lc-color-surface-elevated: #1c273a;
+  --lc-color-border: #253045;
+  --lc-color-border-subtle: #303e55;
+  --lc-color-text-secondary: #adb9ce;
+  --lc-color-text-tertiary: #8b99af;
+}
+
+:root[data-lc-code-font="menlo"] { --lc-code-face: Menlo, ui-monospace, monospace; }
+:root[data-lc-code-font="monaco"] { --lc-code-face: Monaco, ui-monospace, monospace; }
+:root[data-lc-code-font="consolas"] { --lc-code-face: Consolas, "Liberation Mono", monospace; }
+
+:root[data-lc-chat-width="focused"] { --lc-chat-width: 44rem; }
+:root[data-lc-chat-width="wide"] { --lc-chat-width: 72rem; }
+:root[data-lc-chat-width="full"] { --lc-chat-width: none; }
+.lc-chat-width { max-width: var(--lc-chat-width, 56rem); }
+.lc-markdown pre code {
+  font-family: var(--lc-code-face, var(--font-mono, monospace));
+  font-size: var(--lc-preferred-code-size, 0.85em);
+}
+[data-lc-wrap-code="true"] .lc-markdown pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+:root[data-lc-motion="reduce"] *,
+:root[data-lc-motion="reduce"] *::before,
+:root[data-lc-motion="reduce"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-lc-diff-colors="accessible"] {
+  --lc-diff-add-bg: #0e2743;
+  --lc-diff-delete-bg: #371f10;
+  --lc-diff-add-strong: #194775;
+  --lc-diff-delete-strong: #69350f;
+}
+[data-lc-diff-colors="accessible"] [data-lc-diff="added"] {
+  background-color: var(--lc-diff-add-bg);
+  border-left-color: #60a5fa;
+}
+[data-lc-diff-colors="accessible"] [data-lc-diff="deleted"] {
+  background-color: var(--lc-diff-delete-bg);
+  border-left-color: #fb923c;
+}
+[data-lc-diff-colors="accessible"] [data-lc-diff="added"] > :is(div, pre, span) { color: #bfdbfe; }
+[data-lc-diff-colors="accessible"] [data-lc-diff="deleted"] > :is(div, pre, span) { color: #fed7aa; }
+[data-lc-diff] > pre {
+  font-family: var(--lc-code-face, var(--font-mono, monospace));
+  font-size: var(--lc-preferred-code-size, inherit);
+}

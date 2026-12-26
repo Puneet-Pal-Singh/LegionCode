@@ -1,9 +1,10 @@
-import { RunIdSchema } from "@repo/platform-protocol";
+import { LocalWorkspaceGrantSchema, RunIdSchema } from "@repo/platform-protocol";
 
 import { listReviewRefs, readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
 import type { GitCommandExecutor } from "./executor.js";
 import { readGitRepositoryHead } from "./repository-head.js";
-import { listGitWorktrees } from "./worktrees.js";
+import { listGitWorktrees, createGitWorktree, removeGitWorktree } from "./worktrees.js";
+import { readGitRepositoryMetadataPaths } from "./repository-metadata.js";
 import { DEFAULT_GIT_COMMAND_TIMEOUT_MS } from "./executor.js";
 import { createGitCommandFailedError, GitServiceError } from "./errors.js";
 import {
@@ -47,6 +48,7 @@ import type {
   GitRepositoryProbeInput,
   GitRepositoryProbeResult,
   GitRepositoryHead,
+  GitRepositoryMetadataPaths,
   GitSnapshotDiffInput,
   GitSnapshotInput,
   GitSnapshotPatchInput,
@@ -57,6 +59,8 @@ import type {
   GitStatusResult,
   GitUntrackedFileDiffResult,
   GitUntrackedFileInput,
+  GitWorktreeCreateInput,
+  GitWorktreeRemoveInput,
   GitWorktreeListInput,
   GitWorktreeEntry,
   GitWorktreeExecutionOwner,
@@ -71,7 +75,6 @@ const GIT_DIFF_ARGS = [
   "diff",
   "--no-ext-diff",
   "--find-renames",
-  "--unified=999999",
 ] as const;
 const GIT_COMMIT_MESSAGE_PATTERN = /[\0\r\n]/u;
 const BRANCH_PATHSPEC_MISSING_PATTERN =
@@ -84,12 +87,37 @@ export class DefaultGitService {
     private readonly worktreeOwner?: GitWorktreeExecutionOwner,
   ) {}
 
+  createWorktree(input: GitWorktreeCreateInput): Promise<GitWorktreeEntry> {
+    return createGitWorktree(this.worktreeOwner, input);
+  }
+
+  removeWorktree(input: GitWorktreeRemoveInput): Promise<void> {
+    return removeGitWorktree(this.worktreeOwner, input);
+  }
+
   listWorktrees(input: GitWorktreeListInput): Promise<readonly GitWorktreeEntry[]> {
     return listGitWorktrees(this.worktreeOwner, input);
   }
 
   readRepositoryHead(input: GitStatusInput): Promise<GitRepositoryHead> {
     return readGitRepositoryHead(this.executor, input);
+  }
+
+  readRepositoryMetadataPaths(input: GitRepositoryProbeInput): Promise<GitRepositoryMetadataPaths> {
+    return readGitRepositoryMetadataPaths(this.executor, input);
+  }
+
+  /** Compare exact commits, never a moving branch or a replacement object. */
+  async containsCommit(workspace: GitReadFilesystemContext, head: string, base: string): Promise<boolean> {
+    if (![40, 64].includes(head.length) || base.length !== head.length ||
+        !GIT_OBJECT_ID_PATTERN.test(head) || !GIT_OBJECT_ID_PATTERN.test(base)) {
+      throw new GitServiceError("invalid_git_input", "Expected two full Git commit ids");
+    }
+    if (base === head) return true;
+    const args = ["--no-replace-objects", "merge-base", "--is-ancestor", base, head];
+    const result = await this.executeReadGit(workspace, args);
+    if (result.exitCode === 0 || result.exitCode === 1) return result.exitCode === 0;
+    throw createGitCommandFailedError(args, result.exitCode, getCommandErrorText(result));
   }
 
   async getStatus(input: GitReadStatusInput): Promise<GitStatusResult> {
@@ -132,7 +160,7 @@ export class DefaultGitService {
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths =
       input.paths.length > 0 ? validateExplicitRepoPaths(input.paths) : [];
-    const args: string[] = [...GIT_DIFF_ARGS];
+    const args: string[] = [...GIT_DIFF_ARGS, input.context === "compact" ? "--unified=3" : "--unified=999999"];
     if (input.baseCommit) {
       if (input.staged || !GIT_OBJECT_ID_PATTERN.test(input.baseCommit)) {
         throw new GitServiceError("malformed_status_output", "Invalid comparison commit");
@@ -281,6 +309,8 @@ export class DefaultGitService {
     return {
       repositoryRoot: repositoryRootResult.stdout.trim(),
       repositoryIdentity: remoteUrl ? normalizeRepoIdentity(remoteUrl) : null,
+      githubRepository: remoteUrl && configResult.stdout.split("\0").filter(Boolean).length === 1
+        ? githubRepositoryFromOrigin(remoteUrl) : null,
       branch: parsePorcelainV2Status(statusResult.stdout).branch.head,
       isDirty: parsePorcelainV2Status(statusResult.stdout).isDirty,
     };
@@ -897,6 +927,16 @@ function validateGitObjectId(value: string): string {
 
 function hasPatchContent(patch: string): boolean {
   return /\S/u.test(patch);
+}
+
+// The normalized identity below discards the scheme. Validate the original
+// transport first, rejecting file URLs, credentials, query strings and aliases.
+function githubRepositoryFromOrigin(remoteUrl: string): string | null {
+  const match = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/]+\/[^/]+?)\/?$/i.exec(remoteUrl);
+  if (!match?.[1]) return null;
+  const repository = match[1].replace(/\.git$/i, "");
+  const parsed = LocalWorkspaceGrantSchema.shape.githubRepository.safeParse(repository);
+  return parsed.success ? parsed.data ?? null : null;
 }
 
 function normalizeRepoIdentity(remoteUrl: string): string | null {

@@ -31,7 +31,10 @@ static inline xpc_object_t lc_host_decode(const unsigned char *body, size_t size
     size_t n = body[at++];
     if (at + n + 4 > size || !lc_host_key((const char *)body + at, n)) goto failed;
     char key[64]; memcpy(key, body + at, n); key[n] = 0; at += n;
-    if (!strcmp(key, "rootFd") || !strcmp(key, "fenceFd") || !strcmp(key, "namespaceFd") || xpc_dictionary_get_value(result, key)) goto failed;
+    if (!strcmp(key, "rootFd") || !strcmp(key, "fenceFd") || !strcmp(key, "namespaceFd") ||
+        !strcmp(key, "parentFd") || !strcmp(key, "sourceFd") || !strcmp(key, "workspaceFenceFd") ||
+        !strcmp(key, "workspaceNamespaceFd") || !strcmp(key, "commonDirectoryFd") ||
+        !strcmp(key, "commonFenceFd") || xpc_dictionary_get_value(result, key)) goto failed;
     uint32_t bytes = lc_host_read32(body + at); at += 4;
     if (bytes > LC_HOST_MAX_FRAME || at + bytes > size) goto failed;
     xpc_dictionary_set_data(result, key, body + at, bytes); at += bytes;

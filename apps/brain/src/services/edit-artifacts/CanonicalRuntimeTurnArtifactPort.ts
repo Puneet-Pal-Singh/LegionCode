@@ -17,6 +17,7 @@ import type { Env } from "../../types/ai";
 import {
   EditArtifactObjectStore,
   MAX_RUNTIME_TURN_ARTIFACT_BYTES,
+  runtimeTurnArtifactCheckoutScope,
 } from "./EditArtifactObjectStore";
 import { sha256Hex } from "./EditArtifactStorageBackend";
 
@@ -86,27 +87,7 @@ export class CanonicalRuntimeTurnArtifactPort implements RuntimeTurnArtifactPort
     this.checkoutGeneration = String(checkout.generation);
     // Keep the attempt's key fixed if checkout provenance drifts. Readback then
     // rejects the conflicting scope instead of admitting a second artifact.
-    this.checkoutScope = JSON.stringify([
-      scope.userId,
-      scope.workspaceId,
-      scope.sessionId,
-      scope.repoOwner,
-      scope.repoName,
-      scope.repoUrl,
-      authorizedCommitId,
-      checkout.checkoutId,
-      checkout.snapshotId,
-      checkout.secureSessionId,
-      checkout.leaseId,
-      checkout.sandboxId,
-      checkout.generation,
-      checkout.filesystemRoot,
-      checkout.gitDir,
-      checkout.indexFile,
-      checkout.workingBranch,
-      checkout.startTreeId,
-      checkout.createdAt,
-    ]);
+    this.checkoutScope = runtimeTurnArtifactCheckoutScope(scope, authorizedCommitId, checkout);
   }
 
   async putSnapshot(input: SnapshotInput): Promise<ArtifactMetadata> {

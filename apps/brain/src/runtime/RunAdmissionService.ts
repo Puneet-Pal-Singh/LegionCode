@@ -76,6 +76,11 @@ export class RunAdmissionService {
     await this.limiterClient.transferToRuntime(owned, claimId, correlationId);
   }
 
+  /** A retained review checkout still owns its physical capacity. */
+  async retainCheckout(runAttemptId: string, lease: RunAdmissionLease | undefined, claimId: string, correlationId: string): Promise<void> {
+    await this.limiterClient.retainCheckout(this.requireAttemptLease(runAttemptId, lease, correlationId), claimId, correlationId);
+  }
+
   /** Called after positive original cleanup; failures keep queue reconciliation gated. */
   async releaseAttempt(runAttemptId: string, lease: RunAdmissionLease | undefined, claimId: string, correlationId: string): Promise<void> {
     await this.limiterClient.release(this.requireAttemptLease(runAttemptId, lease, correlationId), correlationId, claimId);

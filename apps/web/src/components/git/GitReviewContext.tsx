@@ -324,6 +324,7 @@ export function GitReviewProvider({
     await refetch(true);
   }, [refetch]);
   const contextValue: GitReviewContextValue = {
+    readTurnFile: reviewSource.kind === "turn_diff" ? currentTurnDiff?.readTurnFile : undefined,
     status,
     gitAvailable,
     statusLoading,

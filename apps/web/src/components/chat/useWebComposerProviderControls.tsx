@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
+import { isProviderModelAvailable } from "@legioncode/client-ui";
 import type { ProviderId } from "@repo/shared-types";
 import {
   AXIS_PROVIDER_ID,
   canShowProviderInPrimaryUi,
 } from "@repo/shared-types";
 import { dispatchOpenSettingsDialog } from "../../lib/settings-dialog-events.js";
+import { isConnectedCredential } from "../../services/provider/ProviderStore.js";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import { findCredentialByProviderId } from "../../lib/provider-helpers.js";
-import { ProviderDialog, ModelPickerPopover } from "../provider/index.js";
+import { ModelPickerPopover } from "../provider/index.js";
 import { resolveWebProviderProductPolicy } from "../../lib/provider-product-policy";
 import { isProviderModelBootstrapLoading } from "../../lib/provider-model-bootstrap-loading.js";
 import { useSelectedProviderModelHydration } from "../agent/hooks/useSelectedProviderModelHydration.js";
@@ -30,39 +32,24 @@ export function useWebComposerProviderControls({
   isComposerActiveRun: boolean;
   isComposerAvailable?: boolean;
 }) {
-  const [showProviderDialog, setShowProviderDialog] = useState(false);
-  const [providerDialogInitialTab, setProviderDialogInitialTab] = useState<
-    "connected" | "available" | "preferences" | "session" | undefined
-  >(undefined);
-  const [providerDialogInitialView, setProviderDialogInitialView] = useState<
-    "default" | "manage-models"
-  >("default");
-  const [providerDialogVariant, setProviderDialogVariant] = useState<
-    "full" | "connect-only" | "manage-models-only"
-  >("full");
-  useEffect(() => {
-    if (isComposerAvailable) return;
-    const frame = requestAnimationFrame(() => {
-      setShowProviderDialog(false);
-      setProviderDialogInitialTab(undefined);
-      setProviderDialogInitialView("default");
-      setProviderDialogVariant("full");
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [isComposerAvailable]);
+  const [openRequest, requestPicker] = useState(0);
+  const store = useProviderStore(runId, sessionId);
+  const openProviderSettings = () => dispatchOpenSettingsDialog("connect");
+  const manageAgents = () => dispatchOpenSettingsDialog("agents");
+  const manageModels = () => dispatchOpenSettingsDialog("models");
   const {
     catalog,
-    credentials,
+    credentials: savedKeys,
     status,
     error: providerStoreError,
-    selectedProviderId,
-    selectedModelId,
+    selectedProviderId: storedProviderId,
+    selectedCredentialId,
+    selectedModelId: storedModelId,
     axisQuota,
     selectedModelView,
     lastResolvedConfig,
     providerModels,
     manageProviderModels,
-    providerModelsMetadata,
     providerModelsPage,
     visibleModelIds,
     loadingModelsForProviderId,
@@ -74,7 +61,12 @@ export function useWebComposerProviderControls({
     refreshProviderModels,
     setModelView,
     applySessionSelection,
-  } = useProviderStore(runId, sessionId);
+  } = store;
+  const credentials = useMemo(() => savedKeys.filter(isConnectedCredential), [savedKeys]);
+  const missingKey = Boolean(storedProviderId && selectedCredentialId && storedProviderId !== AXIS_PROVIDER_ID &&
+    !credentials.some(key => key.providerId === storedProviderId && key.credentialId === selectedCredentialId));
+  const selectedProviderId = missingKey ? null : storedProviderId;
+  const selectedModelId = missingKey ? null : storedModelId;
   const isModelPickerLoading = useMemo(
     () =>
       isProviderModelBootstrapLoading({
@@ -117,16 +109,34 @@ export function useWebComposerProviderControls({
     if (!selectedProviderId) {
       return;
     }
-    void ensureProviderModelsFresh(selectedProviderId);
+    void ensureProviderModelsFresh(selectedProviderId).catch(() => undefined);
   }, [ensureProviderModelsFresh, selectedProviderId]);
 
   return {
+    openProviderSettings,
+    loadingCloudProviders: status === "loading",
     hasProviderConnection: credentials.length > 0,
+    readyForSetup: status === "ready" && Boolean(selectedProviderId && selectedModelId && selectedModel &&
+      isProviderModelAvailable(selectedModel) && visibleModelIds[selectedProviderId]?.has(selectedModelId) !== false &&
+      credentials.some(key => key.providerId === selectedProviderId && key.credentialId === selectedCredentialId))
+      && !isModelPickerLoading && !isSelectedProviderModelHydrationPending,
+    composerCommands: isComposerAvailable && !isComposerActiveRun ? [
+      { name: "model", description: "Choose a model for this chat", run: () => requestPicker(n => n + 1) },
+    ] : [],
     renderModelPicker: (onModelSwitchWarning: () => void) =>
       isComposerAvailable ? (
         <ModelPickerPopover
+          key={store.credentialScopeKey}
+          openRequest={openRequest}
           catalog={catalog}
           credentials={credentials}
+          hasSavedProviders={savedKeys.length > 0}
+          onRefreshProviders={store.refreshProviders}
+          emptyProviderMessage={
+            status === "error" ? "Couldn’t load Cloud providers. Reopen the picker to retry."
+              : status === "idle" ? "Choose a Cloud project to load providers."
+              : "Connect a provider here, or choose Use in Cloud in Desktop’s provider settings."
+          }
           providerModels={providerModels}
           visibleModelIds={visibleModelIds}
           selectedProviderId={selectedProviderId}
@@ -141,37 +151,19 @@ export function useWebComposerProviderControls({
               : undefined
           }
           selectedModelView={selectedModelView}
-          selectedProviderMetadata={
-            selectedProviderId
-              ? (providerModelsMetadata[selectedProviderId] ?? null)
-              : null
-          }
-          hasMoreSelectedProviderModels={
-            selectedProviderId
-              ? (providerModelsPage[selectedProviderId]?.hasMore ?? false)
-              : false
-          }
-          isLoadingMoreSelectedProviderModels={
-            selectedProviderId !== null &&
-            loadingModelsForProviderId === selectedProviderId
-          }
-          isRefreshingSelectedProviderModels={
-            selectedProviderId !== null &&
-            refreshingModelsForProviderId === selectedProviderId
-          }
+          getProviderPage={id => ({
+            hasMore: providerModelsPage[id]?.hasMore,
+            busy: loadingModelsForProviderId === id || refreshingModelsForProviderId === id,
+          })}
           onSelectModel={async (providerId, modelId) => {
             // Model selection is scoped to the next turn. The current
             // run was already admitted with its own model and must not
             // be interrupted or rewritten when the picker changes.
-            const credential = findCredentialByProviderId(
-              credentials,
-              providerId,
-            );
+            const credential = credentials.find(item =>
+              item.providerId === providerId && item.credentialId === selectedCredentialId
+            ) ?? findCredentialByProviderId(credentials, providerId);
             if (!credential) {
-              setProviderDialogInitialTab("available");
-              setProviderDialogInitialView("default");
-              setProviderDialogVariant("connect-only");
-              setShowProviderDialog(true);
+              openProviderSettings();
               return "close";
             }
             if (hasMessages && !isComposerActiveRun) {
@@ -181,27 +173,25 @@ export function useWebComposerProviderControls({
               providerId,
               credentialId: credential.credentialId,
               modelId,
+              rememberForNewChats: true,
             });
           }}
           onSelectModelView={setModelView}
           onLoadMoreSelectedProviderModels={loadMoreProviderModels}
           onEnsureSelectedProviderModels={ensureProviderModelsFresh}
           onRefreshSelectedProviderModels={refreshProviderModels}
-          onConnectProvider={() => dispatchOpenSettingsDialog("connect")}
-          onManageAgents={() => dispatchOpenSettingsDialog("agents")}
-          onManageModels={() => {
-            setProviderDialogInitialTab("connected");
-            setProviderDialogInitialView("manage-models");
-            setProviderDialogVariant("manage-models-only");
-            setShowProviderDialog(true);
-          }}
+          onConnectProvider={openProviderSettings}
+          onManageAgents={manageAgents}
+          onManageModels={manageModels}
           isLoading={isModelPickerLoading}
           isHydratingVisibleModels={isSelectedProviderModelHydrationPending}
         />
       ) : null,
     providerNotice: (
       <>
-        {providerStoreError && (status === "error" || providerStoreError.startsWith("Your selected")) ? (
+        {missingKey && status === "ready" ? (
+          <div role="alert" className="mt-2 text-xs text-amber-200">The selected key is unavailable. Choose a connected provider and model.</div>
+        ) : providerStoreError && (status === "error" || providerStoreError.startsWith("Your selected")) ? (
           <div role="alert" className="mt-2 text-xs text-amber-200">
             {providerStoreError}
           </div>
@@ -219,20 +209,5 @@ export function useWebComposerProviderControls({
           Axis {axisQuota.used}/{axisQuota.limit}
         </span>
       ) : null,
-    providerDialog: (
-      <ProviderDialog
-        isOpen={showProviderDialog}
-        onClose={() => {
-          setShowProviderDialog(false);
-          setProviderDialogInitialTab(undefined);
-          setProviderDialogInitialView("default");
-          setProviderDialogVariant("full");
-        }}
-        mode="composer"
-        initialTab={providerDialogInitialTab}
-        initialView={providerDialogInitialView}
-        variant={providerDialogVariant}
-      />
-    ),
   };
 }

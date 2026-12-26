@@ -1,11 +1,14 @@
-import { readFile } from "node:fs/promises";
+import {
+  readJsonc,
+  sandboxCapacity,
+} from "../local-dev/local-wrangler-config.mjs";
 import { resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "../..");
 
-const brain = await readJsonc("apps/brain/wrangler.production.jsonc");
-const secureApi = await readJsonc(
-  "apps/secure-agent-api/wrangler.production.jsonc",
+const brain = readJsonc(resolve(root, "apps/brain/wrangler.production.jsonc"));
+const secureApi = readJsonc(
+  resolve(root, "apps/secure-agent-api/wrangler.production.jsonc"),
 );
 
 const admission = positiveInt(
@@ -21,8 +24,8 @@ const perWorkspace = positiveInt(
   "Brain ACTIVE_EXPENSIVE_RUNS_PER_WORKSPACE_MAX",
 );
 const physical = positiveInt(
-  secureApi.containers?.[0]?.max_instances,
-  "Secure API containers[0].max_instances",
+  sandboxCapacity(secureApi),
+  "Secure API native sandbox capacity (SANDBOX_MAX_INSTANCES)",
 );
 
 if (admission !== 3 || perUser !== 3 || perWorkspace !== 3) {
@@ -38,14 +41,8 @@ if (admission >= physical) {
 }
 
 console.log(
-  `Cloudflare capacity contract: admission=${admission}, per_user=${perUser}, per_workspace=${perWorkspace}, max_instances=${physical}`,
+  `Cloudflare capacity contract: admission=${admission}, per_user=${perUser}, per_workspace=${perWorkspace}, sandbox_capacity=${physical}`,
 );
-
-async function readJsonc(relativePath) {
-  const source = await readFile(resolve(root, relativePath), "utf8");
-  const withoutLineComments = source.replace(/^\s*\/\/.*$/gm, "");
-  return JSON.parse(withoutLineComments.replace(/,\s*([}\]])/g, "$1"));
-}
 
 function positiveInt(value, label) {
   const parsed = Number(value);

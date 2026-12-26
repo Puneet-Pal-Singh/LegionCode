@@ -39,6 +39,9 @@ export interface GitCommandExecutor {
 export {
   gitIndexTransactionArgs,
   gitCommandRunnerArgs,
+  gitReviewedPackRunnerArgs,
+  gitProtectedWorktreeSnapshotRunnerArgs,
+  gitProtectedWorktreeDiffRunnerArgs,
   gitCommandRunnerEnvironment,
   gitIndexTransactionHostSource,
   parseGitIndexTransactionResult,
@@ -48,5 +51,6 @@ export { gitCommandEnvironment } from "./host-git-process.js";
 export {
   executeNativeIndexTransaction,
   type NativeGitIndexSession,
+  type NativeGitRefEffect,
   type NativeGitTransactionPort,
 } from "./native-index-transaction.js";

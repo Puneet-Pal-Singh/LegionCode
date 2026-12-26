@@ -2,7 +2,7 @@ import { z } from "zod";
 import { TurnDiffPayloadSchema, type TurnDiffPayload } from "./artifacts.js";
 import { EventSequenceSchema, type EventSequence } from "./common.js";
 import { ApprovalDecisionSchema } from "./events.js";
-import { LifecycleEventSchema, LifecycleOperationBackendSchema, type LifecycleEvent } from "./lifecycle.js";
+import { ApprovalGrantScopeSchema, LifecycleEventSchema, LifecycleOperationBackendSchema, type LifecycleEvent } from "./lifecycle.js";
 import { ApprovalIdSchema, EventIdSchema, TurnIdSchema, UserIdSchema, WorkspaceIdSchema, RunIdSchema, ThreadIdSchema, RunAttemptIdSchema } from "./ids.js";
 
 const MAX_LIFECYCLE_REPLAY_LIMIT = 1_000;
@@ -58,6 +58,8 @@ export type ReadLifecycleEventChunkResponse = z.infer<typeof ReadLifecycleEventC
 export const ReplayLifecycleEventsRequestSchema = z.object({
   turnId: TurnIdSchema,
   afterSequence: EventSequenceSchema.nullable().optional(),
+  /** Hold only an empty live tail for a bounded server-side wait. */
+  waitForChange: z.literal(true).optional(),
   limit: z.number().int().min(1).max(MAX_LIFECYCLE_REPLAY_LIMIT).optional(),
   backend: LifecycleOperationBackendSchema.optional(),
 }).strict();
@@ -83,7 +85,7 @@ export interface ReplayLifecycleEventsResponse {
   readonly recovery?: NativeExecutionRecoveryProjection;
 }
 
-export const FollowLifecycleRequestSchema = ReplayLifecycleEventsRequestSchema.omit({ limit: true, backend: true })
+export const FollowLifecycleRequestSchema = ReplayLifecycleEventsRequestSchema.omit({ limit: true, backend: true, waitForChange: true })
   .extend({ replayLimit: z.number().int().min(1).max(MAX_LIFECYCLE_REPLAY_LIMIT).optional() })
   .strict();
 export type FollowLifecycleRequest = z.infer<typeof FollowLifecycleRequestSchema>;
@@ -92,7 +94,7 @@ export const SubmitLifecycleApprovalRequestSchema = z.object({
   turnId: TurnIdSchema,
   approvalId: ApprovalIdSchema,
   decision: ApprovalDecisionSchema,
-  grantScope: z.enum(["once", "matching_in_chat"]).optional(),
+  grantScope: ApprovalGrantScopeSchema.or(z.literal("once")).optional(),
   decidedBy: UserIdSchema.nullable(),
   reason: z.string().min(1).max(2_000).nullable(),
   backend: LifecycleOperationBackendSchema.optional(),

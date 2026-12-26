@@ -30,6 +30,7 @@ interface ChangesPanelProps {
   onToggleFiles?: () => void;
   filesRail?: ReactNode;
   showChangesRail?: boolean;
+  changesRailPlacement?: "left" | "right";
 }
 
 export function ChangesPanel({
@@ -47,6 +48,7 @@ export function ChangesPanel({
   onToggleFiles,
   filesRail,
   showChangesRail = true,
+  changesRailPlacement,
 }: ChangesPanelProps) {
   const viewState = useChangesPanelViewState();
   const review = useGitReview();
@@ -115,6 +117,7 @@ export function ChangesPanel({
     );
   }
 
+  const showFileList = files.length > 0;
   const changesList = (
     <ChangesList
       files={files}
@@ -144,9 +147,10 @@ export function ChangesPanel({
       className={className}
       mode={mode}
       layout={layout}
-      isChangesOpen={isChangesOpen}
+      isChangesOpen={isChangesOpen && showFileList}
       isFilesOpen={isFilesOpen}
       showChangesRail={showChangesRail}
+      changesRailPlacement={changesRailPlacement}
       canonicalTurn={review.reviewSource.kind === "turn_diff"}
       changesList={changesList}
       filesRail={filesRail}
@@ -162,7 +166,7 @@ export function ChangesPanel({
             allDiffsCollapsed={viewState.allDiffsCollapsed}
             onToggleAllDiffs={viewState.toggleAllDiffs}
             isChangesOpen={isChangesOpen}
-            onToggleChanges={onToggleChanges}
+            onToggleChanges={showFileList ? onToggleChanges : undefined}
             branch={branch}
             reviewCommentCount={reviewCommentCount}
             onReviewChanges={onReviewChanges}

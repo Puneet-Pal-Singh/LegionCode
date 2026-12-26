@@ -8,6 +8,7 @@ import {
 
 type Props = {
   catalog: CatalogModel[];
+  error?: string | null;
   prefs: LocalProfilePreferences;
   save(changes: Partial<LocalProfilePreferences>): void;
 };
@@ -15,13 +16,13 @@ function toggle(values: string[], id: string) {
   return values.includes(id) ? values.filter((v) => v !== id) : [...values, id];
 }
 
-export function LocalProfileModels({ catalog, prefs, save }: Props) {
+export function LocalProfileModels({ catalog, prefs, save, error }: Props) {
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState(false);
   const [custom, setCustom] = useState("");
   const models = preferredModels(catalog, prefs);
   const ids = models.map((model) => model.id);
-  const enabled = models.some((model) => !prefs.hidden.includes(model.id));
+  const enabled = models.filter((model) => !prefs.hidden.includes(model.id)).length;
   const matches = models.filter((m) =>
     (m.name + " " + m.id).toLowerCase().includes(query.trim().toLowerCase()),
   );
@@ -34,8 +35,9 @@ export function LocalProfileModels({ catalog, prefs, save }: Props) {
     save({ order });
   }
   return (
-    <section className="lp-section">
-      <h4>Models</h4>
+    <details className="lc-agent-disclosure">
+      <summary>Models <span>{error && !enabled ? "Unavailable" : `${enabled} enabled`}</span></summary>
+      {error && <p role="alert" className="lp-feedback">{error}</p>}
       <p className="lp-description">
         Choose which models appear in the composer on this computer.
       </p>
@@ -156,6 +158,6 @@ export function LocalProfileModels({ catalog, prefs, save }: Props) {
           </p>
         )}
       </div>
-    </section>
+    </details>
   );
 }

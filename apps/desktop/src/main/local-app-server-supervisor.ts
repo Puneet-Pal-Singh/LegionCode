@@ -1,8 +1,12 @@
+import { type PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
+import type { DesktopBrowserHost } from "./desktop-browser-host";
+import { createMcpHost } from "./mcp/runtime";
+import type { ServerStore } from "./mcp/store";
 import { LocalHooksResultSchema, type LocalHooksStoreCommand } from "../shared/local-hooks";
 import { EntireStatusSchema, type EntireCommand, type EntireStatus } from "../shared/entire-connector";
 import type { LocalWorkspaceReadFileParams } from "@legioncode/app-server/protocol";
 import { ResolveWorkspaceFileSchema, WorkspaceFileTargetSchema } from "./local-workspace-file-target";
-import type { TerminalOpen } from "../shared/desktop-terminal";
+import type { TerminalLaunch } from "./terminal-profile";
 import type { MessagePortMain } from "electron";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -12,6 +16,8 @@ import {
   LOCAL_APP_SERVER_UNAVAILABLE_CAPABILITIES,
   type AppServerEnvironmentSnapshot,
 } from "@repo/platform-protocol";
+import { LOCAL_SAVED_COMMIT_DELIVERY_MS } from "@legioncode/app-server/local-artifact-commit-composition";
+import type { LocalWorktreeSourceRequest, LocalWorktreeSourceReply } from "@legioncode/app-server/local-process";
 import {
   AppServerRequestSchema,
   assertLocalAppServerRequestBudget,
@@ -68,6 +74,9 @@ export interface RuntimeCredentialReferencePort {
 }
 
 const STARTUP_TIMEOUT_MS = 5_000;
+// The server races delivery against its own earlier deadline. Loopback transit,
+// serialization and response reading get their own bounded margin.
+const SAVED_COMMIT_HTTP_TIMEOUT_MS = LOCAL_SAVED_COMMIT_DELIVERY_MS + 15_000;
 const LIVENESS_CHECK_MS = 250;
 type SupervisedEnvironment = DesktopEnvironmentConfig & {
   connection: DesktopEnvironmentConnection | null;
@@ -81,9 +90,13 @@ export class LocalAppServerSupervisor {
       signal?: AbortSignal,
     ) => Promise<RuntimeCredentialLease | null>,
     private readonly runtimeCredentialReferences?: RuntimeCredentialReferencePort,
+    private readonly mcp?: ServerStore,
+    private readonly browser?: DesktopBrowserHost,
+    private readonly pullRequests?: PullRequestPort,
   ) {}
 
   // Timed-out deliveries still occupy a slot until their resolver settles.
+  private mcpHost?: ReturnType<typeof createMcpHost>;
   private readonly credentialLookups = new Set<CredentialLookup>();
   private readonly credentialRequests = new Map<string, CredentialRequestOwner>();
 
@@ -127,6 +140,7 @@ export class LocalAppServerSupervisor {
     }
     const capturedHostConfig = hostConfig ? Object.freeze({
       protectedHostRoots: Object.freeze([...hostConfig.protectedHostRoots]),
+      reservedStorageRoots: Object.freeze([...(hostConfig.reservedStorageRoots ?? [])]),
       nativeWriterFenceDirectory: hostConfig.nativeWriterFenceDirectory,
       nativeFilesystemHelperPath: hostConfig.nativeFilesystemHelperPath,
       nativeProcessHelperPath: hostConfig.nativeProcessHelperPath,
@@ -160,7 +174,11 @@ export class LocalAppServerSupervisor {
       () => this.checkChildLiveness(child),
       LIVENESS_CHECK_MS,
     );
+    const host = this.mcp ? createMcpHost(this.mcp, message => child.postMessage(message), this.browser, this.pullRequests) : undefined;
+    this.mcpHost = host;
+    child.once("exit", () => host?.close());
     child.on("message", (message) => {
+      if (this.child === child && generation === this.generation && host?.handle(message)) return;
       const cancel = RuntimeCredentialCancelSchema.safeParse(message);
       if (cancel.success) {
         this.cancelCredentialRequest(child, generation, cancel.data);
@@ -182,6 +200,7 @@ export class LocalAppServerSupervisor {
         serverVersion,
         storageDirectory,
         protectedHostRoots: this.hostConfig?.protectedHostRoots,
+        reservedStorageRoots: this.hostConfig?.reservedStorageRoots,
         nativeWriterFenceDirectory: this.hostConfig?.nativeWriterFenceDirectory,
         nativeFilesystemHelperPath: this.hostConfig?.nativeFilesystemHelperPath,
         nativeProcessHelperPath: this.hostConfig?.nativeProcessHelperPath,
@@ -204,6 +223,7 @@ export class LocalAppServerSupervisor {
     this.generation += 1;
     const stoppedGeneration = this.generation;
     this.stopping = true;
+    this.mcpHost?.close();
     this.clearCredentialRequests();
     this.clearStartupTimer();
     this.clearLivenessTimer();
@@ -270,7 +290,7 @@ export class LocalAppServerSupervisor {
     return response;
   }
 
-  connectTerminal(request: TerminalOpen, port: MessagePortMain): void {
+  connectTerminal(request: TerminalLaunch, port: MessagePortMain): void {
     if (!this.child || !this.transport || this.stopping) throw new Error("The local workspace is unavailable");
     this.child.postMessage(request, [port]);
   }
@@ -343,6 +363,72 @@ export class LocalAppServerSupervisor {
       });
     } finally {
       clearTimeout(timer);
+      port1.close();
+    }
+  }
+
+  /** Only trusted Main uses this private port. Utility retains its actual FD. */
+  worktreeSourceGeneration(): number | null {
+    return this.child && this.child === this.handshakeChild && this.transport && !this.stopping && this.hostConfig?.nativeHostBroker
+      ? this.generation : null;
+  }
+
+  async worktreeSource(request: LocalWorktreeSourceRequest, signal: AbortSignal,
+    onSourceBound?: () => void): Promise<LocalWorktreeSourceReply> {
+    const child = this.child;
+    const generation = this.generation;
+    const broker = this.hostConfig?.nativeHostBroker;
+    if (!child || child !== this.handshakeChild || !this.transport || this.stopping || (!broker && request.mode !== "create"))
+      return { status: "unavailable", outcomeUnknown: false };
+    const { LocalWorktreeSourceRequestSchema, LocalWorktreeSourceReplySchema, LocalWorktreeSourceBoundSchema } =
+      await import("@legioncode/app-server/local-process");
+    const command = LocalWorktreeSourceRequestSchema.parse(request);
+    if (child !== this.child || generation !== this.generation || (command.mode !== "create" && generation !== this.worktreeSourceGeneration()) ||
+        (command.mode === "observe" && command.brokerGeneration !== broker?.generation))
+      return { status: "unavailable", outcomeUnknown: false };
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(command.mode === "create" ? 55_000 : 10_000)]);
+    deadline.throwIfAborted();
+    const { port1, port2 } = new MessageChannelMain();
+    let onAbort: (() => void) | undefined;
+    let sourceBound = false;
+    let terminal = false;
+    try {
+      return await new Promise<LocalWorktreeSourceReply>((resolve) => {
+        const finish = (reply: LocalWorktreeSourceReply) => { terminal = true; resolve(reply); };
+        const unknown = () => finish({ status: "unavailable", outcomeUnknown: true });
+        onAbort = unknown;
+        deadline.addEventListener("abort", unknown, { once: true });
+        port1.once("close", unknown);
+        port1.on("message", ({ data }) => {
+          if (terminal) return;
+          if (deadline.aborted || child !== this.child || generation !== this.generation || this.stopping)
+            return unknown();
+          if (LocalWorktreeSourceBoundSchema.safeParse(data).success) {
+            if (sourceBound || command.mode !== "observe" || !onSourceBound) return unknown();
+            sourceBound = true;
+            try { onSourceBound(); } catch { unknown(); }
+            return;
+          }
+          const response = LocalWorktreeSourceReplySchema.safeParse(data);
+          if (!response.success) return unknown();
+          if (response.data.status === "created" && command.mode !== "create") return unknown();
+          if (response.data.status === "described") {
+            const { source } = response.data;
+            if (command.mode !== "describe" || source.workspaceId !== command.workspaceId ||
+                source.grantedAt !== command.grantedAt || source.brokerGeneration !== broker?.generation) return unknown();
+          } else if (response.data.status === "observed" && (command.mode !== "observe" || !sourceBound)) return unknown();
+          finish(response.data);
+        });
+        try {
+          port1.start();
+          child.postMessage(command, [port2]);
+        } catch {
+          port2.close();
+          unknown();
+        }
+      });
+    } finally {
+      if (onAbort) deadline.removeEventListener("abort", onAbort);
       port1.close();
     }
   }
@@ -558,12 +644,13 @@ export class LocalAppServerSupervisor {
       return;
     }
 
-    const transport = createAppServerHttpTransport({
+    const httpOptions = {
       acceptThreadInputConflict: true,
       baseUrl,
       credential,
       requestHeaders: this.requestHeaders,
-    });
+    };
+    const transport = createAppServerHttpTransport(httpOptions);
     const client = createAppServerClient({
       clientId: "legioncode-desktop",
       clientVersion: serverVersion,
@@ -583,8 +670,16 @@ export class LocalAppServerSupervisor {
         unavailableCapabilities: handshake.unavailableCapabilities,
         reason: null,
       });
+      const savedCommitTransport = createAppServerHttpTransport({
+        ...httpOptions,
+        timeoutMs: SAVED_COMMIT_HTTP_TIMEOUT_MS,
+      });
       this.clearStartupTimer();
-      this.transport = transport;
+      this.transport = {
+        request: (request) => (request.method === "git/commitTurnArtifact"
+          ? savedCommitTransport
+          : transport).request(request),
+      };
       this.update({ ...snapshot, connection: { baseUrl, credential } });
     } catch (error) {
       if (child !== this.child || generation !== this.generation || !this.startupTimer) return;

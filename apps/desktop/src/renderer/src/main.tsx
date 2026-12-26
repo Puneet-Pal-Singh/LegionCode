@@ -1,8 +1,8 @@
-import { ClientErrorBoundary } from "@legioncode/client-ui";
+import { ClientErrorBoundary, DeviceAppearance } from "@legioncode/client-ui";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { DesktopHost } from "./DesktopHost";
-import "./styles.css";
+import { DesktopZoomControls } from "./DesktopZoomControls";
 
 const root = document.getElementById("root");
 if (!root) {
@@ -12,7 +12,10 @@ if (!root) {
 createRoot(root).render(
   <StrictMode>
     <ClientErrorBoundary>
-      <DesktopHost />
+      <DeviceAppearance>
+        <DesktopHost />
+        <DesktopZoomControls />
+      </DeviceAppearance>
     </ClientErrorBoundary>
   </StrictMode>,
 );

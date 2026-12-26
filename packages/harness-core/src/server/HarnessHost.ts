@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { HarnessSession } from "@repo/worker-protocol";
+import { isDeepStrictEqual } from "node:util";
+import { HarnessSessionSchema, type HarnessSession } from "@repo/worker-protocol";
 import { HarnessHostError } from "./errors.js";
 import type {
   ProcessLaunch,
@@ -126,6 +127,10 @@ export async function createHarnessHost(input: {
     Promise<ProcessGroupSettlement>
   >();
   const launches = new Set<Promise<SupervisedProcess>>();
+  let protectedSettlement: {
+    readonly request: Parameters<SettleProtectedProcess>[0];
+    readonly result: ReturnType<SettleProtectedProcess>;
+  } | undefined;
   let fenced = false;
   let launchOutcomeUnknown = false;
   const inspectionFailed = (): ProcessGroupSettlement => ({
@@ -219,7 +224,8 @@ export async function createHarnessHost(input: {
       return fenced;
     },
     launch: (request: HarnessProcessRequest) => {
-      if (fenced) return Promise.reject(new HarnessHostError("stale_session"));
+      if (fenced || protectedSettlement)
+        return Promise.reject(new HarnessHostError("stale_session"));
       const launchRequest = {
         executable: request.executable,
         args: [...request.args],
@@ -296,7 +302,30 @@ export async function createHarnessHost(input: {
           request.session.processGeneration !== processGeneration
         )
           throw new HarnessHostError("stale_session");
-        return settleProtectedProcess(request);
+        const captured = { ...request, session: HarnessSessionSchema.parse(request.session) };
+        if (protectedSettlement) {
+          const previous = protectedSettlement.request;
+          if (
+            previous.process !== captured.process ||
+            previous.signal !== captured.signal ||
+            previous.stopSignal !== captured.stopSignal ||
+            previous.leaseId !== captured.leaseId ||
+            previous.nativeTurnId !== captured.nativeTurnId ||
+            previous.interrupted !== captured.interrupted ||
+            !isDeepStrictEqual(previous.session, captured.session)
+          )
+            throw new HarnessHostError("stale_session");
+          return protectedSettlement.result;
+        }
+        // Close the launch gate before the policy measures the scope. Existing
+        // observation and Stop still belong to the original process owner.
+        if (launches.size || launchOutcomeUnknown) return Promise.resolve(null);
+        const result = Promise.resolve().then(() => {
+          captured.signal.throwIfAborted();
+          return settleProtectedProcess(captured);
+        });
+        protectedSettlement = { request: captured, result };
+        return result;
       },
     }),
     terminateProcesses: terminate,

@@ -1,7 +1,6 @@
 import { PhotonImage, resize, SamplingFilter } from "@cf-wasm/photon";
-import { imageSize } from "image-size";
 import type { ChatMediaImageType } from "@repo/shared-types";
-import { ChatImageValidationError } from "./validation.js";
+import { ChatImageValidationError, validateImageDimensions } from "./validation.js";
 import type { ChatImageSettings } from "./settings.js";
 
 export interface NormalizedImage {
@@ -17,12 +16,7 @@ export function normalizeChatImage(
 ): NormalizedImage {
   // Read dimensions without allocating pixels. A small compressed file can
   // otherwise exhaust the Worker before the full decoder can reject it.
-  const dimensions = readDimensions(bytes, mediaType);
-  if (dimensions.width * dimensions.height > settings.maxDecodedPixels) {
-    throw invalidImage(
-      "Image dimensions exceed the safe decoding limit. Upload a smaller image.",
-    );
-  }
+  const dimensions = validateImageDimensions(bytes, mediaType, settings.maxDecodedPixels);
   let decoded: PhotonImage;
   try {
     decoded = PhotonImage.new_from_byteslice(bytes);
@@ -85,25 +79,6 @@ export function normalizeChatImage(
     );
   } finally {
     decoded.free();
-  }
-}
-
-function readDimensions(bytes: Uint8Array, mediaType: ChatMediaImageType) {
-  try {
-    const dimensions = imageSize(bytes);
-    const expectedType =
-      mediaType === "image/jpeg" ? "jpg" : mediaType.slice(6);
-    if (
-      dimensions.type !== expectedType ||
-      !dimensions.width ||
-      !dimensions.height
-    )
-      throw new Error("Invalid dimensions");
-    return dimensions;
-  } catch {
-    throw invalidImage(
-      "Image content is invalid or does not match its declared MIME type.",
-    );
   }
 }
 

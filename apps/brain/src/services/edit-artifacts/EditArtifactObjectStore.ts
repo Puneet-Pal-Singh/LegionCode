@@ -5,6 +5,7 @@ import {
 import {
   ArtifactIdSchema,
   type ArtifactPayloadRef,
+  type TaskCheckout,
 } from "@repo/platform-protocol";
 import { sha256Hex } from "./EditArtifactStorageBackend";
 import type { R2Bucket } from "@cloudflare/workers-types";
@@ -16,6 +17,35 @@ export const MAX_RUNTIME_TURN_ARTIFACT_BYTES = 5_000_000;
 
 export function runtimeTurnArtifactKey(artifactId: string): string {
   return `${RUNTIME_TURN_KEY_PREFIX}${ArtifactIdSchema.parse(artifactId)}.json`;
+}
+
+/** Byte-for-byte identity shared by the immutable writer and publication verifier. */
+export function runtimeTurnArtifactCheckoutScope(
+  scope: { userId: string; workspaceId: string; sessionId: string; repoOwner: string; repoName: string; repoUrl: string },
+  authorizedCommitId: string,
+  checkout: TaskCheckout,
+): string {
+  return JSON.stringify([
+    scope.userId,
+    scope.workspaceId,
+    scope.sessionId,
+    scope.repoOwner,
+    scope.repoName,
+    scope.repoUrl,
+    authorizedCommitId,
+    checkout.checkoutId,
+    checkout.snapshotId,
+    checkout.secureSessionId,
+    checkout.leaseId,
+    checkout.sandboxId,
+    checkout.generation,
+    checkout.filesystemRoot,
+    checkout.gitDir,
+    checkout.indexFile,
+    checkout.workingBranch,
+    checkout.startTreeId,
+    checkout.createdAt,
+  ]);
 }
 
 export interface StoredEditArtifactPatch {

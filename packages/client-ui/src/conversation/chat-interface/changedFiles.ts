@@ -75,6 +75,7 @@ export function resolveTerminalChangedFilesSummary(input: {
   terminalViewModel: LifecycleTerminalViewModel;
   files: FileStatus[];
   turnDiff: TurnDiffPayload | null;
+  loadCanonicalFileDiff?: (file: FileStatus) => Promise<DiffContent>;
   loadArtifactFileDiff: (
     artifactId: string,
     file: FileStatus,
@@ -103,7 +104,7 @@ export function resolveTerminalChangedFilesSummary(input: {
 
   return {
     files: input.files,
-    loadFileDiff: (file) => loadTurnDiffFile(input, file),
+    loadFileDiff: input.loadCanonicalFileDiff ?? ((file) => loadTurnDiffFile(input, file)),
     onReviewOpen: input.onReviewOpen,
   };
 }
@@ -130,23 +131,21 @@ export function collectChangedFilesSinceBaseline(
     return cloneFileStatuses(files);
   }
 
-  const baselineByPath = new Map(
-    baselineFiles.map((file) => [file.path, fileStatusSignature(file)]),
-  );
-  return files
-    .filter(
-      (file) => baselineByPath.get(file.path) !== fileStatusSignature(file),
-    )
-    .map((file) => ({ ...file }));
+  const baselineByPath = new Map<string, FileStatus>();
+  for (const file of baselineFiles) baselineByPath.set(file.path, file);
+  const changed: FileStatus[] = [];
+  for (const file of files) {
+    const previous = baselineByPath.get(file.path);
+    if (!previous || !sameStatus(file, previous)) changed.push({ ...file });
+  }
+  return changed;
 }
 
-function fileStatusSignature(file: FileStatus): string {
-  return [
-    file.status,
-    file.additions,
-    file.deletions,
-    file.isStaged ? "staged" : "unstaged",
-  ].join(":");
+function sameStatus(left: FileStatus, right: FileStatus): boolean {
+  return left.status === right.status &&
+    left.additions === right.additions &&
+    left.deletions === right.deletions &&
+    left.isStaged === right.isStaged;
 }
 
 export function areFileStatusListsEqual(
@@ -162,7 +161,7 @@ export function areFileStatusListsEqual(
     return (
       rightFile !== undefined &&
       file.path === rightFile.path &&
-      fileStatusSignature(file) === fileStatusSignature(rightFile)
+      sameStatus(file, rightFile)
     );
   });
 }

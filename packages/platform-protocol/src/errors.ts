@@ -24,9 +24,22 @@ export const ProtocolErrorCodeSchema = z.enum([
   "policy_denied",
   "approval_required",
   "illegal_lifecycle_transition",
+  "model_output_limit_exceeded",
+  "model_step_limit_exceeded",
+  "tool_loop_limit_exceeded",
+  "cost_limit_exceeded",
   "internal_error",
 ]);
 export type ProtocolErrorCode = z.infer<typeof ProtocolErrorCodeSchema>;
+
+export function isExecutionLimitCode(code: string): code is
+  | "model_output_limit_exceeded"
+  | "model_step_limit_exceeded"
+  | "tool_loop_limit_exceeded"
+  | "cost_limit_exceeded" {
+  return code === "model_output_limit_exceeded" || code === "model_step_limit_exceeded" ||
+    code === "tool_loop_limit_exceeded" || code === "cost_limit_exceeded";
+}
 
 export const ProtocolErrorSchema = z
   .object({
@@ -62,6 +75,10 @@ const PUBLIC_ERROR_MESSAGES = {
   policy_denied: "The operation was denied by policy. Do not repeat it or bypass the permission policy. Continue with permitted work.",
   approval_required: "Approval is required for this operation.",
   illegal_lifecycle_transition: "The operation conflicts with the current lifecycle state.",
+  model_output_limit_exceeded: "The model reached its output limit. Review completed work before requesting the remaining output.",
+  model_step_limit_exceeded: "The model step limit was reached. Review completed work and continue only the remaining steps.",
+  tool_loop_limit_exceeded: "The tool call limit was reached. Review completed work and continue only the remaining steps.",
+  cost_limit_exceeded: "The cost limit was reached. Check the budget and review completed work before continuing.",
   internal_error: "The request could not be completed.",
 } satisfies Record<ProtocolErrorCode, string>;
 
@@ -71,8 +88,71 @@ const PublicClassificationSchema = z.object({
 });
 const PublicErrorDetailsSchema = z.object({
   providerStatusCode: z.number().int().min(100).max(599).optional(),
-  reason: z.literal("observation_integrity_lost").optional(),
+  reason: z.enum(["steering_received", "observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale", "github_repository_access_required",
+    "provider_cooldown", "provider_quota", "provider_connection", "provider_payload_too_large", "provider_context_limit",
+    "provider_timeout", "provider_invalid_response", "provider_stream_interrupted", "provider_after_tools"]).optional(),
 });
+
+// Never relay arbitrary stderr, host paths or command strings through public
+// errors. Only closed classifications and bounded process facts survive replay.
+const CommandDetails = z.object({
+  reason: z.enum(["github_pr_unconfirmed", "git_output_too_large", "git_read_failed", "executable_missing",
+    "executable_unavailable", "command_setup_failed", "command_cleanup_failed",
+    "no_matches", "subprocess_unavailable", "command_exited", "command_signalled",
+    "command_deadline"]).optional(),
+  exitCode: z.number().int().min(0).max(255).nullable().optional(),
+  signal: z.string().regex(/^(?:SIG(?:HUP|INT|QUIT|ILL|TRAP|ABRT|BUS|FPE|KILL|USR1|SEGV|USR2|PIPE|ALRM|TERM|CHLD|CONT|STOP|TSTP|TTIN|TTOU|URG|XCPU|XFSZ|VTALRM|PROF|WINCH|IO|SYS|EMT|INFO)|[1-9]|[1-5]\d|6[0-4])$/).nullable().optional(),
+  timedOut: z.boolean().optional(),
+  truncated: z.boolean().optional(),
+  stdoutBytes: z.number().int().nonnegative().safe().optional(),
+  stderrBytes: z.number().int().nonnegative().safe().optional(),
+});
+
+function commandFailureMessage(details: NonNullable<ProtocolError["details"]>): string {
+  switch (details.reason) {
+    case "git_output_too_large": return "Git output exceeded the read limit. Request git_diff for a single changed path or read smaller file ranges.";
+    case "github_pr_unconfirmed": return "GitHub did not confirm the pull request action. Check repository access, branch rules and the current PR head before retrying.";
+    case "git_read_failed": return "Git could not complete this read. Check the workspace and requested path.";
+    case "executable_missing": return "Executable not found. Check its absolute path with /usr/bin/which.";
+    case "executable_unavailable": return "The selected path is inaccessible or not executable.";
+    case "command_setup_failed": return "The command could not start. Verify the working directory and runtime setup.";
+    case "command_cleanup_failed": return "The command stopped but its temporary files could not be cleaned up. Check saved changes before continuing.";
+    case "no_matches": return "The search returned no matches (exit code 1).";
+    case "subprocess_unavailable": return "This executable attempted to launch a subprocess. Use a command backend with process-tree support.";
+  }
+  if (details.signal) return `The command stopped with signal ${details.signal}.`;
+  if (typeof details.exitCode === "number") return `The command exited with status ${details.exitCode}.`;
+  return PUBLIC_ERROR_MESSAGES.command_failed;
+}
+
+function providerFailureMessage(details: NonNullable<ProtocolError["details"]>): string {
+  if (details.providerStatusCode === 401 || details.providerStatusCode === 403)
+    return "The provider denied access. Check your provider connection and model permissions before continuing.";
+  switch (details.reason) {
+    case "provider_cooldown":
+      return typeof details.retryAtMs === "number"
+        ? `The provider asked us to wait. Review completed work and resume after ${new Date(Math.ceil(details.retryAtMs / 1000) * 1000).toUTCString()}.`
+        : "The provider asked us to wait. Review completed work before continuing later.";
+    case "provider_quota":
+      return "The provider quota is exhausted. Check billing or available credits before continuing.";
+    case "provider_connection":
+      return "Could not reach the model provider. Check your connection and review saved edits before continuing.";
+    case "provider_payload_too_large":
+      return "The request exceeds the provider’s size limit. Reduce large attachments or send less data.";
+    case "provider_context_limit":
+      return "The request exceeds the model’s context window. Shorten the conversation or choose a larger context window.";
+    case "provider_timeout":
+      return "The model request timed out. Review any saved edits before continuing.";
+    case "provider_invalid_response":
+      return "The model returned an invalid response. Check saved edits before requesting the remaining work.";
+    case "provider_stream_interrupted":
+      return "The model response stopped before completion. Check saved edits before continuing.";
+    case "provider_after_tools":
+      return "The model request failed after tool activity. Review completed steps before continuing.";
+    default:
+      return PUBLIC_ERROR_MESSAGES.provider_unavailable;
+  }
+}
 
 /** Public error text is a contract, never a redacted upstream diagnostic.
  * The caller may supply its own correlation ID; an upstream ID is never adopted.
@@ -94,7 +174,7 @@ export function toPublicProtocolError(
       retryable: readErrorData(input, "retryable"),
     });
     const code = classification.success ? classification.data.code : fallback.code;
-    const retryable = classification.success
+    const retryable = isExecutionLimitCode(code) ? false : classification.success
       ? classification.data.retryable ?? fallback.retryable
       : fallback.retryable;
     const upstreamDetails = readErrorData(input, "details");
@@ -108,10 +188,34 @@ export function toPublicProtocolError(
         publicDetails.providerStatusCode = details.data.providerStatusCode;
       if (details.data.reason !== undefined)
         publicDetails.reason = details.data.reason;
+      if (details.data.reason === "provider_cooldown" && (code === "provider_unavailable" || code === "rate_limited")) {
+        const retryAtMs = readErrorData(upstreamDetails, "retryAtMs");
+        if (typeof retryAtMs === "number" && Number.isSafeInteger(retryAtMs) && retryAtMs > 0 && retryAtMs <= 8.64e15)
+          publicDetails.retryAtMs = retryAtMs;
+      }
+    }
+    if (code === "command_failed" || code === "command_timed_out") {
+      const fields = Object.keys(CommandDetails.shape).flatMap((key) => {
+        const value = readErrorData(upstreamDetails, key);
+        return value === undefined ? [] : [[key, value]];
+      });
+      const command = CommandDetails.safeParse(Object.fromEntries(fields));
+      if (command.success) Object.assign(publicDetails, command.data);
     }
     return {
       code,
-      message: PUBLIC_ERROR_MESSAGES[code],
+      message: code === "command_cancelled" && publicDetails.reason === "steering_received"
+        ? "Skipped before execution because the user updated the request."
+        : code === "command_failed" ? commandFailureMessage(publicDetails)
+        : code === "provider_unavailable" || (code === "rate_limited" && publicDetails.reason === "provider_cooldown")
+        ? providerFailureMessage(publicDetails)
+        : code === "worker_unavailable" && publicDetails.reason === "mcp_catalog_unavailable"
+        ? "Could not load MCP tools. Check the MCP server in Settings and retry in a new turn."
+        : code === "policy_denied" && publicDetails.reason === "mcp_selection_stale"
+          ? "An attached MCP tool changed or access was revoked. Refresh the server and reattach the tool, or remove it before retrying."
+          : code === "workspace_prepare_failed" && publicDetails.reason === "github_repository_access_required"
+            ? "Reconnect GitHub repository access in Settings → Git & worktrees, then retry this task."
+            : PUBLIC_ERROR_MESSAGES[code],
       retryable,
       correlationId: trustedCorrelationId,
       details: Object.keys(publicDetails).length > 0 ? publicDetails : null,

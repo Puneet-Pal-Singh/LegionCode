@@ -5,6 +5,8 @@ import type { CredentialVault, ProviderConnectionConfig, ProviderId } from "@rep
 import {
   credentialStoreUnavailable,
   newCredentialReference,
+  openCredential,
+  sealCredential,
   parseCredentialProvider,
   parseCredentialReference,
   parseCredentialValue,
@@ -44,18 +46,39 @@ function readRecord(database: DatabaseSync, providerId: ProviderId) {
   `).get(providerId);
   if (!row) return null;
   const { value, ...identity } = row;
-  if (typeof value !== "string") throw credentialStoreUnavailable();
-  return {
-    reference: parseCredentialReference({ providerId, ...identity }),
-    credential: parseCredentialValue(providerId, JSON.parse(value)),
-  };
+  const reference = parseCredentialReference({ providerId, ...identity });
+  return { reference, credential: openCredential(reference, value) };
+}
+
+function readReference(database: DatabaseSync, providerId: ProviderId) {
+  const identity = database.prepare(`SELECT ${REFERENCE_COLUMNS} FROM credential WHERE provider_id = ?`).get(providerId);
+  return identity ? parseCredentialReference({ providerId, ...identity }) : null;
+}
+
+// Run inside the schema transaction, once per profile. Verify every encrypted
+// value before committing so a locked keychain cannot strand a partial upgrade.
+function upgradeCredentials(database: DatabaseSync) {
+  const version = database.prepare("PRAGMA user_version").get()?.user_version;
+  if (version === 1) return;
+  if (version !== 0) throw credentialStoreUnavailable();
+  const rows = database.prepare(`SELECT provider_id AS providerId, ${REFERENCE_COLUMNS}, value FROM credential`).all();
+  const update = database.prepare("UPDATE credential SET value = ? WHERE provider_id = ?");
+  for (const { value, ...identity } of rows) {
+    if (typeof value !== "string") throw credentialStoreUnavailable();
+    const reference = parseCredentialReference(identity);
+    const credential = parseCredentialValue(reference.providerId, JSON.parse(value));
+    const encrypted = sealCredential(reference, credential);
+    if (JSON.stringify(openCredential(reference, encrypted)) !== JSON.stringify(credential)) throw credentialStoreUnavailable();
+    update.run(encrypted, reference.providerId);
+  }
+  database.exec("PRAGMA user_version = 1");
 }
 
 function insertCredential(database: DatabaseSync, reference: RuntimeCredentialReference, value: RuntimeProviderCredential): void {
   database.prepare(`
     INSERT INTO credential (provider_id, connection_id, owner_generation, token_material_version, value)
     VALUES (?, ?, ?, ?, ?)
-  `).run(reference.providerId, reference.connectionId, reference.ownerGeneration, reference.tokenMaterialVersion, JSON.stringify(value));
+  `).run(reference.providerId, reference.connectionId, reference.ownerGeneration, reference.tokenMaterialVersion, sealCredential(reference, value));
 }
 
 function inTransaction<T>(database: DatabaseSync, operation: () => T): T {
@@ -92,35 +115,30 @@ export class DesktopProviderCredentialStore implements CredentialVault {
 
   async listConnectedProviders(): Promise<ProviderId[]> {
     return this.withDatabase((database) => database.prepare(`
-      SELECT provider_id AS providerId, ${REFERENCE_COLUMNS}, value FROM credential ORDER BY rowid
-    `).all().map(({ value, ...reference }) => {
-      const { providerId } = parseCredentialReference(reference);
-      if (typeof value !== "string") throw credentialStoreUnavailable();
-      parseCredentialValue(providerId, JSON.parse(value));
-      return providerId;
-    }));
+      SELECT provider_id AS providerId, ${REFERENCE_COLUMNS} FROM credential ORDER BY rowid
+    `).all().map(row => parseCredentialReference(row).providerId));
   }
 
   async setCredential(providerId: ProviderId, apiKey: string, connectionConfig?: ProviderConnectionConfig): Promise<void> {
     parseCredentialProvider(providerId);
     const value = parseCredentialValue(providerId, { apiKey, connectionConfig });
     this.mutate((database) => {
-      const record = readRecord(database, providerId);
-      if (!record) {
+      const reference = readReference(database, providerId);
+      if (!reference) {
         insertCredential(database, newCredentialReference(providerId), value);
         return;
       }
-      const version = record.reference.tokenMaterialVersion + 1;
+      const version = reference.tokenMaterialVersion + 1;
       if (!Number.isSafeInteger(version)) throw credentialStoreUnavailable();
       database.prepare("UPDATE credential SET token_material_version = ?, value = ? WHERE provider_id = ?")
-        .run(version, JSON.stringify(value), providerId);
+        .run(version, sealCredential({ ...reference, tokenMaterialVersion: version }, value), providerId);
     });
   }
 
   async deleteCredential(providerId: ProviderId): Promise<void> {
     parseCredentialProvider(providerId);
     this.mutate((database) => {
-      if (readRecord(database, providerId)) database.prepare("DELETE FROM credential WHERE provider_id = ?").run(providerId);
+      database.prepare("DELETE FROM credential WHERE provider_id = ?").run(providerId);
     });
   }
 
@@ -133,18 +151,15 @@ export class DesktopProviderCredentialStore implements CredentialVault {
   }
 
   async isConnected(providerId: ProviderId): Promise<boolean> {
-    return this.getRecord(providerId) !== null;
+    return (await this.captureRuntimeCredentialReference(providerId)) !== null;
   }
 
   async captureRuntimeCredentialReference(providerId: ProviderId, signal?: AbortSignal): Promise<RuntimeCredentialReference | null> {
     parseCredentialProvider(providerId);
     this.assertCanDeliver(signal);
-    const identity = this.withDatabase((database) => database.prepare(`
-      SELECT ${REFERENCE_COLUMNS} FROM credential WHERE provider_id = ?
-    `).get(providerId));
+    const reference = this.withDatabase(database => readReference(database, providerId));
     this.assertCanDeliver(signal);
-    if (identity) return Object.freeze(parseCredentialReference({ providerId, ...identity }));
-    return null;
+    return reference ? Object.freeze(reference) : null;
   }
 
   /** Discovery uses a provider id. Admitted inference supplies its captured reference. */
@@ -220,7 +235,8 @@ export class DesktopProviderCredentialStore implements CredentialVault {
         PRAGMA trusted_schema = OFF;
       `);
 
-      inTransaction(database, () => database.exec(`
+      inTransaction(database, () => {
+        database.exec(`
           CREATE TABLE IF NOT EXISTS credential (
             provider_id TEXT PRIMARY KEY NOT NULL,
             connection_id TEXT NOT NULL,
@@ -228,7 +244,9 @@ export class DesktopProviderCredentialStore implements CredentialVault {
             token_material_version INTEGER NOT NULL,
             value TEXT NOT NULL CHECK (json_valid(value))
           ) STRICT;
-        `));
+        `);
+        upgradeCredentials(database);
+      });
 
       return database;
     } catch (error) {

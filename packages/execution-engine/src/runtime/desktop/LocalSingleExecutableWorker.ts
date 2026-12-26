@@ -1,6 +1,6 @@
 import { fstatSync, lstatSync } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import {
   RunSchema,
   TurnSchema,
@@ -10,17 +10,20 @@ import {
 import type {
   RuntimeKernelDependencies,
   StartTurnInput,
+  ToolAuthorizationPort,
   WorkerProtocolPort,
   WorkerToolResult,
 } from "@repo/runtime-kernel";
 import { RUN_EXECUTABLE_TOOL_INPUT_SCHEMA } from "../tools/RunExecutableTool.js";
-import { assertLocalToolApproved } from "./LocalToolApproval.js";
+import { assertLocalToolAuthorized } from "./LocalToolApproval.js";
 import type { LocalTurnAttemptIdentity } from "./LocalReadOnlyTurnExecutor.js";
 import {
   executeSingleProcessMac,
   type SingleProcessMacExecution,
 } from "./SingleExecutableProcess.js";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
+import { CommandScratchError, installedExecutableIssue } from "./LocalCommandEnvironment.js";
+import { CommandProgress, presentCommandOutput } from "./CommandOutput.js";
 
 type ExecutionInput = Parameters<WorkerProtocolPort["executeTool"]>[0];
 
@@ -63,6 +66,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
     private readonly options: {
       readonly admission: Pick<StartTurnInput, "run" | "turn" | "runAttemptId">;
       readonly lease: LocalSingleExecutableLease;
+      readonly toolAuthorization: ToolAuthorizationPort;
       readonly processHelperPath: string;
       readonly protectedCredentialDirectory: string;
       readonly lifecycleEvents: Pick<
@@ -100,7 +104,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
     });
   }
 
-  executeTool(input: ExecutionInput): Promise<WorkerToolResult> {
+  executeTool(input: ExecutionInput, onLaunch?: () => void): Promise<WorkerToolResult> {
     let captured: ExecutionInput;
     try {
       captured = {
@@ -113,7 +117,7 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
       return Promise.resolve(failure(error));
     }
     const operation = this.tail
-      .then(() => this.execute(captured))
+      .then(() => this.execute(captured, onLaunch))
       .catch((error: unknown) => {
         if (this.closureUnknown) return failure(error, true);
         if (this.stopped.signal.aborted || captured.signal?.aborted)
@@ -176,17 +180,18 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
     }
   }
 
-  private async execute(input: ExecutionInput): Promise<WorkerToolResult> {
+  private async execute(input: ExecutionInput, onLaunch?: () => void): Promise<WorkerToolResult> {
     if (this.closureUnknown)
       throw new Error("Executable physical closure requires reconciliation");
     this.stopped.signal.throwIfAborted();
     if (input.toolCall.toolName !== "run_executable")
       throw new Error("Tool is outside the single-executable capability");
     const parsed = RUN_EXECUTABLE_TOOL_INPUT_SCHEMA.parse(input.toolCall.input);
-    await assertLocalToolApproved({
+    await assertLocalToolAuthorized({
       admission: this.admission,
       lifecycleEvents: this.options.lifecycleEvents,
       input,
+      toolAuthorization: this.options.toolAuthorization,
       schema: RUN_EXECUTABLE_TOOL_INPUT_SCHEMA,
     });
     return this.options.lease.withMutationAuthority(
@@ -209,8 +214,13 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
           authority.signal,
           ...(input.signal ? [input.signal] : []),
         ]);
-        const abort = () =>
-          this.stop(this.identity.turnId, "Local executable interrupted");
+        // A session stop belongs to this invocation. The guardian observes
+        // the same signal. Only a turn stop permanently closes intake.
+        let active: SingleProcessMacExecution | undefined;
+        const abort = () => {
+          try { active?.stop(); }
+          catch { this.markUnknown(authority); }
+        };
         signal.addEventListener("abort", abort, { once: true });
         try {
           signal.throwIfAborted();
@@ -253,10 +263,25 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
               "Held executable root or writer lease changed before launch",
             );
           }
+          // Check only the already approved target, under the original lease.
+          const issue = installedExecutableIssue(parsed.executable);
+          if (issue) return commandFailure(issue);
           let execution: SingleProcessMacExecution;
+          const progress = new CommandProgress();
+          const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
           try {
             execution = executeSingleProcessMac({
               executable: parsed.executable,
+              onStdout: (chunk) => {
+                if (!input.onOutput || signal.aborted || !progress.accepting) return;
+                const part = progress.append(decoder.decode(chunk, { stream: true }));
+                // The coordinator serializes these appends and drains them even
+                // on Stop. Keep draining process pipes while storage catches up.
+                if (part) void input.onOutput(part).catch(() => {
+                  try { execution.stop(); }
+                  catch { this.markUnknown(authority); }
+                });
+              },
               args: parsed.args,
               cwd: parsed.cwd ?? ".",
               cwdFd: rootFd,
@@ -272,8 +297,12 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
             });
             // Keep the returned handle even if registration throws after spawn.
             this.processes.set(execution, authority);
+            active = execution;
             authority.trackProcess(execution);
+            onLaunch?.();
           } catch (error) {
+            if (error instanceof CommandScratchError && error.phase === "setup")
+              return commandFailure("command_setup_failed");
             this.markUnknown(authority);
             this.stop(this.identity.turnId);
             for (const process of this.processes.keys())
@@ -296,27 +325,15 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
                 reason:
                   "Local executable interrupted after verified process closure",
               };
-            const output = presentOutput(result);
+            const output = presentCommandOutput(result, true);
+            const remaining = progress.finish(output.content);
+            if (remaining) await input.onOutput?.(remaining);
             if (
               result.timedOut ||
               result.exitCode !== 0 ||
               result.signal !== null
             ) {
-              return {
-                kind: "failed",
-                disposition: "recoverable",
-                failure: {
-                  code: result.timedOut
-                    ? "command_timed_out"
-                    : "command_failed",
-                  message: result.timedOut
-                    ? "Executable exceeded its bounded deadline"
-                    : `Executable exited with code ${result.exitCode} and signal ${result.signal}`,
-                  retryable: false,
-                  correlationId: null,
-                  details: output,
-                },
-              };
+              return commandFailure(outcome(parsed.executable, result), output.metadata);
             }
             return { kind: "completed", output };
           } catch (error) {
@@ -331,7 +348,8 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
                 reason:
                   "Local executable interrupted after verified process closure",
               };
-            return failure(error);
+            if (error instanceof CommandScratchError) return commandFailure("command_cleanup_failed");
+            throw error;
           } finally {
             if (execution.quiescent) this.processes.delete(execution);
           }
@@ -348,21 +366,30 @@ export class LocalSingleExecutableWorker implements WorkerProtocolPort {
   }
 }
 
-function presentOutput(result: LocalProcessOutput) {
-  const bytes = Buffer.from(
-    result.stdout + (result.stderr ? `\n[stderr]\n${result.stderr}` : ""),
-  );
-  const maximum = 128 * 1024;
+function outcome(executable: string, result: LocalProcessOutput) {
+  if (result.timedOut) return "command_deadline";
+  if (result.preStart) return "command_setup_failed";
+  if (result.signal) return "command_signalled";
+  if (result.exitCode === 1 && !result.stderr && ["grep", "rg"].includes(basename(executable)))
+    return "no_matches";
+  if (/\b(?:fork|posix_spawn|spawn(?:Sync)? [^\n]{1,180})[: ]+\s*(?:operation not permitted|EPERM)\b/iu.test(result.stderr))
+    return "subprocess_unavailable";
+  return "command_exited";
+}
+
+function commandFailure(
+  reason: ReturnType<typeof outcome> | NonNullable<ReturnType<typeof installedExecutableIssue>> | "command_cleanup_failed",
+  metadata?: ReturnType<typeof presentCommandOutput>["metadata"],
+): WorkerToolResult {
   return {
-    // Streaming decode omits an incomplete final scalar instead of growing the byte limit.
-    content: new TextDecoder().decode(bytes.subarray(0, maximum), {
-      stream: true,
-    }),
-    metadata: {
-      exitCode: result.exitCode,
-      signal: result.signal,
-      timedOut: result.timedOut,
-      truncated: result.truncated || bytes.length > maximum,
+    kind: "failed",
+    disposition: "recoverable",
+    failure: {
+      code: metadata?.timedOut ? "command_timed_out" : "command_failed",
+      message: "The executable did not complete successfully.",
+      retryable: false,
+      correlationId: null,
+      details: { ...metadata, reason },
     },
   };
 }

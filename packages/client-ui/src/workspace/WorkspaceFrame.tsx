@@ -1,3 +1,8 @@
+import { ThreadNavigationProvider } from "../navigation/ThreadNavigation.js";
+import { useNavigationWidth } from "./NavigationDivider.js";
+import { EnvironmentTabContext, useEnvironmentController } from "./EnvironmentTabContext.js";
+import type { EnvironmentProject } from "./CloudEnvironments.js";
+import { InspectionContext, useCloudInspection, type CheckoutInspector } from "./CloudInspection.js";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { WorkspaceSidebarToggle } from "./WorkspaceSidebarToggle.js";
 import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
@@ -7,6 +12,9 @@ import { WorkspaceSummaryOverlay, WorkspaceSummaryProvider } from "./WorkspaceSu
 const COMPACT_WORKSPACE_QUERY = "(max-width: 1023px)";
 
 export interface WorkspaceFrameProps {
+  inspector?: CheckoutInspector;
+  environmentProject?: EnvironmentProject;
+  onShowRightPanel?: () => void;
   sidebar: ReactNode;
   topBar: ReactNode;
   children: ReactNode;
@@ -37,6 +45,7 @@ function useCompactWorkspaceLayout(): boolean {
 
 /** Responsive shared application frame. Platform entries supply the content slots. */
 export function WorkspaceFrame({
+  inspector, environmentProject, onShowRightPanel,
   sidebar,
   topBar,
   children,
@@ -118,16 +127,26 @@ export function WorkspaceFrame({
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [isCompact, isSidebarOpen]);
 
+  const inspection = useCloudInspection(inspector);
+  const environments = useEnvironmentController(environmentProject, onShowRightPanel && (() => {
+    inspection.dismiss();
+    onShowRightPanel();
+  }));
+  const navigation = useNavigationWidth(isSidebarOpen && !isCompact);
   const isModalOpen = isCompact && isSidebarOpen;
   const panelStyle: (CSSProperties & { "--lc-workspace-panel-width"?: string }) | undefined =
     rightPanelWidth === undefined ? undefined : { "--lc-workspace-panel-width": `${rightPanelWidth}px` };
 
   return (
+    <EnvironmentTabContext.Provider value={environments}>
+    <InspectionContext.Provider value={inspection.value}>
+    <ThreadNavigationProvider>
     <WorkspaceSummaryProvider>
     <div className={`lc-workspace-frame${className ? ` ${className}` : ""}`} style={panelStyle}>
       <div
         ref={sidebarRef}
         className={`lc-workspace-sidebar${isSidebarOpen ? " lc-workspace-sidebar-open" : ""}`}
+        style={{ width: isCompact ? 320 : navigation.width }}
         data-testid="workspace-sidebar"
         role={isModalOpen ? "dialog" : undefined}
         aria-label={isModalOpen ? "Workspace navigation" : undefined}
@@ -135,6 +154,7 @@ export function WorkspaceFrame({
         tabIndex={isModalOpen ? -1 : undefined}
       >
         {sidebar}
+        {navigation.divider}
       </div>
       {isModalOpen ? (
         <button
@@ -158,15 +178,19 @@ export function WorkspaceFrame({
           ) : null}
           {topBar}
         </div>
-        <div className={`lc-workspace-body${rightPanel && rightPanelVisible ? " lc-workspace-body-with-panel" : ""}`}>
+        <div className={`lc-workspace-body${rightPanel && rightPanelVisible && !inspection.view ? " lc-workspace-body-with-panel" : ""}`}>
           <main className="lc-workspace-content">{children}</main>
           {rightPanel ? (
-            <aside className="lc-workspace-right-panel" aria-label={rightPanelLabel} hidden={!rightPanelVisible}>{rightPanel}</aside>
+            <aside className="lc-workspace-right-panel" aria-label={rightPanelLabel} hidden={!rightPanelVisible || Boolean(inspection.view)}>{rightPanel}</aside>
           ) : null}
         </div>
         <WorkspaceSummaryOverlay />
       </div>
+      {inspection.view}
     </div>
     </WorkspaceSummaryProvider>
+    </ThreadNavigationProvider>
+    </InspectionContext.Provider>
+    </EnvironmentTabContext.Provider>
   );
 }

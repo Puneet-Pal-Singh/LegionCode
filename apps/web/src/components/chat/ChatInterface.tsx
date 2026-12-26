@@ -1,9 +1,11 @@
+import { TurnControls } from "@legioncode/client-ui";
 import { resolveHydratedChatImageSource } from "./chatMessageImagePresentation";
 import { loadCodeArtifactContent } from "../../services/api/codeArtifactReads";
 import { ChatDebugPanel } from "./chat-interface/ChatDebugPanel";
 import { WebComposerWorkspaceBar } from "./WebComposerWorkspaceBar";
 import { buildConversationTurns } from "@legioncode/sdk";
-import { useRef, useEffect, useMemo, useCallback } from "react";
+import { SetupLauncher } from "../agent/setupDraft";
+import { useContext, useRef, useEffect, useMemo, useCallback } from "react";
 import {
   RunIdSchema,
   RunAttemptIdSchema,
@@ -27,7 +29,7 @@ import { getProviderRecoveryAdvice } from "../../lib/provider-recovery";
 import { useAuth } from "../../contexts/AuthContext";
 import { useProviderStore } from "../../hooks/useProviderStore.js";
 import { dispatchOpenSettingsDialog } from "../../lib/settings-dialog-events.js";
-import { buildChatMessageMetadata } from "@legioncode/client-ui";
+import { buildTurnMessageMetadata } from "@legioncode/client-ui";
 import { useGitReview } from "../git/useGitReview";
 import { resolveModelLabel } from "./chat-interface/modelLabels";
 import { useChangedFilesController } from "./chat-interface/useChangedFilesController";
@@ -42,11 +44,12 @@ import {
   ChatComposerControls,
   type ComposerLayout,
 } from "./chat-interface/ChatComposerControls";
-import { ChatInterfaceView } from "@legioncode/client-ui";
+import { createHostedAppServerClient } from "../../services/api/appServerClient";
+import { CloudEnvironments, ChatInterfaceView, QuestionDock, hasPendingQuestion } from "@legioncode/client-ui";
 import { createWebPlatformClient } from "../../services/api/platformClient";
 import { useChatPresentation } from "@legioncode/client-ui";
 import type { InitialPromptSubmission } from "../../lib/initial-prompt-submission";
-import { useConversationLifecycleProjections } from "../../hooks/useConversationLifecycleProjections";
+import { useConversationLifecycleProjections, useSettledTurnPreview } from "../../hooks/useConversationLifecycleProjections";
 import { mergeLifecycleProjections } from "@legioncode/sdk";
 import {
   updateComposerPreferences,
@@ -134,6 +137,9 @@ interface ChatInterfaceProps {
   onPresentationReadyChange?: (ready: boolean) => void;
 }
 
+const EMPTY_REPO_TREE: NonNullable<ChatInterfaceProps["repoTree"]> = [];
+const EMPTY_DEBUG_EVENTS: ChatDebugEvent[] = [];
+
 export function ChatInterface({
   chatProps,
   sessionId,
@@ -147,7 +153,7 @@ export function ChatInterface({
   onReviewOpen,
   onContextOpen,
   onModelSelect,
-  repoTree = [],
+  repoTree = EMPTY_REPO_TREE,
   isLoadingRepoTree = false,
   repoTreeError,
   retryRepoTree,
@@ -178,7 +184,7 @@ export function ChatInterface({
     error,
     scopeRecoveryError,
     retryScopeRead,
-    debugEvents = [],
+    debugEvents = EMPTY_DEBUG_EVENTS,
     conversationScope,
     serverTurnId,
   } = chatProps;
@@ -191,8 +197,12 @@ export function ChatInterface({
   });
   const activeTurn = chatProps.activeTurnProjection ?? localActiveTurn;
   const lifecycleProjection = activeTurn.projection;
-  const { isMutationAllowed, unavailableReason: mutationUnavailableReason } =
+  const { isMutationAllowed, interruptAvailable, unavailableReason: mutationUnavailableReason } =
     useConversationMutationAvailability(sessionId, runId, conversationScope ?? null, activeTurn);
+  const questionClient = useMemo(() => createHostedAppServerClient({
+    prepareRequest: chatProps.prepareHostedMutation,
+    timeoutMs: null,
+  }), [chatProps.prepareHostedMutation]);
   const mutationClient = useMemo(() => createWebPlatformClient({ prepareRequest: chatProps.prepareHostedMutation }), [chatProps.prepareHostedMutation]);
   const compactActiveTurn = useCallback(async () => {
     const scope = conversationScope;
@@ -208,23 +218,22 @@ export function ChatInterface({
   }, [conversationScope, isMutationAllowed, mutationClient, runId]);
   // The canonical lifecycle projection is the only workflow/activity source.
   // RunEvent and persisted activity backfills are deliberately not rendered.
-  const awaitingCanonicalLifecycle =
-    activeTurn.isTransportPending ||
-    (activeTurn.hasCanonicalTurn && !activeTurn.hasReplay) ||
-    (isLoading && activeTurn.isTerminal);
-  const activeRunLoading =
-    activeTurn.isActive ||
-    activeTurn.isTransportPending ||
-    awaitingCanonicalLifecycle;
+  // Hydration still gates Send below. Only a live projection or a submission
+  // from this view can render a pending workflow or offer Stop.
+  const activeRunLoading = activeTurn.isActive || activeTurn.isTransportPending;
+  const awaitingCanonicalLifecycle = activeRunLoading && !activeTurn.hasReplay;
+  // A reservation can be stopped before it has a runtime to accept follow-ups.
+  const acceptingFollowUps = activeRunLoading && activeTurn.hasReplay && !activeTurn.isTerminal &&
+    lifecycleProjection?.turnId === conversationScope?.turnId;
   const activeQueueTarget = useMemo(
     () =>
-      activeRunLoading && conversationScope
+      acceptingFollowUps && conversationScope
         ? {
             turnId: conversationScope.turnId,
             runAttemptId: conversationScope.runAttemptId,
           }
         : null,
-    [activeRunLoading, conversationScope],
+    [acceptingFollowUps, conversationScope],
   );
   const queue = useThreadInputQueue(
     conversationScope ?? null,
@@ -311,7 +320,7 @@ export function ChatInterface({
   const showDebugPanel =
     import.meta.env.VITE_ENABLE_CHAT_DEBUG_PANEL === "true";
   const { providerModels } = useProviderStore(runId);
-  const { login, refreshSession } = useAuth();
+  const { refreshSession } = useAuth();
   const {
     reviewCommentError,
     changeInput: handleInputChangeWrapper,
@@ -361,17 +370,25 @@ export function ChatInterface({
     ],
   );
 
+  const conversationTurns = useMemo(
+    () => buildConversationTurns(messages),
+    [messages],
+  );
+  const modelLabel = useCallback(
+    (modelId: string) => resolveModelLabel(modelId, providerModels),
+    [providerModels],
+  );
   const messageMetadataById = useMemo(() => {
-    return buildChatMessageMetadata(
-      messages,
+    return buildTurnMessageMetadata(
+      conversationTurns,
       debugEvents,
-      (modelId) => resolveModelLabel(modelId, providerModels),
+      modelLabel,
       mode === "plan" ? "Plan" : "Build",
     );
-  }, [messages, debugEvents, mode, providerModels]);
+  }, [conversationTurns, debugEvents, mode, modelLabel]);
   const {
     pendingApproval,
-    matchingInChatOption,
+    grantOptions,
     decisions: displayedApprovalDecisions,
     busyDecision: approvalBusyDecision,
     error: approvalError,
@@ -386,10 +403,6 @@ export function ChatInterface({
     lifecycleProjection,
     latestAssistantMessageId,
   );
-  const conversationTurns = useMemo(
-    () => buildConversationTurns(messages),
-    [messages],
-  );
   const hasImmediateUserSubmission = useMemo(
     () =>
       optimisticUserMessageId !== null &&
@@ -398,19 +411,23 @@ export function ChatInterface({
   );
   const {
     projections: historicalLifecycleProjections,
-    isLoading: areHistoricalLifecyclesLoading,
   } = useConversationLifecycleProjections(
     conversationTurns,
     lifecycleProjection?.turnId,
+    undefined,
+    sessionId,
+  );
+  const displayedProjection = useSettledTurnPreview(
+    conversationTurns, conversationScope, lifecycleProjection, !activeTurn.isReplayReady && !activeRunLoading,
   );
   const lifecycleProjectionsByTurnId = useMemo(
     () =>
       mergeLifecycleProjections(
         historicalLifecycleProjections,
         {},
-        lifecycleProjection,
+        displayedProjection,
       ),
-    [historicalLifecycleProjections, lifecycleProjection],
+    [historicalLifecycleProjections, displayedProjection],
   );
   const latestLifecycleProjection = useMemo(() => {
     if (lifecycleProjection) return lifecycleProjection;
@@ -431,14 +448,14 @@ export function ChatInterface({
     messages,
     runId,
     isLoading: activeTurn.isTransportPending,
-    summaryStatus: null,
-    turnDiff: lifecycleProjection?.turnDiff ?? null,
+    summaryStatus: lifecycleProjection?.terminal?.state ?? null,
+    turnDiff: displayedProjection?.turnDiff ?? null,
     artifactIdentity: conversationScope,
   });
   const recoveryAdvice = getProviderRecoveryAdvice(error, scopeRecoveryError);
   const openProviderRecoverySurface = useCallback(() => {
     if (recoveryAdvice.recoveryTarget === "auth") {
-      login(true);
+      void refreshSession();
       return;
     }
     if (
@@ -448,10 +465,13 @@ export function ChatInterface({
       return;
     }
     dispatchOpenSettingsDialog(recoveryAdvice.recoveryTarget);
-  }, [login, recoveryAdvice.recoveryTarget]);
+  }, [refreshSession, recoveryAdvice.recoveryTarget]);
+  const canStop = activeRunLoading && !activeTurn.isTerminal && interruptAvailable;
   const chatErrorNotice: ChatErrorNoticeProps | null = mutationUnavailableReason
-    ? { message: mutationUnavailableReason, remediation: "Read the saved task status. Its original execution has not been restarted.",
-        actionLabel: "Refresh saved status", onOpen: retryScopeRead }
+    ? { message: error?.startsWith("Stop not confirmed yet.") ? error : mutationUnavailableReason,
+        remediation: canStop ? "Use Stop to cancel this attempt. Refresh checks its status without repeating work."
+          : "Refresh to confirm the saved task status before continuing.",
+        actionLabel: "Refresh saved status", onOpen: () => { activeTurn.retryContinuation(); void retryScopeRead(); } }
     : error
     ? {
         ...recoveryAdvice,
@@ -484,7 +504,6 @@ export function ChatInterface({
     conversationTurns,
     hasHydrated:
       hasHydrated &&
-      !areHistoricalLifecyclesLoading &&
       (!activeTurn.hasCanonicalTurn || activeTurn.isReplayReady),
     isLoading: activeRunLoading,
     hasPendingApproval: Boolean(pendingApproval),
@@ -515,11 +534,27 @@ export function ChatInterface({
   // This conversation's draft/image owner has no cross-project handoff. Keep
   // its persisted project fixed; AgentSetup owns the draft-preserving picker.
   const projectUnavailableReason = "Start a new task to change projects.";
+  const questionVisible = !mutationUnavailableReason && !pendingApproval && hasPendingQuestion(lifecycleProjection);
+  const openSetup = useContext(SetupLauncher);
+  const environments = conversationScope?.workspaceId && !questionVisible ? {
+    project: { client: questionClient, openSetup, workspaceId: conversationScope.workspaceId,
+      scopeKey: JSON.stringify([sessionId, runId, conversationScope.threadId]) },
+    composer: { input, messages, onChange: handleInputChangeWrapper, disabled: Boolean(workspaceControlsDisabledReason) },
+  } : undefined;
+  const resumeNotice = resumeUnavailableMessage(activeTurn.projection, Boolean(conversationScope));
   const renderComposerControls = (layout: ComposerLayout) => (
+    <TurnControls client={questionClient} scope={acceptingFollowUps && !mutationUnavailableReason &&
+      mode !== "plan" ? conversationScope : null}>
+    {questionVisible && <QuestionDock client={questionClient}
+      onStop={activeRunLoading ? () => { if (isMutationAllowed()) stop(); } : undefined}
+      projection={lifecycleProjection} canRespond={isMutationAllowed} />}
+    {layout !== "hero" && environments && <CloudEnvironments {...environments} />}
     <ChatComposerControls
+      questionVisible={questionVisible}
       layout={layout}
       workspaceBar={layout === "hero" ? (
         <WebComposerWorkspaceBar
+          environments={environments}
           scopeKey={JSON.stringify([
             sessionId,
             runId,
@@ -536,7 +571,7 @@ export function ChatInterface({
       continuation={continuationRecovery}
       approval={{
         pending: pendingApproval,
-        matchingInChatOption,
+        grantOptions,
         decisions: displayedApprovalDecisions,
         busyDecision: approvalBusyDecision,
         error: approvalError,
@@ -550,7 +585,7 @@ export function ChatInterface({
           : submitComposer(attachments, delivery)
       }
       onFollowUpSubmit={
-        conversationScope && !mutationUnavailableReason
+        acceptingFollowUps && conversationScope && !mutationUnavailableReason
           ? (attachments, delivery) => submitFollowUp(attachments, delivery)
           : undefined
       }
@@ -589,10 +624,7 @@ export function ChatInterface({
           (activeTurn.projection.workspaceSnapshotState === "captured" &&
             activeTurn.projection.resumeSnapshotAvailable === true)),
       )}
-      resumeUnavailableMessage={resumeUnavailableMessage(
-        activeTurn.projection,
-        Boolean(conversationScope),
-      )}
+      resumeUnavailableMessage={resumeNotice}
       onResume={async () => {
         if (!isMutationAllowed()) return false;
         const projection = activeTurn.projection;
@@ -609,8 +641,8 @@ export function ChatInterface({
       reviewComments={selectedReviewComments}
       onRemoveReviewComment={handleRemoveReviewComment}
       reviewCommentError={reviewCommentError}
-      onStop={() => { if (isMutationAllowed()) stop(); }}
-      canStop={!mutationUnavailableReason && activeRunLoading}
+      onStop={stop}
+      canStop={canStop}
       isLoading={activeRunLoading || isTranscriptHydrating}
       sessionId={sessionId}
       runId={runId}
@@ -641,6 +673,7 @@ export function ChatInterface({
           : undefined
       }
     />
+    </TurnControls>
   );
 
   const latestLifecycleSequence = latestLifecycleProjection?.lastSequence ?? 0;
@@ -651,13 +684,14 @@ export function ChatInterface({
       ? `${latestMessage.id}:${latestMessage.role}`
       : null,
     lifecycleSequence: latestLifecycleSequence,
-    placeholderVisible: showStableSessionPlaceholder,
+    placeholderVisible: showStableSessionPlaceholder && chatEntries.length === 0,
     scopeKey: `${sessionId}:${runId}`,
     scrollRef,
   });
 
   return (
     <ChatInterfaceView
+      sidebarChatId={sessionId}
       ref={scrollRef}
       showHeroComposer={showHeroComposer}
       showProjectChip={false}
@@ -668,10 +702,10 @@ export function ChatInterface({
       placeholderError={chatErrorNotice}
       continuation={continuationRecovery}
       canStopPendingTurn={
-        !mutationUnavailableReason && Boolean(conversationScope) && activeRunLoading && !activeTurn.isTerminal
+        Boolean(conversationScope) && canStop
       }
-      onStopPendingTurn={() => { if (isMutationAllowed()) stop(); }}
       renderComposer={renderComposerControls}
+      composerShowsResumeNotice={Boolean(resumeNotice)}
       debugPanel={
         showDebugPanel ? <ChatDebugPanel events={debugEvents} /> : null
       }
@@ -687,9 +721,7 @@ export function ChatInterface({
       artifactIdentity={conversationScope}
       messageMetadataById={messageMetadataById}
       modeLabel={mode === "plan" ? "Plan" : "Build"}
-      resolveModelLabel={(modelId) =>
-        resolveModelLabel(modelId, providerModels)
-      }
+      resolveModelLabel={modelLabel}
       onArtifactOpen={onArtifactOpen}
       onReviewOpen={onReviewOpen}
       snapshots={changedFileSnapshotsByAssistantMessageId}

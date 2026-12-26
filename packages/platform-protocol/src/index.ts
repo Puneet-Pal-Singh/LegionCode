@@ -1,4 +1,11 @@
 export { LOCAL_SUBAGENT_ROLES, isSubagentSource, LocalSubagentAssignmentSchema, type LocalSubagentAssignment, type LocalSubagentRole } from "./local-subagents.js";
+export * from "./cloud-inspector.js";
+export {
+  MAX_WEB_SEARCH_RESULTS,
+  WebSearchResultSchema,
+  WebSearchResultsSchema,
+  type WebSearchResult,
+} from "./web-search.js";
 export {
   LocalTurnConfigurationSchema,
   LocalTurnConfigurationOptionsSchema,
@@ -173,6 +180,7 @@ export {
   ThreadInputImageSchema,
   ThreadInputQueueItemSchema,
   ThreadInputQueueSnapshotSchema,
+  ThreadInputWorkspaceIdSchema,
   ThreadInputReceiptSchema,
   UpdateThreadInputCommandSchema,
   type ResumeTurnReceipt,
@@ -219,6 +227,8 @@ export {
   ThreadItemSchema,
   ThreadItemStatusSchema,
   ThreadItemTypeSchema,
+  ActivityContextSchema,
+  type ActivityContext,
   ThreadActivityReviewSchema,
   ThreadTerminalActivitySchema,
   ThreadSchema,
@@ -249,6 +259,7 @@ export {
   type TurnStatus,
 } from "./conversation.js";
 export {
+  isExecutionLimitCode,
   ProtocolErrorCodeSchema,
   ProtocolErrorSchema,
   toPublicProtocolError,
@@ -452,7 +463,9 @@ export {
   ContextCompactionPhaseSchema,
   CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
   ContextCompactionPayloadSchema,
+  TurnPermissionsParamsSchema,
   CompactTurnRequestSchema,
+  TurnPermissionsResultSchema,
   CompactTurnResponseSchema,
   LifecycleOperationBackendSchema,
   assertNextLifecycleSequence,
@@ -478,7 +491,9 @@ export {
   type UsageCostSnapshot,
   type ContextCompactionPhase,
   type ContextCompactionPayload,
+  type TurnPermissionsParams,
   type CompactTurnRequest,
+  type TurnPermissionsResult,
   type CompactTurnResponse,
   type LifecycleOperationBackend,
   type ApprovalLifecycle,
@@ -626,6 +641,8 @@ export {
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,
   HostedSessionReadReceiptRequestSchema,
+  HostedSessionActivityReviewRequestSchema,
+  HostedSessionActivityReviewResponseSchema,
   HostedSessionReadReceiptSchema,
   HostedSessionSchema,
   HostedTaskSchema,
@@ -640,10 +657,18 @@ export {
   type HostedSessionCreateRequest,
   type HostedSessionRenameRequest,
   type HostedSessionReadReceipt,
+  type HostedSessionActivityReviewRequest,
+  type HostedSessionActivityReviewResponse,
   type HostedSessionsResponse,
 } from "./hosted-sessions.js";
 
 export {
+  CloudEnvironmentCatalogSchema,
+  CloudFilesystemSnapshotSchema,
+  type CloudFilesystemSnapshot,
+  type CloudEnvironmentDefinition,
+  type CloudEnvironmentCatalog,
+  type CloudEnvironmentChange,
   HostedWorkspaceConfigurationReadRequestSchema,
   HostedWorkspaceConfigurationUpdateRequestSchema,
   HostedWorkspaceConfigurationSchema,
@@ -680,6 +705,10 @@ export {
   CommitTurnArtifactResponseSchema,
   type CommitTurnArtifactRequest,
   type CommitTurnArtifactResponse,
+  ReadTurnArtifactCommitRequestSchema,
+  ReadTurnArtifactCommitResponseSchema,
+  type ReadTurnArtifactCommitRequest,
+  type ReadTurnArtifactCommitResponse,
 } from "./git-artifact-operations.js";
 
 export {
@@ -701,3 +730,4 @@ export {
 
 export { DelegationIdSchema, type DelegationId } from "./ids.js";
 export { ObservedDelegationSchema, observedDelegationIdentityInput, type ObservedDelegation } from "./delegation.js";
+export * from "./cloud-access.js";

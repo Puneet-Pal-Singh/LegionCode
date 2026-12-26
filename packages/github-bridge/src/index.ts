@@ -22,6 +22,7 @@ export {
 export {
   GitHubAPIClient,
   GitHubAPIError,
+  PullRequestStateError,
   type GitHubEmail,
   type Repository,
   type Branch,
@@ -37,3 +38,4 @@ export {
   generateSecureToken,
   type EncryptedToken,
 } from "./crypto.js";
+export { runPullRequestAction, verifiedPullRequestResult } from "./pull-request-actions.js";

@@ -1,8 +1,14 @@
+import { githubMcpTarget, pullRequestTitle } from "./integration-output.js";
+import { executablePresentation, gitCommandLabel } from "./command-presentation.js";
+import { editExcerpt } from "./edit-excerpt.js";
 import {
   ContextBudgetSnapshotSchema,
   ResumeWorkspaceSnapshotRefSchema,
   TurnDiffPayloadSchema,
   UsageCostSnapshotSchema,
+  WebSearchResultsSchema,
+  type WebSearchResult,
+  type UserInputRequest,
 } from "@repo/platform-protocol";
 import type {
   ApprovalId,
@@ -25,7 +31,8 @@ import {
 } from "./workflow-request-projection.js";
 import { updateItem, upsertItem } from "./workflow-item-operations.js";
 
-const MAX_TOOL_OUTPUT_CONTENT_LENGTH = 16_000;
+// Keep both ends of the local worker’s 16 KiB excerpt, including trailing stderr.
+const MAX_TOOL_OUTPUT_CONTENT_LENGTH = 16 * 1024;
 
 export type WorkflowTerminalState = "completed" | "failed" | "interrupted";
 
@@ -74,7 +81,19 @@ export interface WorkflowItem {
   readonly toolName: string | null;
   readonly filePath: string | null;
   readonly command: string | null;
+  readonly commandLabel?: string;
+  readonly workingDirectory?: string;
+  readonly commandStatus?: "running" | "stopping" | "stopped" | "exited";
+  readonly exitCode?: number;
+  readonly outputTruncated?: boolean;
+  readonly staged?: boolean;
+  readonly toolCallId?: string;
+  readonly toolArguments?: Readonly<Record<string, string | number>>;
+  readonly integrationTarget?: string;
+  readonly integrationTitle?: string;
   readonly outputContent: string | null;
+  readonly webSearchResults?: readonly WebSearchResult[];
+  readonly editExcerpt?: ReturnType<typeof editExcerpt>;
   readonly diffPreview: string | null;
   readonly additions: number | null;
   readonly deletions: number | null;
@@ -87,7 +106,11 @@ export interface WorkflowItem {
 }
 
 export interface WorkflowRequest {
+  readonly form?: UserInputRequest;
   readonly requestId: string;
+  /** Request boundaries can be narrower than the enclosing item's lifetime. */
+  readonly requestedAt?: string;
+  readonly settledAt?: string;
   readonly questions: readonly WorkflowRequestQuestion[];
   readonly answers: readonly WorkflowRequestAnswer[];
   readonly state:
@@ -163,6 +186,8 @@ export interface TurnWorkflowProjection {
   readonly items: readonly WorkflowItem[];
   readonly delegations?: readonly WorkflowDelegation[];
   readonly nativeSubagentSpawnWorkerId?: string;
+  /** Transcript snapshots can still contain previews withdrawn by the kernel. */
+  readonly replacedPreviewIds?: readonly ItemId[];
   readonly pendingApproval: WorkflowApproval | null;
   readonly terminal: WorkflowTerminal | null;
   readonly turnDiff: TurnDiffPayload | null;
@@ -202,6 +227,54 @@ export function createTurnWorkflowProjection(
   };
 }
 
+// Text appended to the last item cannot change earlier answers, request
+// state or reasoning activity. Keep that prefix only as long as its items.
+interface WorkflowPrefix {
+  readonly assistantText: string;
+  readonly waitingForInput: boolean;
+  readonly thinking: boolean;
+}
+const prefixes = new WeakMap<readonly WorkflowItem[], WorkflowPrefix>();
+
+// An assistant answer ends a tool group but its text is rendered separately.
+export function assistantActivityKey(items: readonly WorkflowItem[]): object | undefined {
+  return items.at(-1)?.kind === "assistant_message" ? prefixes.get(items) : undefined;
+}
+
+function workflowPrefix(
+  projection: TurnWorkflowProjection,
+  next: TurnWorkflowProjection,
+  event: LifecycleEvent,
+): WorkflowPrefix {
+  const cached = prefixes.get(next.items);
+  if (cached) return cached;
+  const last = next.items.at(-1);
+  if (last && (event.type === "assistant_message.delta" || event.type === "reasoning.summary_delta") &&
+      readItemId(event) === last.itemId) {
+    const previous = prefixes.get(projection.items);
+    if (previous) {
+      prefixes.set(next.items, previous);
+      return previous;
+    }
+  }
+  let assistantText = "";
+  let waitingForInput = false;
+  let thinking = false;
+  for (const item of next.items) {
+    if (item.status === "active") {
+      if (item.kind === "reasoning" || item.kind === "plan") thinking = true;
+      if (item.kind === "user_input_request" && item.request?.state === "pending") waitingForInput = true;
+    }
+    if (item !== last && item.kind === "assistant_message") {
+      const text = item.text.trim();
+      if (text) assistantText += (assistantText ? "\n\n" : "") + text;
+    }
+  }
+  const prefix = { assistantText, waitingForInput, thinking };
+  prefixes.set(next.items, prefix);
+  return prefix;
+}
+
 export function applyLifecycleEvent(
   projection: TurnWorkflowProjection,
   event: LifecycleEvent,
@@ -210,12 +283,20 @@ export function applyLifecycleEvent(
     return projection;
   }
   const next = applyKnownEvent(projection, event);
-  const withPhase = deriveWaitingPhase(next);
+  const { assistantText: prefix, waitingForInput, thinking } = workflowPrefix(projection, next, event);
+  let assistantText = projection.assistantText;
+  if (next.items !== projection.items) {
+    const last = next.items.at(-1);
+    const text = last?.kind === "assistant_message" ? last.text.trim() : "";
+    assistantText = prefix && text ? prefix + "\n\n" + text : prefix || text;
+  }
   return {
-    ...withPhase,
-    lastSequence: Math.max(withPhase.lastSequence, event.sequence),
-    activeThinking: hasActiveThinking(withPhase),
-    assistantText: collectAssistantText(withPhase.items),
+    ...next,
+    lastSequence: Math.max(next.lastSequence, event.sequence),
+    phase: next.terminal ? next.phase : next.pendingApproval ? "waiting_for_approval"
+      : waitingForInput ? "waiting_for_user_input" : next.phase,
+    activeThinking: !next.terminal && thinking,
+    assistantText,
   };
 }
 
@@ -292,11 +373,8 @@ function applyKnownEvent(
       };
     case "assistant_message.delta":
       return {
-        ...appendItemText(
-          projection,
-          requireItemId(event),
-          readTextPayload(readPayload(event)),
-        ),
+        // A delta may consist entirely of a word separator or Markdown indentation.
+        ...appendItemText(projection, requireItemId(event), event.payload.delta ?? readTextPayload(event.payload)),
         phase: "working",
       };
     case "reasoning.summary_delta":
@@ -486,9 +564,14 @@ function appendReasoningText(
   event: LifecycleEvent,
 ): TurnWorkflowProjection {
   const payload = readPayload(event);
-  return payload.displaySafe === true
-    ? appendItemText(projection, requireItemId(event), readTextPayload(payload))
-    : projection;
+  if (payload.displaySafe !== true) return projection;
+  const delta = readTextPayload(payload);
+  if (!delta) return projection;
+  return updateItem(projection, requireItemId(event), item => ({
+    ...item,
+    text: item.text + delta,
+    safeSummary: (item.safeSummary ?? "") + delta,
+  }));
 }
 
 function updatePlanItem(
@@ -514,7 +597,7 @@ function updateItemFromPayload(
     detail: readDisplayDetail(payload) ?? item.detail,
     inputSummary: readString(payload, "inputSummary") ?? item.inputSummary,
     outputSummary: readString(payload, "outputSummary") ?? item.outputSummary,
-    ...mergeToolDetails(item, readToolDetails(payload)),
+    ...mergeToolDetails(item, readToolDetails(payload, item.toolName)),
     compactionPhase: readCompactionPhase(payload) ?? item.compactionPhase,
     planSteps: readPlanSteps(payload).length
       ? readPlanSteps(payload)
@@ -533,6 +616,17 @@ function settleItem(
     eventType === "item.completed" ? readTextPayload(payload) : "";
   const itemId = readItemId(event);
   if (!itemId) return projection;
+  // Apply the same replacement during live delivery and historical replay.
+  if (event.type === "item.completed" && event.producer.kind === "runtime_kernel" &&
+      event.payload.result.previewReplaced === true) {
+    const items = projection.items.filter(item => item.itemId !== itemId || item.kind !== "commentary");
+    if (items.length === projection.items.length) return projection;
+    return {
+      ...projection,
+      items,
+      replacedPreviewIds: [...(projection.replacedPreviewIds ?? []), itemId],
+    };
+  }
   return updateItem(projection, itemId, (item) => ({
     ...item,
     status,
@@ -555,6 +649,7 @@ function handleToolCallEvent(
         itemId,
         sequence: event.sequence,
         kind: "tool_call",
+        toolCallId: event.type === "tool_call.started" ? event.toolCallId : undefined,
         status: "active",
         text: readTextPayload(payload),
         detail: readDisplayDetail(payload),
@@ -574,11 +669,11 @@ function handleToolCallEvent(
     };
   }
   if (eventType === "tool_call.input_delta") {
-    const details = readToolDetails(payload);
     return updateItem(projection, itemId, (item) => ({
       ...item,
       inputSummary: appendBounded(item.inputSummary, readTextPayload(payload)),
-      ...mergeToolDetails(item, details),
+      editExcerpt: item.toolName === "edit_file" ? editExcerpt(readRecord(payload.input) ?? {}) : undefined,
+      ...mergeToolDetails(item, readToolDetails(payload, item.toolName)),
     }));
   }
   if (eventType === "tool_call.output_delta") {
@@ -586,11 +681,9 @@ function handleToolCallEvent(
       if (item.toolFamily === "shell" && typeof payload.output === "string") {
         return {
           ...item,
-          outputContent: appendBounded(
-            item.outputContent,
-            payload.output,
-            MAX_TOOL_OUTPUT_CONTENT_LENGTH,
-          ),
+          outputTruncated: item.outputTruncated ||
+            (item.outputContent?.length ?? 0) + payload.output.length > MAX_TOOL_OUTPUT_CONTENT_LENGTH,
+          outputContent: boundedCommandOutput((item.outputContent ?? "") + payload.output),
         };
       }
       return {
@@ -611,14 +704,35 @@ function handleToolCallEvent(
   const status = statusMap[eventType] ?? "completed";
   const resultText =
     eventType === "tool_call.completed" ? readTextPayload(payload) : "";
-  const details = readToolDetails(payload);
   return updateItem(projection, itemId, (item) => ({
     ...item,
     status,
     text: resultText || item.text,
-    ...mergeToolDetails(item, details),
+    ...mergeToolDetails(item, readToolDetails(payload, item.toolName)),
+    ...(status === "failed" ? {
+      outputSummary: readBoundedString(readRecord(payload.failure)?.message, 500) ?? item.outputSummary,
+    } : {}),
+    ...(item.toolFamily === "web" && item.toolName === "web_search"
+      ? projectWebSearch(payload, status)
+      : {}),
     completedAt: event.createdAt,
   }));
+}
+
+function projectWebSearch(
+  payload: Record<string, unknown>,
+  status: WorkflowItemStatus,
+) {
+  if (status === "failed") {
+    const failure = readRecord(payload.failure);
+    return { outputSummary: readBoundedString(failure?.message, 280) };
+  }
+  if (status !== "completed") return {};
+  const result = readRecord(payload.result);
+  const metadata = readRecord(result?.metadata);
+  const sources = WebSearchResultsSchema.safeParse(metadata?.webSearchResults);
+  if (!sources.success) return { outputSummary: "Search results unavailable" };
+  return { webSearchResults: sources.data };
 }
 
 function settleTurn(
@@ -650,43 +764,6 @@ function settleTurn(
     phase: state,
     settledAt: event.createdAt,
   };
-}
-
-function deriveWaitingPhase(
-  projection: TurnWorkflowProjection,
-): TurnWorkflowProjection {
-  if (projection.terminal) return projection;
-  if (projection.pendingApproval) {
-    return { ...projection, phase: "waiting_for_approval" };
-  }
-  if (
-    projection.items.some(
-      (item) =>
-        item.kind === "user_input_request" &&
-        item.status === "active" &&
-        item.request?.state === "pending",
-    )
-  ) {
-    return { ...projection, phase: "waiting_for_user_input" };
-  }
-  return projection;
-}
-
-function hasActiveThinking(projection: TurnWorkflowProjection): boolean {
-  if (projection.terminal) return false;
-  return projection.items.some(
-    (item) =>
-      item.status === "active" &&
-      (item.kind === "reasoning" || item.kind === "plan"),
-  );
-}
-
-function collectAssistantText(items: readonly WorkflowItem[]): string {
-  return items
-    .filter((item) => item.kind === "assistant_message")
-    .map((item) => item.text.trim())
-    .filter(Boolean)
-    .join("\n\n");
 }
 
 function readTurnDiff(
@@ -729,7 +806,8 @@ function readToolFamily(payload: Record<string, unknown>): string | null {
   const display = readRecord(payload.display);
   return (
     readBoundedString(payload.toolFamily, 80) ??
-    readBoundedString(display?.family, 80)
+    readBoundedString(display?.family, 80) ??
+    (payload.kind === "command_execution" ? "shell" : null)
   );
 }
 
@@ -784,9 +862,9 @@ function upsertCompactionItem(
     text:
       event.type === "context_compaction.failed"
         ? (readString(payload, "error") ?? "Context compaction failed")
-        : phase === "compacted"
-          ? "Context compacted"
-          : "Context compacting",
+        : event.type === "context_compaction.completed"
+          ? payload.mode === "automatic" ? "Context automatically compacted" : "Context compacted"
+          : "Compacting context",
     detail: null,
     toolFamily: null,
     safeSummary: null,
@@ -815,6 +893,15 @@ type WorkflowToolDetails = Pick<
   | "toolName"
   | "filePath"
   | "command"
+  | "commandLabel"
+  | "workingDirectory"
+  | "commandStatus"
+  | "exitCode"
+  | "outputTruncated"
+  | "staged"
+  | "toolArguments"
+  | "integrationTarget"
+  | "integrationTitle"
   | "outputContent"
   | "diffPreview"
   | "additions"
@@ -822,24 +909,76 @@ type WorkflowToolDetails = Pick<
   | "editChange"
 >;
 
+// Apply the same limit to streaming, terminal and replayed command results.
+// Keep a fixed prefix on each append so repeated truncation leaves one gap.
+function boundedCommandOutput(text: string): string {
+  if (text.length <= MAX_TOOL_OUTPUT_CONTENT_LENGTH) return text;
+  const gap = "\n[… output omitted …]\n";
+  const prefix = MAX_TOOL_OUTPUT_CONTENT_LENGTH / 2;
+  const head = text.slice(0, prefix).replace(/[\uD800-\uDBFF]$/u, " ");
+  const tail = text.slice(-(MAX_TOOL_OUTPUT_CONTENT_LENGTH - prefix - gap.length))
+    .replace(/^[\uDC00-\uDFFF]/u, "");
+  return head + gap + tail;
+}
+
 function readToolDetails(
   payload: Record<string, unknown>,
+  name?: string | null,
 ): WorkflowToolDetails {
   const display = readRecord(payload.display);
   const input = readRecord(payload.input);
   const result = readRecord(payload.result);
   const metadata = readRecord(result?.metadata);
+  const command = metadata ?? readRecord(readRecord(payload.failure)?.details);
   const activity = readRecord(metadata?.activity) ?? metadata;
+  const toolName = name ?? readBoundedString(payload.toolName, 160) ?? readBoundedString(display?.namespace, 160);
+  // A complete MCP result can include both text blocks and structured content.
+  const contentLimit = toolName === "mcp_call" ? 32_000 : MAX_TOOL_OUTPUT_CONTENT_LENGTH;
+  const commandStatus = typeof metadata?.sessionId === "string" ? metadata.status : undefined;
+  const shellOutput = toolName === "run_executable" || toolName === "bash" || toolName === "shell_session"
+    ? (typeof result?.content === "string" && result.content) ||
+      (typeof result?.output === "string" && result.output) || undefined
+    : undefined;
+  const repo = (toolName?.startsWith("github_") || toolName === "git_create_pull_request") && typeof input?.owner === "string" && typeof input.repo === "string"
+    ? [input.owner, input.repo].filter(part => /^[a-z0-9_.-]{1,100}$/iu.test(part)) : [];
+  const issue = input?.issueNumber ?? input?.pullNumber ?? input?.number;
+  const actionsId = input?.actionsRunId ?? input?.actionsJobId;
+  const reference = Number.isSafeInteger(issue) ? "#" + String(issue)
+    : Number.isSafeInteger(actionsId) ? " · " + String(actionsId) : "";
   return {
-    toolName: readBoundedString(display?.namespace, 120),
+    toolName,
+    // Never project arbitrary arguments, PR bodies or credential-bearing transport data.
+    toolArguments: repo.length === 2 && input ? {
+      owner: String(input.owner), repo: String(input.repo),
+      ...(Number.isSafeInteger(issue) ? { number: Number(issue) } : {}),
+      ...(Number.isSafeInteger(actionsId) ? { actionsId: Number(actionsId) } : {}),
+      ...(typeof input.expectedHeadSha === "string" && /^[a-f0-9]{40}$/i.test(input.expectedHeadSha)
+        ? { expectedHeadSha: input.expectedHeadSha } : {}),
+      ...(input.mergeMethod === "merge" || input.mergeMethod === "rebase" || input.mergeMethod === "squash"
+        ? { mergeMethod: input.mergeMethod } : {}),
+      ...(input.state === "open" || input.state === "closed" ? { state: input.state } : {}),
+    } : undefined,
+    integrationTitle: toolName === "git_create_pull_request" ? pullRequestTitle(input?.title) : undefined,
+    integrationTarget: repo.length === 2 ? repo.join("/") + reference : undefined,
+    ...(toolName === "mcp_call" ? githubMcpTarget(input) : {}),
+    staged: toolName === "git_diff" && typeof input?.staged === "boolean" ? input.staged : undefined,
     filePath:
       readBoundedString(input?.path, 500) ??
       readBoundedString(activity?.filePath, 500),
     command: readBoundedString(input?.command, 4_000),
-    outputContent: readBoundedString(
-      result?.content,
-      MAX_TOOL_OUTPUT_CONTENT_LENGTH,
-    ),
+    ...(input && toolName?.startsWith("git_") ? { commandLabel: gitCommandLabel(toolName, input) } : {}),
+    ...(toolName === "run_executable" ? executablePresentation(input, readDisplayInput(payload)) : {}),
+    commandStatus: commandStatus === "running" || commandStatus === "stopping" ||
+      commandStatus === "stopped" || commandStatus === "exited" ? commandStatus : undefined,
+    exitCode: typeof command?.exitCode === "number" && Number.isSafeInteger(command.exitCode) ? command.exitCode : undefined,
+    outputTruncated: command?.truncated === true ||
+      (shellOutput?.length ?? 0) > MAX_TOOL_OUTPUT_CONTENT_LENGTH ||
+      (typeof result?.content === "string" && (result.content.length > contentLimit ||
+        (toolName === "mcp_call" && result.content.endsWith("\n[truncated]")))),
+    outputContent: shellOutput ? boundedCommandOutput(shellOutput)
+      : typeof result?.content === "string" && result.content.length > 0
+      ? result.content.slice(0, contentLimit)
+      : readBoundedString(result?.output, MAX_TOOL_OUTPUT_CONTENT_LENGTH),
     diffPreview: readBoundedString(activity?.diffPreview, 16_000),
     additions: readFiniteNumber(activity?.additions),
     deletions: readFiniteNumber(activity?.deletions),
@@ -855,6 +994,15 @@ function mergeToolDetails(
     toolName: next.toolName ?? current.toolName,
     filePath: next.filePath ?? current.filePath,
     command: next.command ?? current.command,
+    commandLabel: next.commandLabel ?? current.commandLabel,
+    workingDirectory: next.workingDirectory ?? current.workingDirectory,
+    commandStatus: next.commandStatus ?? current.commandStatus,
+    exitCode: next.exitCode ?? current.exitCode,
+    outputTruncated: next.outputTruncated || current.outputTruncated,
+    staged: next.staged ?? current.staged,
+    toolArguments: next.toolArguments ?? current.toolArguments,
+    integrationTitle: next.integrationTitle ?? current.integrationTitle,
+    integrationTarget: next.integrationTarget ?? current.integrationTarget,
     outputContent: next.outputContent ?? current.outputContent,
     diffPreview: next.diffPreview ?? current.diffPreview,
     additions: next.additions ?? current.additions,

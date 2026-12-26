@@ -2,7 +2,11 @@ import { z } from "zod";
 import type { GitCommitIdentityState } from "./git.js";
 
 /** Existing hosted cookie-session response shape; authentication stays server-owned. */
-export interface GitHubUser {
+export type SignInProvider = "github" | "google";
+export interface AppAccount {
+  providers: SignInProvider[];
+  cloudAccess: boolean;
+  waitlistUrl: string;
   id: string;
   login: string;
   avatar: string;
@@ -15,6 +19,7 @@ export interface GitHubUser {
   workspaceIds?: string[];
 }
 
+export type GitHubUser = AppAccount;
 export type GitHubSessionResponse =
   | { authenticated: true; user: GitHubUser }
   | { authenticated: false; user?: undefined };
@@ -40,7 +45,10 @@ const GitCommitIdentityStateSchema = z.discriminatedUnion("state", [
 ]);
 
 export const GitHubUserSchema = z.object({
-  id: z.string(),
+  providers: z.array(z.enum(["github", "google"])).default(["github"]),
+  cloudAccess: z.boolean().default(false),
+  waitlistUrl: z.string().url().startsWith("https://").default("https://legioncode.dev/cloud/"),
+  id: z.string().min(1),
   login: z.string(),
   avatar: z.string(),
   email: z.string().nullable(),

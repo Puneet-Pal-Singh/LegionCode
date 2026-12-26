@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useAppAccount } from "../account/AccountProvider.js";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ThreadSidebarItem,
   ThreadSidebarReadModel,
@@ -21,12 +22,14 @@ function needsAttention(item: ThreadSidebarItem): boolean {
 
 function groupsFor(
   model: ThreadSidebarReadModel,
+  enabled: boolean,
 ): Record<SidebarActivitySection, ThreadSidebarItem[]> {
   const groups: Record<SidebarActivitySection, ThreadSidebarItem[]> = {
     working: [],
     done: [],
     settled: [],
   };
+  if (!enabled) return groups;
   const chats = [
     ...model.pinned,
     ...model.workspaceGroups.flatMap((group) => group.threads),
@@ -72,63 +75,67 @@ function groupsFor(
 export function useThreadSidebarActivity(
   model: ThreadSidebarReadModel,
   onReview?: ReviewAction,
+  enabled = true,
+  unavailable?: (selectionId: string, action: "organize") => string | undefined,
 ) {
-  const groups = useMemo(() => groupsFor(model), [model]);
+  const groups = useMemo(() => groupsFor(model, enabled), [model, enabled]);
   const [pendingId, setPendingId] = useState<string | null>(null);
-  const [undoTarget, setUndoTarget] = useState<{
-    selectionId: string;
-    turnId: string;
-  } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const pending = useRef(false);
-
-  useEffect(() => {
-    if (!undoTarget) return;
-    const timeout = window.setTimeout(() => setUndoTarget(null), 10_000);
-    return () => window.clearTimeout(timeout);
-  }, [undoTarget]);
-
-  const updateReview = async (item: ThreadSidebarItem, settled: boolean) => {
-    const terminalTurnId = item.activityRun?.id;
-    if (!onReview || !terminalTurnId || pending.current) return;
-    pending.current = true;
-    setPendingId(item.selectionId);
+  const [progress, setProgress] = useState<string | null>(null);
+  const pending = useRef<symbol | null>(null);
+  const account = useAppAccount()?.user.id;
+  useLayoutEffect(() => {
+    setPendingId(null);
+    setProgress(null);
     setError(null);
-    setUndoTarget(null);
-    try {
-      await onReview(item.selectionId, terminalTurnId, settled);
-      if (settled)
-        setUndoTarget({
-          selectionId: item.selectionId,
-          turnId: terminalTurnId,
-        });
-    } catch {
-      setError(
-        settled
+    return () => { pending.current = null; };
+  }, [account]);
+
+  const eligible = onReview ? groups.done.filter(item =>
+    item.activityRun?.id && (item.activityRun.outcome || item.activityRun.isTerminal) &&
+    !unavailable?.(item.selectionId, "organize"),
+  ) : [];
+
+  // Snapshot the full Done section at click time. Hosted mutations are serial,
+  // and each owner rejects a receipt if the chat has moved to another turn.
+  const updateReview = async (items: ThreadSidebarItem[], settled: boolean) => {
+    if (!onReview || !items.length || pending.current) return;
+    const token = Symbol();
+    pending.current = token;
+    setError(null);
+    let failures = 0;
+    for (const [index, item] of items.entries()) {
+      if (pending.current !== token) return;
+      const terminalTurnId = item.activityRun?.id;
+      if (!terminalTurnId) continue;
+      setPendingId(item.selectionId);
+      if (items.length > 1) setProgress(`Settling ${index + 1}/${items.length}`);
+      try {
+        await onReview(item.selectionId, terminalTurnId, settled);
+      } catch {
+        failures++;
+      }
+    }
+    if (pending.current !== token) return;
+    pending.current = null;
+    setPendingId(null);
+    setProgress(null);
+    if (failures) {
+      setError(items.length > 1
+        ? `Couldn’t settle ${failures} of ${items.length} chats. Refresh and try again.`
+        : settled
           ? "Couldn’t settle this chat. Refresh and try again."
-          : "Couldn’t move this chat to Done. Refresh and try again.",
-      );
-    } finally {
-      pending.current = false;
-      setPendingId(null);
+          : "Couldn’t move this chat to Done. Refresh and try again.");
     }
   };
 
-  const undoItem =
-    undoTarget &&
-    groups.settled.find(
-      (item) =>
-        item.selectionId === undoTarget.selectionId &&
-        item.activityRun?.id === undoTarget.turnId,
-    );
-
   return {
     groups,
-    settle: (item: ThreadSidebarItem) => void updateReview(item, true),
-    restore: (item: ThreadSidebarItem) => void updateReview(item, false),
-    undo:
-      undoItem && !pendingId ? () => void updateReview(undoItem, false) : null,
-    dismissUndo: () => setUndoTarget(null),
+    settle: (item: ThreadSidebarItem) => void updateReview([item], true),
+    restore: (item: ThreadSidebarItem) => void updateReview([item], false),
+    settleAll: () => void updateReview(eligible, true),
+    eligibleCount: eligible.length,
+    progress,
     pendingId,
     error,
   };
