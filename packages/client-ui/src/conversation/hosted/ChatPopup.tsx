@@ -1,6 +1,6 @@
 import { createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, CircleAlert, Cloud, Laptop, LoaderCircle, MessagesSquare, Pause, Square } from "lucide-react";
+import { Check, CircleAlert, Cloud, Laptop, LoaderCircle, MessagesSquare, Pause } from "lucide-react";
 import type { ActivityContext } from "@repo/platform-protocol";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
@@ -110,9 +110,13 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
   const Icon = cloud ? Cloud : Laptop;
   const location = cloud ? "Cloud" : "Local";
   const label = chat.harness === "native" ? "Native" : chat.harness ? activityHarnessName(chat.harness) : location;
-  const canStop = chat.stop && !stopping;
+  const finished = phase === "Completed" || phase === "Stopped" || phase === "Failed";
+  const canStop = chat.stop && !finished && phase !== "Stopping";
+  useEffect(() => {
+    if (finished) setFailed(false);
+  }, [finished]);
   return <>
-    <div className="group flex min-w-0 items-center gap-1 rounded-lg pr-1 text-sm hover:bg-white/[0.07] focus-within:bg-white/[0.07]">
+    <div className="group/chat flex min-w-0 items-center gap-1 rounded-lg pr-1 text-sm hover:bg-white/10 focus-within:bg-white/10">
       <button type="button" className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-left focus-visible:outline-2"
         onClick={() => { popup?.close(); chat.open(); }} title={[location, chat.title, phase].join(" · ")}>
         <Icon size={16} className="text-zinc-400" aria-hidden />
@@ -121,16 +125,16 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
         <span dir="auto" className="min-w-0 flex-1 truncate text-zinc-100">{chat.title}</span>
         <span className="sr-only">{phase}</span>
       </button>
-      <div className="relative flex min-w-12 items-center justify-end px-1 text-xs text-zinc-400">
+      <div className="relative flex min-w-14 items-center justify-end px-1 text-xs text-zinc-400">
         <span aria-hidden className={"inline-flex items-center gap-1.5 " + (canStop ?
-          "group-hover:invisible group-focus-within:invisible [@media(hover:none)]:invisible" : "")} title={phase}>
+          "group-hover/chat:invisible group-focus-within/chat:invisible [@media(hover:none)]:invisible" : "")} title={phase}>
           {alert ? <CircleAlert size={14} className="text-amber-300" /> :
             working ? <><LoaderCircle size={14} className="motion-safe:animate-spin" />{popup?.shown && <ChatAge createdAt={chat.createdAt} />}</> :
             phase === "Completed" ? <Check size={14} /> : phase === "Paused" ? <Pause size={14} /> :
-            phase === "Stopped" ? <Square size={12} /> : phase}
+            phase}
         </span>
         {canStop && <button type="button" aria-label={"Stop " + chat.title}
-          className="absolute right-0 rounded-md bg-white/10 px-2 py-1 text-zinc-100 opacity-0 hover:bg-white/15 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+          className="pointer-events-none absolute right-0 inline-flex h-7 min-w-12 cursor-pointer items-center justify-center rounded-md bg-white/10 px-2 text-[13px] font-medium text-zinc-100 opacity-0 hover:bg-white/20 focus-visible:outline-2 group-hover/chat:pointer-events-auto group-hover/chat:opacity-100 group-focus-within/chat:pointer-events-auto group-focus-within/chat:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
           onClick={async () => {
             setStopping(true);
             setFailed(false);
@@ -138,6 +142,6 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
           }}>Stop</button>}
       </div>
     </div>
-    {failed && <p role="alert" className="px-2 py-1 text-xs text-amber-200">Stop unconfirmed. Open the chat to check its status.</p>}
+    {failed && !finished && <p role="alert" className="px-2 py-1 text-xs text-amber-200">Stop unconfirmed. Open the chat to check its status.</p>}
   </>;
 }
