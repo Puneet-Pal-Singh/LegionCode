@@ -10,7 +10,8 @@ import { isWorking, type TeamSession } from "./TeamSession.js";
 
 const focus = "rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lc-color-focus)]";
 export const action = focus + " inline-flex min-h-8 items-center gap-1.5 px-2 text-xs text-[var(--lc-color-text-secondary)] hover:bg-[var(--lc-color-surface-elevated)] hover:text-[var(--lc-color-text-primary)] disabled:opacity-50";
-type RunProps = { run: HarnessTeamRun; team: TeamSession; blocked: boolean };
+type ActivityRun = HarnessTeamRun & { sourceStatus?: "waiting" | "ready" | "unavailable" };
+type RunProps = { run: ActivityRun; team: TeamSession; blocked: boolean };
 
 function roleLabel(role: HarnessTeamChild["role"]) {
   switch (role) {
@@ -46,13 +47,44 @@ function State({ state }: Pick<HarnessTeamChild, "state">) {
   </span>;
 }
 
-function Summary({ agents }: { agents: HarnessTeamRun["children"] }) {
-  const states = [...new Set(agents.map(child => child.state))];
-  return <span role="status" className="flex flex-wrap gap-x-2 text-xs text-[var(--lc-color-text-secondary)]">
-    {states.map(state => <span key={state} className="inline-flex items-center gap-1">
-      {states.length > 1 && agents.filter(child => child.state === state).length}
-      <State state={state} />
-    </span>)}
+function phase(run: ActivityRun, reviewers: HarnessTeamChild[]) {
+  const active = run.children.find(child => child.state === "running") ??
+    run.children.find(child => child.state === "queued");
+  if (run.sourceStatus === "unavailable") return "Saved chat unavailable";
+  if (!active) {
+    const outcomes = ["interrupted", "stopped", "failed"] as const;
+    const outcome = outcomes.find(state => run.children.some(child => child.state === state));
+    if (outcome) return "Run " + outcome;
+    if (run.children.some(child => child.role === "synthesis")) return "Final answer ready";
+    return reviewers.length ? "Review complete" : "Reply ready";
+  }
+  if (run.sourceStatus === "waiting") return "Waiting for saved chat";
+  const queued = active.state === "queued";
+  switch (active.role) {
+    case "lead":
+      if (reviewers.length) return queued ? "Proposal queued" : "Drafting proposal";
+      return queued ? "Reply queued" : "Writing reply";
+    case "reviewer":
+      if (queued) return "Review queued";
+      return reviewers.filter(child => child.state === "running").length > 1 ? "Reviewing in parallel" : "Reviewing";
+    case "synthesis": return queued ? "Final answer queued" : "Writing final answer";
+  }
+}
+
+function Summary({ run, reviewers }: { run: ActivityRun; reviewers: HarnessTeamChild[] }) {
+  const issues = (["failed", "interrupted", "stopped"] as const).filter(state =>
+    run.children.some(child => child.state === state));
+  return <span role="status" className="grid min-w-0 gap-0.5">
+    <strong className="text-sm font-medium">{phase(run, reviewers)}</strong>
+    <span className="flex flex-wrap items-center gap-x-2 text-xs text-[var(--lc-color-text-secondary)]">
+      {run.sourceStatus === "ready" && <span>Saved chat ready</span>}
+      {reviewers.length > 0 && <span className="tabular-nums">
+        {reviewers.filter(child => child.state === "completed").length} of {reviewers.length} {reviewers.length === 1 ? "reviewer" : "reviewers"} finished
+      </span>}
+      {issues.map(state => <span key={state} className="inline-flex items-center gap-1">
+        {run.children.filter(child => child.state === state).length} <State state={state} />
+      </span>)}
+    </span>
   </span>;
 }
 
@@ -63,7 +95,8 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
   const [expanded, setExpanded] = useState(count === 1);
   const panel = useId();
   const finalAnswer = run.children.find(child => child.role === "synthesis");
-  const reviews = run.children.filter(child => child.role === "reviewer").map(quotedResult).filter(Boolean);
+  const reviewers = run.children.filter(child => child.role === "reviewer");
+  const reviews = reviewers.map(quotedResult).filter(Boolean);
   const bundle = reviews.join("\n\n");
   const sensitive = containsCredential("", bundle);
   return <article className="grid min-w-0 gap-2 text-[var(--lc-color-text-primary)]">
@@ -76,10 +109,7 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
       <button type="button" className={focus + " flex min-w-0 items-center gap-2 p-1 text-left hover:bg-[var(--lc-color-surface)]"}
         aria-controls={panel} aria-expanded={expanded} onClick={() => setExpanded(open => !open)}>
         <span className="flex -space-x-2">{run.children.map(child => <Avatar key={child.id} child={child} />)}</span>
-        <span className="grid min-w-0 gap-0.5">
-          <strong className="text-sm font-medium">{count} {count === 1 ? "agent" : "agents"}</strong>
-          <Summary agents={run.children} />
-        </span>
+        <Summary run={run} reviewers={reviewers} />
         <ChevronRight aria-hidden size={14} className={"shrink-0 motion-safe:transition-transform " + (expanded ? "rotate-90" : "")} />
       </button>
       {isWorking(run) && <button type="button" className={action} onClick={() => void team.command({ type: "stop", runId: run.id })}>
@@ -118,12 +148,16 @@ function Child({ child, team, run, blocked, expanded }: RunProps & { child: Harn
       <State state={child.state} />
       {busy && <button type="button" className={action} onClick={() => void team.command({ type: "stop", runId: run.id, childId: child.id })}>
         <Square size={10} /> Stop</button>}
-      {child.state === "failed" && !isWorking(run) &&
-        (child.role === "reviewer" || (child.role === "synthesis" && canSynthesizeTeam(run))) &&
-        <button type="button" className={action} disabled={blocked} onClick={() => void team.command({
-          type: "retry", runId: run.id, childId: child.id, commandId: crypto.randomUUID(),
-        })}><RotateCw size={12} /> {child.role === "synthesis" ? "Retry final answer" : "Retry review"}</button>}
     </div>
+    {child.state === "failed" && !isWorking(run) &&
+        (!run.sourceStatus || run.sourceStatus === "ready") &&
+        (child.role === "reviewer" || (child.role === "synthesis" && canSynthesizeTeam(run))) &&
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-[var(--lc-color-text-secondary)]">
+          <button type="button" className={action} disabled={blocked} onClick={() => void team.command({
+          type: "retry", runId: run.id, childId: child.id, commandId: crypto.randomUUID(),
+        })}><RotateCw size={12} /> {child.role === "synthesis" ? "Retry final answer" : "Retry review"}</button>
+          <span>Retrying may bill the original account for one more call.</span>
+        </div>}
     {child.error && <p className="mt-2 text-xs">{child.error}</p>}
     {expanded && child.output && <div className="mt-2 overflow-x-auto"><MarkdownMessageContent content={child.output} /></div>}
     {sensitive && <p className="mt-2 text-xs">Sharing blocked because this reply may contain credentials.</p>}
