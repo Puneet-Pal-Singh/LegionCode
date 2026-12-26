@@ -27,7 +27,7 @@ import type {
 } from "../types.js";
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
-import { type ILLMGateway, type LLMTextResponse } from "../llm/index.js";
+import { LLMUnusableResponseError, type ILLMGateway, type LLMTextResponse } from "../llm/index.js";
 import {
   BudgetExceededError,
   SessionBudgetExceededError,
@@ -135,7 +135,6 @@ export class KernelAgenticProvider implements ProviderPort {
   private pendingToolCallBatchId:
     | import("@repo/platform-protocol").ToolCallBatchId
     | null = null;
-  private pendingUsage: UsageCostSnapshot | null = null;
   private cumulativeTokens = 0;
   private cumulativeCost: number | null = 0;
   private pendingCommentary: string | null = null;
@@ -359,7 +358,7 @@ export class KernelAgenticProvider implements ProviderPort {
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     let finishReason: LLMTextResponse["finishReason"];
     let responseParts: LLMTextResponse["parts"];
-    let responseUsage: LLMTextResponse["usage"] | null = null;
+    let responseUsage: LLMTextResponse["usage"];
     let responseReasoningSummary: LLMTextResponse["reasoningSummary"];
     let toolCalls: AgenticLoopToolCall[];
     let visibleText: string;
@@ -471,7 +470,6 @@ export class KernelAgenticProvider implements ProviderPort {
       this.stepsExecuted += 1;
       await this.recordModelStepCompleted(input, finishReason, responseUsage);
       if (reachedModelOutputLimit(finishReason)) {
-        this.recordUsage(input, responseUsage);
         await input.discardPreview?.();
         this.stopAtLimit("model_output_limit_exceeded");
       }
@@ -491,7 +489,6 @@ export class KernelAgenticProvider implements ProviderPort {
         })
       ) {
         await input.discardPreview?.();
-        if (responseUsage) this.recordUsage(input, responseUsage);
         this.recoveryAttempt += 1;
         continue;
       }
@@ -508,11 +505,6 @@ export class KernelAgenticProvider implements ProviderPort {
       break;
     } while (true);
 
-    if (!responseUsage) {
-      throw new Error(
-        "[runtime-kernel/native] Provider returned no usage record",
-      );
-    }
     this.messages.push(buildAssistantMessage(visibleText, toolCalls));
     if (toolCalls.length === 0) {
       const terminal = this.transcript.complete(responseParts);
@@ -526,7 +518,6 @@ export class KernelAgenticProvider implements ProviderPort {
         ...(responseReasoningSummary
           ? { reasoning: responseReasoningSummary }
           : {}),
-        usage: this.recordUsage(input, responseUsage),
       };
     }
     await this.checkCost();
@@ -565,7 +556,6 @@ export class KernelAgenticProvider implements ProviderPort {
     );
     this.pendingCommentary = commentary;
     this.pendingReasoningSummary = responseReasoningSummary;
-    this.pendingUsage = this.recordUsage(input, responseUsage);
     return this.shiftQueuedToolCallOrThrow();
   }
 
@@ -710,24 +700,46 @@ export class KernelAgenticProvider implements ProviderPort {
     );
   }
 
-  private async requestWithProviderRecovery<T>(
+  private async receiveAttempt(
+    input: ProviderCallInput,
+    request: Promise<LLMTextResponse>,
+  ) {
+    let response: LLMTextResponse;
+    try {
+      response = await request;
+    } catch (error) {
+      if (error instanceof LLMUnusableResponseError && error.usage) {
+        const failure = await this.settleUsage(input, error.usage);
+        if (failure) return failure;
+      }
+      throw error;
+    }
+    const failure = await this.settleUsage(input, response.usage);
+    return failure ?? { response };
+  }
+
+  private async requestWithProviderRecovery(
     input: ProviderCallInput,
     context: NativeProviderCallContext,
-    operation: (context: NativeProviderCallContext) => Promise<T>,
-  ): Promise<T> {
+    operation: (context: NativeProviderCallContext) => Promise<LLMTextResponse>,
+  ): Promise<LLMTextResponse> {
+    let result;
     try {
-      const result = await runWithProviderRequestRecovery(
+      result = await runWithProviderRequestRecovery(
         async (retryCount) => {
           if (retryCount) await this.checkCost();
+          assertSignalNotAborted(input.signal);
+          // Attach exactly one receipt continuation to this keyed request
+          // before polling can detach it. Equal measurements remain distinct.
           return runWithNativeCancellationPolling(
-            operation({
+            this.receiveAttempt(input, operation({
               ...context,
               idempotencyKey: buildProviderRecoveryIdempotencyKey(
                 context.idempotencyKey,
                 retryCount,
               ),
-            }),
-            this.options.isRunCancelled,
+            })),
+            async () => input.signal?.aborted || this.options.isRunCancelled(),
           );
         },
         {
@@ -756,23 +768,6 @@ export class KernelAgenticProvider implements ProviderPort {
           },
         },
       );
-      if (result.retryCount > 0) {
-        await this.options.legacyObserver?.recordRunProgress(
-          RUN_WORKFLOW_STEPS.EXECUTION,
-          "Provider retry",
-          "The provider retry window ended and model execution resumed.",
-          "completed",
-          {
-            displayMode: "debug",
-            metadata: {
-              owner: "runtime-kernel-native",
-              retryCount: result.retryCount,
-              turnId: input.turn.id,
-            },
-          },
-        );
-      }
-      return result.value;
     } catch (error) {
       assertSignalNotAborted(input.signal);
       if (
@@ -783,6 +778,25 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       throw error;
     }
+    if ("error" in result.value) throw result.value.error;
+    assertSignalNotAborted(input.signal);
+    if (result.retryCount > 0) {
+      await this.options.legacyObserver?.recordRunProgress(
+        RUN_WORKFLOW_STEPS.EXECUTION,
+        "Provider retry",
+        "The provider retry window ended and model execution resumed.",
+        "completed",
+        {
+          displayMode: "debug",
+          metadata: {
+            owner: "runtime-kernel-native",
+            retryCount: result.retryCount,
+            turnId: input.turn.id,
+          },
+        },
+      );
+    }
+    return result.value.response;
   }
 
   private async collectNewToolResults(
@@ -821,8 +835,6 @@ export class KernelAgenticProvider implements ProviderPort {
     this.pendingCommentary = null;
     const reasoning = this.pendingReasoningSummary;
     this.pendingReasoningSummary = undefined;
-    const usage = this.pendingUsage;
-    this.pendingUsage = null;
     const protocolToolCallId = toProtocolId("toolcall", toolCall.id);
     this.providerToolCallIdentities.register(protocolToolCallId, toolCall.id);
     return {
@@ -839,7 +851,6 @@ export class KernelAgenticProvider implements ProviderPort {
       }),
       ...(commentary ? { commentary } : {}),
       ...(reasoning ? { reasoning } : {}),
-      ...(usage ? { usage } : {}),
     };
   }
 
