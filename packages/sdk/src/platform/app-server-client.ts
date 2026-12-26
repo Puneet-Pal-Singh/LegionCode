@@ -659,7 +659,7 @@ export function createAppServerClient(
       if (receipt.workspaceId !== workspaceId || receipt.sessionId !== sessionId ||
           receipt.threadId !== threadId || receipt.runId !== runId || receipt.turnId !== turnId ||
           receipt.runAttemptId !== runAttemptId || receipt.delegationId !== delegationId ||
-          receipt.messageId !== messageId) {
+          receipt.childTurnId !== params.childTurnId || receipt.messageId !== messageId) {
         throw invalidResponse(method, "Subagent message receipt does not match the request");
       }
       return receipt;

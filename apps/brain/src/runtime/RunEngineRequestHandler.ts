@@ -663,11 +663,11 @@ export class RunEngineRequestHandler {
     const owner = this.nativeTurnOwners.get(payload.turnId);
     if ("messageId" in payload) {
       const { text, ...target } = payload;
-      return owner?.messageChild(target.turnId, target.delegationId, target.messageId, text)
+      return owner?.messageChild(target.turnId, target.delegationId, target.childTurnId, target.messageId, text)
         ? runEngineJsonResponse(request, this.env, { ...target, accepted: true })
         : runEngineErrorResponse(request, this.env, "This subagent cannot accept messages.", 409);
     }
-    const accepted = owner?.interruptChild(payload.turnId, payload.delegationId);
+    const accepted = owner?.interruptChild(payload.turnId, payload.delegationId, payload.childTurnId);
     return accepted ? runEngineJsonResponse(request, this.env, { accepted })
       : runEngineErrorResponse(request, this.env, "This subagent is no longer active.", 409);
   }

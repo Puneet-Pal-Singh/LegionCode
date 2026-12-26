@@ -34,8 +34,8 @@ function Elapsed({ agent, visible, separator = false }: {
   visible: boolean;
   separator?: boolean;
 }) {
-  const { firstObservedAt, lastObservedAt, status, cloudTask } = agent.report;
-  const running = status === "working" && Boolean(cloudTask);
+  const { firstObservedAt, lastObservedAt, status } = agent.report;
+  const running = status === "working";
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!running || !visible) return;
@@ -45,7 +45,7 @@ function Elapsed({ agent, visible, separator = false }: {
     return () => window.clearInterval(timer);
   }, [running, visible]);
 
-  if (!firstObservedAt || status === "unknown" || (status === "working" && !running)) return null;
+  if (!firstObservedAt || status === "unknown") return null;
   const end = running ? now : Date.parse(lastObservedAt ?? "");
   const seconds = Math.round((end - Date.parse(firstObservedAt)) / 1000);
   if (!Number.isFinite(seconds) || seconds < 0) return null;
@@ -171,6 +171,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
             {" · "}{report.cloudTask ? "Cloud" : providers[report.provider]}
             <Elapsed agent={current} visible={visible} separator />
           </p>
+          {report.reportedAgentRole && <p>Role · {report.reportedAgentRole}</p>}
           <p>Model · {report.reportedModel ?? "Not reported"} {report.reportedReasoningEffort}</p>
           {report.reportedAgentPath && <p>{report.title}</p>}
         </div>

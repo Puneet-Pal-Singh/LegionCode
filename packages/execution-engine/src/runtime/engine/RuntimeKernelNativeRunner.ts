@@ -579,12 +579,12 @@ export class RuntimeKernelNativeRunner {
     if (active?.turnId === turnId && !active.abortController.signal.aborted) return active.children;
   }
 
-  interruptChild(turnId: Turn["id"], delegationId: string) {
-    return this.activeChildren(turnId)?.interrupt(delegationId) === true;
+  interruptChild(turnId: Turn["id"], delegationId: string, childTurnId: string) {
+    return this.activeChildren(turnId)?.interrupt(delegationId, childTurnId) === true;
   }
 
-  messageChild(turnId: Turn["id"], delegationId: string, messageId: string, text: string) {
-    return this.activeChildren(turnId)?.message(delegationId, messageId, text) === true;
+  messageChild(turnId: Turn["id"], delegationId: string, childTurnId: string, messageId: string, text: string) {
+    return this.activeChildren(turnId)?.message(delegationId, childTurnId, messageId, text) === true;
   }
 
   turnPermissions(turnId: Turn["id"], change?: { mode: ProductMode; expectedRevision: number }) {

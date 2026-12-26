@@ -363,7 +363,7 @@ export const CompactTurnRequestSchema = z
 export type CompactTurnRequest = z.infer<typeof CompactTurnRequestSchema>;
 
 export const InterruptSubagentParamsSchema = CompactTurnRequestSchema.omit({ backend: true })
-  .extend({ delegationId: DelegationIdSchema });
+  .extend({ delegationId: DelegationIdSchema, childTurnId: z.string().min(1).max(256) });
 export type InterruptSubagentParams = z.infer<typeof InterruptSubagentParamsSchema>;
 export const InterruptSubagentResultSchema = z.object({ accepted: z.literal(true) }).strict();
 export type InterruptSubagentResult = z.infer<typeof InterruptSubagentResultSchema>;

@@ -6,7 +6,7 @@ export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
-    "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "cloudTask" | "inspections" | "parentEnded" | "omittedReplies"> & {
+    "childTurnId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "cloudTask" | "inspections" | "parentEnded" | "omittedReplies"> & {
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
@@ -56,7 +56,7 @@ export function useSubagents(turnId: string, reports?: readonly WorkflowDelegati
     const counts = new Map<string, number>();
     return reports?.map(report => {
       const path = report.reportedAgentPath?.split("/").at(-1);
-      const title = path ? path.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()) : report.title;
+      const title = report.reportedAgentNickname ?? (path ? path.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()) : report.title);
       const count = (counts.get(title) ?? 0) + 1;
       counts.set(title, count);
       return {

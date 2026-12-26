@@ -31,20 +31,22 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
     return;
   }
   if (!owner || !agent?.delegationId || agent.report.provider !== "native" ||
-      !agent.report.cloudTask || agent.report.status !== "working" || agent.report.parentEnded ||
+      !agent.report.childTurnId || !agent.report.cloudTask || agent.report.status !== "working" || agent.report.parentEnded ||
       owner.scope.turnId !== agent.turnId || owner.scope.runAttemptId !== agent.attemptId) return;
 
   const { client } = owner;
   const { id, delegationId } = agent;
+  const key = JSON.stringify([id, agent.report.childTurnId]);
   const target = {
+    childTurnId: agent.report.childTurnId,
     ...owner.scope, workspaceId: workspaceIdFromExternalId(owner.scope.workspaceId), delegationId,
   };
-  const entry = state.entries.get(id) ?? { draft: "" };
+  const entry = state.entries.get(key) ?? { draft: "" };
   function update(change: Partial<CommandState>) {
     setState(last => {
       if (last.generation !== state.generation) return last;
       const entries = new Map(last.entries);
-      entries.set(id, { draft: "", ...entries.get(id), ...change });
+      entries.set(key, { draft: "", ...entries.get(key), ...change });
       return { ...last, entries };
     });
   }
