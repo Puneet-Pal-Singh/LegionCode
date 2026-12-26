@@ -8,7 +8,8 @@ import { HostedSessionParamsSchema, RunIdSchema } from "@repo/platform-protocol"
 import { account, login, logout } from "./account.js";
 import { inspectChats } from "./chats.js";
 import { diagnose } from "./diagnose.js";
-import { follow } from "./follow.js";
+import { assignments, confirmCheckout, coordinate } from "./mixed.js";
+import { follow, publicAnswer } from "./follow.js";
 
 const help = `LegionCode Cloud · development
   legioncode login [--provider github|google]
@@ -17,6 +18,7 @@ const help = `LegionCode Cloud · development
   legioncode threads [--project owner/repo] [--json]
   legioncode read THREAD_ID [--json]
   legioncode exec --local --harness codex [--model ID] [--approve-for-me] [--json] "task"
+  legioncode exec --mixed --parent THREAD_ID [--approve-for-me] [--json] -
   legioncode exec --cloud [--parent THREAD_ID] [--project owner/repo] [--env ID] [--provider ID] [--model ID] [--json] [--detach] "task"
   legioncode exec resume --cloud THREAD_ID "follow-up"
   legioncode watch THREAD_ID [--json]
@@ -24,6 +26,12 @@ const help = `LegionCode Cloud · development
 
 Local Codex uses the signed macOS CLI and ChatGPT login in this checkout.
 It defaults to read-only. --approve-for-me opts into Codex automatic review and workspace writes.
+Mixed runs a read-only local Codex child and a linked Cloud worker, then a local
+Codex parent. Only the Cloud line goes to the hosted worker. Supply four lines:
+  Start one local chat and one Cloud chat.
+  Local: inspect the checkout
+  Cloud: check the remote source
+  Parent: compare their findings
 Use - to read a prompt from stdin. New tasks use the selected Cloud project and
 branch unless a project or published environment is specified. No local files
 are uploaded. --detach returns after admission. Ctrl-C stops watching only.
@@ -61,7 +69,7 @@ async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
-      local: { type: "boolean" }, "approve-for-me": { type: "boolean" },
+      mixed: { type: "boolean" }, local: { type: "boolean" }, "approve-for-me": { type: "boolean" },
       help: { type: "boolean", short: "h" }, cloud: { type: "boolean" }, json: { type: "boolean" },
       provider: { type: "string" }, model: { type: "string" }, harness: { type: "string" },
       parent: { type: "string" }, project: { type: "string" }, env: { type: "string" }, detach: { type: "boolean" },
@@ -75,7 +83,8 @@ async function main() {
   const diagnostic = command === "diagnose";
   const watch = command === "watch" || diagnostic;
   const local = command === "exec" && values.local;
-  const allowed = local ? ["local", "harness", "model", "approve-for-me"] : command === "exec" ? ["cloud", "model", "provider", "harness", "detach", ...(resume ? [] : ["project", "env", "parent"])]
+  const mixed = command === "exec" && values.mixed;
+  const allowed = mixed ? ["mixed", "parent", "approve-for-me"] : local ? ["local", "harness", "model", "approve-for-me"] : command === "exec" ? ["cloud", "model", "provider", "harness", "detach", ...(resume ? [] : ["project", "env", "parent"])]
     : command === "login" ? ["provider"] : command === "threads" ? ["project"] : [];
   if (Object.keys(values).some(key => key !== "json" && !allowed.includes(key)) ||
       Object.values(values).some(value => typeof value === "string" && (!value.trim() || value.length > 256)))
@@ -96,21 +105,23 @@ async function main() {
     await executeSignedCodex({ home: homedir(), protectedDirectory: tmpdir(), workspace: process.cwd(),
       signal: controller.signal, model: values.model, prompt, approveForMe: !!values["approve-for-me"],
       emit: event => emit(event.type === "item.completed"
-        ? { ...event, item: { ...event.item, text: stripVTControlCharacters(event.item.text) } } : event) });
+        ? { ...event, item: { ...event.item, text: publicAnswer(event.item.text) } } : event) });
     return;
   }
+  if (mixed && (!values.parent || resume)) throw new UsageError("Mixed execution needs a Cloud parent ID.");
   if (values.harness && values.harness !== "native")
     throw new UsageError("That harness has no hosted worker runtime. No task was started.");
   const listing = command === "projects" || command === "threads";
   const read = command === "read";
   if (!(listing && !args.length || (read || watch) && args.length === 1 ||
-      command === "exec" && values.cloud && args.length === (resume ? 2 : 1)))
+      command === "exec" && (values.cloud || mixed) && args.length === (resume ? 2 : 1)))
     throw new UsageError("Expected legioncode exec --cloud with one task. See legioncode --help.");
   const uuid = HostedSessionParamsSchema.shape.sessionId;
   if (((resume || watch || read) && !uuid.safeParse(args[0]).success) ||
       (values.parent && !uuid.safeParse(values.parent).success) ||
       (values.env && !uuid.safeParse(values.env).success)) throw new UsageError("Invalid Cloud thread or environment ID.");
   const prompt = read || listing || watch ? "" : await promptOf(args.at(-1)!);
+  const tasks = mixed ? assignments(prompt) : undefined;
   const { client, owner } = await account();
   const signal = new AbortController();
   process.once("SIGINT", () => signal.abort());
@@ -153,9 +164,14 @@ async function main() {
     if (!project.checkoutAuthority || project.workspaceId !== row.workspace.id || project.repository.id !== row.repository.id ||
         project.selectedBranch !== row.workspace.lastSelectedBranch || project.repository.fullName !== row.repository.fullName)
       throw new UsageError("Cloud checkout changed or is unavailable. Confirm your project.");
+    if (tasks) {
+      if (!parent || parent.activeRunId || parent.waitingForInputTurnId || !parent.lastTerminalTurnId)
+        throw new UsageError("Select a settled parent chat.");
+      confirmCheckout(project.repository.fullName, project.selectedBranch);
+    }
     const worker = parent && planCloudWorkers({
       owner, source: { kind: "hosted", id: parent.id }, workspaceId: parent.workspaceId,
-    }, project, [prompt], undefined, values.env)[0];
+    }, project, [tasks?.cloud ?? prompt], undefined, values.env)[0];
     if (parent && !worker) throw new UsageError("Could not prepare the linked worker.");
     const dispatch = worker?.dispatch;
     const destination = dispatch?.destination ?? cloudDestination(project, values.env);
@@ -200,6 +216,10 @@ async function main() {
     return diagnose(client, receipt, signal.signal, json);
   }
   if (!watch) emit({ type: "turn.admitted", thread_id: session.id, turn_id: receipt.turnId });
+  if (tasks) return coordinate(tasks, {
+    emit, signal: signal.signal, parentId: values.parent!, approveForMe: !!values["approve-for-me"],
+    cloud: report => follow(client, receipt, report, signal.signal),
+  });
   if (!values.detach) await follow(client, receipt, emit, signal.signal);
 }
 

@@ -8,7 +8,7 @@ import { RunAttemptIdSchema, ThreadIdSchema, TurnBlockingStateSchema, TurnIdSche
 
 class FollowError extends CloudCliError {}
 
-function publicAnswer(text: string): string {
+export function publicAnswer(text: string): string {
   const plain = stripVTControlCharacters(text);
   if (/-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:credentials?|private[-_]?key)\s*[:=]/iu.test(plain))
     return "[Sensitive message withheld]";
