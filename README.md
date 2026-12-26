@@ -26,7 +26,7 @@ https://github.com/user-attachments/assets/63b74e6a-b3c3-48ca-aae9-7ad1ac99cce8
 
 Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. On macOS, choose **Continue with saved session** to use a previous sign-in. Desktop can reopen a saved local profile offline while its session is valid.
 
-On macOS, Desktop saves provider keys, agent secrets, MCP settings and remembered sign-ins in the app profile. Each encryption key is stored in a private file. The development CLI keeps its own session in `~/Library/Application Support/dev.legioncode.cli.development/auth.json`. These files are restricted to your user account. Other programs running as you can read them. After upgrading from an older storage format, sign in again and reconnect providers and servers once. Earlier encrypted files remain on disk and are not imported.
+On macOS, development and packaged builds use the same default profile in `~/Library/Application Support/@legioncode/desktop`. Desktop saves provider keys, agent secrets, MCP settings and remembered sign-ins in the app profile. Each encryption key is stored in a private file. The development CLI keeps its own session in `~/Library/Application Support/dev.legioncode.cli.development/auth.json`. These files are restricted to your user account. Other programs running as you can read them. After upgrading from an older storage format, sign in again and reconnect providers and servers once. Earlier encrypted files remain on disk and are not imported.
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
@@ -98,7 +98,9 @@ In a local Desktop chat, send **move this task to cloud** on its own. Review the
 
 Send **use more cloud agents** in a local chat to review two assignments. The second defaults to a read-only review. Edit either request, then choose **Review two Cloud chats**. Check the Cloud settings and choose **Start two Cloud chats**. The second chat starts after the first submission is confirmed. Switching projects before confirmation interrupts the launch. Both use the selected provider and can incur usage charges.
 
-In a linked Desktop project, use a local Native chat in Build mode to start two independent chats. Send three lines to finish the original turn after launch confirmation. Add a fourth line beginning with `Parent:` and an assignment to work alongside the chats and collect their results. Only the Cloud assignment goes to the Cloud worker.
+In a local Desktop chat linked to one Cloud project, select a local CLI model or use Native in Build mode. For example, select **Codex** and a model available to your signed-in CLI. Desktop runs the local assignment and any parent work in read-only mode using that CLI’s file-based sign-in. You don’t need to enter a LegionCode Native provider key for Codex. Only the Cloud assignment goes to LegionCode Cloud, which uses its own hosted model and GitHub access.
+
+Send the following three lines to finish the original turn after launch confirmation. Add a fourth line such as `Parent: Identify the package manager.` to give the original chat its own work. The parent can finish while a longer task is still running. Use the chat list above the composer to open or stop an individual task. If Cloud reports a GitHub access problem, open **Settings → Git & worktrees → Choose repository → Manage GitHub access**. Check which chats started before sending again.
 
 ```text
 Start one local chat and one Cloud chat.
