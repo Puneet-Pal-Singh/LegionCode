@@ -518,7 +518,7 @@ export class GitPlugin implements IPlugin {
       ...(compact ? { context: "compact" as const } : {}),
     });
 
-    let patch = diffResult.patch;
+    const patch = diffResult.patch;
     if (safeFilePath && !staged && patch === "") {
       const untracked = await this.createGitService(
         sandbox,
@@ -530,7 +530,13 @@ export class GitPlugin implements IPlugin {
       });
       if (untracked) {
         if (!untracked.patch) throw new Error("Missing untracked Git patch");
-        patch = untracked.patch;
+        // The no-index read uses --binary. Never send its encoded body to a tool.
+        const diff = buildDiffContentFromPatch(untracked.patch, safeFilePath);
+        if (!diff || !diff.isNewFile) throw new Error("Invalid untracked Git patch");
+        return {
+          success: true,
+          output: compact && !diff.isBinary ? untracked.patch : JSON.stringify(diff),
+        };
       }
     }
 
