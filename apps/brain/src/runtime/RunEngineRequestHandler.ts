@@ -30,6 +30,7 @@ import {
   TurnScopeBootstrapSchema,
   TurnIdSchema,
   InterruptSubagentParamsSchema,
+  MessageSubagentParamsSchema,
   TurnPermissionsParamsSchema,
   CompactTurnRequestSchema,
   CompactTurnResponseSchema,
@@ -642,12 +643,14 @@ export class RunEngineRequestHandler {
     });
   }
 
-  async handleInterruptSubagentRequest(request: Request): Promise<Response> {
-    let payload: z.infer<typeof InterruptSubagentParamsSchema>;
+  async handleSubagentRequest(request: Request, command: "interrupt-subagent" | "message-subagent"): Promise<Response> {
+    let payload: z.infer<typeof MessageSubagentParamsSchema> | z.infer<typeof InterruptSubagentParamsSchema>;
     try {
-      payload = InterruptSubagentParamsSchema.parse(await parseRequestBody(request, "interrupt-subagent"));
+      const body = await parseRequestBody(request, command);
+      if (command === "message-subagent") payload = MessageSubagentParamsSchema.parse(body);
+      else payload = InterruptSubagentParamsSchema.parse(body);
     } catch {
-      return runEngineErrorResponse(request, this.env, "Invalid subagent interruption request", 400);
+      return runEngineErrorResponse(request, this.env, "Invalid subagent command", 400);
     }
     await this.ensureTurnToRunMapLoaded();
     const identity = this.turnRuntimeIdentities.get(payload.turnId);
@@ -657,7 +660,14 @@ export class RunEngineRequestHandler {
     )) {
       return runEngineErrorResponse(request, this.env, "Turn identity mismatch", 409);
     }
-    const accepted = this.nativeTurnOwners.get(payload.turnId)?.interruptChild(payload.turnId, payload.delegationId);
+    const owner = this.nativeTurnOwners.get(payload.turnId);
+    if ("messageId" in payload) {
+      const { text, ...target } = payload;
+      return owner?.messageChild(target.turnId, target.delegationId, target.childTurnId, target.messageId, text)
+        ? runEngineJsonResponse(request, this.env, { ...target, accepted: true })
+        : runEngineErrorResponse(request, this.env, "This subagent cannot accept messages.", 409);
+    }
+    const accepted = owner?.interruptChild(payload.turnId, payload.delegationId, payload.childTurnId);
     return accepted ? runEngineJsonResponse(request, this.env, { accepted })
       : runEngineErrorResponse(request, this.env, "This subagent is no longer active.", 409);
   }

@@ -574,10 +574,17 @@ export class RuntimeKernelNativeRunner {
     });
   }
 
-  interruptChild(turnId: Turn["id"], delegationId: string) {
+  private activeChildren(turnId: Turn["id"]) {
     const active = this.activeTurn;
-    return active?.turnId === turnId && !active.abortController.signal.aborted &&
-      active.children?.interrupt(delegationId) === true;
+    if (active?.turnId === turnId && !active.abortController.signal.aborted) return active.children;
+  }
+
+  interruptChild(turnId: Turn["id"], delegationId: string, childTurnId: string) {
+    return this.activeChildren(turnId)?.interrupt(delegationId, childTurnId) === true;
+  }
+
+  messageChild(turnId: Turn["id"], delegationId: string, childTurnId: string, messageId: string, text: string) {
+    return this.activeChildren(turnId)?.message(delegationId, childTurnId, messageId, text) === true;
   }
 
   turnPermissions(turnId: Turn["id"], change?: { mode: ProductMode; expectedRevision: number }) {

@@ -18,6 +18,7 @@ export interface CloudChildControls {
   history?: LLMTextRequest["messages"];
   inbox?: string[];
   generation?: number;
+  sealed?: boolean;
 }
 
 type Estimate = { input: number; output: number };
@@ -118,6 +119,7 @@ export async function inspectIndependently(
     signal.throwIfAborted();
     for (const text of controls.inbox?.splice(0) ?? []) messages.push({ role: "user", content: text });
     const final = step === controls.steps - 1 || seen.size >= 12;
+    controls.sealed = final;
     const request: LLMTextRequest = {
       ...base, signal, messages,
       context: { ...base.context, idempotencyKey: base.context.idempotencyKey + ":" + step },
@@ -139,6 +141,7 @@ export async function inspectIndependently(
     const calls = response.toolCalls;
     if (!calls?.length) {
       if (controls.inbox?.length && !final) continue;
+      controls.sealed = true;
       return response;
     }
     if (final || calls.length > 3 || seen.size + calls.length > 12 ||

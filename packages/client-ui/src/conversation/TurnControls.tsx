@@ -18,7 +18,7 @@ const Controls = createContext<{
 } | null>(null);
 
 export function TurnControls({ client, scope, cloudScope, children }: {
-  client: Owner["client"] & Pick<AppServerClient, "interruptSubagent">;
+  client: Owner["client"] & Pick<AppServerClient, "interruptSubagent" | "messageSubagent">;
   cloudScope?: ConversationScope | null;
   scope?: Scope | null;
   children: ReactNode;
