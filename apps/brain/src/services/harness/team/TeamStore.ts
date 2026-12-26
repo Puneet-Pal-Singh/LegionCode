@@ -1,7 +1,7 @@
 import type { R2Bucket } from "@cloudflare/workers-types";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
-  HarnessTeamRunSchema, MAX_HARNESS_TEAM_RUNS,
+  canSynthesizeTeam, HarnessTeamRunSchema, MAX_HARNESS_TEAM_RUNS,
   type HarnessTeamChild, type HarnessTeamCommand, type HarnessTeamScope,
 } from "@repo/platform-protocol";
 import { z } from "zod";
@@ -17,11 +17,6 @@ export type Entry = z.infer<typeof entrySchema>;
 export const active = (child: HarnessTeamChild) => child.state === "running" || child.state === "queued";
 const conflict = (message: string) => new AppServerOperationError(409, "conflict", message, undefined, false);
 const lease = (owner: string) => ({ owner, expires: Date.now() + 90_000 });
-
-export function readyForSynthesis({ run }: Entry) {
-  return run.children.some(child => child.role === "reviewer") &&
-    run.children.every(child => child.role === "synthesis" || (child.state === "completed" && !!child.output?.trim()));
-}
 
 function reconcile(entry: Entry) {
   const lead = entry.run.children.find(child => child.role === "lead");
@@ -70,7 +65,7 @@ export function admit(entries: Entry[], command: HarnessTeamCommand, owner: stri
     const child = entry?.run.children.find(item => item.id === command.childId);
     if (!entry || !child || child.role === "lead" || child.state !== "failed")
       throw conflict("Only a failed reviewer or synthesis can be retried.");
-    if (child.role === "synthesis" && !readyForSynthesis(entry))
+    if (child.role === "synthesis" && !canSynthesizeTeam(entry.run))
       throw conflict("Synthesis requires a complete proposal (if selected) and all reviews.");
     if (entry.attempts.length >= 64) throw conflict("Team retry limit reached.");
     entry.attempts.push({ commandId: command.commandId, childId: child.id });

@@ -59,3 +59,14 @@ export type HarnessTeamTarget = z.infer<typeof HarnessTeamTargetSchema>;
 export type HarnessTeamCommand = z.infer<typeof HarnessTeamCommandSchema>;
 export type HarnessTeamChild = z.infer<typeof HarnessTeamChildSchema>;
 export type HarnessTeamRun = z.infer<typeof HarnessTeamRunSchema>;
+
+const credential = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?)[a-z\d_-]{16,}|(?:authorization|api[-_]?key|password|secret|token)\s*[:=]\s*["']?[^\s"']{8,}/iu;
+
+export function containsTeamCredential(...values: string[]) {
+  return values.some(value => credential.test(value));
+}
+
+export function canSynthesizeTeam(run: HarnessTeamRun) {
+  return run.children.some(child => child.role === "reviewer") &&
+    run.children.every(child => child.role === "synthesis" || (child.state === "completed" && !!child.output?.trim()));
+}
