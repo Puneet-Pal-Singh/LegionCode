@@ -176,6 +176,7 @@ export class ThreadInputCommandService {
       existing.runAttemptId === identity.runAttemptId
     ) {
       const resumed = await new ResumeTurnService(this.env).resume({
+        request, correlationId: input.correlationId,
         sessionId: input.sessionId,
         userId: input.userId,
         threadId: command.threadId,
@@ -225,6 +226,7 @@ export class ThreadInputCommandService {
     let dispatchStarted = false;
     try {
       const resumed = await new ResumeTurnService(this.env).resume({
+        request, correlationId: input.correlationId,
         sessionId: input.sessionId,
         userId: input.userId,
         threadId: command.threadId,
