@@ -116,6 +116,19 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
     });
     return entries.find(entry => entry.lease?.owner === owner);
   }
-  return { update, owned };
+  // Poll metadata between heartbeats. Avoid downloading and parsing all
+  // prior proposals on every cancellation check in a long-running request.
+  let version: string | undefined;
+  let renewAt = 0;
+  async function observe(owner: string) {
+    const current = await bucket.head(key);
+    if (!current) throw conflict("Team state unavailable.");
+    if (current.etag === version && Date.now() < renewAt) return null;
+    version = current.etag;
+    const entry = await owned(owner);
+    renewAt = (entry?.lease?.expires ?? 0) - 45_000;
+    return entry;
+  }
+  return { update, owned, observe };
 }
 export type TeamStore = Awaited<ReturnType<typeof openTeamStore>>;
