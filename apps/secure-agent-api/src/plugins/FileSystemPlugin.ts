@@ -313,7 +313,7 @@ export class FileSystemPlugin implements IPlugin {
       const message =
         error instanceof Error ? error.message : "Filesystem operation failed";
       console.error(
-        `[filesystem/tool] action=unknown status=failed elapsedMs=${Date.now() - startedAt} error=${message}`,
+        `[filesystem/tool] action=unknown status=failed elapsedMs=${Date.now() - startedAt}`,
       );
       return { success: false, error: message };
     }
@@ -500,6 +500,19 @@ async function cloudFileOperation(
   if ("error" in result) return result.error === "missing"
     ? { success: false, failure: { kind: "file_not_found" }, error: "The requested path does not exist." }
     : { success: false, failure: { kind: "invalid_input" }, error: "Use a relative path to a regular workspace file or directory." };
+  if (input.action === "glob" || input.action === "list_files") {
+    const marker = "\n[output truncated]";
+    const capped = result.output.endsWith(marker);
+    const body = capped ? result.output.slice(0, -marker.length) : result.output;
+    // The descriptor backend also uses this marker for a count-only cap.
+    // Only the byte cap can leave an incomplete final path.
+    if (utf8ByteLength(result.output) > MAX_READ_OUTPUT_BYTES) {
+      const prefix = truncateUtf8(body, MAX_READ_OUTPUT_BYTES - marker.length, "").value;
+      const output = prefix.slice(0, Math.max(0, prefix.lastIndexOf("\n"))) + marker;
+      return { success: true, output, truncated: true };
+    }
+    return { success: true, output: result.output, truncated: capped || body.endsWith("\n[more files]") };
+  }
   if (input.action !== "read_file") return { success: true, output: capReadOutput(result.output).output };
   const offset = input.offset ?? 0;
   const limit = input.limit ?? DEFAULT_READ_LIMIT;
@@ -648,12 +661,8 @@ function logFilesystemResult(
   startedAt: number,
   result: PluginResult,
 ): PluginResult {
-  const error = typeof result.error === "string" ? result.error : undefined;
-  const metadata =
-    result.metadata && typeof result.metadata === "object"
-      ? JSON.stringify(result.metadata)
-      : "none";
-  const message = `[filesystem/tool] runId=${runId} action=${action} status=completed success=${result.success} truncated=${result.truncated ?? false} elapsedMs=${Date.now() - startedAt} error=${error ?? "none"} metadata=${metadata}`;
+  // Paths, matches and backend diagnostics may contain credentials.
+  const message = `[filesystem/tool] runId=${runId} action=${action} status=completed success=${result.success} truncated=${result.truncated ?? false} elapsedMs=${Date.now() - startedAt} failure=${result.failure?.kind ?? "none"}`;
   if (result.success) {
     if (shouldLogSuccessfulFilesystemTools()) {
       console.log(message);

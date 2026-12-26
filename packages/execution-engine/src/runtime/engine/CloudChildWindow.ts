@@ -73,7 +73,6 @@ export function childPathWindow(content: string, limit: number, metadata: unknow
      ("stdoutTruncated" in metadata && metadata.stdoutTruncated === true));
   if (entries.at(-1) === "[output truncated]") {
     entries.pop();
-    entries.pop(); // The transport may have split the final path.
     partial = true;
   }
   const visible: string[] = [];
