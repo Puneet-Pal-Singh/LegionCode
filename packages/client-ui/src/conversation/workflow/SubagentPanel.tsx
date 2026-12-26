@@ -2,7 +2,7 @@ import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight, LoaderCircle } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
-import { outcome } from "./SubagentActivity.js";
+import { activityCounts, outcome } from "./SubagentActivity.js";
 import { SubagentMark } from "./SubagentMark.js";
 import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 
@@ -12,17 +12,14 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
   const workspace = useSubagentWorkspace();
   if (!workspace?.agents.length) return null;
   const agents = workspace.agents;
-  const active = agents.filter(agent => agent.report.status === "working").length;
-  const done = agents.filter(agent => agent.report.status === "completed").length;
-  const other = agents.length - done - active;
   return (
     <button type="button" onClick={() => { dismiss(); workspace.open(null); }}
       className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-white/5">
       <span className="flex -space-x-1">{agents.slice(0, 3).map(agent =>
         <SubagentMark key={agent.id} name={agent.id} size={16} />)}</span>
       <span>Subagents</span>
-      <span className="ml-auto text-zinc-400 tabular-nums">
-        {[active && active + " working", done && done + " done", other && other + " other"].filter(Boolean).join(" · ")}
+      <span className="ml-auto truncate text-zinc-400 tabular-nums">
+        {activityCounts(agents).summary}
       </span>
       <ChevronRight size={14} aria-hidden />
     </button>
@@ -96,9 +93,9 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
     <div className="h-full overflow-y-auto p-3">
       <h3 tabIndex={-1} ref={heading} className="px-2 py-3 text-sm font-medium">Subagents</h3>
       {!workspace?.agents.length && <p className="px-2 text-sm text-zinc-400">No subagents in this thread.</p>}
-      {workspace && (["Working", "Done", "Other"] as const).flatMap(group => {
-        const agents = workspace.agents.filter(({ report }) =>
-          (report.status === "working" ? "Working" : report.status === "completed" ? "Done" : "Other") === group);
+      {workspace && (["Working", "Done", "Failed", "Interrupted", "Parent ended", "Status unavailable"] as const).flatMap(group => {
+        const agents = workspace.agents.filter(agent =>
+          (agent.report.status === "completed" ? "Done" : outcome(agent)) === group);
         if (!agents.length) return [];
         // Keep the same keyed button under one parent when its group changes.
         return [
@@ -115,7 +112,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
                 <span className="flex items-center gap-2 text-sm">
                   <span className="truncate font-medium">{agent.name}</span>
                   <span className="ml-auto shrink-0 text-xs text-zinc-400 tabular-nums">
-                    {group === "Other" ? outcome(agent) : elapsed(agent)}
+                    {elapsed(agent)}
                   </span>
                 </span>
                 <span className="mt-1 line-clamp-2 text-xs leading-5 text-zinc-400 [overflow-wrap:anywhere]">{preview}</span>
