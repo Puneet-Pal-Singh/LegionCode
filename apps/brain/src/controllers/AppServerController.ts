@@ -1,6 +1,7 @@
 import { composeCloudInspection } from "../integration/app-server/HostedCloudInspection";
 import { AppServerEnvironmentIdSchema } from "@repo/platform-protocol";
 import { composeHostedHarnessOperations } from "../integration/app-server/HostedHarnessOperations";
+import { composeHostedHarnessTeam } from "../services/harness/team/HostedHarnessTeam";
 import { composeHostedCheckoutReads } from "../integration/app-server/HostedCheckoutReads";
 import { composeHostedProviderPreferences } from "../integration/app-server/HostedProviderPreferences";
 import { composeHostedProviderCredentials } from "../integration/app-server/HostedProviderCredentials";
@@ -58,7 +59,8 @@ export const AppServerController = {
     const chatSubmission = methodHint === "turn/submit";
     const userInput = methodHint === "turn/userInput";
     const agentDraft = methodHint === "harness/generate";
-    const authenticatedLargeBody = agentDraft || preferenceUpdate || largeThreadInput || chatSubmission || userInput;
+    const teamCommand = methodHint === "harness/team/command";
+    const authenticatedLargeBody = teamCommand || agentDraft || preferenceUpdate || largeThreadInput || chatSubmission || userInput;
     let earlyAuth: Awaited<ReturnType<typeof getAuthenticatedUserSession>> | undefined;
     if (authenticatedLargeBody) {
       try {
@@ -92,7 +94,7 @@ export const AppServerController = {
     const body = await readBoundedBody(
       request,
       // Allow the bounded 32k character prompt even with JSON escapes.
-      agentDraft ? 200 * 1024 : chatSubmission ? MAX_CHAT_SUBMISSION_BYTES :
+      teamCommand ? 256 * 1024 : agentDraft ? 200 * 1024 : chatSubmission ? MAX_CHAT_SUBMISSION_BYTES :
         userInput ? MAX_USER_INPUT_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
     );
     if (body.oversized) {
@@ -106,6 +108,7 @@ export const AppServerController = {
     const placement = AppServerEnvironmentIdSchema.safeParse(env.APP_SERVER_ENVIRONMENT_ID);
     const environmentId = placement.success ? placement.data : null;
     let harnessOperations: ReturnType<typeof composeHostedHarnessOperations> | undefined;
+    let harnessTeam: ReturnType<typeof composeHostedHarnessTeam> | undefined;
     let hostedProviderCredentialService: ReturnType<typeof composeHostedProviderCredentials> | undefined;
     let hostedProviderPreferenceService: ReturnType<typeof composeHostedProviderPreferences> | undefined;
     let hostedProviderDiscoveryService: ReturnType<typeof composeHostedProviderDiscovery> | undefined;
@@ -151,6 +154,7 @@ export const AppServerController = {
           ok: false, error: { code: "forbidden", message: "Cloud invitation required" },
         });
         harnessOperations = composeHostedHarnessOperations(request, env, auth.userId, environmentId);
+        harnessTeam = composeHostedHarnessTeam(env, auth.userId, environmentId, request.signal);
         hostedProviderCredentialService = composeHostedProviderCredentials(request, env, auth.userId);
         hostedProviderPreferenceService = composeHostedProviderPreferences(request, env, auth.userId);
         hostedProviderDiscoveryService = composeHostedProviderDiscovery(request, env, auth.userId);
@@ -246,6 +250,7 @@ export const AppServerController = {
         environment: "hosted",
         environmentId,
         harnessOperations,
+        harnessTeam,
         serverId: "legioncode-hosted",
         serverVersion: "0.1.0",
         hostedWorkspaceService,

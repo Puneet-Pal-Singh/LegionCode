@@ -83,3 +83,4 @@ export const HarnessCapabilitiesSchema = z
   .strict()
   .readonly();
 export type HarnessCapabilities = z.infer<typeof HarnessCapabilitiesSchema>;
+export * from "./team.js";

@@ -1,4 +1,5 @@
 import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
+import type { HarnessTeamScope, HarnessTeamRequest, HarnessTeamResponse } from "@repo/platform-protocol";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
 export { UserInputResponses } from "./user-input-responses.js";
@@ -76,6 +77,10 @@ import type { EditArtifactDiffResponse, PromptArtifactReviewSource } from "@repo
 
 export type AppServerComposition = {
   localSkills?: (params: LocalSkillsParams) => Promise<LocalSkillsResult>;
+  harnessTeam?: {
+    read(scope: HarnessTeamScope): Promise<HarnessTeamResponse>;
+    command(input: HarnessTeamRequest): Promise<HarnessTeamResponse>;
+  };
   harnessOperations?: HarnessOperations;
   environment: "local" | "hosted";
   serverId: string;
@@ -432,6 +437,14 @@ async function dispatch(
     case "harness/models": {
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.models(request.params);
+    }
+    case "harness/team/read":
+    case "harness/team/command": {
+      if (composition.environment !== "hosted" || !composition.harnessTeam)
+        throw new AppServerOperationError(503, "server_unavailable", "Hosted harness teams are unavailable", undefined, false);
+      return request.method === "harness/team/read"
+        ? composition.harnessTeam.read(request.params)
+        : composition.harnessTeam.command(request.params);
     }
     case "harness/generate": {
       if (composition.environment !== "hosted" || !composition.harnessOperations?.generate)
