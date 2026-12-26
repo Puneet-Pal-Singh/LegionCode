@@ -37,14 +37,17 @@ function ChatRow({ id, reader, title, detail, open }: Row) {
     observer.observe(button.current);
     return () => { controller.abort(); observer.disconnect(); };
   }, [id, reader]);
+  const answer = reader && preview?.reader === reader ? preview.text : undefined;
   return <button ref={button} type="button" onClick={open} aria-label={"Open chat " + title}
-    className="flex min-h-20 w-full items-center gap-4 px-5 py-3 text-left hover:bg-current/5 focus-visible:outline-offset-[-3px] sm:gap-6 sm:px-8">
-    <MessageCircle aria-hidden size={26} className="shrink-0 text-[var(--lc-color-text-secondary)]" />
-    <span className="min-w-0">
-      <span className="block truncate text-[15px] font-medium leading-6">{title}</span>
-      <span className="block truncate text-sm text-[var(--lc-color-text-secondary)]">
-        {reader && preview?.reader === reader ? preview.text : detail}
+    title={title + " · " + detail}
+    className="group flex min-h-10 w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-current/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px]">
+    <MessageCircle aria-hidden size={16} className="shrink-0 text-[#71baff]" />
+    <span className="min-w-0 flex-1">
+      <span className="flex min-w-0 flex-col gap-x-3 @xs:flex-row @xs:items-baseline">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-[var(--lc-color-text-primary)] group-hover:text-[#71baff] group-focus-visible:text-[#71baff]">{title}</span>
+        <span className="shrink-0 text-xs leading-4 text-[var(--lc-color-text-secondary)]">{detail}</span>
       </span>
+      {answer && <span className="block truncate text-xs leading-[18px] text-[var(--lc-color-text-secondary)]">{answer}</span>}
     </span>
   </button>;
 }
@@ -76,19 +79,19 @@ function LaunchList({ projection }: { projection: LifecycleProjection }) {
         if (!host || !session || !dispatch || dispatch.source.kind !== host.source.kind ||
             dispatch.source.id !== host.source.id || dispatch.turnId !== projection.turnId ||
             dispatch.attemptId !== projection.runtimeAttempt?.runAttemptId || dispatch.proposalId !== request?.requestId) continue;
-        rows.set(id, { ...chat, id, detail: "Cloud · " + session.status.replaceAll("_", " "),
+        rows.set(id, { ...chat, id, detail: "Cloud · " + session.status[0]?.toUpperCase() + session.status.slice(1).replaceAll("_", " "),
           reader: session.status === "completed" ? host.client : undefined });
       }
     }
   }
   if (!rows.size) return null;
   return <section aria-label="Chats started by this turn"
-    className="my-3 w-full overflow-hidden rounded-[20px] border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface-elevated)]">
-    <div className="max-h-[22.5rem] divide-y divide-[var(--lc-color-border-subtle)] overflow-y-auto overscroll-contain">
+    className="@container my-2 w-full max-w-md overflow-hidden rounded-xl border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface-elevated)]">
+    <div className="max-h-60 divide-y divide-[var(--lc-color-border-subtle)] overflow-y-auto overscroll-contain">
       {Array.from(rows.values(), row => <ChatRow key={row.id} {...row} />)}
     </div>
-    <div className="border-t border-[var(--lc-color-border-subtle)] px-6 py-5 text-sm text-[var(--lc-color-text-secondary)]">
-      {rows.size} {rows.size === 1 ? "chat" : "chats"}
-    </div>
+    {rows.size > 4 && <div className="border-t border-[var(--lc-color-border-subtle)] px-3 py-1.5 text-xs text-[var(--lc-color-text-secondary)]">
+      {rows.size} chats
+    </div>}
   </section>;
 }
