@@ -1,3 +1,5 @@
+import { recoverDeviceChat, type DeviceChatRunner } from "./device-chat.js";
+import { isDeviceChat } from "@repo/platform-protocol";
 import { mcpCatalogFailure } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { contextAction, contextAdmissions } from "./local-context-history.js";
 import type { LocalSkills } from "./skills/service.js";
@@ -93,6 +95,7 @@ export interface LocalNativeQueuedPreparation {
 }
 
 export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialPorts {
+  readonly runDeviceChat?: DeviceChatRunner;
   readonly connectBuildHooks?: LocalBuildHookConnection;
   readonly connectCommandHooks?: LocalCommandHookConnection;
   readonly loadBuildObservers?: LocalBuildObservers;
@@ -545,6 +548,7 @@ export function createLocalNativeRuntime(
       };
   };
   return {
+    runDeviceChat: options.runDeviceChat,
     createTitleGenerator(admission, model, credentialReference) {
       return createLocalNativeThreadTitleGenerator({
         admission, model, credentialReference, acquireRuntimeCredential: options.acquireRuntimeCredential,
@@ -557,6 +561,10 @@ export function createLocalNativeRuntime(
       return requireLocalNativeCredentialReference(reference, providerId);
     },
     async reconcileLostTurn(admission) {
+      if (admission.run.workerId === workerId && admission.run.mode === "plan" &&
+          isDeviceChat(admission.run.harnessSelection?.selection)) {
+        return recoverDeviceChat(admission, options.persistence.lifecycleEvents);
+      }
       const folder = admission.run.executionCapability === "folder_read_only";
       if (folder) {
         const admissions = options.persistence.turnAdmissions;
