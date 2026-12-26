@@ -81,7 +81,7 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
         ? prior.status : incoming.status,
       reportedModel: incoming.reportedModel ?? prior?.reportedModel ?? null,
     };
-    const replyIds = child?.replyIds ?? [];
+    const replyIds = childTurnStarted ? [] : child?.replyIds ?? [];
     const reply = !unscoped && reportedReply && !replyIds.includes(reportedReply.id) ? reportedReply : undefined;
     if (!reply && prior && evidence.childTurnId === prior.childTurnId &&
         evidence.reportedAgentNickname === prior.reportedAgentNickname &&

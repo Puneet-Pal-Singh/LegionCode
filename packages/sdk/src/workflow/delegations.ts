@@ -53,7 +53,12 @@ export function observeDelegation(
   }
 
   const replies = previous?.replies ?? [];
-  const appendReply = reportedReply && !replies.some(reply => reply.id === reportedReply.id);
+  // Providers can reuse an item ID across turns (native uses the worker ID).
+  // Scope only the projected key, keeping the canonical payload intact.
+  const reply = reportedReply && childTurnId
+    ? { ...reportedReply, id: JSON.stringify([childTurnId, reportedReply.id]) }
+    : reportedReply;
+  const appendReply = reply && !replies.some(item => item.id === reply.id);
   const history = childTurnStarted ? [] : previous?.inspections ?? [];
   const inspections = !inspection ? history : history.some(item => item.id === inspection.id)
     ? history.map(item => item.id === inspection.id && item.state === "running" ? inspection : item)
@@ -77,7 +82,7 @@ export function observeDelegation(
     reportedAgentPath: data.reportedAgentPath ?? previous?.reportedAgentPath,
     reportedReasoningEffort: data.reportedReasoningEffort ?? previous?.reportedReasoningEffort,
     omittedReplies: (previous?.omittedReplies ?? 0) + (appendReply && replies.length === replyLimit ? 1 : 0),
-    replies: appendReply ? [...replies, reportedReply].slice(-replyLimit) : replies,
+    replies: appendReply ? [...replies, reply].slice(-replyLimit) : replies,
   };
   return previous ? reports.map(item => item === previous ? report : item) : [...reports, report];
 }
