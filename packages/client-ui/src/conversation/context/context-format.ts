@@ -1,3 +1,13 @@
+import type { UsageCostSnapshot } from "@legioncode/sdk";
+
+export function selectReportedTokens(usage: UsageCostSnapshot | null) {
+  const complete = usage?.measurementSource === "provider";
+  return {
+    input: complete || usage?.reportedSide === "input" ? usage.inputTokens : null,
+    output: complete || usage?.reportedSide === "output" ? usage.outputTokens : null,
+  };
+}
+
 export function formatCompactTokenCount(value: number): string {
   if (value >= 1_000_000) {
     return `${formatScaledCount(value / 1_000_000)}M`;
