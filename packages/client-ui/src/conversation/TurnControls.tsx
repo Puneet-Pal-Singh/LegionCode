@@ -1,3 +1,4 @@
+import { useCloudChildOwner } from "./workflow/SubagentWorkspace.js";
 import type { AppServerClient, ConversationScope } from "@legioncode/sdk";
 import {
   TurnPermissionsParamsSchema, workspaceIdFromExternalId,
@@ -16,11 +17,13 @@ const Controls = createContext<{
   setDock: (node: HTMLDivElement | null) => void;
 } | null>(null);
 
-export function TurnControls({ client, scope, children }: {
-  client: Owner["client"];
+export function TurnControls({ client, scope, cloudScope, children }: {
+  client: Owner["client"] & Pick<AppServerClient, "interruptSubagent">;
+  cloudScope?: ConversationScope | null;
   scope?: Scope | null;
   children: ReactNode;
 }) {
+  useCloudChildOwner(client, cloudScope);
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   return <Controls.Provider value={{ owner: scope ? { client, scope } : null, dock, setDock }}>
     {children}

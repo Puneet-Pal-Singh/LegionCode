@@ -1,3 +1,4 @@
+import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { outcome } from "./SubagentActivity.js";
@@ -103,6 +104,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           </button>
           <SubagentMark name={current.id} size={22} />
           <h3 ref={heading} tabIndex={-1} className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{current.name}</h3>
+          <CloudChildStop key={current.id} agent={current} />
           {current.stop && <button type="button" disabled={current.stopping} onClick={current.stop}
             aria-label={"Stop " + current.name}
             className="rounded-lg px-2 py-1 text-xs hover:bg-white/10 disabled:opacity-50">
