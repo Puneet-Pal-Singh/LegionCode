@@ -4,6 +4,7 @@ import { captureHostedNativeDraft, HostedFirstTurnRepositoryMismatchError, type 
 import type { AppServerClient } from "@legioncode/sdk";
 import { HarnessSelectionResponseSchema, type HarnessSelectionResponse, HostedSessionSchema, type HostedSession } from "@repo/platform-protocol";
 import { BYOKResolutionSchema, type BYOKResolution } from "@repo/shared-types";
+import { hostedLeadSelection } from "./useDesktopHostedLead";
 import type { DesktopHostedConversationController } from "./DesktopHostedConversation";
 import type { HostedSessionCreationInput } from "./useDesktopHostedSessions";
 
@@ -109,12 +110,13 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     requireCurrent();
     const lead = receipt && Object.freeze(HarnessSelectionResponseSchema.parse(receipt));
     const resolved = selection && BYOKResolutionSchema.parse(selection);
-    const delegated = lead?.selection;
     const frozen = captureHostedNativeDraft(draft);
     const configuration = frozen.configuration;
-    if (!workspaceId || (lead && lead.workspaceId !== workspaceId) || Boolean(resolved) === Boolean(delegated) ||
-      configuration.providerId !== (delegated?.harness ?? resolved?.providerId) ||
-      configuration.modelId !== (delegated?.modelId ?? resolved?.modelId)) {
+    const expected = lead && hostedLeadSelection(lead);
+    if (!workspaceId || (lead && lead.workspaceId !== workspaceId) ||
+      JSON.stringify(configuration.harnessSelection) !== JSON.stringify(expected) ||
+      (expected?.selection ? resolved !== null :
+        !resolved || configuration.providerId !== resolved.providerId || configuration.modelId !== resolved.modelId)) {
       throw new Error("Confirm the repository, provider, model and unchanged prompt before sending.");
     }
     if (resolved?.pricing) Object.freeze(resolved.pricing);
@@ -253,8 +255,7 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     return operation;
   };
 
-  // The shared controller owns reservations and replay. Bind the captured lead
-  // before AppServerClient serializes the request and the SDK freezes it.
+  // Check both fresh and replayed requests without changing the captured route.
   const bindSubmission = useMemo(() => (client: AppServerClient): AppServerClient => ({
     ...client,
     submitHostedChat: (request, beforeSend, onResponse) => {
@@ -263,19 +264,11 @@ export function useDesktopHostedComposerHandoff(options: Options) {
           capture.workspaceId !== request.identity?.workspaceId || current.current !== owner)
         throw new Error("The saved prompt does not match this cloud task.");
       const lead = capture.lead;
-      if (!lead) return client.submitHostedChat(request, beforeSend, onResponse);
-      if (lead.sessionId !== request.sessionId || lead.threadId !== request.identity.threadId)
+      if (lead && (lead.sessionId !== request.sessionId || lead.threadId !== request.identity.threadId))
         throw new Error("The selected agent belongs to another thread.");
-      const harnessSelection = { environmentId: lead.environmentId, selectionRevision: lead.revision, selection: lead.selection };
-      const body = { ...request, harnessSelection };
-      if (lead.selection) {
-        delete body.providerId;
-        delete body.modelId;
-        delete body.reasoningEffort;
-        delete body.authMode;
-        delete body.harnessMode;
-      }
-      return client.submitHostedChat(body, beforeSend, onResponse);
+      if (JSON.stringify(request.harnessSelection) !== JSON.stringify(capture.draft.configuration.harnessSelection))
+        throw new Error("The selected agent changed after the prompt was captured.");
+      return client.submitHostedChat(request, beforeSend, onResponse);
     },
   }), [owner]);
 

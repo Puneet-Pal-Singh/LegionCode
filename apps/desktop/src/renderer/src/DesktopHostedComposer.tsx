@@ -1,5 +1,5 @@
 import type { HarnessSelectionResponse } from "@repo/platform-protocol";
-import { useDesktopHostedLead } from "./useDesktopHostedLead";
+import { hostedLeadSelection, useDesktopHostedLead } from "./useDesktopHostedLead";
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
@@ -150,11 +150,14 @@ export function DesktopHostedComposer({
       const outgoing = captureHostedNativeDraft({
         id: messageId, prompt: launch?.first ?? desktopDraftPrompt(captured.input, annotations),
         ...(capturedImages.length > 0 ? { imageAttachments: capturedImages } : {}),
-        // The controller uses these two fields for draft identity. The handoff
-        // sends only the scoped selection for a delegated turn.
-        configuration: Object.freeze({ providerId: agent?.harness ?? selection?.providerId, modelId: agent?.modelId ?? selection?.modelId,
+        configuration: {
           mode: captured.mode, productMode: captured.productMode,
-          ...(!agent && captured.reasoningEffort ? { reasoningEffort: captured.reasoningEffort } : {}) }),
+          ...(receipt ? { harnessSelection: hostedLeadSelection(receipt) } : {}),
+          ...(selection ? {
+            providerId: selection.providerId, modelId: selection.modelId,
+            ...(captured.reasoningEffort ? { reasoningEffort: captured.reasoningEffort } : {}),
+          } : {}),
+        },
       });
       const ids = annotations.map(({ id }) => id);
       if (delivery) return !!selection && await onFollowUpSubmit!(outgoing, selection, delivery, ids);
