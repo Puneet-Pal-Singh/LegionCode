@@ -9,6 +9,7 @@ export const PACKAGE_DEPENDENCY_POLICY = {
     "@repo/event-store",
     "@repo/platform-protocol",
     "@repo/shared-types",
+    "@repo/worker-protocol",
     "@repo/workspace-core",
   ],
   "@legioncode/sdk": [
@@ -56,7 +57,21 @@ export const APP_IMPORT_POLICY = {
 // Server admission bridges share Node-free private contracts. This permits
 // neither worker-protocol barrels nor worker implementation imports in Brain.
 export const APP_PRIVATE_IMPORT_POLICY = {
+  "@legioncode/secure-agent-api": {
+    "@repo/runtime-kernel": [
+      "apps/secure-agent-api/src/harness/CloudHarnessExecutionPort.ts",
+      "apps/secure-agent-api/harness-host/composition.ts",
+    ],
+    ...Object.fromEntries(["core", "codex", "claude", "opencode"].map(name => [
+      `@repo/harness-${name}/server`, ["apps/secure-agent-api/harness-host/composition.ts"],
+    ])),
+  },
   "@legioncode/brain": {
+    "@repo/worker-protocol/private/harness": [
+      "apps/brain/src/runtime/CloudDelegatedRunPreparation.ts",
+      "apps/brain/src/runtime/CloudHarnessAdmissionPorts.ts",
+      "apps/brain/src/runtime/SecureHarnessExecutionPort.ts",
+    ],
     "@repo/worker-protocol/private/execution-domain": [
       "apps/brain/src/services/secure-execution/SecureExecutionSessionClient.ts",
       "apps/brain/src/runtime/task-workspaces/TaskCheckoutIssuer.ts",
