@@ -33,7 +33,7 @@
     "@types/pg": "^8.20.0",
     "drizzle-kit": "^0.31.10",
     "typescript": "^5.0.0",
-    "vitest": "^1.0.0",
-    "vite-node": "1.6.1"
+    "vitest": "4.1.12",
+    "vite-node": "3.2.4"
   }
 }
