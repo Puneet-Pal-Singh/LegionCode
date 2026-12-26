@@ -220,6 +220,14 @@ function SelectedConversation({
   const projection = admission
     ? conversation.projections[admission.turn.id]
     : null;
+  const latest = conversation.activeProjection;
+  const buildReply = admission?.run.mode === "auto_edit" && admission.run.workspaceId === thread.workspaceId &&
+    admission.turn.threadId === thread.id && latest?.turnId === admission.turn.id &&
+    latest.runtimeAttempt?.threadId === thread.id && latest.runtimeAttempt.runAttemptId === admission.runAttemptId &&
+    latest.terminal?.state === "completed" && !latest.recovery && !latest.pendingApproval &&
+    !conversation.interrupting && !conversation.outgoing && !conversation.continuationError &&
+    (!conversation.reviewRetry || conversation.reviewRetry.turnId === admission.turn.id)
+    ? latest.assistantText || latest.terminal.content : undefined;
   const pendingApproval =
     !conversation.loading &&
     !conversation.hasNewerPages &&
@@ -435,6 +443,18 @@ function SelectedConversation({
               canStart={active && !conversation.executionActive && !unavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
             <DesktopComposer
+              buildReview={admission && buildReply && !sideMove && agent.state === "ready" && !selectedHarness && !unavailableReason ? {
+                turnId: admission.turn.id, reply: buildReply, retry: conversation.reviewRetry,
+                send: (prompt, route) => {
+                  setSendError(null);
+                  return conversation.submit(prompt, { mode: "plan", productMode: "ask_always", contextAction: "clear" },
+                    route, { environmentId: agent.selection.environmentId, selectionRevision: agent.selection.revision, selection: null },
+                    undefined, undefined, [], admission.turn.id).catch((error: unknown) => {
+                      setSendError(error instanceof Error ? error.message : "Could not send the review.");
+                      return false;
+                    });
+                },
+              } : undefined}
               machineName={localMachine?.name}
               canFollowUp={inputs.canFollowUp}
               workspaceBar={layout === "hero" ? (

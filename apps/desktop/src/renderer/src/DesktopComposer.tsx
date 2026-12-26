@@ -1,3 +1,4 @@
+import { DesktopBuildReview } from "./DesktopBuildReview";
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { resolveImageInputSupport } from "@repo/shared-types";
@@ -50,6 +51,7 @@ export interface DesktopComposerProps {
   fileAvailability: { available: true } | { available: false; reason: string };
   threadId: ThreadId | null;
   providerReady?: boolean;
+  buildReview?: Pick<React.ComponentProps<typeof DesktopBuildReview>, "reply" | "send" | "retry"> & { turnId: string };
   unboundDraft?: DesktopComposerDraftBinding;
   draft?: DesktopComposerDraftBinding;
   imageDraft?: ChatImageAttachmentDraftBinding;
@@ -114,6 +116,7 @@ function ThreadComposer({
   fileAvailability,
   threadId,
   providerReady = true,
+  buildReview,
   unboundDraft,
   draft,
   imageDraft,
@@ -437,6 +440,14 @@ function ThreadComposer({
           onOpen={!externalAgent && modelPicker.error ? onConnectProvider : undefined}
         />
       ) : null}
+      {buildReview && viewActive && !isHidden && scopeReady && showNativeRoute && !externalAgent && !localChoice &&
+        !busy && !submitting && !deliveryPending && !submissionUnavailableReason &&
+        (buildReview.retry || (!pendingConfiguration && !input && !goal && !selection && !contextAction &&
+          !imageDraft?.attachments.length && !imageDraft?.isReading && !browserDraft?.entries.length)) &&
+        configurationOptions?.modes.includes("plan") &&
+        configurationOptions.commandExecution?.plan === "unavailable" &&
+        (configurationOptions.productModesByMode?.plan ?? configurationOptions.productModes).includes("ask_always") &&
+        <DesktopBuildReview key={JSON.stringify([buildReview.turnId, providerRevision])} picker={modelPicker} {...buildReview} />}
       {panel && <ComposerCommandDialog panel={panel} goal={goal} budget={contextBudget} usage={usage}
         onSetGoal={changeGoal} onClose={() => setPanel(undefined)} />}
       {pickingTools && openPicker && <DesktopMcpPicker key={JSON.stringify(mcpScope)} scope={mcpScope}
