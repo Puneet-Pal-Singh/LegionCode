@@ -786,7 +786,7 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
     workspaceId: string;
     threadId: string;
     claimId: string;
-    purpose?: "execute" | "no_exposure_settlement";
+    purpose?: "execute" | "no_exposure_settlement" | "delegated_binding";
   }): Promise<{ status: "claimed" | "already_claimed" | "recovery_required" | "settled" | "conflict"; admission: TurnAdmissionRecord | null }> {
     input = structuredClone(input);
     return await this.client.transaction(async (tx) => {
@@ -812,15 +812,12 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
       if (admission.executionState !== "pending") {
         return { status: admission.executionState === "recovery_required" ? "recovery_required" : "already_claimed", admission };
       }
-      // No qualified hosted launch/custody composition is installed here yet.
-      // A frozen delegated receipt must never fall through into Native capture.
-      // The separate provider-free failure owner may still settle an unstarted
-      // attempt, using this sole claim authority without projecting a secret.
-      if (admission.harnessSelection?.selection != null && input.purpose !== "no_exposure_settlement") {
-        throw new TurnAdmissionConflictError(
-          "The selected hosted harness execution is unavailable",
-          "hosted_harness_execution_unavailable",
-        );
+      // Only the binding transaction may claim delegated execution. Its freeze
+      // checks the full receipt (including account generation) before commit.
+      const delegated = admission.harnessSelection?.selection != null;
+      if (input.purpose !== "no_exposure_settlement" &&
+          (delegated !== (input.purpose === "delegated_binding") || (delegated && admission.nativeProviderBinding))) {
+        throw new TurnAdmissionConflictError("Execution owner differs from the frozen route", "harness_selection_conflict");
       }
       const claimed = await tx.query<AdmissionRow>(CLAIM_EXECUTION_SQL, [
         input.turnId,
