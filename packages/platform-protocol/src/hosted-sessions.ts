@@ -3,6 +3,7 @@ import { z } from "zod";
 import { RunIdSchema } from "./ids.js";
 import { TurnIdSchema } from "./ids.js";
 import { HostedWorkspaceRepositorySchema } from "./hosted-workspaces.js";
+import { HarnessNextSelectionSchema } from "./harness/selection.js";
 
 // Hosted records use persisted session UUIDs, independent of local Thread IDs.
 export const HostedSessionParamsSchema = z.object({ sessionId: z.string().uuid() }).strict();
@@ -57,6 +58,15 @@ const HostedSessionTerminalTurnSchema = z.object({
   finishedAt: z.string().datetime(),
   outcome: z.enum(["completed", "failed", "stopped"]),
 }).strict();
+// A durable link records the requested first writer. It never replaces
+// the child thread's own model selection, approval or checkout authority.
+export const HostedWriterSchema = z.object({
+  parentSessionId: z.string().uuid(),
+  target: HarnessNextSelectionSchema,
+  label: z.string().trim().min(1).max(120).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]+$/u),
+}).strict();
+export type HostedWriter = z.infer<typeof HostedWriterSchema>;
+
 export const HostedSessionCreateRequestSchema = z.object({
   sessionId: z.string().uuid(),
   runId: RunIdSchema.optional(),
@@ -64,13 +74,20 @@ export const HostedSessionCreateRequestSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   repository: z.string().trim().min(1).max(240).nullable().optional(),
   mode: z.string().trim().min(1).max(64).optional(),
-}).strict();
+  writer: HostedWriterSchema.optional(),
+}).strict().superRefine((body, ctx) => {
+  if (!body.writer) return;
+  if (body.writer.parentSessionId.toLowerCase() === body.sessionId.toLowerCase() ||
+      !body.workspaceId || !body.repository || body.runId || body.mode !== "build")
+    ctx.addIssue({ code: "custom", message: "A writer needs a new build session in its parent project." });
+});
 export const HostedSessionRenameRequestSchema = HostedSessionParamsSchema.extend({
   title: z.string().trim().min(1).max(80),
 }).strict();
 
 export const HostedSessionSchema = z.object({
   id: z.string().uuid(),
+  writer: HostedWriterSchema.optional(),
   userId: z.string().min(1),
   workspaceId: z.string().min(1).nullable(),
   threadId: z.string().min(1).nullable(),

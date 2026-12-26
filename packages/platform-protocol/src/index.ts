@@ -638,6 +638,8 @@ export {
   HostedSessionPullRequestSchema,
   HostedSessionPullRequestsResponseSchema,
   HostedSessionCreateRequestSchema,
+  HostedWriterSchema,
+  type HostedWriter,
   HostedSessionRenameRequestSchema,
   HostedSessionReadReceiptRequestSchema,
   HostedSessionActivityReviewRequestSchema,
