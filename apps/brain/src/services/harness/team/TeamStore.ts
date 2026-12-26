@@ -44,7 +44,7 @@ export function admit(entries: Entry[], command: HarnessTeamCommand, owner: stri
   if (command.type === "start" && entry) {
     const { run, context } = entry;
     const original = {
-      type: "start", runId: run.id, prompt: run.prompt, context, sourceTurnId: run.sourceTurnId,
+      type: "start", runId: run.id, prompt: run.prompt, context, sourceTurnId: run.sourceTurnId, replyTo: run.replyTo,
       lead: run.children.find(child => child.role === "lead")?.target,
       reviewers: run.children.filter(child => child.role === "reviewer").map(child => child.target),
       synthesis: run.children.find(child => child.role === "synthesis")?.target,
@@ -76,14 +76,20 @@ export function admit(entries: Entry[], command: HarnessTeamCommand, owner: stri
   }
   // Never evict a receipt and accidentally authorize the same spend again.
   if (entries.length >= MAX_HARNESS_TEAM_RUNS) throw conflict("Team history full. Start a new conversation.");
-  const { runId, prompt, sourceTurnId, context, lead, reviewers, synthesis } = command;
+  const { runId, prompt, sourceTurnId, replyTo, context, lead, reviewers, synthesis } = command;
+  if (replyTo) {
+    const parent = entries.find(item => item.run.id === replyTo.runId);
+    const source = parent?.run.children.find(child => child.id === replyTo.childId);
+    if (source?.state !== "completed" || !source.output || source.output !== context)
+      throw conflict("The original agent reply could not be confirmed in this conversation.");
+  }
   const children: HarnessTeamChild[] = [];
   if (lead) children.push({ id: crypto.randomUUID(), role: "lead", target: lead, state: "queued" });
   for (const target of reviewers)
     children.push({ id: crypto.randomUUID(), role: "reviewer", target, state: "queued" });
   if (synthesis) children.push({ id: crypto.randomUUID(), role: "synthesis", target: synthesis, state: "queued" });
   entries.unshift({
-    run: { id: runId, prompt, sourceTurnId, createdAt: new Date().toISOString(), children },
+    run: { id: runId, prompt, sourceTurnId, replyTo, createdAt: new Date().toISOString(), children },
     context, attempts: [], lease: lease(owner),
   });
 }

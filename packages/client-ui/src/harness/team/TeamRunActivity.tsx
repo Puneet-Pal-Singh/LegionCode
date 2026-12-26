@@ -57,6 +57,8 @@ function Summary({ agents }: { agents: HarnessTeamRun["children"] }) {
 }
 
 export function TeamRunActivity({ run, team, blocked }: RunProps) {
+  const source = run.replyTo && team.snapshot().runs.find(item => item.id === run.replyTo?.runId)
+    ?.children.find(child => child.id === run.replyTo?.childId);
   const count = run.children.length;
   const [expanded, setExpanded] = useState(count === 1);
   const panel = useId();
@@ -65,6 +67,10 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
   const bundle = reviews.join("\n\n");
   const sensitive = containsCredential("", bundle);
   return <article className="grid min-w-0 gap-2 text-[var(--lc-color-text-primary)]">
+    {source && <details className="min-w-0 text-xs text-[var(--lc-color-text-secondary)]">
+      <summary className="cursor-pointer">Following up on {source.target.label}</summary>
+      <blockquote className="mt-2 max-h-36 overflow-auto whitespace-pre-wrap border-l pl-3 [overflow-wrap:anywhere]">{source.output}</blockquote>
+    </details>}
     {!run.sourceTurnId && <div className="min-w-0 max-w-[90%] justify-self-end whitespace-pre-wrap rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 [overflow-wrap:anywhere]">{run.prompt}</div>}
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" className={focus + " flex min-w-0 items-center gap-2 p-1 text-left hover:bg-[var(--lc-color-surface)]"}
@@ -128,7 +134,7 @@ function Child({ child, team, run, blocked, expanded }: RunProps & { child: Harn
         <button type="button" className={action} onClick={() => void copy()}>
           {copied === "Copied" ? <Check size={12} /> : <Copy size={12} />}{copied || "Copy"}</button>
       </div>
-      <TeamFollowUp team={team} target={child.target} context={quote} blocked={blocked} />
+      <TeamFollowUp team={team} target={child.target} context={child.output ?? ""} replyTo={{ runId: run.id, childId: child.id }} blocked={blocked} />
     </>}
   </div>;
 }

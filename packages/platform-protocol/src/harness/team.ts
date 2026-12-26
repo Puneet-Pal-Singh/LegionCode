@@ -13,10 +13,12 @@ export const HarnessTeamTargetSchema = z.object({
   label: reference,
 }).strict();
 
+const replyTo = z.object({ runId: reference, childId: reference }).strict().optional();
+
 export const HarnessTeamCommandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("start"), runId: reference, prompt,
-    context: z.string().max(31_000).optional(), sourceTurnId: reference.optional(),
+    context: z.string().max(31_000).optional(), sourceTurnId: reference.optional(), replyTo,
     lead: HarnessTeamTargetSchema.optional(), reviewers: z.array(HarnessTeamTargetSchema).max(4),
     synthesis: HarnessTeamTargetSchema.optional(),
   }).strict(),
@@ -24,6 +26,8 @@ export const HarnessTeamCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("retry"), runId: reference, childId: reference, commandId: reference }).strict(),
 ]).superRefine((command, ctx) => {
   if (command.type !== "start") return;
+  if (command.replyTo && (!command.lead || !command.context || command.sourceTurnId || command.reviewers.length))
+    ctx.addIssue({ code: "custom", message: "A follow-up needs one recipient and one saved reply" });
   if (command.synthesis && !command.reviewers.length)
     ctx.addIssue({ code: "custom", message: "Synthesis requires at least one reviewer" });
   else if (!command.lead && !command.reviewers.length)
@@ -44,7 +48,7 @@ export const HarnessTeamChildSchema = z.object({
   output: z.string().min(1).max(16_000).optional(), error: z.string().max(512).optional(),
 }).strict();
 export const HarnessTeamRunSchema = z.object({
-  id: reference, prompt, createdAt: z.string().datetime(), sourceTurnId: reference.optional(),
+  id: reference, prompt, createdAt: z.string().datetime(), sourceTurnId: reference.optional(), replyTo,
   children: z.array(HarnessTeamChildSchema).min(1).max(6),
 }).strict();
 export const MAX_HARNESS_TEAM_RUNS = 12;
