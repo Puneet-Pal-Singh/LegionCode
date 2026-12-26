@@ -1,7 +1,9 @@
 import { cloudReportSender, ThreadIdSchema } from "@repo/platform-protocol";
 import { ChevronDown } from "lucide-react";
-import { useId, useMemo, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
+import { LegionCodeMark } from "../../LegionCodeMark.js";
+import { cn } from "../../classnames.js";
 import { ChatLink, useChatDirectory } from "./ChatLink.js";
 
 // Only saved delivery identities carry attribution. Never interpret message
@@ -51,17 +53,40 @@ export function AgentReport({ sender, text }: { sender: string; text: string }) 
   const link = byId(sender);
   const localParent = sender === origin?.id && origin.dispatch?.source.kind === "local";
   const [expanded, setExpanded] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+  const preview = useRef<HTMLParagraphElement>(null);
   const id = useId();
   const body = useMemo(() => readableReport(text), [text]);
-  return <div className="min-w-0 text-[length:var(--lc-text-body)] leading-6 text-zinc-400">
-    <div className="flex min-w-0 items-center gap-1.5">
-      {link ? <>From <ChatLink chat={link} /></> : <span>{localParent ? "From local chat" : "Agent message"}</span>}
-      <button type="button" className="shrink-0 rounded p-1 hover:text-white focus-visible:outline-2"
-        aria-controls={id} aria-expanded={expanded} aria-label={expanded ? "Hide agent message" : "Show agent message"}
-        onClick={() => setExpanded(value => !value)}>
-        <ChevronDown size={14} aria-hidden="true" className={expanded ? "rotate-180" : undefined} />
-      </button>
+
+  useLayoutEffect(() => {
+    const node = preview.current;
+    if (!node || expanded) return;
+    const measure = () => setOverflow(node.scrollHeight > node.clientHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [body, expanded]);
+
+  return <div className="ml-auto flex w-fit min-w-0 max-w-[92%] flex-col items-end gap-1.5 sm:max-w-[70%]">
+    <div className="flex max-w-full items-center justify-end gap-1.5 text-[length:var(--lc-text-meta)] text-[var(--lc-color-text-secondary)]">
+      <LegionCodeMark className="size-4 shrink-0" />
+      {link ? <>
+        <span className="shrink-0">Sent by LegionCode from</span>
+        <ChatLink chat={link} icon={null} />
+      </> : <span>{localParent ? "Sent by LegionCode from a local chat" : "Sent by LegionCode"}</span>}
     </div>
-    <p id={id} hidden={!expanded} className="mt-1 max-w-prose whitespace-pre-wrap [overflow-wrap:anywhere]">{body}</p>
+    <div className="max-w-full rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 text-left text-[length:var(--lc-text-body)] leading-relaxed text-[var(--lc-color-text-primary)]">
+      <p id={id} ref={preview} dir="auto"
+        className={cn("whitespace-pre-wrap [overflow-wrap:anywhere]", !expanded && "line-clamp-2")}>{body}</p>
+      {(expanded || overflow) && (
+        <button type="button" className="mt-2 inline-flex items-center gap-1 rounded hover:underline focus-visible:outline-2"
+          aria-controls={id} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+          {expanded ? "Show less" : "Show more"}
+          <ChevronDown size={16} aria-hidden="true" className={expanded ? "rotate-180" : undefined} />
+        </button>
+      )}
+    </div>
   </div>;
 }

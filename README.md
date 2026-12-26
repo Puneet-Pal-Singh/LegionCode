@@ -112,6 +112,8 @@ Cloud: Check the supported Node version in the repository.
 
 The final answer links to chats that confirmed their launch. Open a row to follow its progress. When reviewing a proposed Cloud launch, select **Send results back to this chat** to start a follow-up here when the work finishes. Leave it off to finish after launch. Direct Cloud commands keep their existing follow-up behavior.
 
+Messages from other chats appear in a bubble with the sending chat’s name above it. Select the name to open that chat. For messages longer than two lines, select **Show more** to read the full message or **Show less** to collapse it.
+
 Final replies group HTML previews, Markdown reports and linked HTTPS documents below the answer. Use **Open** to view an item or its arrow for copy and download options where available. HTML source downloads as text.
 
 On Desktop, select **Handoff** or type `/handoff`. Review the history, choose **Continue in Cloud** or **Continue on this computer**, then insert it into an empty draft in the linked project. Add your next request and send when ready.

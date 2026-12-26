@@ -55,14 +55,14 @@ export function useChatDirectory() {
 }
 
 export function ChatLink({ chat, action, icon: Icon = MessageCircle, className }: {
-  chat: ChatDestination; action?: string; icon?: LucideIcon; className?: string;
+  chat: ChatDestination; action?: string; icon?: LucideIcon | null; className?: string;
 }) {
   const { trigger, preview } = useMarkdownLinkPreview<HTMLButtonElement>(chat.title, chat.detail);
   return <>
     <button {...trigger} type="button" onClick={chat.open}
       className={cn("group inline-flex min-w-0 max-w-full items-center rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2",
         action ? "gap-2.5 text-zinc-400 hover:text-zinc-100 focus-visible:text-zinc-100" : "gap-1.5 text-[#71baff]", className)}>
-      <Icon aria-hidden="true" className="size-[1em] shrink-0" />
+      {Icon && <Icon aria-hidden="true" className="size-[1em] shrink-0" />}
       {action && <span className="shrink-0">{action}</span>}
       <span className={cn("min-w-0 truncate decoration-dotted underline-offset-2 group-hover:underline group-focus-visible:underline",
         action && "group-hover:text-[#71baff] group-focus-visible:text-[#71baff]")}>{chat.title}</span>
