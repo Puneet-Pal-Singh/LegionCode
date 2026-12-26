@@ -86,7 +86,7 @@ export function ContextDetailsPanel({
           value={formatTokenCount(session.assistantMessageCount)}
         />
         <Metric
-          label={usage?.measurementSource === "estimate" ? "Turn tokens (estimated)" : "Turn tokens"}
+          label={turnTokenLabel(usage)}
           value={formatOptional(usage?.cumulativeThreadTokens)}
         />
         <Metric
@@ -160,6 +160,13 @@ function Metric({ label, value }: { label: string; value: string }) {
       <dd className="mt-1 break-words font-medium text-zinc-100">{value}</dd>
     </div>
   );
+}
+
+function turnTokenLabel(usage: UsageCostSnapshot | null): string {
+  if (usage?.measurementSource === "estimate") return "Turn tokens (estimated)";
+  return usage && usage.cumulativeThreadTokens > usage.totalTokens
+    ? "Turn tokens (may include estimates)"
+    : "Turn tokens";
 }
 
 function formatOptional(value: number | null | undefined): string {
