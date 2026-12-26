@@ -51,6 +51,10 @@ import {
   RuntimeKernelNativeRunner,
 } from "@legioncode/execution-engine/runtime";
 import type { Env } from "../types/ai";
+import { isDelegatedHarnessRoute } from "./HarnessExecutionRoute";
+import { readRunHarnessAdmission } from "./RunHarnessAdmission";
+import { executeDelegatedRun } from "./DelegatedRunExecution";
+import { CloudDelegatedRunPreparation } from "./CloudDelegatedRunPreparation";
 import { parseExecuteRunRequest } from "./parsing/RunEngineRequestParser";
 import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { scheduleClaimedInitialThreadTitle } from "../services/thread-titles/InitialThreadTitleScheduler";
@@ -1462,6 +1466,22 @@ export class RunEngineRequestHandler {
         const pendingAdmission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(turnId));
         const recordedIdentity = this.turnRuntimeIdentities.get(turnId)!;
         const claimId = recordedIdentity.plannedExecutionClaimId ?? crypto.randomUUID();
+        if (isDelegatedHarnessRoute(payload.input) || pendingAdmission?.harnessSelection?.selection) {
+          // The delegated binding owner atomically freezes selection and claims
+          // execution. Never acquire the Native claim for a delegated request.
+          const frozen = await readRunHarnessAdmission(this.env, payload);
+          if (!frozen?.selection || payload.input.harnessMode !== "delegated" ||
+              pendingAdmission?.executionState !== "pending")
+            return runEngineErrorResponse(request, this.env, "Harness admission conflicts with execution", 409, "HARNESS_ADMISSION_CONFLICT");
+          const response = await executeDelegatedRun({
+            payload, claimId, preparation: new CloudDelegatedRunPreparation(this.env, this.lifecycleStore),
+            lifecycleEvents: this.lifecycleStore, interrupts: this.interruptRegistry,
+            approvals: this.approvalResolutionRegistry, threadInputs: this.threadInputRegistry,
+          });
+          return withRunEngineHeaders(request, this.env, response, {
+            "X-Thread-Id": threadId, "X-Turn-Id": turnId, "X-Run-Attempt-Id": runAttemptId,
+          });
+        }
         if (sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) && pendingAdmission.executionState === "pending") {
           // Persist intent BEFORE the PG claim. A crash on either side can only
           // reconcile this ID; a replay cannot overwrite a live/recovery owner.

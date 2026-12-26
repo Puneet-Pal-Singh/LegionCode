@@ -1,3 +1,4 @@
+import { HarnessAdmissionSelectionSchema } from "@repo/platform-protocol";
 /**
  * ExecuteRunPayloadSchema - Zod schema for runtime execute requests.
  *
@@ -102,6 +103,7 @@ export const ExecuteRunPayloadSchema = z.object({
       harnessId: z.enum(["cloudflare-sandbox", "local-sandbox"]).optional(),
       orchestratorBackend: OrchestratorBackendSchema,
       executionBackend: ExecutionBackendSchema,
+      harnessSelection: HarnessAdmissionSelectionSchema.optional(),
       harnessMode: HarnessModeSchema,
       authMode: AuthModeSchema,
       metadata: z
