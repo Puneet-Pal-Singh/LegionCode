@@ -48,7 +48,7 @@ export function TeamPlanner(props: Props) {
     event.stopPropagation();
     event.preventDefault();
     close();
-  }} className="mb-3 grid min-w-0 gap-3 border-b border-white/10 pb-3 text-xs">
+  }} className="mb-3 grid min-w-0 grid-cols-1 gap-3 border-b border-white/10 pb-3 text-xs [overflow-wrap:anywhere]">
     <div className="flex items-center gap-2">
       <Users size={15} aria-hidden="true" />
       <strong className="flex-1 text-sm font-medium">Work with agents</strong>
@@ -221,7 +221,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
         <span className="max-w-40 truncate">{targets[index]?.label}</span>
         <span className="max-w-24 truncate text-zinc-400">{model.account}</span><X className="shrink-0" size={12} /></button>
         <select aria-label={"Review focus for " + model.label + " · " + model.account}
-          className="max-w-28 rounded-md bg-zinc-800 px-1 py-1.5 text-zinc-100"
+          className="min-w-0 max-w-28 shrink-0 rounded-md bg-zinc-800 px-1 py-1.5 text-zinc-100"
           value={focus[routeKey(model)] ?? ""} onChange={event => {
             const choice = HarnessReviewFocusSchema.safeParse(event.target.value);
             setFocus(current => ({ ...current, [routeKey(model)]: choice.success ? choice.data : undefined }));
@@ -244,12 +244,12 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     {suggestion.freeReview && <p role="alert" className="text-amber-300">
       These connections don’t verify zero-cost reviews. No task will start while the request requires a free model.
     </p>}
-    <details open={!reviewers.length} className="group">
+    <details open={!reviewers.length} className="group min-w-0">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-blue-400">Choose reviewers <ChevronDown size={13} /></summary>
       <p className="mt-2 text-zinc-400">Mention a model in your message, e.g. <code>@opus:opencode</code>, or choose below.</p>
       <input type="search" placeholder="Search connected models and accounts" aria-label="Filter reviewers" value={search}
         className="my-2 w-full rounded-md bg-white/5 px-2 py-1.5" onChange={event => setSearch(event.target.value)} />
-      <div className="grid max-h-36 overflow-y-auto">
+      <div className="grid max-h-36 min-w-0 grid-cols-1 overflow-y-auto">
         {filtered.map(model => {
           const selected = reviewers.includes(model);
           return <button type="button" key={routeKey(model)} aria-pressed={selected}
