@@ -106,7 +106,7 @@ export class LocalLifecycleReplay {
     };
     const initial = await authorize();
     return {
-      reauthorize: () => authorize(initial),
+      reauthorize: async () => { await authorize(initial); },
       validate: (event: LifecycleEvent) => {
         if (event.threadId !== admission.run.threadId || event.turnId !== admission.turn.id ||
             event.runAttemptId !== admission.runAttemptId || event.producer.id !== admission.run.workerId) throw corrupt();

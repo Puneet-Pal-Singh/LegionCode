@@ -118,7 +118,7 @@ export function createSubagentSupervisor(options: Options) {
         awaitPreparationQuiescence: async () => true,
         createReadExecutionService: (_, bound) => createNativeReadExecutionService({
           attempt: scopeOf(child), binding: bound, readWindow: snapshot.readWindow,
-          async readFile() { throw new Error("Subagents may only read attached source windows."); }
+          async readFile() { throw new Error("Subagents may only read attached source windows."); },
           async listDirectory() { throw new Error("Subagents can only read the attached source files."); },
         }),
         async createKernelPorts(_, _bound, childSignal) {
