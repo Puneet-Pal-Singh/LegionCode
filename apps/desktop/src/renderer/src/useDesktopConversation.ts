@@ -14,7 +14,7 @@ import {
   type LocalThreadHistoryMessagesContinuation,
 } from "@legioncode/sdk";
 import { beginReplyTiming, useConversationTurnLifecycle } from "@legioncode/client-ui";
-import { ChatImageAttachmentRefSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
+import { ChatImageAttachmentRefSchema, HarnessAdmissionSelectionSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { readDesktopHistoryWindow, retryDesktopDelivery, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
@@ -436,11 +436,15 @@ export function useDesktopConversation(
           throw new Error("Cleanup for the earlier folder task could not be confirmed. Your draft is still here.");
         }
         if (!retryingUnconfirmedRequest &&
-            (operationCode === "local_harness_execution_unavailable" ||
+            (operationCode === "LOCAL_CODEX_ACCOUNT_UNVERIFIED" ||
+             operationCode === "local_harness_execution_unavailable" ||
              operationCode === "local_harness_selection_changed") &&
             pendingRequest.current?.clientRequestId === request.clientRequestId) {
           pendingRequest.current = null;
           refreshHarnessSelection?.();
+          if (operationCode === "LOCAL_CODEX_ACCOUNT_UNVERIFIED") {
+            throw new Error("Codex could not verify the saved account. Reconnect it in Coding agents or choose another agent. Your draft is still here.");
+          }
           throw new Error(operationCode === "local_harness_selection_changed"
             ? "The saved agent changed before delivery. Review the agent selection and retry your draft."
             : "The saved agent is unavailable on This Mac. Your draft is still here.");
@@ -633,7 +637,7 @@ function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurn
         !== JSON.stringify(request.mcpTools) ||
       (requested.selection
         ? admission.run.modelId !== requested.selection.modelId ||
-          JSON.stringify(admission.userMessage.content.harnessSelection) !== JSON.stringify(requested)
+          JSON.stringify(HarnessAdmissionSelectionSchema.parse(admission.userMessage.content.harnessSelection)) !== JSON.stringify(requested)
         : admission.run.providerId !== request.expectedSelection?.providerId ||
           admission.run.modelId !== request.expectedSelection?.modelId)) {
     throw new Error("Saved admission does not match the submitted prompt and route");
