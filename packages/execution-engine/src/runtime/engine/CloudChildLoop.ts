@@ -23,6 +23,7 @@ export function childReservations(parent: Usage, initial: Map<NativeAssignment, 
   allowed: (usage: Usage) => Promise<boolean>) {
   const holds = new Map(initial);
   let queue = Promise.resolve();
+  let notifyRelease: (() => void) | undefined;
   return {
     async acquire(task: NativeAssignment, step: number, request: LLMTextRequest) {
       if (!step) return;
@@ -32,20 +33,42 @@ export function childReservations(parent: Usage, initial: Map<NativeAssignment, 
           input: estimateInputUsage(estimateRequest(request)),
           output: request.maxOutputTokens ?? 0,
         };
-        let promptTokens = parent.promptTokens + proposed.input;
-        let completionTokens = parent.completionTokens + proposed.output;
-        for (const hold of holds.values()) {
-          promptTokens += hold.input;
-          completionTokens += hold.output;
+        // A receipt can reach the ledger before the corresponding hold is
+        // released. On denial, retry after an older hold drains. No later
+        // admission can add holds while this decision owns the queue.
+        while (true) {
+          request.signal?.throwIfAborted();
+          const pending = holds.size;
+          let promptTokens = parent.promptTokens + proposed.input;
+          let completionTokens = parent.completionTokens + proposed.output;
+          for (const hold of holds.values()) {
+            promptTokens += hold.input;
+            completionTokens += hold.output;
+          }
+          if (await allowed({ ...parent, promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }))
+            break;
+          if (!pending) throw new Error("Insufficient budget for additional inspection");
+          if (holds.size === pending) {
+            request.signal?.throwIfAborted();
+            await new Promise<void>(resolve => {
+              const wake = () => {
+                request.signal?.removeEventListener("abort", wake);
+                notifyRelease = undefined;
+                resolve();
+              };
+              notifyRelease = wake;
+              request.signal?.addEventListener("abort", wake, { once: true });
+            });
+          }
         }
-        if (!await allowed({ ...parent, promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }))
-          throw new Error("Insufficient budget for additional inspection");
         holds.set(task, proposed);
       });
       queue = admission.catch(() => undefined);
       return admission;
     },
-    release(task: NativeAssignment) { holds.delete(task); },
+    release(task: NativeAssignment) {
+      if (holds.delete(task)) notifyRelease?.();
+    },
   };
 }
 

@@ -155,7 +155,6 @@ async function runChild(batch: Batch, task: NativeAssignment, index: number, par
         error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError) throw error;
     return { name: task.name, status };
   } finally {
-    batch.cloud?.reserve.release(task);
     unregister?.();
   }
   if (!reply) {
@@ -169,7 +168,9 @@ async function runChild(batch: Batch, task: NativeAssignment, index: number, par
 export async function runNativeAgentBatch(batch: Batch) {
   const controller = new AbortController();
   const signal = batch.signal ? AbortSignal.any([batch.signal, controller.signal]) : controller.signal;
-  const siblings = Promise.allSettled(batch.tasks.map((task, index) => runChild(batch, task, index, signal)));
+  const siblings = Promise.allSettled(batch.tasks.map((task, index) =>
+    runChild(batch, task, index, signal).finally(() => batch.cloud?.reserve.release(task)),
+  ));
   try {
     const results = await runWithNativeCancellationPolling(siblings, batch.isRunCancelled);
     assertSignalNotAborted(signal);
