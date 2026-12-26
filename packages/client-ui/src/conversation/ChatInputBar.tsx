@@ -4,13 +4,17 @@ import { useSummaryComposer } from "../workspace/SummaryContent.js";
 import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
 import { ComposerSuggestions } from "./ComposerSuggestions.js";
 import { useSkillPicker } from "./SkillPicker.js";
-import { useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
+import { useContext, useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
+import { suggestsTeam } from "../harness/team/assignments.js";
+import { TeamHost } from "../harness/team/TeamSession.js";
+import { TeamPlanner } from "../harness/team/TeamPlanner.js";
 import { ComposerSnapshot, useComposerSnapshot } from "../harness/composerHandoff.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
 import { motion } from "framer-motion";
 import {
   X,
   Paperclip,
+  Users,
   FileText,
   Folder,
   FileCode2,
@@ -254,6 +258,22 @@ function ChatInputBarView({
   const controls = useTurnControls();
   const isComposerActiveRun = isLoading || canStop || shouldShowStop;
   const canSendMessage = canSubmit && !isComposerActiveRun;
+  const team = useContext(TeamHost);
+  const [teamSetup, showTeam] = useState<typeof team>(null);
+  const [declined, decline] = useState<string>();
+  const teamEligible = !!team && !isHidden && viewActive && !inputReadOnly && !setupRequest &&
+    !isComposerActiveRun && !hasImageAttachments && !hasReviewComments && !imageDraft.isReading && !hasDraftContent;
+  const planning = teamEligible && teamSetup === team;
+  const suggested = teamEligible && declined !== input && suggestsTeam(input);
+  const currentDraft = useRef({ input, team, sessionId, change: onChange });
+  useLayoutEffect(() => {
+    currentDraft.current = { input, team, sessionId, change: onChange };
+  }, [input, team, sessionId, onChange]);
+  useLayoutEffect(() => {
+    showTeam(null);
+    decline(undefined);
+    return () => { currentDraft.current = { ...currentDraft.current, team: null }; };
+  }, [team, sessionId]);
   const modifierShortcutLabel =
     typeof navigator !== "undefined" &&
     /Mac|iPhone|iPad/.test(navigator.platform)
@@ -266,6 +286,9 @@ function ChatInputBarView({
     addSource: attachmentsAvailable ? () => imageInputRef.current?.click() : undefined,
   } : null);
   const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
+  useLayoutEffect(() => {
+    if (teamEligible) return team.attachComposer(composerSnapshot);
+  }, [teamEligible, team, composerSnapshot]);
   const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
   const canSuggest = isFocused && viewActive && !isHidden && !composing && !hasSelection;
   const activeMention = useMemo(
@@ -435,6 +458,10 @@ function ChatInputBarView({
   };
 
   const submitComposer = async (delivery?: ComposerDelivery) => {
+    if (!delivery && (suggested || planning)) {
+      showTeam(team);
+      return;
+    }
     if (!submissionAvailable || !imageDraft.canDetach()) return;
     if (followUpRequest.current || (delivery && !onFollowUpSubmit)) return;
     if (hasImageAttachments && hasReviewComments) {
@@ -821,6 +848,21 @@ function ChatInputBarView({
             </div>
           ) : null}
 
+          {planning && team && <div className="max-h-[min(48dvh,460px)] overflow-y-auto">
+            <TeamPlanner team={team} text={input} canSendChat={canSendMessage}
+              sendChat={async () => onSubmit()}
+              close={() => { showTeam(null); decline(input); }}
+              accepted={() => {
+                const draft = currentDraft.current;
+                if (draft.team !== team || draft.sessionId !== sessionId || draft.input !== input) return;
+                draft.change("");
+                showTeam(null);
+              }} />
+          </div>}
+          {suggested && !planning && <button type="button" onClick={() => showTeam(team)}
+            className="mb-2 inline-flex items-center gap-1.5 rounded-md bg-blue-500/10 px-2 py-1 text-xs text-blue-300 hover:bg-blue-500/20">
+            <Users size={14} /> Choose agents for this request
+          </button>}
           {draftContext}
           <ChatImageAttachmentStrip
             attachments={imageDraft.attachments}
@@ -927,7 +969,7 @@ function ChatInputBarView({
           ) : null}
           <ComposerSnapshot.Provider value={composerSnapshot}>{providerNotice}</ComposerSnapshot.Provider>
           <ChatComposerToolbar
-            addControl={
+            addControl={<div className="flex items-center">
               <button
                 type="button"
                 aria-label="Attach images"
@@ -938,7 +980,15 @@ function ChatInputBarView({
               >
                 <Paperclip size={16} aria-hidden="true" />
               </button>
-            }
+              {teamEligible && <button type="button" title="Work with agents" aria-label="Work with agents"
+                aria-expanded={planning} onClick={() => {
+                  showTeam(planning ? null : team);
+                  if (planning) decline(input);
+                }}
+                className="inline-flex size-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-white/10 hover:text-white aria-expanded:bg-blue-500/10 aria-expanded:text-blue-300">
+                <Users size={16} aria-hidden="true" />
+              </button>}
+            </div>}
             modelPicker={controls?.dock && modelPicker ? createPortal(modelPicker, controls.dock) : modelPicker}
             permissionControl={livePermission ? (
               controls?.dock ? createPortal(livePermission, controls.dock) : livePermission

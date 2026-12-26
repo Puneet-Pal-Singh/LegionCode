@@ -10,6 +10,7 @@ import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { CloudAgentDraft, type DraftTarget } from "./CloudAgentDraft.js";
 import { loadHarnessModels, matchesScope } from "./HarnessConnectionDetails.js";
 import { harnessControlClass, harnessLabels } from "./HarnessConnectionSetup.js";
+import { TeamHost, TeamSession } from "./team/TeamSession.js";
 import { harnessCatalog } from "./providerConnectionCatalog.js";
 
 type OpenDraft = (source: ComposerHandoff | undefined, history: readonly HandoffMessage[], manage?: () => void) => void;
@@ -29,6 +30,10 @@ export function CloudAgentProvider({ client, workspaceId, sessionId, children }:
     return client?.generateHarnessText && id.success
       ? { client, sessionId, workspaceId: id.data, generate: client.generateHarnessText } : null;
   }, [client, workspaceId, sessionId]);
+  const team = useMemo(() => owner?.sessionId && owner.client.readHarnessTeam && owner.client.commandHarnessTeam
+    ? new TeamSession({ client: owner.client, sessionId: owner.sessionId, workspaceId: owner.workspaceId })
+    : null, [owner]);
+  useEffect(() => team?.connect(), [team]);
   const [dialog, setDialog] = useState<{
     owner: NonNullable<typeof owner>; source?: ComposerHandoff; history: readonly HandoffMessage[]; manage?: () => void;
   }>();
@@ -40,7 +45,7 @@ export function CloudAgentProvider({ client, workspaceId, sessionId, children }:
   }, [owner]);
 
   return <OpenCloudDraft.Provider value={owner ? open : null}>
-    {children}
+    <TeamHost.Provider value={team}>{children}</TeamHost.Provider>
     {owner && dialog?.owner === owner && (
       <CloudAgentSession {...owner} initialize={owner.client.initialize} source={dialog.source} initialHistory={dialog.history} manage={dialog.manage} close={() => setDialog(undefined)} />
     )}
