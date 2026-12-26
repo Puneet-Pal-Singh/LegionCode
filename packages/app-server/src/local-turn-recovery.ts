@@ -15,7 +15,11 @@ export async function reconcileLostLocalTurns(
     if (page.nextCursor === null || page.nextCursor === afterCursor) {
       throw new Error("Local admission recovery cursor did not advance");
     }
-    for (const admission of page.admissions) await runtime.reconcileLostTurn(admission);
+    for (const admission of page.admissions) {
+      // Only the harness host can fence and reconcile a prior external process.
+      if (admission.run.harnessSelection?.selection) continue;
+      await runtime.reconcileLostTurn(admission);
+    }
     afterCursor = page.nextCursor;
   }
 }

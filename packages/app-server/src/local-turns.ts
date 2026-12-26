@@ -83,6 +83,7 @@ export type LocalTurnExecutor = {
   respondUserInput(input: SubmitUserInputResponseRequest): Promise<void>;
 };
 export type LocalTurnServiceOptions = {
+  harnessTurns?: import("./harness/LocalTurnService.js").LocalTurnService;
   persistence: Pick<LocalPersistence, "turnAdmissions" | "lifecycleEvents" | "readThreadUserHistory">;
   workspaces: LocalWorkspaceService;
   threads: LocalThreadService;
@@ -177,7 +178,7 @@ export class LocalTurnService {
     });
   }
 
-  get hasActiveExecutions(): boolean { return this.resources.hasActiveExecutions || this.titles.hasActiveWork; }
+  get hasActiveExecutions(): boolean { return this.resources.hasActiveExecutions || this.titles.hasActiveWork || this.options.harnessTurns?.hasActiveExecutions === true; }
 
   initializeTitles(): Promise<void> { return this.titles.initialize(); }
 
@@ -185,11 +186,12 @@ export class LocalTurnService {
     if (this.shutdownPromise) return this.shutdownPromise;
     this.titles.stop();
     const runtimeShutdown = this.resources.shutdown();
-    this.shutdownPromise = Promise.allSettled([runtimeShutdown]).then(async ([runtime]) => {
+    this.shutdownPromise = Promise.allSettled([runtimeShutdown, this.options.harnessTurns?.shutdown()]).then(async ([runtime, harness]) => {
       // Preparation joins confirmAdmission, including pending claim and job registration.
       // Only then is the set of title jobs closed to new admissions.
       await this.titles.drain();
       if (runtime?.status === "rejected") throw runtime.reason;
+      if (harness?.status === "rejected") throw harness.reason;
     });
     return this.shutdownPromise;
   }
@@ -299,6 +301,11 @@ export class LocalTurnService {
         "conflict",
         "The local thread is not active in this workspace",
       );
+    }
+    if (params.harnessSelection?.selection) {
+      if (queued || !this.options.harnessTurns) throw localHarnessExecutionUnavailable();
+      // The harness service owns the same selection lock through publication.
+      return this.options.harnessTurns.startTurn(params);
     }
     const guard = this.options.harnessSelection;
     if (guard) return guard.operations.withSelection({ workspaceId: thread.workspaceId,
@@ -638,7 +645,11 @@ export class LocalTurnService {
   }
 
   async interruptTurn(params: LocalTurnInterruptParams) {
-    await this.getTurn(params.turnId);
+    const admission = await this.getTurn(params.turnId);
+    if (admission.run.harnessSelection?.selection) {
+      if (!this.options.harnessTurns) throw localHarnessExecutionUnavailable();
+      return this.options.harnessTurns.interruptTurn(params);
+    }
     try {
       return await this.interruption.interruptTurn(params);
     } catch (error) {
@@ -649,9 +660,14 @@ export class LocalTurnService {
     }
   }
 
-  submitLifecycleApproval(
+  async submitLifecycleApproval(
     params: SubmitLifecycleApprovalRequest,
   ): Promise<LifecycleEvent> {
+    const admission = await this.getTurn(params.turnId);
+    if (admission.run.harnessSelection?.selection) {
+      if (!this.options.harnessTurns) throw localHarnessExecutionUnavailable();
+      return this.options.harnessTurns.submitLifecycleApproval(params);
+    }
     return this.approvals.submitLifecycleApproval(params);
   }
 

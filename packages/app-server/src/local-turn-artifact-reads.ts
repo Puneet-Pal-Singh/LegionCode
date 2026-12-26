@@ -19,6 +19,7 @@ import { readLocalTurnArtifactPublication } from "./local-turn-artifact-publicat
 export class LocalTurnArtifactReads {
   constructor(
     private readonly options: {
+      readonly harnessTurns?: Pick<import("./harness/LocalTurnService.js").LocalTurnService, "getTurnDiff">;
       readonly turns: { getTurn(turnId: TurnId): Promise<TurnAdmission> };
       readonly persistence: Pick<
         LocalPersistence,
@@ -28,6 +29,12 @@ export class LocalTurnArtifactReads {
   ) {}
 
   async getTurnDiff(input: GetTurnDiffRequest): Promise<GetTurnDiffResponse> {
+    if (this.options.harnessTurns) {
+      const request = GetTurnDiffRequestSchema.parse(input);
+      const admission = await this.options.turns.getTurn(request.turnId);
+      if (admission.run.harnessSelection?.selection)
+        return this.options.harnessTurns.getTurnDiff(request);
+    }
     const verified = await this.loadVerifiedDiff(input);
     return GetTurnDiffResponseSchema.parse({
       diff: verified.saved?.diff ?? null,

@@ -71,6 +71,10 @@ export type LocalAppServerParentPort = {
 };
 
 export type LocalAppServerCompositionOptions = {
+  /** Trusted Node composition only. This factory never crosses the App Server protocol. */
+  createHarnessTurns?: (persistence: LocalPersistence,
+    owners: ConstructorParameters<typeof import("./harness/LocalHarnessComposition.js").LocalHarnessComposition>[1],
+  ) => import("./harness/LocalTurnService.js").LocalTurnService;
   connectionInventory?: import("./harness/LocalHarnessOperations.js").LocalHarnessConnectionInventory;
   providerModelCatalog?: LocalProviderModelCatalog;
   workspaceTerminals?: LocalShutdownOwner;
@@ -152,9 +156,14 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
       lookupThreadInput: (scope) => readQueuedInputMediaOwnership(persistence, scope),
     });
     const runtime = options?.createTurnRuntime?.(persistence, media, skills);
+    const harnessTurns = options?.createHarnessTurns?.(persistence, {
+      workspaceService, threadService, harnessOperations, storageDirectory: config.storageDirectory,
+    });
+    await harnessTurns?.initialize();
     if (runtime) await reconcileLostLocalTurns(persistence, runtime);
     let threadInputs: ReturnType<typeof createLocalThreadInputOperations> | undefined;
-    const turnService = runtime ? new LocalTurnService({
+    const turnService = runtime || harnessTurns ? new LocalTurnService({
+      harnessTurns,
       persistence,
       workspaces: workspaceService,
       threads: threadService,
@@ -172,6 +181,7 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
       });
     }
     const artifactReads = turnService ? new LocalTurnArtifactReads({
+      harnessTurns,
       turns: turnService,
       persistence,
     }) : undefined;
