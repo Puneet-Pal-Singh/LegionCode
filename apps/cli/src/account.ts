@@ -1,6 +1,9 @@
 import { CloudCliError } from "./errors.js";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { createAppServerClient, createAppServerHttpTransport, type AppServerClient } from "@legioncode/sdk";
@@ -11,7 +14,7 @@ const brain = "https://brain-dev.legioncode.dev";
 const service = "dev.legioncode.cli.development";
 const powershell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
 const psOptions = ["-NoProfile", "-NonInteractive", "-Command"];
-const storageError = "Could not access the development CLI credential store. Check Keychain, Secret Service or Windows Credential Locker.";
+const storageError = "Could not access the development CLI credential store. Check your local storage permissions.";
 const signIn = "Sign in with legioncode login.";
 
 function checkedToken(value: string): string {
@@ -20,7 +23,44 @@ function checkedToken(value: string): string {
   return value;
 }
 
-// Credentials travel over private pipes, never shell arguments, files or diagnostics.
+// Keep the CLI session separate from Desktop and browser credentials.
+function macSession(action: "read" | "write" | "remove", value: string): string {
+  const directory = join(homedir(), "Library", "Application Support", service);
+  const path = join(directory, "auth.json");
+  try {
+    if (action === "write") mkdirSync(directory, { mode: 0o700, recursive: true });
+    const dir = lstatSync(directory, { throwIfNoEntry: false });
+    if (!dir && action !== "write") return "";
+    if (!dir?.isDirectory() || dir.uid !== process.getuid?.() || (dir.mode & 0o7777) !== 0o700)
+      throw new CloudCliError(storageError);
+    if (action === "write") {
+      const temporary = path + "." + randomBytes(16).toString("hex");
+      writeFileSync(temporary, JSON.stringify({ session: checkedToken(value) }), { mode: 0o600, flag: "wx" });
+      try { renameSync(temporary, path); }
+      finally { rmSync(temporary, { force: true }); }
+      return "";
+    }
+    if (action === "remove") {
+      rmSync(path, { force: true });
+      return "";
+    }
+    if (!lstatSync(path, { throwIfNoEntry: false })) return "";
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.uid !== dir.uid || info.nlink !== 1 || info.size > 4096 ||
+          (info.mode & 0o7777) !== 0o600) throw new CloudCliError(storageError);
+      const record = JSON.parse(readFileSync(fd, "utf8"));
+      if (typeof record?.session !== "string") throw new CloudCliError(storageError);
+      return checkedToken(record.session);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    throw new CloudCliError(storageError);
+  }
+}
+
 function store(action: "read" | "write" | "remove", value = ""): string {
   const run = (file: string, args: string[], input?: string) => {
     const result = spawnSync(file, args, {
@@ -34,13 +74,7 @@ function store(action: "read" | "write" | "remove", value = ""): string {
     return result.stdout.trim();
   };
   if (action === "write") checkedToken(value);
-  if (process.platform === "darwin") {
-    const key = ["-a", "cli", "-s", service];
-    if (action === "read") return run("/usr/bin/security", ["find-generic-password", ...key, "-w"]);
-    if (action === "remove") return run("/usr/bin/security", ["delete-generic-password", ...key]);
-    return run("/usr/bin/security", ["-i"], "add-generic-password -U " + key.join(" ") +
-      " -X " + Buffer.from(value).toString("hex") + "\n");
-  }
+  if (process.platform === "darwin") return macSession(action, value);
   if (process.platform === "linux") {
     const key = ["application", service, "account", "cli"];
     if (action === "write") return run("/usr/bin/secret-tool", ["store", "--label=LegionCode CLI (dev)", ...key], value);
