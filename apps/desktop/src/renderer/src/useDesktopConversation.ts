@@ -14,7 +14,7 @@ import {
   type LocalThreadHistoryMessagesContinuation,
 } from "@legioncode/sdk";
 import { beginReplyTiming, useConversationTurnLifecycle } from "@legioncode/client-ui";
-import { ChatImageAttachmentRefSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
+import { ChatImageAttachmentRefSchema, HarnessAdmissionSelectionSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { readDesktopHistoryWindow, retryDesktopDelivery, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
@@ -284,7 +284,7 @@ export function useDesktopConversation(
   async function submit(
     prompt: string,
     configuration: LocalTurnConfiguration,
-    expectedSelection: NonNullable<Awaited<ReturnType<AppServerClient["getProviderSelection"]>>>,
+    expectedSelection: NonNullable<Awaited<ReturnType<AppServerClient["getProviderSelection"]>>> | undefined,
     harnessSelection: NonNullable<LocalTurnStartParams["harnessSelection"]>,
     images?: LocalTurnStartParams["images"],
     queuedSource?: LocalTurnStartParams["queuedSource"],
@@ -313,6 +313,16 @@ export function useDesktopConversation(
     )
       return false;
     const retryingUnconfirmedRequest = pendingRequest.current !== null;
+    const external = harnessSelection.selection !== null;
+    if (external && (queuedSource || images?.length || configuration.contextAction || configuration.mcpTools)) {
+      throw new Error("Local agents accept text only. Remove attachments and context changes or use Native.");
+    }
+    if (external !== (expectedSelection === undefined)) {
+      throw new Error("Review the selected agent and model before sending.");
+    }
+    if (pendingRequest.current && JSON.stringify(pendingRequest.current.harnessSelection) !== JSON.stringify(harnessSelection)) {
+      throw new Error("The saved agent changed. Check delivery in saved history before retrying.");
+    }
     // Local contract rejection must never claim a delivery identity or alter
     // conversation errors. Post-dispatch failures below remain unconfirmed.
     const params = LocalTurnStartParamsSchema.safeParse(
@@ -321,9 +331,8 @@ export function useDesktopConversation(
         threadId: thread.id,
         prompt,
         clientRequestId: pendingRequest.current?.clientRequestId ?? crypto.randomUUID(),
-        ...configuration,
+        ...(external ? {} : { ...configuration, expectedSelection }),
         ...(queuedSource ? { queuedSource } : {}),
-        expectedSelection,
         harnessSelection,
         ...(images?.length ? { images } : {}),
       },
@@ -399,6 +408,13 @@ export function useDesktopConversation(
           "operationCode" in error.serverError
             ? error.serverError.operationCode
             : null;
+        if (external && !retryingUnconfirmedRequest && error instanceof AppServerClientError &&
+            error.code === "server_error" && error.serverCode === "invalid_request" &&
+            pendingRequest.current?.clientRequestId === request.clientRequestId) {
+          pendingRequest.current = null;
+          refreshHarnessSelection?.();
+          throw new Error("The local agent rejected this request. Check the saved selection and retry your draft.");
+        }
         if (request.queuedSource && !retryingUnconfirmedRequest &&
             pendingRequest.current?.clientRequestId === request.clientRequestId &&
             (operationCode === "local_queue_source_changed" || operationCode === "local_queue_source_busy" ||
@@ -420,11 +436,15 @@ export function useDesktopConversation(
           throw new Error("Cleanup for the earlier folder task could not be confirmed. Your draft is still here.");
         }
         if (!retryingUnconfirmedRequest &&
-            (operationCode === "local_harness_execution_unavailable" ||
+            (operationCode === "LOCAL_CODEX_ACCOUNT_UNVERIFIED" ||
+             operationCode === "local_harness_execution_unavailable" ||
              operationCode === "local_harness_selection_changed") &&
             pendingRequest.current?.clientRequestId === request.clientRequestId) {
           pendingRequest.current = null;
           refreshHarnessSelection?.();
+          if (operationCode === "LOCAL_CODEX_ACCOUNT_UNVERIFIED") {
+            throw new Error("Codex could not verify the saved account. Reconnect it in Coding agents or choose another agent. Your draft is still here.");
+          }
           throw new Error(operationCode === "local_harness_selection_changed"
             ? "The saved agent changed before delivery. Review the agent selection and retry your draft."
             : "The saved agent is unavailable on This Mac. Your draft is still here.");
@@ -615,8 +635,11 @@ function assertReceiptMatchesPrompt(admission: TurnAdmission, request: LocalTurn
       LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).contextAction !== request.contextAction ||
       JSON.stringify(LocalTurnConfigurationSchema.parse(admission.userMessage.content.configuration ?? {}).mcpTools)
         !== JSON.stringify(request.mcpTools) ||
-      admission.run.providerId !== request.expectedSelection?.providerId ||
-      admission.run.modelId !== request.expectedSelection?.modelId) {
+      (requested.selection
+        ? admission.run.modelId !== requested.selection.modelId ||
+          JSON.stringify(HarnessAdmissionSelectionSchema.parse(admission.userMessage.content.harnessSelection)) !== JSON.stringify(requested)
+        : admission.run.providerId !== request.expectedSelection?.providerId ||
+          admission.run.modelId !== request.expectedSelection?.modelId)) {
     throw new Error("Saved admission does not match the submitted prompt and route");
   }
   const sent = request.images ?? [];

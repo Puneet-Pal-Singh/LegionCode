@@ -23,7 +23,7 @@ import {
   buildConversationTurns,
   projectConversationHistoryMessages,
 } from "@legioncode/sdk";
-import { harnessLabels } from "@legioncode/client-ui";
+import { DesktopAgentPicker } from "./DesktopAgentPicker";
 import type { Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
@@ -179,10 +179,12 @@ function SelectedConversation({
   // The current local history owner is composed with turn execution. Do not issue
   // unsupported history requests or fabricate an empty saved transcript.
   const showAgentSelection = execution.available && thread.status === "active";
-  const agent = useDesktopHarnessSelection(client, thread, environmentId, showAgentSelection);
+  const agent = useDesktopHarnessSelection(client, thread, environmentId, showAgentSelection, providerRevision);
   const selectedHarness = agent.selection?.selection;
   const routeUnavailable = agent.state === "ready"
-    ? selectedHarness && `${harnessLabels[selectedHarness.harness]} is unavailable for Local execution.`
+    ? selectedHarness && sideMove
+      ? "Use Native to move a queued message into this chat."
+      : agent.reason
     : agent.state === "loading"
       ? "Loading the saved agent selection…"
       : "The saved agent selection is unavailable.";
@@ -239,8 +241,8 @@ function SelectedConversation({
 
   const inputs = useDesktopThreadInputs({
     client, thread, conversation, openSideChat,
-    enabled: threadInputsAvailable && showAgentSelection,
-    editable: active && !composerHidden && !unavailableReason && !conversation.interrupting &&
+    enabled: threadInputsAvailable && showAgentSelection && !admission?.run.harnessSelection?.selection,
+    editable: !selectedHarness && active && !composerHidden && !unavailableReason && !conversation.interrupting &&
       !conversation.pendingConfiguration && !conversation.activeProjection?.recovery,
   });
 
@@ -415,27 +417,15 @@ function SelectedConversation({
               onStop={conversation.canStop ? conversation.stop : undefined}
               canRespond={() => active && !conversation.interrupting && !conversation.hasNewerPages} />}
           <div hidden={composerHidden}>
-            {showAgentSelection && (selectedHarness || agent.state === "unavailable" || agent.changeError) ? (
-              <section aria-label="Agent for the next run" className="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-                <span role="status">
-                  {selectedHarness
-                    ? `${harnessLabels[selectedHarness.harness]} · ${selectedHarness.modelId}`
-                    : routeUnavailable}
-                </span>
-                {agent.state === "ready" && selectedHarness ? (
-                  <button type="button" className="rounded border border-zinc-700 px-2 py-1"
-                    disabled={agent.changing || conversation.executionActive || conversation.deliveryPending}
-                    onClick={() => void agent.selectNative()}>
-                    {agent.changing ? "Saving selection…" : "Use LegionCode Native"}
-                  </button>
-                ) : agent.state === "unavailable" && environmentId !== null ? (
-                  <button type="button" className="rounded border border-zinc-700 px-2 py-1" onClick={agent.refresh}>
-                    Refresh agent selection
-                  </button>
-                ) : null}
-                {agent.changeError ? <span role="alert">{agent.changeError}</span> : null}
-              </section>
-            ) : null}
+            {showAgentSelection && !draft.value.harnessChoice && (
+              <DesktopAgentPicker
+                agent={agent}
+                disabled={!active || conversation.executionActive || conversation.deliveryPending ||
+                  Boolean(conversation.pendingConfiguration)}
+                unavailableReason={routeUnavailable}
+                onManageAgents={onManageAgents}
+              />
+            )}
             {browserDraft && <PreviewComparisonStatus
               canStart={active && !conversation.executionActive && !unavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
@@ -459,6 +449,7 @@ function SelectedConversation({
               layout={layout}
               isHidden={!active || composerHidden}
               viewActive={active}
+              externalAgent={Boolean(selectedHarness)}
               showNativeRoute={agent.state === "ready" && !selectedHarness}
               deliveryPending={conversation.deliveryPending}
               recoveredPrompt={conversation.recoveredPrompt}
@@ -475,7 +466,9 @@ function SelectedConversation({
               submissionUnavailableReason={unavailableReason}
               onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
-                if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
+                if (delivery) return provider && !selectedHarness
+                  ? inputs.submit(delivery, prompt, configuration, provider, images)
+                  : Promise.resolve(false);
                 setSendError(null);
                 sideMove?.setMoving(true);
                 return conversation.submit(prompt, configuration, provider, {
