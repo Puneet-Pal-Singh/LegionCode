@@ -433,3 +433,6 @@ export { providerCredentialDefaultEpochs } from "./schema/credential-default-epo
 export { providerConnectionCustodyMigration } from "./migrations/0037-provider-connection-custody.js";
 export { PostgresReviewedHandoffs } from "./identity/PostgresReviewedHandoffs.js";
 export { PostgresSidebarPreferences } from "./identity/PostgresSidebarPreferences.js";
+
+export { PostgresHarnessAdmissionBindingPort } from "./harness/PostgresHarnessAdmissionBindingPort.js";
+export { PostgresHarnessReplyClaims } from "./harness/PostgresHarnessReplyClaims.js";
