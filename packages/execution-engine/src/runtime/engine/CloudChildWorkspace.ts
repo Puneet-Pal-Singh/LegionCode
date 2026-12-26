@@ -1,10 +1,9 @@
 import { ItemIdSchema, ToolCallItemContentSchema, type ObservedDelegation, type Run } from "@repo/platform-protocol";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import type { CoreTool } from "ai";
-import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { codingToolRegistry } from "../tools/CodingToolRegistry.js";
-import { childReadWindow } from "./CloudChildWindow.js";
+import { childPathWindow, childReadWindow } from "./CloudChildWindow.js";
 import type { RuntimeToolGateway } from "./RuntimeToolGateway.js";
 
 type Inspection = NonNullable<ObservedDelegation["inspection"]>;
@@ -91,8 +90,9 @@ export function cloudChildWorkspace(
         if (typeof content !== "string") return "Inspection failed. Missing text output.";
         const window = name === "read_file"
           ? childReadWindow(content, decision.toolCall.input)
-          : sanitizeRuntimeEventText(content);
-        if (window === undefined || new TextEncoder().encode(window).length > 8192)
+          : childPathWindow(content, name === "list_files" ? 20 : Number(decision.toolCall.input.maxResults ?? 50),
+              result.result.output?.metadata);
+        if (window === undefined)
           return "Inspection failed. Invalid or oversized window. Narrow the request.";
         state = "completed";
         return window;

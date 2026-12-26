@@ -1,4 +1,5 @@
 import { sanitizeRuntimeEventText } from "../events/RuntimeEventSanitizer.js";
+import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 
 const MAX_BYTES = 8192;
 const encoder = new TextEncoder();
@@ -60,4 +61,38 @@ export function childReadWindow(content: string, input: Record<string, unknown>)
   }
   if (!summary || (returned && !rows.length)) return;
   return [summary, ...rows].join("\n");
+}
+
+// Cloud list/glob have no usable cursor. Preserve whole public paths and
+// explicitly ask for a narrower query when either side limits the result.
+export function childPathWindow(content: string, limit: number, metadata: unknown): string {
+  const hint = "[Partial result] Narrow the directory or glob pattern.";
+  const entries = content.split("\n");
+  let partial = typeof metadata === "object" && metadata !== null &&
+    (("narrowHint" in metadata && Boolean(metadata.narrowHint)) ||
+     ("stdoutTruncated" in metadata && metadata.stdoutTruncated === true));
+  if (entries.at(-1) === "[output truncated]") {
+    entries.pop();
+    entries.pop(); // The transport may have split the final path.
+    partial = true;
+  }
+  const visible: string[] = [];
+  let remaining = MAX_BYTES - encoder.encode(hint).length;
+  for (const entry of entries) {
+    if (!entry) continue;
+    if (entry === "[more files]" || /^\.\.\. and \d+ more files \(Total: \d+\)$/.test(entry) ||
+        isPrivatePlanPath(entry) || /^(?:[a-z]:|\/)|[\\\x00-\x1f\x7f]|(?:^|\/)\.\.(?:\/|$)/i.test(entry)) {
+      partial = true;
+      continue;
+    }
+    const safe = sanitizeRuntimeEventText(entry);
+    remaining -= encoder.encode(safe).length + 1;
+    if (remaining < 0 || visible.length === limit) {
+      partial = true;
+      break;
+    }
+    visible.push(safe);
+  }
+  if (partial) visible.push(hint);
+  return visible.join("\n");
 }
