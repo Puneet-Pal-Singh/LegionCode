@@ -80,6 +80,15 @@ jobs:
           upload-release-assets: false
           dependency-snapshot: false
 
+      - name: Block native packages with high or critical vulnerabilities
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          sbom: native-container-package/sbom.spdx.json
+          grype-version: v0.124.0
+          severity-cutoff: high
+          fail-build: true
+          output-format: table
+
       - name: Verify OCI identity and record source evidence
         env:
           CHECKED_IMAGE_ID: ${{ steps.image.outputs.image_id }}
