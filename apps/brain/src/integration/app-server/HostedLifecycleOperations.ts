@@ -89,6 +89,7 @@ async function replay(
     const query = new URLSearchParams({ turnId: params.turnId });
     if (params.afterSequence != null) query.set("afterSequence", String(params.afterSequence));
     if (params.limit !== undefined) query.set("limit", String(params.limit));
+    if (params.includeDiagnostics && env.ENVIRONMENT === "development") query.set("diagnostics", "1");
     if (params.waitForChange) query.set("waitForChange", "1");
     const readPage = async () => readRuntimeResponse(
       await fetchRunRuntimeRoute(env, runId, params.backend ?? "execution-engine-v1", {

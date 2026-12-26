@@ -210,6 +210,12 @@ export function useChatHydration(
 
   const currentView =
     requestIdentity === viewState?.requestIdentity ? viewState : null;
+  useEffect(() => {
+    if (!hydrationKey || !currentView?.settled ||
+        (currentView.status !== "failed" && currentView.status !== "partial")) return;
+    window.addEventListener("online", retry, { once: true });
+    return () => window.removeEventListener("online", retry);
+  }, [currentView, hydrationKey, retry]);
   return {
     isHydrating: Boolean(hydrationKey) && !currentView,
     // Failures and partial reads are settled UI states. The transcript surface

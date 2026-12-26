@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  isCloudDestinationError,
   RunIdSchema,
   type AppServerClient,
   type HostedSession,
@@ -42,13 +43,15 @@ interface Snapshot {
   readonly pendingCreation: boolean;
   readonly error: string | null;
   readonly refreshError?: string | null;
+  readonly projectsStale?: boolean;
   readonly navigationError: string | null;
 }
 export interface HostedSessionCreationInput {
   readonly setupSessionId?: string;
   readonly title?: string;
   readonly mode?: string;
-  readonly workspace?: { readonly workspaceId: string; readonly repositoryFullName: string };
+  readonly destination?: HostedSessionCreateRequest["destination"];
+  readonly workspace?: { readonly workspaceId: string; readonly repositoryFullName: string } | null;
 }
 interface PendingCreation {
   readonly owner: Connection;
@@ -68,6 +71,23 @@ interface TitleProjection {
   readonly mutationVersion: number;
   readonly sessions: HostedSession[];
 }
+// Validate each account-scoped result independently. A failed project lookup
+// must not discard new worker chats, or vice versa.
+async function readCloudLists(owner: Connection, includeProjects: boolean) {
+  const [chats, projects] = await Promise.allSettled([
+    owner.client.listSessions({ includeActivity: true }),
+    includeProjects ? owner.client.listHostedWorkspaces() : undefined,
+  ]);
+  const sessions = chats.status === "fulfilled" &&
+    chats.value.every(session => session.userId === owner.accountId) ? chats.value : null;
+  const result = projects.status === "fulfilled" &&
+    !projects.value?.workspaces.some(item => item.workspace.userId !== owner.accountId) ? projects.value : null;
+  const refreshError = !sessions
+    ? "Couldn’t refresh Cloud chats. Showing the last synced list."
+    : result === null ? "Couldn’t refresh Cloud projects. Your chats are up to date." : null;
+  return { sessions, projects: result, projectsStale: result === null, refreshError };
+}
+
 const emptySnapshot: Snapshot = {
   owner: null, sessions: [], workspaces: [], workspaceSelection: null,
   explicitlySelectedWorkspace: false,
@@ -155,17 +175,17 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     const revision = mutationVersion.current;
     publish(owner, { loading: true, refreshError: null, mutating: mutation.current?.owner === owner, error: null });
     try {
-      const [sessions, result] = await Promise.all([
-        owner.client.listSessions({ includeActivity: true }), owner.client.listHostedWorkspaces(),
-      ]);
+      const { sessions, projects, projectsStale, refreshError } = await readCloudLists(owner, true);
       if (!current(owner, lifetime) || version !== readVersion.current || revision !== mutationVersion.current) return;
-      if (sessions.some((session) => session.userId !== owner.accountId) ||
-          result.workspaces.some((item) => item.workspace.userId !== owner.accountId)) {
-        throw new Error("Hosted records do not belong to the connected account.");
-      }
       const previous = state.current.owner === owner ? state.current : emptySnapshot;
-      const workspaceSelection = previous.explicitlySelectedWorkspace
-        ? retainExplicitSelection(previous.workspaceSelection, result.workspaces) : result.selection;
+      const workspaces = projects?.workspaces ?? previous.workspaces;
+      const workspaceSelection = !projects ? previous.workspaceSelection : previous.explicitlySelectedWorkspace
+        ? retainExplicitSelection(previous.workspaceSelection, workspaces) : projects.selection;
+      if (!sessions) {
+        publish(owner, { workspaces, workspaceSelection, projectsStale, ...(previous.initialized
+          ? { refreshError } : { error: "Cloud chats could not be loaded. Try again." }) });
+        return;
+      }
       let selectedSessionId = previous.selectedSessionId;
       let navigationError = previous.navigationError;
       const pending = creation.current?.owner === owner ? creation.current : null;
@@ -197,13 +217,13 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
           ? null : "The previously selected cloud task is unavailable or archived. Choose a task or start a new chat.";
       }
       publish(owner, {
-        sessions, workspaces: result.workspaces, workspaceSelection,
+        sessions, workspaces, workspaceSelection, projectsStale, refreshError,
         selectedSessionId, navigationError, initialized: true, pendingCreation: creation.current?.owner === owner,
       });
       setContextReload((value) => value + 1);
     } catch {
-      if (current(owner, lifetime) && version === readVersion.current) {
-        publish(owner, { error: "Cloud tasks and repositories could not be loaded. Try again." });
+      if (current(owner, lifetime) && version === readVersion.current && revision === mutationVersion.current) {
+        publish(owner, { error: "The cloud task change could not be confirmed. Reload before retrying." });
       }
     } finally {
       if (current(owner, lifetime) && version === readVersion.current) publish(owner, { loading: false });
@@ -295,7 +315,14 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     creation.current = pending;
     publish(owner, { pendingCreation: true });
     const promise = perform(async (captured, lifetime) => {
-      const session = await captured.client.createSession(pending.request);
+      const session = await captured.client.createSession(pending.request).catch((error: unknown) => {
+        // A refused destination was never admitted. The user can repair or change it.
+        if (isCloudDestinationError(error) && current(captured, lifetime) && creation.current === pending) {
+          creation.current = null;
+          publish(captured, { pendingCreation: false });
+        }
+        throw error;
+      });
       if (!current(captured, lifetime)) throw new Error("The hosted account changed during task creation.");
       assertCreatedSession(session, pending.request, captured.accountId);
       creationReceipt.current = { owner: captured, request: pending.request, session };
@@ -316,20 +343,21 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     const owner = requireConnection();
     const existing = creation.current?.owner === owner ? creation.current : null;
     const selected = state.current.owner === owner ? state.current.workspaceSelection : null;
-    const workspace = input.workspace ?? (selected && {
+    const workspace = input.workspace === null ? null : input.workspace ?? (selected && {
       workspaceId: selected.workspaceId, repositoryFullName: selected.repository.fullName,
     });
-    if (!workspace) return Promise.reject(new Error("Choose a hosted repository before creating a cloud task."));
+    if (!workspace && input.workspace !== null) return Promise.reject(new Error("Choose a hosted repository before creating a cloud task."));
     const title = input.title?.trim() || "New task";
     const mode = input.mode?.trim() ?? "build";
     if (existing && ((input.setupSessionId && input.setupSessionId !== existing.request.sessionId) || existing.request.title !== title || existing.request.mode !== mode ||
-        existing.request.workspaceId !== workspace.workspaceId || existing.request.repository !== workspace.repositoryFullName)) {
+        existing.request.workspaceId !== workspace?.workspaceId || existing.request.repository !== workspace?.repositoryFullName ||
+        JSON.stringify(existing.request.destination) !== JSON.stringify(input.destination))) {
       return Promise.reject(new Error("Reload or retry the unchanged pending cloud task before creating another."));
     }
     return sendCreation(existing ?? {
       owner, navigation: navigation.current,
       request: Object.freeze({ sessionId: input.setupSessionId ?? crypto.randomUUID(), runId: `run_${crypto.randomUUID().replaceAll("-", "")}`,
-        workspaceId: workspace.workspaceId, repository: workspace.repositoryFullName, title, mode }),
+        workspaceId: workspace?.workspaceId, repository: workspace?.repositoryFullName, destination: input.destination, title, mode }),
       promise: null,
     });
   }, [requireConnection, sendCreation]);
@@ -394,24 +422,18 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     const revision = mutationVersion.current;
     const isCurrent = () => current(owner, lifetime) && version === readVersion.current &&
       revision === mutationVersion.current;
-    try {
-      // Refresh project groups with the list on return, without resetting the
-      // user's selected workspace, current draft, or pending creation receipt.
-      const [sessions, projects] = await Promise.all([
-        owner.client.listSessions({ includeActivity: true }),
-        reason === "resume" || state.current.refreshError ? owner.client.listHostedWorkspaces() : undefined,
-      ]);
-      if (!isCurrent()) return;
-      if (sessions.some((session) => session.userId !== owner.accountId) ||
-          projects?.workspaces.some((item) => item.workspace.userId !== owner.accountId)) {
-        throw new Error("Hosted records do not belong to the connected account.");
-      }
-      publish(owner, { sessions, refreshError: null, ...(projects ? { workspaces: projects.workspaces } : {}) });
-    } catch {
-      if (isCurrent() && reason === "resume") {
-        publish(owner, { refreshError: "Couldn’t refresh Cloud chats. Showing the last synced list." });
-      }
-    }
+    // A dismissed project warning still needs a retry. Never change the
+    // user's selected project, draft, or pending creation on a foreground read.
+    const { sessions, projects, projectsStale, refreshError } = await readCloudLists(
+      owner, reason === "resume" || Boolean(state.current.projectsStale),
+    );
+    if (!isCurrent()) return;
+    publish(owner, {
+      ...(sessions ? { sessions } : {}),
+      ...(projects ? { workspaces: projects.workspaces } : {}),
+      projectsStale,
+      refreshError: reason === "resume" || state.current.refreshError ? refreshError : null,
+    });
   }, [connection, current, publish, reload]);
   useForegroundRefresh({
     enabled: enabled && connection !== null, refresh: refreshSessions,
@@ -518,7 +540,7 @@ function useDesktopHostedSessions({ client, account, enabled, active, readContex
     } : null,
     error: visible.error ?? visible.navigationError ?? (savedRun && !runId ? "The saved cloud task has an invalid run identity. Open another task or start a new chat." : null),
     contextLoading: visibleContext?.loading ?? false, contextError: visibleContext?.error ?? null,
-    reload, selectNewChat, selectSession, selectWorkspace, createSession, retryPendingCreation,
+    refreshSessions, reload, selectNewChat, selectSession, selectWorkspace, createSession, retryPendingCreation,
     markRead, renameSession, pinSession, unpinSession, archiveSession, unarchiveSession, setActivityReview,
   };
 }
@@ -569,7 +591,7 @@ function assertRecoveredSession(session: HostedSession, request: HostedSessionCr
 }
 function assertFrozenSessionIdentity(session: HostedSession, request: HostedSessionCreateRequest, accountId: string): void {
   if (session.userId !== accountId || session.id !== request.sessionId ||
-      session.workspaceId !== request.workspaceId || session.repository !== request.repository || session.mode !== request.mode) {
+      session.workspaceId !== (request.workspaceId ?? null) || session.repository !== (request.repository ?? null) || session.mode !== request.mode) {
     throw new Error("The cloud task did not match its frozen request.");
   }
 }

@@ -44,6 +44,7 @@ export async function generateText(
     temperature?: number;
     maxOutputTokens?: number;
     reasoningEffort?: ReasoningEffort;
+    requestReasoningSummary?: boolean;
     model: string;
     signal?: AbortSignal;
   },
@@ -55,6 +56,7 @@ export async function generateText(
     temperature: params.temperature,
     maxOutputTokens: params.maxOutputTokens,
     reasoningEffort: params.reasoningEffort,
+    requestReasoningSummary: params.requestReasoningSummary,
     model: params.model,
     signal: params.signal,
   };

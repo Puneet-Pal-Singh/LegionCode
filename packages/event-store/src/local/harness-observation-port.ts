@@ -85,6 +85,14 @@ export class LocalHarnessObservationCommitPort {
     const observation = HarnessObservationSchema.parse(input.observation);
     const storage = this.input(observation);
     const payload = observation.payload;
+    const delegationEvents = input.events.filter((event) => event.type === "delegation.observed");
+    if (payload.kind === "delegation_observed") {
+      if (delegationEvents.length !== 1 || !same(delegationEvents[0]?.payload, payload.delegation)) {
+        reject("Delegation ingress requires one matching canonical observation");
+      }
+    } else if (delegationEvents.length > 0) {
+      reject("Canonical delegation observation requires delegation ingress");
+    }
     if (
       payload.kind === "approval_requested" ||
       payload.kind === "user_input_requested"

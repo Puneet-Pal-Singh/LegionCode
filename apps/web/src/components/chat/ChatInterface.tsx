@@ -3,7 +3,7 @@ import { resolveHydratedChatImageSource } from "./chatMessageImagePresentation";
 import { loadCodeArtifactContent } from "../../services/api/codeArtifactReads";
 import { ChatDebugPanel } from "./chat-interface/ChatDebugPanel";
 import { WebComposerWorkspaceBar } from "./WebComposerWorkspaceBar";
-import { buildConversationTurns } from "@legioncode/sdk";
+import { buildConversationTurns, canResumeConversationTurn } from "@legioncode/sdk";
 import { SetupLauncher } from "../agent/setupDraft";
 import { useContext, useRef, useEffect, useMemo, useCallback } from "react";
 import {
@@ -45,7 +45,7 @@ import {
   type ComposerLayout,
 } from "./chat-interface/ChatComposerControls";
 import { createHostedAppServerClient } from "../../services/api/appServerClient";
-import { CloudEnvironments, ChatInterfaceView, QuestionDock, hasPendingQuestion } from "@legioncode/client-ui";
+import { CloudEnvironments, ChatInterfaceView, QuestionDock, hasPendingChatExchange, hasPendingQuestion } from "@legioncode/client-ui";
 import { createWebPlatformClient } from "../../services/api/platformClient";
 import { useChatPresentation } from "@legioncode/client-ui";
 import type { InitialPromptSubmission } from "../../lib/initial-prompt-submission";
@@ -550,7 +550,7 @@ export function ChatInterface({
       projection={lifecycleProjection} canRespond={isMutationAllowed} />}
     {layout !== "hero" && environments && <CloudEnvironments {...environments} />}
     <ChatComposerControls
-      questionVisible={questionVisible}
+      questionVisible={questionVisible && !hasPendingChatExchange(lifecycleProjection)}
       layout={layout}
       workspaceBar={layout === "hero" ? (
         <WebComposerWorkspaceBar
@@ -616,24 +616,13 @@ export function ChatInterface({
           }}
         />
       }
-      canResume={Boolean(
-        !mutationUnavailableReason && !activeRunLoading &&
-        conversationScope &&
-        activeTurn.projection?.terminal?.state === "interrupted" &&
-        (activeTurn.projection.executionCapability === "conversation" ||
-          (activeTurn.projection.workspaceSnapshotState === "captured" &&
-            activeTurn.projection.resumeSnapshotAvailable === true)),
-      )}
+      canResume={!mutationUnavailableReason && !activeRunLoading &&
+        canResumeConversationTurn(activeTurn.projection, conversationScope)}
       resumeUnavailableMessage={resumeNotice}
       onResume={async () => {
         if (!isMutationAllowed()) return false;
         const projection = activeTurn.projection;
-        if (
-          projection?.terminal?.state === "interrupted" &&
-          (projection.executionCapability === "conversation" ||
-            (projection.workspaceSnapshotState === "captured" &&
-              projection.resumeSnapshotAvailable === true))
-        ) {
+        if (projection && canResumeConversationTurn(projection, conversationScope)) {
           return chatProps.resumeInterruptedTurn(projection.lastSequence);
         }
         return false;

@@ -1,6 +1,5 @@
-import { hasProtectedStorage } from "../protected-storage";
+import { fileStorage, openPrivate, sealPrivate } from "../protected-storage";
 import { profileDirectory } from "../account-profile";
-import { safeStorage } from "electron";
 import { readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { getDesktopProtectedProfilePath, prepareDesktopPrivateDirectory } from "../desktop-private-profile";
@@ -100,12 +99,12 @@ export class ServerStore {
   private readonly signingIn = new Set<string>();
   private readonly active = new Map<string,AbortController>();
   private get file() {
-    return join(getDesktopProtectedProfilePath(profileDirectory()), "mcp.enc");
+    return join(getDesktopProtectedProfilePath(profileDirectory()), fileStorage ? "mcp-v2.enc" : "mcp.enc");
   }
   private get list() {
     if (!this.entries) {
       const raw: unknown = existsSync(this.file)
-        ? JSON.parse(safeStorage.decryptString(readFileSync(this.file))) : [];
+        ? JSON.parse(openPrivate(profileDirectory(), "mcp", readFileSync(this.file))) : [];
       const state = settings.parse(Array.isArray(raw) ? { servers: raw, gatewayEnabled: raw.some(item => item?.enabled === true) } : raw);
       this.entries = state.servers;
       this.gateway = state.gatewayEnabled;
@@ -116,14 +115,12 @@ export class ServerStore {
   private save(next: Entry[], gatewayEnabled = this.gateway) {
     if (new Set(next.map(s => s.name)).size !== next.length)
       throw new McpProblem("A server with that name already exists. Choose a different name.");
-    if (!hasProtectedStorage())
-      throw new McpProblem("Unlock the system keychain to store MCP settings securely.");
     if (next.length > 24) throw new McpProblem("Remove a server before exceeding the 24-server limit.");
     const checked = stored.parse(next);
     const catalog = checked.filter(s => s.enabled).map(approvedTools);
     if (JSON.stringify(catalog).length > 96000)
       throw new McpProblem("The enabled catalog is too large. Select fewer tools or disable another server.");
-    const encrypted = safeStorage.encryptString(JSON.stringify({ servers: checked, gatewayEnabled }));
+    const encrypted = sealPrivate(profileDirectory(), "mcp", JSON.stringify({ servers: checked, gatewayEnabled }));
     prepareDesktopPrivateDirectory(getDesktopProtectedProfilePath(profileDirectory()));
     const temporary = this.file + "." + crypto.randomUUID();
     writeFileSync(temporary, encrypted, { mode: 0o600, flag: "wx" });
@@ -240,7 +237,7 @@ export class ServerStore {
       })), gatewayEnabled: this.gateway, agents: ["native"] };
     } catch (error) {
       return { error: error instanceof McpProblem ? error.message :
-        "Could not complete the request. Check the command or endpoint, credentials and system keychain." };
+        "Could not complete the request. Check the command or endpoint, credentials and local storage." };
     }
   }
 
@@ -266,7 +263,7 @@ export class ServerStore {
         })),
       };
     } catch {
-      return { error: "Unable to load installed servers. Check MCP settings and the system keychain." };
+      return { error: "Unable to load installed servers. Check MCP settings and the local storage." };
     }
   }
 

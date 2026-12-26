@@ -34,6 +34,7 @@ interface TextGenerationInput extends ProviderGenerationInput {
   temperature: number;
   maxOutputTokens?: number;
   reasoningEffort?: ReasoningEffort;
+  requestReasoningSummary?: boolean;
   signal?: AbortSignal;
 }
 
@@ -57,6 +58,7 @@ export async function generateTextWithSelection(
     temperature: input.temperature,
     maxOutputTokens: input.maxOutputTokens,
     reasoningEffort: input.reasoningEffort,
+    requestReasoningSummary: input.requestReasoningSummary,
     signal: input.signal,
     model: input.runtimeModelId ?? input.selection.model,
   });
