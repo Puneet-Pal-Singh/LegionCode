@@ -367,7 +367,10 @@ export class KernelAgenticProvider implements ProviderPort {
       if (!this.execution.canRequestModel(this.stepsExecuted)) {
         this.stopAtLimit("model_step_limit_exceeded");
       }
-      if (this.recoveryAttempt) await this.checkCost();
+      if (this.recoveryAttempt) {
+        assertSignalNotAborted(input.signal);
+        await this.checkCost();
+      }
       await this.recordModelStepStarted(input);
       const finalRecovery = this.recoveryAttempt > 0;
       // A staged steering input isn't canonical until provider acknowledgement.
@@ -728,6 +731,10 @@ export class KernelAgenticProvider implements ProviderPort {
       result = await runWithProviderRequestRecovery(
         async (retryCount) => {
           if (retryCount) await this.checkCost();
+          // Hosted Stop can arrive during backoff without aborting this signal.
+          if (retryCount || this.recoveryAttempt) {
+            await assertNativeRunNotCancelled(this.options.isRunCancelled);
+          }
           assertSignalNotAborted(input.signal);
           // Attach exactly one receipt continuation to this keyed request
           // before polling can detach it. Equal measurements remain distinct.
@@ -745,7 +752,10 @@ export class KernelAgenticProvider implements ProviderPort {
         {
           signal: input.signal,
           onRetry: async (delayMs, retryCount, reason) => {
+            await assertNativeRunNotCancelled(this.options.isRunCancelled);
+            assertSignalNotAborted(input.signal);
             await input.discardPreview?.();
+            assertSignalNotAborted(input.signal);
             const progress = buildProviderRecoveryProgress({
               delayMs,
               retryCount,
