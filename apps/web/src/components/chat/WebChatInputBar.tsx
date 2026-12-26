@@ -2,7 +2,8 @@ import { useEffect, useCallback, useContext, useState } from "react";
 import { McpAccount } from "../mcp/account";
 import { McpDialog } from "../mcp/McpDialog";
 import type { ProviderId } from "@repo/shared-types";
-import { ChatInputBar, type ChatInputBarProps, type SetupLaunch } from "@legioncode/client-ui";
+import { useHostedLead } from "../../hooks/useHostedLead";
+import { HarnessSelection, harnessCatalog, ChatInputBar, type ChatInputBarProps, type SetupLaunch } from "@legioncode/client-ui";
 import { useComposerPreferences } from "../../lib/composer-preferences";
 import { useWebComposerProviderControls } from "./useWebComposerProviderControls.js";
 
@@ -65,16 +66,24 @@ export function WebChatInputBar({
     isComposerActiveRun: Boolean(props.isLoading || props.canStop),
     isComposerAvailable: !props.isHidden || Boolean(props.isLoading || props.canStop),
   });
-  const needsProvider = requireProvider && !hasProviderConnection;
+  const lead = useHostedLead(props.sessionId);
+  const selected = lead.receipt?.selection;
+  const [expanded, expand] = useState(false);
+  const needsProvider = !selected && requireProvider && !hasProviderConnection;
   const { input, onSubmit, submissionUnavailableReason } = props;
   useEffect(() => {
-    if (!setupLaunch || !readyForSetup || needsProvider || hasMessages || submissionUnavailableReason) return;
+    if (lead.blocked || !setupLaunch || (!selected && !readyForSetup) || needsProvider || hasMessages || submissionUnavailableReason) return;
     if (setupLaunch.claim(input)) void onSubmit();
-  }, [setupLaunch, readyForSetup, needsProvider, hasMessages, submissionUnavailableReason, input, onSubmit]);
+  }, [lead.blocked, selected, setupLaunch, readyForSetup, needsProvider, hasMessages, submissionUnavailableReason, input, onSubmit]);
   const inputBar = (
     <ChatInputBar
       {...props}
       {...providerControls}
+      providerNotice={selected ? undefined : providerControls.providerNotice}
+      providerQuota={selected ? undefined : providerControls.providerQuota}
+      attachmentsAvailable={selected ? false : props.attachmentsAvailable}
+      attachmentsUnavailableReason={selected ? "Switch to Native to send images." : props.attachmentsUnavailableReason}
+      onFollowUpSubmit={selected || lead.blocked ? undefined : props.onFollowUpSubmit}
       setupRequest={setupLaunch?.matches(input)}
       repoTree={repoTree}
       repoTreeError={repoTreeError}
@@ -89,7 +98,7 @@ export function WebChatInputBar({
           ? [{ name: "compact", description: "Compact the active conversation", run: props.onCompact }] : []),
         ...(props.onContextOpen ? [{ name: "usage-limits", description: "Show usage and context limits", run: props.onContextOpen }] : []),
       ]}
-      submissionUnavailableReason={props.submissionUnavailableReason ?? (needsProvider
+      submissionUnavailableReason={props.submissionUnavailableReason ?? lead.blocked ?? (needsProvider
         ? "Connect a provider to start." : undefined)}
       showSubmissionUnavailableNotice={props.showSubmissionUnavailableNotice ?? !needsProvider}
       composerPreferences={preferences}
@@ -98,7 +107,21 @@ export function WebChatInputBar({
   );
   return (
     <>
-      {setupLaunch && !loadingCloudProviders && !hasMessages && !readyForSetup && !props.isHidden &&
+      {!props.isHidden && lead.picker && <div className="mb-2 text-xs text-zinc-400">
+        <button type="button" aria-expanded={expanded} className="rounded-full border border-white/15 px-3 py-1 hover:bg-white/5"
+          onClick={() => expand(!expanded)}>
+          Next turn · {selected ? (harnessCatalog.find(item => item.kind === selected.harness)?.label ?? selected.harness) +
+            " · " + selected.modelId : lead.receipt ? "Native" : "Check agent"} {expanded ? "▴" : "▾"}
+        </button>
+        {lead.blocked && <span role="status" className="ml-2">{lead.blocked} <button type="button" className="underline" onClick={lead.retry}>Refresh</button></span>}
+        {expanded && <div className="mt-2 space-y-2 rounded-xl border border-white/10 p-3 [&_select]:max-w-full [&_select]:bg-zinc-900 [&_select]:p-1">
+          <HarnessSelection {...lead.picker} />
+          {lead.notice && <p role="status">{lead.notice}</p>}
+          {selected && <p>The model picker below controls Native and separate Cloud drafts.</p>}
+        </div>}
+      </div>}
+      {!lead.picker && lead.notice && !props.isHidden && <p className="mb-2 text-xs text-zinc-400">{lead.notice}</p>}
+      {!selected && setupLaunch && !loadingCloudProviders && !hasMessages && !readyForSetup && !props.isHidden &&
         <div className="mb-3 flex flex-wrap items-center justify-center gap-2 text-sm text-zinc-400">
           {needsProvider ? <>Connect a provider to start setup.
             <button type="button" className="rounded-full bg-white px-3 py-1 text-zinc-900" onClick={openProviderSettings}>Connect provider</button>
