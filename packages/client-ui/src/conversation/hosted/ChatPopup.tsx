@@ -100,7 +100,7 @@ function ChatAge({ createdAt }: { createdAt: string }) {
   </time>;
 }
 
-export function ChatRow({ chat, cloud, children }: { chat: SpawnedChat; cloud?: boolean; children?: ReactNode }) {
+export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean }) {
   const popup = useContext(Popup);
   const [stopping, setStopping] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -137,7 +137,6 @@ export function ChatRow({ chat, cloud, children }: { chat: SpawnedChat; cloud?: 
             try { await chat.stop?.(); } catch { setFailed(true); } finally { setStopping(false); }
           }}>Stop</button>}
       </div>
-      {children}
     </div>
     {failed && <p role="alert" className="px-2 py-1 text-xs text-amber-200">Stop unconfirmed. Open the chat to check its status.</p>}
   </>;
