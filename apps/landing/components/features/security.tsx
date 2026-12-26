@@ -1,30 +1,24 @@
-import { ArrowUpRight, Box, GitBranch, KeyRound, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, GitBranch, KeyRound, ShieldCheck } from "lucide-react";
 import { site } from "@/lib/site";
 
 const controls = [
   {
-    Icon: Box,
-    title: "Local worktrees",
-    copy: "Worktrees separate your files. They share your Mac, so check which commands an agent can run.",
-    slug: "parallel-tasks",
-  },
-  {
     Icon: GitBranch,
     title: "Scoped GitHub access",
-    copy: "Choose which repositories the GitHub app can access. Change or revoke that access from GitHub at any time.",
+    copy: "Choose which repositories to share with LegionCode. Change or revoke access anytime on GitHub.",
     slug: "repositories",
   },
   {
     Icon: KeyRound,
-    title: "Encrypted Cloud keys",
-    copy: "Cloud encrypts provider keys at rest. Once you save a key, the workspace shows only its fingerprint.",
+    title: "Encrypted Cloud credentials",
+    copy: "LegionCode Cloud encrypts your API keys at rest. Once you save a key, you see only its fingerprint.",
     slug: "credentials",
   },
   {
     Icon: ShieldCheck,
-    title: "Sandboxed execution",
-    copy: "Cloud agents run in isolated environments, keeping their commands, dependencies and file changes separate from your machine.",
-    slug: "execution",
+    title: "Agent permissions",
+    copy: "Require approval for commands and file edits, or let agents make small edits while you review each command.",
+    slug: "permissions",
   },
 ];
 
@@ -123,22 +117,22 @@ export default function Security() {
           View source on GitHub <ArrowUpRight size={15} />
         </a>
       </div>
-      <div className="relative mt-12 grid gap-x-8 gap-y-9 sm:grid-cols-2 md:mt-20 lg:grid-cols-4">
+      <div className="relative mt-12 grid gap-y-7 md:mt-20 lg:grid-cols-3 lg:gap-x-8 xl:gap-x-12">
         {controls.map(({ Icon, title, copy, slug }) => (
           <a
             key={slug}
             href={`/docs/${slug}/`}
-            className="group border-t border-white/15 pt-6 hover:border-white/40"
+            className="group grid grid-cols-[auto_1fr] content-start gap-x-4 border-t border-white/15 pt-6 hover:border-white/40 lg:block"
           >
             <Icon className="text-zinc-300" size={22} strokeWidth={1.5} />
-            <h3 className="mt-5 flex items-center gap-1 text-[17px] font-medium tracking-tight text-white">
+            <h3 className="flex items-center gap-1 text-[17px] font-medium tracking-tight text-white lg:mt-5">
               {title}
               <ArrowUpRight
                 size={14}
                 className="shrink-0 text-zinc-500 group-hover:text-white"
               />
             </h3>
-            <p className="mt-3 text-[15px] leading-relaxed text-zinc-400">
+            <p className="col-start-2 mt-2 text-[15px] leading-relaxed text-zinc-400 lg:mt-3">
               {copy}
             </p>
           </a>
