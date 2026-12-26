@@ -131,7 +131,7 @@ export const ChatMessage = memo(function ChatMessage({
             {imagePreviews.map(image => image.src?.startsWith("data:image/") &&
               <StoredOutput key={image.id} name={image.name} content={image.src}
                 kind={isUser ? "attachment" : "visualization"} automatic={!isUser} />)}
-            <MessageContent content={visibleContent} isUser={isUser} onArtifactOpen={onArtifactOpen} />
+            <MessageContent content={visibleContent} isUser={isUser} final={!streaming && !isUser} onArtifactOpen={onArtifactOpen} />
           </>
         )}
         {!isUser && (

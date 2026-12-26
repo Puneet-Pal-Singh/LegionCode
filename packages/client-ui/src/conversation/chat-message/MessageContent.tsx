@@ -1,4 +1,6 @@
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
+import { collectReplyDocuments, replyDocuments } from "./replyDocuments.js";
+import { DocumentCards } from "./DocumentCards.js";
 import { replyBlock } from "./ReplyArtifact.js";
 import { memo, useMemo, type ReactNode } from "react";
 import { observeReplyText } from "../firstReplyTiming.js";
@@ -30,10 +32,12 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
   content,
   isUser = false,
   isReply = false,
+  final = false,
   onArtifactOpen,
 }: {
   content: string;
   isUser?: boolean;
+  final?: boolean;
   isReply?: boolean;
   onArtifactOpen?: ArtifactOpenHandler;
 }) {
@@ -48,9 +52,14 @@ export const MarkdownMessageContent = memo(function MarkdownMessageContent({
       ) : <DeferredMarkdown
         preview={openingParagraph(content)}
         remarkPlugins={isUser ? [remarkShortenUserFileMentions] : undefined}
+        rehypePlugins={final && isReply && !isUser ? [collectReplyDocuments] : undefined}
         disallowedElements={["img"]}
         components={{
           ...(!isUser && isReply ? { pre } : {}),
+          section: ({ node, ...props }) => {
+            const documents = replyDocuments(node);
+            return documents ? <DocumentCards documents={documents} open={onArtifactOpen} /> : <section {...props} />;
+          },
           table: ({ node, ...props }) => {
             void node;
             return <div className="overflow-x-auto"><table {...props} /></div>;
@@ -70,11 +79,13 @@ function remarkShortenUserFileMentions() {
 export function MessageContent({
   content,
   isUser,
+  final,
   onArtifactOpen,
 }: {
   onArtifactOpen?: ArtifactOpenHandler;
   content: string;
   isUser: boolean;
+  final?: boolean;
 }): ReactNode {
   if (!content) return null;
   return isUser ? (
@@ -83,7 +94,7 @@ export function MessageContent({
     </div>
   ) : (
     <div className="space-y-3">
-      <MarkdownMessageContent content={content} isReply onArtifactOpen={onArtifactOpen} />
+      <MarkdownMessageContent content={content} isReply final={final} onArtifactOpen={onArtifactOpen} />
     </div>
   );
 }

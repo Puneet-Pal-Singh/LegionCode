@@ -4,7 +4,7 @@ import { Download, FileText } from "lucide-react";
 import { DEFAULT_CHAT_IMAGE_SETTINGS } from "@repo/chat-media/settings";
 import { decodeAndValidateImage, validateImageDimensions } from "@repo/chat-media/validation";
 import { useMarkdownLinkPreview } from "../../MarkdownLink.js";
-import { HtmlPreview } from "../../files/HtmlPreview.js";
+import { download } from "./DocumentCards.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { StoredOutput, useStoredOutput } from "../StoredOutput.js";
 import { ChatImageGallery } from "../ChatImageGallery.js";
@@ -50,15 +50,6 @@ function ReplyMedia({ kind, source }: { kind: string; source: string }) {
   </> : null;
 }
 
-function download(name: string, content: string) {
-  const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = name;
-  anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function PatchLink({ name, source, open }: { name: string; source: string; open?: ArtifactOpenHandler }) {
   const saved = useStoredOutput({ kind: "artifact", name, content: source });
   const { trigger, preview } = useMarkdownLinkPreview<HTMLButtonElement>(
@@ -91,35 +82,8 @@ export function replyBlock(open?: ArtifactOpenHandler): NonNullable<Components["
     if (["image", "comparison", "video"].includes(kind) && source.trimStart().startsWith("data:")) {
       return <ReplyMedia kind={kind} source={source} />;
     }
-    if (!["artifact-html", "html-preview", "artifact-md", "diff", "patch"].includes(kind)) {
-      return <pre>{children}</pre>;
-    }
+    if (kind !== "diff" && kind !== "patch") return <pre>{children}</pre>;
     const line = node?.position?.start.line ?? 1;
-    if (kind === "diff" || kind === "patch") {
-      return <PatchLink name={`Changes-${line}.patch`} source={source} open={open} />;
-    }
-    const extension = kind === "artifact-md" ? "md" : "html";
-    const name = `Report-${line}.${extension}`;
-    // Preserve the exact source without launching model-supplied scripts
-    // outside the isolated preview when the download is opened.
-    const downloadName = extension === "html" ? name + ".txt" : name;
-    return (
-      <section className="overflow-hidden rounded-xl border border-[var(--lc-color-border-subtle)]">
-        <div className="flex items-center gap-3 px-3 py-2 text-sm">
-          <button type="button" disabled={!open} onClick={() => open?.(name, source)}
-            className="flex min-w-0 flex-1 items-center gap-2 text-left enabled:hover:underline">
-            <FileText size={16} />{name}{open && " ↗"}
-          </button>
-          <StoredOutput name={name} kind="artifact" content={source} />
-          <button type="button" aria-label={`Download ${downloadName}`} title={`Download ${downloadName}`}
-            onClick={() => download(downloadName, source)}><Download size={16} /></button>
-        </div>
-        {kind === "html-preview" && <HtmlPreview content={source} title={name} />}
-        {!open && <details open={source.length < 800}>
-          <summary className="cursor-pointer px-3 pb-2 text-xs">View source</summary>
-          <pre>{children}</pre>
-        </details>}
-      </section>
-    );
+    return <PatchLink name={`Changes-${line}.patch`} source={source} open={open} />;
   };
 }
