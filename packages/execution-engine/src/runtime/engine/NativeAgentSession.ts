@@ -12,6 +12,7 @@ type Worker = {
   generation: number;
   history: CoreMessage[];
   inbox: string[];
+  acceptsMessage?: () => boolean;
   job?: Promise<void>;
   result?: JsonRecord;
   unread: boolean;
@@ -55,7 +56,7 @@ export class NativeAgentSession {
       worker.identity.title.toLowerCase() === target.toLowerCase());
   }
 
-  async start(batch: Batch & { cloud: CloudChildControls }, target?: string): Promise<JsonRecord> {
+  async start(batch: Batch & { cloud: CloudChildControls }, target?: string, role?: string): Promise<JsonRecord> {
     this.check();
     const task = batch.tasks[0]!;
     let worker = target ? this.lookup(target) : undefined;
@@ -66,6 +67,8 @@ export class NativeAgentSession {
       const identity = await identify(batch, task.name, 0);
       worker = { identity, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
         history: [], inbox: [], unread: false, closed: false };
+      identity.reportedAgentNickname = task.name;
+      identity.reportedAgentRole = role;
       this.workers.set(identity.delegationId, worker);
     }
     const current = worker;
@@ -75,6 +78,7 @@ export class NativeAgentSession {
     const signal = batch.signal ? AbortSignal.any([batch.signal, this.shutdown.signal]) : this.shutdown.signal;
     const cloud = { ...batch.cloud, editor: current.editor, generation: current.generation, history: current.history, inbox: current.inbox };
     const job = runChild({ ...batch, cloud }, task, 0, signal, current);
+    current.acceptsMessage = () => !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
     current.job = job.then(result => {
       current.result = current.inbox.length ? { ...result, undeliveredMessages: current.inbox.length } : result;
       current.inbox.length = 0;
@@ -96,23 +100,33 @@ export class NativeAgentSession {
     if (call.toolName === "list_agents") return { agents: [...this.workers.values()].map(describe) };
     if (call.toolName === "wait_agent") {
       const { targets, timeout_ms } = agentControls.wait_agent.parameters.parse(call.input);
-      const selected = targets ? targets.map(target => this.lookup(target)) : [...this.workers.values()];
-      const valid = selected.filter((worker): worker is Worker => Boolean(worker && !worker.closed));
-      if (!valid.length || valid.length !== selected.length) return { error: "Unknown or closed agent." };
-      const read = () => valid.filter(w => w.unread);
-      if (!read().length && valid.some(w => !w.result)) {
-        await this.wait(timeout_ms ?? 30000, signal, cancelled);
+      const selected = targets ? targets.map(target => this.lookup(target)) :
+        [...this.workers.values()].filter(worker => !worker.closed);
+      if (selected.some(worker => !worker || worker.closed)) return { error: "Unknown or closed agent." };
+      // A name and an ID can select the same worker. Consume that report once.
+      const valid = [...new Set(selected.filter((worker): worker is Worker => Boolean(worker)))];
+      const deadline = performance.now() + (timeout_ms ?? 30000);
+      let timedOut = false;
+      while (!valid.some(worker => worker.unread) && valid.some(worker => !worker.result)) {
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) {
+          timedOut = true;
+          break;
+        }
+        // Completion of an unselected sibling also signals this session.
+        await this.wait(remaining, signal, cancelled);
+        this.check();
       }
-      this.check();
-      const ready = read();
+      const ready = valid.filter(worker => worker.unread);
       for (const worker of ready) worker.unread = false;
-      return { results: ready.map(worker => worker.result!), agents: valid.map(describe) };
+      return { results: ready.map(worker => worker.result!), agents: valid.map(describe), timed_out: timedOut };
     }
     const target = call.input.target;
     const worker = typeof target === "string" ? this.lookup(target) : undefined;
     if (!worker || worker.closed) return { error: "Unknown or closed agent." };
     if (call.toolName === "send_message" || call.toolName === "followup_task") {
-      if (worker.result) return { error: "Read the result with wait_agent, then use followup_task." };
+      if (worker.result || !worker.acceptsMessage?.())
+        return { error: "Read the result with wait_agent, then use followup_task." };
       if (worker.inbox.length >= 4) return { error: "Message queue full." };
       worker.inbox.push(agentControls.send_message.parameters.parse(call.input).message);
       return { queued: true, ...describe(worker) };
@@ -124,6 +138,8 @@ export class NativeAgentSession {
     this.check();
     if (call.toolName === "close_agent") {
       worker.history.length = 0;
+      worker.acceptsMessage = undefined;
+      worker.job = undefined;
       worker.closed = true;
     }
     worker.unread = false;

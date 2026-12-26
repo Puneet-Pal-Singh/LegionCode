@@ -539,7 +539,7 @@ export class KernelAgenticProvider implements ProviderPort {
             if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
             this.childSteps++;
           },
-        } }, target);
+        } }, target, typeof call.input.role === "string" ? call.input.role : undefined);
       } else {
         this.childSteps += tasks.length;
         output = { reports: await runNativeAgentBatch(batch) };
