@@ -62,7 +62,11 @@ const HostedSessionTerminalTurnSchema = z.object({
 // the child thread's own model selection, approval or checkout authority.
 export const HostedWriterSchema = z.object({
   parentSessionId: z.string().uuid(),
-  target: HarnessNextSelectionSchema,
+  target: z.union([HarnessNextSelectionSchema, z.object({
+    harness: z.literal("native"),
+    providerId: z.string().trim().min(1).max(256),
+    modelId: z.string().trim().min(1).max(256),
+  }).strict()]),
   label: z.string().trim().min(1).max(120).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]+$/u),
 }).strict();
 export type HostedWriter = z.infer<typeof HostedWriterSchema>;
