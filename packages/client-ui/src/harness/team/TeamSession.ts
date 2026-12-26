@@ -35,6 +35,7 @@ export class TeamSession {
   private timer?: ReturnType<typeof setTimeout>;
   private generation = 0;
   private readVersion = 0;
+  private failedReads = 0;
   private readController?: AbortController;
   private readonly sending = new Set<string>();
   private readonly composers = new Set<() => ComposerHandoff | undefined>();
@@ -74,16 +75,20 @@ export class TeamSession {
       clearTimeout(this.timer);
       this.readController?.abort();
       this.sending.clear();
+      this.failedReads = 0;
       this.state = initial;
     };
   };
   private schedule() {
     clearTimeout(this.timer);
-    if (this.state.pending || this.state.uncertain || this.state.runs.some(isWorking)) {
-      this.timer = setTimeout(this.refresh, this.state.status === "offline" ? 8000 : 2000);
+    if (this.state.status === "offline") {
+      this.timer = setTimeout(this.refresh, Math.min(60_000, 8000 * 2 ** Math.max(0, this.failedReads - 1)));
+    } else if (this.state.pending || this.state.uncertain || this.state.runs.some(isWorking)) {
+      this.timer = setTimeout(this.refresh, 2000);
     }
   }
   refresh = async () => {
+    clearTimeout(this.timer);
     const { client, workspaceId, sessionId } = this.owner;
     const generation = this.generation;
     const version = ++this.readVersion;
@@ -98,10 +103,12 @@ export class TeamSession {
       const { runs } = await client.readHarnessTeam(scope, controller.signal);
       if (generation !== this.generation || version !== this.readVersion) return;
       const uncertain = this.state.uncertain;
+      this.failedReads = 0;
       const found = uncertain && runs.some(run => matchesTeamReceipt(uncertain, run));
       this.update({ scope, runs, status: "ready", ...(found ? { uncertain: undefined, notice: undefined } : {}) });
     } catch {
       if (generation !== this.generation || version !== this.readVersion) return;
+      this.failedReads = Math.min(4, this.failedReads + 1);
       this.update({ status: "offline" });
     }
     this.schedule();
