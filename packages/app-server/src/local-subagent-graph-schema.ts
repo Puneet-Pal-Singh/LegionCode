@@ -1,5 +1,5 @@
 import {
-  ApprovalIdSchema, DelegationIdSchema, ModelIdSchema, EventIdSchema, ItemIdSchema, RunAttemptIdSchema,
+  LocalSubagentAssignmentSchema, ApprovalIdSchema, DelegationIdSchema, ModelIdSchema, EventIdSchema, ItemIdSchema, RunAttemptIdSchema,
   RunIdSchema, ThreadIdSchema, TurnIdSchema, WorkspaceIdSchema,
   ReadLifecycleEventChunkRequestSchema, ReplayLifecycleEventsRequestSchema,
 } from "@repo/platform-protocol";
@@ -71,6 +71,9 @@ const graphResult = z.discriminatedUnion("status", [
     root: member.extend({ seal: z.enum(["stopped", "finalizing"]).nullable() }),
     children: z.array(member.extend({
       delegationId: DelegationIdSchema,
+      worker: z.object({
+        id: DelegationIdSchema, role: LocalSubagentAssignmentSchema.shape.role, generation: sequence.positive(),
+      }).strict().optional(),
       name: z.string().min(1).max(300),
       modelId: ModelIdSchema,
       reasoningEffort: z.string().min(1).max(48).optional(),

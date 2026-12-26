@@ -67,6 +67,7 @@ export class LocalSubagentGraphReads {
         children: page.children.map((child) => ({
           ...member(child.binding.child, child),
           delegationId: child.binding.delegationId,
+          worker: child.binding.worker,
           name: child.name,
           modelId: child.modelId,
           reasoningEffort: child.reasoningEffort,
