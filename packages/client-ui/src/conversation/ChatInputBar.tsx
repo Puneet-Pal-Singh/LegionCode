@@ -270,6 +270,8 @@ function ChatInputBarView({
   const team = useContext(TeamHost);
   const [teamSetup, showTeam] = useState<typeof team>(null);
   const [declined, decline] = useState<string>();
+  // A dismissal applies only while this exact draft is still being edited.
+  if (declined !== undefined && declined !== input) decline(undefined);
   const teamEligible = !!team && !isHidden && viewActive && !inputReadOnly && !setupRequest &&
     !isComposerActiveRun && !hasImageAttachments && !hasReviewComments && !imageDraft.isReading && !hasDraftContent;
   const planning = teamEligible && teamSetup === team;
