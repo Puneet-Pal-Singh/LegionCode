@@ -168,6 +168,7 @@ export class KernelAgenticProvider implements ProviderPort {
 
   async stopAgents() {
     await this.agents?.stop();
+    await this.options.childResultInference?.finish?.();
   }
   // A smaller-context retry re-enters generateNext for the same model step.
   private recoveryAttempt = 0;
@@ -213,6 +214,8 @@ export class KernelAgenticProvider implements ProviderPort {
       childResultInference?: {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
+        control?: (name: string, target?: string) => Promise<ToolResult["output"]>;
+        finish?: () => Promise<void>;
         schedule?: (assignments: readonly AgenticLoopToolCall[]) => AgenticLoopToolCall[];
       };
       budget?: Pick<IBudgetManager, "isOverBudget"> &
@@ -325,6 +328,11 @@ export class KernelAgenticProvider implements ProviderPort {
         this.execution.canRequestModel(this.spent + 2) && this.execution.hasToolCapacity(1)) {
       tools.spawn_agents = nativeAgentTool;
     }
+    if (this.localAssignments.length && this.options.childResultInference?.control) {
+      tools.list_agents = agentControls.list_agents;
+      tools.interrupt_agent = agentControls.interrupt_agent;
+      tools.close_agent = agentControls.close_agent;
+    }
     if (this.localWaits.length) tools.wait_agent = {
       description: "Collect the next local result in arrival order. Continue independent work before waiting.",
       parameters: agentControls.list_agents.parameters,
@@ -405,6 +413,11 @@ export class KernelAgenticProvider implements ProviderPort {
     call: ToolCallItemContent,
     observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
   ): Promise<ToolResult["output"]> {
+    const local = this.options.childResultInference;
+    if (local?.control && local.custody.runAttemptId === input.runAttemptId && this.localAssignments.length &&
+        ["list_agents", "interrupt_agent", "close_agent"].includes(call.toolName)) {
+      return local.control(call.toolName, typeof call.input.target === "string" ? call.input.target : undefined);
+    }
     const workspace = this.options.cloudChildren;
     if (!this.options.maxToolCalls || this.options.attachedSourcesOnly || this.options.childResultInference ||
         (!workspace && (this.delegated || call.toolName !== "spawn_agents"))) {

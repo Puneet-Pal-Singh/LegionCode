@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   createThreadId, DelegationIdSchema, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
   ThreadSchema, ToolCallIdSchema, type LocalSubagentAssignment, type ToolCallId, type LocalTurnConfiguration,
-  type TurnAdmission, type TurnId,
+  type JsonRecord, type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
@@ -56,13 +56,17 @@ export function createSubagentSupervisor(options: Options) {
   const scope = { root: scopeOf(admission), rootEpoch: admission.runAttemptId };
   const children = new Map<TurnId, LocalTurnExecutor>();
   const jobs: Promise<boolean>[] = [];
+  const live = new Map<string, { name: string; turnId: TurnId; active: boolean; closed: boolean }>();
+  const pending = new Set<Promise<boolean>>();
+  let collected = 0;
+  let failedRelease = false;
   const calls = new Map<ToolCallId, LocalSubagentAssignment>();
   const waits = new Set<ToolCallId>();
 
   function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[]) {
     assertActive();
-    if (calls.size || !assignments.length || assignments.length > 3)
-      throw new Error("Only one batch of up to three investigations is supported.");
+    if (!assignments.length || calls.size + assignments.length > 3)
+      throw new Error("Only three investigations are supported per turn.");
     return assignments.map(({ id, args }) => {
       const callId = ToolCallIdSchema.parse(id);
       if (calls.has(callId)) throw new Error("Duplicate assignment.");
@@ -139,7 +143,16 @@ export function createSubagentSupervisor(options: Options) {
       });
       children.set(child.turn.id, executor);
       const settled = () => executor.awaitResourceRelease(child.turn.id);
-      jobs.push(executor.execute(child).then(settled, settled));
+      const worker = { name: title, turnId: child.turn.id, active: true, closed: false };
+      live.set(receipt.binding.delegationId, worker);
+      const job = executor.execute(child).then(settled, settled).catch(() => false);
+      pending.add(job);
+      jobs.push(job);
+      void job.then(released => {
+        pending.delete(job);
+        worker.active = false;
+        if (!released) failedRelease = true;
+      });
     }
     return { name: title, delegationId: receipt.binding.delegationId };
   }
@@ -158,24 +171,46 @@ export function createSubagentSupervisor(options: Options) {
     }
     if (toolName !== "subagent_wait" || !waits.has(toolCallId) || jobs.length !== calls.size)
       throw new Error("Wait requires every assigned child to be attached.");
-    // Children execute concurrently. Never synthesize a partial or timed-out
-    // report. Each wait pins one result in durable arrival order.
-    if (!(await drain())) throw new Error("A subagent could not confirm settlement.");
+    // A completed job only wakes this waiter. SQLite chooses the next
+    // unclaimed result by durable arrival order, independent of job order.
+    if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);
     assertActive();
-    await results.sealRoot({ ...scope, reason: "finalizing" });
+    if (failedRelease) throw new Error("A subagent could not confirm settlement.");
     const marker = await results.waitForChildResult(scope, { toolCallId, timeoutMs: 0, signal: input.signal ?? signal });
     if (marker.status === "timeout") throw new Error("A subagent result is missing.");
+    waits.delete(toolCallId);
+    collected++;
     return { kind: "completed", output: marker };
   };
   return {
     delegate, drain,
     child: (turnId: TurnId) => children.get(turnId),
-    childResultInference: { gateway, custody: bindCustody(results, scope), schedule },
+    childResultInference: {
+      gateway, custody: bindCustody(results, scope), schedule,
+      async control(name: string, target?: string): Promise<JsonRecord> {
+        assertActive();
+        const agents = [...live].map(([agent_id, worker]) => ({
+          agent_id, name: worker.name, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
+        }));
+        if (name === "list_agents") return { agents };
+        const match = agents.find(agent => agent.agent_id === target || agent.name === target);
+        const worker = match && live.get(match.agent_id);
+        if (!worker || worker.closed || (name !== "interrupt_agent" && name !== "close_agent"))
+          return { error: "Unknown or closed agent." };
+        if (worker.active) await children.get(worker.turnId)!.interrupt(worker.turnId, "Stopped by parent");
+        worker.closed = name === "close_agent";
+        return { name: worker.name, status: worker.closed ? "closed" : worker.active ? "stop_requested" : "settled" };
+      },
+      async finish() {
+        if (opened && !stopping && !signal.aborted && collected === calls.size)
+          await results.sealRoot({ ...scope, reason: "finalizing" });
+      },
+    },
     async stop(reason: string) {
       stopping = true;
       await Promise.all([
         opened ? results.sealRoot({ ...scope, reason: "stopped" }) : undefined,
-        ...[...children].map(([turnId, executor]) => executor.interrupt(turnId, reason)),
+        ...[...live.values()].filter(worker => worker.active).map(({ turnId }) => children.get(turnId)!.interrupt(turnId, reason)),
       ]);
     },
   };
