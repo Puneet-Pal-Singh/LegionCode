@@ -143,7 +143,8 @@ export function createSubagentSupervisor(options: Options) {
     const agentId = resume ?? receipt.binding.delegationId;
     if (receipt.status === "registered") {
       const worker: Worker = {
-        name: title, role, generation, turnId: child.turn.id, active: true, closed: false,
+        generation,
+        name: title, role, turnId: child.turn.id, active: true, closed: false,
         channel: { accepting: true, inbox: [], history: previous?.channel.history },
       };
       const policy = createChildPolicy(child.run, options.toolAuthorization);

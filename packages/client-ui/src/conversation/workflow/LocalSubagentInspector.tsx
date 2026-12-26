@@ -1,4 +1,4 @@
-import { SteerTurnCommandSchema } from "@repo/platform-protocol";
+import { LOCAL_SUBAGENT_ROLES, SteerTurnCommandSchema } from "@repo/platform-protocol";
 import { useCallback, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
 import {
   applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection,
@@ -18,6 +18,20 @@ type Graph = Awaited<ReturnType<Client["readLocalSubagentGraph"]>>;
 export type Member = Extract<Graph, { status: "available" }>["children"][number];
 type Scope = Omit<GraphParams, "after" | "limit" | "validator" | "includeRequests">;
 type TranscriptDrain = { current: Promise<void> | null };
+
+function groupAssignments(children: readonly Member[]) {
+  const groups = new Map<string, Member[]>();
+  for (const child of children) {
+    const id = child.worker?.id ?? child.delegationId;
+    const group = groups.get(id) ?? [];
+    group.push(child);
+    groups.set(id, group);
+  }
+  return [...groups].map(([id, group]) => {
+    group.sort((a, b) => (a.worker?.generation ?? 0) - (b.worker?.generation ?? 0));
+    return { id, member: group.pop()!, previous: group };
+  });
+}
 
 const button = "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-400 hover:bg-white/5 hover:text-zinc-100 disabled:opacity-50";
 
@@ -128,27 +142,32 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
   const graph = page?.status === "available" ? page : null;
   const live = !!graph && (graph.root.executionEvidence === "started" || graph.root.executionEvidence === "bound") &&
     graph.root.seal !== "stopped";
-  const agents = useMemo(() => (graph?.children ?? []).map((member): Subagent => {
+  const agents = useMemo(() => groupAssignments(graph?.children ?? []).map(({ id, member, previous }): Subagent => {
     const active = member.executionEvidence === "started" || member.executionEvidence === "bound";
     const status = member.executionEvidence === "started" || member.executionEvidence === "bound" || member.executionEvidence === "attempt_terminal"
       ? live ? "working" : "unknown"
       : member.executionEvidence;
     return {
-      id: member.delegationId, name: member.name, attemptId: scope.runAttemptId,
+      id, name: member.name, attemptId: scope.runAttemptId,
       report: {
         title: member.name, provider: "native", status, replies: [],
+        reportedAgentRole: member.worker ? LOCAL_SUBAGENT_ROLES[member.worker.role].name : undefined,
         firstObservedAt: member.startedAt, lastObservedAt: member.settledAt ?? member.startedAt,
         reportedModel: member.modelId, reportedReasoningEffort: member.reasoningEffort,
       },
       stop: live && active ? () => void stop(member) : undefined,
       stopping: stopping.has(member.scope.turnId),
       detail: <>
+        {previous.map(prior => (
+          <PreviousTask key={prior.delegationId} client={client} root={scope} child={prior} drain={transcriptDrain} />
+        ))}
+        {previous.length > 0 && <p className="mb-2 text-xs text-zinc-400">Current task · {member.worker?.generation}</p>}
         <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
         drain={transcriptDrain} sequenceHint={member.sequence}
         renderApproval={live ? (projection) => renderApproval?.({
           scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
         }) : undefined} />
-        <ChildComposer name={member.name} active={live && member.executionEvidence === "started"}
+        <ChildComposer key={member.scope.turnId} name={member.name} active={live && member.executionEvidence === "started"}
           draft={drafts.get(member.scope.turnId)}
           change={text => setDrafts(last => new Map(last).set(member.scope.turnId,
             { id: crypto.randomUUID(), text, state: "editing" }))}
@@ -162,7 +181,7 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
     <div className="min-w-0">
       {live && requests?.revision === graph?.revision ? (
         <LocalSubagentRequests page={requests} members={graph?.children ?? []} rootTurnId={scope.turnId}
-          loading={loading} open={(member) => workspace?.open(member.delegationId)}
+          loading={loading} open={(member) => workspace?.open(member.worker?.id ?? member.delegationId)}
           load={(after) => { void following.current?.requests(after); }} />
       ) : null}
       {error ? <p role="alert" className="py-1 text-xs text-amber-200">{error}</p> : null}
@@ -224,6 +243,19 @@ function ChildComposer({ name, active, draft, change, send }: {
         </button>
       </div>
     </form>
+  );
+}
+
+function PreviousTask(props: { client: Client; root: Scope; child: Member; drain: TranscriptDrain }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details className="mb-3 border-b border-[var(--lc-color-border)] pb-2"
+      onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-xs text-zinc-400 hover:text-zinc-200">
+        Previous task · {props.child.worker?.generation} · {props.child.executionEvidence}
+      </summary>
+      {expanded && <ChildTranscript {...props} sequenceHint={props.child.sequence} />}
+    </details>
   );
 }
 
