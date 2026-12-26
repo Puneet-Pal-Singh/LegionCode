@@ -286,6 +286,9 @@ function ChatInputBarView({
     addSource: attachmentsAvailable ? () => imageInputRef.current?.click() : undefined,
   } : null);
   const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
+  useLayoutEffect(() => {
+    if (teamEligible) return team.attachComposer(composerSnapshot);
+  }, [teamEligible, team, composerSnapshot]);
   const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
   const canSuggest = isFocused && viewActive && !isHidden && !composing && !hasSelection;
   const activeMention = useMemo(

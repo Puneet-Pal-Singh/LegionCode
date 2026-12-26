@@ -1,5 +1,5 @@
 import { useContext, useEffect, useState, useSyncExternalStore } from "react";
-import { Check, ChevronRight, Copy, LoaderCircle, RotateCw, Square } from "lucide-react";
+import { ArrowDownToLine, Check, ChevronRight, Copy, LoaderCircle, RotateCw, Square } from "lucide-react";
 import { quoteAgentReply, type HarnessTeamChild, type HarnessTeamRun } from "@legioncode/sdk";
 import type { ChatInterfaceViewProps } from "../../conversation/chat-interface/ChatInterfaceView.js";
 import { MarkdownMessageContent } from "../../conversation/chat-message/MessageContent.js";
@@ -100,8 +100,11 @@ function Child({ child, team, run }: { child: HarnessTeamChild; team: TeamSessio
         <button type="button" className={action} onClick={() => void team.command({
           type: "retry", runId: run.id, childId: child.id, commandId: crypto.randomUUID(),
         })}><RotateCw size={12} /> Retry review</button>}
+      {child.output && <button type="button" className={action}
+        onClick={() => team.insert(quoteAgentReply(child.target.label, child.output ?? ""))}>
+        <ArrowDownToLine size={12} /> Insert in chat</button>}
       {child.output && <button type="button" className={action} onClick={() => void copy()}>
-        {copied === "Copied" ? <Check size={12} /> : <Copy size={12} />}{copied || "Copy for chat"}</button>}
+        {copied === "Copied" ? <Check size={12} /> : <Copy size={12} />}{copied || "Copy"}</button>}
     </div>
     {child.error && <p className="text-xs text-amber-300">{child.error}</p>}
     {child.output && <MarkdownMessageContent content={child.output} />}

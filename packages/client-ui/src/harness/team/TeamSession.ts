@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import type { ComposerHandoff } from "../composerHandoff.js";
 import {
   AppServerClientError, captureReviewedSubmission, workspaceIdFromExternalId,
   type AppServerClient, type ConversationScope, type HarnessTeamCommand, type HarnessTeamRun,
@@ -34,7 +35,20 @@ export class TeamSession {
   private readVersion = 0;
   private readController?: AbortController;
   private readonly sending = new Set<string>();
+  private readonly composers = new Set<() => ComposerHandoff | undefined>();
   constructor(readonly owner: TeamOwner) {}
+
+  attachComposer(snapshot: () => ComposerHandoff | undefined) {
+    this.composers.add(snapshot);
+    return () => { this.composers.delete(snapshot); };
+  }
+
+  insert(quote: string) {
+    const drafts = Array.from(this.composers, snapshot => snapshot()).filter(draft => draft !== undefined);
+    if (drafts.length !== 1 || !drafts[0]?.append(quote)) {
+      this.update({ notice: "Couldn’t insert the full reply. Check the draft or copy a shorter excerpt." });
+    }
+  }
 
   subscribe = (notify: () => void) => {
     this.listeners.add(notify);
