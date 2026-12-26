@@ -32,9 +32,8 @@ export interface OwnedHarnessInstance {
   accountId: string | null;
   billingRoute: HarnessBillingRoute;
 }
-/** P09 supplies observed host facts; P11 supplies durable setup and next-selection
- * CAS/command receipts. These are injected canonical owners, never an in-memory
- * account registry or a second runtime. No Node driver imports enter Brain.
+/** The execution host reports live status. The repository records setup,
+ * selection revisions and command receipts. Keep Node drivers in the host.
  */
 export interface HostedHarnessControlPlane {
   authorizeEnvironment(context: HostedHarnessOperationContext): Promise<void>;
@@ -268,7 +267,7 @@ export function createHostedHarnessConnectionService(
   };
 }
 
-/** Concrete fourth-argument handoff to P13's existing authenticated dispatcher. */
+/** Supply harness operations to the authenticated App Server dispatcher. */
 export function createHostedHarnessRequestHandler(
   ports: HostedHarnessControlPlane,
 ) {

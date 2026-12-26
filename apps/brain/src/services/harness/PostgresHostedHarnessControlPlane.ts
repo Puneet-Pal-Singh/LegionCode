@@ -473,7 +473,7 @@ export function createPostgresHarnessAdmissionAccounts(
   };
 }
 
-/** Direct env-backed service export for P13's authenticated fourth argument. */
+/** Build the hosted connection service from the Worker environment. */
 export function createHostedHarnessService(
   env: Env,
 ): HostedHarnessConnectionService {
@@ -482,7 +482,7 @@ export function createHostedHarnessService(
   );
 }
 
-/** Server route caller: P13 authenticates the principal before invoking methods. */
+/** The App Server authenticates the principal before invoking harness operations. */
 export function handleHostedHarnessAppServerRequest(
   request: Request,
   env: Env,

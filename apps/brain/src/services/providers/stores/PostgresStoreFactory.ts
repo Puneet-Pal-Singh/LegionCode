@@ -93,7 +93,7 @@ async function runPendingMigrations(client: SqlClient): Promise<void> {
   await runner.runPending(persistenceMigrations);
 }
 
-/** P13 supplies existing authenticated workspace/admission/fencing policy. */
+/** The authenticated request handler supplies workspace, admission and fencing policies. */
 export function createPostgresHarnessConnectionService(
   env: Env,
   userId: string,
