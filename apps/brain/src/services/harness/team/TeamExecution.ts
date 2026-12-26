@@ -1,11 +1,11 @@
 import {
-  containsTeamCredential, HarnessGenerateRequestSchema, HarnessModelsRequestSchema,
+  canSynthesizeTeam, containsTeamCredential, HarnessGenerateRequestSchema, HarnessModelsRequestSchema,
   type HarnessTeamChild,
 } from "@repo/platform-protocol";
 import type { HostedHarnessOperationContext } from "../../../integration/app-server/HostedHarnessOperations";
 import { createHostedHarnessConnectionService } from "../HostedHarnessConnectionService";
 import type { HostedHarnessControlPlane } from "../PostgresHostedHarnessControlPlane";
-import { active, readyForSynthesis, type Entry, type TeamStore } from "./TeamStore";
+import { active, type Entry, type TeamStore } from "./TeamStore";
 
 function instructions(entry: Entry, role: HarnessTeamChild["role"]) {
   const lead = entry.run.children.find(child => child.role === "lead");
@@ -68,7 +68,7 @@ export async function executeTeam(
 
   async function generate(entry: Entry, child: HarnessTeamChild, signal: AbortSignal): Promise<Outcome> {
     const { instanceId, connectionId, modelId, harness } = child.target;
-    if (child.role === "synthesis" && !readyForSynthesis(entry))
+    if (child.role === "synthesis" && !canSynthesizeTeam(entry.run))
       return { state: "failed", error: "Synthesis skipped. Retry failed reviews first, then retry synthesis. For stopped or interrupted reviews start a new run." };
     const evidence = entry.run.children.filter(item => item.role === "lead" ||
       (child.role === "synthesis" && item.role === "reviewer")).map(item => item.output ?? "");

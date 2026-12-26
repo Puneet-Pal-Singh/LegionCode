@@ -65,3 +65,8 @@ const credential = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:gh[pousr]_|github_pa
 export function containsTeamCredential(...values: string[]) {
   return values.some(value => credential.test(value));
 }
+
+export function canSynthesizeTeam(run: HarnessTeamRun) {
+  return run.children.some(child => child.role === "reviewer") &&
+    run.children.every(child => child.role === "synthesis" || (child.state === "completed" && !!child.output?.trim()));
+}

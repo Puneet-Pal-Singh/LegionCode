@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { ArrowDownToLine, Check, ChevronRight, CircleAlert, CircleStop, Clock, Copy, LoaderCircle, RotateCw, Square } from "lucide-react";
 import { quoteAgentReply, type HarnessTeamChild, type HarnessTeamRun } from "@legioncode/sdk";
+import { canSynthesizeTeam } from "@repo/platform-protocol";
 import { MarkdownMessageContent } from "../../conversation/chat-message/MessageContent.js";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
 import { containsCredential } from "./reviewSource.js";
@@ -11,12 +12,11 @@ const focus = "rounded-md focus-visible:outline-2 focus-visible:outline-offset-2
 export const action = focus + " inline-flex min-h-8 items-center gap-1.5 px-2 text-xs text-[var(--lc-color-text-secondary)] hover:bg-[var(--lc-color-surface-elevated)] hover:text-[var(--lc-color-text-primary)] disabled:opacity-50";
 type RunProps = { run: HarnessTeamRun; team: TeamSession; blocked: boolean };
 
-function roleLabel(role: string) {
+function roleLabel(role: HarnessTeamChild["role"]) {
   switch (role) {
     case "lead": return "Lead";
     case "reviewer": return "Reviewer";
-    case "synthesis": return "Synthesis";
-    default: return "Agent";
+    case "synthesis": return "Final answer";
   }
 }
 
@@ -60,7 +60,8 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
   const count = run.children.length;
   const [expanded, setExpanded] = useState(count === 1);
   const panel = useId();
-  const reviews = run.children.filter(child => child.role !== "lead").map(quotedResult).filter(Boolean);
+  const finalAnswer = run.children.find(child => child.role === "synthesis");
+  const reviews = run.children.filter(child => child.role === "reviewer").map(quotedResult).filter(Boolean);
   const bundle = reviews.join("\n\n");
   const sensitive = containsCredential("", bundle);
   return <article className="grid min-w-0 gap-2 text-[var(--lc-color-text-primary)]">
@@ -84,8 +85,9 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
     </div>
     {sensitive && <p role="status" className="text-xs">A review may contain credentials. Select safe excerpts manually.</p>}
     <div id={panel} hidden={!expanded} className="min-w-0 space-y-2 border-l border-[var(--lc-color-border-subtle)] pl-3">
-      {run.children.map(child => <Child expanded={expanded} key={child.id} child={child} team={team} run={run} blocked={blocked} />)}
+      {run.children.filter(child => child.role !== "synthesis").map(child => <Child expanded={expanded} key={child.id} child={child} team={team} run={run} blocked={blocked} />)}
     </div>
+    {finalAnswer && <Child child={finalAnswer} expanded team={team} run={run} blocked={blocked} />}
   </article>;
 }
 
@@ -110,10 +112,11 @@ function Child({ child, team, run, blocked, expanded }: RunProps & { child: Harn
       <State state={child.state} />
       {busy && <button type="button" className={action} onClick={() => void team.command({ type: "stop", runId: run.id, childId: child.id })}>
         <Square size={10} /> Stop</button>}
-      {child.role === "reviewer" && child.state === "failed" && !isWorking(run) &&
+      {child.state === "failed" && !isWorking(run) &&
+        (child.role === "reviewer" || (child.role === "synthesis" && canSynthesizeTeam(run))) &&
         <button type="button" className={action} disabled={blocked} onClick={() => void team.command({
           type: "retry", runId: run.id, childId: child.id, commandId: crypto.randomUUID(),
-        })}><RotateCw size={12} /> Retry review</button>}
+        })}><RotateCw size={12} /> {child.role === "synthesis" ? "Retry final answer" : "Retry review"}</button>}
     </div>
     {child.error && <p className="mt-2 text-xs">{child.error}</p>}
     {expanded && child.output && <div className="mt-2 overflow-x-auto"><MarkdownMessageContent content={child.output} /></div>}
