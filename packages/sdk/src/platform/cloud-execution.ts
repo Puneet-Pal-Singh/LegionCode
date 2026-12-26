@@ -1,4 +1,4 @@
-import { RunIdSchema, type HostedSession } from "@repo/platform-protocol";
+import { isCloudExploreRun, RunIdSchema, type HostedSession } from "@repo/platform-protocol";
 import type { AppServerClient } from "./app-server-client.js";
 import type { ConversationScope } from "./conversation-scope.js";
 import { interruptAndAwaitTerminal } from "./conversation-interruption.js";
@@ -36,6 +36,9 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
   const { id: sessionId, workspaceId } = session;
   const prompt = input.prompt.trim();
   const runId = RunIdSchema.parse(input.runId);
+  const explore = isCloudExploreRun(runId);
+  if (explore && (session.dispatch?.runId !== runId || session.dispatch.requestId !== requestId))
+    throw new Error("The Cloud Explore assignment changed.");
   const guard = () => {
     if (!active() || !owner || session.userId !== owner || session.archivedAt)
       throw new Error("Reconnect to the original Cloud account to check delivery.");
@@ -79,7 +82,7 @@ export async function executeCloudTurn(input: CloudExecution): Promise<Conversat
       if (!providerId || !modelId || (selection?.modelId && selection.modelId !== modelId) ||
           (selection?.providerId && selection.providerId !== providerId)) throw new Error("Cloud model unavailable");
       return { id: requestId, prompt, configuration: {
-        providerId, modelId, mode: "build" as const, productMode: "ask_always" as const,
+        providerId, modelId, mode: explore ? "plan" as const : "build" as const, productMode: "ask_always" as const,
       }, firstTurnRepository: first };
     },
     reserveScope: async () => {

@@ -68,6 +68,18 @@ const HostedSessionTerminalTurnSchema = z.object({
 }).strict();
 // A dispatch is a separate source action. Its turn and attempt are never
 // usable as authority to read or interrupt the hosted child's runtime.
+// The initial run is persisted on the dispatch even if admission needs recovery.
+// This reserved namespace only narrows permissions. Follow-ups have fresh IDs.
+const explorePrefix = "run_explore_";
+export function createCloudWorkerRunId(role?: "explore") {
+  const prefix = role === "explore" ? explorePrefix : "run_";
+  return RunIdSchema.parse(prefix + crypto.randomUUID().replaceAll("-", ""));
+}
+
+export function isCloudExploreRun(runId: string) {
+  return runId.startsWith(explorePrefix);
+}
+
 export const CloudDispatchSchema = z.object({
   owner: z.string().min(1).max(128),
   source: z.discriminatedUnion("kind", [

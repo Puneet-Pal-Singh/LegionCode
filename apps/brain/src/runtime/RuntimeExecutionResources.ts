@@ -8,6 +8,7 @@ import type {
 } from "@legioncode/execution-engine/runtime";
 import {
   cloudReportSender,
+  isCloudExploreRun,
   RunIdSchema,
   userIdFromExternalId,
   workspaceIdFromExternalId,
@@ -89,6 +90,10 @@ async function prepareOwnedRuntimeResources(
     );
   if (workspaceIdFromExternalId(identity.workspaceId) !== workspaceIdFromExternalId(workspaceId)) {
     throw new DomainError("RUN_SCOPE_MISMATCH", "The turn workspace does not match its execution workspace.", 409, false, payload.correlationId);
+  }
+  if (isCloudExploreRun(runId) && (payload.input.mode !== "plan" ||
+      payload.input.metadata?.permissionPolicy?.productMode !== "ask_always")) {
+    throw new DomainError("RUN_SCOPE_MISMATCH", "Cloud Explore requires a read-only turn.", 409, false, payload.correlationId);
   }
   if (!nativeCredentials) throw new Error("Native execution requires its claimed provider binding");
   const expectedScope = { userId, workspaceId, sessionId, runId,

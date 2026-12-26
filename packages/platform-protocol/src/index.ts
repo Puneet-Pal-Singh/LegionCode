@@ -639,7 +639,7 @@ export {
   HostedSessionWorkspaceContextSchema,
   HostedSessionPullRequestSchema,
   HostedSessionPullRequestsResponseSchema,
-  cloudReportSender,
+  cloudReportSender, createCloudWorkerRunId, isCloudExploreRun,
   CloudDispatchSchema,
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,

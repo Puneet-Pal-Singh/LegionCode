@@ -82,7 +82,7 @@ function AdmissionCheck({ client, owner, session, workspaceId, dispatch, refresh
         setError("The destination changed. Review a new assignment in the original chat.");
         return;
       }
-      await launchWorker({ client, owner }, { project, dispatch, sessionId, prompt: workerPrompt(assignment) },
+      await launchWorker({ client, owner }, { project, dispatch, sessionId, prompt: workerPrompt(assignment, dispatch) },
         () => !signal.aborted);
       if (!signal.aborted) {
         setStatus("ready");
