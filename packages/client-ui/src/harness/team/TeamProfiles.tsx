@@ -61,7 +61,7 @@ export function TeamProfiles({ options }: { options: readonly TeamModel[] }) {
 
   return <details className="min-w-0">
     <summary className="cursor-pointer py-1 font-medium">Reviewer nicknames ({profiles.length}/{profileLimit})</summary>
-    <div className="grid min-w-0 gap-2 py-1">
+    <div className="grid min-w-0 grid-cols-1 gap-2 py-1">
       <p className="text-zinc-400">Type @ to find models and files, or @: for models only. Nicknames stay on this device. Choose an account when several match.</p>
       {profiles.map(item => <div key={item.name} className="flex items-center gap-1">
         <span className="min-w-0 flex-1 break-words"><strong>@{item.name}</strong>{" · "}
