@@ -45,6 +45,8 @@ export interface ExecutionScope {
 }
 
 export interface RunEngineExecutionPayload {
+  /** Server-built ownership only; never copied from the chat request body. */
+  admissionLease?: import("../runtime/RunAdmissionLimiterClient").RunAdmissionLease;
   runId: string;
   userId?: string;
   workspaceId?: string;
@@ -62,8 +64,7 @@ export interface RunEngineExecutionPayload {
     orchestratorBackend: RuntimeOrchestratorBackend;
     executionBackend: RuntimeExecutionBackend;
     harnessMode: RuntimeHarnessMode;
-    harnessSelection?: import("@repo/platform-protocol").HarnessAdmissionSelection;
-    authMode?: RuntimeAuthMode;
+    authMode: RuntimeAuthMode;
     metadata?: Record<string, unknown>;
     repositoryContext?: RepositoryContext;
   };

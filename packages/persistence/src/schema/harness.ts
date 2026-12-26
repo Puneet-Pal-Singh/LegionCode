@@ -4,6 +4,7 @@ import { providerCredentials } from "./providers.js";
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  boolean,
   check,
   jsonb,
   pgTable,
@@ -47,6 +48,7 @@ export const harnessObservationReceipts = pgTable(
     sequence: bigint("sequence", { mode: "number" }).notNull(),
     observationFingerprint: text("observation_fingerprint").notNull(),
     eventIdsJson: jsonb("event_ids_json").notNull(),
+    recoveryClassified: boolean("recovery_classified").notNull().default(false),
     recoveryObservationJson: jsonb("recovery_observation_json"),
   },
   (table) => [
@@ -56,6 +58,14 @@ export const harnessObservationReceipts = pgTable(
     check(
       "harness_receipt_generation_check",
       sql`length(${table.processGeneration}) = 36`,
+    ),
+    check(
+      "harness_recovery_observation_kind",
+      sql`${table.recoveryObservationJson} IS NULL OR COALESCE(
+        jsonb_typeof(${table.recoveryObservationJson})='object' AND
+        ${table.recoveryObservationJson}->'payload'->>'kind' IN (
+          'approval_requested','user_input_requested','external_terminal','quiescence'
+        ), FALSE)`,
     ),
     check("harness_receipt_sequence_check", sql`${table.sequence} > 0`),
   ],
@@ -104,8 +114,8 @@ export const harnessConfiguredInstances = pgTable(
       columns: [t.userId, t.workspaceId, t.environmentId, t.instanceId],
     }),
     check(
-      "harness_configured_kind_check",
-      sql`${t.harness} IN ('codex','claude','opencode')`,
+      "harness_configured_instances_harness_check",
+      sql`${t.harness} IN ('codex','claude','opencode','antigravity')`,
     ),
     check(
       "harness_configured_generation_check",

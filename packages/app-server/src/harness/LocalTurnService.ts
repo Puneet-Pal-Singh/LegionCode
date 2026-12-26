@@ -13,8 +13,8 @@ import { RuntimeKernel, RuntimeKernelError, RuntimeLifecycleCoordinator,
   type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { CodexDriver } from "@repo/harness-codex/server";
 import type { OpenCodeV2Driver } from "@repo/harness-opencode/server";
-import type { HarnessExecutionPort, HarnessInstanceScope, createHarnessHost } from "@repo/harness-core/server";
-import { LocalTurnStartParamsSchema, type LocalTurnStartParams, type LocalTurnInterruptParams, type LocalThreadHistoryParams, type LocalThreadHistoryResult } from "@legioncode/app-server/protocol";
+import type { HarnessOpeningAuthority, HarnessExecutionPort, HarnessInstanceScope, createHarnessHost } from "@repo/harness-core/server";
+import { LocalTurnStartParamsSchema, type LocalTurnStartParams, type LocalTurnInterruptParams } from "@legioncode/app-server/protocol";
 import { z } from "zod";
 import { AppServerOperationError } from "../server.js";
 import type { LocalThreadService } from "../local-threads.js";
@@ -56,6 +56,7 @@ export interface LocalHarnessRuntimeBinding {
     }>;
 }
 export interface LocalHarnessRuntimeServices {
+  readonly openingAuthority: HarnessOpeningAuthority;
   /** Optional supported catalog and verified local health readers only.
    * Setup/selection and durable identities belong to the constructor's actual
    * same-writer control-plane module, independently of credential bootstrap.
@@ -98,6 +99,11 @@ export class LocalTurnService {
   async startTurn(params: LocalTurnStartParams, captured?: NonNullable<ChatRequestBody["harnessSelection"]>): Promise<TurnAdmission> {
     await this.initialize();
     params = LocalTurnStartParamsSchema.parse(params);
+    captured ??= params.harnessSelection;
+    if (params.queuedSource || params.expectedSelection || params.contextAction || params.mcpTools ||
+        params.mode || params.productMode || params.reasoningEffort)
+      throw new AppServerOperationError(400, "invalid_request", "Native turn options cannot be used with an external harness");
+    if (params.images?.length) throw new AppServerOperationError(400, "invalid_request", "Local harness images are unavailable");
     const thread = await this.authorizeThread(params.threadId, params.workspaceId);
     if (thread.status !== "active") throw new AppServerOperationError(409, "invalid_request", "Local thread is archived");
     const previous = await this.options.persistence.turnAdmissions.findByRequest(thread.id, params.clientRequestId);
@@ -177,13 +183,6 @@ export class LocalTurnService {
     if (params.backend && params.backend !== "execution-engine-v1") throw new AppServerOperationError(400, "invalid_request", "Hosted execution backends are unavailable locally");
     await this.getTurn(params.turnId);
     return { diff: await this.options.readDiff(params.turnId) };
-  }
-  async readHistory(params: LocalThreadHistoryParams): Promise<LocalThreadHistoryResult> {
-    await this.authorizeThread(params.threadId, params.workspaceId);
-    const page = await this.options.persistence.turnAdmissions.listByThread({
-      threadId: params.threadId, afterCursor: params.afterCursor ?? null, limit: params.limit ?? 100,
-    });
-    return { admissions: [...page.admissions], nextCursor: page.nextCursor };
   }
   async interruptTurn(params: LocalTurnInterruptParams): Promise<InterruptTurnResponse> {
     const admission = await this.getTurn(params.turnId);

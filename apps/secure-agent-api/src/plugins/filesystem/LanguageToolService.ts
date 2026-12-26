@@ -1,5 +1,4 @@
 import path from "node:path";
-import type { Sandbox } from "@cloudflare/sandbox";
 import type { PluginResult } from "../../interfaces/types";
 import { runSafeCommand } from "../security/SafeCommand";
 import { withToolboxCommandContext } from "../security/ToolboxCommandContext";
@@ -40,7 +39,7 @@ export class LanguageToolService {
       PRETTIER_EXTENSIONS,
       "formatter",
     );
-    const before = await readTextFile(context.sandbox, targetPath);
+    const before = await context.sandbox.readFile(targetPath);
     const result = await runLanguageCommand(
       context,
       "prettier",
@@ -50,7 +49,7 @@ export class LanguageToolService {
     if (result.exitCode !== 0) {
       return { success: false, error: result.stderr || "Formatter failed" };
     }
-    const after = await readTextFile(context.sandbox, targetPath);
+    const after = await context.sandbox.readFile(targetPath);
     const output = capLanguageOutput(result.stdout || `Formatted ${inputPath}`);
     return {
       success: true,
@@ -105,17 +104,6 @@ async function runLanguageCommand(
     ),
     [command],
   );
-}
-
-async function readTextFile(
-  sandbox: Sandbox,
-  targetPath: string,
-): Promise<string> {
-  const result = await sandbox.readFile(targetPath, { encoding: "utf-8" });
-  if (!result.success || typeof result.content !== "string") {
-    throw new Error("Unable to read language-tool target");
-  }
-  return result.content;
 }
 
 function capLanguageOutput(value: string): {

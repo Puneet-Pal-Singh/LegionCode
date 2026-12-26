@@ -41,7 +41,7 @@ export class AuthorizedWorkspaceSnapshotCaptureService implements WorkspaceSnaps
   ): Promise<WorkspaceSnapshot> {
     assertGitHubRepositorySelection(input.repository, input.correlationId);
     const session = await getUserSessionByUserId(this.env, input.userId);
-    if (!session) {
+    if (!session?.encryptedToken) {
       throw new DomainError(
         "TASK_SNAPSHOT_AUTH_REQUIRED",
         "Reconnect GitHub before starting an isolated cloud task.",
@@ -122,13 +122,7 @@ export class AuthorizedWorkspaceSnapshotCaptureService implements WorkspaceSnaps
           requestedRef,
           resolvedRef,
           authorizedByUserId,
-          authorizationContextDigest: await sha256Canonical({
-            version: 1,
-            subject: authorizedByUserId,
-            repositoryId: repository.id,
-            repository: repository.full_name,
-            private: repository.private,
-          }),
+          authorizationContextDigest: await digestGitHubSnapshotAuthorization(authorizedByUserId, repository),
         },
       });
     } catch (error) {
@@ -162,6 +156,15 @@ function assertGitHubRepositorySelection(
       correlationId,
     );
   }
+}
+
+export function digestGitHubSnapshotAuthorization(
+  subject: string,
+  repository: { id: number; full_name: string; private: boolean },
+): Promise<string> {
+  return sha256Canonical({
+    version: 1, subject, repositoryId: repository.id, repository: repository.full_name, private: repository.private,
+  });
 }
 
 async function sha256Canonical(value: unknown): Promise<string> {

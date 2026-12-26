@@ -7,6 +7,7 @@
 
 import type { Env } from "../../types/ai";
 import { AIService } from "../../services/AIService";
+import type { NativeProviderCredentialContext } from "../../services/providers/NativeProviderCredentialResolver";
 import {
   ProviderConfigService,
   ProviderRegistryService,
@@ -29,6 +30,7 @@ import type {
   BudgetManager,
 } from "@legioncode/execution-engine/runtime";
 import { LLMGateway as LLMGatewayImpl } from "@legioncode/execution-engine/runtime";
+import { NativeProviderRequests } from "@legioncode/execution-engine/runtime/llm/NativeProviderRequests";
 
 /**
  * Build LLM gateway and AI service for runtime execution.
@@ -52,10 +54,14 @@ export function buildLLMGateway(
     budgetManager: BudgetManager;
     pricingResolver: PricingResolver;
   },
+  nativeCredentials: NativeProviderCredentialContext,
+  activeModelId?: string,
 ): {
   llmRuntimeService: LLMRuntimeAIService;
   llmGateway: LLMGateway;
+  drainProviderRequests: () => Promise<void>;
 } {
+  if (!nativeCredentials) throw new Error("Native LLM runtime requires its claimed provider binding");
   const userId = providerScope.userId;
   const workspaceId = providerScope.workspaceId;
 
@@ -70,20 +76,29 @@ export function buildLLMGateway(
     userId,
     workspaceId,
     providerScope.runId,
+    nativeCredentials,
+  );
+  const selection = providerConfigService.getNativeProviderSelection();
+  if (!selection) throw new Error("Native provider selection is unavailable");
+  providerConfigService.assertNativeProviderSelection(
+    activeProviderId ?? selection.providerId, activeModelId ?? selection.modelId,
   );
   const providerRegistryService = new ProviderRegistryService();
   const aiService = new AIService(env, providerConfigService);
+  const providerRequests = new NativeProviderRequests();
 
   const llmRuntimeService: LLMRuntimeAIService = {
     getProvider: () => aiService.getProvider(),
     getDefaultModel: () => aiService.getDefaultModel(),
-    generateText: (input) => aiService.generateText(input),
-    generateStructured: (input) => aiService.generateStructured(input),
+    generateText: (input) => providerRequests.track(() => aiService.generateText(input)),
+    generateStructured: (input) => providerRequests.track(() => aiService.generateStructured(input)),
     createChatStream: (input) => aiService.createChatStream(input),
   };
 
   const llmGateway = new LLMGatewayImpl({
-    aiService: llmRuntimeService,
+    // The gateway owns the full operation, including late cost reconciliation.
+    aiService,
+    requestOwner: providerRequests,
     budgetPolicy: budgetingComponents.budgetManager,
     costLedger: budgetingComponents.costLedger,
     pricingResolver: budgetingComponents.pricingResolver,
@@ -101,7 +116,7 @@ export function buildLLMGateway(
     },
   });
 
-  return { llmRuntimeService, llmGateway };
+  return { llmRuntimeService, llmGateway, drainProviderRequests: () => providerRequests.drain() };
 }
 
 function createProviderConfigService(
@@ -109,6 +124,7 @@ function createProviderConfigService(
   userId: string,
   workspaceId: string,
   scopeKey: string,
+  nativeCredentials: NativeProviderCredentialContext,
 ): ProviderConfigService {
-  return createPostgresProviderConfigService(env, userId, workspaceId, scopeKey);
+  return createPostgresProviderConfigService(env, userId, workspaceId, scopeKey, nativeCredentials);
 }

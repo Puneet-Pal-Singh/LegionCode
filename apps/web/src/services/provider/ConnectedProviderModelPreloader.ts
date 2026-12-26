@@ -3,15 +3,17 @@ import type { BYOKCredential, ProviderRegistryEntry } from "@repo/shared-types";
 interface ConnectedProviderModelPreloaderInput {
   readonly catalog: readonly ProviderRegistryEntry[];
   readonly credentials: readonly BYOKCredential[];
-  readonly loadPickerModels: (providerId: string) => Promise<unknown>;
+  readonly selectedProviderId: string | null;
+  readonly selectedModelId: string | null;
+  readonly visibleModelIds: Readonly<Record<string, ReadonlySet<string>>>;
+  readonly loadPickerModels: (providerId: string) => Promise<readonly { id: string }[]>;
   readonly loadManageModels: (providerId: string) => Promise<unknown>;
   readonly isCurrent: () => boolean;
 }
 
 /**
- * Warms both picker and management projections for every connected provider.
- * ProviderStore remains the state owner; this helper only coordinates startup
- * hydration without making the store bootstrap wait on inference APIs.
+ * Start the selected picker first. The full settings inventory is loaded on
+ * demand, except when the picker lacks a selected or explicitly visible model.
  */
 export async function preloadConnectedProviderModels(
   input: ConnectedProviderModelPreloaderInput,
@@ -32,17 +34,27 @@ export async function preloadConnectedProviderModels(
     ),
   ];
 
+  const selected = input.selectedProviderId;
+  if (selected && connectedProviderIds.includes(selected)) {
+    connectedProviderIds.splice(connectedProviderIds.indexOf(selected), 1);
+    connectedProviderIds.unshift(selected);
+  }
   await Promise.allSettled(
     connectedProviderIds.map(async (providerId) => {
       if (!input.isCurrent()) {
         return;
       }
-      // Prioritize the picker and let the management request reuse the
-      // provider cache instead of racing two cold inference API requests.
-      await Promise.allSettled([input.loadPickerModels(providerId)]);
-      if (!input.isCurrent()) {
-        return;
+      const [picker] = await Promise.allSettled([input.loadPickerModels(providerId)]);
+      if (!input.isCurrent()) return;
+      if (picker.status === "fulfilled") {
+        const visible = input.visibleModelIds[providerId];
+        const model = providerId === selected ? input.selectedModelId : null;
+        if (!visible?.size && !model) return;
+        const available = new Set(picker.value.map(({ id }) => id));
+        if ((!model || available.has(model)) &&
+            (!visible || [...visible].every((id) => available.has(id)))) return;
       }
+      // Keep the fallback for a failed picker read.
       await input.loadManageModels(providerId);
     }),
   );

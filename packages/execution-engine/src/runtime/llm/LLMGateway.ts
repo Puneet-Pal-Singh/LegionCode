@@ -1,4 +1,6 @@
 import type { CoreMessage } from "ai";
+import type { NativeProviderRequests } from "./NativeProviderRequests.js";
+import { observeProviderRequest } from "./ObserveProviderRequest.js";
 import type { BudgetPolicy } from "../cost/BudgetManager.js";
 import type { CostEvent, LLMUsage } from "../cost/types.js";
 import type { ICostLedger } from "../cost/CostLedger.js";
@@ -26,12 +28,8 @@ import {
 import { normalizeProviderTextResponse } from "./ProviderTextResponse.js";
 import { describeLLMFailure } from "./LLMFailureDiagnostic.js";
 
-const TOKEN_CHAR_RATIO = 4;
-// Conservative cross-provider placeholder for image/file parts when exact
-// provider token accounting is unavailable during preflight.
-const DEFAULT_IMAGE_INPUT_TOKENS = 1_105;
-const DEFAULT_FILE_INPUT_TOKENS = DEFAULT_IMAGE_INPUT_TOKENS;
-const DEFAULT_UNKNOWN_PART_TOKENS = 1;
+import { estimateInputUsage, estimateRequest, reconcileUsage } from "./RequestAccounting.js";
+
 const DEFAULT_COMPLETION_TOKENS = 500;
 const DEFAULT_TEXT_TIMEOUT_MS = 20_000;
 
@@ -42,6 +40,7 @@ const MAX_TASK_TEXT_TIMEOUT_MS = 180_000;
 const DEFAULT_STRUCTURED_TIMEOUT_MS = 45_000;
 
 export interface LLMGatewayDependencies {
+  requestOwner?: Pick<NativeProviderRequests, "track">;
   aiService: LLMRuntimeAIService;
   budgetPolicy: BudgetPolicy;
   costLedger: ICostLedger;
@@ -118,19 +117,16 @@ export class LLMGateway implements ILLMGateway {
   }
 
   async generateText(req: LLMTextRequest): Promise<LLMTextResponse> {
+    req.signal?.throwIfAborted();
     this.assertProviderCapabilities(req);
-    const estimatedUsage = this.estimateUsage(
-      req.messages,
-      req.model,
-      req.providerId,
-      req.system,
-    );
+    const estimatedUsage = this.estimateUsage(req);
     await this.preflight(req, estimatedUsage);
+    req.signal?.throwIfAborted();
     this.assertPricingAllowed(req.context, estimatedUsage);
     const requestWithIdempotency = this.withIdempotencyKey(
       req,
       req.context.idempotencyKey ??
-        this.createIdempotencyKey(req.context, estimatedUsage),
+        this.createIdempotencyKey(),
     );
 
     let result: Awaited<ReturnType<LLMRuntimeAIService["generateText"]>>;
@@ -149,27 +145,48 @@ export class LLMGateway implements ILLMGateway {
         toolDefinitionCount: req.tools ? Object.keys(req.tools).length : 0,
       }),
     );
+    const publish = req.onVisibleDelta && req.providerId &&
+      this.deps.providerCapabilityResolver?.getCapabilities(req.providerId)?.streaming !== false &&
+      this.transcriptPartNormalizer instanceof LegacyProviderTranscriptPartNormalizer
+        ? req.onVisibleDelta : undefined;
     try {
-      result = await this.withTimeout(
-        this.deps.aiService.generateText({
-          messages: req.messages,
-          model: req.model,
-          providerId: req.providerId,
-          runtimeModelId: req.runtimeModelId,
-          providerTransport: req.providerTransport,
-          providerEndpoint: req.providerEndpoint,
-          temperature: req.temperature,
-          reasoningEffort: req.reasoningEffort,
-          system: req.system,
-          tools: req.tools,
-          signal: req.signal,
-        }),
-        {
-          timeoutMs,
-          phase: req.context.phase,
-          operation: "text",
+      result = await observeProviderRequest({
+        owner: this.deps.requestOwner,
+        signal: req.signal,
+        timeoutMs,
+        timeoutError: () => new LLMTimeoutError({ timeoutMs, phase: req.context.phase, operation: "text" }),
+        perform: async (signal, received) => {
+          let response: Awaited<ReturnType<LLMRuntimeAIService["generateText"]>>;
+          try {
+            response = await this.deps.aiService.generateText({
+              ...(publish ? { onVisibleDelta: async (delta: string) => {
+                signal.throwIfAborted();
+                await publish(delta);
+              } } : {}),
+              messages: req.messages,
+              model: req.model,
+              providerId: req.providerId,
+              runtimeModelId: req.runtimeModelId,
+              providerTransport: req.providerTransport,
+              providerEndpoint: req.providerEndpoint,
+              temperature: req.temperature,
+              maxOutputTokens: req.maxOutputTokens,
+              reasoningEffort: req.reasoningEffort,
+              system: req.system,
+              tools: req.tools,
+              signal,
+            });
+          } catch (error) {
+            received();
+            const unusable = this.normalizeUnusableResponseError(error, req, estimatedUsage);
+            await this.recordFailureReceipt(requestWithIdempotency, estimatedUsage, unusable?.usage);
+            throw unusable ?? error;
+          }
+          received();
+          const usage = await this.recordResponseUsage(requestWithIdempotency, estimatedUsage, response.usage, signal);
+          return { ...response, usage };
         },
-      );
+      });
     } catch (error) {
       const failure = describeLLMFailure(error);
       console.error(
@@ -180,7 +197,8 @@ export class LLMGateway implements ILLMGateway {
           providerId: req.providerId ?? null,
           modelId: req.runtimeModelId ?? req.model ?? null,
           elapsedMs: Date.now() - startedAt,
-          ...failure,
+          statusCode: failure.statusCode,
+          retryable: failure.retryable,
         }),
       );
       if (error instanceof LLMTimeoutError) {
@@ -198,27 +216,8 @@ export class LLMGateway implements ILLMGateway {
           }),
         );
       }
-      const unusableResponse = this.normalizeUnusableResponseError(
-        error,
-        req,
-        estimatedUsage,
-      );
-      if (unusableResponse) {
-        await this.persistCostEvent(
-          requestWithIdempotency,
-          this.normalizeUsage(
-            unusableResponse.usage ?? estimatedUsage,
-            req.model,
-          ),
-        );
-        throw unusableResponse;
-      }
       throw error;
     }
-
-    const usage = this.normalizeUsage(result.usage, req.model);
-    const pricing = await this.persistCostEvent(requestWithIdempotency, usage);
-    const measuredUsage = withResolvedCost(usage, pricing);
 
     console.log(
       formatRuntimeDiagnosticLogLine("llm/gateway", "text-completed", {
@@ -235,7 +234,7 @@ export class LLMGateway implements ILLMGateway {
     );
 
     return normalizeProviderTextResponse({
-      result: { ...result, usage: measuredUsage },
+      result,
       runId: req.context.runId,
       turnId: req.context.turnId ?? req.context.runId,
       providerId: req.providerId ?? "unknown",
@@ -248,105 +247,58 @@ export class LLMGateway implements ILLMGateway {
   async generateStructured<T>(
     req: LLMStructuredRequest<T>,
   ): Promise<LLMStructuredResponse<T>> {
+    req.signal?.throwIfAborted();
     this.assertProviderCapabilities(req);
-    const estimatedUsage = this.estimateUsage(
-      req.messages,
-      req.model,
-      req.providerId,
-    );
-    await this.preflight(req, estimatedUsage);
-    this.assertPricingAllowed(req.context, estimatedUsage);
-    const requestWithIdempotency = this.withIdempotencyKey(
-      req,
-      req.context.idempotencyKey ??
-        this.createIdempotencyKey(req.context, estimatedUsage),
-    );
-
-    let result: { object: T; usage: LLMUsage };
-    try {
-      result = await this.withTimeout(
-        this.deps.aiService.generateStructured({
-          messages: req.messages,
-          schema: req.schema,
-          model: req.model,
-          providerId: req.providerId,
-          runtimeModelId: req.runtimeModelId,
-          providerTransport: req.providerTransport,
-          providerEndpoint: req.providerEndpoint,
-          temperature: req.temperature,
-        }),
-        {
-          timeoutMs: req.timeoutMs ?? DEFAULT_STRUCTURED_TIMEOUT_MS,
-          phase: req.context.phase,
-          operation: "structured",
-        },
-      );
-    } catch (error) {
-      if (error instanceof LLMTimeoutError) {
+    const estimate = this.estimateUsage(req);
+    await this.preflight(req, estimate);
+    req.signal?.throwIfAborted();
+    this.assertPricingAllowed(req.context, estimate);
+    const request = this.withIdempotencyKey(req, req.context.idempotencyKey ?? this.createIdempotencyKey());
+    const timeoutMs = req.timeoutMs ?? DEFAULT_STRUCTURED_TIMEOUT_MS;
+    return observeProviderRequest({
+      owner: this.deps.requestOwner,
+      signal: req.signal,
+      timeoutMs,
+      timeoutError: () => new LLMTimeoutError({ timeoutMs, phase: req.context.phase, operation: "structured" }),
+      perform: async (abortSignal, received) => {
+        let receipt: LLMUsage | undefined;
+        let result: { object: T; usage: LLMUsage };
         try {
-          await this.persistCostEvent(requestWithIdempotency, estimatedUsage);
-        } catch (persistError) {
-          console.error(
-            "[llm/gateway] failed to persist fallback structured cost after timeout",
-            persistError,
-          );
+          result = await this.deps.aiService.generateStructured({
+            messages: req.messages,
+            schema: req.schema,
+            model: req.model,
+            providerId: req.providerId,
+            runtimeModelId: req.runtimeModelId,
+            providerTransport: req.providerTransport,
+            providerEndpoint: req.providerEndpoint,
+            temperature: req.temperature,
+            abortSignal,
+            onUsage: usage => { receipt = usage; },
+          });
+        } catch (error) {
+          received();
+          await this.recordFailureReceipt(request, estimate, receipt);
+          throw error;
         }
-      }
-      throw error;
-    }
-
-    const usage = this.normalizeUsage(result.usage, req.model);
-    const pricing = await this.persistCostEvent(requestWithIdempotency, usage);
-
-    return {
-      object: result.object,
-      usage: withResolvedCost(usage, pricing),
-    };
-  }
-
-  private async withTimeout<T>(
-    promise: Promise<T>,
-    input: {
-      timeoutMs: number;
-      phase: LLMCallContext["phase"];
-      operation: "structured" | "text";
-    },
-  ): Promise<T> {
-    const { timeoutMs, phase, operation } = input;
-    let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<T>((_, reject) => {
-          timeoutId = setTimeout(() => {
-            reject(new LLMTimeoutError({ timeoutMs, phase, operation }));
-          }, timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timeoutId) {
-        clearTimeout(timeoutId);
-      }
-    }
+        received();
+        const usage = await this.recordResponseUsage(request, estimate, result.usage, abortSignal);
+        return { object: result.object, usage };
+      },
+    });
   }
 
   async generateStream(
     req: LLMTextRequest,
   ): Promise<ReadableStream<Uint8Array>> {
     this.assertProviderCapabilities(req);
-    const estimatedUsage = this.estimateUsage(
-      req.messages,
-      req.model,
-      req.providerId,
-      req.system,
-    );
+    const estimatedUsage = this.estimateUsage(req);
     await this.preflight(req, estimatedUsage);
     this.assertPricingAllowed(req.context, estimatedUsage);
     const requestWithIdempotency = this.withIdempotencyKey(
       req,
       req.context.idempotencyKey ??
-        this.createIdempotencyKey(req.context, estimatedUsage),
+        this.createIdempotencyKey(),
     );
     let didPersistCost = false;
     let persistPromise: Promise<void> | null = null;
@@ -378,7 +330,7 @@ export class LLMGateway implements ILLMGateway {
       temperature: req.temperature,
       reasoningEffort: req.reasoningEffort,
       onFinish: async (finalResult) => {
-        const usage = this.normalizeUsage(finalResult.usage, req.model);
+        const usage = this.normalizeUsage(finalResult.usage, estimatedUsage);
         await persistOnce(usage);
       },
     });
@@ -402,10 +354,9 @@ export class LLMGateway implements ILLMGateway {
           if (!didPersistCost) {
             try {
               await persistOnce(estimatedUsage);
-            } catch (persistError) {
+            } catch {
               console.error(
                 "[llm/gateway] failed to persist fallback stream cost after read error",
-                persistError,
               );
             }
           }
@@ -419,10 +370,9 @@ export class LLMGateway implements ILLMGateway {
           if (!didPersistCost) {
             try {
               await persistOnce(estimatedUsage);
-            } catch (persistError) {
+            } catch {
               console.error(
                 "[llm/gateway] failed to persist fallback stream cost after cancellation",
-                persistError,
               );
             }
           }
@@ -441,54 +391,31 @@ export class LLMGateway implements ILLMGateway {
     await this.deps.budgetPolicy.preflight(req.context, usage);
   }
 
-  private estimateUsage(
-    messages: CoreMessage[],
-    model?: string,
-    providerId?: string,
-    system?: string,
+  private estimateUsage(req: LLMTextRequest | LLMStructuredRequest<unknown>) {
+    const provider = req.providerId ?? this.deps.aiService.getProvider();
+    const model = req.model ?? this.deps.aiService.getDefaultModel();
+    const requestEstimate = estimateRequest({ ...req, providerId: provider, model });
+    const promptTokens = estimateInputUsage(requestEstimate);
+    return {
+      provider,
+      model,
+      requestEstimate,
+      measurementSource: "estimate",
+      promptTokens,
+      completionTokens: DEFAULT_COMPLETION_TOKENS,
+      totalTokens: promptTokens + DEFAULT_COMPLETION_TOKENS,
+    } satisfies LLMUsage;
+  }
+
+  private normalizeUsage(
+    usage: LLMUsage,
+    estimate: ReturnType<LLMGateway["estimateUsage"]>,
   ): LLMUsage {
-    const messageCharCount = messages.reduce((sum, message) => {
-      return sum + this.getMessageLength(message.content);
-    }, 0);
-    const charCount = messageCharCount + (system?.length ?? 0);
-    const promptTokens = Math.ceil(charCount / TOKEN_CHAR_RATIO);
-    const completionTokens = DEFAULT_COMPLETION_TOKENS;
-
-    return {
-      provider: providerId ?? this.deps.aiService.getProvider(),
-      model: model ?? this.deps.aiService.getDefaultModel(),
-      promptTokens,
-      completionTokens,
-      totalTokens: promptTokens + completionTokens,
-    };
-  }
-
-  private getMessageLength(content: CoreMessage["content"]): number {
-    if (typeof content === "string") {
-      return content.length;
-    }
-    if (Array.isArray(content)) {
-      return content.reduce((sum, part) => sum + getMessagePartLength(part), 0);
-    }
-    return getMessagePartLength(content);
-  }
-
-  private normalizeUsage(usage: LLMUsage, model?: string): LLMUsage {
-    const promptTokens = Math.max(0, usage.promptTokens ?? 0);
-    const completionTokens = Math.max(0, usage.completionTokens ?? 0);
-    const totalTokens =
-      usage.totalTokens !== undefined && usage.totalTokens >= 0
-        ? usage.totalTokens
-        : promptTokens + completionTokens;
-
-    return {
+    return reconcileUsage({
       ...usage,
-      provider: usage.provider || this.deps.aiService.getProvider(),
-      model: usage.model || model || this.deps.aiService.getDefaultModel(),
-      promptTokens,
-      completionTokens,
-      totalTokens,
-    };
+      provider: usage.provider || estimate.provider,
+      model: usage.model || estimate.model,
+    }, estimate.requestEstimate);
   }
 
   private normalizeUnusableResponseError(
@@ -506,8 +433,32 @@ export class LLMGateway implements ILLMGateway {
       anomalyCode: error.anomalyCode,
       finishReason: error.finishReason,
       statusCode: error.statusCode,
-      usage: error.usage ?? fallbackUsage,
+      usage: error.usage,
     });
+  }
+
+  private async recordFailureReceipt(
+    request: LLMTextRequest | LLMStructuredRequest<unknown>,
+    estimate: ReturnType<LLMGateway["estimateUsage"]>,
+    receipt?: LLMUsage,
+  ): Promise<void> {
+    // A timeout or invalid response alone tells us nothing about tokens consumed.
+    if (!receipt) return;
+    const usage = this.normalizeUsage(receipt, estimate);
+    if (usage.measurementSource === "provider" || usage.reportedSide) {
+      await this.persistCostEvent(request, usage);
+    }
+  }
+
+  private async recordResponseUsage(
+    request: LLMTextRequest | LLMStructuredRequest<unknown>,
+    estimate: ReturnType<LLMGateway["estimateUsage"]>,
+    receipt: LLMUsage,
+    signal: AbortSignal,
+  ): Promise<LLMUsage> {
+    const usage = this.normalizeUsage(receipt, estimate);
+    if (usage.measurementSource !== "provider" && !usage.reportedSide) signal.throwIfAborted();
+    return withResolvedCost(usage, await this.persistCostEvent(request, usage));
   }
 
   private async persistCostEvent(
@@ -517,7 +468,7 @@ export class LLMGateway implements ILLMGateway {
     const resolved = this.deps.pricingResolver.resolve(usage, usage.raw);
     const idempotencyKey =
       req.context.idempotencyKey ??
-      this.createIdempotencyKey(req.context, usage);
+      this.createIdempotencyKey();
 
     const event: CostEvent = {
       eventId: crypto.randomUUID(),
@@ -532,6 +483,11 @@ export class LLMGateway implements ILLMGateway {
       promptTokens: usage.promptTokens,
       completionTokens: usage.completionTokens,
       totalTokens: usage.totalTokens,
+      measurementSource: usage.measurementSource,
+      requestEstimate: usage.requestEstimate,
+      ...(usage.reportedSide ? { reportedSide: usage.reportedSide } : {}),
+      cachedInputTokens: usage.cachedInputTokens,
+      cacheWriteTokens: usage.cacheWriteTokens,
       providerCostUsd: resolved.providerCostUsd,
       calculatedCostUsd: resolved.calculatedCostUsd,
       pricingSource: resolved.pricingSource,
@@ -678,22 +634,9 @@ export class LLMGateway implements ILLMGateway {
     };
   }
 
-  private createIdempotencyKey(
-    context: LLMCallContext,
-    usage: LLMUsage,
-  ): string {
-    return [
-      "llm",
-      context.runId,
-      context.sessionId,
-      context.phase,
-      context.taskId ?? "none",
-      usage.provider,
-      usage.model,
-      usage.promptTokens.toString(),
-      usage.completionTokens.toString(),
-      usage.totalTokens.toString(),
-    ].join(":");
+  // Caller keys identify retries. Equal token counts do not identify calls.
+  private createIdempotencyKey(): string {
+    return `llm:${crypto.randomUUID()}`;
   }
 
   private resolveTextTimeoutMs(req: LLMTextRequest): number {
@@ -833,53 +776,4 @@ function withResolvedCost(
   return pricing.pricingSource === "unknown"
     ? usage
     : { ...usage, cost: pricing.calculatedCostUsd };
-}
-
-function getMessagePartLength(part: unknown): number {
-  if (typeof part === "string") {
-    return part.length;
-  }
-  if (!part || typeof part !== "object") {
-    return 0;
-  }
-  const record = part as Record<string, unknown>;
-  if (record.type === "image") {
-    return DEFAULT_IMAGE_INPUT_TOKENS * TOKEN_CHAR_RATIO;
-  }
-  if (record.type === "file") {
-    return DEFAULT_FILE_INPUT_TOKENS * TOKEN_CHAR_RATIO;
-  }
-  if (record.type === "tool-result") {
-    return getToolResultPartLength(record);
-  }
-  if (typeof record.text === "string") {
-    return record.text.length;
-  }
-  if (typeof record.content === "string") {
-    return record.content.length;
-  }
-  return safeJsonLength(record);
-}
-
-function safeJsonLength(value: unknown): number {
-  try {
-    return JSON.stringify(value).length;
-  } catch (error) {
-    console.warn(
-      "[llm/gateway] failed to serialize message part for token estimation",
-      error,
-    );
-    return DEFAULT_UNKNOWN_PART_TOKENS * TOKEN_CHAR_RATIO;
-  }
-}
-
-function getToolResultPartLength(record: Record<string, unknown>): number {
-  const experimentalContent = record.experimental_content;
-  if (Array.isArray(experimentalContent)) {
-    return experimentalContent.reduce(
-      (sum, part) => sum + getMessagePartLength(part),
-      0,
-    );
-  }
-  return safeJsonLength(record);
 }

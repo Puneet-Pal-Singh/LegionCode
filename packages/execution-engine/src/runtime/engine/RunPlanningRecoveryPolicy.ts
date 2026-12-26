@@ -6,18 +6,11 @@ const STRUCTURED_SCHEMA_MISMATCH_SENTINEL =
 
 export function buildPlanningRecoveryMessage(error: unknown): string | null {
   if (isPlanningSchemaMismatchError(error)) {
-    return [
-      "I couldn't generate a valid structured plan for this turn, so I stopped before running tools.",
-      "Try a more concrete request like `read README.md`, `list files in src`, or `run pnpm test`.",
-      "If your request is conversational, retry in plain chat without asking for repository actions.",
-    ].join(" ");
+    return "The model could not produce a valid proposal. Retry with a narrower goal or another model.";
   }
 
   if (isPlanningTimeoutError(error)) {
-    return [
-      "Planning timed out before I could build safe executable tasks.",
-      "Please retry with a narrower request (specific file path or command).",
-    ].join(" ");
+    return "Planning timed out before the proposal was ready. Retry with a narrower goal.";
   }
 
   return null;

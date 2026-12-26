@@ -1,19 +1,22 @@
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  LockKeyhole,
   Check,
-  ChevronDown,
-  Hand,
-  ShieldAlert,
   ShieldCheck,
+  ShieldOff,
   type LucideIcon,
 } from "lucide-react";
 import { PRODUCT_MODES, type ProductMode } from "@repo/shared-types";
 import { cn } from "../classnames.js";
 import { FullAccessConfirmation } from "./FullAccessConfirmation.js";
+import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
+import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
 
 interface PermissionModeControlProps {
   value: ProductMode;
+  availableModes?: readonly ProductMode[];
+  environmentKind?: "hosted" | "local";
   onChange: (mode: ProductMode) => void;
   disabled?: boolean;
   appearance?: "pill" | "ghost";
@@ -24,44 +27,49 @@ interface PermissionModeControlProps {
 interface PermissionModeOption {
   value: ProductMode;
   label: string;
-  shortLabel: string;
   description: string;
   Icon: LucideIcon;
 }
 
-const PERMISSION_MODE_OPTIONS: PermissionModeOption[] = [
-  {
-    value: PRODUCT_MODES.ASK_ALWAYS,
-    label: "Supervised",
-    shortLabel: "Supervised",
-    description: "Ask before commands and file changes.",
-    Icon: Hand,
-  },
-  {
-    value: PRODUCT_MODES.AUTO_FOR_SAFE,
-    label: "Auto-accept edits",
-    shortLabel: "Auto edits",
-    description: "Auto-approve edits, ask before risky actions.",
-    Icon: ShieldCheck,
-  },
-  {
-    value: PRODUCT_MODES.AUTO_FOR_SAME_REPO,
-    label: "Auto same repo",
-    shortLabel: "Auto repo",
-    description: "Auto-run safe actions when they stay inside this repository.",
-    Icon: ShieldCheck,
-  },
-  {
-    value: PRODUCT_MODES.FULL_AGENT,
-    label: "Full access",
-    shortLabel: "Full access",
-    description: "Broader control of this hosted workspace.",
-    Icon: ShieldAlert,
-  },
-];
+// Both automatic IDs have the same native policy. Keep saved thread IDs and
+// respect providers that offer only the older spelling.
+function permissionOptions(
+  value: ProductMode,
+  available?: readonly ProductMode[],
+): PermissionModeOption[] {
+  const automatic =
+    value === PRODUCT_MODES.AUTO_FOR_SAME_REPO ||
+    (available &&
+      !available.includes(PRODUCT_MODES.AUTO_FOR_SAFE) &&
+      available.includes(PRODUCT_MODES.AUTO_FOR_SAME_REPO))
+      ? PRODUCT_MODES.AUTO_FOR_SAME_REPO
+      : PRODUCT_MODES.AUTO_FOR_SAFE;
+  return [
+    {
+      value: PRODUCT_MODES.ASK_ALWAYS,
+      label: "Ask for approval",
+      description: "Ask before commands and edits outside your approvals.",
+      Icon: LockKeyhole,
+    },
+    {
+      value: automatic,
+      label: "Approve for me",
+      description: "Review small edits automatically. Ask before other changes and commands.",
+      Icon: ShieldCheck,
+    },
+    {
+      value: PRODUCT_MODES.FULL_AGENT,
+      label: "Full access",
+      description: "Allow edits and commands in the Cloud workspace.",
+      Icon: ShieldOff,
+    },
+  ];
+}
 
 export function PermissionModeControl({
   value,
+  availableModes,
+  environmentKind = "hosted",
   onChange,
   disabled = false,
   appearance = "pill",
@@ -76,60 +84,38 @@ export function PermissionModeControl({
   const menuRef = useRef<HTMLDivElement>(null);
   const controlButtonRef = useRef<HTMLButtonElement>(null);
   const wasConfirmationVisibleRef = useRef(false);
-  const selectedOption = resolvePermissionModeOption(value);
+  const options = permissionOptions(value, availableModes);
+  const selectedOption = resolvePermissionModeOption(options, value);
   const SelectedIcon = selectedOption.Icon;
+  const [details, setDetails] = useState(false);
+  const description = (option: PermissionModeOption) =>
+    option.value === PRODUCT_MODES.FULL_AGENT && environmentKind === "local"
+      ? "Allow edits and commands with your Mac’s access."
+      : option.description;
   const isMenuOpen = isOpen && !disabled;
   const isFullAccess = selectedOption.value === PRODUCT_MODES.FULL_AGENT;
-  const isConfirmationVisible = isConfirmationOpen && !disabled;
-  const [menuStyle, setMenuStyle] = useState<{
-    top: number | null;
-    bottom: number | null;
-    left: number;
-  }>({ top: null, bottom: 16, left: 16 });
-
-  const updateMenuPosition = useCallback(() => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const width = Math.min(304, window.innerWidth - 32);
-    const left = Math.min(
-      Math.max(16, rect.left),
-      Math.max(16, window.innerWidth - width - 16),
-    );
-    setMenuStyle(
-      menuPlacement === "below"
-        ? { top: rect.bottom + 8, bottom: null, left }
-        : {
-            top: null,
-            bottom: Math.max(16, window.innerHeight - rect.top + 8),
-            left,
-          },
-    );
-  }, [menuPlacement]);
-
-  useEffect(() => {
-    const frame = isMenuOpen
-      ? requestAnimationFrame(updateMenuPosition)
-      : undefined;
-    const handleClickOutside = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (
-        !containerRef.current?.contains(target) &&
-        !menuRef.current?.contains(target)
-      ) {
-        setIsOpen(false);
-      }
-    };
-
-    document.addEventListener("mousedown", handleClickOutside);
-    window.addEventListener("resize", updateMenuPosition);
-    window.addEventListener("scroll", updateMenuPosition, true);
-    return () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      document.removeEventListener("mousedown", handleClickOutside);
-      window.removeEventListener("resize", updateMenuPosition);
-      window.removeEventListener("scroll", updateMenuPosition, true);
-    };
-  }, [isMenuOpen, updateMenuPosition]);
+  const fullAccessAvailable =
+    !availableModes || availableModes.includes(PRODUCT_MODES.FULL_AGENT);
+  const isConfirmationVisible =
+    isConfirmationOpen && !disabled && fullAccessAvailable;
+  const menuStyle = useViewportPopoverPosition(
+    isMenuOpen,
+    controlButtonRef,
+    menuRef,
+    {
+      align: "auto",
+      preferredWidth: 348,
+      minWidth: 260,
+      placement: menuPlacement,
+      viewportPadding: 16,
+    },
+  );
+  const closeMenu = useCallback(() => setIsOpen(false), []);
+  const dismissRefs = useMemo(() => [menuRef], []);
+  useOutsideDismiss(containerRef, isMenuOpen, closeMenu, {
+    additionalRefs: dismissRefs,
+    escapeFocusRef: controlButtonRef,
+  });
 
   useEffect(() => {
     if (
@@ -143,11 +129,25 @@ export function PermissionModeControl({
   }, [isConfirmationVisible, disabled]);
 
   useEffect(() => {
-    if (disabled && isConfirmationOpen) {
+    if ((disabled || !fullAccessAvailable) && isConfirmationOpen) {
       setIsConfirmationOpen(false);
       setModeAtConfirmationOpen(null);
     }
-  }, [disabled, isConfirmationOpen]);
+  }, [disabled, fullAccessAvailable, isConfirmationOpen]);
+
+  useEffect(() => {
+    if (!isMenuOpen || menuStyle.visibility === "hidden") return;
+    const menu = menuRef.current;
+    const selected = menu?.querySelector<HTMLButtonElement>(
+      'button[aria-checked="true"]:enabled',
+    );
+    (
+      selected ??
+      menu?.querySelector<HTMLButtonElement>(
+        "button[role=menuitemradio]:enabled",
+      )
+    )?.focus({ preventScroll: true });
+  }, [isMenuOpen, menuStyle.visibility]);
 
   const closeConfirmation = () => {
     setIsConfirmationOpen(false);
@@ -157,6 +157,7 @@ export function PermissionModeControl({
   const confirmFullAccess = () => {
     if (
       disabled ||
+      !fullAccessAvailable ||
       modeAtConfirmationOpen === null ||
       modeAtConfirmationOpen !== value
     ) {
@@ -176,23 +177,23 @@ export function PermissionModeControl({
           if (disabled) {
             return;
           }
+          setDetails(false);
           setIsOpen((current) => !current);
         }}
         disabled={disabled}
         className={cn(
           appearance === "ghost"
-            ? "inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-sm font-medium text-zinc-400 transition-all duration-200 hover:bg-zinc-800/50 hover:text-zinc-100"
+            ? "inline-flex h-8 items-center gap-1.5 rounded-md px-2 text-sm text-zinc-300 transition-all duration-200 hover:bg-zinc-800/50 hover:text-zinc-100"
             : "inline-flex items-center gap-1.5 rounded-full border border-zinc-700/70 bg-zinc-900/80 px-2.5 py-1 text-xs font-medium text-zinc-300 transition",
           appearance === "pill" &&
             "hover:border-zinc-500/70 hover:bg-zinc-800/70 hover:text-zinc-100",
-          appearance === "ghost" &&
-            isFullAccess &&
-            "text-orange-400 hover:text-orange-300",
+          isFullAccess && "text-orange-400 hover:text-orange-300",
           disabled && "cursor-not-allowed opacity-45 hover:border-zinc-700/70",
         )}
         aria-haspopup="menu"
         aria-expanded={isMenuOpen}
         aria-label="Permission mode"
+        title={selectedOption.label}
         data-testid="permission-mode-control"
       >
         {showIcon ? (
@@ -201,15 +202,9 @@ export function PermissionModeControl({
             className={cn(isFullAccess ? "text-orange-400" : "text-zinc-400")}
           />
         ) : null}
-        <span>{selectedOption.shortLabel}</span>
-        <ChevronDown
-          size={14}
-          className={cn(
-            "text-zinc-400 transition-transform",
-            appearance === "ghost" && isFullAccess && "text-orange-400",
-            isMenuOpen && "rotate-180",
-          )}
-        />
+        <span className="lc-composer-permission-label">
+          {selectedOption.label}
+        </span>
       </button>
 
       {isMenuOpen && typeof document !== "undefined"
@@ -217,66 +212,146 @@ export function PermissionModeControl({
             <div
               ref={menuRef}
               role="menu"
-              className="ui-surface-popover fixed z-50 w-[19rem] p-1.5"
-              style={{
-                top: menuStyle.top ?? undefined,
-                bottom: menuStyle.bottom ?? undefined,
-                left: menuStyle.left,
+              aria-orientation="vertical"
+              aria-label="Permissions"
+              onKeyDown={(event) => {
+                if (
+                  ![
+                    "ArrowLeft",
+                    "ArrowRight",
+                    "ArrowUp",
+                    "ArrowDown",
+                    "Home",
+                    "End",
+                  ].includes(event.key)
+                )
+                  return;
+                const items = Array.from(
+                  event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                    "button[role=menuitemradio]:enabled",
+                  ),
+                );
+                if (!items.length) return;
+                event.preventDefault();
+                event.stopPropagation();
+                const current = items.findIndex(
+                  (item) => item === document.activeElement,
+                );
+                const next =
+                  event.key === "Home"
+                    ? 0
+                    : event.key === "End"
+                      ? items.length - 1
+                      : (current +
+                          (event.key === "ArrowUp" || event.key === "ArrowLeft"
+                            ? -1
+                            : 1) +
+                          items.length) %
+                        items.length;
+                items[next]?.focus();
               }}
+              onBlur={(event) => {
+                if (
+                  !event.currentTarget.contains(event.relatedTarget) &&
+                  event.relatedTarget !== controlButtonRef.current
+                )
+                  closeMenu();
+              }}
+              className="lc-composer-permission-menu ui-surface-popover fixed z-50 overflow-y-auto p-1.5"
+              style={menuStyle}
               data-testid="permission-mode-menu"
             >
-              {PERMISSION_MODE_OPTIONS.map((option) => {
-                const OptionIcon = option.Icon;
-                const isSelected = option.value === selectedOption.value;
-                return (
-                  <button
-                    key={option.value}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={isSelected}
-                    onClick={() => {
-                      if (disabled) {
-                        return;
+              <div
+                role="presentation"
+                className="flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium text-zinc-400"
+              >
+                Permissions
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-expanded={details}
+                  className="shrink-0 rounded text-zinc-400 hover:text-white focus-visible:ring-1 focus-visible:ring-zinc-500"
+                  onClick={() => setDetails(!details)}
+                >
+                  {details ? "Show less" : "Learn more"}
+                </button>
+              </div>
+              {details && (
+                <p className="px-3 pb-2 text-xs leading-5 text-zinc-300">
+                  Native checks the file path, size and replacement text.
+                  Whole-file writes and sensitive edits need approval. Saved decisions cover
+                  only the actions shown. Tool and network restrictions still apply.
+                </p>
+              )}
+              <div role="presentation" className="mx-2 mb-1 border-t border-zinc-800" />
+              <div role="presentation" className="space-y-0.5">
+                {options.map((option) => {
+                  const full = option.value === PRODUCT_MODES.FULL_AGENT;
+                  const isSelected = option.value === selectedOption.value;
+                  const available =
+                    !availableModes || availableModes.includes(option.value);
+                  return (
+                    <button
+                      key={option.value}
+                      value={option.value}
+                      type="button"
+                      role="menuitemradio"
+                      aria-label={option.label}
+                      aria-description={description(option)}
+                      aria-checked={isSelected}
+                      tabIndex={isSelected ? 0 : -1}
+                      onClick={() => {
+                        if (disabled || !available) {
+                          return;
+                        }
+                        setIsOpen(false);
+                        if (isSelected) {
+                          controlButtonRef.current?.focus();
+                          return;
+                        }
+                        if (full) {
+                          setModeAtConfirmationOpen(value);
+                          setIsConfirmationOpen(true);
+                          return;
+                        }
+                        onChange(option.value);
+                        if (!controlButtonRef.current?.disabled) {
+                          controlButtonRef.current?.focus();
+                        }
+                      }}
+                      disabled={disabled || !available}
+                      title={
+                        available
+                          ? undefined
+                          : "Unavailable in this environment"
                       }
-                      setIsOpen(false);
-                      if (option.value === PRODUCT_MODES.FULL_AGENT) {
-                        setModeAtConfirmationOpen(value);
-                        setIsConfirmationOpen(true);
-                        return;
-                      }
-                      onChange(option.value);
-                    }}
-                    disabled={disabled}
-                    className={cn(
-                      "flex min-h-12 w-full items-start justify-between rounded-md px-2.5 py-2 text-left transition",
-                      isSelected
-                        ? "bg-zinc-800/70 text-zinc-100"
-                        : "text-zinc-200 hover:bg-zinc-800/50",
-                    )}
-                  >
-                    <span className="flex items-start gap-2.5">
-                      <OptionIcon
-                        size={15}
-                        className="mt-0.5 shrink-0 text-zinc-400"
+                      className={cn(
+                        "ui-popover-item gap-3 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-600 disabled:cursor-not-allowed disabled:opacity-40",
+                        isSelected && "bg-zinc-800/70",
+                      )}
+                    >
+                      <option.Icon
+                        size={16}
+                        className={cn("shrink-0", full ? "text-orange-400" : "text-zinc-400")}
+                        aria-hidden="true"
                       />
-                      <span className="space-y-0.5">
-                        <span className="block text-sm font-medium">
+                      <span className="flex-1">
+                        <span className={cn("block font-medium leading-5", full ? "text-orange-400" : "text-zinc-100")}>
                           {option.label}
                         </span>
-                        <span className="block text-xs leading-4 text-zinc-400">
-                          {option.description}
+                        <span
+                          className="block text-xs leading-snug text-zinc-400"
+                        >
+                          {available
+                            ? description(option)
+                            : "Unavailable in this environment"}
                         </span>
                       </span>
-                    </span>
-                    {isSelected ? (
-                      <Check
-                        size={15}
-                        className="mt-0.5 shrink-0 text-zinc-100"
-                      />
-                    ) : null}
-                  </button>
-                );
-              })}
+                      {isSelected && <Check size={15} className="shrink-0 text-zinc-200" aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </div>
             </div>,
             document.body,
           )
@@ -284,6 +359,7 @@ export function PermissionModeControl({
 
       {isConfirmationVisible ? (
         <FullAccessConfirmation
+          environmentKind={environmentKind}
           onCancel={closeConfirmation}
           onConfirm={confirmFullAccess}
         />
@@ -292,8 +368,11 @@ export function PermissionModeControl({
   );
 }
 
-function resolvePermissionModeOption(value: ProductMode): PermissionModeOption {
-  const option = PERMISSION_MODE_OPTIONS.find((entry) => entry.value === value);
+function resolvePermissionModeOption(
+  options: PermissionModeOption[],
+  value: ProductMode,
+): PermissionModeOption {
+  const option = options.find((entry) => entry.value === value);
   if (option) {
     return option;
   }

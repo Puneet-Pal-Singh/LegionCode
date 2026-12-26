@@ -205,7 +205,7 @@ async function hydrateGitHubProfileDefaults(
   env: Env,
   context: CommitIdentityContext,
 ): Promise<UserSessionRecord> {
-  if (hasHydratedGitHubProfile(context.session)) {
+  if (!context.session.encryptedToken || hasHydratedGitHubProfile(context.session)) {
     return context.session;
   }
 

@@ -32,7 +32,8 @@ export const PLATFORM_SLUG_LIMITS = {
 
 const ID_SUFFIX_PATTERN = "[a-zA-Z0-9][a-zA-Z0-9_-]{5,127}";
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
-const MODEL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,191}$/;
+// Provider-owned scoped names include Workers AI identifiers such as @cf/meta/llama.
+const MODEL_ID_PATTERN = /^@?[A-Za-z0-9][A-Za-z0-9._:/+-]{0,191}$/;
 
 function createPrefixedIdSchema<TName extends string>(
   name: TName,

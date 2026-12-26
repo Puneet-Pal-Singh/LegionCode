@@ -3,10 +3,12 @@ import {
   persistenceMigrations,
   PostgresMigrationLedger,
   PostgresMigrationRunner,
+  PostgresLifecycleEventStore,
   PostgresTranscriptRepository,
   readWorkerDatabaseConfig,
   withPostgresSqlClient,
   type DatabaseMigrationsMode,
+  type LifecycleEventStore,
   type SqlClient,
   type TranscriptRepository,
   type WorkerDatabaseConfig,
@@ -15,6 +17,37 @@ import { DependencyError } from "../../domain/errors";
 import type { Env } from "../../types/ai";
 
 let autoMigrationRun: Promise<void> | null = null;
+
+export interface ContextReaders {
+  readTranscriptPage: TranscriptRepository["listTranscript"];
+  replayLifecyclePage: LifecycleEventStore["replay"];
+  replayStarts?: PostgresLifecycleEventStore["replayStarts"];
+}
+
+/** Reuse one client through pagination, then release it before attachment
+ * downloads or model execution. Preserve independent repository overrides. */
+export async function withContextReaders<T>(
+  env: Env,
+  overrides: Partial<ContextReaders>,
+  read: (readers: ContextReaders) => Promise<T>,
+): Promise<T> {
+  const transcript = env.AUTH_TRANSCRIPT_REPOSITORY;
+  const events = env.AUTH_LIFECYCLE_EVENT_STORE;
+  const readTranscriptPage = overrides.readTranscriptPage ?? transcript?.listTranscript.bind(transcript);
+  const replayLifecyclePage = overrides.replayLifecyclePage ?? events?.replay.bind(events);
+  if (readTranscriptPage && replayLifecyclePage) {
+    return read({ readTranscriptPage, replayLifecyclePage, replayStarts: overrides.replayStarts });
+  }
+  return withSharedPersistenceClient(env, (client) => {
+    const repository = new PostgresTranscriptRepository(client);
+    const store = new PostgresLifecycleEventStore(client);
+    return read({
+      readTranscriptPage: readTranscriptPage ?? repository.listTranscript.bind(repository),
+      replayLifecyclePage: replayLifecyclePage ?? store.replay.bind(store),
+      replayStarts: replayLifecyclePage ? overrides.replayStarts : store.replayStarts.bind(store),
+    });
+  });
+}
 
 export async function withTranscriptRepository<T>(
   env: Env,

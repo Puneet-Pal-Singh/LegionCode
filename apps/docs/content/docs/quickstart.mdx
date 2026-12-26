@@ -43,6 +43,14 @@ Fix the empty-state copy in the repository picker. Reuse the existing component 
 
 LegionCode prepares an isolated workspace, streams the agent response and approved tool activity, and records changed files for review.
 
+Open **Settings → Cloud** in a selected project to see its repository and starting branch. **Refresh** checks the saved branch against the first 100 GitHub results. A branch outside that list can still exist. Use **Edit project** to change the name or starting branch for future tasks. **Check connection** refreshes the cloud server status. Expand **Environment details** to see available features and reasons for any restrictions.
+
+**Project commands → Load scripts** reads the root `package.json` on the starting branch. Choose a command and copy it, or use **Add code from GitHub → Load scripts** in a cloud draft to insert a command from the selected revision. Both actions use text only. Review scripts before running them. **Package manager** defaults to the manifest’s supported `packageManager` value or npm. You can select npm, pnpm, Yarn or Bun on this device.
+
+Repository filters, sorting and branch prompts apply to the project and cloud draft pickers on this device. **Start in the current project** preselects the matching GitHub repository and its saved branch when available. Requiring a branch choice leaves the revision field empty. Filtering repositories leaves GitHub permissions unchanged.
+
+Under **Cloud agent drafts on this device**, choose the starting conversation history, show or hide the GitHub file picker, or enable **Review before sending**. With review enabled, check the model and full request, including inserted code, then choose **Send to cloud agent** or **Back to edit**. These options apply to agent drafts only.
+
 ## Review the result
 
 Open **Review** after the turn produces changes. Check:

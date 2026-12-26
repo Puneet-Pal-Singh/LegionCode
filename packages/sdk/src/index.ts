@@ -1,4 +1,10 @@
-export { APP_SERVER_PROTOCOL_VERSION } from "@legioncode/app-server/protocol";
+export { integrationOutput, redactIntegrationValue } from "./workflow/integration-output.js";
+export { deleteHostedAccount, type AccountDeletionResult } from "./platform/account-deletion.js";
+export { prepareAgentHandoff, quoteAgentReply, type HandoffMessage, type HandoffMode, type HandoffOptions } from "./workflow/agent-handoff.js";
+export {
+  APP_SERVER_PROTOCOL_VERSION, type SidebarPreferences, type SidebarResult,
+  reviewedHandoffMessagesSchema, type ReviewedHandoffSnapshot, type ReviewedHandoffResult,
+} from "@legioncode/app-server/protocol";
 export {
   createProviderAppServerTransport,
   type ProviderAppServerTransportOptions,
@@ -9,15 +15,17 @@ export {
   createAppServerClient,
   type AppServerClient,
   type AppServerClientOptions,
+  type AppServerRequest,
   type AppServerTransport,
   type HostedChatSubmissionAcknowledgement,
   type WorkspaceGrantSource,
   type ArtifactReviewLookupResult,
 } from "./platform/app-server-client.js";
 export { ConversationScopeHttpError } from "./platform/conversation-scope-error.js";
-export type { ConversationScope } from "./platform/conversation-scope.js";
-export { createConversationInputCommands } from "./platform/conversation-input-commands.js";
+export { sameConversationScope, type ConversationScope } from "./platform/conversation-scope.js";
+export { createConversationInputCommands, createChatThreadInputConfiguration } from "./platform/conversation-input-commands.js";
 export { interruptAndAwaitTerminal } from "./platform/conversation-interruption.js";
+export { settledTurnCache } from "./platform/settled-turn-cache.js";
 export {
   followConversationLifecycleProjection,
   replayConversationLifecycleProjection,
@@ -33,6 +41,7 @@ export {
   retainSubmissionReservation,
   retireSessionSubmissionAttempts,
   retireSubmissionIntent,
+  watchPendingSubmission,
 } from "./platform/submission-attempt-registry.js";
 export type {
   SubmissionAttempt,
@@ -44,6 +53,10 @@ export {
   type ConversationSubmissionBindings,
   type ConversationSubmissionDispatch,
 } from "./platform/conversation-submission.js";
+export {
+  dispatchHostedConversationSubmission,
+  type HostedConversationSubmissionBindings,
+} from "./platform/hosted-conversation-submission.js";
 export {
   AppServerTransportError,
   createAppServerHttpTransport,
@@ -66,6 +79,10 @@ export {
   type PlatformHttpTransportOptions,
 } from "./platform/http-transport.js";
 export {
+  HOOK_OBSERVERS, matchesTool, observerKey, observerTool, observerToolPattern,
+  HookHandlerIdSchema,
+  HookDefinitionSchema,
+  type HookDefinition,
   HookInvocationAuditEventSchema,
   type HookInvocationAuditEvent,
 } from "@repo/hook-protocol";
@@ -73,11 +90,13 @@ export {
   HookAuditProjectionError,
   applyHookAuditLifecycleEvent,
   buildHookSettingsAuditReadModel,
+  buildHookStats,
   createHookAuditProjection,
   projectHookAuditLifecycleEvent,
   replayHookAuditLifecycleEvents,
   type HookAuditProjectionState,
   type HookSettingsAuditReadModel,
+  type HookStatsReadModel,
 } from "./platform/hook-audit-projection.js";
 export {
   LifecycleEventSchema,
@@ -135,6 +154,7 @@ export {
   ThreadInputImageSchema,
   ThreadInputQueueItemSchema,
   ThreadInputQueueSnapshotSchema,
+  ThreadInputWorkspaceIdSchema,
   ThreadInputReceiptSchema,
   ThreadInputUpdateContentSchema,
   UpdateThreadInputCommandSchema,
@@ -165,6 +185,7 @@ export {
   parseConversationHistoryPage,
   projectConversationHistoryMessages,
   readConversationHistory,
+  readConversationHistoryItems,
   type ConversationHistoryContentPart,
   type ConversationHistoryDisplayRecord,
   type ConversationHistoryPartKind,
@@ -238,6 +259,7 @@ export {
 } from "./providers/client.js";
 export {
   deriveSelectionSnapshot,
+  sameHostedProviderSettings,
   getSelectableModelsForProvider,
   resolveConstrainedModelId,
   resolveModelForResolvedProvider,
@@ -323,15 +345,28 @@ export {
   type WorkflowRequestAnswer,
 } from "./workflow/turn-workflow-projection.js";
 export {
+  projectApprovalPresentation,
+  type WorkflowApprovalPresentation,
+} from "./workflow/approval-presentation.js";
+export {
   groupToolActivity,
+  isCollapsibleOperation,
+  checkoutGitCommand,
+  integrationInvocation,
+  integrationLabel,
+  pullRequestAttachment,
+  toolIntegrationName,
   buildSegmentTitle,
   buildActiveWorkflowTrace,
   type ActiveWorkflowTraceProjection,
   type ToolActivitySegment,
 } from "./workflow/tool-activity-grouping.js";
 export {
+  projectSidebarTerminalTurn,
   projectThreadSidebar,
   type ProjectThreadSidebarInput,
+  type ThreadSidebarActivityReview,
+  type ThreadSidebarActivityRun,
   type ThreadSidebarDisplayStatus,
   type ThreadSidebarItem,
   type ThreadSidebarPlacement,
@@ -341,7 +376,7 @@ export {
   type ThreadSidebarWorkspaceGroup,
   type ThreadSidebarWorkspaceInput,
 } from "./navigation/thread-sidebar-projection.js";
-export { workspaceIdFromExternalId } from "@repo/platform-protocol";
+export { userIdFromExternalId, workspaceIdFromExternalId } from "@repo/platform-protocol";
 export {
   parseReadFileOutput,
   normalizeReadFileContent,
@@ -349,10 +384,12 @@ export {
 } from "./platform/read-file-output.js";
 
 export * from "./platform/conversation-history.js";
+export * from "./platform/local-thread-history.js";
 
 export {
   createLifecycleProjection,
   applyConversationLifecycleEvent,
+  applyConversationLifecycleRecovery,
   replayLifecycleProjection,
   lifecyclePhaseLabel,
   type LifecycleProjection,
@@ -383,6 +420,9 @@ export type {
 } from "@repo/platform-protocol";
 
 export type {
+  HostedWorkspaceConfiguration,
+  HostedWorkspaceConfigurationReadRequest,
+  HostedWorkspaceConfigurationUpdateRequest,
   HostedWorkspaceSelectRequest,
   HostedWorkspaceRepository,
   HostedWorkspaceRecord,
@@ -391,6 +431,40 @@ export type {
   HostedWorkspaceListResponse,
 } from "@repo/platform-protocol";
 
+export type {
+  LocalWorkspaceFileEntry,
+  LocalWorkspaceListFilesResult,
+  LocalWorkspaceListFilesParams,
+  LocalWorkspaceReadFileParams,
+  CheckoutListFilesResult,
+  CheckoutReadFileResult,
+  LocalTurnStartParams,
+  LocalTurnInterruptParams,
+  LocalThreadHistoryParams,
+  LocalThreadHistoryResult,
+  LocalThreadHistoryMessagesContinuation,
+  LocalThreadHistoryMessagesWindow,
+} from "@legioncode/app-server/protocol";
+export { TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol";
+
+export { createAppServerLifecycleClient } from "./platform/app-server-lifecycle.js";
+
+export { LOCAL_WORKSPACE_PATH_MAX_BYTES, LOCAL_WORKSPACE_FILE_PREVIEW_MAX_BYTES, LOCAL_WORKSPACE_DIRECTORY_PAGE_MAX_BYTES, LOCAL_WORKSPACE_DIRECTORY_CURSOR_MAX_CHARS } from "@legioncode/app-server/protocol";
+export { LocalTurnStartParamsSchema } from "@legioncode/app-server/protocol";
+export {
+  LocalTurnConfigurationSchema,
+  LocalTurnConfigurationOptionsSchema,
+  LocalTurnMediaLimitsSchema,
+  type LocalTurnConfiguration,
+  type LocalTurnConfigurationOptions,
+  type LocalTurnMediaLimits,
+} from "@repo/platform-protocol";
+export { readChatImage } from "./platform/chat-image.js";
+
+export { loadCompletePickerInventory, loadManageProviderModelInventory, shouldLoadCompletePickerInventory, includeManagedPickerModels, assertProviderModelDiscoveryAvailable, PROVIDER_MODEL_CACHE_MAX_AGE_MS } from "./providers/model-inventory.js";
+export {
+  createHookDefinitionsClient, HookDefinitionsClientError, type HookDefinitionsClient,
+} from "./platform/hook-definitions.js";
 export {
   projectHarnessUsage,
   projectHarnessAccountUsage,
@@ -404,50 +478,3 @@ export {
   HarnessProviderLimitNotificationSchema, type HarnessProviderLimitNotification,
   type HarnessActivityMeasurement, type HarnessAccountQuota, type HarnessBillingRoute,
 } from "@repo/platform-protocol";
-
-export { createHarnessClient, type HarnessClient } from "./harness/client.js";
-export {
-  HarnessSetupRequestSchema,
-  HarnessSetupResponseSchema,
-  HarnessStatusRequestSchema,
-  HarnessStatusResponseSchema,
-  HarnessModelsRequestSchema,
-  HarnessModelsResponseSchema,
-  HarnessSelectionReadRequestSchema,
-  HarnessSelectRequestSchema,
-  HarnessSelectionResponseSchema,
-  HarnessNextSelectionSchema,
-  HarnessInstanceStatusSchema,
-  type HarnessSetupRequest,
-  type HarnessSetupResponse,
-  type HarnessStatusRequest,
-  type HarnessStatusResponse,
-  type HarnessModelsRequest,
-  type HarnessModelsResponse,
-  type HarnessSelectionReadRequest,
-  type HarnessSelectRequest,
-  type HarnessSelectionResponse,
-  type HarnessNextSelection,
-  type HarnessInstanceStatus,
-} from "@repo/platform-protocol";
-
-export { AppServerEnvironmentIdSchema } from "@repo/platform-protocol";
-
-export type {
-  LocalWorkspaceFileEntry,
-  LocalWorkspaceListFilesResult,
-  LocalWorkspaceListFilesParams,
-  LocalWorkspaceReadFileParams,
-  CheckoutListFilesResult,
-  CheckoutReadFileResult,
-  LocalTurnStartParams,
-  LocalTurnInterruptParams,
-  LocalThreadHistoryParams,
-  LocalThreadHistoryResult,
-} from "@legioncode/app-server/protocol";
-export { TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol";
-
-export { createAppServerLifecycleClient } from "./platform/app-server-lifecycle.js";
-
-export { LOCAL_WORKSPACE_PATH_MAX_BYTES, LOCAL_WORKSPACE_FILE_PREVIEW_MAX_BYTES, LOCAL_WORKSPACE_DIRECTORY_PAGE_MAX_BYTES, LOCAL_WORKSPACE_DIRECTORY_CURSOR_MAX_CHARS } from "@legioncode/app-server/protocol";
-export { LocalTurnStartParamsSchema } from "@legioncode/app-server/protocol";

@@ -1,3 +1,4 @@
+import type { VisibleDeltaSink } from "../provider/streamingGeneration.js";
 import type { CoreMessage, CoreTool } from "ai";
 import type { ZodSchema } from "zod";
 import type {
@@ -30,6 +31,8 @@ export interface LLMCallContext {
 }
 
 export interface LLMTextRequest {
+  onVisibleDelta?: VisibleDeltaSink;
+  maxOutputTokens?: number;
   context: LLMCallContext;
   model?: string;
   providerId?: string;
@@ -40,12 +43,14 @@ export interface LLMTextRequest {
   temperature?: number;
   reasoningEffort?: ReasoningEffort;
   system?: string;
+  skillPrefix?: true;
   tools?: Record<string, CoreTool>;
   timeoutMs?: number;
   signal?: AbortSignal;
 }
 
 export interface LLMStructuredRequest<T> {
+  signal?: AbortSignal;
   context: LLMCallContext;
   model?: string;
   providerId?: string;
@@ -116,6 +121,8 @@ export interface LLMRuntimeAIService {
   getProvider(): string;
   getDefaultModel(): string;
   generateText(input: {
+    onVisibleDelta?: VisibleDeltaSink;
+    maxOutputTokens?: number;
     messages: CoreMessage[];
     model?: string;
     providerId?: string;
@@ -140,6 +147,9 @@ export interface LLMRuntimeAIService {
     transcriptParts?: readonly ProviderTranscriptPart[];
   }>;
   generateStructured<T>(input: {
+    abortSignal?: AbortSignal;
+    /** Retain a measured receipt if validation fails after provider completion. */
+    onUsage?: (usage: LLMUsage) => void;
     messages: CoreMessage[];
     schema: ZodSchema<T>;
     model?: string;

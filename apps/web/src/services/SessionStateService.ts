@@ -170,7 +170,7 @@ export class SessionStateService {
     mode: RunMode = DEFAULT_RUN_MODE,
   ): AgentSession {
     const sessionId = crypto.randomUUID();
-    const runId = createRunId();
+    const runId = repository === null ? null : createRunId();
     const timestamp = new Date().toISOString();
 
     return {
@@ -179,7 +179,7 @@ export class SessionStateService {
       titleSource: "preview",
       repository,
       activeRunId: runId,
-      runIds: [runId],
+      runIds: runId ? [runId] : [],
       status,
       pinnedAt: null,
       archivedAt: null,
@@ -190,12 +190,13 @@ export class SessionStateService {
   }
 
   /** Create a local preference scope before a repo-backed session exists. */
-  static createSetupSession(scope?: { userId: string; workspaceId: string }): SetupSessionState {
+  static createSetupSession(scope?: { userId: string; workspaceId: string | null }): SetupSessionState {
     const timestamp = new Date().toISOString();
 
+    const workspaceSuffix = scope?.workspaceId ? `:${encodeURIComponent(scope.workspaceId)}` : "";
     return {
       id: scope
-        ? `setup-preferences:${encodeURIComponent(scope.userId)}:${encodeURIComponent(scope.workspaceId)}`
+        ? `setup-preferences:${encodeURIComponent(scope.userId)}${workspaceSuffix}`
         : crypto.randomUUID(),
       kind: "setup",
       createdAt: timestamp,

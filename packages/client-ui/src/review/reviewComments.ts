@@ -42,6 +42,10 @@ export interface ReviewCommentDraft {
   deliveryState: ReviewCommentDeliveryState;
 }
 
+export type ReviewCommentContext = Pick<ReviewCommentDraft, "id" | "filePath" | "line" | "note" | "linePreview" | "createdAt"> & {
+  lineSide?: "old" | "new";
+};
+
 export interface CreateReviewCommentInput {
   filePath: string;
   line: number;
@@ -96,7 +100,7 @@ export function normalizeLinePreview(content: string): string {
 }
 
 export function buildReviewCommentPrompt(
-  comments: ReviewCommentDraft[],
+  comments: readonly ReviewCommentContext[],
   extraInstructions: string,
 ): ReviewPromptBuildResult {
   const orderedComments = [...comments].sort(compareReviewComments);
@@ -105,7 +109,7 @@ export function buildReviewCommentPrompt(
   orderedComments.forEach((comment, index) => {
     lines.push(`# Request ${index + 1}`);
     lines.push(`File: ${comment.filePath}`);
-    lines.push(`Line: ${comment.line}`);
+    lines.push(`Line: ${comment.line}${comment.lineSide ? ` (${comment.lineSide})` : ""}`);
     if (comment.linePreview) {
       lines.push(`Line preview: ${comment.linePreview}`);
     }
@@ -128,7 +132,7 @@ export function buildReviewCommentPrompt(
 }
 
 export function validateReviewPromptBudget(
-  comments: ReviewCommentDraft[],
+  comments: readonly ReviewCommentContext[],
   extraInstructions: string,
 ): ReviewPromptBudgetResult {
   if (comments.length > REVIEW_COMMENT_MAX_SELECTED) {
@@ -149,15 +153,15 @@ export function validateReviewPromptBudget(
   return { ok: true, reason: null };
 }
 
-export function getReviewCommentDisplayLabel(comment: ReviewCommentDraft): string {
+export function getReviewCommentDisplayLabel(comment: Pick<ReviewCommentContext, "filePath" | "line">): string {
   const segments = comment.filePath.split("/");
   const fileName = segments[segments.length - 1] ?? comment.filePath;
   return `${fileName}:${comment.line}`;
 }
 
 export function compareReviewComments(
-  left: ReviewCommentDraft,
-  right: ReviewCommentDraft,
+  left: ReviewCommentContext,
+  right: ReviewCommentContext,
 ): number {
   if (left.filePath !== right.filePath) {
     return left.filePath.localeCompare(right.filePath);

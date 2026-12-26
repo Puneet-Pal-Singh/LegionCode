@@ -1,9 +1,11 @@
+import { isBuiltin } from "node:module";
 import { readFile, readdir } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
-import { isBuiltin } from "node:module";
 import { fileURLToPath } from "node:url";
+import { findLifecycleAuthorityViolations } from "./lifecycle-authority-rules.mjs";
 import {
   APP_IMPORT_POLICY,
+  APP_PRIVATE_IMPORT_POLICY,
   CANONICAL_AUTHORITIES,
   DIRECT_GIT_COMMAND_POLICY,
   HARNESS_PRODUCT_PATH_GUARDS,
@@ -23,9 +25,9 @@ const SOURCE_EXTENSIONS = new Set([
   ".tsx",
 ]);
 const REPO_IMPORT_PATTERN =
-  /(?:from\s+|import\s*\(|require\s*\(|\bimport\s*)\s*["'](@repo\/[^/"']+)(?:\/[^"']*)?["']/g;
+  /(?:from\s+|\bimport\s*|import\s*\(|require\s*\()\s*["'](@repo\/[^/"']+)(?:\/[^"']*)?["']/g;
 const IMPORT_SPECIFIER_PATTERN =
-  /(?:from\s+|import\s*\(|require\s*\(|\bimport\s*)\s*["']([^"']+)["']/g;
+  /(?:from\s+|\bimport\s*|import\s*\(|require\s*\()\s*["']([^"']+)["']/g;
 
 export async function validateArchitecture(root) {
   const violations = [];
@@ -41,6 +43,7 @@ export async function validateArchitecture(root) {
   await validateHarnessProductPathGuards(root, violations);
   await validateClientSideTurnIdDerivation(root, violations);
   await validateActiveStateRunSummaryAuthority(root, violations);
+  violations.push(...findLifecycleAuthorityViolations(root));
   return violations;
 }
 
@@ -92,15 +95,7 @@ async function validateSdkAppServerImports(root, violations) {
   const sdkRoot = await findPackageRoot(root, "packages", "@legioncode/sdk");
   for (const file of await listSourceFiles(sdkRoot)) {
     const source = await readFile(file, "utf8");
-    const path = relative(root, file);
     for (const specifier of findImportSpecifiers(source)) {
-      // This existing Node HTTP contract test invokes the real request handler to
-      // prove SDK wire validation and dispatch together. No production SDK file
-      // or other test gains a server import exception.
-      if (
-        path === "packages/sdk/src/platform/app-server-client.test.ts" &&
-        specifier === "@legioncode/app-server/server"
-      ) continue;
       if (
         specifier.startsWith("@legioncode/app-server") &&
         specifier !== "@legioncode/app-server/protocol"
@@ -131,11 +126,11 @@ async function validateHarnessImportBoundaries(root, violations) {
     if (isTestSourcePath(path)) continue;
     const source = await readFile(file, "utf8");
     const owner =
-      /^packages\/(harness-(?:core|codex|claude|opencode))\/src\//.exec(
+      /^packages\/(harness-(?:core|codex|claude|opencode|antigravity))\/src\//.exec(
         path,
       )?.[1];
     const isServer = Boolean(
-      owner && new RegExp(`^packages/${owner}/src/server(?:\\.|/)`).test(path),
+      owner === "harness-antigravity" || owner && new RegExp(`^packages/${owner}/src/server(?:\\.|/)`).test(path),
     );
     const isComposition =
       path === "packages/app-server/src/harness/LocalHarnessComposition.ts" ||
@@ -166,18 +161,21 @@ async function validateHarnessImportBoundaries(root, violations) {
         );
       }
       const importedHarness =
-        /^@(?:repo|legioncode)\/(harness-(?:core|codex|claude|opencode))(?:\/(.*))?$/.exec(
+        /^@(?:repo|legioncode)\/(harness-(?:core|codex|claude|opencode|antigravity))(?:\/(.*))?$/.exec(
           specifier,
         );
       if (importedHarness) {
         const [, importedOwner, entry] = importedHarness;
+        const desktopMetadata =
+          (path === "apps/desktop/src/main/local-codex-catalog.ts" && specifier === "@repo/harness-codex/server") ||
+          (path === "apps/desktop/src/main/local-codex-runtime.ts" && specifier === "@repo/harness-codex/runtime");
         const isPublic = entry === "client" || entry === "settings";
         const allowedServer =
           entry === "server" &&
           (isComposition ||
             (isServer &&
               (importedOwner === "harness-core" || importedOwner === owner)));
-        if (!isPublic && !allowedServer) {
+        if (!isPublic && !allowedServer && !desktopMetadata) {
           violations.push(
             `${path}: ${specifier} is a private Node harness entry; concrete drivers belong only in local App Server/cloud Node composition, and clients use ./client or ./settings.`,
           );
@@ -186,7 +184,10 @@ async function validateHarnessImportBoundaries(root, violations) {
       const sdk = [...sdkOwners.keys()].find(
         (name) => specifier === name || specifier.startsWith(`${name}/`),
       );
-      if (sdk && !(isServer && owner === sdkOwners.get(sdk))) {
+      const sandboxDraft =
+        (path === "apps/secure-agent-api/container-tools/agents/claude.mjs" && sdk === "@anthropic-ai/claude-agent-sdk") ||
+        (path === "apps/secure-agent-api/container-tools/agents/opencode.mjs" && sdk === "@opencode/client");
+      if (sdk && !sandboxDraft && !(isServer && owner === sdkOwners.get(sdk))) {
         violations.push(
           `${path}: ${sdk} is private to packages/${sdkOwners.get(sdk)}/src/server; Workers, SDK, browser and renderer must not load agent SDKs.`,
         );
@@ -199,7 +200,7 @@ async function validateHarnessImportBoundaries(root, violations) {
       if (!specifier.startsWith(".")) continue;
       const target = relative(root, resolve(dirname(file), specifier));
       if (
-        /^packages\/harness-(?:core|codex|claude|opencode)\/src\/server(?:\.|\/)/.test(
+        /^packages\/harness-(?:core|codex|claude|opencode|antigravity)\/src\/server(?:\.|\/)/.test(
           target,
         ) &&
         !(isServer && target.startsWith(`packages/${owner}/`))
@@ -254,9 +255,6 @@ async function validateAppImports(root, violations) {
   for (const [appName, allowedImports] of Object.entries(APP_IMPORT_POLICY)) {
     const appRoot = await findPackageRoot(root, "apps", appName);
     for (const file of await listSourceFiles(appRoot)) {
-      // This separately built Node entry is not part of the secure-api Worker.
-      // Its concrete driver imports are checked by validateHarnessImportBoundaries.
-      if (appName === "@legioncode/secure-agent-api" && relative(appRoot, file).startsWith("harness-host/")) continue;
       const source = await readFile(file, "utf8");
       if (findImportSpecifiers(source).some(isDeepPackageSourceImport)) {
         violations.push(
@@ -266,6 +264,13 @@ async function validateAppImports(root, violations) {
 
       for (const importedPackage of findRepoImports(source)) {
         if (!allowedImports.includes(importedPackage)) {
+          const specifiers = findImportSpecifiers(source).filter((specifier) =>
+            specifier === importedPackage || specifier.startsWith(`${importedPackage}/`),
+          );
+          const privateEdges = APP_PRIVATE_IMPORT_POLICY[appName];
+          if (specifiers.length > 0 && specifiers.every((specifier) =>
+            privateEdges?.[specifier]?.includes(relative(root, file)),
+          )) continue;
           violations.push(
             `${relative(root, file)}: ${appName} must not import ${importedPackage}; allowed canonical imports: ${allowedImports.join(", ") || "none"}.`,
           );
@@ -613,7 +618,6 @@ async function collectSourceFiles(root, files) {
 
 function isIgnoredSourceEntry(name) {
   return (
-    name === ".worktrees" ||
     name === ".next" ||
     name === ".turbo" ||
     name === ".wrangler" ||

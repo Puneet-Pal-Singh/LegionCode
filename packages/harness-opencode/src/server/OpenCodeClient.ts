@@ -27,9 +27,19 @@ export class OpenCodeTransportError extends Error {
   }
 }
 
+const fencedBeforeDispatch = new Error("OpenCode host dispatch fenced");
+
+type MutationDispatch = {
+  readonly authorize?: () => void;
+  readonly record?: () => void;
+};
+
 /** Native transport only. Canonical observation persistence and acknowledgements belong to the host. */
 export class OpenCodeClient {
   private readonly native: NativeClient;
+  private readonly nativeWithDispatchFence: (
+    dispatch?: MutationDispatch,
+  ) => NativeClient;
   private readonly events: (
     activity: () => void,
   ) => AsyncIterable<OpenCodeEvent>;
@@ -38,6 +48,8 @@ export class OpenCodeClient {
   private observationSealed = false;
   private observationLost = false;
   private processingObservation = false;
+  private mutationRevision = 0;
+  private activeMutations = 0;
   private disconnectedResolve!: (reason: "gap" | "closed") => void;
   readonly disconnected = new Promise<"gap" | "closed">((resolve) => {
     this.disconnectedResolve = resolve;
@@ -47,7 +59,11 @@ export class OpenCodeClient {
   private watchdog: ReturnType<typeof setInterval> | undefined;
   private reader: Promise<void> | undefined;
 
-  constructor(baseUrl: string, password: string) {
+  constructor(
+    baseUrl: string,
+    password: string,
+    mutationsFenced: () => boolean,
+  ) {
     const origin = requirePrivateOpenCodeUrl(baseUrl);
     if (!/^[A-Za-z0-9_-]{43}$/.test(password))
       throw new Error("Invalid OpenCode transport credential.");
@@ -59,14 +75,29 @@ export class OpenCodeClient {
         signal: this.stream.signal,
         activity,
       });
-    this.native = OpenCode.make({
-      baseUrl: origin,
-      headers: {
-        Authorization: authorization,
-      },
-      // A redirect must never forward the private transport credential to another origin.
-      fetch: boundedNativeFetch,
-    });
+    this.nativeWithDispatchFence = (dispatch) =>
+      OpenCode.make({
+        baseUrl: origin,
+        headers: {
+          Authorization: authorization,
+        },
+        fetch: async (input, init) => {
+          // Native request preparation can outlast its host or credential lease.
+          if (
+            (dispatch && (this.state !== "ready" || this.observationSealed)) ||
+            (mutationsFenced() && !allowsFencedRequest(input, init))
+          )
+            throw fencedBeforeDispatch;
+          try {
+            dispatch?.authorize?.();
+          } catch {
+            throw fencedBeforeDispatch;
+          }
+          dispatch?.record?.();
+          return boundedNativeFetch(input, init);
+        },
+      });
+    this.native = this.nativeWithDispatchFence();
   }
 
   async verify(expectedPid: number): Promise<void> {
@@ -158,20 +189,42 @@ export class OpenCodeClient {
   async mutate<T>(
     operation: string,
     action: (api: NativeClient, signal: AbortSignal) => Promise<T>,
+    dispatch?: MutationDispatch,
   ): Promise<T> {
-    if (this.state !== "ready")
+    if (this.state !== "ready" || this.observationSealed)
       throw new OpenCodeTransportError(operation, true);
+    if (this.mutationRevision >= Number.MAX_SAFE_INTEGER)
+      return this.invalidate("native mutation bound");
+    // Reject before recording dispatch intent when the lease is already fenced.
+    // A refusal here has no HTTP outcome to reconcile and leaves SSE intact.
+    dispatch?.authorize?.();
+    this.mutationRevision++;
+    this.activeMutations++;
+    let dispatched = false;
     try {
       const result = await action(
-        this.native,
+        this.nativeWithDispatchFence({
+          authorize: () => dispatch?.authorize?.(),
+          record: () => {
+            if (dispatched) this.invalidate("duplicate native dispatch");
+            dispatch?.record?.();
+            dispatched = true;
+          },
+        }),
         AbortSignal.any([this.stream.signal, AbortSignal.timeout(10000)]),
       );
-      if (this.state !== "ready")
+      if (!dispatched || this.state !== "ready")
         throw new OpenCodeTransportError(operation, true);
       return result;
-    } catch {
+    } catch (error) {
+      // The pinned Promise SDK wraps a fetch rejection in its transport error.
+      // A locally refused write did not reach the server. Keep its SSE drain.
+      if (error instanceof Error && error.cause === fencedBeforeDispatch)
+        throw new OpenCodeTransportError(operation, false);
       this.fail();
       throw new OpenCodeTransportError(operation, true);
+    } finally {
+      this.activeMutations--;
     }
   }
 
@@ -193,14 +246,23 @@ export class OpenCodeClient {
     return this.observationLost;
   }
 
-  /** Only after the host supplies an actual ordered stream/drain barrier. */
-  sealObservationStream(): boolean {
+  /** Bind host drain proof to a period without native mutation dispatch. */
+  observationBarrierRevision(): number | undefined {
     if (
       this.state !== "ready" ||
+      this.observationSealed ||
       this.processingObservation ||
-      this.observationLost
+      this.observationLost ||
+      this.activeMutations !== 0
     )
-      return false;
+      return undefined;
+    return this.mutationRevision;
+  }
+
+  /** Only after the host supplies an actual ordered stream/drain barrier. */
+  sealObservationStream(expectedRevision: number): boolean {
+    const revision = this.observationBarrierRevision();
+    if (revision === undefined || revision !== expectedRevision) return false;
     this.observationSealed = true;
     return true;
   }
@@ -234,8 +296,30 @@ export class OpenCodeClient {
   }
 }
 
+function allowsFencedRequest(
+  input: Parameters<typeof fetch>[0],
+  init: Parameters<typeof fetch>[1],
+): boolean {
+  const request = input instanceof Request ? input : undefined;
+  const method = (init?.method ?? request?.method ?? "GET").toUpperCase();
+  if (method === "GET") return true;
+  if (init?.body != null || request?.body != null) return false;
+  const url = new URL(input instanceof Request ? input.url : input);
+  // These are the pinned v2 operations that interrupt without resuming and
+  // cancel undelivered input. Other writes stay fenced during cleanup.
+  return (
+    (method === "POST" &&
+      url.search === "?resume=false" &&
+      /^\/api\/session\/[^/]+\/interrupt$/u.test(url.pathname)) ||
+    (method === "DELETE" &&
+      url.search === "" &&
+      /^\/api\/session\/[^/]+\/inbox\/[^/]+$/u.test(url.pathname))
+  );
+}
+
 /** Bound native JSON/pages before the Promise client's JSON parser can allocate an unbounded body. */
 const boundedNativeFetch: typeof fetch = async (input, init) => {
+  // A redirect must never forward the private transport credential to another origin.
   const response = await fetch(input, { ...init, redirect: "error" });
   if (!response.body) return response;
   let bytes = 0;

@@ -1,13 +1,14 @@
-import { useChat as useVercelChat, type Message } from "@ai-sdk/react";
+import type { Message } from "@ai-sdk/react";
 import {
   TurnIdSchema,
-  APP_SERVER_PROTOCOL_VERSION,
-  freezeSubmissionWireBody,
-  observeSubmissionAcknowledgement,
+  dispatchHostedConversationSubmission,
   submitConversationMessage,
+  watchPendingSubmission,
   interruptAndAwaitTerminal,
+  sameConversationScope,
   type SubmissionAttempt,
   type SubmissionOutcome,
+  type PlatformHttpTransportOptions,
 } from "@legioncode/sdk";
 import type { HostedSessionWorkspaceContext } from "@legioncode/sdk";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@repo/shared-types";
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -28,6 +30,7 @@ import {
 import { logClientEvent, logClientWarning } from "../lib/client-logger.js";
 import { dispatchRunSummaryRefresh } from "../lib/run-summary-events.js";
 import { useProviderStore } from "./useProviderStore.js";
+import { SessionSubmissionContext } from "./chat/SessionSubmissionContext";
 import type { ChatDebugEvent } from "../types/chat-debug.js";
 import {
   normalizeChatErrorMessage,
@@ -38,14 +41,18 @@ import {
 } from "../lib/chat-provider-config";
 import {
   parseChatRequestBody,
+  resolveRuntimeHarnessId,
   type ChatRequestBody,
 } from "../lib/chat-request";
 import { resolveReasoningEffortForRequest } from "../lib/model-reasoning-preferences";
 import { loadSessionBranchPreference } from "../lib/session-branch-preference";
 import {
-  toImageParts,
+  beginReplyTiming,
+  buildChatAppendMessage,
   toRedactedImageMetadata,
   type ChatImageAttachment,
+  type ChatUserContent,
+  type ChatAppendMessage,
 } from "@legioncode/client-ui";
 import { createRunId } from "../lib/run-id";
 import {
@@ -58,9 +65,12 @@ import {
 } from "./conversationScope";
 import { ConversationScopeHttpError, type ConversationScope } from "@legioncode/sdk";
 import { createWebPlatformClient } from "../services/api/platformClient";
-import { useHostedHarnessScope } from "../components/harness/HostedHarnessScope";
-import { executionRequestFields, readFrozenChatRequest, type ChatExecutionConfiguration } from "../lib/chat-execution-selection";
 import { useConversationInputCommands } from "./chat/useConversationInputCommands";
+import {
+  CONVERSATION_RECOVERY_REASON,
+  guardHostedConversationSubmission,
+  useConversationMutationAvailability,
+} from "./chat/useConversationMutationAvailability";
 import {
   useActiveTurnProjection,
   deriveCanonicalRunLoading,
@@ -68,30 +78,14 @@ import {
   type ActiveTurnProjection,
 } from "./useActiveTurnProjection.js";
 
-export type ChatUserContent =
-  | string
-  | Array<
-      | { type: "text"; text: string }
-      | {
-          type: "image";
-          image: string;
-          mimeType: string;
-          name: string;
-        }
-    >;
-
-export interface ChatAppendMessage {
-  id?: string;
-  role: "user";
-  content: ChatUserContent;
-  imageMetadata?: ReturnType<typeof toRedactedImageMetadata>;
-}
+export { buildChatAppendMessage, type ChatUserContent, type ChatAppendMessage } from "@legioncode/client-ui";
 
 interface ChatSubmitAttachments {
   imageAttachments?: ChatImageAttachment[];
 }
 
 interface UseChatCoreResult {
+  prepareHostedMutation: NonNullable<PlatformHttpTransportOptions["prepareRequest"]>;
   optimisticUserMessageId: string | null;
   input: string;
   handleInputChange: (e: ChangeEvent<HTMLTextAreaElement>) => void;
@@ -130,12 +124,7 @@ interface UseChatCoreResult {
   reviseTurn: (turnId: string, content: string) => Promise<boolean>;
 }
 
-/**
- * useChatCore
- * Minimal wrapper around Vercel AI SDK with UUID runId generation
- * Single Responsibility: Manage Vercel AI SDK integration and run lifecycle
- * Now includes provider/model selection from session state (reactive)
- */
+/** Own the visible draft and bind submissions to the saved session and run. */
 export function useChatCore(
   sessionId: string,
   externalRunId?: string,
@@ -144,6 +133,7 @@ export function useChatCore(
   onServerProjectionAvailable?: () => void,
   onRunIdChange?: (runId: string) => void,
   workspaceContext?: HostedSessionWorkspaceContext | null,
+  turnSignal?: string,
 ): UseChatCoreResult {
   const isWorkspaceExecutionAllowed = Boolean(
     workspaceContext?.sessionId === sessionId &&
@@ -175,9 +165,11 @@ export function useChatCore(
   const activeSubmissionAttemptRef = useRef<SubmissionAttempt | null>(null);
   const retainedSubmissionScopeRef = useRef<ConversationScope | null>(null);
   const mountGenerationRef = useRef(0);
+  const canFinishSubmission = useContext(SessionSubmissionContext);
+  const canDetach = useRef<(() => boolean) | null>(null);
   useEffect(() => () => {
     mountGenerationRef.current += 1;
-    activeSubmissionAttemptRef.current?.transportAbortController?.abort();
+    if (!canDetach.current?.()) activeSubmissionAttemptRef.current?.transportAbortController?.abort();
   }, []);
   const activeComposerSubmissionRef = useRef<string | null>(null);
   const latestComposerInputRef = useRef("");
@@ -293,6 +285,7 @@ export function useChatCore(
           );
           return;
         }
+        if (!manual && sameConversationScope(activeConversationScopeRef.current, scope)) return;
         activeScopeKeyRef.current = conversationScopeKey(scope);
         activeConversationScopeRef.current = scope;
         setConversationScope(scope);
@@ -350,9 +343,19 @@ export function useChatCore(
       return;
     }
     const controller = new AbortController();
-    void refreshConversationScope(false, controller.signal);
-    return () => controller.abort();
-  }, [externalRunId, refreshConversationScope, runScopeKey, sessionId]);
+    // Other clients can admit another turn under this same run ID. Session
+    // activity invalidates the read, but only the server can select the turn.
+    // Wait for any in-flight local submission to finish before reconciling.
+    const resume = () => {
+      if (!controller.signal.aborted) void refreshConversationScope(false, controller.signal);
+    };
+    const unsubscribe = watchPendingSubmission(sessionId, resume);
+    if (!unsubscribe) resume();
+    return () => {
+      controller.abort();
+      unsubscribe?.();
+    };
+  }, [externalRunId, refreshConversationScope, runScopeKey, sessionId, turnSignal]);
 
   const retryScopeRead = useCallback(
     () => refreshConversationScope(true),
@@ -375,9 +378,6 @@ export function useChatCore(
     [],
   );
 
-  // Keep the composer input state in useChat; hosted submissions use the
-  // typed App Server operation below and lifecycle history remains canonical.
-  const instanceKey = runScopeKey;
   const {
     status,
     credentials,
@@ -386,6 +386,7 @@ export function useChatCore(
     selectedModelId,
     providerModels,
     manageProviderModels,
+    prepareForChat,
     resolveForChat,
   } = useProviderStore(runId, sessionId);
   const selectedModel =
@@ -399,22 +400,8 @@ export function useChatCore(
       : undefined;
   const selectedModelEfforts = selectedModel?.capabilities?.reasoningEfforts;
   const hasConnectedCredential = credentials.length > 0;
-  const harnessBinding = useHostedHarnessScope();
-  const isDelegatedSelected = harnessBinding.selectionReceipt?.sessionId === sessionId &&
-    harnessBinding.selectionReceipt.selection !== null;
-  const readHarnessSelection = useCallback(async () => {
-    if (harnessBinding.sessionId !== sessionId) {
-      if (harnessBinding.sessionId !== null || harnessBinding.connectionScope) throw new Error("Conversation selection scope changed. Try again.");
-      return undefined;
-    }
-    return harnessBinding.readAdmissionSelection();
-  }, [harnessBinding.sessionId, harnessBinding.connectionScope, harnessBinding.readAdmissionSelection, sessionId]);
-  const isModelConfigReady = isDelegatedSelected || (status === "ready" && hasConnectedCredential);
-  const lifecycleClient = useMemo(() => createWebPlatformClient(), []);
-  const { input, handleInputChange: updateInput } = useVercelChat({
-    initialMessages: [],
-    id: instanceKey,
-  });
+  const isModelConfigReady = status === "ready" && hasConnectedCredential;
+  const [input, setInput] = useState("");
   const abortSubmissionTransport = useCallback(() => {
     activeSubmissionAttemptRef.current?.transportAbortController?.abort();
   }, []);
@@ -422,14 +409,11 @@ export function useChatCore(
   const handleInputChange = useCallback(
     (event: ChangeEvent<HTMLTextAreaElement>) => {
       composerInputVersionRef.current += 1;
-      updateInput(event);
+      latestComposerInputRef.current = event.target.value;
+      setInput(event.target.value);
     },
-    [updateInput],
+    [],
   );
-
-  useEffect(() => {
-    latestComposerInputRef.current = input;
-  }, [input]);
 
   const activeTurnProjection = useActiveTurnProjection({
     turnId: resolveActiveProjectionTurnId({
@@ -440,7 +424,12 @@ export function useChatCore(
       isSubmitting,
     }),
     transportLoading: isSubmitting,
+    locallyReserved: sameConversationScope(activeConversationScope, retainedSubmissionScopeRef.current),
   });
+  const { isMutationAllowed, isInterruptAllowed, requiresRecoveryReview, prepareMutationRequest } = useConversationMutationAvailability(sessionId, runId, activeConversationScope, activeTurnProjection);
+  const prepareHostedMutation = useCallback<NonNullable<PlatformHttpTransportOptions["prepareRequest"]>>(
+    (envelope) => prepareMutationRequest(envelope, () => activeConversationScopeRef.current), [prepareMutationRequest]);
+  const lifecycleClient = useMemo(() => createWebPlatformClient({ prepareRequest: prepareHostedMutation }), [prepareHostedMutation]);
   const isAwaitingTurnAdmission =
     isSubmitting && pendingUserMessage?.scopeKey === runScopeKey;
   const canonicalRunLoading =
@@ -450,8 +439,22 @@ export function useChatCore(
       isSubmitting || isStopping,
     );
 
+  // Resolve the selected model once while drafting. Send joins the
+  // same selection's request or retries a failed lookup through the store.
+  const hasDraft = input.length > 0 && !canonicalRunLoading &&
+    isWorkspaceExecutionAllowed && isModelConfigReady &&
+    Boolean(selectedProviderId && selectedModelId);
+  useEffect(() => {
+    if (!hasDraft || !prepareForChat) return;
+    void prepareForChat().catch(() => {
+      logClientWarning("chat/prepare", "provider-resolution-unavailable", {});
+    });
+  }, [hasDraft, prepareForChat, selectedProviderId, selectedModelId, selectedCredentialId]);
+
   const projectionRefreshTurnRef = useRef<string | null>(null);
-  const startedProjectionTurnId = activeTurnProjection.projection?.startedAt
+  // Terminal status already refreshes the session. Reopening a settled chat
+  // must not also request the entire sidebar for the old start event.
+  const startedProjectionTurnId = !activeTurnProjection.isTerminal && activeTurnProjection.projection?.startedAt
     ? activeTurnProjection.turnId
     : null;
   useEffect(() => {
@@ -515,19 +518,34 @@ export function useChatCore(
 
   const buildChatRequestBody = useCallback(
     (
-      config: ChatExecutionConfiguration,
+      config: ResolvedProviderConfig,
       clientMessageId: string,
       identity: ConversationScope,
       repositoryFields: Pick<ChatRequestBody, "repositoryOwner" | "repositoryName" | "repositoryBranch" | "repositoryBaseUrl">,
-    ): ChatRequestBody => {
-      if (config.strategy === "frozen") return config.request;
-      return parseChatRequestBody({
+      harnessId: ReturnType<typeof resolveRuntimeHarnessId>,
+    ): ChatRequestBody =>
+      parseChatRequestBody({
         sessionId: identity.sessionId,
         runId: identity.runId,
         clientMessageId,
         mode,
         productMode,
-        ...executionRequestFields(config, selectedModelEfforts),
+        harnessId,
+        providerId: config.providerId,
+        modelId: config.modelId,
+        ...(resolveReasoningEffortForRequest(
+          config.providerId,
+          config.modelId,
+          selectedModelEfforts,
+        )
+          ? {
+              reasoningEffort: resolveReasoningEffortForRequest(
+                config.providerId,
+                config.modelId,
+                selectedModelEfforts,
+              ),
+            }
+          : {}),
         identity: {
           workspaceId: identity.workspaceId,
           threadId: identity.threadId,
@@ -538,16 +556,15 @@ export function useChatCore(
             : {}),
         },
         ...repositoryFields,
-      });
-    },
-    [mode, productMode, selectedModelEfforts, sessionId],
+      }),
+    [mode, productMode, selectedModelEfforts],
   );
 
   const pushChatRequestDebugEvent = useCallback(
     (
       message: ChatAppendMessage,
       requestBody: ChatRequestBody,
-      config: ChatExecutionConfiguration,
+      config: ResolvedProviderConfig,
     ) => {
       const text = extractTextContent(message.content);
       pushDebugEvent({
@@ -562,10 +579,12 @@ export function useChatCore(
           imageAttachments:
             message.imageMetadata ??
             toRedactedImageMetadataFromParts(message.content),
-          resolvedConfig: config.strategy === "native" ? {
-            providerId: config.provider.providerId, modelId: config.provider.modelId,
-            credentialId: config.provider.credentialId, source: config.provider.source,
-          } : { source: config.strategy, harnessSelection: requestBody.harnessSelection },
+          resolvedConfig: {
+            providerId: config.providerId,
+            modelId: config.modelId,
+            credentialId: config.credentialId,
+            source: config.source,
+          },
         },
       });
     },
@@ -577,9 +596,9 @@ export function useChatCore(
       message: ChatAppendMessage,
       requestBody: ChatRequestBody,
       attempt: SubmissionAttempt,
+      canDispatch: () => boolean,
     ): Promise<void> => {
-      const controller = new AbortController();
-      attempt.transportAbortController = controller;
+      if (!isMutationAllowed(attempt.scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
       logClientEvent("chat/submit", "dispatching", {
         runId,
         sessionId,
@@ -590,81 +609,35 @@ export function useChatCore(
         providerId: requestBody.providerId,
         modelId: requestBody.modelId,
       });
-      try {
-        const submissionParams = {
-          ...requestBody,
-          messages: [message],
-        };
-        const acknowledgement = await lifecycleClient.submitHostedChat(submissionParams, {
-          signal: controller.signal,
-          beforeSendHostedChatEnvelope: (serializedEnvelope) => {
-            const frozenEnvelope = freezeSubmissionWireBody(attempt, serializedEnvelope);
-            let envelope: unknown;
-            try {
-              envelope = JSON.parse(frozenEnvelope) as unknown;
-            } catch {
-              throw new Error("Frozen chat submission envelope is invalid.");
-            }
-            if (!envelope || typeof envelope !== "object" || Array.isArray(envelope)) {
-              throw new Error("Frozen chat submission envelope is invalid.");
-            }
-            const record = envelope as Record<string, unknown>;
-            const params = record.params;
-            if (
-              record.protocolVersion !== APP_SERVER_PROTOCOL_VERSION ||
-              record.method !== "turn/submit" ||
-              !params || typeof params !== "object" || Array.isArray(params)
-            ) {
-              throw new Error("Frozen chat submission envelope is invalid.");
-            }
-            const body = params as Record<string, unknown>;
-            const identity = body.identity as Record<string, unknown> | undefined;
-            const scope = attempt.scope;
-            if (
-              !scope ||
-              body.sessionId !== attempt.sessionId ||
-              body.runId !== scope.runId ||
-              body.clientMessageId !== attempt.clientMessageId ||
-              identity?.workspaceId !== scope.workspaceId ||
-              identity.threadId !== scope.threadId ||
-              identity.turnId !== scope.turnId ||
-              identity.runAttemptId !== scope.runAttemptId
-            ) {
-              throw new Error("Frozen chat submission envelope does not match its retained reservation.");
-            }
-            attempt.dispatched = true;
-            return frozenEnvelope;
-          },
-          onChatSubmissionResponse: (response) => {
-            observeSubmissionAcknowledgement(attempt, response);
-            if (response.httpStatus >= 200 && response.httpStatus < 300 && attempt.responseTupleMatches) {
-              dispatchRunSummaryRefresh(runId);
-              onServerProjectionAvailable?.();
-            }
-            logClientEvent("chat/submit", "response", {
-              runId,
-              sessionId,
-              scopeKey,
-              clientMessageId: message.id,
-              status: attempt.responseStatus,
-              tupleMatches: attempt.responseTupleMatches,
-            });
-          },
-        });
-        logClientEvent("chat/submit", "returned", {
-          runId,
-          sessionId,
-          scopeKey,
-          clientMessageId: message.id,
-          runtimeStatus: acknowledgement.runtimeStatus,
-        });
-      } finally {
-        if (attempt.transportAbortController === controller) {
-          attempt.transportAbortController = null;
-        }
-      }
+      const acknowledgement = await dispatchHostedConversationSubmission({
+        client: guardHostedConversationSubmission(lifecycleClient, () =>
+          canDispatch() && sameConversationScope(activeConversationScopeRef.current, attempt.scope) && isMutationAllowed(attempt.scope)),
+        attempt,
+        request: { ...requestBody, messages: [message] },
+        onAcknowledgement: (response) => {
+          if (response.httpStatus >= 200 && response.httpStatus < 300 && attempt.responseTupleMatches) {
+            dispatchRunSummaryRefresh(runId);
+            onServerProjectionAvailable?.();
+          }
+          logClientEvent("chat/submit", "response", {
+            runId,
+            sessionId,
+            scopeKey,
+            clientMessageId: message.id,
+            status: attempt.responseStatus,
+            tupleMatches: attempt.responseTupleMatches,
+          });
+        },
+      });
+      logClientEvent("chat/submit", "returned", {
+        runId,
+        sessionId,
+        scopeKey,
+        clientMessageId: message.id,
+        runtimeStatus: acknowledgement.runtimeStatus,
+      });
     },
-    [lifecycleClient, onServerProjectionAvailable, runId, scopeKey, sessionId],
+    [isMutationAllowed, lifecycleClient, onServerProjectionAvailable, runId, scopeKey, sessionId],
   );
 
   const appendWithResolution = useCallback(
@@ -672,6 +645,8 @@ export function useChatCore(
       message: ChatAppendMessage,
       revisionTarget?: string,
     ): Promise<SubmissionOutcome> => {
+      if (!isMutationAllowed()) return { status: "unconfirmed", message: CONVERSATION_RECOVERY_REASON };
+      const recordTurn = beginReplyTiming("web");
       const bootstrapScopeKey = runScopeKey;
       const bootstrapScopeGeneration = runScopeGenerationRef.current;
       const bootstrapMountGeneration = mountGenerationRef.current;
@@ -679,6 +654,12 @@ export function useChatCore(
         mountGenerationRef.current === bootstrapMountGeneration &&
         runScopeGenerationRef.current === bootstrapScopeGeneration &&
         isActiveRunScope(bootstrapScopeKey);
+      // An explicit send belongs to its original saved task while the user
+      // navigates. A run change in the same view still invalidates it.
+      const mayDetach = () => Boolean(workspaceContext && canFinishSubmission?.(workspaceContext, runId) &&
+        runScopeGenerationRef.current === bootstrapScopeGeneration && isActiveRunScope(bootstrapScopeKey));
+      const canDispatch = () => ownsInvocationScope() ||
+        (mountGenerationRef.current !== bootstrapMountGeneration && mayDetach());
       const content = extractTextContent(message.content).trim();
       const hasImages = messageHasImageParts(message);
       if (!isWorkspaceExecutionAllowed) {
@@ -687,7 +668,7 @@ export function useChatCore(
           message: "This conversation's workspace is unavailable for new work.",
         };
       }
-      if (!content && !hasImages) {
+      if ((!content && !hasImages) || status !== "ready") {
         return {
           status: "unconfirmed",
           message:
@@ -716,6 +697,7 @@ export function useChatCore(
             repositoryBaseUrl: workspaceContext.repository.repoUrl,
           }
         : {};
+      const harnessId = resolveRuntimeHarnessId(sessionId);
       const intentFingerprint = JSON.stringify({
         sessionId,
         content: message.content,
@@ -732,7 +714,7 @@ export function useChatCore(
             selectedModelId ?? "",
             selectedModelEfforts,
           ) ?? null,
-        harnessSelection: harnessBinding.selectionReceipt?.sessionId === sessionId ? harnessBinding.selectionReceipt : null,
+        harnessId,
         repository: repositoryFields,
       });
       const activeAttempt = activeSubmissionAttemptRef.current;
@@ -752,9 +734,20 @@ export function useChatCore(
         attempt: null,
       };
       let submittedMessage: (ChatAppendMessage & { id: string }) | null = null;
+      const settlePresentedReservation = (reserved: ConversationScope | null) => {
+        // A blocked unchanged retry still owns this actual reserved reader.
+        // Keep it mounted so a failed dispatch cannot erase known recovery.
+        const retained = reserved && requiresRecoveryReview(reserved) ? reserved : null;
+        retainedSubmissionScopeRef.current = retained;
+        setConversationScope(retained);
+        activeConversationScopeRef.current = retained;
+        activeScopeKeyRef.current = retained ? conversationScopeKey(retained) : bootstrapScopeKey;
+        setPendingUserMessage(null);
+        setOptimisticUserMessageId(null);
+      };
 
       try {
-        const outcome = await submitConversationMessage<ChatExecutionConfiguration>({
+        const outcome = await submitConversationMessage<ResolvedProviderConfig>({
           sessionId,
           runId,
           runScopeGeneration: bootstrapScopeGeneration,
@@ -762,17 +755,20 @@ export function useChatCore(
           intentKey,
           intentFingerprint,
           lifecycleClient,
-          resolveProviderConfig: async (): Promise<ChatExecutionConfiguration | null> => {
-            const frozen = readFrozenChatRequest(submissionBinding.attempt);
-            if (frozen) return { strategy: "frozen", request: frozen };
-            const harnessSelection = await readHarnessSelection();
-            if (!ownsInvocationScope()) return null;
-            if (harnessSelection?.selection) return { strategy: "delegated", harnessSelection };
-            if (status !== "ready") throw new Error("Native model settings are not ready. Check the selected provider and try again.");
-            const provider = await resolveProviderConfigFromApi(bootstrapScopeKey);
-            return provider ? { strategy: "native", provider, harnessSelection } : null;
+          resolveProviderConfig: async () => {
+            const config = await resolveProviderConfigFromApi(bootstrapScopeKey);
+            if (!config) {
+              logClientWarning("chat/submit", "aborted", {
+                runId,
+                sessionId,
+                scopeKey: bootstrapScopeKey,
+                reason: "provider-resolution-unavailable",
+              });
+            }
+            return config;
           },
           onAttemptAcquired: (attempt) => {
+            canDetach.current = mayDetach;
             submissionBinding.attempt = attempt;
             submittedMessage = ensureClientMessageId({
               ...message,
@@ -784,11 +780,11 @@ export function useChatCore(
             setScopeRecoveryError(null);
             setIsSubmitting(true);
             setIsStopping(false);
-            // The previous scope may already be terminal. Clear it before admission
-            // so a lagging serverTurnId cannot make a fresh submission look settled.
-            setConversationScope(null);
-            activeConversationScopeRef.current = null;
-            activeScopeKeyRef.current = bootstrapScopeKey;
+            // A fresh intent clears an older terminal scope. An unchanged retry
+            // keeps its exact reserved reader, including known recovery, mounted.
+            setConversationScope(attempt.scope);
+            activeConversationScopeRef.current = attempt.scope;
+            activeScopeKeyRef.current = attempt.scope ? conversationScopeKey(attempt.scope) : bootstrapScopeKey;
             preAdmissionStopKeyRef.current = null;
             stopRequestedRef.current = false;
             setPendingUserMessage({
@@ -816,6 +812,7 @@ export function useChatCore(
           },
           reserveScope: async (attempt) => {
             try {
+              if (!isMutationAllowed(attempt.scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
               return await bootstrapConversationScope(
                 sessionId,
                 attempt.originalRunId,
@@ -836,11 +833,14 @@ export function useChatCore(
             }
           },
           onReserved: (scope) => {
-            if (!ownsInvocationScope() || !submittedMessage) return false;
+            if (!isMutationAllowed(scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
+            if (!canDispatch() || !submittedMessage) return false;
             retainedSubmissionScopeRef.current = scope;
             const requestScopeKey = conversationScopeKey(scope);
             activeScopeKeyRef.current = requestScopeKey;
             activeConversationScopeRef.current = scope;
+            if (!ownsInvocationScope()) return true;
+            recordTurn(scope.turnId);
             setConversationScope(scope);
             setError((current) =>
               isTurnScopeRecoveryError(current) ? null : current,
@@ -855,7 +855,7 @@ export function useChatCore(
           isStopPending: () =>
             stopRequestedRef.current &&
             preAdmissionStopKeyRef.current === bootstrapScopeKey,
-          isInvocationActive: ownsInvocationScope,
+          isInvocationActive: canDispatch,
           onInactiveScopeAfterProviderResolution: () => {
             logClientWarning("chat/submit", "aborted", {
               runId,
@@ -865,6 +865,7 @@ export function useChatCore(
             });
           },
           dispatch: async ({ config, scope, clientMessageId, attempt }) => {
+            if (!isMutationAllowed(scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
             const dispatchedMessage = ensureClientMessageId({
               ...message,
               id: clientMessageId,
@@ -874,25 +875,27 @@ export function useChatCore(
               clientMessageId,
               scope,
               repositoryFields,
+              harnessId,
             );
             logClientEvent("chat/submit", "provider-resolved", {
               runId,
               sessionId,
               scopeKey: conversationScopeKey(scope),
               clientMessageId,
-              providerId: requestBody.providerId,
-              modelId: requestBody.modelId,
-              source: config.strategy,
+              providerId: config.providerId,
+              modelId: config.modelId,
+              source: config.source,
             });
             pushChatRequestDebugEvent(dispatchedMessage, requestBody, config);
             dispatchRunSummaryRefresh(runId);
-            await submitResolvedMessage(dispatchedMessage, requestBody, attempt);
+            await submitResolvedMessage(dispatchedMessage, requestBody, attempt, canDispatch);
           },
           interruptAcceptedTurn: async (attempt, scope) => {
             const ownsSubmissionAttempt = () =>
               activeSubmissionAttemptRef.current?.token === attempt.token &&
               ownsInvocationScope();
             try {
+              if (!isMutationAllowed(scope)) throw new Error(CONVERSATION_RECOVERY_REASON);
               await interruptAndAwaitTerminal(
                 lifecycleClient,
                 scope,
@@ -925,6 +928,7 @@ export function useChatCore(
           },
           interruptUnconfirmedTurn: async (attempt, scope) => {
             try {
+              if (!isMutationAllowed(scope)) return false;
               await interruptAndAwaitTerminal(
                 lifecycleClient,
                 scope,
@@ -952,19 +956,14 @@ export function useChatCore(
               return false;
             }
           },
-          onReservationCancelled: (attempt) => {
+          onReservationCancelled: (attempt, reserved) => {
             if (
               activeSubmissionAttemptRef.current?.token !== attempt.token ||
               !ownsInvocationScope()
             ) {
               return;
             }
-            retainedSubmissionScopeRef.current = null;
-            setConversationScope(null);
-            activeConversationScopeRef.current = null;
-            activeScopeKeyRef.current = bootstrapScopeKey;
-            setPendingUserMessage(null);
-            setOptimisticUserMessageId(null);
+            settlePresentedReservation(reserved);
           },
         });
 
@@ -981,13 +980,8 @@ export function useChatCore(
             outcome.admission === "unconfirmed")
         ) {
           if (ownsSettledAttempt) {
-            retainedSubmissionScopeRef.current = null;
-            setConversationScope(null);
-            activeConversationScopeRef.current = null;
-            activeScopeKeyRef.current = bootstrapScopeKey;
+            settlePresentedReservation(settledAttempt.scope);
             if (outcome.status === "unconfirmed") setError(outcome.message);
-            setPendingUserMessage(null);
-            setOptimisticUserMessageId(null);
           }
         }
         return outcome;
@@ -998,6 +992,7 @@ export function useChatCore(
           activeSubmissionAttemptRef.current?.token === settledAttempt.token;
         if (ownsSettlement) {
           activeSubmissionAttemptRef.current = null;
+          canDetach.current = null;
         }
         if (ownsSettlement && settledAttempt !== null && ownsInvocationScope()) {
           setIsSubmitting(false);
@@ -1012,9 +1007,10 @@ export function useChatCore(
     },
     [
       buildChatRequestBody,
-      readHarnessSelection,
-      harnessBinding.selectionReceipt,
+      canFinishSubmission,
       isWorkspaceExecutionAllowed,
+      isMutationAllowed,
+      requiresRecoveryReview,
       isActiveRunScope,
       lifecycleClient,
       mode,
@@ -1060,7 +1056,6 @@ export function useChatCore(
       selectedProviderId,
       selectedModelId,
       selectedModelEfforts,
-      readHarnessSelection,
       lifecycleClient,
       scopeRef: activeConversationScopeRef,
       runScopeRef: activeRunScopeKeyRef,
@@ -1071,6 +1066,7 @@ export function useChatCore(
       inputVersionRef: composerInputVersionRef,
       setError,
       commitScope: commitConversationScope,
+      isMutationAllowed,
     });
   const submitFollowUp = useCallback((text: string, attachments: ChatSubmitAttachments | undefined, delivery: "queue" | "steer") => {
     if (!isWorkspaceExecutionAllowed) {
@@ -1213,6 +1209,10 @@ export function useChatCore(
       attachments?: ChatSubmitAttachments,
     ): Promise<boolean> => {
       e?.preventDefault();
+      if (!isMutationAllowed()) {
+        setError(CONVERSATION_RECOVERY_REASON);
+        return false;
+      }
       if (!isWorkspaceExecutionAllowed) {
         setError("This conversation's workspace is unavailable for new work.");
         return false;
@@ -1251,6 +1251,7 @@ export function useChatCore(
       input,
       canonicalRunLoading,
       isModelConfigReady,
+      isMutationAllowed,
       isWorkspaceExecutionAllowed,
       isStopping,
       isSubmitting,
@@ -1263,6 +1264,10 @@ export function useChatCore(
   );
 
   const stop = useCallback(() => {
+    if (!isInterruptAllowed(activeConversationScopeRef.current)) {
+      setError(CONVERSATION_RECOVERY_REASON);
+      return;
+    }
     if (stopRequestedRef.current) {
       return;
     }
@@ -1298,9 +1303,11 @@ export function useChatCore(
           // absent after transport cancellation.
           if (stopOwnsInvocation()) abortSubmissionTransport();
         } else if (requestScope) {
+          if (!isInterruptAllowed(requestScope)) throw new Error("The selected task changed before Stop.");
           await interruptAndAwaitTerminal(lifecycleClient, requestScope, () => {
             if (stopOwnsInvocation()) abortSubmissionTransport();
           });
+          if (stopOwnsInvocation()) activeTurnProjection.retryContinuation();
         } else {
           preAdmissionStopKeyRef.current = runScopeKey;
           if (stopOwnsInvocation()) abortSubmissionTransport();
@@ -1327,6 +1334,8 @@ export function useChatCore(
 
     void cancelRun();
   }, [
+    isInterruptAllowed,
+    activeTurnProjection.retryContinuation,
     isActiveRunInvocation,
     lifecycleClient,
     runId,
@@ -1351,6 +1360,7 @@ export function useChatCore(
   );
 
   return {
+    prepareHostedMutation,
     optimisticUserMessage,
     optimisticUserMessageId,
     input,
@@ -1374,26 +1384,6 @@ export function useChatCore(
     reviseTurn,
     resumeInterruptedTurn,
     applyStartedQueueReceipt,
-  };
-}
-
-export function buildChatAppendMessage(
-  text: string,
-  imageAttachments: ChatImageAttachment[],
-): ChatAppendMessage {
-  if (imageAttachments.length === 0) {
-    return { role: "user", content: text };
-  }
-  return {
-    role: "user",
-    content: [
-      {
-        type: "text",
-        text: text || "Analyze the attached image(s).",
-      },
-      ...toImageParts(imageAttachments),
-    ],
-    imageMetadata: toRedactedImageMetadata(imageAttachments),
   };
 }
 

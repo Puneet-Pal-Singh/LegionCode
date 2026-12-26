@@ -1,8 +1,12 @@
 import type { AppServerRequest, AppServerTransport } from "./app-server-client.js";
+import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES } from "@repo/platform-protocol";
 import {
   AppServerErrorSchema,
   AppServerFailureResponseSchema,
   AppServerResponseSchema,
+  LOCAL_APP_SERVER_IMAGE_REQUEST_HEADER,
+  isLocalAppServerImageRequest,
+  assertLocalAppServerRequestBudget,
 } from "@legioncode/app-server/protocol";
 
 export type AppServerHttpTransportOptions = {
@@ -19,6 +23,8 @@ export type AppServerHttpTransportOptions = {
   requestHeaders?: (
     envelope: AppServerRequest,
   ) => Record<string, string> | Promise<Record<string, string>>;
+  /** Capture request ownership before preparation and validate it just before dispatch. */
+  prepareRequest?: (envelope: AppServerRequest) => (() => void) | undefined;
   /** Allows only schema-valid conflict receipts at HTTP 409 for thread input commands. */
   acceptThreadInputConflict?: boolean;
 };
@@ -28,7 +34,6 @@ export type AppServerHttpResponseMetadata = {
   headers: Headers;
 };
 
-const MAX_RESPONSE_BYTES = 1_048_576;
 
 export class AppServerTransportError extends Error {
   constructor(
@@ -50,23 +55,40 @@ export function createAppServerHttpTransport(
   const baseUrl = normalizeBaseUrl(options.baseUrl);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
 
-  const requestWithMetadata = async (
+  const performRequest = async (
       envelope: AppServerRequest,
-      serializedEnvelope?: string,
-      onResponse?: (metadata: AppServerHttpResponseMetadata) => void,
-      beforeSend?: (serializedEnvelope: string) => string,
+      {
+        serializedEnvelope,
+        onResponse,
+        beforeSend,
+        signal,
+      }: {
+        serializedEnvelope?: string;
+        onResponse?: (metadata: AppServerHttpResponseMetadata) => void;
+        beforeSend?: (serializedEnvelope: string) => string;
+        signal?: AbortSignal;
+      } = {},
     ): Promise<{ payload: unknown; metadata: AppServerHttpResponseMetadata }> => {
       const controller = new AbortController();
       let timedOut = false;
       const abort = () => controller.abort();
       options.signal?.addEventListener("abort", abort, { once: true });
-      if (options.signal?.aborted) controller.abort();
+      signal?.addEventListener("abort", abort, { once: true });
+      if (options.signal?.aborted || signal?.aborted) controller.abort();
+      // A cold agent can require a sandbox boot and a verified runtime download.
+      const agentRequest = envelope.method === "harness/models" || envelope.method === "harness/generate";
+      const action = envelope.method === "workspace/configuration/update" && envelope.params.patch.environmentChange?.action;
+      const building = action === "build" || action === "setup";
+      const inspection = envelope.method === "checkout/inspect" ? envelope.params.operation : undefined;
+      // Opening a pinned preview can clone and verify multiple repositories.
+      const inspecting = inspection?.kind === "changes" || (inspection?.kind === "desktop" && inspection.action === "open");
       const timeout = options.timeoutMs === null ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, options.timeoutMs ?? 5_000);
+      }, options.timeoutMs ?? (building ? 900_000 : agentRequest || inspecting ? 300_000 : inspection ? 20_000 : 5_000));
 
       try {
+        const assertPreparedRequest = options.prepareRequest?.(envelope);
         const suppliedHeaders = await options.requestHeaders?.(envelope);
         const headers = new Headers();
         for (const [name, value] of Object.entries(suppliedHeaders ?? {})) {
@@ -74,11 +96,21 @@ export function createAppServerHttpTransport(
           if (normalizedName === "accept" || normalizedName === "content-type" || normalizedName === "authorization") continue;
           headers.set(name, value);
         }
+        if (envelope.method === "harness/generate" || envelope.method === "turn/userInput") headers.set("X-LegionCode-AppServer-Method", envelope.method);
         headers.set("Accept", "application/json");
         headers.set("Content-Type", "application/json");
         if (options.credential) headers.set("Authorization", `Bearer ${options.credential}`);
         const candidateBody = serializedEnvelope ?? JSON.stringify(envelope);
+        assertPreparedRequest?.();
         const body = beforeSend ? beforeSend(candidateBody) : candidateBody;
+        // This private local opt-in is never added to hosted Web requests.
+        if (options.credential && ["127.0.0.1", "localhost", "[::1]"].includes(new URL(baseUrl).hostname)) {
+          assertLocalAppServerRequestBudget(envelope, body);
+          headers.delete(LOCAL_APP_SERVER_IMAGE_REQUEST_HEADER);
+          if (isLocalAppServerImageRequest(envelope)) {
+            headers.set(LOCAL_APP_SERVER_IMAGE_REQUEST_HEADER, "1");
+          }
+        }
         const response = await fetchImpl(`${baseUrl}/app-server/request`, {
           method: "POST",
           headers,
@@ -91,7 +123,7 @@ export function createAppServerHttpTransport(
         onResponse?.(responseMetadata);
         const result = await readBoundedJson(
           response,
-          options.maxResponseBytes === undefined ? MAX_RESPONSE_BYTES : options.maxResponseBytes,
+          options.maxResponseBytes === undefined ? APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES : options.maxResponseBytes,
           options.responsePreviewLimit ?? 120,
         );
         if (result === undefined) {
@@ -167,26 +199,29 @@ export function createAppServerHttpTransport(
         if (timedOut) {
           throw new AppServerTransportError("timeout", "App Server request timed out");
         }
-        if (options.signal?.aborted) {
+        if (options.signal?.aborted || signal?.aborted) {
           throw new AppServerTransportError("aborted", "App Server request was aborted");
         }
         throw new AppServerTransportError("transport", "App Server is unreachable", undefined, undefined, error);
       } finally {
         if (timeout !== null) clearTimeout(timeout);
         options.signal?.removeEventListener("abort", abort);
+        signal?.removeEventListener("abort", abort);
       }
     };
 
   return {
-    request: async (envelope: AppServerRequest): Promise<unknown> =>
-      (await requestWithMetadata(envelope)).payload,
-    requestWithMetadata,
+    request: async (envelope, _serializedEnvelope, signal): Promise<unknown> =>
+      (await performRequest(envelope, { signal })).payload,
+    requestWithMetadata: (envelope, serializedEnvelope, onResponse, beforeSend) =>
+      performRequest(envelope, { serializedEnvelope, onResponse, beforeSend }),
   };
 }
 
 function isHostedLifecycleMethod(method: AppServerRequest["method"]): boolean {
-  return method === "turn/interrupt" || method === "turn/lifecycleEvents" || method === "turn/diff" ||
-    method === "turn/approval" || method === "turn/compact";
+  return method === "turn/interrupt" || method === "turn/lifecycleEvents" ||
+    method === "turn/lifecycleEventChunk" || method === "turn/diff" ||
+    method === "turn/approval" || method === "turn/permissions" || method === "turn/compact";
 }
 
 function isThreadInputMethod(method: AppServerRequest["method"]): boolean {

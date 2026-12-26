@@ -1,4 +1,3 @@
-import { TurnDiffPayloadSchema, type TurnDiffPayload } from "@repo/platform-protocol";
 import type {
   EditArtifactChangedFile,
   EditArtifactPatchObjectMetadata,
@@ -107,30 +106,6 @@ export class EditArtifactCaptureService {
     });
   }
 
-  /** The kernel already captured both immutable trees and their canonical diff.
-   * Reuse the existing artifact writer/readback; never recapture live Git here. */
-  async persistCanonicalTurnDiff(input: CaptureAfterRunInput & { readonly diff: TurnDiffPayload }): Promise<EditArtifactRecord> {
-    const diff = TurnDiffPayloadSchema.parse(input.diff);
-    if (diff.turnId !== input.turnId || diff.startSnapshot.turnId !== input.turnId) throw new Error("Canonical artifact turn identity differs");
-    return withArtifactRepository(this.env, async (repository) => {
-      const existing = await repository.getLatestReviewArtifact({ runId: input.runId, userId: input.userId,
-        sessionId: input.sessionId, identity: { workspaceId: input.workspaceId, threadId: input.threadId, turnId: input.turnId, runAttemptId: input.runAttemptId } });
-      if (existing) {
-        const prior = await createEditArtifactStorageBackend(this.env).readPatch({ artifact: existing });
-        if (prior !== diff.patch) throw new Error("Canonical turn artifact content is immutable");
-        return existing;
-      }
-      const artifactId = await this.persistCapturedArtifact(repository, input,
-        diff.files.map((file) => ({ path: file.path, status: file.status, additions: file.additions, deletions: file.deletions, isStaged: false })),
-        { patch: diff.patch, branch: null, baseCommitSha: diff.startSnapshot.headSha });
-      const artifact = await repository.getArtifactById(artifactId, input.userId);
-      if (!artifact || artifact.status !== "stored") throw new Error("Canonical artifact metadata was not durably finalized");
-      const stored = await createEditArtifactStorageBackend(this.env).readPatch({ artifact });
-      if (stored === null || stored !== diff.patch || await sha256Hex(stored) !== await sha256Hex(diff.patch)) throw new Error("Canonical artifact readback differs from captured immutable diff");
-      return artifact;
-    });
-  }
-
   private createGitClient(
     input: CaptureAfterRunInput,
   ): SecureGitArtifactClient {
@@ -143,29 +118,12 @@ export class EditArtifactCaptureService {
     );
   }
 
-  async captureBaseline(input: {
-    sessionId: string;
-    runId: string;
-    workspaceScope: SecureExecutionWorkspaceScope;
-    executionSession: SecureExecutionSessionPort;
-  }): Promise<string> {
-    return await new SecureGitArtifactClient(
-      this.env,
-      input.sessionId,
-      input.runId,
-      input.workspaceScope,
-      input.executionSession,
-    )
-      .captureWorktreeSnapshot()
-      .then(({ treeSha }) => treeSha);
-  }
-
   private async persistCapturedArtifact(
     repository: ArtifactRepository,
     input: CaptureAfterRunInput,
     changedFiles: EditArtifactChangedFile[],
     capturedPatch: CapturedPatchPayload,
-  ): Promise<string> {
+  ): Promise<void> {
     const metadata = this.buildCaptureArtifactMetadata(input);
     const artifact = await this.createAndRecordPendingArtifact(
       repository,
@@ -182,7 +140,6 @@ export class EditArtifactCaptureService {
       artifact,
       metadata,
     );
-    return metadata.artifactId;
   }
 
   private buildCaptureArtifactMetadata(
@@ -476,12 +433,6 @@ export class EditArtifactCaptureService {
 }
 
 interface EditArtifactCapturePort {
-  captureBaseline(input: {
-    sessionId: string;
-    runId: string;
-    workspaceScope: SecureExecutionWorkspaceScope;
-    executionSession: SecureExecutionSessionPort;
-  }): Promise<string>;
   captureAfterRunMutation(input: CaptureAfterRunInput): Promise<void>;
 }
 
@@ -491,7 +442,7 @@ interface EditArtifactMessageContext {
 }
 
 interface EditArtifactCoordinator {
-  prepare(): Promise<void>;
+  setBaseline(treeId: string): void;
   handleEvent(event: RunEvent): void;
   setMessageContext(context: EditArtifactMessageContext): void;
   waitForPendingCapture(): Promise<void>;
@@ -524,21 +475,8 @@ export class EditArtifactRunCaptureCoordinator implements EditArtifactCoordinato
     },
   ) {}
 
-  async prepare(): Promise<void> {
-    try {
-      this.baselineTree = await this.service.captureBaseline({
-        sessionId: this.context.sessionId,
-        runId: this.context.runId,
-        workspaceScope: this.context.workspaceScope,
-        executionSession: this.context.executionSession,
-      });
-    } catch (error) {
-      this.baselineTree = undefined;
-      console.warn("[edit-artifacts/baseline] capture unavailable", {
-        runId: this.context.runId,
-        error,
-      });
-    }
+  setBaseline(treeId: string): void {
+    this.baselineTree = treeId;
   }
 
   handleEvent(event: RunEvent): void {
@@ -647,7 +585,7 @@ export function createEditArtifactCoordinator(input: {
 }
 
 class NoopEditArtifactCoordinator implements EditArtifactCoordinator {
-  async prepare(): Promise<void> {
+  setBaseline(): void {
     return;
   }
 

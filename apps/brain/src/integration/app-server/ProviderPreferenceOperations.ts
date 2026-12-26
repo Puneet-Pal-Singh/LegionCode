@@ -1,6 +1,6 @@
 import type { BYOKPreferencesUpdateRequest } from "@repo/shared-types";
 import { resolveBrainProviderProductPolicy } from "../../lib/provider-product-policy";
-import { loadConnectedCredentials } from "./ProviderCredentialOperations";
+import { projectConnectedCredentials } from "./ProviderCredentialOperations";
 import { fetchRuntimeCatalog } from "./ProviderRuntimeProxy";
 import { z } from "zod";
 import {
@@ -12,6 +12,7 @@ import {
   ProviderIdSchema,
   type BYOKCredential,
   type BYOKPreference,
+  type BYOKPreferences,
   type ProviderProductPolicy,
   type BYOKResolution,
   type BYOKResolveRequest,
@@ -31,6 +32,7 @@ import {
   proxyByokOperation,
   readProxyResponseJson,
   fetchRuntimePreferences,
+  fetchRuntimeConnections,
   buildRuntimeModelsPath,
 } from "./ProviderRuntimeProxy";
 import { buildVirtualCredentialId } from "./ProviderCredentialOperations";
@@ -146,6 +148,14 @@ export async function loadWorkspacePreference(
   policy: ProviderProductPolicy,
 ): Promise<BYOKPreference> {
   const runtime = await fetchRuntimePreferences(req, env, scope, correlationId);
+  return projectWorkspacePreference(runtime, scope, policy);
+}
+
+function projectWorkspacePreference(
+  runtime: BYOKPreferences,
+  scope: AuthorizedProviderScope,
+  policy: ProviderProductPolicy,
+): BYOKPreference {
   const canUseDefaultProvider =
     runtime.defaultProviderId === undefined ||
     canUseProviderAtRuntime(policy, runtime.defaultProviderId);
@@ -157,12 +167,9 @@ export async function loadWorkspacePreference(
     userId: scope.userId,
     workspaceId: scope.workspaceId,
     defaultProviderId,
-    defaultCredentialId:
-      defaultProviderId === AXIS_PROVIDER_ID
-        ? buildVirtualCredentialId(AXIS_PROVIDER_ID)
-        : defaultProviderId
-          ? runtime.defaultCredentialId
-          : undefined,
+    defaultCredentialId: defaultProviderId
+      ? buildVirtualCredentialId(defaultProviderId)
+      : undefined,
     defaultModelId: defaultProviderId ? runtime.defaultModelId : undefined,
     visibleModelIds: runtime.visibleModelIds ?? {},
     updatedAt: runtime.updatedAt,
@@ -472,27 +479,6 @@ export async function updateProviderPreferences(
   if (patch.defaultModelId) {
     runtimePatch.defaultModelId = patch.defaultModelId;
   }
-  if (patch.defaultCredentialId) {
-    const current = await fetchRuntimePreferences(
-      req,
-      env,
-      scope,
-      correlationId,
-    );
-    const providerId = patch.defaultProviderId ?? current.defaultProviderId;
-    if (providerId === AXIS_PROVIDER_ID) {
-      if (
-        patch.defaultCredentialId !== buildVirtualCredentialId(AXIS_PROVIDER_ID)
-      )
-        throw new ValidationError(
-          "Platform credential identity does not match",
-          "INVALID_PROVIDER_SELECTION",
-          correlationId,
-        );
-    } else {
-      runtimePatch.defaultCredentialId = patch.defaultCredentialId;
-    }
-  }
 
   // Add visibleModelIds to patch if provided
   const runtimePatchWithVisibility: typeof runtimePatch & {
@@ -504,7 +490,6 @@ export async function updateProviderPreferences(
 
   let runtimePreference: {
     defaultProviderId?: string;
-    defaultCredentialId?: string;
     defaultModelId?: string;
     visibleModelIds?: Record<string, string[]>;
     updatedAt: string;
@@ -540,10 +525,9 @@ export async function updateProviderPreferences(
     userId: scope.userId,
     workspaceId: scope.workspaceId,
     defaultProviderId: runtimePreference.defaultProviderId,
-    defaultCredentialId:
-      runtimePreference.defaultProviderId === AXIS_PROVIDER_ID
-        ? buildVirtualCredentialId(AXIS_PROVIDER_ID)
-        : runtimePreference.defaultCredentialId,
+    defaultCredentialId: runtimePreference.defaultProviderId
+      ? buildVirtualCredentialId(runtimePreference.defaultProviderId)
+      : undefined,
     defaultModelId: runtimePreference.defaultModelId,
     visibleModelIds: runtimePreference.visibleModelIds ?? {},
     updatedAt: runtimePreference.updatedAt,
@@ -559,21 +543,19 @@ export async function resolveProviderPreferences(
   request: BYOKResolveRequest,
 ) {
   const policy = resolveBrainProviderProductPolicy(env);
-  const credentials = await loadConnectedCredentials(
-    req,
-    env,
+  // Labels and model selection must use the same workspace preferences.
+  const [runtime, preferences, catalog] = await Promise.all([
+    fetchRuntimeConnections(req, env, scope, correlationId),
+    fetchRuntimePreferences(req, env, scope, correlationId),
+    fetchRuntimeCatalog(req, env, scope, correlationId),
+  ]);
+  const credentials = projectConnectedCredentials(
+    runtime.connections,
+    { credentialLabels: preferences.credentialLabels ?? {} },
     scope,
-    correlationId,
     policy,
   );
-  const preference = await loadWorkspacePreference(
-    req,
-    env,
-    scope,
-    correlationId,
-    policy,
-  );
-  const catalog = await fetchRuntimeCatalog(req, env, scope, correlationId);
+  const preference = projectWorkspacePreference(preferences, scope, policy);
 
   const resolution = resolveSelection(
     request,

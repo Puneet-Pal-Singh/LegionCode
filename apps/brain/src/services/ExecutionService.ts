@@ -1,5 +1,6 @@
+import type { PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import { Env } from "../types/ai";
-import { decryptToken, GitHubAPIClient } from "@legioncode/github-bridge";
+import { decryptToken, GitHubAPIClient, PullRequestStateError, runPullRequestAction } from "@legioncode/github-bridge";
 import {
   sanitizeLogPayload,
   sanitizeUnknownError,
@@ -31,6 +32,11 @@ import {
   type SecureExecutionStatus,
 } from "./secure-execution/SecureExecutionContract";
 import { SecureRuntimeFailureMapper } from "./secure-execution/SecureRuntimeFailureMapper";
+import {
+  NativeExecutionLifetime,
+  observeExecutionWithTimeout,
+  type NativeExecutionOperation,
+} from "./secure-execution/NativeExecutionLifetime";
 import type { SecureExecutionWorkspaceScope } from "../runtime/RuntimeWorkspaceScope";
 import {
   SecureExecutionSessionClient,
@@ -59,6 +65,12 @@ interface LegacyExecutionResult {
   truncated?: boolean;
 }
 
+interface ExecutionOptions {
+  onOutput?: (chunk: { message: string; source?: "stdout" | "stderr"; timestamp?: number }) => Promise<void> | void;
+  scope?: SecureExecutionWorkspaceScope;
+  signal?: AbortSignal;
+}
+
 const secureRuntimeFailureMapper = new SecureRuntimeFailureMapper();
 
 interface GitHubAuthState {
@@ -77,6 +89,7 @@ interface GitHubAuthState {
 export class ExecutionService {
   private readonly workspaceScope: SecureExecutionWorkspaceScope;
   private readonly executionSession: SecureExecutionSessionPort;
+  private readonly nativeExecutionLifetime = new NativeExecutionLifetime();
 
   constructor(
     private env: Env,
@@ -89,26 +102,43 @@ export class ExecutionService {
     if (!workspaceScope) {
       throw new Error("workspaceScope is required for secure execution");
     }
-    this.workspaceScope = workspaceScope;
+    this.workspaceScope = Object.freeze({ ...workspaceScope });
     this.executionSession =
       executionSession ??
       new SecureExecutionSessionClient(env, sessionId, runId, workspaceScope);
   }
 
-  async execute(
-    plugin: string,
-    action: string,
-    payload: Record<string, unknown>,
-    options?: {
-      onOutput?: (chunk: {
-        message: string;
-        source?: "stdout" | "stderr";
-        timestamp?: number;
-      }) => Promise<void> | void;
-      scope?: SecureExecutionWorkspaceScope;
-      signal?: AbortSignal;
-    },
-  ) {
+  execute(
+    plugin: string, action: string, payload: Record<string, unknown>, options?: ExecutionOptions,
+  ): Promise<LegacyExecutionResult> {
+    // Retain the original public operation before auth, session acquisition or
+    // any dispatch can await. Observer completion never retires this evidence.
+    const operation = this.nativeExecutionLifetime.registerOperation();
+    if (!operation) return Promise.reject(new Error("Native execution dispatch is closed"));
+    const capturedOptions = options ? {
+      ...options, scope: options.scope ? Object.freeze({ ...options.scope }) : undefined,
+    } : undefined;
+    return this.nativeExecutionLifetime.retainOriginal(operation, () =>
+      this.executeOwned(plugin, action, payload, capturedOptions, operation));
+  }
+
+  /** Private setup uses the same stored Git auth owner, before any model work.
+   * Acquisition is already complete; this cannot recursively enter create(). */
+  async bootstrapNativeCheckout(): Promise<void> {
+    if (!this.executionSession.bootstrapNativeCheckout) throw new Error("NATIVE_BOOTSTRAP_OWNER_REQUIRED");
+    const payload = await this.prepareExecutionPayload("git", "git_clone", {});
+    await this.executionSession.bootstrapNativeCheckout(typeof payload.token === "string" ? payload.token : undefined);
+  }
+
+  async awaitQuiescence(input: { readonly turnId: string; readonly timeoutMs: number }): Promise<boolean> {
+    if (input.turnId !== this.workspaceScope.turnId) return false;
+    return await this.nativeExecutionLifetime.awaitQuiescence(input.timeoutMs);
+  }
+
+  private async executeOwned(
+    plugin: string, action: string, payload: Record<string, unknown>,
+    options: ExecutionOptions | undefined, operation: NativeExecutionOperation,
+  ): Promise<LegacyExecutionResult> {
     const scope = options?.scope ?? this.workspaceScope;
     if (!scope) {
       throw new SecureExecutionContractViolationError(
@@ -143,7 +173,10 @@ export class ExecutionService {
       );
 
       if (plugin === "git" && executionAction === "git_create_pull_request") {
-        return await this.executeGitCreatePullRequest(payload, scope);
+        this.nativeExecutionLifetime.assertDispatchAllowed(operation);
+        const result = await this.executeGitCreatePullRequest(payload, scope);
+        operation.receivedResult = true;
+        return result;
       }
 
       const secureExecution = await this.executeSecureTask(
@@ -152,6 +185,7 @@ export class ExecutionService {
         payload,
         options,
         scope,
+        operation,
       );
       logExecutionFailure(
         this.runId,
@@ -259,7 +293,7 @@ export class ExecutionService {
   ): Promise<GitHubAuthState | null> {
     try {
       const session = await getUserSessionByUserId(this.env, userId);
-      if (!session) {
+      if (!session?.encryptedToken) {
         console.log(
           formatDiagnosticLogLine("execution/github-auth", "session-missing", {
             runId: this.runId,
@@ -368,20 +402,17 @@ export class ExecutionService {
     plugin: string,
     action: string,
     payload: Record<string, unknown>,
-    options:
-      | {
-          onOutput?: (chunk: {
-            message: string;
-            source?: "stdout" | "stderr";
-            timestamp?: number;
-          }) => Promise<void> | void;
-          signal?: AbortSignal;
-        }
-      | undefined,
+    options: ExecutionOptions | undefined,
     scope: SecureExecutionWorkspaceScope | undefined,
+    operation: NativeExecutionOperation,
   ): Promise<SecureExecutionTaskResult> {
     const timeoutMs = resolveExecutionTimeoutMs(plugin, action);
     const executionSession = await this.getExecutionSession(scope);
+    const marked = executionSession.lease.executionDomainDigest !== undefined;
+    const internalSecret = marked ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
+    if (marked && !internalSecret) {
+      throw new Error("Internal runtime authentication is required for marked execution");
+    }
     const taskId = createExecutionTaskId(plugin, action);
     const startedAt = Date.now();
     console.log(
@@ -396,14 +427,18 @@ export class ExecutionService {
       }),
     );
     try {
-      const request = fetchWithTimeout(
-        this.env.SECURE_API,
+      // Acquisition/auth may have crossed the final drain seal. Recheck at
+      // the actual creator boundary, with no await before the original fetch.
+      this.nativeExecutionLifetime.assertDispatchAllowed(operation);
+      const original = this.env.SECURE_API.fetch(
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
         {
           method: "POST",
+          ...(marked ? { redirect: "error" as const } : {}),
           headers: {
             Authorization: `Bearer ${executionSession.token}`,
             "Content-Type": "application/json",
+            ...(internalSecret ? { "X-Internal-Runtime-Secret": internalSecret } : {}),
           },
           body: JSON.stringify({
             sessionId: executionSession.sessionId,
@@ -418,15 +453,46 @@ export class ExecutionService {
             timeout: timeoutMs,
           }),
         },
-        timeoutMs,
-      );
+      ).then(async response => {
+        const outcome = await parseSecureExecutionResponse(response, async body => {
+          const candidate = body && typeof body === "object" && "nativeCommandClosure" in body
+            ? body.nativeCommandClosure : undefined;
+          const closure = await this.executionSession.parseNativeClosure?.(candidate, taskId);
+          this.nativeExecutionLifetime.recordClosure(operation, closure);
+        });
+        if (outcome) {
+          if (outcome.taskId !== taskId || outcome.leaseId !== executionSession.lease.leaseId) {
+            throw new SecureExecutionContractViolationError(
+              "Secure execution response did not match the requested task and lease.",
+              response.status,
+            );
+          }
+          if (marked && outcome.status === "failure" && operation.closure?.state !== "settled") {
+            throw new SecureExecutionContractViolationError(
+              "Native tool failure did not include a settled command receipt.",
+              response.status,
+            );
+          }
+          operation.receivedResult = true;
+        }
+        return { response, outcome };
+      });
+      this.nativeExecutionLifetime.retainTransport(operation, original);
+      const request = observeExecutionWithTimeout(original, timeoutMs);
       let removeCancellationListener = () => {};
       const signal = options?.signal;
       const cancellation = signal
         ? new Promise<never>((_, reject) => {
             const cancel = async () => {
               try {
-                await this.executionSession.cancelTask(taskId);
+                operation.cancelled = true;
+                const originalCancel = this.executionSession.cancelTaskWithNativeClosure
+                  ? this.executionSession.cancelTaskWithNativeClosure(taskId).then(result => {
+                      this.nativeExecutionLifetime.recordClosure(operation, result.nativeCommandClosure);
+                    })
+                  : this.executionSession.cancelTask(taskId).then(() => undefined);
+                this.nativeExecutionLifetime.retainTransport(operation, originalCancel);
+                await originalCancel;
                 reject(new DOMException("Run was cancelled", "AbortError"));
               } catch (error) {
                 reject(error);
@@ -442,7 +508,7 @@ export class ExecutionService {
               signal.removeEventListener("abort", onAbort);
           })
         : null;
-      const res = cancellation
+      const observed = cancellation
         ? await (async () => {
             try {
               return await Promise.race([request, cancellation]);
@@ -451,7 +517,7 @@ export class ExecutionService {
             }
           })()
         : await request;
-      const executionResult = await parseSecureExecutionResponse(res);
+      const { response: res, outcome: executionResult } = observed;
       if (!res.ok) {
         const expectedBootstrapMiss =
           executionResult &&
@@ -476,7 +542,7 @@ export class ExecutionService {
           ),
         );
         if (executionResult) {
-          if (executionResult.status === "sandbox_unavailable") {
+          if (executionResult.status === "sandbox_unavailable" && !marked) {
             try {
               await this.executionSession.recoverAfterSandboxLoss();
             } catch (recoveryError) {
@@ -571,6 +637,16 @@ export class ExecutionService {
     }
   }
 
+  /** Bound by the session owner. GitHub calls never enter the signed shell transport. */
+  pullRequestPort(repository: string): PullRequestPort {
+    return async (command, signal) => {
+      const auth = this.userId && await this.getGitHubAuthState(this.userId);
+      if (!auth || !auth.persistedScopes?.some(scope => scope === "repo" || scope === "public_repo"))
+        throw new Error("GitHub repository access required");
+      return JSON.stringify(await runPullRequestAction(auth.token, repository, command, signal));
+    };
+  }
+
   private async executeGitCreatePullRequest(
     payload: Record<string, unknown>,
     scope: SecureExecutionWorkspaceScope | undefined,
@@ -619,22 +695,24 @@ export class ExecutionService {
         {
           title: request.title,
           body: request.body,
+          draft: request.draft,
           head,
           base,
         },
+        status.gitAvailable ? status.headSha ?? null : null,
       );
 
       return {
         success: true,
-        output: `Created pull request #${pullRequest.number}: ${pullRequest.html_url}`,
+        output: `Created ${pullRequest.draft ? "draft " : ""}pull request #${pullRequest.number}: ${pullRequest.html_url}`,
       };
     } catch (error) {
       return {
         success: false,
         error:
-          error instanceof Error
+          error instanceof PullRequestStateError
             ? error.message
-            : "Failed to create pull request.",
+            : "PR creation could not be confirmed. Verify GitHub access, branch state and existing PRs.",
       };
     }
   }
@@ -676,6 +754,7 @@ function createExecutionTaskId(plugin: string, action: string): string {
 
 async function parseSecureExecutionResponse(
   response: Awaited<ReturnType<Env["SECURE_API"]["fetch"]>>,
+  onBody?: (body: unknown) => Promise<void>,
 ): Promise<SecureExecutionTaskResponse | null> {
   const text = await response.text();
   let body: unknown;
@@ -685,6 +764,7 @@ async function parseSecureExecutionResponse(
     return null;
   }
 
+  await onBody?.(body);
   const outcome = parseSecureExecutionOutcome(body);
   if (outcome && !response.ok && outcome.status !== "success") {
     return outcome;
@@ -729,7 +809,6 @@ function toLegacyExecutionResult(
     success: false,
     status: result.outcome.status,
     error,
-    output: result.outcome.output,
     metrics: result.outcome.metrics,
     ...toRuntimeToolFailureBridge(runtimeFailure),
   };
@@ -758,10 +837,12 @@ function toRuntimeToolFailureBridge(
   runtimeFailure: ProtocolError,
 ): Pick<
   LegacyExecutionResult,
-  "title" | "metadata" | "diagnostics" | "truncated"
+  "title" | "output" | "metadata" | "diagnostics" | "truncated"
 > {
   return {
     title: "Secure execution",
+    // The tool registry requires a string output to preserve typed metadata.
+    output: runtimeFailure.message,
     metadata: { success: false, runtimeFailure },
     diagnostics: [{ severity: "error", message: runtimeFailure.message }],
     truncated: false,
@@ -925,6 +1006,7 @@ function parseGitPullRequestPayload(payload: Record<string, unknown>): {
   title: CreatePullRequestFromRunPayload["title"];
   body?: CreatePullRequestFromRunPayload["body"];
   base?: CreatePullRequestFromRunPayload["base"];
+  draft?: boolean;
 } {
   const owner = readString(payload.owner);
   const repo = readString(payload.repo);
@@ -936,7 +1018,10 @@ function parseGitPullRequestPayload(payload: Record<string, unknown>): {
     throw new Error("Pull request creation requires owner, repo, and title.");
   }
 
-  return { owner, repo, title, body, base };
+  if (payload.draft !== undefined && typeof payload.draft !== "boolean") {
+    throw new Error("Draft must be a boolean.");
+  }
+  return { owner, repo, title, body, base, draft: payload.draft };
 }
 
 function parseGitStatusOutput(output: string): GitStatusResponse {
@@ -979,26 +1064,5 @@ function assertPullRequestWorkspaceBinding(
     throw new Error(
       "Workspace repository binding does not match the selected GitHub repository for this pull request.",
     );
-  }
-}
-
-async function fetchWithTimeout(
-  service: Env["SECURE_API"],
-  input: string,
-  init: Parameters<Env["SECURE_API"]["fetch"]>[1],
-  timeoutMs: number,
-): Promise<Awaited<ReturnType<Env["SECURE_API"]["fetch"]>>> {
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<never>((_, reject) => {
-    timeoutId = setTimeout(() => {
-      reject(new Error(`Execution request timed out after ${timeoutMs}ms`));
-    }, timeoutMs);
-  });
-  try {
-    return await Promise.race([service.fetch(input, init), timeoutPromise]);
-  } finally {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
   }
 }

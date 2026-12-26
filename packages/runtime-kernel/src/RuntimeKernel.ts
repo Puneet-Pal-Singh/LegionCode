@@ -1,3 +1,4 @@
+import { NativeUserInput } from "./NativeUserInput.js";
 import { bootstrapDelegatedRecovery } from "./harness/DelegatedRecoveryBootstrap.js";
 import { HarnessSelectionSchema } from "@repo/platform-protocol";
 import { HarnessStartCommandSchema } from "@repo/worker-protocol";
@@ -11,6 +12,7 @@ import {
   LifecycleEventSchema,
   LifecycleTransitionError,
   type LifecycleEvent,
+  type UsageCostSnapshot,
   type Run,
   type Turn,
   type ResumeWorkspaceUnavailableReason,
@@ -32,6 +34,7 @@ import type {
   ProviderPort,
   RuntimeLifecycleEventStore,
   RuntimeGitSnapshotPort,
+  RuntimeFolderReadScope,
   RuntimeKernelClock,
   RuntimeHookOrchestrationPort,
   RuntimeTurnArtifactPort,
@@ -39,6 +42,7 @@ import type {
   WorkerProtocolPort,
 } from "./ports.js";
 import { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.js";
+import { readCompletedTurnReplay } from "./RuntimeTerminalReplay.js";
 import type { AcceptedThreadInput, StartTurnInput, StartTurnResult, ToolResult } from "./types.js";
 import { ToolExecutionCoordinator } from "./ToolExecutionCoordinator.js";
 import { reconcileProviderContextBudget } from "./ProviderContextBudget.js";
@@ -49,6 +53,7 @@ import {
 import { WorkspaceCoordinator } from "./WorkspaceCoordinator.js";
 
 const DEFAULT_MAX_TOOL_CALLS = 32;
+const MAX_CONCURRENT_FILE_READS = 4;
 const systemClock: RuntimeKernelClock = { now: () => new Date().toISOString() };
 
 export interface RuntimeKernelDependencies {
@@ -57,6 +62,7 @@ export interface RuntimeKernelDependencies {
   readonly turnArtifacts?: RuntimeTurnArtifactPort;
   /** Explicit opt-in for a backend that cannot mutate the workspace. */
   readonly artifactCapture?: "required" | "omitted_read_only";
+  readonly folderReadScope?: RuntimeFolderReadScope;
   readonly workspaceManifests?: Pick<WorkspaceManifestRepository, "getLatestByRunId">;
   readonly contextAssembly?: ContextAssemblyPort;
   readonly contextCompaction?: ContextCompactionPort;
@@ -77,9 +83,11 @@ interface PreparedTurn {
   readonly turn: Turn;
   readonly runAttemptId: StartTurnInput["runAttemptId"];
   readonly workspace: WorkspaceManifest | null;
+  readonly folderReadScope: RuntimeFolderReadScope | null;
   readonly lifecycle: RuntimeLifecycleCoordinator;
   readonly artifacts: TurnArtifactSettlementCoordinator | null;
   readonly tools: ToolExecutionCoordinator | null;
+  readonly questions: NativeUserInput;
   readonly delegated: DelegatedTurnCoordinator | null;
   readonly executionSignal: AbortSignal;
   readonly hookTriggerEvents: {
@@ -113,14 +121,16 @@ export class RuntimeKernel {
     string,
     Awaited<ReturnType<ContextAssemblyPort["assemble"]>>
   >();
-  private readonly compactedContexts = new Set<string>();
-  private readonly compactions = new Map<string, Promise<void>>();
-  private readonly automaticCompactions = new Set<string>();
+  private readonly compactions = new Map<string, Promise<boolean>>();
+  private readonly nextCompactionAt = new Map<string, number>();
   private readonly executionControllers = new Map<string, AbortController>();
 
   constructor(private readonly dependencies: RuntimeKernelDependencies) {
     this.workspaces = dependencies.workspaceManifests ? new WorkspaceCoordinator(dependencies.workspaceManifests) : null;
     this.maxToolCalls = dependencies.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS;
+    if (!Number.isSafeInteger(this.maxToolCalls) || this.maxToolCalls < 0) {
+      throw new RangeError("maxToolCalls must be a non-negative safe integer");
+    }
     this.clock = dependencies.clock ?? systemClock;
     if (dependencies.signal) {
       if (dependencies.signal.aborted) {
@@ -167,14 +177,16 @@ export class RuntimeKernel {
 
   async startTurn(input: StartTurnInput): Promise<StartTurnResult> {
     // Rejection must not enter the preparation-failure lifecycle appender.
-    await this.assertLifecycleStartAllowed(input);
+    const replayed = await this.readLifecycleStart(input);
+    if (replayed) return replayed;
     let prepared: PreparedTurn;
     try {
       prepared = await this.prepareTurn(input);
     } catch (error) {
       // A durable local admission must settle even if its workspace was revoked before start.
       if (
-        this.dependencies.artifactCapture === "omitted_read_only" &&
+        (this.dependencies.artifactCapture === "omitted_read_only" ||
+          this.dependencies.worker?.executionCapability === "guarded_mutation") &&
         input.execution?.kind !== "delegated" &&
         input.run.harnessSelection?.selection == null &&
         !this.lifecycles.has(input.turn.id)
@@ -224,7 +236,7 @@ export class RuntimeKernel {
     }
   }
 
-  private async assertLifecycleStartAllowed(input: StartTurnInput): Promise<void> {
+  private async readLifecycleStart(input: StartTurnInput): Promise<StartTurnResult | undefined> {
     const run = RunSchema.parse(input.run);
     const turn = TurnSchema.parse(input.turn);
     const attempt = RunAttemptIdSchema.parse(input.runAttemptId);
@@ -254,10 +266,18 @@ export class RuntimeKernel {
       (replay.nextSequence !== null && replay.nextSequence !== first.sequence)
     )
       throw new RuntimeKernelError("invalid_turn_identity", "Canonical lifecycle preflight has a different identity or sequence");
-    if (!recovery)
+    if (recovery) return;
+    if (input.execution?.kind === "delegated" || run.harnessSelection?.selection != null)
       throw new RuntimeKernelError("turn_already_owned", "Canonical lifecycle history requires explicit supported recovery");
-    // Only the existing delegated strategy may continue to its full persisted
-    // session/generation, frozen binding and committed start-snapshot checks.
+    const replayed = await readCompletedTurnReplay(
+      this.dependencies.lifecycleEvents, { ...input, run, turn, runAttemptId: attempt },
+      this.dependencies.producerId, first,
+    );
+    const lifecycle = this.instantiateLifecycle(run, turn, attempt, input);
+    await lifecycle.restoreCompletedNativeHistory(replayed.history);
+    this.assertTurnAvailable(turn);
+    this.lifecycles.set(turn.id, lifecycle);
+    return replayed.result;
   }
 
   private async prepareTurn(input: StartTurnInput): Promise<PreparedTurn> {
@@ -268,7 +288,21 @@ export class RuntimeKernel {
     this.assertTurnAvailable(turn);
     const recoveryRequested = input.execution?.kind === "delegated" && input.execution.recovery === "same_attempt";
     if (turn.lastEventSequence > 0 && !recoveryRequested) throw new RuntimeKernelError("turn_already_owned", "Existing attempt history requires explicit same-attempt recovery");
-    const workspace = run.executionCapability === "conversation"
+    const folderReadScope = this.dependencies.folderReadScope ?? null;
+    const isFolder = run.executionCapability === "folder_read_only";
+    if (isFolder !== (folderReadScope !== null) || (folderReadScope && (
+      folderReadScope.kind !== "folder_read_only" || run.mode !== "plan" ||
+      folderReadScope.userId !== run.userId || folderReadScope.workspaceId !== run.workspaceId ||
+      folderReadScope.threadId !== run.threadId || folderReadScope.runId !== run.id ||
+      folderReadScope.turnId !== turn.id || folderReadScope.runAttemptId !== runAttemptId ||
+      folderReadScope.workerId !== run.workerId || folderReadScope.permissionProfileId !== run.permissionProfileId ||
+      input.execution !== undefined || run.harnessSelection?.selection != null ||
+      this.dependencies.worker?.executionCapability !== "read_only" ||
+      !this.dependencies.worker.executeFolderTool || this.dependencies.hooks ||
+      this.dependencies.gitSnapshots || this.dependencies.turnArtifacts || this.dependencies.workspaceManifests ||
+      this.dependencies.artifactCapture !== "omitted_read_only"
+    ))) throw new RuntimeKernelError("invalid_turn_identity", "Folder Plan requires its original read-only runtime scope");
+    const workspace = run.executionCapability === "conversation" || isFolder
       ? null : await this.requireWorkspace(run);
     const delegatedInput = input.execution?.kind === "delegated" ? input.execution : null;
     if (!delegatedInput && run.harnessSelection?.selection != null) throw new RuntimeKernelError("invalid_turn_identity", "Admitted delegated selection requires its resolved delegated execution strategy");
@@ -281,10 +315,11 @@ export class RuntimeKernel {
         throw new RuntimeKernelError("invalid_turn_identity", "Delegated selection does not match admitted execution");
       }
       const admittedSelection = run.harnessSelection;
-      if (admittedSelection && (admittedSelection.environmentId !== selection.environmentId ||
-        admittedSelection.selectionRevision !== selection.selectionRevision || admittedSelection.selection === null ||
+      if (!admittedSelection || admittedSelection.selection === null ||
+        admittedSelection.environmentId !== selection.environmentId ||
+        admittedSelection.selectionRevision !== selection.selectionRevision ||
         admittedSelection.selection.harness !== selection.harness || admittedSelection.selection.instanceId !== selection.instanceId ||
-        admittedSelection.selection.connectionId !== selection.connectionId || admittedSelection.selection.modelId !== selection.modelId)) {
+        admittedSelection.selection.connectionId !== selection.connectionId || admittedSelection.selection.modelId !== selection.modelId) {
         throw new RuntimeKernelError("invalid_turn_identity", "Resolved harness binding differs from frozen admitted selection");
       }
       await this.dependencies.delegated.assertActive({ selection, leaseId: delegatedInput.leaseId,
@@ -344,10 +379,12 @@ export class RuntimeKernel {
       turn,
       runAttemptId,
       workspace,
+      folderReadScope,
       lifecycle,
       delegated,
       artifacts: artifactSettlement,
       tools,
+      questions: new NativeUserInput(lifecycle, executionController.signal),
       executionSignal: executionController.signal,
       hookTriggerEvents: lifecycleStart ? {
         sessionStart: lifecycleStart.turnStarted,
@@ -374,7 +411,8 @@ export class RuntimeKernel {
       const result = prepared.delegated
         ? { status: "completed" as const, ...await prepared.delegated.execute() }
         : await this.executeNativePreparedTurn(prepared);
-      if (prepared.executionSignal.aborted || lifecycle.isTerminal) {
+      prepared.executionSignal.throwIfAborted();
+      if (lifecycle.isTerminal) {
         throw new LifecycleTransitionError(
           "turn",
           "interrupted",
@@ -382,12 +420,14 @@ export class RuntimeKernel {
           "turn was interrupted before successful settlement",
         );
       }
-      await this.settleArtifacts(turn.id, lifecycle, artifacts);
-      // Snapshot capture awaits filesystem/Git work. Stop may have been accepted
-      // during that await; revalidate before entering terminal arbitration.
-      if (prepared.executionSignal.aborted) throw new RuntimeKernelError("turn_cancelled", "Turn stopped during artifact capture");
-      if (prepared.delegated) await prepared.delegated.requireQuiescence();
-      await lifecycle.complete(result.output, result.finalItemId, () => !prepared.executionSignal.aborted);
+      // Native output is fixed by reserveCompletion. Delegated output still
+      // requires the harness to quiesce before its final item can be published.
+      const publishBeforeCapture = !prepared.delegated && artifacts !== null;
+      if (!publishBeforeCapture) await this.settleWorkspace(prepared);
+      await lifecycle.complete(
+        result.output, result.finalItemId, () => !prepared.executionSignal.aborted,
+        publishBeforeCapture ? () => this.settleWorkspace(prepared) : undefined,
+      );
       return {
         status: result.status,
         output: result.output,
@@ -399,6 +439,8 @@ export class RuntimeKernel {
         if (!isArtifactSettlementError(error)) {
           const interrupted =
             isTurnCancelled(error) || prepared.executionSignal.aborted;
+          const requiresQuiescence = interrupted || prepared.delegated !== null ||
+            this.dependencies.worker?.executionCapability === "guarded_mutation";
           let resumeQuiescent = false;
           if (prepared.delegated) {
             try {
@@ -407,7 +449,12 @@ export class RuntimeKernel {
               resumeQuiescent = true;
             } catch { /* Unknown quiescence retains checkout ownership for recovery. */ }
           } else {
-            resumeQuiescent = interrupted && (await this.dependencies.worker?.awaitQuiescence?.({ turnId: turn.id, timeoutMs: 500 })) === true;
+            resumeQuiescent = requiresQuiescence &&
+              (await this.dependencies.worker?.awaitQuiescence?.({ turnId: turn.id, timeoutMs: 500 })) === true;
+            if (this.dependencies.worker?.executionCapability === "guarded_mutation" && !resumeQuiescent) {
+              await this.awaitGuardedQuiescence(turn.id);
+              resumeQuiescent = true;
+            }
           }
           await this.settleArtifacts(
             turn.id,
@@ -415,7 +462,7 @@ export class RuntimeKernel {
             artifacts,
             true,
             resumeQuiescent,
-            (interrupted || prepared.delegated !== null) && !resumeQuiescent
+            requiresQuiescence && !resumeQuiescent
               ? "worker_not_quiescent"
               : undefined,
           );
@@ -430,12 +477,15 @@ export class RuntimeKernel {
           await this.recoverFailedTurn(lifecycle, error);
         }
       }
+      if (lifecycle.terminalStatus === "interrupted" &&
+        error instanceof LifecycleTransitionError && error.subject === "turn" &&
+        error.from === "interrupted" && error.to === "completed"
+      ) prepared.executionSignal.throwIfAborted();
       throw error;
     } finally {
       this.activeContexts.delete(turn.id);
-      this.compactedContexts.delete(turn.id);
       this.compactions.delete(turn.id);
-      this.automaticCompactions.delete(turn.id);
+      this.nextCompactionAt.delete(turn.id);
       this.approvalCoordinators.delete(turn.id);
     }
   }
@@ -449,30 +499,20 @@ export class RuntimeKernel {
   private async executeNativePreparedTurn(prepared: PreparedTurn) {
     const { run, turn, runAttemptId, workspace, tools } = prepared;
     if (!tools) throw new RuntimeKernelError("worker_failed", "Native tool ports are unavailable for this strategy");
-    const context = await this.assembleContext(run, turn, workspace, [], prepared.executionSignal);
-    this.activeContexts.set(turn.id, context);
-    return this.executeLoop(prepared, run, runAttemptId, turn, workspace, context, tools);
+    return this.executeLoop(prepared, run, runAttemptId, turn, workspace, tools);
   }
 
   private async runHooks(prepared: PreparedTurn): Promise<void> {
     const hooks = this.dependencies.hooks;
     if (!hooks || !prepared.workspace || !prepared.hookTriggerEvents) return;
 
-    const base = {
+    await prepared.lifecycle.attachHooks(hooks, {
       run: prepared.run,
       turn: prepared.turn,
       runAttemptId: prepared.runAttemptId,
       workspace: prepared.workspace,
-      auditAppender: prepared.lifecycle,
-    };
-    await hooks.runSessionStart({
-      ...base,
-      triggerEventId: prepared.hookTriggerEvents.sessionStart.eventId,
-    });
-    await hooks.runUserPromptSubmit({
-      ...base,
-      triggerEventId: prepared.hookTriggerEvents.userPromptSubmit.eventId,
-    });
+      signal: prepared.executionSignal,
+    }, prepared.hookTriggerEvents);
   }
 
   async interruptTurn(turnId: Turn["id"], reason: string): Promise<void> {
@@ -495,7 +535,11 @@ export class RuntimeKernel {
     let executionSettled = !execution;
     if (execution) {
       try {
-        await withBoundedCancellationSettlement(execution);
+        if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
+          await execution;
+        } else {
+          await withBoundedCancellationSettlement(execution);
+        }
         executionSettled = true;
       } catch (error) {
         if (!isTurnCancelled(error) && !lifecycle.isTerminal) {
@@ -584,9 +628,12 @@ export class RuntimeKernel {
     readonly response: import("@repo/platform-protocol").JsonRecord;
     readonly respondedBy: import("@repo/platform-protocol").UserId | null;
   }): Promise<void> {
-    const delegated = this.preparedTurns.get(input.turnId)?.delegated;
-    if (!delegated) throw new RuntimeKernelError("turn_not_active", "No active delegated user input owner");
-    await delegated.respondUserInput(input.requestId, input.response, input.respondedBy);
+    const prepared = this.preparedTurns.get(input.turnId);
+    if (!prepared) throw new RuntimeKernelError("turn_not_active", "No active user input owner");
+    if (prepared.delegated) {
+      return prepared.delegated.respondUserInput(input.requestId, input.response, input.respondedBy);
+    }
+    await prepared.questions.respond(input.requestId, input.response, input.respondedBy);
   }
 
   async compactTurn(
@@ -615,49 +662,63 @@ export class RuntimeKernel {
     runAttemptId: StartTurnInput["runAttemptId"],
     turn: Turn,
     workspace: WorkspaceManifest | null,
-    context: Awaited<ReturnType<ContextAssemblyPort["assemble"]>>,
     tools: ToolExecutionCoordinator,
   ): Promise<
     Omit<StartTurnResult, "workspace"> & { finalItemId: ProviderStepItemId }
   > {
+    const dispatched = new Set<string>();
     const toolResults: ToolResult[] = [];
+    let previewNumber = 0;
     for (
       let toolCallCount = 0;
       toolCallCount <= this.maxToolCalls;
       toolCallCount += 1
     ) {
       prepared.executionSignal.throwIfAborted();
-      const currentContext = this.activeContexts.get(turn.id) ?? context;
-      const effectiveContext = this.compactedContexts.has(turn.id)
-        ? currentContext
-        : await this.assembleContext(
-            run,
-            turn,
-            workspace,
-            toolResults,
-            prepared.executionSignal,
-          );
-      this.activeContexts.set(turn.id, effectiveContext);
-      await this.maybeAutomaticallyCompact(prepared, effectiveContext);
+      const refreshContext = async (): ReturnType<ContextAssemblyPort["assemble"]> => {
+        // A manual compaction may finish while assembly reads the transcript.
+        // Never overwrite its boundary with an older projection.
+        await this.compactions.get(turn.id);
+        const previous = this.activeContexts.get(turn.id);
+        const refreshed = await this.assembleContext(
+          run, turn, workspace, toolResults, prepared.executionSignal,
+        );
+        await this.compactions.get(turn.id);
+        if (previous !== this.activeContexts.get(turn.id)) return refreshContext();
+        this.activeContexts.set(turn.id, refreshed);
+        await this.maybeAutomaticallyCompact(prepared, refreshed);
+        return this.activeContexts.get(turn.id) ?? refreshed;
+      };
+      // Tool siblings belong to the same inference. They still cross every
+      // dispatch boundary, but only the next inference needs a new projection.
+      const queuedContext = this.requireNativePorts().provider.hasQueuedToolCalls?.()
+        ? this.activeContexts.get(turn.id)
+        : undefined;
+      let dispatchedContext = queuedContext ?? await refreshContext();
+      let previewId: ProviderStepItemId | undefined;
       const providerInput = {
+        onIntermediateUsage: async (usage: UsageCostSnapshot) => {
+          prepared.executionSignal.throwIfAborted();
+          await prepared.lifecycle.updateUsage(usage);
+        },
+        onVisibleDelta: (delta: string) => {
+          previewId ??= ItemIdSchema.parse(`itm_${turn.id.slice(4)}_preview_${++previewNumber}`);
+          return prepared.lifecycle.appendPreview(previewId, delta, prepared.executionSignal);
+        },
+        discardPreview: async () => {
+          await prepared.lifecycle.discardPreview();
+          previewId = undefined;
+        },
         run,
         runAttemptId,
         turn,
         workspace,
-        context: this.activeContexts.get(turn.id) ?? effectiveContext,
+        context: dispatchedContext,
         toolResults,
         signal: prepared.executionSignal,
         refreshContext: async () => {
-          const refreshed = await this.assembleContext(
-            run,
-            turn,
-            workspace,
-            toolResults,
-            prepared.executionSignal,
-          );
-          this.activeContexts.set(turn.id, refreshed);
-          await this.maybeAutomaticallyCompact(prepared, refreshed);
-          return this.activeContexts.get(turn.id) ?? refreshed;
+          dispatchedContext = await refreshContext();
+          return dispatchedContext;
         },
         onThreadInputsApplied: async (inputs: readonly import("./types.js").AppliedThreadInput[]) => {
           for (const input of inputs) {
@@ -673,7 +734,21 @@ export class RuntimeKernel {
       let step: Awaited<ReturnType<ProviderPort["generateNext"]>>;
       try {
         prepared.executionSignal.throwIfAborted();
-        step = await this.requireNativePorts().provider.generateNext(providerInput);
+        const { provider } = this.requireNativePorts();
+        try {
+          step = await provider.generateNext(providerInput);
+        } catch (error) {
+          prepared.executionSignal.throwIfAborted();
+          if (!this.dependencies.contextCompaction || !isContextOverflow(error)) throw error;
+          // Stay within this provider step. Never replay the tool dispatch loop.
+          const current = this.activeContexts.get(turn.id) ?? dispatchedContext;
+          const reduced = await this.runCompaction(prepared, current, "automatic", true);
+          const smaller = this.activeContexts.get(turn.id);
+          if (!reduced || !smaller) throw error;
+          prepared.executionSignal.throwIfAborted();
+          dispatchedContext = smaller;
+          step = await provider.generateNext({ ...providerInput, context: smaller });
+        }
         prepared.executionSignal.throwIfAborted();
       } catch (error) {
         if (error instanceof RuntimeKernelError) throw error;
@@ -683,6 +758,7 @@ export class RuntimeKernel {
             ? error.message
             : "Model provider request failed",
           error,
+          { streamed: previewId !== undefined, toolsRan: toolResults.length > 0 },
         );
       }
       if (step.usage) {
@@ -694,15 +770,14 @@ export class RuntimeKernel {
           );
         }
         await lifecycle.updateUsage(step.usage);
-        const latestContext =
-          this.activeContexts.get(turn.id) ?? effectiveContext;
-        const providerBudget = reconcileProviderContextBudget(
-          latestContext.budgetSnapshot,
-          step.usage,
-        );
+        // A manual compaction can replace the projection during inference.
+        // Record usage above, but only update the budget for the input actually sent.
+        const providerBudget = this.activeContexts.get(turn.id) === dispatchedContext
+          ? reconcileProviderContextBudget(dispatchedContext.budgetSnapshot, step.usage)
+          : undefined;
         if (providerBudget) {
           const measuredContext = {
-            ...latestContext,
+            ...dispatchedContext,
             budgetSnapshot: providerBudget,
           };
           this.activeContexts.set(turn.id, measuredContext);
@@ -714,6 +789,7 @@ export class RuntimeKernel {
           () => this.requireNativePorts().provider.hasPendingThreadInputs?.() ?? false,
         );
         if (!reserved) {
+          await prepared.lifecycle.discardPreview();
           const flushed = await this.requireNativePorts().provider.flushThreadInputs?.();
           if (flushed) {
             toolCallCount -= 1;
@@ -753,6 +829,11 @@ export class RuntimeKernel {
           `Turn ${turn.id} exceeded ${this.maxToolCalls} tool calls`,
         );
       }
+      if (dispatched.has(step.content.toolCallId)) {
+        throw new RuntimeKernelError("invalid_tool_input", "Repeated tool call identity");
+      }
+      dispatched.add(step.content.toolCallId);
+      if (!step.commentary) await prepared.lifecycle.discardPreview();
       if (step.commentary) {
         const lifecycle = this.lifecycles.get(turn.id);
         if (!lifecycle) {
@@ -784,15 +865,56 @@ export class RuntimeKernel {
           step.reasoning.displaySafe,
         );
       }
-      if (!workspace) {
+      if (step.userInput) {
+        // A conversation request is never sent to a workspace executor.
+        const toolCallId = step.content.toolCallId;
+        const output = await prepared.questions.ask(step.itemId, toolCallId, step.userInput);
+        toolResults.push({ toolCallId, output });
+        continue;
+      }
+      const toolScope = workspace ?? prepared.folderReadScope;
+      if (!toolScope) {
         throw new RuntimeKernelError("tool_policy_denied", "Select a project before using repository tools.");
+      }
+      const { worker, provider } = this.requireNativePorts();
+      const firstPath = step.content.input.path;
+      if (workspace && worker.leasedFileReads && !this.dependencies.hooks &&
+          step.content.toolName === "read_file" && step.content.callBatchId &&
+          typeof firstPath === "string" && firstPath) {
+        // Reserve a contiguous window before dispatch. Drain every sibling via
+        // the normal provider so cost, cancellation and identity checks still run.
+        const reads = [step];
+        const paths = new Set([firstPath]);
+        while (reads.length < MAX_CONCURRENT_FILE_READS && toolCallCount + 1 < this.maxToolCalls &&
+               !prepared.lifecycle.hasPendingThreadInputs()) {
+          const path = provider.queuedFileReadPath?.();
+          if (!path || paths.has(path)) break;
+          const next = await provider.generateNext(providerInput);
+          prepared.executionSignal.throwIfAborted();
+          if (next.kind !== "tool_call" || next.content.toolName !== "read_file" ||
+              next.content.input.path !== path || next.content.callBatchId !== step.content.callBatchId ||
+              next.userInput || next.commentary || next.reasoning || next.usage ||
+              dispatched.has(next.content.toolCallId)) {
+            throw new RuntimeKernelError("invalid_tool_input", "Invalid queued file read");
+          }
+          paths.add(path);
+          dispatched.add(next.content.toolCallId);
+          reads.push(next);
+          toolCallCount += 1;
+        }
+        if (reads.length > 1) {
+          toolResults.push(...await tools.executeFileReads(
+            run, runAttemptId, turn, workspace, reads, prepared.executionSignal,
+          ));
+          continue;
+        }
       }
       toolResults.push(
         await tools.execute(
           run,
           runAttemptId,
           turn,
-          workspace,
+          toolScope,
           step.itemId,
           step.content,
           prepared.executionSignal,
@@ -812,7 +934,9 @@ export class RuntimeKernel {
     toolResults: readonly ToolResult[],
     signal: AbortSignal,
   ): Promise<Awaited<ReturnType<ContextAssemblyPort["assemble"]>>> {
+    const previousContext = this.activeContexts.get(turn.id);
     const context = await this.requireNativePorts().contextAssembly.assemble({
+      ...(previousContext ? { previousContext } : {}),
       run,
       turn,
       workspace,
@@ -843,28 +967,43 @@ export class RuntimeKernel {
     if (
       !budget ||
       budget.utilizationPercent < budget.automaticCompactionThresholdPercent ||
-      this.automaticCompactions.has(prepared.turn.id)
+      budget.tokensUsed < (this.nextCompactionAt.get(prepared.turn.id) ?? 1)
     ) {
       return;
     }
-    this.automaticCompactions.add(prepared.turn.id);
+    // The prefix cannot shrink through historical tool excerpts. Manual
+    // requests and the provider's single overflow recovery still run directly.
+    const fixed = (budget.systemTokens ?? 0) + (budget.toolDefinitionTokens ?? 0) + (budget.skillTokens ?? 0);
+    if (fixed >= budget.effectiveInputBudget) return;
     await this.runCompaction(prepared, context, "automatic");
+  }
+
+  private deferCompaction(
+    turnId: string,
+    budget: { tokensUsed: number; effectiveInputBudget: number },
+    reduced: boolean,
+  ): void {
+    // Limit repeated attempts above the warning threshold. Reconsider on
+    // crossing the input budget even if a small turn has barely grown.
+    const { tokensUsed, effectiveInputBudget } = budget;
+    const growth = Math.ceil(effectiveInputBudget * (reduced ? 0.01 : 0.025));
+    const next = tokensUsed + Math.max(1, Math.min(2_048, growth));
+    this.nextCompactionAt.set(turnId,
+      tokensUsed < effectiveInputBudget ? Math.min(next, effectiveInputBudget) : next);
   }
 
   private async runCompaction(
     prepared: PreparedTurn,
     context: Awaited<ReturnType<ContextAssemblyPort["assemble"]>>,
     mode: ContextCompactionMode,
-  ): Promise<void> {
+    overflow = false,
+  ): Promise<boolean> {
     const existing = this.compactions.get(prepared.turn.id);
-    if (existing) {
-      await existing;
-      return;
-    }
-    const operation = this.compactPreparedTurn(prepared, context, mode);
+    if (existing) return existing;
+    const operation = this.compactPreparedTurn(prepared, context, mode, overflow);
     this.compactions.set(prepared.turn.id, operation);
     try {
-      await operation;
+      return await operation;
     } finally {
       this.compactions.delete(prepared.turn.id);
     }
@@ -874,7 +1013,8 @@ export class RuntimeKernel {
     prepared: PreparedTurn,
     context: Awaited<ReturnType<ContextAssemblyPort["assemble"]>>,
     mode: ContextCompactionMode,
-  ): Promise<void> {
+    overflow = false,
+  ): Promise<boolean> {
     const compaction = this.dependencies.contextCompaction;
     if (!compaction) {
       throw new RuntimeKernelError(
@@ -882,11 +1022,9 @@ export class RuntimeKernel {
         "The active runtime does not support context compaction",
       );
     }
-    const suffix = mode === "automatic" ? "automatic" : "manual";
-    const itemId = ItemIdSchema.parse(
-      `itm_${prepared.turn.id.slice(4)}_context_compaction_${suffix}`,
-    );
-    const compactionId = `cmp_${prepared.turn.id.slice(4)}_${suffix}`;
+    const suffix = `${mode}_${crypto.randomUUID()}`;
+    const itemId = ItemIdSchema.parse(`itm_context_compaction_${suffix}`);
+    const compactionId = `cmp_${suffix}`;
     const base = {
       compactionId,
       itemId,
@@ -903,21 +1041,43 @@ export class RuntimeKernel {
         turn: prepared.turn,
         context,
         mode,
+        overflow,
         signal: prepared.executionSignal,
       });
-      this.activeContexts.set(prepared.turn.id, result.context);
-      this.compactedContexts.add(prepared.turn.id);
-      if (result.context.budgetSnapshot) {
-        await prepared.lifecycle.updateContextBudget(
-          result.context.budgetSnapshot,
-        );
+      if (result && "unchanged" in result) {
+        await prepared.lifecycle.settleContextCompaction({
+          ...base,
+          phase: "compacted",
+          preservedContextReference: result.preservedContextReference,
+          summary: result.summary,
+        });
+        return false;
       }
+      const before = context.budgetSnapshot;
+      const after = result?.context.budgetSnapshot;
+      if (
+        !result ||
+        (before?.measurementSource === "estimate" &&
+          (!after || after.tokensUsed >= before.tokensUsed))
+      ) {
+        if (before) this.deferCompaction(prepared.turn.id, before, false);
+        await prepared.lifecycle.settleContextCompaction({
+          ...base,
+          phase: "failed",
+          error: "Compaction could not recover enough space while preserving required evidence.",
+        });
+        return false;
+      }
+      if (after) await prepared.lifecycle.updateContextBudget(after);
       await prepared.lifecycle.settleContextCompaction({
         ...base,
         phase: "compacted",
         preservedContextReference: result.preservedContextReference,
         summary: result.summary,
       });
+      this.activeContexts.set(prepared.turn.id, result.context);
+      if (after) this.deferCompaction(prepared.turn.id, after, true);
+      return true;
     } catch (error) {
       await prepared.lifecycle.settleContextCompaction({
         ...base,
@@ -929,11 +1089,27 @@ export class RuntimeKernel {
     }
   }
 
+  /** Keep this kernel continuation and its prepared resources alive until the real worker drains. */
+  private async awaitGuardedQuiescence(turnId: Turn["id"]): Promise<void> {
+    const worker = this.dependencies.worker;
+    if (!worker?.awaitQuiescence) {
+      throw new RuntimeKernelError("worker_failed", "Captured worker has no physical quiescence port");
+    }
+    while (!(await worker.awaitQuiescence({ turnId, timeoutMs: 500 }))) {
+      // A backend may return false immediately; yield without abandoning settlement ownership.
+      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
   private async interruptPreparedTurn(
     prepared: PreparedTurn,
     reason: string,
     resumeWorkspaceQuiescent: boolean,
   ): Promise<void> {
+    if (this.dependencies.worker?.executionCapability === "guarded_mutation" && !resumeWorkspaceQuiescent) {
+      await this.awaitGuardedQuiescence(prepared.turn.id);
+      resumeWorkspaceQuiescent = true;
+    }
     try {
       await this.settleArtifacts(
         prepared.turn.id,
@@ -1002,8 +1178,19 @@ export class RuntimeKernel {
     runAttemptId: StartTurnInput["runAttemptId"],
     input: StartTurnInput,
   ): RuntimeLifecycleCoordinator {
+    const lifecycle = this.instantiateLifecycle(run, turn, runAttemptId, input);
+    this.lifecycles.set(turn.id, lifecycle);
+    return lifecycle;
+  }
+
+  private instantiateLifecycle(
+    run: Run,
+    turn: Turn,
+    runAttemptId: StartTurnInput["runAttemptId"],
+    input: StartTurnInput,
+  ): RuntimeLifecycleCoordinator {
     this.assertTurnAvailable(turn);
-    const lifecycle = new RuntimeLifecycleCoordinator({
+    return new RuntimeLifecycleCoordinator({
       sink: this.dependencies.lifecycleEvents,
       producerId: this.dependencies.producerId,
       executionCapability: run.executionCapability,
@@ -1017,8 +1204,6 @@ export class RuntimeKernel {
       continuationOfTurnId: input.continuationOfTurnId,
       originalPromptId: input.originalPromptId,
     });
-    this.lifecycles.set(turn.id, lifecycle);
-    return lifecycle;
   }
 
   private async recoverFailedTurn(
@@ -1033,6 +1218,18 @@ export class RuntimeKernel {
       }
       throw new RuntimeLifecycleSettlementError("failed", settlementError);
     }
+  }
+
+  private async settleWorkspace(prepared: PreparedTurn): Promise<void> {
+    const { turn, lifecycle, artifacts, executionSignal, delegated } = prepared;
+    executionSignal.throwIfAborted();
+    if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
+      await this.awaitGuardedQuiescence(turn.id);
+      executionSignal.throwIfAborted();
+    }
+    await this.settleArtifacts(turn.id, lifecycle, artifacts);
+    executionSignal.throwIfAborted();
+    if (delegated) await delegated.requireQuiescence();
   }
 
   private async settleArtifacts(
@@ -1162,3 +1359,28 @@ type ProviderStepItemId = Extract<
   Awaited<ReturnType<ProviderPort["generateNext"]>>,
   { kind: "complete" }
 >["itemId"];
+
+// A transient transport failure, output limit or generic 400 is not evidence
+// that the provider rejected the input for exceeding its context window.
+function isContextOverflow(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth++) {
+    if (current instanceof RuntimeKernelError) {
+      if (current.code !== "provider_failed") return false;
+      current = current.causeError;
+      continue;
+    }
+    if (
+      "code" in current &&
+      (current.code === "context_length_exceeded" ||
+        current.code === "context_window_exceeded" ||
+        current.code === "context_overflow")
+    ) return true;
+    if (
+      current instanceof Error &&
+      /\b(context_length_exceeded|maximum context length (?:is|exceeded)|prompt is too long|context window exceeded|input (?:token count )?exceeds (?:the )?(?:context window|maximum number of tokens))\b/iu.test(current.message)
+    ) return true;
+    current = "cause" in current ? current.cause : undefined;
+  }
+  return false;
+}

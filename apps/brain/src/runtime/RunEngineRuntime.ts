@@ -1,4 +1,3 @@
-import { CloudDelegatedRunPreparation } from "./CloudDelegatedRunPreparation";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import { z } from "zod";
 import { DurableObject } from "cloudflare:workers";
@@ -14,12 +13,10 @@ import {
   type BYOKDiscoveredProviderModelsQuery,
   BYOKDiscoveredProviderModelsQuerySchema,
   BYOKDiscoveredProviderModelsRefreshResponseSchema,
-  BYOKConnectRequestSchema,
   BYOKDisconnectRequestSchema,
   BYOKPreferencesPatchSchema,
   BYOKValidateRequestSchema,
   ProviderIdSchema,
-  type BYOKConnectRequest,
   type BYOKDisconnectRequest,
   type BYOKPreferencesPatch,
   type BYOKValidateRequest,
@@ -30,6 +27,7 @@ import {
   readByokEncryptionConfig,
 } from "../services/providers";
 import { RunIdSchema } from "@repo/platform-protocol";
+import { HostedProviderConnectRequestSchema, type HostedProviderConnectRequest } from "../schemas/provider";
 import { ProviderConfigService } from "../services/providers/ProviderConfigService";
 import { createPostgresProviderConfigService } from "../services/providers/stores/PostgresStoreFactory";
 import { AXIS_PROVIDER_ID } from "../services/providers/axis";
@@ -47,6 +45,10 @@ import { InMemoryRunApprovalResolutionRegistry } from "./RunApprovalResolutionRe
 import { InMemoryRunContextCompactionRegistry } from "./RunContextCompactionRegistry";
 import { InMemoryRunThreadInputRegistry } from "./RunThreadInputRegistry";
 import { RunExecutionLock } from "./RunExecutionLock";
+import { retainNativeAttempt } from "./RetainedNativeAttempt";
+import { runEngineJsonResponse, withRunEngineHeaders } from "./RunEngineHttpResponse";
+import { ThreadInputCommandService } from "../services/thread-inputs/ThreadInputCommandService";
+import { QueueCapacityWakeup } from "../services/thread-inputs/QueueCapacityWakeup";
 import { reportBrainError } from "../core/observability/BrainErrorReporter";
 
 const ScopeIdSchema = z
@@ -79,17 +81,52 @@ export class RunEngineRuntime extends DurableObject {
     new InMemoryRunContextCompactionRegistry();
   private readonly threadInputRegistry = new InMemoryRunThreadInputRegistry();
 
+  private readonly requestHandler: RunEngineRequestHandler;
+  private readonly threadInputs: ThreadInputCommandService;
+  private readonly ready: Promise<void>;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    // One handler owns the existing durable scope codec throughout this DO
+    // activation, including interleaved Stop and execute requests.
+    this.requestHandler = this.createRequestHandler();
+    this.threadInputs = new ThreadInputCommandService(env, new QueueCapacityWakeup(ctx.storage));
+    this.ready = ctx.blockConcurrencyWhile(() => this.requestHandler.reconcileRuntimeClaims());
+  }
+
+  async alarm(): Promise<void> {
+    await this.ready;
+    const request = new Request("https://run-engine/thread/inputs/retry");
+    try {
+      await this.threadInputs.retryCapacityBlockedHead(request);
+    } catch (error) {
+      reportBrainError(this.env as Env, { request, operation: "run.engine.queue-capacity", error });
+    }
   }
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const env = this.env as Env;
-    const requestHandler = this.createRequestHandler();
+    await this.ready;
+    const requestHandler = this.requestHandler;
+    // Retry an exact reconciliation if an older PG request committed after
+    // the initial wake read. Live owners are fenced out by their registry.
+    await requestHandler.reconcileRuntimeClaims();
 
     if (url.pathname === "/execute" && request.method === "POST") {
-      return requestHandler.handleExecuteRequest(request);
+      return retainNativeAttempt({
+        owner: this.ctx,
+        execute: observer => requestHandler.handleExecuteRequest(request, observer),
+        accepted: ({ admission }) => withRunEngineHeaders(request, env,
+          runEngineJsonResponse(request, env, { accepted: true, runId: admission.runId,
+            sessionId: admission.sessionId, workspaceId: admission.workspaceId,
+            threadId: admission.threadId, turnId: admission.turnId, runAttemptId: admission.runAttemptId }, 202), {
+              "X-Run-Id": admission.runId, "X-Thread-Id": admission.threadId,
+              "X-Turn-Id": admission.turnId, "X-Run-Attempt-Id": admission.runAttemptId,
+          }),
+        settled: (attempt, disposition) => this.threadInputs.onNativeAttemptSettled(request, attempt, disposition),
+        reportError: error => reportBrainError(env, { request, operation: "run.engine.retained-attempt", error }),
+      });
     }
 
     if (url.pathname === "/turn/start" && request.method === "POST") {
@@ -132,6 +169,10 @@ export class RunEngineRuntime extends DurableObject {
       return requestHandler.handleInterruptRequest(request);
     }
 
+    if (url.pathname === "/permissions" && request.method === "POST") {
+      return requestHandler.handleTurnPermissionsRequest(request);
+    }
+
     if (url.pathname === "/compact" && request.method === "POST") {
       return requestHandler.handleContextCompactionRequest(request);
     }
@@ -142,6 +183,10 @@ export class RunEngineRuntime extends DurableObject {
 
     if (url.pathname === "/lifecycle-approval" && request.method === "POST") {
       return requestHandler.handleLifecycleApprovalRequest(request);
+    }
+
+    if (url.pathname === "/lifecycle-user-input" && request.method === "POST") {
+      return requestHandler.handleUserInputResponse(request);
     }
 
     if (url.pathname === "/debug/runtime" && request.method === "GET") {
@@ -176,9 +221,9 @@ export class RunEngineRuntime extends DurableObject {
         }
         await rateLimitService.enforce("connect");
         const body = await parseRequestBody(request, correlationId);
-        const validatedRequest = validateWithSchema<BYOKConnectRequest>(
+        const validatedRequest = validateWithSchema<HostedProviderConnectRequest>(
           body,
-          BYOKConnectRequestSchema,
+          HostedProviderConnectRequestSchema,
           correlationId,
         );
         const response = await configService.connect(validatedRequest);
@@ -501,7 +546,6 @@ export class RunEngineRuntime extends DurableObject {
       this.withExecutionLock,
       undefined,
       {
-        delegatedPreparation: new CloudDelegatedRunPreparation(this.env as Env),
         interruptRegistry: this.interruptRegistry,
         approvalResolutionRegistry: this.approvalResolutionRegistry,
         contextCompactionRegistry: this.contextCompactionRegistry,

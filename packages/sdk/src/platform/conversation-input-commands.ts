@@ -2,6 +2,8 @@ import {
   EnqueueThreadInputCommandSchema,
   ResumeTurnCommandSchema,
   SteerTurnCommandSchema,
+  ThreadInputConfigurationSchema,
+  type ChatRequestBody,
   type ThreadInputConfiguration,
 } from "@repo/platform-protocol";
 import type { ConversationScope } from "./conversation-scope.js";
@@ -17,6 +19,16 @@ type InputClient = Pick<
   PlatformClient,
   "enqueueThreadInput" | "steerTurn" | "resumeTurn"
 >;
+
+/** Translate shared composer modes at the existing thread-input protocol boundary. */
+export function createChatThreadInputConfiguration(input: Pick<ChatRequestBody,
+  "mode" | "providerId" | "modelId" | "productMode" | "reasoningEffort" | "harnessId"
+>): ThreadInputConfiguration {
+  return ThreadInputConfigurationSchema.parse({
+    ...input,
+    mode: input.mode === "build" ? "auto_edit" : input.mode,
+  });
+}
 
 /** One conversation binding's retained commands; never a global product store. */
 export function createConversationInputCommands() {
@@ -58,9 +70,17 @@ export function createConversationInputCommands() {
       const receipt = command.operation === "turn.steer"
         ? await client.steerTurn(command)
         : await client.enqueueThreadInput(command);
-      // A typed response ends this delivery attempt. A thrown transport error
-      // retains the exact command and client identity for an explicit retry.
-      deliveries.delete(input.fingerprint);
+      // A mismatched response leaves delivery uncertain. Keep the original
+      // command so an explicit retry uses the same idempotency key.
+      if (
+        ("clientInputId" in receipt && receipt.clientInputId !== command.clientInputId) ||
+        (command.operation === "turn.steer" && "targetTurnId" in receipt &&
+          (receipt.targetTurnId !== command.expectedTurnId ||
+            receipt.targetRunAttemptId !== command.expectedRunAttemptId))
+      ) {
+        throw new Error("The follow-up receipt does not match this message. Refresh before retrying.");
+      }
+      if (deliveries.get(input.fingerprint) === command) deliveries.delete(input.fingerprint);
       return receipt;
     },
 

@@ -1,16 +1,27 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { PanelLeftOpen } from "lucide-react";
+import { ThreadNavigationProvider } from "../navigation/ThreadNavigation.js";
+import { useNavigationWidth } from "./NavigationDivider.js";
+import { EnvironmentTabContext, useEnvironmentController } from "./EnvironmentTabContext.js";
+import type { EnvironmentProject } from "./CloudEnvironments.js";
+import { InspectionContext, useCloudInspection, type CheckoutInspector } from "./CloudInspection.js";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { WorkspaceSidebarToggle } from "./WorkspaceSidebarToggle.js";
+import { shouldIgnoreGlobalKeyDown } from "../hooks/global-keydown.js";
+import { getVisibleFocusTargets } from "../hooks/modal-focus.js";
+import { WorkspaceSummaryOverlay, WorkspaceSummaryProvider } from "./WorkspaceSummaryLayout.js";
 
 const COMPACT_WORKSPACE_QUERY = "(max-width: 1023px)";
-const SIDEBAR_FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export interface WorkspaceFrameProps {
+  inspector?: CheckoutInspector;
+  environmentProject?: EnvironmentProject;
+  onShowRightPanel?: () => void;
   sidebar: ReactNode;
   topBar: ReactNode;
   children: ReactNode;
   rightPanel?: ReactNode;
+  rightPanelVisible?: boolean;
   rightPanelLabel?: string;
+  rightPanelWidth?: number;
   className?: string;
   sidebarOpen?: boolean;
   onSidebarOpenChange?: (open: boolean) => void;
@@ -34,11 +45,14 @@ function useCompactWorkspaceLayout(): boolean {
 
 /** Responsive shared application frame. Platform entries supply the content slots. */
 export function WorkspaceFrame({
+  inspector, environmentProject, onShowRightPanel,
   sidebar,
   topBar,
   children,
   rightPanel,
+  rightPanelVisible = Boolean(rightPanel),
   rightPanelLabel = "Workspace details",
+  rightPanelWidth,
   className,
   sidebarOpen,
   onSidebarOpenChange,
@@ -60,7 +74,8 @@ export function WorkspaceFrame({
 
     if (previous.isSidebarOpen === isSidebarOpen) return;
     if (!previous.isSidebarOpen && isSidebarOpen && isCompact) {
-      sidebarRef.current?.querySelector<HTMLElement>(SIDEBAR_FOCUSABLE_SELECTOR)?.focus();
+      const sidebarElement = sidebarRef.current;
+      if (sidebarElement) (getVisibleFocusTargets(sidebarElement)[0] ?? sidebarElement).focus();
     } else if (previous.isSidebarOpen && !isSidebarOpen && previous.isCompact) {
       menuButtonRef.current?.focus();
     }
@@ -70,6 +85,7 @@ export function WorkspaceFrame({
     if (!isCompact || !isSidebarOpen) return;
 
     const handleKeyDown = (event: KeyboardEvent): void => {
+      if (shouldIgnoreGlobalKeyDown(event)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         setSidebarOpen(false);
@@ -87,9 +103,7 @@ export function WorkspaceFrame({
         .map((id) => document.getElementById(id))
         .filter((element): element is HTMLElement => Boolean(element?.getAttribute("role") === "dialog"));
       const focusRoots = [sidebarElement, ...ownedDialogs];
-      const focusable = focusRoots.flatMap((element) => Array.from(
-        element.querySelectorAll<HTMLElement>(SIDEBAR_FOCUSABLE_SELECTOR),
-      )).filter((element) => element.tabIndex >= 0 && isVisibleFocusTarget(element));
+      const focusable = focusRoots.flatMap(getVisibleFocusTargets);
       if (focusable.length === 0) {
         event.preventDefault();
         sidebarElement.focus();
@@ -113,13 +127,26 @@ export function WorkspaceFrame({
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [isCompact, isSidebarOpen]);
 
+  const inspection = useCloudInspection(inspector);
+  const environments = useEnvironmentController(environmentProject, onShowRightPanel && (() => {
+    inspection.dismiss();
+    onShowRightPanel();
+  }));
+  const navigation = useNavigationWidth(isSidebarOpen && !isCompact);
   const isModalOpen = isCompact && isSidebarOpen;
+  const panelStyle: (CSSProperties & { "--lc-workspace-panel-width"?: string }) | undefined =
+    rightPanelWidth === undefined ? undefined : { "--lc-workspace-panel-width": `${rightPanelWidth}px` };
 
   return (
-    <div className={`lc-workspace-frame${className ? ` ${className}` : ""}`}>
+    <EnvironmentTabContext.Provider value={environments}>
+    <InspectionContext.Provider value={inspection.value}>
+    <ThreadNavigationProvider>
+    <WorkspaceSummaryProvider>
+    <div className={`lc-workspace-frame${className ? ` ${className}` : ""}`} style={panelStyle}>
       <div
         ref={sidebarRef}
         className={`lc-workspace-sidebar${isSidebarOpen ? " lc-workspace-sidebar-open" : ""}`}
+        style={{ width: isCompact ? 320 : navigation.width }}
         data-testid="workspace-sidebar"
         role={isModalOpen ? "dialog" : undefined}
         aria-label={isModalOpen ? "Workspace navigation" : undefined}
@@ -127,6 +154,7 @@ export function WorkspaceFrame({
         tabIndex={isModalOpen ? -1 : undefined}
       >
         {sidebar}
+        {navigation.divider}
       </div>
       {isModalOpen ? (
         <button
@@ -140,46 +168,29 @@ export function WorkspaceFrame({
       <div className="lc-workspace-main" inert={isModalOpen}>
         <div className="lc-workspace-topbar">
           {!isSidebarOpen ? (
-            <button
-              ref={menuButtonRef}
-              className="lc-workspace-menu-button rounded-md p-1.5 text-zinc-400 transition-colors hover:bg-zinc-800/50 hover:text-zinc-200"
-              type="button"
-              aria-label="Open sidebar"
-              aria-expanded={false}
-              title="Open sidebar"
+            <WorkspaceSidebarToggle
+              side="left"
+              expanded={false}
+              label="Open sidebar"
+              buttonRef={menuButtonRef}
               onClick={() => setSidebarOpen(true)}
-            >
-              <PanelLeftOpen size={16} aria-hidden="true" />
-            </button>
+            />
           ) : null}
           {topBar}
         </div>
-        <div className={`lc-workspace-body${rightPanel ? " lc-workspace-body-with-panel" : ""}`}>
+        <div className={`lc-workspace-body${rightPanel && rightPanelVisible && !inspection.view ? " lc-workspace-body-with-panel" : ""}`}>
           <main className="lc-workspace-content">{children}</main>
           {rightPanel ? (
-            <aside className="lc-workspace-right-panel" aria-label={rightPanelLabel}>{rightPanel}</aside>
+            <aside className="lc-workspace-right-panel" aria-label={rightPanelLabel} hidden={!rightPanelVisible || Boolean(inspection.view)}>{rightPanel}</aside>
           ) : null}
         </div>
+        <WorkspaceSummaryOverlay />
       </div>
+      {inspection.view}
     </div>
+    </WorkspaceSummaryProvider>
+    </ThreadNavigationProvider>
+    </InspectionContext.Provider>
+    </EnvironmentTabContext.Provider>
   );
-}
-
-function isVisibleFocusTarget(element: HTMLElement): boolean {
-  for (
-    let current: HTMLElement | null = element;
-    current;
-    current = current.parentElement
-  ) {
-    const style = window.getComputedStyle(current);
-    if (
-      current.hidden ||
-      style.display === "none" ||
-      style.visibility === "hidden" ||
-      style.visibility === "collapse"
-    ) {
-      return false;
-    }
-  }
-  return true;
 }

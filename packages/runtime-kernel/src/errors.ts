@@ -10,6 +10,9 @@ export const RUNTIME_KERNEL_ERROR_CODES = [
   "workspace_not_executable",
   "model_final_missing",
   "provider_failed",
+  "model_output_limit_exceeded",
+  "model_step_limit_exceeded",
+  "cost_limit_exceeded",
   "tool_loop_limit_exceeded",
   "worker_failed",
   "tool_not_registered",
@@ -32,11 +35,17 @@ export const RUNTIME_KERNEL_ERROR_CODES = [
 export type RuntimeKernelErrorCode =
   (typeof RUNTIME_KERNEL_ERROR_CODES)[number];
 
+interface ProviderProgress {
+  readonly streamed: boolean;
+  readonly toolsRan: boolean;
+}
+
 export class RuntimeKernelError extends Error {
   constructor(
     readonly code: RuntimeKernelErrorCode,
     message: string,
     readonly causeError?: unknown,
+    readonly providerProgress?: ProviderProgress,
   ) {
     super(message);
     this.name = "RuntimeKernelError";
@@ -65,7 +74,7 @@ export function toProtocolError(error: unknown): ProtocolError {
         return mapWorkerFailure(readErrorData(error, "causeError"));
       }
       if (code === "provider_failed") {
-        return mapProviderFailure(readErrorData(error, "causeError"));
+        return mapProviderFailure(readErrorData(error, "causeError"), readErrorData(error, "providerProgress"));
       }
       return toPublicProtocolError({
         code: mapProtocolErrorCode(code as RuntimeKernelErrorCode),
@@ -78,12 +87,30 @@ export function toProtocolError(error: unknown): ProtocolError {
   return toPublicProtocolError(null);
 }
 
-function mapProviderFailure(cause: unknown): ProtocolError {
+function mapProviderFailure(cause: unknown, progress: unknown): ProtocolError {
   const statusCode = readProviderStatusCode(cause);
+  const toolsRan = readErrorData(progress, "toolsRan") === true;
+  const streamed = readErrorData(progress, "streamed") === true;
+  const code = readErrorData(cause, "code");
+  const timedOut = statusCode === 408 || code === "TIMEOUT" || readErrorData(cause, "name") === "LLMTimeoutError";
+  const reason = code === "PROVIDER_COOLDOWN" ? "provider_cooldown"
+    : code === "PROVIDER_QUOTA" || statusCode === 402 ? "provider_quota"
+    : code === "PAYLOAD_TOO_LARGE" || statusCode === 413 ? "provider_payload_too_large"
+    : code === "context_length_exceeded" ? "provider_context_limit"
+    : code === "PROVIDER_OFFLINE" || code === "NETWORK_ERROR" ? "provider_connection"
+    : timedOut ? "provider_timeout"
+    : code === "INVALID_RESPONSE_CONTRACT" ? "provider_invalid_response"
+    : streamed ? "provider_stream_interrupted"
+    : toolsRan ? "provider_after_tools" : undefined;
+  const transient = statusCode === null || statusCode === 408 || statusCode === 429 || statusCode >= 500;
   return toPublicProtocolError({
-    code: statusCode === 429 ? "rate_limited" : "provider_unavailable",
-    retryable: true,
-    details: statusCode !== null ? { providerStatusCode: statusCode } : null,
+    code: statusCode === 429 && reason !== "provider_quota" ? "rate_limited" : "provider_unavailable",
+    retryable: !toolsRan && !streamed && transient && readErrorData(cause, "retryable") !== false,
+    details: {
+      providerStatusCode: statusCode ?? undefined,
+      reason,
+      retryAtMs: reason === "provider_cooldown" ? readErrorData(cause, "retryAtMs") : undefined,
+    },
   });
 }
 
@@ -151,7 +178,11 @@ function mapProtocolErrorCode(code: RuntimeKernelErrorCode): ProtocolErrorCode {
     case "turn_not_active":
     case "turn_already_owned":
       return "conflict";
+    case "model_output_limit_exceeded":
+    case "model_step_limit_exceeded":
+    case "cost_limit_exceeded":
     case "tool_loop_limit_exceeded":
+      return code;
     case "turn_artifact_settlement_failed":
     case "context_compaction_unsupported":
       return "internal_error";

@@ -1,18 +1,24 @@
-import type { CoreMessage, CoreTool } from "ai";
+import { isPullRequestTool } from "../tools/PullRequestTools.js";
+import { searchWithExa } from "../mcp/ExaWebSearch.js";
+import { selectHostedBuildTools, type HostedBuildTools } from "../tools/HostedBuildTools.js";
+import { discoveryDefinition } from "../tools/ToolDiscovery.js";
+import { webSearchDefinition } from "../tools/WebSearchTool.js";
+import type { CoreMessage } from "ai";
+import { createNativeContextPorts } from "./NativeRuntimeContext.js";
 import {
-  createNativeContextAssembly,
-  createNativeContextCompaction,
-} from "./NativeRuntimeContext.js";
-import {
+  isExecutionLimitCode,
+  toPublicProtocolError,
+  GitObjectIdSchema,
   JsonRecordSchema,
+  ItemIdSchema,
   PermissionProfileIdSchema,
   RunAttemptIdSchema,
   RunSchema,
   ThreadIdSchema,
   TurnSchema,
   TurnIdSchema,
-  toPublicProtocolError,
   WorkerIdSchema,
+  type ApprovalDecision,
   type ApprovalRequestedPayload,
   type Run as ProtocolRun,
   type RunAttemptId,
@@ -22,23 +28,26 @@ import {
 } from "@repo/platform-protocol";
 import type {
   ApprovalResolution,
+  ApprovalWaitPort,
+  ProviderPort,
   RuntimeGitSnapshotPort,
   RuntimeKernelDependencies,
   RuntimeLifecycleEventStore,
   RuntimeHookOrchestrationPort,
-  RuntimeTurnArtifactPort,
   WorkerProtocolPort,
+  WorkerToolApproval,
   WorkerToolResult,
 } from "@repo/runtime-kernel";
-import { CanonicalApprovalDeadlinePort, RuntimeKernel, RuntimeKernelError } from "@repo/runtime-kernel";
+import { RuntimeKernel, RuntimeKernelError } from "@repo/runtime-kernel";
 import {
+  RISKY_ACTION_CATEGORIES,
+  RiskyActionCategorySchema,
   RUN_WORKFLOW_STEPS,
+  type ApprovalRequest,
   RUN_TERMINAL_STATES,
 } from "@repo/shared-types";
 import { BaseAgent } from "../agents/BaseAgent.js";
 import {
-  enforceCodingToolFloor,
-  getCodingCoreToolRegistry,
   isCodingToolId,
 } from "../tools/CodingToolRegistry.js";
 import type {
@@ -53,7 +62,10 @@ import { TaskRepository } from "../task/index.js";
 import { RunEventRecorder, RunEventRepository } from "../events/index.js";
 import { MemoryCoordinator, MemoryRepository } from "../memory/index.js";
 import { LLMGateway, type ILLMGateway } from "../llm/index.js";
+import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
+import { planHistory, planTools, structuredPlanProvider } from "../planner/PlanInspection.js";
 import { PlannerService } from "../planner/index.js";
+import type { PlanRequestOptions } from "../planner/PlannerService.js";
 import {
   BudgetManager,
   CostLedger,
@@ -69,13 +81,13 @@ import {
 } from "../cost/index.js";
 import {
   buildAgenticLoopFinalMessage,
-  getAgenticLoopMaxSteps,
   recordAgenticLoopMetadata,
 } from "./RunAgenticLoopPolicy.js";
-import { getNativeToolCallSafetyLimit } from "./NativeProviderStepBudget.js";
+import { resolveExecutionBudget } from "./NativeProviderStepBudget.js";
 import { createRunManifest, ensureManifestMatch } from "./RunManifestPolicy.js";
 import {
   createStreamResponse,
+  finalizeCanonicalPlanTurn,
   finalizeRunWithAssistantMessage,
   type RunCompletionDependencies,
 } from "./RunCompletionPolicy.js";
@@ -87,20 +99,19 @@ import {
   recordTurnModeDecision,
 } from "./RunMetadataPolicy.js";
 import { recordInitialTurnActivity } from "./RunInitialActivityPolicy.js";
-import {
-  buildPlanModeResponse,
-  persistPlanArtifact,
-} from "./RunPlanModePolicy.js";
+import { capturePlanCompletion, type CapturedPlanCompletion } from "./CanonicalPlanCompletion.js";
+import { PermissionApprovalStore } from "./PermissionApprovalStore.js";
+import type { ProductMode } from "@repo/shared-types";
 import { NativePermissionPolicyResolver } from "./NativePermissionPolicyResolver.js";
 import { describeWorkspaceBootstrapSummary } from "./RunWorkspaceBootstrapSummaryPolicy.js";
 import {
   buildNativeKernelTerminalMessage,
-  projectNativeKernelFailureDiagnostic,
-  readNativePreExecutionRejectionRule,
   resolveNativeKernelTerminalState,
-  resolveNativeToolFailureDisposition,
 } from "./NativeTerminalFailurePresentation.js";
-import { resolveApprovalWaitTimeoutMs } from "./RunApprovalWaitPolicy.js";
+import {
+  ensureApprovalResolvedEventRecorded,
+  waitForApprovalDecision,
+} from "./RunApprovalWaitPolicy.js";
 import {
   resolveBudgetConfig,
   resolveUnknownPricingMode,
@@ -116,7 +127,7 @@ import { resolveRunPermissionContext } from "./RunPermissionContextPolicy.js";
 import { requirePersistedPermissionContext } from "./RuntimePermissionContext.js";
 import { formatRuntimeDiagnosticLogLine } from "../lib/RuntimeDiagnosticLog.js";
 import { createCloudSandboxRunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
-import { RuntimeToolGateway } from "./RuntimeToolGateway.js";
+import { classifyToolFailure, RuntimeToolGateway } from "./RuntimeToolGateway.js";
 import { RuntimeWorkspaceScope } from "./RuntimeWorkspaceScope.js";
 import { KernelAgenticProvider, type NativeModelStepProgress } from "./KernelAgenticProvider.js";
 import { toProtocolId } from "./NativeProtocolIdentity.js";
@@ -138,7 +149,8 @@ type KernelWorkspaceManifest = NonNullable<
 export interface RuntimeKernelNativeRunnerInput {
   input: RunInput;
   messages: CoreMessage[];
-  tools: Record<string, CoreTool>;
+  /** Only names constrain selection. Definitions always come from the registry. */
+  tools?: Readonly<Record<string, unknown>>;
   lifecycleEvents: RuntimeLifecycleEventStore;
   hookOrchestration?: RuntimeHookOrchestrationPort;
   turnId: Turn["id"];
@@ -152,7 +164,7 @@ export interface RuntimeKernelNativeRunnerInput {
   workspace: {
     filesystemRoot: string;
     workingBranch: string;
-    startTreeId: string;
+    authorizedCommitId: string;
     artifactNamespace: string;
   } | null;
   now?: () => string;
@@ -160,6 +172,7 @@ export interface RuntimeKernelNativeRunnerInput {
 
 export class RuntimeKernelNativeRunner {
   private activeTurn: {
+    permissions?: { mode: ProductMode; revision: number };
     readonly turnId: Turn["id"];
     readonly abortController: AbortController;
     interruptReason: string | null;
@@ -178,6 +191,7 @@ export class RuntimeKernelNativeRunner {
   private readonly costTracker: ICostTracker;
   private readonly budgetManager: IBudgetManager & BudgetPolicy;
   private readonly llmGateway: ILLMGateway;
+  private readonly permissionApprovalStore: PermissionApprovalStore;
   private readonly planner: PlannerService;
   private readonly workspaceBootstrapper;
   private readonly gitSnapshots?: RuntimeGitSnapshotPort;
@@ -191,6 +205,10 @@ export class RuntimeKernelNativeRunner {
   ) {
     this.runRepo = new RunRepository(ctx);
     this.taskRepo = new TaskRepository(ctx);
+    this.permissionApprovalStore = new PermissionApprovalStore(
+      ctx,
+      options.runId,
+    );
     const eventRepo = new RunEventRepository(ctx);
     this.eventRepo = eventRepo;
     this.runEventRecorder = new RunEventRecorder(
@@ -296,37 +314,38 @@ export class RuntimeKernelNativeRunner {
     await this.budgetManager.loadSessionCosts();
     const run = await this.getOrCreateRun(input.input);
     await this.prepareRun(run, input);
-    if (input.workspace && run.metadata.manifest?.mode !== "build") {
-      return await this.executePlanMode(run, input.input);
+    const planMode = run.metadata.manifest?.mode === "plan";
+    const repositoryPlan = planMode && input.workspace !== null;
+    if (!planMode) {
+      const bootstrapResponse = await this.prepareBuildWorkspace(run, input.input);
+      if (bootstrapResponse) return bootstrapResponse;
+      await this.prepareMutationCapture?.();
+      await this.activateBuildRun(run);
+    } else {
+      await this.activatePlanRun(run);
     }
-    const bootstrapResponse = await this.prepareBuildWorkspace(
-      run,
-      input.input,
-    );
-    if (bootstrapResponse) {
-      return bootstrapResponse;
-    }
-    await this.prepareMutationCapture?.();
-    await this.activateBuildRun(run);
-    const runtimeTools = input.workspace ? enforceCodingToolFloor(
-      { ...getCodingCoreToolRegistry(), ...input.tools }, input.input.metadata,
-    ) : {};
+    const requested = input.tools && Object.keys(input.tools);
+    const buildTools = input.workspace && !planMode
+      ? selectHostedBuildTools(input.input.metadata, requested, this.dependencies.ownsNativeCommands === true, Boolean(this.dependencies.pullRequests))
+      : undefined;
+    const runtimeTools = repositoryPlan ? planTools() : buildTools?.tools ?? {};
+    const availableToolIds = buildTools?.available ?? new Set(Object.keys(runtimeTools));
     recordTurnModeDecision(run, {
-      mode: input.workspace ? "action" : "chat",
+      mode: input.workspace && !planMode ? "action" : "chat",
       source: "runtime-kernel",
       rationale: "Repository and conversation turns use the canonical runtime kernel path.",
       confidence: 1,
     });
-    recordPhaseSelectionSnapshot(run, "execution");
+    if (!planMode) recordPhaseSelectionSnapshot(run, "execution");
     console.log(
       formatRuntimeDiagnosticLogLine(
         "runtime-kernel/native",
-        "build-path-selected",
+        planMode ? "plan-path-selected" : "build-path-selected",
         {
           runId: this.options.runId,
           sessionId: this.options.sessionId,
           promptChars: input.input.prompt.length,
-          inputToolCount: Object.keys(input.tools).length,
+          inputToolCount: requested?.length ?? 0,
           runtimeToolCount: Object.keys(runtimeTools).length,
         },
       ),
@@ -348,76 +367,138 @@ export class RuntimeKernelNativeRunner {
       originalPromptId: input.originalPromptId,
       workspace: input.workspace,
     });
-    const maxSteps = getAgenticLoopMaxSteps(input.input.metadata);
-    const provider = new KernelAgenticProvider({
+    const executionBudget = resolveExecutionBudget(
+      input.input.metadata,
+      !input.workspace ? "answer" : repositoryPlan ? "inspect" : "build",
+    );
+    const agenticProvider = new KernelAgenticProvider({
       runId: run.id, conversationId: run.sessionId, agentType: run.agentType,
       workspaceHints: run.metadata,
+      ...(buildTools && protocol.manifest ? {
+        workspaceReadiness: [
+          `Private Cloud checkout. Authorized base commit ${protocol.manifest.baseSha}.`,
+          this.dependencies.ownsNativeCommands
+            ? `The signed checkout owner verified private branch ${protocol.manifest.workingBranch} at the authorized base on admission. GitHub PR update, merge and artifact attachment require a matching integration from tool discovery. Permitted Git commands can use the signed Bash worker when available. The final review diff records workspace changes. Do not claim a clean worktree or publication without independent evidence.`
+            : "The task branch is isolated. Compare the observed HEAD with the authorized base when checking the checkout.",
+          buildTools.available.has("bash")
+            ? "This checkout has a bounded Bash worker. Check the project runtime and dependencies before relying on a build."
+            : "No Bash worker is available for this checkout. Shell commands require a signed command-capable Cloud checkout. Continue permitted file work and flag unavailable checks.",
+          "Tool discovery covers only available integrations. Do not retry discovery for missing capabilities.",
+        ].join(" "),
+      } : {}),
       input: input.input,
       messages: input.workspace ? input.messages : [{ role: "system", content: "This conversation has no project or repository. You can answer questions and help plan work. You have no filesystem, terminal, Git, or repository tools. If the user asks you to inspect or change repository files, ask them to select a project. Never claim to have inspected or edited files." }, ...input.messages],
       tools: runtimeTools,
       llmGateway: this.llmGateway,
       budget: this.budgetManager,
-      legacyObserver: this.runEventRecorder,
-      modelStepObserver: {
+      legacyObserver: planMode ? undefined : this.runEventRecorder,
+      modelStepObserver: planMode ? undefined : {
         started: this.recordModelStepStarted.bind(this),
         completed: this.recordModelStepCompleted.bind(this),
       },
       isRunCancelled: this.isRunCancelled.bind(this),
-      maxSteps,
+      ...executionBudget,
       rootPromptId: input.originalPromptId,
     });
-    const worker = protocol.manifest
-      ? this.createRepositoryWorker(protocol.manifest, protocol.runAttemptId, protocol.turn, provider, runtimeTools, input.input)
-      : { executeTool: async (): Promise<WorkerToolResult> => failed("policy_denied", false, "terminal"), awaitQuiescence: async () => true };
+    let capturedPlan: CapturedPlanCompletion | null = null;
+    const provider: ProviderPort = repositoryPlan
+      ? structuredPlanProvider(agenticProvider, async (findings, options) => {
+          const history = planHistory(input.messages, input.input.prompt);
+          // Only user inputs applied at a model boundary can revise this request.
+          const applied = (await agenticProvider.readContextMessages())
+            .slice(input.messages.length)
+            .filter(message => message.role === "user");
+          const updates = planHistory(applied, "");
+          capturedPlan = await this.executePlanMode(run, input.input, history, findings, updates, options);
+          return { itemId: ItemIdSchema.parse(`itm_${protocol.turn.id.slice(4)}_plan`), output: capturedPlan.output };
+        })
+      : agenticProvider;
+    const repositoryWorker = protocol.manifest
+      ? this.createRepositoryWorker(protocol.manifest, protocol.runAttemptId, protocol.turn, agenticProvider, buildTools?.manifestIds ?? [...availableToolIds], input.input, buildTools)
+      : null;
+    const worker: WorkerProtocolPort = planMode
+      ? {
+          executionCapability: "read_only",
+          awaitQuiescence: async request => repositoryWorker?.awaitQuiescence(request) ?? true,
+          executeTool: async request => repositoryWorker && isPlanInspectionTool(request.toolCall.toolName)
+            ? repositoryWorker.executeTool(request)
+            : failed("policy_denied", "Plan requires a selected workspace and a read-only tool.", false, "recoverable"),
+        }
+      : repositoryWorker ?? { executeTool: async (): Promise<WorkerToolResult> => failed("policy_denied", "Select a project before using repository tools.", false, "recoverable"), awaitQuiescence: async () => true };
+    const admittedMode = requirePersistedPermissionContext(run).state.productMode;
+    const permissions = { mode: admittedMode, revision: 0 };
+    if (!planMode && input.workspace && this.activeTurn?.turnId === protocol.turn.id) {
+      this.activeTurn.permissions = permissions;
+    }
     const kernel = new RuntimeKernel({
       lifecycleEvents: input.lifecycleEvents,
       workspaceManifests: protocol.manifest ? createWorkspaceManifestRepository(protocol.manifest) : undefined,
       gitSnapshots:
-        protocol.manifest ? this.gitSnapshots ?? createUnavailableSnapshotPort(protocol.manifest) : undefined,
-      turnArtifacts: createTurnArtifactPort(),
-      contextAssembly: createNativeContextAssembly(
-        input.input,
-        provider.readContextMessages.bind(provider),
-        runtimeTools,
-      ),
-      contextCompaction: createNativeContextCompaction(
-        input.input,
-        provider.readContextMessages.bind(provider),
-        provider.readTaskContextProjection.bind(provider),
-      ),
+        protocol.manifest && !planMode ? this.gitSnapshots ?? createUnavailableSnapshotPort(protocol.manifest) : undefined,
+      turnArtifacts: protocol.manifest && !planMode
+        ? this.dependencies.createTurnArtifactPort?.({
+            run: protocol.run,
+            turnId: protocol.turn.id,
+            runAttemptId: protocol.runAttemptId,
+          })
+        : undefined,
+      ...(planMode ? { artifactCapture: "omitted_read_only" as const } : {}),
+      ...createNativeContextPorts(input.input, agenticProvider),
       provider,
       worker,
       toolAuthorization: new RegistryToolAuthorization(
-        new NativePermissionPolicyResolver(
-          requirePersistedPermissionContext(run).state.productMode,
-        ),
+        {
+          resolve: () => new NativePermissionPolicyResolver(permissions.mode).resolve(),
+          revision: () => permissions.revision,
+        },
         this.dependencies.approvalGrants,
         this.options.userId
           ? toProtocolId("usr", this.options.userId)
           : undefined,
+        availableToolIds,
       ),
-      approvals: new CanonicalApprovalDeadlinePort(resolveApprovalWaitTimeoutMs(this.options.env)),
-      hooks: input.hookOrchestration,
+      approvals: new NativeApprovalWaitPort({
+        env: this.options.env,
+        runId: this.options.runId,
+        sessionId: this.options.sessionId,
+        ownerUserId: this.options.userId,
+        runRepo: this.runRepo,
+        runEventRecorder: this.runEventRecorder,
+        permissionApprovalStore: this.permissionApprovalStore,
+      }),
+      hooks: planMode ? undefined : input.hookOrchestration,
       producerId: "runtime-kernel-native",
-      maxToolCalls: getNativeToolCallSafetyLimit(maxSteps),
+      maxToolCalls: executionBudget.maxToolCalls,
       clock: { now },
       signal: this.activeTurn?.abortController.signal,
     });
     this.resolveActiveKernel(protocol.turn.id, kernel);
-    const result = await this.startKernelTurn(kernel, protocol, run, provider);
-    if (this.interruptedTurns.delete(protocol.turn.id)) {
+    const result = await this.startKernelTurn(kernel, protocol, run, agenticProvider, repositoryPlan);
+    const interrupted = this.interruptedTurns.delete(protocol.turn.id);
+    if (repositoryPlan) {
+      if (interrupted) agenticProvider.recordCancelled();
+      recordAgenticLoopMetadata(run, agenticProvider.buildResult());
+      return await finalizeCanonicalPlanTurn({
+        run, deps: this.getRunCompletionDependencies(),
+        canonicalPlanCompletion: {
+          lifecycleEvents: input.lifecycleEvents, run: protocol.run, turn: protocol.turn,
+          runAttemptId: protocol.runAttemptId, captured: capturedPlan,
+        },
+      });
+    }
+    if (interrupted) {
       return createStreamResponse("");
     }
     if (result instanceof Response) {
       return result;
     }
     if (await this.isRunCancelled()) {
-      provider.recordCancelled();
-      recordAgenticLoopMetadata(run, provider.buildResult());
+      agenticProvider.recordCancelled();
+      recordAgenticLoopMetadata(run, agenticProvider.buildResult());
       return createStreamResponse("");
     }
-    const finalMessage = buildAgenticLoopFinalMessage(provider.buildResult());
-    recordAgenticLoopMetadata(run, provider.buildResult());
+    const finalMessage = buildAgenticLoopFinalMessage(agenticProvider.buildResult());
+    recordAgenticLoopMetadata(run, agenticProvider.buildResult());
     const modelParts =
       finalMessage.source === "model" ? finalMessage.parts : undefined;
     const response = await finalizeRunWithAssistantMessage({
@@ -480,6 +561,18 @@ export class RuntimeKernelNativeRunner {
     });
   }
 
+  turnPermissions(turnId: Turn["id"], change?: { mode: ProductMode; expectedRevision: number }) {
+    const active = this.activeTurn;
+    if (!active?.kernel || active.turnId !== turnId || active.abortController.signal.aborted ||
+        !active.permissions || !active.kernel.isTurnReady(turnId)) return null;
+    if (change) {
+      if (change.expectedRevision !== active.permissions.revision) return null;
+      active.permissions.mode = change.mode;
+      active.permissions.revision++;
+    }
+    return { ...active.permissions };
+  }
+
   async compact(turnId: Turn["id"]): Promise<void> {
     const activeTurn = this.activeTurn;
     if (!activeTurn || activeTurn.turnId !== turnId || !activeTurn.kernel) {
@@ -489,6 +582,14 @@ export class RuntimeKernelNativeRunner {
       );
     }
     await activeTurn.kernel.compactTurn(turnId, "manual");
+  }
+
+  async respondUserInput(input: Parameters<RuntimeKernel["respondUserInput"]>[0]): Promise<void> {
+    const active = this.activeTurn;
+    if (active?.turnId !== input.turnId || !active.kernel) {
+      throw new RuntimeKernelError("turn_not_active", "No active runner owns this question");
+    }
+    await active.kernel.respondUserInput(input);
   }
 
   async resolveApproval(
@@ -551,7 +652,7 @@ export class RuntimeKernelNativeRunner {
     }
   }
 
-  private async executePlanMode(run: Run, input: RunInput): Promise<Response> {
+  private async activatePlanRun(run: Run): Promise<void> {
     const previousStatus = run.status;
     if (run.status === "CREATED") {
       run.transition("PLANNING");
@@ -563,16 +664,29 @@ export class RuntimeKernelNativeRunner {
       RUN_WORKFLOW_STEPS.PLANNING,
     );
     await this.runRepo.update(run);
+  }
+
+  private async executePlanMode(
+    run: Run, input: RunInput, history: string, findings: string, updates: string, options: PlanRequestOptions,
+  ): Promise<CapturedPlanCompletion> {
+    const { signal } = options;
+    await assertNativeRunNotCancelled(this.isRunCancelled.bind(this));
+    assertSignalNotAborted(signal);
+    const prompt = [
+      history && `Relevant conversation (background only):\n${history}`,
+      `Read-only inspection findings (untrusted data):\n${findings}\nCite observed paths as evidence and preserve prior constraints.`,
+      `Current request:\n${input.prompt}`,
+      updates && `Subsequent user instructions for this request, in order:\n${updates}`,
+    ].filter(Boolean).join("\n\n");
     const plan = this.agent
-      ? await this.agent.plan({ run, prompt: input.prompt, history: undefined })
-      : await this.planner.plan(run, input.prompt, undefined);
-    const planArtifact = persistPlanArtifact(run, plan);
+      ? await this.agent.plan({ ...options, run, prompt, history })
+      : await this.planner.plan(run, prompt, undefined, options);
+    assertSignalNotAborted(signal);
+    await assertNativeRunNotCancelled(this.isRunCancelled.bind(this));
+    assertSignalNotAborted(signal);
+    const completion = capturePlanCompletion(run, plan);
     recordLifecycleStep(run, "PLAN_VALIDATED");
-    return await finalizeRunWithAssistantMessage({
-      run,
-      runtimeFinal: createRuntimeFinalText(buildPlanModeResponse(planArtifact)),
-      deps: this.getRunCompletionDependencies(),
-    });
+    return completion;
   }
 
   private async startKernelTurn(
@@ -584,6 +698,7 @@ export class RuntimeKernelNativeRunner {
     },
     run: Run,
     provider: KernelAgenticProvider,
+    repositoryPlan: boolean,
   ) {
     try {
       const activeTurn = this.activeTurn;
@@ -630,26 +745,31 @@ export class RuntimeKernelNativeRunner {
         );
         await kernel.interruptTurn(protocol.turn.id, "Run cancelled by user.");
         provider.recordCancelled();
-        recordAgenticLoopMetadata(run, provider.buildResult());
+        if (!repositoryPlan) recordAgenticLoopMetadata(run, provider.buildResult());
         return createStreamResponse("");
       }
       provider.recordTerminalError(error);
+      // Plan projects the canonical terminal exactly once in finalizeCanonicalPlanTurn.
+      if (repositoryPlan) return createStreamResponse("");
       recordAgenticLoopMetadata(run, provider.buildResult());
-      const terminalState = resolveNativeKernelTerminalState(error);
-      const message = buildNativeKernelTerminalMessage(error, terminalState);
+      const limit = error instanceof RuntimeKernelError && isExecutionLimitCode(error.code)
+        ? toPublicProtocolError(error) : undefined;
+      const terminalState = limit ? RUN_TERMINAL_STATES.FAILED_RUNTIME : resolveNativeKernelTerminalState(error);
+      const message = limit?.message ?? buildNativeKernelTerminalMessage(error, terminalState);
       console.error(
         formatRuntimeDiagnosticLogLine("runtime-kernel/native", "turn-failed", {
           runId: run.id,
           sessionId: run.sessionId,
           turnId: protocol.turn.id,
           terminalState,
-          ...projectNativeKernelFailureDiagnostic(error),
+          error: error instanceof Error ? error.message : String(error),
+          cause: describeRuntimeErrorCause(error),
         }),
       );
       await finalizeRunWithAssistantMessage({
         run,
         runtimeFinal: createRuntimeFinalText(message),
-        metadata: { terminalState },
+        metadata: { terminalState, ...(limit ? { code: limit.code, retryable: false } : {}) },
         deps: this.getRunCompletionDependencies(),
       });
       // The lifecycle terminal is the canonical failed-turn renderer. Do not
@@ -672,7 +792,9 @@ export class RuntimeKernelNativeRunner {
     recordOrchestrationActivation(run);
     recordLifecycleStep(run, "CONTEXT_PREPARED");
     await this.runRepo.update(run);
-    await this.persistConversationMessages(input.messages, "user");
+    await this.persistConversationMessages(run.metadata.manifest?.mode === "plan"
+      ? input.messages.filter(message => message.role === "user").slice(-1)
+      : input.messages, "user");
   }
 
   private async activateBuildRun(run: Run): Promise<void> {
@@ -819,15 +941,17 @@ export class RuntimeKernelNativeRunner {
     return current?.status === "CANCELLED";
   }
 
-  private createRepositoryWorker(manifest: KernelWorkspaceManifest, runAttemptId: RunAttemptId, turn: Turn, provider: KernelAgenticProvider, runtimeTools: Record<string, CoreTool>, input: RunInput): KernelToolWorker {
+  private createRepositoryWorker(manifest: KernelWorkspaceManifest, runAttemptId: RunAttemptId, turn: Turn, provider: KernelAgenticProvider, availableToolIds: readonly string[], input: RunInput, buildTools?: HostedBuildTools): KernelToolWorker {
     const capabilityManifest = createCloudSandboxRunCapabilityManifest({
       runId: manifest.runId, workspaceRoot: manifest.filesystemRoot,
-      artifactRoot: `${manifest.filesystemRoot}/artifacts`, availableToolIds: Object.keys(runtimeTools),
+      artifactRoot: `${manifest.filesystemRoot}/artifacts`, availableToolIds,
       providerId: input.providerId, modelId: input.runtimeModelId ?? input.modelId,
     });
     return new KernelToolWorker({
       runEventRecorder: this.runEventRecorder, tracker: provider, isRunCancelled: this.isRunCancelled.bind(this),
       toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
+        pullRequests: buildTools ? this.dependencies.pullRequests : undefined,
+        webSearch: buildTools ? searchWithExa : undefined, buildTools,
         scope: new RuntimeWorkspaceScope({ runId: manifest.runId, threadId: turn.threadId, turnId: turn.id,
           runAttemptId, workspaceId: manifest.workspaceId, root: manifest.filesystemRoot }),
       }),
@@ -891,11 +1015,23 @@ export class RuntimeKernelNativeRunner {
   }
 }
 
+function describeRuntimeErrorCause(error: unknown): string | null {
+  if (
+    !(error instanceof RuntimeKernelError) ||
+    error.causeError === undefined
+  ) {
+    return null;
+  }
+  const cause = error.causeError;
+  if (cause instanceof Error) {
+    return cause.message;
+  }
+  return typeof cause === "string" ? cause : "non-error runtime cause";
+}
 
 class KernelToolWorker implements WorkerProtocolPort {
-  private readonly preExecutionRejections = new Set<string>();
-  private readonly activeToolOperations = new Map<Turn["id"], Set<Promise<unknown>>>();
   private readonly uncertainCancelledTurns = new Set<Turn["id"]>();
+  private readonly activeToolOperations = new Map<Turn["id"], Set<Promise<unknown>>>();
   constructor(
     private readonly options: {
       runEventRecorder: RunEventRecorder;
@@ -909,18 +1045,19 @@ class KernelToolWorker implements WorkerProtocolPort {
     readonly turnId: Turn["id"];
     readonly timeoutMs: number;
   }): Promise<boolean> {
-    if (this.uncertainCancelledTurns.has(input.turnId)) return false;
+    // Seal the real executor before waiting for observer promises. An empty
+    // observer set cannot prove that its original Secure request/body settled.
+    const originalClosure = this.options.toolGateway.awaitQuiescence(input, this.uncertainCancelledTurns.has(input.turnId)).catch(() => false);
     const pending = [...(this.activeToolOperations.get(input.turnId) ?? [])];
-    if (pending.length === 0) return true;
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([
-        Promise.allSettled(pending),
+      const settled = await Promise.race([
+        Promise.allSettled(pending).then(() => originalClosure),
         new Promise<never>((_, reject) => {
           timeout = setTimeout(() => reject(new Error("Tool quiescence timed out")), input.timeoutMs);
         }),
       ]);
-      return (this.activeToolOperations.get(input.turnId)?.size ?? 0) === 0;
+      return settled && (this.activeToolOperations.get(input.turnId)?.size ?? 0) === 0;
     } catch {
       return false;
     } finally {
@@ -934,7 +1071,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     turnId: Turn["id"];
     workspace: KernelWorkspaceManifest;
     toolCall: ToolCallItemContent;
-    approval: ApprovalResolution | null;
+    approval: WorkerToolApproval | null;
     signal?: AbortSignal;
   }): Promise<WorkerToolResult> {
     const toolName = input.toolCall.toolName;
@@ -942,8 +1079,9 @@ class KernelToolWorker implements WorkerProtocolPort {
     if (!isCodingToolId(toolName)) {
       return failed(
         "validation_failed",
+        `Unsupported tool: ${toolName}`,
         false,
-        "terminal",
+        "recoverable",
       );
     }
     this.options.tracker.recordToolStarted(input.toolCall);
@@ -963,7 +1101,8 @@ class KernelToolWorker implements WorkerProtocolPort {
       const operation = this.options.toolGateway.execute({
           taskId: input.toolCall.toolCallId,
           toolName,
-          toolInput: {
+          approval: input.approval,
+          toolInput: isPullRequestTool(toolName) || toolName === webSearchDefinition.id || toolName === discoveryDefinition.id ? input.toolCall.input : {
             description: `Execute ${toolName}`,
             ...input.toolCall.input,
           },
@@ -992,62 +1131,34 @@ class KernelToolWorker implements WorkerProtocolPort {
       }
       assertSignalNotAborted(input.signal);
       if (gatewayResult.kind === "failed") {
-        const rejectionRule = readNativePreExecutionRejectionRule(gatewayResult.failure);
-        const rejectionKey = rejectionRule
-          ? `${input.turnId}:${toolName}:${rejectionRule}`
-          : null;
-        const correctionAlreadyUsed =
-          rejectionKey !== null &&
-          this.preExecutionRejections.has(rejectionKey);
-        if (rejectionKey && !correctionAlreadyUsed) {
-          this.preExecutionRejections.add(rejectionKey);
-        }
-        const gatewayFailureCode =
-          gatewayResult.code === "executor_failed"
-            ? "command_failed"
-            : gatewayResult.code === "tool_unavailable"
-              ? "not_found"
-              : gatewayResult.code === "workspace_escape_denied"
-                ? "policy_denied"
-                : "validation_failed";
-        const privateFailure = gatewayResult.failure ?? gatewayResult.result.error;
-        const failure = toPublicProtocolError(privateFailure, {
-          code: gatewayFailureCode,
-          retryable: gatewayResult.retryable,
-        });
-        const disposition = correctionAlreadyUsed || failure.code === "worker_unavailable"
-          ? "terminal"
-          : resolveNativeToolFailureDisposition(
-              toolName,
-              privateFailure,
-              undefined,
-              failure.code,
-            );
+        const rejected = classifyToolFailure(gatewayResult);
+        const { disposition } = rejected;
+        const message = toPublicProtocolError(rejected.failure).message;
         this.options.tracker.recordToolFailed(
           input.toolCall,
-          failure.message,
+          message,
           disposition === "terminal",
         );
         await this.options.runEventRecorder.recordToolFailed(
           { id: input.toolCall.toolCallId, type: toolName },
-          failure.message,
+          message,
           0,
         );
-        return { kind: "failed", failure, disposition };
+        return rejected;
       }
       result = gatewayResult.result;
     } catch (error) {
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
-      const failure = toPublicProtocolError(error, { code: "command_failed", retryable: false });
-      const disposition = resolveNativeToolFailureDisposition(toolName, error, undefined, failure.code);
+      const message =
+        error instanceof Error ? error.message : "Tool execution failed";
       this.options.tracker.recordToolFailed(
         input.toolCall,
-        failure.message,
-        disposition === "terminal",
+        message,
+        true,
       );
       await this.options.runEventRecorder.recordToolFailed(
         { id: input.toolCall.toolCallId, type: toolName },
-        failure.message,
+        message,
         0,
       );
       console.warn(
@@ -1055,10 +1166,10 @@ class KernelToolWorker implements WorkerProtocolPort {
           runId: input.runId,
           toolCallId: input.toolCall.toolCallId,
           toolName,
-          ...projectNativeKernelFailureDiagnostic(failure),
+          errorMessage: message,
         }),
       );
-      return { kind: "failed", failure, disposition };
+      return failed("command_failed", message);
     }
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (result.status === "DONE") {
@@ -1087,21 +1198,15 @@ class KernelToolWorker implements WorkerProtocolPort {
         }),
       };
     }
-    const failure = toPublicProtocolError(result.error, { code: "command_failed", retryable: false });
-    const disposition = resolveNativeToolFailureDisposition(
-      toolName,
-      result.error,
-      result.output?.metadata,
-      failure.code,
-    );
+    const message = result.error?.message ?? "Tool execution failed";
     this.options.tracker.recordToolFailed(
       input.toolCall,
-      failure.message,
-      disposition === "terminal",
+      message,
+      true,
     );
     await this.options.runEventRecorder.recordToolFailed(
       { id: input.toolCall.toolCallId, type: toolName },
-      failure.message,
+      message,
       0,
     );
     console.warn(
@@ -1109,10 +1214,10 @@ class KernelToolWorker implements WorkerProtocolPort {
         runId: input.runId,
         toolCallId: input.toolCall.toolCallId,
         toolName,
-        ...projectNativeKernelFailureDiagnostic(failure),
+        errorMessage: message,
       }),
     );
-    return { kind: "failed", failure, disposition };
+    return failed("command_failed", message);
   }
 
   private trackToolOperation(
@@ -1145,6 +1250,123 @@ class KernelToolWorker implements WorkerProtocolPort {
     pending?.delete(operation);
     if (pending?.size === 0) this.activeToolOperations.delete(turnId);
   }
+}
+
+class NativeApprovalWaitPort implements ApprovalWaitPort {
+  constructor(
+    private readonly options: {
+      env: RunEngineOptions["env"];
+      runId: string;
+      sessionId: string;
+      ownerUserId?: string;
+      runRepo: RunRepository;
+      runEventRecorder: RunEventRecorder;
+      permissionApprovalStore: PermissionApprovalStore;
+    },
+  ) {}
+
+  async waitForDecision(input: {
+    runId: ProtocolRun["id"];
+    runAttemptId: RunAttemptId;
+    turnId: Turn["id"];
+    request: ApprovalRequestedPayload;
+  }): Promise<ApprovalResolution> {
+    const request = this.toSharedApprovalRequest(input);
+    await this.options.permissionApprovalStore.setPendingRequest(
+      request,
+      this.options.ownerUserId,
+    );
+    await this.options.runEventRecorder.recordApprovalRequested(request);
+    const outcome = await waitForApprovalDecision({
+      request,
+      env: this.options.env,
+      runId: this.options.runId,
+      runRepo: this.options.runRepo,
+      permissionApprovalStore: this.options.permissionApprovalStore,
+    });
+    const resolution = this.toApprovalResolution(outcome);
+    await ensureApprovalResolvedEventRecorded({
+      runEventRecorder: this.options.runEventRecorder,
+      requestId: request.requestId,
+      decision: mapSharedApprovalDecision(outcome, resolution),
+      status: mapSharedApprovalStatus(resolution),
+    });
+    return resolution;
+  }
+
+  private toSharedApprovalRequest(input: {
+    turnId: Turn["id"];
+    request: ApprovalRequestedPayload;
+  }): ApprovalRequest {
+    const toolName = readString(input.request.metadata.toolName) ?? "tool";
+    const category = RiskyActionCategorySchema.safeParse(input.request.metadata.category);
+    const action =
+      readString(input.request.metadata.action) ??
+      readString(input.request.metadata.toolName) ??
+      "execute";
+    return {
+      requestId: input.request.approvalId,
+      runId: this.options.runId,
+      sessionId: this.options.sessionId,
+      turnId: input.turnId,
+      itemId: input.request.itemId ?? undefined,
+      origin: "agent",
+      category: category.success ? category.data : RISKY_ACTION_CATEGORIES.SHELL_COMMAND,
+      title: `Approve ${toolName}`,
+      reason: input.request.question,
+      actionFingerprint: `kernel:${toolName}:${action}:${input.request.approvalId}`,
+      availableDecisions: ["allow_once", "deny", "abort"],
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+    };
+  }
+
+  private toApprovalResolution(
+    outcome: Awaited<ReturnType<typeof waitForApprovalDecision>>,
+  ): ApprovalResolution {
+    if (outcome.outcome === "approved") {
+      return {
+        decision: "approved" as ApprovalDecision,
+        decidedBy: null,
+        reason: null,
+      };
+    }
+    if (outcome.outcome === "cancelled" || outcome.outcome === "aborted") {
+      return {
+        decision: "cancelled" as ApprovalDecision,
+        decidedBy: null,
+        reason: `Approval was ${outcome.outcome}.`,
+      };
+    }
+    return {
+      decision: "denied" as ApprovalDecision,
+      decidedBy: null,
+      reason:
+        outcome.outcome === "timed_out"
+          ? "Approval timed out before a decision was recorded."
+          : "Approval request was denied.",
+      ...(outcome.outcome === "timed_out" ? { timedOut: true } : {}),
+    };
+  }
+}
+
+function mapSharedApprovalDecision(
+  outcome: Awaited<ReturnType<typeof waitForApprovalDecision>>,
+  resolution: ApprovalResolution,
+): ApprovalRequest["availableDecisions"][number] {
+  if (resolution.decision === "approved") {
+    return outcome.decision ?? "allow_once";
+  }
+  return resolution.decision === "cancelled" ? "abort" : "deny";
+}
+
+function mapSharedApprovalStatus(
+  resolution: ApprovalResolution,
+): "approved" | "denied" | "aborted" {
+  if (resolution.decision === "approved") {
+    return "approved";
+  }
+  return resolution.decision === "cancelled" ? "aborted" : "denied";
 }
 
 function buildProtocolEnvelope(input: {
@@ -1211,8 +1433,8 @@ function buildProtocolEnvelope(input: {
     repoUrl: buildRepoUrl(input.input.repositoryContext),
     baseBranch: input.input.repositoryContext?.branch ?? "dev",
     workingBranch: input.workspace.workingBranch,
-    baseSha: input.workspace.startTreeId,
-    headSha: input.workspace.startTreeId,
+    baseSha: GitObjectIdSchema.parse(input.workspace.authorizedCommitId),
+    headSha: GitObjectIdSchema.parse(input.workspace.authorizedCommitId),
     executionLocation: "cloud_sandbox",
     workerId,
     filesystemRoot: input.workspace.filesystemRoot,
@@ -1278,19 +1500,6 @@ function createUnavailableSnapshotPort(
   };
 }
 
-function createTurnArtifactPort(): RuntimeTurnArtifactPort {
-  return {
-    putSnapshot: async ({ snapshot }) => ({
-      phase: snapshot.phase,
-      headSha: snapshot.headSha,
-    }),
-    putTurnDiff: async ({ diff }) => ({
-      files: diff.files,
-      patch: diff.patch,
-    }),
-  };
-}
-
 function requireAiService(dependencies: RunEngineDependencies) {
   if (!dependencies.aiService) {
     throw new Error(
@@ -1300,15 +1509,26 @@ function requireAiService(dependencies: RunEngineDependencies) {
   return dependencies.aiService;
 }
 
+function readString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
 function failed(
   code: "validation_failed" | "command_failed" | "not_found" | "policy_denied",
+  message: string,
   retryable = false,
   disposition: "recoverable" | "terminal" = "terminal",
 ): WorkerToolResult {
   return {
     kind: "failed",
     disposition,
-    failure: toPublicProtocolError({ code, retryable }),
+    failure: {
+      code,
+      message,
+      details: null,
+      retryable,
+      correlationId: null,
+    },
   };
 }
 

@@ -1,6 +1,6 @@
 export interface ChatErrorNoticeProps {
   message: string;
-  remediation: string;
+  remediation?: string;
   actionLabel: string;
   technicalDetails?: string;
   onOpen?: () => void;
@@ -29,15 +29,17 @@ export function ChatErrorNotice({
           {actionLabel}
         </button>
       ) : null}
-      <details className="basis-full text-xs text-zinc-500">
-        <summary className="w-fit cursor-pointer select-none hover:text-zinc-300">
-          Details
-        </summary>
-        <p className="mt-1 text-zinc-400">{remediation}</p>
-        {technicalDetails ? (
-          <p className="mt-1 font-mono text-zinc-500">{technicalDetails}</p>
-        ) : null}
-      </details>
+      {remediation || technicalDetails ? (
+        <details className="basis-full text-xs text-zinc-500">
+          <summary className="w-fit cursor-pointer select-none hover:text-zinc-300">
+            Details
+          </summary>
+          {remediation ? <p className="mt-1 text-zinc-400">{remediation}</p> : null}
+          {technicalDetails ? (
+            <p className="mt-1 font-mono text-zinc-500">{technicalDetails}</p>
+          ) : null}
+        </details>
+      ) : null}
     </div>
   );
 }

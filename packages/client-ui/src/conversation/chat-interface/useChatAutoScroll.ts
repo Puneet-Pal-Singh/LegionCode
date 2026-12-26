@@ -24,6 +24,7 @@ interface UseChatAutoScrollOptions {
   placeholderVisible: boolean;
   scopeKey: string;
   scrollRef: RefObject<HTMLDivElement | null>;
+  historyNavigation?: { readonly key: string; readonly intent: "earlier" | "newer" | "latest" };
 }
 
 /**
@@ -37,22 +38,31 @@ export function useChatAutoScroll({
   placeholderVisible,
   scopeKey,
   scrollRef,
+  historyNavigation,
 }: UseChatAutoScrollOptions): void {
   const followBottomRef = useRef(true);
   const previousMessageKeyRef = useRef<string | null>(null);
   const previousPlaceholderRef = useRef(true);
   const previousScopeKeyRef = useRef<string | null>(null);
   const animationFrameRef = useRef<number | null>(null);
+  const boundaryRef = useRef<"start" | "end">("end");
+  const previousNavigationKeyRef = useRef<string | null>(null);
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior) => {
-    const element = scrollRef.current;
-    if (!element) return;
-    if (animationFrameRef.current !== null) {
-      cancelAnimationFrame(animationFrameRef.current);
-    }
+  const cancelScroll = useCallback(() => {
+    if (animationFrameRef.current === null) return;
+    cancelAnimationFrame(animationFrameRef.current);
+    animationFrameRef.current = null;
+  }, []);
+
+  const scheduleScroll = useCallback((boundary: "start" | "end" = "end") => {
+    // A stream update and a resize can arrive before the same paint.
+    boundaryRef.current = boundary;
+    if (animationFrameRef.current !== null || !scrollRef.current) return;
     animationFrameRef.current = requestAnimationFrame(() => {
       animationFrameRef.current = null;
-      element.scrollTo({ top: element.scrollHeight, behavior });
+      const element = scrollRef.current;
+      if (!element) return;
+      element.scrollTo({ top: boundaryRef.current === "start" ? 0 : element.scrollHeight, behavior: "auto" });
     });
   }, [scrollRef]);
 
@@ -67,12 +77,10 @@ export function useChatAutoScroll({
 
     const content = element.firstElementChild;
     const resizeObserver =
-      typeof ResizeObserver === "undefined" || !content
+      !activeRun || placeholderVisible || typeof ResizeObserver === "undefined" || !content
         ? null
         : new ResizeObserver(() => {
-            if (activeRun && followBottomRef.current) {
-              scrollToBottom("auto");
-            }
+            if (followBottomRef.current) scheduleScroll();
           });
     if (content) resizeObserver?.observe(content);
 
@@ -80,7 +88,9 @@ export function useChatAutoScroll({
       element.removeEventListener("scroll", updateFollowState);
       resizeObserver?.disconnect();
     };
-  }, [activeRun, scrollRef, scrollToBottom]);
+  }, [activeRun, placeholderVisible, scopeKey, scrollRef, scheduleScroll]);
+
+  useLayoutEffect(() => cancelScroll, [cancelScroll, scopeKey]);
 
   useLayoutEffect(() => {
     const loaderRevealed = previousPlaceholderRef.current;
@@ -91,16 +101,29 @@ export function useChatAutoScroll({
     previousScopeKeyRef.current = scopeKey;
     previousMessageKeyRef.current = latestMessageKey;
 
-    if (placeholderVisible) return;
+    if (placeholderVisible) {
+      cancelScroll();
+      return;
+    }
+
+    if (historyNavigation && previousNavigationKeyRef.current !== historyNavigation.key) {
+      cancelScroll();
+      previousNavigationKeyRef.current = historyNavigation.key;
+      followBottomRef.current = historyNavigation.intent === "latest";
+      scheduleScroll(historyNavigation.intent === "newer" ? "start" : "end");
+      return;
+    }
 
     if (scopeChanged || loaderRevealed || messageChanged) {
+      // A new prompt must supersede any queued follow of the previous row.
+      cancelScroll();
       followBottomRef.current = true;
-      scrollToBottom("auto");
+      scheduleScroll();
       return;
     }
 
     if (followBottomRef.current) {
-      scrollToBottom("auto");
+      scheduleScroll();
     }
   }, [
     activeRun,
@@ -108,15 +131,9 @@ export function useChatAutoScroll({
     lifecycleSequence,
     placeholderVisible,
     scopeKey,
-    scrollToBottom,
+    scheduleScroll,
+    cancelScroll,
+    historyNavigation?.key,
+    historyNavigation?.intent,
   ]);
-
-  useEffect(
-    () => () => {
-      if (animationFrameRef.current !== null) {
-        cancelAnimationFrame(animationFrameRef.current);
-      }
-    },
-    [],
-  );
 }

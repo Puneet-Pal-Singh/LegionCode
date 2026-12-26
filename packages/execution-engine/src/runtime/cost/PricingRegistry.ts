@@ -63,7 +63,7 @@ export class PricingRegistry implements IPricingRegistry {
   }
 
   calculateCost(usage: LLMUsage): CalculatedCost {
-    if (usage.cost !== undefined && usage.cost > 0) {
+    if (usage.cost !== undefined && Number.isFinite(usage.cost) && usage.cost >= 0) {
       return {
         inputCost: 0,
         outputCost: 0,
@@ -86,27 +86,31 @@ export class PricingRegistry implements IPricingRegistry {
 
     const activePricing = resolvePricingTier(pricing, usage.promptTokens);
     const cachedInputTokens = Math.min(
-      usage.cachedInputTokens ?? 0,
+      Math.max(0, usage.cachedInputTokens ?? 0),
       usage.promptTokens,
     );
-    const uncachedInputTokens = Math.max(
-      0,
+    // Both cache buckets are disjoint subsets of normalized input.
+    const writeTokens = Math.min(
+      Math.max(0, usage.cacheWriteTokens ?? 0),
       usage.promptTokens - cachedInputTokens,
     );
+    const uncachedInputTokens = usage.promptTokens - cachedInputTokens - writeTokens;
+    const writePrice = activePricing.cacheWritePrice ??
+      pricing.cacheWritePrice ?? activePricing.inputPrice;
     const cacheReadPrice =
       activePricing.cacheReadPrice ??
       pricing.cacheReadPrice ??
       activePricing.inputPrice;
     const inputCost =
-      (uncachedInputTokens / 1000) * activePricing.inputPrice;
-    const cacheReadCost = (cachedInputTokens / 1000) * cacheReadPrice;
+      (uncachedInputTokens * activePricing.inputPrice +
+        cachedInputTokens * cacheReadPrice + writeTokens * writePrice) / 1000;
     const outputCost =
       (usage.completionTokens / 1000) * activePricing.outputPrice;
 
     return {
       inputCost,
       outputCost,
-      totalCost: inputCost + cacheReadCost + outputCost,
+      totalCost: inputCost + outputCost,
       currency: pricing.currency,
       pricingSource: "registry",
     };

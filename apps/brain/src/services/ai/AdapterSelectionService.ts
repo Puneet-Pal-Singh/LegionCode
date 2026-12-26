@@ -71,9 +71,7 @@ export async function selectAdapter(
 
   // Try to get override API key if provider was specified
   const credential = selection.providerId
-    ? await providerConfigService?.resolveRuntimeCredential(
-        selection.providerId,
-      )
+    ? await providerConfigService?.resolveCredential(selection.providerId)
     : undefined;
   let overrideApiKey = credential?.apiKey;
 

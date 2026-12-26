@@ -13,6 +13,7 @@ import type {
 } from "@legioncode/execution-engine/runtime";
 import type { Env } from "../../types/ai";
 import { buildLLMGateway } from "./LLMRuntimeFactory";
+import type { NativeProviderCredentialContext } from "../../services/providers/NativeProviderCredentialResolver";
 import { buildPricingAndBudgeting } from "./BudgetingFactory";
 import { resolveAgent } from "./AgentFactory";
 import { buildSessionMemoryClient } from "./SessionMemoryFactory";
@@ -44,16 +45,22 @@ export function buildRuntimeDependencies(
   options: {
     strict?: boolean;
     issuedTaskCheckout: IssuedTaskCheckout | null;
+    pullRequestRepository?: string;
+    nativeProviderCredentials?: NativeProviderCredentialContext;
   },
 ): {
   agent: IAgent | undefined;
   runEngineDeps: RunEngineDependencies;
+  drainProviderRequests: () => Promise<void>;
 } {
+  if (!options.nativeProviderCredentials) {
+    throw new Error("Native runtime dependencies require the claimed provider binding");
+  }
   // Build pricing/budgeting first
   const budgetingComponents = buildPricingAndBudgeting(ctx, env);
 
   // Build LLM runtime with shared budgeting components
-  const { llmRuntimeService, llmGateway } = buildLLMGateway(
+  const { llmRuntimeService, llmGateway, drainProviderRequests } = buildLLMGateway(
     env,
     {
       runId: payload.runId,
@@ -62,6 +69,8 @@ export function buildRuntimeDependencies(
     },
     payload.input.providerId,
     budgetingComponents,
+    options.nativeProviderCredentials,
+    payload.input.modelId,
   );
 
   // Destructure pricing/budgeting components for return object
@@ -83,7 +92,7 @@ export function buildRuntimeDependencies(
     hasGitHubAuth: async ({ userId }) => hasGitHubTokenForUser(env, userId ?? payload.userId),
   };
   if (options.issuedTaskCheckout === null) {
-    return { agent: undefined, runEngineDeps: baseDependencies };
+    return { agent: undefined, runEngineDeps: baseDependencies, drainProviderRequests };
   }
 
   // Resolve agent with strict policy
@@ -134,7 +143,12 @@ export function buildRuntimeDependencies(
 
   return {
     agent,
-    runEngineDeps: { ...baseDependencies, workspaceBootstrapper },
+    runEngineDeps: {
+      ...baseDependencies, workspaceBootstrapper,
+      pullRequests: options.pullRequestRepository
+        ? executionService.pullRequestPort(options.pullRequestRepository) : undefined,
+    },
+    drainProviderRequests,
   };
 }
 

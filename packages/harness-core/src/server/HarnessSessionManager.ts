@@ -1,4 +1,7 @@
 import {
+  fingerprintHarnessCommand,
+  HarnessOpeningFenceTargetSchema,
+  type HarnessOpeningFenceResult,
   HarnessCommitAckSchema,
   HarnessControlCommandSchema,
   HarnessObservationSchema,
@@ -15,7 +18,7 @@ import {
 import type { HarnessLiveSession } from "./HarnessDriver.js";
 import type { ProcessGroupSettlement } from "./ProcessSupervisor.js";
 import type { HarnessHost } from "./HarnessHost.js";
-import { HarnessRegistry } from "./HarnessRegistry.js";
+import { HarnessRegistry, type HarnessOpeningAuthority } from "./HarnessRegistry.js";
 import { ObservationDeliveryJournal } from "./ObservationDeliveryJournal.js";
 import { HarnessHostError } from "./errors.js";
 
@@ -40,6 +43,8 @@ interface Attachment {
     }
   >;
   opening?: Promise<HarnessSession>;
+  openingAuthority?: Awaited<ReturnType<HarnessOpeningAuthority["reserve"]>>;
+  openingCancellation?: Promise<void>;
   host?: HarnessHost;
   live?: HarnessLiveSession;
   session?: HarnessSession;
@@ -50,6 +55,7 @@ interface Attachment {
   stopping: boolean;
   retired: boolean;
   cleanup?: Promise<readonly ProcessGroupSettlement[]>;
+  release?: Promise<void>;
   stopSent?: boolean;
   stopTimer?: ReturnType<typeof setTimeout>;
   readonly controls: Map<
@@ -72,8 +78,7 @@ interface Attachment {
 /** Live attachments only. Admission, recovery decisions, canonical history and leases remain runtime-owned. */
 export class HarnessSessionManager {
   private readonly attachments = new Map<string, Attachment>();
-  private readonly instanceDirectories = new Set<string>();
-  private readonly journalDirectories = new Set<string>();
+  private readonly directoryOwners = new Map<string, Attachment>();
   private readonly recovery = new HarnessRecovery();
 
   constructor(private readonly registry: HarnessRegistry) {}
@@ -123,12 +128,23 @@ export class HarnessSessionManager {
           throw new HarnessHostError("stale_session");
         }
         if (
-          this.instanceDirectories.has(host.instanceDirectory) ||
-          this.journalDirectories.has(host.journalDirectory)
+          this.directoryOwners.has(host.instanceDirectory) ||
+          this.directoryOwners.has(host.journalDirectory)
         )
           throw new HarnessHostError("session_busy");
-        this.instanceDirectories.add(host.instanceDirectory);
-        this.journalDirectories.add(host.journalDirectory);
+        this.directoryOwners.set(host.instanceDirectory, attachment);
+        this.directoryOwners.set(host.journalDirectory, attachment);
+        const opening = await instance.openingAuthority.reserve({
+          command,
+          host,
+        });
+        attachment.openingAuthority = opening;
+        if (attachment.stopping) {
+          await this.cancelOpeningBeforeDispatch(attachment);
+          throw new HarnessHostError("stale_session");
+        }
+        await opening.beginDispatch();
+        if (attachment.stopping) throw new HarnessHostError("stale_session");
         const live = await instance.driver.open({
           command,
           host,
@@ -145,6 +161,8 @@ export class HarnessSessionManager {
         }
         attachment.live = live;
         attachment.session = session;
+        // Commit the acknowledged native identity before journaling or execution.
+        await opening.acknowledge(session);
         const directory = host.journalDirectory;
         attachment.journal = await this.openJournal(directory, session);
         this.assertIntegrity(attachment);
@@ -163,6 +181,46 @@ export class HarnessSessionManager {
     })();
     void attachment.opening.catch(() => undefined);
     return attachment.opening;
+  }
+
+  async fenceOpening(input: {
+    readonly runAttemptId: string;
+    readonly processGeneration: string;
+    readonly commandFingerprint: string;
+    readonly timeoutMs: number;
+  }): Promise<HarnessOpeningFenceResult> {
+    const target=HarnessOpeningFenceTargetSchema.pick({runAttemptId:true,processGeneration:true,commandFingerprint:true}).parse({
+      runAttemptId: input.runAttemptId,
+      processGeneration: input.processGeneration,
+      commandFingerprint: input.commandFingerprint,
+    });
+    const timeoutMs=input.timeoutMs;
+    if (
+      !Number.isSafeInteger(timeoutMs) ||
+      timeoutMs < 1 ||
+      timeoutMs > 60000
+    )
+      throw new HarnessHostError("stale_session");
+    const attachment = this.attachments.get(target.runAttemptId);
+    if (
+      !attachment?.host ||
+      attachment.host.processGeneration !== target.processGeneration ||
+      (await fingerprintHarnessCommand(attachment.command)) !==
+        target.commandFingerprint
+    )
+      return {
+        status: "unknown",
+        processGeneration: target.processGeneration,
+        reason: "owner_unavailable",
+      };
+    this.beginStop(attachment);
+    // Existing cleanup begins immediately, but no descendant-scope proof is supplied.
+    // Never manufacture a session ID or turn pipe/process exit into release proof.
+    return {
+      status: "unknown",
+      processGeneration: target.processGeneration,
+      reason: "scope_proof_unavailable",
+    };
   }
 
   /** Reconcile before open/rebind. Never resumes provider work or steals a dead writer lock. */
@@ -184,9 +242,16 @@ export class HarnessSessionManager {
     )
       throw new HarnessHostError("invalid_launch");
     const old = this.attachments.get(session.runAttemptId);
+    const journalOwner = this.directoryOwners.get(input.host.journalDirectory);
+    if (journalOwner && journalOwner !== old)
+      throw new HarnessHostError("session_busy");
     if (old) {
       if (old.session) assertSession(session, old.session);
-      if (old.host && old.host.journalDirectory !== input.host.journalDirectory)
+      if (
+        old.host &&
+        (old.host.processGeneration !== session.processGeneration ||
+          old.host.journalDirectory !== input.host.journalDirectory)
+      )
         throw new HarnessHostError("stale_session");
       this.beginStop(old);
     }
@@ -209,13 +274,7 @@ export class HarnessSessionManager {
         if (!old) return;
         if (!canonicalFailureSettled) this.assertIntegrity(old);
         await old.journal?.close();
-        if (this.attachments.get(session.runAttemptId) !== old)
-          throw new HarnessHostError("stale_session");
-        this.attachments.delete(session.runAttemptId);
-        if (old.host) {
-          this.instanceDirectories.delete(old.host.instanceDirectory);
-          this.journalDirectories.delete(old.host.journalDirectory);
-        }
+        this.forgetAttachment(old);
       },
     });
   }
@@ -480,6 +539,17 @@ export class HarnessSessionManager {
   /** Canonical owner calls only after terminal artifact settlement; no checkout lease is released here. */
   async release(session: HarnessSession): Promise<void> {
     const attachment = this.requireSession(session);
+    if (!attachment.release) {
+      const release = this.releaseSettled(attachment);
+      attachment.release = release;
+      void release.catch(() => {
+        delete attachment.release;
+      });
+    }
+    await attachment.release;
+  }
+
+  private async releaseSettled(attachment: Attachment): Promise<void> {
     if (
       !attachment.quiescence ||
       attachment.quiescence.observationIntegrity !== "complete"
@@ -509,10 +579,19 @@ export class HarnessSessionManager {
       await attachment.journal.close();
     }
     // Keep journal files for commit reconciliation. They contain no command replay.
-    this.attachments.delete(session.runAttemptId);
-    if (attachment.host) {
-      this.instanceDirectories.delete(attachment.host.instanceDirectory);
-      this.journalDirectories.delete(attachment.host.journalDirectory);
+    this.forgetAttachment(attachment);
+  }
+
+  private forgetAttachment(attachment: Attachment): void {
+    const key = attachment.command.selection.runAttemptId;
+    if (this.attachments.get(key) !== attachment)
+      throw new HarnessHostError("stale_session");
+    this.attachments.delete(key);
+    const host = attachment.host;
+    if (!host) return;
+    for (const directory of [host.instanceDirectory, host.journalDirectory]) {
+      if (this.directoryOwners.get(directory) === attachment)
+        this.directoryOwners.delete(directory);
     }
   }
 
@@ -542,9 +621,12 @@ export class HarnessSessionManager {
       return;
     }
     if (
-      attachment.stopSent || attachment.cleanup || attachment.retired ||
+      attachment.stopSent ||
+      attachment.cleanup ||
+      attachment.retired ||
       attachment.quiescence
-    ) return;
+    )
+      return;
     attachment.stopSent = true;
     // Keep the native observation lifetime alive until its ordered barrier is
     // proven. Forced closure cannot certify that no final observations were lost.
@@ -555,11 +637,13 @@ export class HarnessSessionManager {
       ).catch(() => undefined);
     }, 2_000);
     try {
-      const receipt = attachment.live.control(command ?? {
-        kind: "interrupt",
-        commandId: attachment.command.commandId,
-        session: attachment.session,
-      });
+      const receipt = attachment.live.control(
+        command ?? {
+          kind: "interrupt",
+          commandId: attachment.command.commandId,
+          session: attachment.session,
+        },
+      );
       // An ambiguous receipt never resends. Only the barrier can prove closure.
       void receipt.catch(() => undefined);
     } catch {
@@ -567,8 +651,21 @@ export class HarnessSessionManager {
     }
   }
 
+  private cancelOpeningBeforeDispatch(attachment: Attachment): Promise<void> | undefined {
+    if (!attachment.openingAuthority || attachment.session) return undefined;
+    if (!attachment.openingCancellation) {
+      const cancel = attachment.openingAuthority.cancelBeforeDispatch.bind(attachment.openingAuthority);
+      attachment.openingCancellation = Promise.resolve().then(cancel);
+      // A lost commit or a dispatch winner remains unknown. This never releases
+      // the host, journal, workspace lease or immutable settlement obligation.
+      void attachment.openingCancellation.catch(() => undefined);
+    }
+    return attachment.openingCancellation;
+  }
+
   private beginStop(attachment: Attachment): void {
     this.fenceMutations(attachment);
+    this.cancelOpeningBeforeDispatch(attachment);
     if (attachment.stopTimer) clearTimeout(attachment.stopTimer);
     attachment.stopTimer = undefined;
     attachment.controller.abort();

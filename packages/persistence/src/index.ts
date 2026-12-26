@@ -1,3 +1,4 @@
+export { workspaceConfigurationVersionMigration } from "./migrations/0041-workspace-configuration-version.js";
 export type { SqlClient, SqlQueryResult, SqlRow, SqlValue } from "./sql.js";
 export {
   PgSqlClient,
@@ -41,6 +42,7 @@ export { artifactProvenanceMigration } from "./migrations/0024-artifact-provenan
 export { taskWorkspacesMigration } from "./migrations/0025-task-workspaces.js";
 export { sessionTitleVersionMigration } from "./migrations/0026-session-title-version.js";
 export { hookDefinitionsMigration } from "./migrations/0029-hook-definitions.js";
+export { hostedReviewedPublicationsMigration } from "./migrations/0055-hosted-reviewed-publications.js";
 export {
   runtimeEventInboxMigration,
   persistenceMigrations,
@@ -70,11 +72,36 @@ export type {
   LegacyHistoryImportRecord,
   LegacyHistoryImportResult,
 } from "./sessions/types.js";
-export {
-  PostgresTurnAdmissionRepository,
-  TurnAdmissionConflictError,
-} from "./turn-admissions/PostgresTurnAdmissionRepository.js";
+export { PostgresHarnessControlPlaneRepository, HarnessControlPlaneConflictError } from "./harness/PostgresHarnessControlPlaneRepository.js";
 export type {
+  HarnessControlPlaneScope, StoredHarnessInstance, ResolveHarnessAdmissionSelectionInput,
+  ResolvedHarnessAdmissionSelection, HarnessAdmissionCredentialMetadata,
+} from "./harness/PostgresHarnessControlPlaneRepository.js";
+export { PostgresTurnAdmissionRepository, TurnAdmissionConflictError } from "./turn-admissions/PostgresTurnAdmissionRepository.js";
+export {
+  HostedReviewedPublicationLocatorSchema,
+  HostedReviewedPublicationRecordSchema,
+  HostedReviewedPublicationScopeSchema,
+  PostgresHostedReviewedPublicationRepository,
+  type HostedReviewedPublicationLocator,
+  type HostedReviewedPublicationRecord,
+  type HostedReviewedPublicationScope,
+  type HostedReviewedPublicationSessionRecord,
+} from "./hosted-publications/PostgresHostedReviewedPublicationRepository.js";
+export {
+  NativeProviderBindingScopeSchema,
+  NativeProviderBindingSchema,
+  NativeProviderAdmissionRouteSchema,
+  parseNativeProviderBindingForAdmission,
+  type NativeProviderBindingScope,
+  type NativeProviderBinding,
+  type NativeProviderAdmissionRoute,
+  type NativeProviderAdmissionCaptureInput,
+  type NativeProviderAdmissionCapture,
+} from "./turn-admissions/native-provider-binding.js";
+export type {
+  HarnessAdmissionReceipt,
+  NativeRootAdmissionGuardInput,
   AdmitContinuationInput,
   AdmitTurnWithPromptInput,
   InterruptedTurnTarget,
@@ -87,6 +114,7 @@ export type {
 } from "./turn-admissions/types.js";
 export { MemoryRunRepository } from "./runs/MemoryRunRepository.js";
 export { PostgresRunRepository } from "./runs/PostgresRunRepository.js";
+export { buildThreadTitlePreview, sanitizePromptForTitle } from "./thread-titles/ThreadTitlePreview.js";
 export { MemoryThreadTitleRepository } from "./thread-titles/MemoryThreadTitleRepository.js";
 export { PostgresThreadTitleRepository } from "./thread-titles/PostgresThreadTitleRepository.js";
 export type {
@@ -97,11 +125,13 @@ export { InMemoryEventRepository } from "./memory/InMemoryEventRepository.js";
 export { PostgresMemoryEventRepository } from "./memory/PostgresMemoryEventRepository.js";
 export { PostgresEventStore } from "./canonical-events/PostgresEventStore.js";
 export { PostgresLifecycleEventStore } from "./lifecycle-events/PostgresLifecycleEventStore.js";
+export { PostgresHarnessObservationRepository } from "./harness/PostgresHarnessObservationRepository.js";
+export type { HostedObservationOwner } from "./harness/PostgresHarnessObservationRepository.js";
 export {
   PostgresLifecycleApprovalGrantReader,
   type MatchingInChatApprovalGrantQuery,
 } from "./lifecycle-events/PostgresLifecycleApprovalGrantReader.js";
-export { MemoryEventStore, MemoryLifecycleEventStore } from "@repo/event-store";
+export { MemoryEventStore, MemoryLifecycleEventStore, withLiveLifecycleReads } from "@repo/event-store";
 export type {
   LifecycleEventStore,
   ReplayLifecycleEventsInput,
@@ -114,10 +144,7 @@ export { threadTitleReadReceiptsMigration } from "./migrations/0023-thread-title
 export { chatDurabilityMigration } from "./migrations/0032-chat-durability.js";
 export { threadInputsAndContinuationsMigration } from "./migrations/0033-thread-inputs-and-continuations.js";
 export { legacyHistoryImportReceiptsMigration } from "./migrations/0034-legacy-history-import-receipts.js";
-export {
-  PostgresThreadInputRepository,
-  ThreadInputConflictError,
-} from "./thread-inputs/PostgresThreadInputRepository.js";
+export { PostgresThreadInputRepository, ThreadInputConflictError } from "./thread-inputs/PostgresThreadInputRepository.js";
 export type {
   CreateThreadInput,
   StoredThreadInput,
@@ -188,6 +215,9 @@ export {
   TaskWorkspacePersistenceError,
   type SettleTaskCheckoutInput,
   type TaskCheckoutBinding,
+  type TaskCheckoutIssuanceRepository,
+  type TaskCheckoutIssuanceReservation,
+  type PersistedTaskCheckoutExecutionDomain,
   type TaskCheckoutRepository,
   type TaskWorkspaceRepository,
   type WorkspaceSnapshotRepository,
@@ -210,6 +240,7 @@ export {
 } from "./providers/index.js";
 export type {
   EncryptedOAuthToken,
+  AccountSignIn, ProviderIdentity, IdentityProvider,
   GitHubIdentitySessionInput,
   IdentitySessionRecord,
   IdentitySessionRepository,
@@ -242,6 +273,9 @@ export {
 export type {
   RepositoryRecord,
   SelectWorkspaceInput,
+  WorkspaceConfigurationRecord,
+  UpdateWorkspaceConfigurationInput,
+  WorkspaceConfigurationUpdateResult,
   WorkspaceBootstrapRecord,
   WorkspaceListItem,
   WorkspaceRecord,
@@ -249,6 +283,7 @@ export type {
   WorkspaceSelectionRecord,
   WorkspaceStatus,
 } from "./workspaces/types.js";
+export { RepositoryIdentityConflictError } from "./workspaces/types.js";
 export { WORKSPACE_STATUSES } from "./workspaces/types.js";
 export type {
   AppendExistingTranscriptMessageInput,
@@ -379,29 +414,25 @@ export {
 } from "./schema/index.js";
 
 export { sessionReadReceiptsMigration } from "./migrations/0033-session-read-receipts.js";
+export { sessionActivityReviewMigration } from "./migrations/0053-session-activity-review.js";
 export { PostgresSessionReadReceiptRepository } from "./session-read-receipts/PostgresSessionReadReceiptRepository.js";
 export { SessionReadReceiptError } from "./session-read-receipts/types.js";
 export type {
+  SessionActivityReview,
   SessionReadState,
+  SessionReadStateOptions,
   SessionReadReceipt,
   SessionReadReceiptRepository,
+  SessionTerminalTurn,
+  SetSessionActivityReviewInput,
 } from "./session-read-receipts/types.js";
-
-export { PostgresHarnessBindingRepository } from "./harness/PostgresHarnessBindingRepository.js";
-export { StoredHarnessAttachmentSchema } from "./harness/types.js";
-export type { StoredHarnessSelection, StoredHarnessAttachment, StoredHarnessBinding, HarnessObservationCommit, HarnessObservationAck, HarnessBindingRepository, HarnessExecutionClaimResult } from "./harness/types.js";
-
 
 export { PostgresCredentialDefaultFence } from "./providers/PostgresCredentialDefaultFence.js";
 export type { CredentialDefaultScope, CredentialDefaultWriteResult } from "./providers/PostgresCredentialDefaultFence.js";
 export { providerCredentialDefaultEpochs } from "./schema/credential-default-epochs.js";
 export { providerConnectionCustodyMigration } from "./migrations/0037-provider-connection-custody.js";
-
-export { PostgresHarnessControlPlaneRepository, HarnessControlPlaneConflictError } from "./harness/PostgresHarnessControlPlaneRepository.js";
-export type { HarnessControlPlaneScope, StoredHarnessInstance, FreezeHarnessAdmissionInput } from "./harness/PostgresHarnessControlPlaneRepository.js";
-export { harnessControlPlaneMigration } from "./migrations/0038-harness-control-plane.js";
-
-export { PostgresHarnessObservationCommitPort } from "./harness/PostgresHarnessObservationCommitPort.js";
-export { harnessRecoveryReplyClaimsMigration } from "./migrations/0039-harness-recovery-reply-claims.js";
+export { PostgresReviewedHandoffs } from "./identity/PostgresReviewedHandoffs.js";
+export { PostgresSidebarPreferences } from "./identity/PostgresSidebarPreferences.js";
 
 export { PostgresHarnessAdmissionBindingPort } from "./harness/PostgresHarnessAdmissionBindingPort.js";
+export { PostgresHarnessReplyClaims } from "./harness/PostgresHarnessReplyClaims.js";

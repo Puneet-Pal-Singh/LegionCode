@@ -37,7 +37,13 @@ export {
   artifactMetadataChangedFiles,
 } from "./artifact-metadata.js";
 
-export { harnessBindings, harnessObservationReceipts, harnessProcessGenerations } from "./harness.js";
-
-
 export { providerCredentialDefaultEpochs } from "./credential-default-epochs.js";
+export {
+  harnessBindings,
+  harnessObservationReceipts,
+  harnessProcessGenerations,
+  harnessConfiguredInstances,
+  harnessNextSelections,
+  harnessControlCommandReceipts,
+  harnessReplyClaims,
+} from "./harness.js";

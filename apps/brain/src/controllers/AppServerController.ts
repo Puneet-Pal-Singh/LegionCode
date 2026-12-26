@@ -1,4 +1,6 @@
-import { composeHostedHarnessOperations, type HostedHarnessConnectionService } from "../integration/app-server/HostedHarnessOperations";
+import { composeCloudInspection } from "../integration/app-server/HostedCloudInspection";
+import { AppServerEnvironmentIdSchema } from "@repo/platform-protocol";
+import { composeHostedHarnessOperations } from "../integration/app-server/HostedHarnessOperations";
 import { composeHostedCheckoutReads } from "../integration/app-server/HostedCheckoutReads";
 import { composeHostedProviderPreferences } from "../integration/app-server/HostedProviderPreferences";
 import { composeHostedProviderCredentials } from "../integration/app-server/HostedProviderCredentials";
@@ -17,6 +19,7 @@ import { composeHostedEditArtifactReads } from "../integration/app-server/Hosted
 import { composeHostedGitOperations } from "../integration/app-server/HostedGitOperations";
 import { composeHostedCodeArtifactReads } from "../integration/app-server/HostedCodeArtifactReads";
 import { composeHostedRepositoryReads } from "../integration/app-server/HostedRepositoryReads";
+import { composeHostedChatMediaReads } from "../integration/app-server/HostedChatMediaReads";
 import { AppServerOperationError, handleAppServerHttpRequest } from "@legioncode/app-server/server";
 import type { AppServerError, ChatRequestBody, HostedChatSubmissionResult } from "@repo/platform-protocol";
 import { bindAuthenticatedChatRequest } from "./ChatRequestBoundary";
@@ -33,6 +36,8 @@ import { getCorsHeaders } from "../lib/cors";
 import type { Env } from "../types/ai";
 
 const MAX_REQUEST_BYTES = 32 * 1024;
+// A 64 KiB protocol response plus the App Server envelope and request identity.
+const MAX_USER_INPUT_BYTES = 68 * 1024;
 const MAX_TOTAL_CHAT_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_CHAT_SUBMISSION_BYTES =
   MAX_REQUEST_BYTES + 4 * Math.ceil(MAX_TOTAL_CHAT_IMAGE_BYTES / 3) + 4 * 256;
@@ -43,7 +48,7 @@ const LARGE_THREAD_INPUT_METHODS = new Set([
 ]);
 
 export const AppServerController = {
-  async request(request: Request, env: Env, executionContext?: ExecutionContext, harnessConnectionService?: HostedHarnessConnectionService): Promise<Response> {
+  async request(request: Request, env: Env, executionContext?: ExecutionContext): Promise<Response> {
     // Visibility lists were uncapped on the existing authenticated BYOK route.
     // A routing hint permits that one body shape only after cookie validation;
     // the parsed method must match before dispatch. Other requests stay bounded.
@@ -51,7 +56,9 @@ export const AppServerController = {
     const preferenceUpdate = methodHint === "provider/preferences/update";
     const largeThreadInput = methodHint !== null && LARGE_THREAD_INPUT_METHODS.has(methodHint);
     const chatSubmission = methodHint === "turn/submit";
-    const authenticatedLargeBody = preferenceUpdate || largeThreadInput || chatSubmission;
+    const userInput = methodHint === "turn/userInput";
+    const agentDraft = methodHint === "harness/generate";
+    const authenticatedLargeBody = agentDraft || preferenceUpdate || largeThreadInput || chatSubmission || userInput;
     let earlyAuth: Awaited<ReturnType<typeof getAuthenticatedUserSession>> | undefined;
     if (authenticatedLargeBody) {
       try {
@@ -64,7 +71,7 @@ export const AppServerController = {
             code: "unauthorized",
             message: "Unauthorized",
             ...(largeThreadInput ? { statusCode: 401, operationCode: "AUTH_FAILED", retryable: false } : {}),
-            ...(chatSubmission ? turnAuthFailureDetails("turn/submit", 401) : {}),
+            ...(chatSubmission || userInput ? turnAuthFailureDetails(methodHint, 401) : {}),
           },
         });
       } catch (error) {
@@ -77,14 +84,16 @@ export const AppServerController = {
             code: "server_unavailable",
             message: largeThreadInput ? "Thread input operation failed" : "Authentication is unavailable",
             ...(largeThreadInput ? { statusCode, operationCode: "THREAD_INPUT_FAILED", retryable: true } : {}),
-            ...(chatSubmission ? turnAuthFailureDetails("turn/submit", statusCode) : {}),
+            ...(chatSubmission || userInput ? turnAuthFailureDetails(methodHint, statusCode) : {}),
           },
         });
       }
     }
     const body = await readBoundedBody(
       request,
-      chatSubmission ? MAX_CHAT_SUBMISSION_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
+      // Allow the bounded 32k character prompt even with JSON escapes.
+      agentDraft ? 200 * 1024 : chatSubmission ? MAX_CHAT_SUBMISSION_BYTES :
+        userInput ? MAX_USER_INPUT_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
     );
     if (body.oversized) {
       return json(env, request, 413, {
@@ -94,6 +103,8 @@ export const AppServerController = {
     }
     // Initialize remains a public handshake. Resource services are composed only
     // after an HttpOnly cookie resolves to a server-verified principal.
+    const placement = AppServerEnvironmentIdSchema.safeParse(env.APP_SERVER_ENVIRONMENT_ID);
+    const environmentId = placement.success ? placement.data : null;
     let harnessOperations: ReturnType<typeof composeHostedHarnessOperations> | undefined;
     let hostedProviderCredentialService: ReturnType<typeof composeHostedProviderCredentials> | undefined;
     let hostedProviderPreferenceService: ReturnType<typeof composeHostedProviderPreferences> | undefined;
@@ -107,17 +118,19 @@ export const AppServerController = {
     let hostedThreadInputOperationsService: ReturnType<typeof composeHostedThreadInputOperations> | undefined;
     let hostedLifecycleOperationsService: ReturnType<typeof composeHostedLifecycleOperations> | undefined;
     let hostedEditArtifactReadsService: ReturnType<typeof composeHostedEditArtifactReads> | undefined;
+    let inspectCheckout: ReturnType<typeof composeCloudInspection> | undefined;
     let hostedCheckoutReadsService: ReturnType<typeof composeHostedCheckoutReads> | undefined;
     let hostedGitOperationsService: ReturnType<typeof composeHostedGitOperations> | undefined;
     let hostedCodeArtifactReadsService: ReturnType<typeof composeHostedCodeArtifactReads> | undefined;
     let hostedRepositoryReadService: ReturnType<typeof composeHostedRepositoryReads> | undefined;
+    let hostedChatMediaService: ReturnType<typeof composeHostedChatMediaReads> | undefined;
     let hostedChatSubmissionService:
       | { execute(params: ChatRequestBody): Promise<HostedChatSubmissionResult> }
       | undefined;
     let envelope: unknown;
     try { envelope = JSON.parse(body.value); } catch { /* Dispatcher validates malformed input. */ }
     const parsed = AppServerRequestSchema.safeParse(envelope);
-    if ((preferenceUpdate || largeThreadInput || chatSubmission) &&
+    if (authenticatedLargeBody &&
       (!parsed.success || parsed.data.method !== methodHint)) {
       return json(env, request, 400, { code: "invalid_request", message: "App Server method does not match the request routing hint" });
     }
@@ -128,7 +141,16 @@ export const AppServerController = {
           protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
           ok: false, error: { code: "unauthorized", message: "Unauthorized", ...threadInputAuthFailureDetails(parsed.data.method, 401), ...turnAuthFailureDetails(parsed.data.method, 401) },
         });
-        if (harnessConnectionService) harnessOperations = composeHostedHarnessOperations(request, env, auth.userId, harnessConnectionService);
+        const expectedOwner = request.headers.get("X-LegionCode-Account");
+        if (expectedOwner !== null && expectedOwner !== auth.userId) return json(env, request, 403, {
+          protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
+          ok: false, error: { code: "forbidden", message: "Account changed. Refresh the page." },
+        });
+        if (!auth.cloudAccess) return json(env, request, 403, {
+          protocolVersion: parsed.data.protocolVersion, method: parsed.data.method,
+          ok: false, error: { code: "forbidden", message: "Cloud invitation required" },
+        });
+        harnessOperations = composeHostedHarnessOperations(request, env, auth.userId, environmentId);
         hostedProviderCredentialService = composeHostedProviderCredentials(request, env, auth.userId);
         hostedProviderPreferenceService = composeHostedProviderPreferences(request, env, auth.userId);
         hostedProviderDiscoveryService = composeHostedProviderDiscovery(request, env, auth.userId);
@@ -138,19 +160,21 @@ export const AppServerController = {
         hostedSessionPullRequestService = composeHostedSessionPullRequests(request, env, auth.userId);
         hostedTurnScopeService = composeHostedTurnScope(request, env, auth.userId);
         hostedTurnCommandsService = composeHostedTurnCommands(env, auth.userId);
-        hostedThreadInputOperationsService = composeHostedThreadInputOperations(request, env, auth.userId, executionContext, harnessOperations);
+        hostedThreadInputOperationsService = composeHostedThreadInputOperations(request, env, auth.userId, executionContext);
         hostedLifecycleOperationsService = composeHostedLifecycleOperations(request, env, auth.userId);
         hostedEditArtifactReadsService = composeHostedEditArtifactReads(env, auth.userId);
+        inspectCheckout = composeCloudInspection(request, env, auth.userId);
         hostedCheckoutReadsService = composeHostedCheckoutReads(request, env, auth.userId);
         hostedGitOperationsService = composeHostedGitOperations(request, env, auth.userId);
         hostedCodeArtifactReadsService = composeHostedCodeArtifactReads(env, auth.userId);
         hostedRepositoryReadService = composeHostedRepositoryReads(request, env, auth.userId);
+        hostedChatMediaService = composeHostedChatMediaReads(request, env, auth.userId);
         hostedChatSubmissionService = {
           execute: async (params) => {
             const correlationId = request.headers.get("X-Correlation-Id") ?? crypto.randomUUID();
             try {
-              const chatRequest = await bindAuthenticatedChatRequest(request, env, params, correlationId, auth, harnessOperations);
-              const runtimeResponse = await submitHostedChat(request, chatRequest, env, undefined, executionContext, harnessOperations);
+              const chatRequest = await bindAuthenticatedChatRequest(request, env, params, correlationId, auth);
+              const runtimeResponse = await submitHostedChat(request, chatRequest, env, undefined, executionContext);
               if (!runtimeResponse.ok) {
                 const failure = await readHostedChatError(runtimeResponse);
                 await drainHostedChatRuntimeResponse(runtimeResponse, executionContext);
@@ -220,9 +244,9 @@ export const AppServerController = {
       },
       {
         environment: "hosted",
+        environmentId,
         harnessOperations,
         serverId: "legioncode-hosted",
-        environmentId: env.APP_SERVER_ENVIRONMENT_ID ?? null,
         serverVersion: "0.1.0",
         hostedWorkspaceService,
         hostedProviderDiscoveryService,
@@ -236,10 +260,13 @@ export const AppServerController = {
         hostedThreadInputOperationsService,
         hostedLifecycleOperationsService,
         hostedEditArtifactReadsService,
+        inspectCheckout,
         hostedCheckoutReadsService,
         hostedGitOperationsService,
+        hostedSavedCommitService: environmentId ? hostedGitOperationsService?.savedCommit : undefined,
         hostedCodeArtifactReadsService,
         hostedRepositoryReadService,
+        hostedChatMediaService,
         hostedChatSubmissionService,
       },
     );
@@ -272,7 +299,7 @@ function turnAuthFailureDetails(method: string, statusCode: number) {
       retryable: statusCode >= 500 || statusCode === 408 || statusCode === 429,
     };
   }
-  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/approval" || method === "turn/compact" || method === "turn/interrupt") {
+  if (method === "turn/lifecycleEvents" || method === "turn/diff" || method === "turn/approval" || method === "turn/userInput" || method === "turn/permissions" || method === "turn/compact" || method === "turn/interrupt") {
     return {
       statusCode,
       operationCode: "API_ERROR",

@@ -1,129 +1,140 @@
+import { MenuItem } from "../MenuItem.js";
 import { Check, ChevronDown } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { cn } from "../classnames.js";
-import type { ReviewScope } from "./reviewScope.js";
-import { REVIEW_SOURCE_LABELS } from "./reviewScope.js";
+import { useOutsideDismiss } from "../hooks/useOutsideDismiss.js";
+import { useViewportPopoverPosition } from "../hooks/useViewportPopoverPosition.js";
+import { REVIEW_SOURCE_LABELS, type ReviewScope } from "./reviewScope.js";
 
 interface ReviewScopeDropdownProps {
   value: ReviewScope;
   onChange: (scope: ReviewScope) => void;
   canonicalAvailable?: boolean;
   className?: string;
+  availableScopes?: readonly ReviewScope[];
 }
 
-const REVIEW_SCOPE_OPTIONS: Array<{
-  value: ReviewScope | "branch-changes";
-  label: string;
-  disabled: boolean;
-}> = [
-  {
-    value: "git-changes",
-    label: REVIEW_SOURCE_LABELS.live_git.scope,
-    disabled: false,
-  },
-  {
-    value: "prompt-artifact",
-    label: REVIEW_SOURCE_LABELS.prompt_artifact.scope,
-    disabled: false,
-  },
-  {
-    value: "turn-diff",
-    label: REVIEW_SOURCE_LABELS.turn_diff.scope,
-    disabled: false,
-  },
-  { value: "branch-changes", label: "Branch changes", disabled: true },
-];
-
-const DEFAULT_REVIEW_SCOPE_OPTION = REVIEW_SCOPE_OPTIONS[0] as {
-  value: ReviewScope;
-  label: string;
-  disabled: false;
+const labels = {
+  "git-changes": REVIEW_SOURCE_LABELS.live_git.scope,
+  "prompt-artifact": REVIEW_SOURCE_LABELS.prompt_artifact.scope,
+  "turn-diff": REVIEW_SOURCE_LABELS.turn_diff.scope,
 };
 
 export function ReviewScopeDropdown({
-  value,
-  onChange,
-  canonicalAvailable = false,
-  className,
+  value, onChange, canonicalAvailable, className, availableScopes,
 }: ReviewScopeDropdownProps) {
-  const [isOpen, setIsOpen] = useState(false);
-  const selectedOption =
-    REVIEW_SCOPE_OPTIONS.find((option) => option.value === value) ??
-    DEFAULT_REVIEW_SCOPE_OPTION;
-  const options = REVIEW_SCOPE_OPTIONS.filter((option) => {
-    if (option.value === "turn-diff") return canonicalAvailable;
-    if (option.value === "prompt-artifact") return !canonicalAvailable;
-    return true;
+  const scopes: readonly ReviewScope[] = availableScopes ?? [
+    "git-changes", canonicalAvailable ? "turn-diff" : "prompt-artifact",
+  ];
+  return <ReviewScopeMenu
+    className={className}
+    label={labels[value]}
+    choices={scopes.map(scope => ({
+      key: scope, label: labels[scope], selected: scope === value, select: () => onChange(scope),
+    }))}
+    pendingBranch={!availableScopes}
+  />;
+}
+
+type Choice = { key: string; label: string; selected: boolean; select: () => void };
+
+export function ReviewScopeMenu({ className, label, choices, repositories, pendingBranch }: {
+  className?: string;
+  label: string;
+  choices: readonly Choice[];
+  repositories?: { names: readonly string[]; open: (index: number) => void };
+  pendingBranch?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const additionalRefs = useMemo(() => [panel], []);
+  const dismiss = useCallback(() => setOpen(false), []);
+  const position = useViewportPopoverPosition(open, trigger, panel, {
+    align: "auto", placement: "auto", preferredWidth: repositories ? 300 : 228, gap: 4, keepTriggerVisible: true,
   });
+  useOutsideDismiss(trigger, open, dismiss, { additionalRefs, escapeFocusRef: trigger });
+  useLayoutEffect(() => {
+    if (open && position.visibility === "visible") {
+      panel.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
+    }
+  }, [open, position.visibility]);
+
+  function choose(action: () => void) {
+    dismiss();
+    trigger.current?.focus();
+    action();
+  }
 
   return (
-    <div className={cn("relative", className)}>
+    <div className={cn("min-w-0", className)}>
       <button
+        ref={trigger}
         type="button"
-        onClick={() => setIsOpen((previous) => !previous)}
-        className="inline-flex items-center gap-2 rounded-lg bg-transparent px-2 py-1.5 text-sm font-medium text-zinc-200 transition-colors hover:bg-zinc-900"
+        onClick={() => setOpen(!open)}
+        className="inline-flex max-w-full items-center gap-2 rounded-lg bg-transparent px-2 py-1.5 text-sm font-medium text-zinc-200 transition-colors hover:bg-zinc-900"
         aria-haspopup="menu"
-        aria-expanded={isOpen}
+        aria-expanded={open}
+        title={label}
       >
-        {selectedOption.label}
-        <ChevronDown
-          size={14}
-          className={cn(
-            "text-zinc-500 transition-transform",
-            isOpen && "rotate-180",
-          )}
-        />
+        <span className="truncate">{label}</span>
+        <ChevronDown size={14} className={cn("shrink-0 text-zinc-500 transition-transform", open && "rotate-180")} />
       </button>
-
-      {isOpen ? (
-        <>
-          <button
-            type="button"
-            className="fixed inset-0 z-[60] cursor-default"
-            aria-label="Close review scope menu"
-            onClick={() => setIsOpen(false)}
-          />
-          <div
-            role="menu"
-            className="absolute left-0 top-full z-[70] mt-1 min-w-52 rounded-lg border border-zinc-800 bg-zinc-950 p-1.5 shadow-2xl"
-          >
-            {options.map((option) => {
-              const isSelected = option.value === value;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  role="menuitem"
-                  disabled={option.disabled}
-                  onClick={() => {
-                    if (!option.disabled) {
-                      onChange(option.value as ReviewScope);
-                      setIsOpen(false);
-                    }
-                  }}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-sm transition-colors",
-                    isSelected
-                      ? "bg-zinc-800 text-white"
-                      : "text-zinc-300 hover:bg-zinc-900 hover:text-white",
-                    option.disabled &&
-                      "cursor-not-allowed text-zinc-600 hover:bg-transparent hover:text-zinc-600",
-                  )}
-                >
-                  <span>{option.label}</span>
-                  {option.disabled ? (
-                    <span className="text-[10px] uppercase tracking-wide text-zinc-600">
-                      Coming soon
-                    </span>
-                  ) : isSelected ? (
-                    <Check size={14} className="text-zinc-300" />
-                  ) : null}
-                </button>
-              );
-            })}
-          </div>
-        </>
-      ) : null}
+      {open && createPortal(
+        <div
+          ref={panel}
+          role="menu"
+          aria-label="Changes source"
+          style={position}
+          className="ui-surface-popover z-[125] overflow-y-auto p-1.5"
+          onKeyDown={event => {
+            if (event.key === "Tab") {
+              dismiss();
+              trigger.current?.focus();
+              return;
+            }
+            const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:enabled"));
+            const index = items.findIndex(item => item === document.activeElement);
+            const next = event.key === "ArrowDown" ? (index + 1) % items.length
+              : event.key === "ArrowUp" ? (index - 1 + items.length) % items.length
+              : event.key === "Home" ? 0 : event.key === "End" ? items.length - 1 : null;
+            if (next !== null) {
+              event.preventDefault();
+              items[next]?.focus();
+            }
+          }}
+        >
+          {choices.map(option => (
+            <MenuItem
+              key={option.key}
+              role="menuitemradio"
+              aria-checked={option.selected}
+              onClick={() => choose(option.select)}
+              className="justify-between aria-checked:bg-zinc-800/70"
+            >
+              {option.label}
+              {option.selected && <Check size={14} className="text-zinc-300" />}
+            </MenuItem>
+          ))}
+          {pendingBranch && <MenuItem disabled
+            className="justify-between">
+            Branch changes <span className="text-xs uppercase tracking-wide">Coming soon</span>
+          </MenuItem>}
+          {repositories && repositories.names.length > 0 && (
+            <div role="group" aria-label="Cloud repositories" className="ui-muted-divider mt-1 border-t pt-1">
+              <div className="px-3 py-1 text-xs text-zinc-400">Cloud repositories</div>
+              {repositories.names.map((name, index) => (
+                <MenuItem key={name} title={name}
+                  onClick={() => choose(() => repositories.open(index))}>
+                  <span className="truncate">{name}</span>
+                </MenuItem>
+              ))}
+            </div>
+          )}
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }

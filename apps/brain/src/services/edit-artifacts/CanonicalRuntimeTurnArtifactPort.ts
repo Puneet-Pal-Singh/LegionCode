@@ -1,154 +1,207 @@
 import {
   ArtifactMetadataSchema,
+  TurnDiffPayloadSchema,
   TurnWorkspaceSnapshotSchema,
+  userIdFromExternalId,
+  workspaceIdFromExternalId,
+  type ArtifactChangedFile,
+  type ArtifactMetadata,
   type Run,
   type RunAttemptId,
   type TurnId,
+  type TurnWorkspaceSnapshot,
 } from "@repo/platform-protocol";
 import type { RuntimeTurnArtifactPort } from "@repo/runtime-kernel";
-import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "../../runtime/task-workspaces/TaskCheckoutIssuer";
-import { EditArtifactCaptureService } from "./EditArtifactCaptureService";
-import { EditArtifactObjectStore } from "./EditArtifactObjectStore";
+import type { Env } from "../../types/ai";
+import {
+  EditArtifactObjectStore,
+  MAX_RUNTIME_TURN_ARTIFACT_BYTES,
+  runtimeTurnArtifactCheckoutScope,
+} from "./EditArtifactObjectStore";
 import { sha256Hex } from "./EditArtifactStorageBackend";
 
-/** Narrow kernel adapter over the existing artifact owner/writers/readback. */
+interface AdmittedTurnArtifactScope {
+  readonly run: Run;
+  readonly turnId: TurnId;
+  readonly runAttemptId: RunAttemptId;
+  readonly userId: string;
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly issued: IssuedTaskCheckout;
+  readonly repoOwner: string;
+  readonly repoName: string;
+  readonly repoUrl: string;
+}
+
+type SnapshotInput = Parameters<RuntimeTurnArtifactPort["putSnapshot"]>[0];
+type DiffInput = Parameters<RuntimeTurnArtifactPort["putTurnDiff"]>[0];
+type ArtifactRole = "snapshot_start" | "snapshot_terminal" | "turn_diff";
+
+/** Blob consumer for the kernel's captured evidence from one admitted attempt. */
 export class CanonicalRuntimeTurnArtifactPort implements RuntimeTurnArtifactPort {
+  private readonly checkoutScope: string;
+  private readonly checkoutId: string;
+  private readonly checkoutGeneration: string;
+  private readonly owner: {
+    readonly userId: Run["userId"];
+    readonly workspaceId: Run["workspaceId"];
+    readonly threadId: Run["threadId"];
+    readonly runId: Run["id"];
+    readonly turnId: TurnId;
+    readonly runAttemptId: RunAttemptId;
+  };
+
   constructor(
     private readonly env: Env,
-    private readonly scope: {
-      readonly run: Run;
-      readonly turnId: TurnId;
-      readonly runAttemptId: RunAttemptId;
-      readonly userId: string;
-      readonly workspaceId: string;
-      readonly sessionId: string;
-      readonly issued: IssuedTaskCheckout;
-      readonly repoOwner: string;
-      readonly repoName: string;
-      readonly repoUrl: string;
-    },
-  ) {}
-
-  async putSnapshot(
-    input: Parameters<RuntimeTurnArtifactPort["putSnapshot"]>[0],
+    scope: AdmittedTurnArtifactScope,
   ) {
+    const { run, issued, turnId, runAttemptId } = scope;
+    const { checkout, workspaceScope, authorizedCommitId } = issued;
+    if (
+      userIdFromExternalId(scope.userId) !== run.userId ||
+      workspaceIdFromExternalId(scope.workspaceId) !== run.workspaceId ||
+      checkout.workspaceId !== run.workspaceId ||
+      checkout.threadId !== run.threadId ||
+      checkout.turnId !== turnId ||
+      checkout.runAttemptId !== runAttemptId ||
+      workspaceScope.workspaceId !== run.workspaceId ||
+      workspaceScope.threadId !== run.threadId ||
+      workspaceScope.runId !== run.id ||
+      workspaceScope.turnId !== turnId ||
+      workspaceScope.runAttemptId !== runAttemptId ||
+      workspaceScope.root !== checkout.filesystemRoot
+    ) {
+      throw new Error("Artifact checkout differs from admitted ownership");
+    }
+
+    this.owner = {
+      userId: run.userId,
+      workspaceId: run.workspaceId,
+      threadId: run.threadId,
+      runId: run.id,
+      turnId,
+      runAttemptId,
+    };
+    this.checkoutId = checkout.checkoutId;
+    this.checkoutGeneration = String(checkout.generation);
+    // Keep the attempt's key fixed if checkout provenance drifts. Readback then
+    // rejects the conflicting scope instead of admitting a second artifact.
+    this.checkoutScope = runtimeTurnArtifactCheckoutScope(scope, authorizedCommitId, checkout);
+  }
+
+  async putSnapshot(input: SnapshotInput): Promise<ArtifactMetadata> {
     this.authorize(input);
     const snapshot = TurnWorkspaceSnapshotSchema.parse(input.snapshot);
-    if (snapshot.turnId !== this.scope.turnId || !this.env.EDIT_ARTIFACTS)
-      throw new Error("Canonical snapshot scope/storage unavailable");
-    const payload = JSON.stringify(snapshot),
-      sha256 = await sha256Hex(payload);
-    const artifactId = `art_${(await sha256Hex(`${this.scope.runAttemptId}:${snapshot.phase}`)).slice(0, 48)}`;
-    const stored = await new EditArtifactObjectStore(
-      this.env.EDIT_ARTIFACTS,
-    ).writeRuntimeSnapshot({
-      userId: this.scope.userId,
-      workspaceId: this.scope.workspaceId,
-      runId: this.scope.run.id,
-      artifactId,
-      payload,
-      sha256,
-    });
-    return ArtifactMetadataSchema.parse({
-      artifactId,
-      threadId: this.scope.run.threadId,
-      runId: this.scope.run.id,
-      workspaceId: this.scope.run.workspaceId,
-      itemId: null,
-      kind: "workspace_snapshot",
-      label: "Turn workspace snapshot",
-      payloadRef: {
-        backend: "r2",
-        objectKey: stored.key,
-        uri: null,
-        contentType: "application/json",
-        sizeBytes: stored.byteLength,
-        sha256,
-      },
-      changedFiles: [],
-      metadata: {
-        role: `snapshot_${snapshot.phase}`,
-        turnId: snapshot.turnId,
-        runAttemptId: this.scope.runAttemptId,
-      },
-      createdAt: snapshot.capturedAt,
-      eventSequence: 0,
-    });
+    this.assertSnapshot(snapshot, snapshot.phase);
+    return this.write(
+      snapshot.phase === "start" ? "snapshot_start" : "snapshot_terminal",
+      JSON.stringify(snapshot),
+      snapshot.capturedAt,
+      [],
+    );
   }
 
-  async putTurnDiff(
-    input: Parameters<RuntimeTurnArtifactPort["putTurnDiff"]>[0],
-  ) {
+  async putTurnDiff(input: DiffInput): Promise<ArtifactMetadata> {
     this.authorize(input);
-    const { run, issued } = this.scope;
-    const artifact = await new EditArtifactCaptureService(
-      this.env,
-    ).persistCanonicalTurnDiff({
-      userId: this.scope.userId,
-      workspaceId: this.scope.workspaceId,
-      sessionId: this.scope.sessionId,
-      runId: run.id,
-      threadId: run.threadId,
-      turnId: this.scope.turnId,
-      runAttemptId: this.scope.runAttemptId,
-      workspaceScope: issued.workspaceScope,
-      executionSession: issued.executionSession,
-      repoOwner: this.scope.repoOwner,
-      repoName: this.scope.repoName,
-      repoUrl: this.scope.repoUrl,
-      changedFiles: input.diff.files.map((file) => ({
-        ...file,
-        isStaged: false,
-      })),
-      diff: input.diff,
+    if (input.diff.patch.length > MAX_RUNTIME_TURN_ARTIFACT_BYTES) {
+      throw new Error("Canonical turn diff exceeds the artifact size limit");
+    }
+    const diff = TurnDiffPayloadSchema.parse(input.diff);
+    if (diff.turnId !== this.owner.turnId) {
+      throw new Error("Canonical diff differs from admitted turn");
+    }
+    this.assertSnapshot(diff.startSnapshot, "start");
+    this.assertSnapshot(diff.terminalSnapshot, "terminal");
+    return this.write(
+      "turn_diff",
+      JSON.stringify(diff),
+      diff.terminalSnapshot.capturedAt,
+      diff.files,
+    );
+  }
+
+  private assertSnapshot(
+    snapshot: TurnWorkspaceSnapshot,
+    phase: TurnWorkspaceSnapshot["phase"],
+  ): void {
+    if (
+      snapshot.turnId !== this.owner.turnId ||
+      snapshot.snapshotKey !== this.owner.turnId ||
+      snapshot.phase !== phase
+    ) {
+      throw new Error("Canonical snapshot differs from admitted turn or phase");
+    }
+    const resume = snapshot.resumeSnapshotRef;
+    if (
+      resume &&
+      (phase !== "terminal" ||
+        resume.userId !== this.owner.userId ||
+        resume.workspaceId !== this.owner.workspaceId ||
+        resume.threadId !== this.owner.threadId ||
+        resume.sourceRunId !== this.owner.runId ||
+        resume.sourceTurnId !== this.owner.turnId ||
+        resume.sourceRunAttemptId !== this.owner.runAttemptId ||
+        resume.terminalTreeSha !== snapshot.treeId)
+    ) {
+      throw new Error("Resume snapshot differs from admitted attempt");
+    }
+  }
+
+  private async write(
+    role: ArtifactRole,
+    payload: string,
+    createdAt: string,
+    changedFiles: ArtifactChangedFile[],
+  ): Promise<ArtifactMetadata> {
+    const bucket = this.env.EDIT_ARTIFACTS;
+    if (!bucket) throw new Error("Canonical artifact storage is unavailable");
+
+    const { threadId, runId, workspaceId, turnId, runAttemptId } = this.owner;
+    const artifactId = `art_${await sha256Hex(JSON.stringify([this.owner, role]))}`;
+    const payloadRef = await new EditArtifactObjectStore(
+      bucket,
+    ).writeRuntimeTurnArtifact({
+      ...this.owner,
+      artifactId,
+      role,
+      checkoutId: this.checkoutId,
+      checkoutGeneration: this.checkoutGeneration,
+      scopeSha256: await sha256Hex(this.checkoutScope),
+      payload,
     });
+    const isDiff = role === "turn_diff";
+
     return ArtifactMetadataSchema.parse({
-      artifactId: `art_${artifact.id}`,
-      threadId: run.threadId,
-      runId: run.id,
-      workspaceId: run.workspaceId,
+      artifactId,
+      threadId,
+      runId,
+      workspaceId,
       itemId: null,
-      kind: "diff",
-      label: "Turn changes",
-      payloadRef: {
-        backend: "r2",
-        objectKey: artifact.r2ObjectKey,
-        uri: null,
-        contentType: artifact.contentType ?? "application/vnd.git.patch",
-        sizeBytes:
-          artifact.sizeBytes ??
-          new TextEncoder().encode(input.diff.patch).byteLength,
-        sha256: artifact.sha256 ?? (await sha256Hex(input.diff.patch)),
-      },
-      changedFiles: input.diff.files,
-      metadata: {
-        role: "turn_diff",
-        artifactRecordId: artifact.id,
-        turnId: this.scope.turnId,
-        runAttemptId: this.scope.runAttemptId,
-      },
-      createdAt: artifact.createdAt,
+      kind: isDiff ? "diff" : "workspace_snapshot",
+      label: isDiff ? "Turn changes" : "Turn workspace snapshot",
+      payloadRef,
+      changedFiles,
+      metadata: { role, turnId, runAttemptId },
+      createdAt,
+      // The kernel assigns the sequence on the enclosing lifecycle event.
       eventSequence: 0,
     });
   }
 
-  private authorize(
-    input:
-      | Parameters<RuntimeTurnArtifactPort["putSnapshot"]>[0]
-      | Parameters<RuntimeTurnArtifactPort["putTurnDiff"]>[0],
-  ): void {
-    const run = this.scope.run;
+  private authorize({ ownership, access }: SnapshotInput | DiffInput): void {
+    const { userId, workspaceId, threadId, runId } = this.owner;
     if (
-      input.ownership.createdBy !== run.userId ||
-      input.ownership.workspaceId !== run.workspaceId ||
-      input.ownership.threadId !== run.threadId ||
-      input.ownership.runId !== run.id ||
-      input.access.userId !== run.userId ||
-      input.access.workspaceId !== run.workspaceId ||
-      input.access.threadId !== run.threadId ||
-      input.access.runId !== run.id
-    )
+      ownership.createdBy !== userId ||
+      ownership.workspaceId !== workspaceId ||
+      ownership.threadId !== threadId ||
+      ownership.runId !== runId ||
+      access.userId !== userId ||
+      access.workspaceId !== workspaceId ||
+      access.threadId !== threadId ||
+      access.runId !== runId
+    ) {
       throw new Error("Artifact access differs from admitted ownership");
+    }
   }
 }

@@ -15,12 +15,14 @@ export async function readPersistedThreadTitleScope(
   sessionId: string,
 ): Promise<PersistedThreadTitleScope | null> {
   return await withTranscriptRepository(env, async (repository) => {
-    const session = (await repository.listSessions(userId)).sessions.find(
-      (candidate) => candidate.id === sessionId,
-    );
+    // Terminal turns clear activeRunId. The owned session projection also
+    // includes the admitted run for the current turn after it finishes.
+    const { sessions } = await repository.listSessions(userId, sessionId);
+    const session = sessions.find((item) => item.id === sessionId && item.userId === userId);
+    const runId = session?.activeRunId ?? session?.latestRunId;
     if (
       !session?.threadId ||
-      !session.activeRunId ||
+      !runId ||
       !session.workspaceId
     ) {
       return null;
@@ -40,7 +42,7 @@ export async function readPersistedThreadTitleScope(
       if (firstUserMessage) {
         return {
           threadId: session.threadId,
-          runId: session.activeRunId,
+          runId,
           workspaceId: session.workspaceId,
           firstMessageId: firstUserMessage.id,
         };

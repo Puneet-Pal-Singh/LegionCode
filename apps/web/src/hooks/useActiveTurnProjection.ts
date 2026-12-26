@@ -4,6 +4,7 @@ import { useTurnLifecycleProjection } from "./useTurnLifecycleProjection.js";
 import type { LifecycleProjection } from "@legioncode/sdk";
 
 export interface ActiveTurnProjection {
+  readonly readCurrentProjection: () => LifecycleProjection | null;
   readonly turnId: string | null;
   readonly projection: LifecycleProjection | null;
   readonly hasCanonicalTurn: boolean;
@@ -45,6 +46,7 @@ export function resolveActiveProjectionTurnId(input: {
 export function useActiveTurnProjection(input: {
   turnId: string | null | undefined;
   transportLoading: boolean;
+  locallyReserved?: boolean;
   enabled?: boolean;
 }): ActiveTurnProjection {
   const normalizedTurnId = input.turnId?.trim() || null;
@@ -52,7 +54,7 @@ export function useActiveTurnProjection(input: {
     ? TurnIdSchema.safeParse(normalizedTurnId)
     : null;
   const turnId = parsedTurnId?.success ? parsedTurnId.data : null;
-  const { projection, isReplayReady: initialReplayComplete, error, continuationStatus, retry } =
+  const { projection, readCurrentProjection, isReplayReady: initialReplayComplete, error, continuationStatus, retry } =
     useTurnLifecycleProjection(
       turnId,
       Boolean(turnId) && input.enabled !== false,
@@ -66,6 +68,7 @@ export function useActiveTurnProjection(input: {
     // reconnects and stops for the same turn.
     const isReplayReady = hasReplay || Boolean(initialReplayComplete);
     return {
+      readCurrentProjection,
       turnId,
       projection,
       hasCanonicalTurn: Boolean(turnId),
@@ -73,7 +76,9 @@ export function useActiveTurnProjection(input: {
       isReplayReady,
       isActive: isReplayReady && !isTerminal,
       isTerminal,
-      isTransportPending: input.transportLoading && !turnId,
+      // A fresh reservation can be stopped while waiting for its first replay.
+      // Restoring an existing turn ID alone says nothing about whether it's live.
+      isTransportPending: !isReplayReady && (input.transportLoading || Boolean(turnId && input.locallyReserved)),
       continuationStatus,
       continuationError: error,
       retryContinuation: retry,
@@ -83,7 +88,9 @@ export function useActiveTurnProjection(input: {
     error,
     initialReplayComplete,
     input.transportLoading,
+    input.locallyReserved,
     projection,
+    readCurrentProjection,
     retry,
     turnId,
   ]);

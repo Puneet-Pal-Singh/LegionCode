@@ -1,4 +1,4 @@
-import { getSandbox, type Sandbox } from "@cloudflare/sandbox";
+import type { HarnessSandbox } from "./CloudHarnessSupervisor";
 import {
   HarnessServiceCapabilityRequestSchema,
   HarnessServiceCapabilitySchema,
@@ -29,7 +29,7 @@ interface LeaseRecord {
   token: string;
 }
 interface CloudHarnessServiceEnvironment {
-  Sandbox: DurableObjectNamespace<Sandbox>;
+  resolveHarnessSandbox?: (lease: { leaseId: string; sandboxId: string; generation: number }) => Promise<HarnessSandbox>;
   AGENT_RUNTIME: {
     idFromName(name: string): DurableObjectId;
     get(id: DurableObjectId): {
@@ -191,7 +191,8 @@ export function handleCloudHarnessBridge(
         },
         sandbox: async () => {
           const { lease } = await verify();
-          return getSandbox(env.Sandbox, lease.sandboxId);
+          if (!env.resolveHarnessSandbox) throw new Error("Harness sandbox process controls unavailable");
+          return env.resolveHarnessSandbox(lease);
         },
         bridgeCredential: async () => {
           throw new Error("Harness provider work unavailable");

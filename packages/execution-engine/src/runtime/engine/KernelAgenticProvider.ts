@@ -1,6 +1,7 @@
-import { buildNativeKernelTerminalMessage, resolveNativeKernelTerminalState } from "./NativeTerminalFailurePresentation.js";
+import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
+  toPublicProtocolError,
   ItemIdSchema,
   ToolCallBatchIdSchema,
   ToolCallItemContentSchema,
@@ -9,6 +10,7 @@ import {
   type UsageCostSnapshot,
   projectVisibleTranscriptText,
 } from "@repo/platform-protocol";
+import { RuntimeKernelError } from "@repo/runtime-kernel";
 import type {
   ProviderCallInput,
   ProviderPort,
@@ -26,7 +28,11 @@ import type {
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
 import { type ILLMGateway, type LLMTextResponse } from "../llm/index.js";
-import { type IBudgetManager } from "../cost/index.js";
+import {
+  BudgetExceededError,
+  SessionBudgetExceededError,
+  type IBudgetManager,
+} from "../cost/index.js";
 import {
   buildAgenticLoopSystemPrompt,
   buildAssistantMessage,
@@ -38,9 +44,11 @@ import {
 import { shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
 import { buildNativeProviderMessages } from "./NativeProviderFinalRecoveryMessages.js";
 import {
-  generateNativeProviderFinalRecovery,
-  initialNativeFinalRecoveryAttempts,
-} from "./NativeProviderFinalRecovery.js";
+  ExecutionBudgetTracker,
+  reachedModelOutputLimit,
+  resolveNativeOutputBudget,
+} from "./NativeProviderStepBudget.js";
+import { generateNativeProviderFinalRecovery } from "./NativeProviderFinalRecovery.js";
 import { buildAgenticLoopWorkspaceContext } from "./RunContinuationContext.js";
 import { formatRuntimeDiagnosticLogLine } from "../lib/RuntimeDiagnosticLog.js";
 import { RuntimeKernelProviderTranscript } from "./RuntimeKernelProviderTranscript.js";
@@ -91,21 +99,24 @@ function readContextRecord(
 function toUsageSnapshot(
   usage: LLMTextResponse["usage"],
   input: ProviderCallInput,
-  cumulative: { cumulativeTokens: number; cumulativeCost: number },
+  cumulative: { cumulativeTokens: number; cumulativeCost: number | null },
 ): UsageCostSnapshot {
   return UsageCostSnapshotSchema.parse({
     providerId: usage.provider || input.run.providerId,
     modelId: usage.model || input.run.modelId,
     inputTokens: usage.promptTokens,
     outputTokens: usage.completionTokens,
+    ...(usage.reportedSide ? { reportedSide: usage.reportedSide } : {}),
     cachedInputTokens: usage.cachedInputTokens ?? null,
+    cacheWriteTokens: usage.cacheWriteTokens ?? null,
+    ...(usage.requestEstimate ? { requestEstimate: usage.requestEstimate } : {}),
     reasoningTokens: usage.reasoningTokens ?? null,
     totalTokens: usage.totalTokens,
     currentTurnCost: usage.cost ?? null,
     cumulativeThreadTokens: cumulative.cumulativeTokens,
     cumulativeThreadCost: cumulative.cumulativeCost,
     currency: "USD",
-    measurementSource: "provider",
+    measurementSource: usage.measurementSource ?? "provider",
   });
 }
 
@@ -116,6 +127,7 @@ export interface NativeModelStepProgress {
 }
 
 export class KernelAgenticProvider implements ProviderPort {
+  readonly outputBudget: ReturnType<typeof resolveNativeOutputBudget>;
   private readonly messages: CoreMessage[];
   private readonly activeTaskStartIndex: number;
   private readonly threadInputBuffer = new NativeTurnInputBuffer();
@@ -125,7 +137,7 @@ export class KernelAgenticProvider implements ProviderPort {
     | null = null;
   private pendingUsage: UsageCostSnapshot | null = null;
   private cumulativeTokens = 0;
-  private cumulativeCost = 0;
+  private cumulativeCost: number | null = 0;
   private pendingCommentary: string | null = null;
   private pendingReasoningSummary: LLMTextResponse["reasoningSummary"] =
     undefined;
@@ -139,6 +151,10 @@ export class KernelAgenticProvider implements ProviderPort {
   >();
   private consumedToolResults = 0;
   private stepsExecuted = 0;
+  // A smaller-context retry re-enters generateNext for the same model step.
+  private recoveryAttempt = 0;
+  private readonly execution: ExecutionBudgetTracker;
+  private limit?: RuntimeKernelError;
   private toolExecutionCount = 0;
   private failedToolCount = 0;
   private completedMutatingToolCount = 0;
@@ -155,10 +171,11 @@ export class KernelAgenticProvider implements ProviderPort {
       agentType: string;
       workspaceHints?: Pick<
         Run["metadata"],
-        "continuation" | "workspaceBootstrap" | "gitTaskStrategy"
+        "continuation" | "workspaceBootstrap"
       >;
       input: Pick<
         RunInput,
+        | "mode"
         | "modelId"
         | "providerId"
         | "runtimeModelId"
@@ -168,9 +185,12 @@ export class KernelAgenticProvider implements ProviderPort {
         | "metadata"
       >;
       messages: CoreMessage[];
+      /** Host-derived capability facts, never model or repository input. */
+      workspaceReadiness?: string;
       tools: Record<string, CoreTool>;
       llmGateway: Pick<ILLMGateway, "generateText">;
-      budget?: Pick<IBudgetManager, "isOverBudget">;
+      budget?: Pick<IBudgetManager, "isOverBudget"> &
+        Partial<Pick<IBudgetManager, "isOverSessionBudget">>;
       legacyObserver?: Pick<
         RunEventRecorder,
         "recordRunProgress" | "recordMessageEmitted" | "recordToolRequested"
@@ -181,13 +201,27 @@ export class KernelAgenticProvider implements ProviderPort {
       };
       isRunCancelled: () => Promise<boolean>;
       maxSteps: number;
+      maxToolCalls: number;
       rootPromptId?: string;
+      settledCallIds?: readonly string[];
     },
   ) {
     const taskContext = projectTaskContext({
       messages: options.messages,
       ...(options.rootPromptId ? { rootPromptId: options.rootPromptId } : {}),
     });
+    const settled = new Set(options.settledCallIds);
+    // Hosted continuations restore the active task's typed tool transcript.
+    for (const message of taskContext.activeTask) {
+      if (message.role !== "tool") continue;
+      for (const part of message.content) {
+        if (part.type === "tool-result") {
+          settled.add(toProtocolId("toolcall", part.toolCallId));
+        }
+      }
+    }
+    this.execution = new ExecutionBudgetTracker(options, settled);
+    this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
     this.requiresMutation = false;
@@ -218,6 +252,16 @@ export class KernelAgenticProvider implements ProviderPort {
     this.threadInputBuffer.enqueue(input);
   }
 
+  hasQueuedToolCalls(): boolean {
+    return this.pendingToolCalls.length > 0;
+  }
+
+  queuedFileReadPath(): string | undefined {
+    const next = this.pendingToolCalls[0];
+    if (next?.toolName !== "read_file" || typeof next.args.path !== "string") return;
+    return next.args.path;
+  }
+
   hasPendingThreadInputs(): boolean {
     return this.threadInputBuffer.hasPending();
   }
@@ -238,10 +282,74 @@ export class KernelAgenticProvider implements ProviderPort {
     );
   }
 
+  get requestTools(): Readonly<Record<string, CoreTool>> {
+    if (this.options.maxToolCalls === 0) return {};
+    const tools: Record<string, CoreTool> = {
+      ...this.options.tools,
+      request_user_input: nativeQuestionTool,
+    };
+    // Keep equivalent selections byte-stable across discovery order changes.
+    return Object.fromEntries(Object.keys(tools).sort().map(key => [key, tools[key]!]));
+  }
+
+  requestSystem(
+    tools: Readonly<Record<string, CoreTool>>,
+    prompt: string,
+    repositoryContext = this.options.input.repositoryContext,
+  ): string {
+    const workspace = buildAgenticLoopWorkspaceContext({
+      repositoryContext,
+      prompt,
+      continuation: this.options.workspaceHints?.continuation,
+      workspaceBootstrap: this.options.workspaceHints?.workspaceBootstrap,
+    });
+    return buildAgenticLoopSystemPrompt({
+      workspaceContext: [
+        this.options.workspaceReadiness,
+        workspace,
+      ].filter(Boolean).join("\n"),
+      finalSynthesisOnly: false,
+      planMode: this.options.input.mode === "plan",
+      tools,
+    });
+  }
+
+  private stopAtLimit(
+    code:
+      | "model_output_limit_exceeded"
+      | "model_step_limit_exceeded"
+      | "tool_loop_limit_exceeded"
+      | "cost_limit_exceeded",
+  ): never {
+    this.stopReason =
+      code === "model_step_limit_exceeded"
+        ? "max_steps_reached"
+        : code === "cost_limit_exceeded"
+          ? "budget_exceeded"
+          : code;
+    this.limit = new RuntimeKernelError(
+      code,
+      toPublicProtocolError({ code }).message,
+    );
+    throw this.limit;
+  }
+
+  private async checkCost(): Promise<void> {
+    const { budget, runId, conversationId } = this.options;
+    if (
+      (await budget?.isOverBudget(runId)) ||
+      (await budget?.isOverSessionBudget?.(conversationId))
+    ) {
+      this.stopAtLimit("cost_limit_exceeded");
+    }
+  }
+
   async generateNext(input: ProviderCallInput): Promise<ProviderStep> {
     assertSignalNotAborted(input.signal);
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
+    if (this.limit) throw this.limit;
     await this.collectNewToolResults(input.toolResults);
+    await this.checkCost();
     const queued = this.shiftQueuedToolCall();
     if (queued) return queued;
     const stagedInputs = await this.flushThreadInputs();
@@ -249,20 +357,7 @@ export class KernelAgenticProvider implements ProviderPort {
       ? ((await input.refreshContext?.()) ?? input.context)
       : input.context;
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
-    if (await this.options.budget?.isOverBudget(this.options.runId)) {
-      this.stopReason = "budget_exceeded";
-      return {
-        kind: "complete",
-        itemId: ItemIdSchema.parse(
-          toProtocolId("itm", `${input.run.id}-budget`),
-        ),
-        output: "The run stopped because its configured budget was exceeded.",
-      };
-    }
-    let finalOnlyRecoveryAttempts = initialNativeFinalRecoveryAttempts(
-      this.stepsExecuted,
-      this.options.maxSteps,
-    );
+    let finishReason: LLMTextResponse["finishReason"];
     let responseParts: LLMTextResponse["parts"];
     let responseUsage: LLMTextResponse["usage"] | null = null;
     let responseReasoningSummary: LLMTextResponse["reasoningSummary"];
@@ -270,15 +365,21 @@ export class KernelAgenticProvider implements ProviderPort {
     let visibleText: string;
 
     do {
+      if (!this.execution.canRequestModel(this.stepsExecuted)) {
+        this.stopAtLimit("model_step_limit_exceeded");
+      }
+      if (this.recoveryAttempt) await this.checkCost();
       await this.recordModelStepStarted(input);
-      const finalRecovery = finalOnlyRecoveryAttempts > 0;
+      const finalRecovery = this.recoveryAttempt > 0;
+      // A staged steering input isn't canonical until provider acknowledgement.
+      const onVisibleDelta = this.threadInputBuffer.hasStaged() ? undefined : input.onVisibleDelta;
       const context = {
         runId: this.options.runId,
         turnId: input.turn.id,
         sessionId: this.options.conversationId,
         agentType: this.options.agentType,
         phase: finalRecovery ? ("synthesis" as const) : ("task" as const),
-        idempotencyKey: `runtime-kernel-native:${this.options.runId}:turn:${input.turn.id}:step:${this.stepsExecuted + 1}:${finalRecovery ? `final-${finalOnlyRecoveryAttempts}` : "task"}`,
+        idempotencyKey: `runtime-kernel-native:${this.options.runId}:turn:${input.turn.id}:step:${this.stepsExecuted + 1}:${finalRecovery ? `final-${this.recoveryAttempt}` : "task"}`,
       };
       const contextMessages = buildProviderContextMessages({
         messages: this.messages,
@@ -290,7 +391,7 @@ export class KernelAgenticProvider implements ProviderPort {
       });
       const messages = buildNativeProviderMessages(
         contextMessages,
-        finalOnlyRecoveryAttempts,
+        this.recoveryAttempt,
       );
 
       if (finalRecovery) {
@@ -298,19 +399,16 @@ export class KernelAgenticProvider implements ProviderPort {
           input,
           context,
           async (attemptContext) => {
-            const request = generateNativeProviderFinalRecovery(
+            return generateNativeProviderFinalRecovery(
               this.options.llmGateway,
               {
                 context: attemptContext,
+                maxOutputTokens: this.outputBudget.maxOutputTokens,
+                onVisibleDelta,
                 messages,
                 system: buildAgenticLoopSystemPrompt({
                   finalSynthesisOnly: true,
-                  requiresMutation: this.requiresMutation,
-                  completedMutatingToolCount: this.completedMutatingToolCount,
-                  completedReadOnlyToolCount: this.completedReadOnlyToolCount,
-                  explicitCiLogRequest: false,
-                  encounteredCiLogsAuthorizationBoundary: false,
-                  attemptedCiLogsCliFallback: false,
+                  tools: {},
                 }),
                 model: this.options.input.modelId,
                 providerId: this.options.input.providerId,
@@ -321,50 +419,31 @@ export class KernelAgenticProvider implements ProviderPort {
                 signal: input.signal,
               },
             );
-            try {
-              await this.acknowledgeStagedThreadInputs(input);
-            } catch (error) {
-              await request.catch(() => undefined);
-              throw error;
-            }
-            return await request;
           },
         );
         const response = recovered;
+        finishReason = response.finishReason;
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
         responseParts = response.parts ?? [];
-        toolCalls = [];
+        toolCalls = response.toolCalls ?? [];
       } else {
+        const tools = this.requestTools;
         const response = await this.requestWithProviderRecovery(
           input,
           context,
           async (attemptContext) => {
-            const request = this.options.llmGateway.generateText({
+            return this.options.llmGateway.generateText({
               context: attemptContext,
+              maxOutputTokens: this.outputBudget.maxOutputTokens,
+              onVisibleDelta,
               messages,
-              system: buildAgenticLoopSystemPrompt({
-                workspaceContext: buildAgenticLoopWorkspaceContext({
-                  repositoryContext:
-                    readContextRecord(
-                      providerContext.metadata,
-                      "repositoryContext",
-                    ) ?? this.options.input.repositoryContext,
-                  prompt: providerContext.instructions,
-                  continuation: this.options.workspaceHints?.continuation,
-                  workspaceBootstrap:
-                    this.options.workspaceHints?.workspaceBootstrap,
-                  gitTaskStrategy: this.options.workspaceHints?.gitTaskStrategy,
-                }),
-                finalSynthesisOnly: false,
-                requiresMutation: this.requiresMutation,
-                completedMutatingToolCount: this.completedMutatingToolCount,
-                completedReadOnlyToolCount: this.completedReadOnlyToolCount,
-                explicitCiLogRequest: false,
-                encounteredCiLogsAuthorizationBoundary: false,
-                attemptedCiLogsCliFallback: false,
-              }),
-              tools: this.options.tools,
+              system: this.requestSystem(
+                tools,
+                providerContext.instructions,
+                readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
+              ),
+              tools: Object.keys(tools).length ? tools : undefined,
               model: this.options.input.modelId,
               providerId: this.options.input.providerId,
               runtimeModelId: this.options.input.runtimeModelId,
@@ -376,43 +455,56 @@ export class KernelAgenticProvider implements ProviderPort {
               ),
               signal: input.signal,
             });
-            try {
-              await this.acknowledgeStagedThreadInputs(input);
-            } catch (error) {
-              await request.catch(() => undefined);
-              throw error;
-            }
-            return await request;
           },
         );
+        finishReason = response.finishReason;
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
         responseParts = response.parts ?? [];
       }
+      // A request promise can reject during credential resolution, before dispatch.
+      // Publish once, outside provider recovery, only after a successful response.
+      await this.acknowledgeStagedThreadInputs(input);
       await assertNativeRunNotCancelled(this.options.isRunCancelled);
       assertSignalNotAborted(input.signal);
       this.stepsExecuted += 1;
-      await this.recordModelStepCompleted(input);
+      await this.recordModelStepCompleted(input, finishReason, responseUsage);
+      if (reachedModelOutputLimit(finishReason)) {
+        this.addUsage(responseUsage);
+        await input.discardPreview?.();
+        this.stopAtLimit("model_output_limit_exceeded");
+      }
+      if (finalRecovery && toolCalls.length) {
+        throw new RuntimeKernelError(
+          "model_final_missing",
+          "The model requested tools during tool-free final recovery.",
+        );
+      }
       visibleText = projectVisibleTranscriptText(responseParts);
 
       if (
         shouldRetryNativeFinalOnlyResponse({
-          recoveryAttemptCount: finalOnlyRecoveryAttempts,
+          recoveryAttemptCount: this.recoveryAttempt,
           toolCallCount: toolCalls.length,
           responseParts,
         })
       ) {
-        finalOnlyRecoveryAttempts += 1;
+        await input.discardPreview?.();
+        if (responseUsage) this.addUsage(responseUsage);
+        this.recoveryAttempt += 1;
         continue;
       }
 
       if (finalRecovery && !visibleText.trim()) {
-        throw new Error(
-          "[runtime-kernel/native] Provider returned an empty final answer during synthesis recovery",
+        throw new RuntimeKernelError(
+          "model_final_missing",
+          "The model returned no visible answer during final recovery.",
         );
       }
 
+      // A new request after successful recovery can apply queued user input.
+      this.recoveryAttempt = 0;
       break;
     } while (true);
 
@@ -434,12 +526,19 @@ export class KernelAgenticProvider implements ProviderPort {
         ...(responseReasoningSummary
           ? { reasoning: responseReasoningSummary }
           : {}),
-        usage: toUsageSnapshot(
-          responseUsage,
-          input,
-          this.addUsage(responseUsage),
-        ),
+        usage: this.recordUsage(input, responseUsage),
       };
+    }
+    await this.checkCost();
+    const admission = this.execution.admitBatch(
+      toolCalls.map((call) => toProtocolId("toolcall", call.id)),
+    );
+    if (admission === "limit") this.stopAtLimit("tool_loop_limit_exceeded");
+    if (admission === "duplicate") {
+      throw new RuntimeKernelError(
+        "invalid_tool_input",
+        "Repeated tool call identity",
+      );
     }
     const commentary = resolveModelCommentary(visibleText);
     if (commentary) {
@@ -466,11 +565,7 @@ export class KernelAgenticProvider implements ProviderPort {
     );
     this.pendingCommentary = commentary;
     this.pendingReasoningSummary = responseReasoningSummary;
-    this.pendingUsage = toUsageSnapshot(
-      responseUsage,
-      input,
-      this.addUsage(responseUsage),
-    );
+    this.pendingUsage = this.recordUsage(input, responseUsage);
     return this.shiftQueuedToolCallOrThrow();
   }
 
@@ -503,7 +598,7 @@ export class KernelAgenticProvider implements ProviderPort {
 
   recordToolFailed(
     toolCall: ToolCallItemContent,
-    publicMessage: string,
+    error: string,
     terminal: boolean,
   ): void {
     this.failedToolCount += 1;
@@ -516,14 +611,23 @@ export class KernelAgenticProvider implements ProviderPort {
       status: "failed",
       mutating: isMutatingCodingToolId(toolCall.toolName),
       recordedAt: new Date().toISOString(),
-      detail: publicMessage,
+      detail: error,
     });
   }
 
   recordTerminalError(error: unknown): void {
+    if (this.limit) return;
+    if (
+      error instanceof RuntimeKernelError &&
+      (error.code === "model_final_missing" || error.code === "provider_failed")
+    ) {
+      this.stopReason = error.code;
+      return;
+    }
     this.failedToolCount += 1;
     this.stopReason = "tool_error";
-    const detail = buildNativeKernelTerminalMessage(error, resolveNativeKernelTerminalState(error));
+    const detail =
+      error instanceof Error ? error.message : "Runtime execution failed.";
     this.toolLifecycle.push({
       toolCallId: "toolcall_runtime_kernel_terminal",
       toolName: "runtime_kernel",
@@ -541,6 +645,7 @@ export class KernelAgenticProvider implements ProviderPort {
   buildResult() {
     return {
       stopReason: this.stopReason,
+      executionBudget: this.execution.snapshot(),
       messages: [...this.messages],
       toolExecutionCount: this.toolExecutionCount,
       failedToolCount: this.failedToolCount,
@@ -577,6 +682,8 @@ export class KernelAgenticProvider implements ProviderPort {
 
   private async recordModelStepCompleted(
     input: ProviderCallInput,
+    finishReason: string | undefined,
+    usage: LLMTextResponse["usage"],
   ): Promise<void> {
     await this.options.modelStepObserver?.completed({
       turnId: input.turn.id,
@@ -588,9 +695,16 @@ export class KernelAgenticProvider implements ProviderPort {
         "runtime-kernel/native",
         "model-step-completed",
         {
+          maxOutputTokens: this.outputBudget.maxOutputTokens,
+          completionTokens: usage.completionTokens,
+          reasoningTokens: usage.reasoningTokens,
+          finishReason: finishReason && /^(?:length|max_tokens|max_output_tokens|completed|stop|tool-calls|tool_use|end_turn|content-filter|other|error)$/u.test(finishReason)
+            ? finishReason : "unknown",
           runId: this.options.runId,
           sessionId: this.options.conversationId,
           step: this.stepsExecuted,
+          ...this.execution.snapshot(),
+          toolCalls: input.toolResults.length,
         },
       ),
     );
@@ -603,8 +717,9 @@ export class KernelAgenticProvider implements ProviderPort {
   ): Promise<T> {
     try {
       const result = await runWithProviderRequestRecovery(
-        (retryCount) =>
-          runWithNativeCancellationPolling(
+        async (retryCount) => {
+          if (retryCount) await this.checkCost();
+          return runWithNativeCancellationPolling(
             operation({
               ...context,
               idempotencyKey: buildProviderRecoveryIdempotencyKey(
@@ -613,10 +728,12 @@ export class KernelAgenticProvider implements ProviderPort {
               ),
             }),
             this.options.isRunCancelled,
-          ),
+          );
+        },
         {
           signal: input.signal,
           onRetry: async (delayMs, retryCount, reason) => {
+            await input.discardPreview?.();
             const progress = buildProviderRecoveryProgress({
               delayMs,
               retryCount,
@@ -658,6 +775,12 @@ export class KernelAgenticProvider implements ProviderPort {
       return result.value;
     } catch (error) {
       assertSignalNotAborted(input.signal);
+      if (
+        error instanceof BudgetExceededError ||
+        error instanceof SessionBudgetExceededError
+      ) {
+        this.stopAtLimit("cost_limit_exceeded");
+      }
       throw error;
     }
   }
@@ -668,11 +791,16 @@ export class KernelAgenticProvider implements ProviderPort {
     const nextResults = results.slice(this.consumedToolResults);
     this.consumedToolResults = results.length;
     for (const result of nextResults) {
+      const toolName = this.findToolName(result.toolCallId);
+      const excerpt = (toolName === "run_executable" || toolName === "bash" || toolName === "shell_session") &&
+        typeof result.output.content === "string" ? result.output.content : "";
       this.currentBatchResults.push({
         toolId: this.findProviderToolCallId(result.toolCallId),
-        toolName: this.findToolName(result.toolCallId),
+        toolName,
         result: result.output,
-        error: result.failure?.message,
+        error: result.failure && excerpt
+          ? `${result.failure.message}\n[Command output]\n${excerpt}`
+          : result.failure?.message,
         terminalError: false,
       });
     }
@@ -699,6 +827,9 @@ export class KernelAgenticProvider implements ProviderPort {
     this.providerToolCallIdentities.register(protocolToolCallId, toolCall.id);
     return {
       kind: "tool_call",
+      ...(toolCall.toolName === "request_user_input" && this.options.maxToolCalls > 0
+        ? { userInput: parseNativeQuestions(toolCall.args) }
+        : {}),
       itemId: ItemIdSchema.parse(toProtocolId("itm", toolCall.id)),
       content: ToolCallItemContentSchema.parse({
         toolCallId: protocolToolCallId,
@@ -712,12 +843,18 @@ export class KernelAgenticProvider implements ProviderPort {
     };
   }
 
+  recordUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): UsageCostSnapshot {
+    return toUsageSnapshot(usage, input, this.addUsage(usage));
+  }
+
   private addUsage(usage: LLMTextResponse["usage"]): {
     cumulativeTokens: number;
-    cumulativeCost: number;
+    cumulativeCost: number | null;
   } {
     this.cumulativeTokens += usage.totalTokens;
-    this.cumulativeCost += usage.cost ?? 0;
+    this.cumulativeCost = this.cumulativeCost == null || usage.cost == null
+      ? null
+      : this.cumulativeCost + usage.cost;
     return {
       cumulativeTokens: this.cumulativeTokens,
       cumulativeCost: this.cumulativeCost,

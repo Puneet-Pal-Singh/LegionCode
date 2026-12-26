@@ -84,10 +84,11 @@ export const GitHubTools: ToolDefinition[] = [
   },
   {
     name: "github_pr_checks_get",
-    description: "Get check runs for a pull request head commit.",
+    description: "Get PR head check runs and inspect required contexts and review state on page one.",
     parameters: {
       type: "object",
       properties: {
+        page: { type: "number", description: "Resume at nextPage" },
         owner: { type: "string", description: "Repository owner" },
         repo: { type: "string", description: "Repository name" },
         number: { type: "number", description: "Pull request number" },
@@ -110,20 +111,21 @@ export const GitHubTools: ToolDefinition[] = [
   },
   {
     name: "github_issue_get",
-    description: "Get remote metadata for a GitHub issue.",
+    description: "Read GitHub issue metadata and a page of the issue body.",
     parameters: {
       type: "object",
       properties: {
         owner: { type: "string", description: "Repository owner" },
         repo: { type: "string", description: "Repository name" },
         number: { type: "number", description: "Issue number" },
+        bodyOffset: { type: "number", description: "Resume at nextBodyOffset" },
       },
       required: ["owner", "repo", "number"],
     },
   },
   {
     name: "github_actions_run_get",
-    description: "Get metadata for a GitHub Actions workflow run.",
+    description: "Get Actions metadata with bounded job and runner evidence for pending or unsuccessful runs.",
     parameters: {
       type: "object",
       properties: {

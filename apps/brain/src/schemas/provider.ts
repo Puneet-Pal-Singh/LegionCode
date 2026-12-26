@@ -11,6 +11,7 @@ import {
   BYOKConnectResponseSchema,
   BYOKDisconnectRequestSchema,
   BYOKDisconnectResponseSchema,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ModelDescriptorSchema,
   ProviderConnectionSchema,
   ProviderIdSchema,
@@ -41,6 +42,11 @@ export type {
   ModelDescriptor,
   ProviderConnection as ProviderConnectionStatus,
 };
+
+export const HostedProviderConnectRequestSchema = BYOKConnectRequestSchema.and(
+  z.object({ cloudStorageConsent: z.literal(CLOUD_PROVIDER_KEY_STORAGE_CONSENT).optional() }),
+);
+export type HostedProviderConnectRequest = z.infer<typeof HostedProviderConnectRequestSchema>;
 
 export const ProviderStatusResponseSchema = z.object({
   providers: z.array(ProviderConnectionSchema),

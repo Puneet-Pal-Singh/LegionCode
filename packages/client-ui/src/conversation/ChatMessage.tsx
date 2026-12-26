@@ -1,7 +1,9 @@
 import type { Message } from "@ai-sdk/react";
 import type { ArtifactOpenHandler } from "./artifactOpen.js";
-import { useState } from "react";
+import { useDevicePreference } from "../settings/devicePreferences.js";
+import { memo, useState } from "react";
 import { cn } from "../classnames.js";
+import { OutputMessage, StoredOutput } from "./StoredOutput.js";
 import { MessageContent } from "./chat-message/MessageContent.js";
 import { MessageActions } from "./chat-message/MessageActions.js";
 import type { ChatMessageMetadata } from "./chat-message/types.js";
@@ -18,6 +20,7 @@ import {
 
 export interface ChatMessageProps {
   message: Message;
+  streaming?: boolean;
   metadata?: ChatMessageMetadata;
   onArtifactOpen?: ArtifactOpenHandler;
   onReviewOpen?: () => void;
@@ -29,8 +32,9 @@ export interface ChatMessageProps {
   historyStatus?: "revised" | "edited";
 }
 
-export function ChatMessage({
+export const ChatMessage = memo(function ChatMessage({
   message,
+  streaming,
   metadata,
   onArtifactOpen,
   onReviewOpen,
@@ -41,22 +45,29 @@ export function ChatMessage({
   loadArtifactContent,
   historyStatus,
 }: ChatMessageProps) {
+  const showChangedFiles = useDevicePreference("showChangedFiles");
+  const spellcheck = useDevicePreference("spellcheck");
   const isUser = message.role === "user";
   const [isEditing, setIsEditing] = useState(false);
-  const [editedContent, setEditedContent] = useState(message.content);
+  const [editedContent, setEditedContent] = useState("");
   const displayContent = useMessageDisplayContent(
     message,
     isUser,
     changedFilesSummary,
   );
-  const imagePreviews = isUser ? readMessageImagePreviews(message, resolveHydratedImageSource) : [];
+  const imagePreviews = readMessageImagePreviews(message, resolveHydratedImageSource);
   const visibleContent =
     isUser && imagePreviews.length > 0
       ? stripRedactedImageMarkers(displayContent)
       : displayContent;
 
+  const editableContent = imagePreviews.length || typeof message.content !== "string"
+    ? visibleContent : message.content;
+
   return (
+    <OutputMessage.Provider value={streaming ? undefined : message.id}>
     <div
+      data-history-status={historyStatus}
       className={cn(
         "group flex gap-4 w-full",
         isUser ? "flex-row-reverse" : "flex-row",
@@ -65,23 +76,17 @@ export function ChatMessage({
       <div
         className={cn(
           isUser
-            ? "flex w-fit max-w-[92%] flex-col items-end sm:max-w-[68%]"
-            : "max-w-4xl flex-1",
+            ? "flex min-w-0 w-fit max-w-[92%] flex-col items-end sm:max-w-[62%]"
+            : "lc-chat-width min-w-0 flex-1",
         )}
       >
-        {historyStatus ? (
-          <span className="mb-1 text-[10px] font-medium uppercase tracking-wide text-zinc-500">
-            {historyStatus === "revised"
-              ? "Earlier version · revised"
-              : "Edited version"}
-          </span>
-        ) : null}
         {isEditing ? (
           <div className="w-full max-w-xl space-y-2">
             {imagePreviews.length > 0 ? (
               <ChatImageGallery images={imagePreviews} />
             ) : null}
             <textarea
+              spellCheck={spellcheck}
               value={editedContent}
               onChange={(event) => setEditedContent(event.target.value)}
               className="min-h-24 w-full rounded-2xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm text-zinc-100 outline-none focus:border-zinc-400"
@@ -91,7 +96,7 @@ export function ChatMessage({
               <button
                 type="button"
                 onClick={() => {
-                  setEditedContent(message.content);
+                  setEditedContent("");
                   setIsEditing(false);
                 }}
                 className="rounded-md px-2.5 py-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
@@ -108,7 +113,7 @@ export function ChatMessage({
                 }}
                 className="rounded-md bg-zinc-100 px-2.5 py-1.5 font-medium text-zinc-950 disabled:opacity-50"
               >
-                Send
+                {editedContent === editableContent ? "Run again" : "Send"}
               </button>
             </div>
           </div>
@@ -117,16 +122,21 @@ export function ChatMessage({
             {imagePreviews.length > 0 ? (
               <ChatImageGallery
                 images={imagePreviews}
-                className={visibleContent ? "mb-2 justify-end" : "justify-end"}
+                viewed={!isUser}
+                className={isUser ? "mb-2 justify-end" : "mb-2"}
               />
             ) : null}
-            <MessageContent content={visibleContent} isUser={isUser} />
+            {imagePreviews.map(image => image.src?.startsWith("data:image/") &&
+              <StoredOutput key={image.id} name={image.name} content={image.src}
+                kind={isUser ? "attachment" : "visualization"} automatic={!isUser} />)}
+            <MessageContent content={visibleContent} isUser={isUser} onArtifactOpen={onArtifactOpen} />
           </>
         )}
         {!isUser && (
           <MessageArtifacts message={message} onArtifactOpen={onArtifactOpen} loadArtifactContent={loadArtifactContent} />
         )}
         {!isUser &&
+          showChangedFiles &&
           changedFilesSummary &&
           changedFilesSummary.files.length > 0 && (
             <ChangedFilesCard
@@ -140,14 +150,20 @@ export function ChatMessage({
           metadata={metadata}
           isUser={isUser}
           hookAudits={hookAudits}
-          onEdit={onEdit ? () => setIsEditing(true) : undefined}
+          onEdit={onEdit ? () => {
+            // Optimistic messages contain typed parts and saved messages can
+            // include storage markers. Only the caption belongs in a revision.
+            setEditedContent(editableContent);
+            setIsEditing(true);
+          } : undefined}
         />
       </div>
     </div>
+    </OutputMessage.Provider>
   );
-}
+});
 
-function readMessageImagePreviews(
+export function readMessageImagePreviews(
   message: Message,
   resolveHydratedImageSource?: (source: string) => string | undefined,
 ): ChatImagePreview[] {
@@ -180,15 +196,19 @@ function readMessageImagePreviews(
             byteSize:
               typeof record.byteSize === "number" ? record.byteSize : undefined,
             src,
+            sourceId: typeof record.src === "string" && resolveHydratedImageSource ? record.src : undefined,
           },
         ];
       })
     : [];
   const parts = Array.isArray(message.content) ? message.content : [];
-  const typedImageParts = parts.flatMap((value, index) => {
+  let imageIndex = 0;
+  const typedImageParts = parts.flatMap((value) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return [];
     const record = value as Record<string, unknown>;
-    if (record.type !== "image" || typeof record.image !== "string") return [];
+    if (record.type !== "image") return [];
+    const index = imageIndex++;
+    if (typeof record.image !== "string") return [];
     const mediaType =
       typeof record.mimeType === "string"
         ? record.mimeType

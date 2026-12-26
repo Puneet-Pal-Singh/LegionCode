@@ -14,6 +14,7 @@ import type {
   Turn,
   TurnId,
   UserId,
+  UserInputRequest,
   UsageCostSnapshot,
 } from "@repo/platform-protocol";
 import type { CoreMessage } from "ai";
@@ -69,6 +70,7 @@ export type ProviderStep =
       readonly kind: "tool_call";
       readonly itemId: ItemId;
       readonly content: ToolCallItemContent;
+      readonly userInput?: UserInputRequest;
       readonly callBatchId?: ToolCallBatchId;
       readonly commentary?: string;
       /** Provider-designated safe summary only; private reasoning must not be set here. */
@@ -118,6 +120,15 @@ export interface ApprovalResolution {
   readonly grantScope?: ApprovalGrantScope;
 }
 
+/** Only the kernel pairs a settled decision with the request it dispatched. */
+export interface WorkerToolApproval extends ApprovalResolution {
+  readonly runId: Run["id"];
+  readonly turnId: TurnId;
+  readonly runAttemptId: RunAttemptId;
+  readonly toolCallId: ToolCallItemContent["toolCallId"];
+  readonly requestMetadata: Readonly<ApprovalRequestedPayload["metadata"]>;
+}
+
 export interface StartTurnInput {
   readonly run: Run;
   readonly turn: Turn;
@@ -143,6 +154,11 @@ export interface StartTurnResult {
 }
 
 export interface ProviderCallInput {
+  /** A distinct inference completed inside this step, before its final call. */
+  readonly onIntermediateUsage?: (usage: UsageCostSnapshot) => Promise<void>;
+  /** A provider can still choose a tool after sending visible prose. */
+  readonly onVisibleDelta?: (delta: string) => Promise<void>;
+  readonly discardPreview?: () => Promise<void>;
   readonly run: Run;
   readonly runAttemptId: RunAttemptId;
   readonly turn: Turn;

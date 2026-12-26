@@ -1,180 +1,189 @@
-import type { CoreMessage, CoreTool } from "ai";
+import type { CoreMessage } from "ai";
 import {
+  CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
   ContextBudgetSnapshotSchema,
   JsonRecordSchema,
 } from "@repo/platform-protocol";
 import type {
   ContextAssemblyPort,
   ContextCompactionPort,
-  ToolResult,
 } from "@repo/runtime-kernel";
+import { estimateRequest } from "../llm/RequestAccounting.js";
+import type { KernelAgenticProvider } from "./KernelAgenticProvider.js";
 import type { RunInput } from "../types.js";
-import { buildAgenticLoopSystemPrompt } from "./AgenticLoop.js";
 import {
   buildProviderContextMessages,
-  estimateConversationTokens,
-  estimateAttachmentTokens,
+  compactionMarker,
   summarizeConversationForCompaction,
 } from "./NativeProviderContextMessages.js";
 
-export function createNativeContextAssembly(
+export function createNativeContextPorts(
   input: RunInput,
-  readMessages: (
-    toolResults?: readonly ToolResult[],
-  ) => Promise<readonly CoreMessage[]>,
-  tools: Readonly<Record<string, CoreTool>>,
-): ContextAssemblyPort {
-  return {
-    assemble: async ({ toolResults }) => {
-      const messages = await readMessages(toolResults);
-      const repositoryText = JSON.stringify(input.repositoryContext ?? {});
-      const conversationTokens = estimateConversationTokens(messages);
-      const repositoryContextTokens = Math.ceil(repositoryText.length / 4);
-      const systemTokens = Math.ceil(
-        buildAgenticLoopSystemPrompt({
-          finalSynthesisOnly: false,
-          requiresMutation: false,
-          completedMutatingToolCount: 0,
-          completedReadOnlyToolCount: 0,
-          explicitCiLogRequest: false,
-          encounteredCiLogsAuthorizationBoundary: false,
-          attemptedCiLogsCliFallback: false,
-        }).length / 4,
-      );
-      const toolDefinitionTokens = Math.ceil(JSON.stringify(tools).length / 4);
-      const attachmentTokens = estimateAttachmentTokens(messages);
-      const contextWindowLimit = readPositiveInteger(
-        input.metadata?.contextWindowTokens,
-      );
-      if (!contextWindowLimit) {
-        return {
-          instructions: input.prompt,
-          metadata: JsonRecordSchema.parse({
-            repositoryContext: input.repositoryContext ?? {},
-          }),
-        };
-      }
-      const reservedOutputTokens = Math.min(
-        8_192,
-        Math.floor(contextWindowLimit * 0.1),
-      );
-      const safetyReserveTokens = Math.min(
-        4_096,
-        Math.floor(contextWindowLimit * 0.05),
-      );
-      const effectiveInputBudget = Math.max(
-        1,
-        contextWindowLimit - reservedOutputTokens - safetyReserveTokens,
-      );
-      const tokensUsed =
-        systemTokens +
-        conversationTokens +
-        attachmentTokens +
-        toolDefinitionTokens +
-        repositoryContextTokens;
-      const snapshot = ContextBudgetSnapshotSchema.parse({
-        providerId: input.providerId ?? "unknown",
-        modelId: input.runtimeModelId ?? input.modelId ?? "unknown",
-        contextWindowLimit,
-        systemTokens,
-        conversationTokens,
-        toolDefinitionTokens,
-        attachmentTokens,
-        repositoryContextTokens,
-        reservedOutputTokens,
-        safetyReserveTokens,
-        effectiveInputBudget,
-        tokensUsed,
-        tokensRemaining: Math.max(0, effectiveInputBudget - tokensUsed),
-        utilizationPercent: Math.min(
-          100,
-          (tokensUsed / effectiveInputBudget) * 100,
-        ),
-        warningThresholdPercent: 70,
-        automaticCompactionThresholdPercent: 90,
-        measurementSource: "estimate",
+  provider: Pick<
+    KernelAgenticProvider,
+    "readContextMessages" | "readTaskContextProjection" | "outputBudget" |
+    "requestTools" | "requestSystem"
+  >,
+  skills?: string,
+) {
+  // A discovery can activate additional schemas during this same turn.
+  // Keep one count per live selection, with no cross-turn request state.
+  let countedTools: KernelAgenticProvider["requestTools"] | undefined;
+  let prefix: ReturnType<typeof estimateRequest> | undefined;
+  const route = {
+    providerId: input.providerId,
+    providerTransport: input.providerTransport,
+    model: input.modelId,
+  };
+  function measure(messages: readonly CoreMessage[]) {
+    const tools = provider.requestTools;
+    if (!prefix || !countedTools ||
+        Object.keys(tools).length !== Object.keys(countedTools).length ||
+        Object.keys(tools).some(id => tools[id] !== countedTools?.[id])) {
+      prefix = estimateRequest({
+        ...route,
+        tools,
+        system: provider.requestSystem(tools, input.prompt),
+        messages: skills ? [{ role: "user", content: skills }] : [],
+        skillPrefix: skills ? true : undefined,
+      });
+      countedTools = tools;
+    }
+    const history = estimateRequest({ ...route, messages });
+    return {
+      ...prefix,
+      conversationTokens: history.conversationTokens,
+      attachmentTokens: history.attachmentTokens,
+      inputTokens: prefix.inputTokens + history.inputTokens,
+    };
+  }
+
+  function snapshot(
+    estimate: ReturnType<typeof estimateRequest>,
+    contextWindowLimit: number,
+  ) {
+    const reservedOutputTokens = provider.outputBudget.maxOutputTokens;
+    const safetyReserveTokens = Math.min(
+      4_096,
+      Math.floor(contextWindowLimit * 0.05),
+    );
+    const effectiveInputBudget = Math.max(
+      1,
+      contextWindowLimit - reservedOutputTokens - safetyReserveTokens,
+    );
+    const tokensUsed = estimate.inputTokens;
+    return ContextBudgetSnapshotSchema.parse({
+      providerId: input.providerId ?? "unknown",
+      modelId: input.runtimeModelId ?? input.modelId ?? "unknown",
+      contextWindowLimit,
+      systemTokens: estimate.systemTokens,
+      conversationTokens: estimate.conversationTokens,
+      toolDefinitionTokens: estimate.toolDefinitionTokens,
+      attachmentTokens: estimate.attachmentTokens,
+      // Workspace information is already in system. Only skills are
+      // retained outside history by the local gateway.
+      repositoryContextTokens: estimate.skillTokens,
+      skillTokens: estimate.skillTokens,
+      reservedOutputTokens,
+      safetyReserveTokens,
+      effectiveInputBudget,
+      tokensUsed,
+      tokensRemaining: Math.max(0, effectiveInputBudget - tokensUsed),
+      utilizationPercent: Math.min(
+        100,
+        (tokensUsed / effectiveInputBudget) * 100,
+      ),
+      warningThresholdPercent: 70,
+      automaticCompactionThresholdPercent: 90,
+      measurementSource: "estimate",
+    });
+  }
+
+  const contextAssembly: ContextAssemblyPort = {
+    assemble: async ({ toolResults, previousContext }) => {
+      const transcript = await provider.readContextMessages(toolResults);
+      const previous = previousContext?.metadata.compactedContext;
+      const compactedContext = typeof previous === "string" ? previous : null;
+      const contextWindowLimit = provider.outputBudget.contextWindow;
+      const metadata = JsonRecordSchema.parse({
+        repositoryContext: input.repositoryContext ?? {},
+        ...(compactedContext ? { compactedContext } : {}),
+      });
+      if (!contextWindowLimit) return { instructions: input.prompt, metadata };
+      const messages = buildProviderContextMessages({
+        messages: transcript,
+        compactedContext,
       });
       return {
         instructions: input.prompt,
-        metadata: JsonRecordSchema.parse({
-          repositoryContext: input.repositoryContext ?? {},
-        }),
-        budgetSnapshot: snapshot,
+        metadata,
+        budgetSnapshot: snapshot(measure(messages), contextWindowLimit),
       };
     },
   };
-}
 
-export function createNativeContextCompaction(
-  input: RunInput,
-  readMessages: (
-    toolResults?: readonly ToolResult[],
-  ) => Promise<readonly CoreMessage[]>,
-  readTaskContext: () => Promise<{
-    readonly messages: readonly CoreMessage[];
-    readonly activeTaskStartIndex: number;
-  }>,
-): ContextCompactionPort {
-  return {
-    compact: async ({ context, turn }) => {
-      await readMessages();
-      const taskContext = await readTaskContext();
+  const contextCompaction: ContextCompactionPort = {
+    compact: async ({ context, turn, overflow, mode }) => {
+      const taskContext = await provider.readTaskContextProjection();
+      const previous = context.metadata.compactedContext;
+      const current = buildProviderContextMessages({
+        ...taskContext,
+        compactedContext: typeof previous === "string" ? previous : null,
+      });
+      const tight =
+        overflow ||
+        (typeof previous === "string" && previous.startsWith("overflow:"));
+      const compactedContext = compactionMarker(taskContext, tight);
+      const compactedMessages = buildProviderContextMessages({
+        ...taskContext,
+        compactedContext,
+      });
+      // Compare the two views of this same transcript, even on overflow
+      // without a configured window or with a prior measured usage snapshot.
+      const before = measure(current);
+      const candidate = measure(compactedMessages);
       const summary = summarizeConversationForCompaction(
         taskContext.messages,
         input.prompt,
         taskContext.activeTaskStartIndex,
       );
-      const budget = context.budgetSnapshot;
-      const compactedMessages = buildProviderContextMessages({
-        messages: taskContext.messages,
-        compactedContext: summary,
-        activeTaskStartIndex: taskContext.activeTaskStartIndex,
-      });
-      const conversationTokens = estimateConversationTokens(compactedMessages);
-      const attachmentTokens = estimateAttachmentTokens(compactedMessages);
-      const compactedTokens =
-        conversationTokens +
-        attachmentTokens +
-        (budget?.systemTokens ?? 0) +
-        (budget?.toolDefinitionTokens ?? 0) +
-        (budget?.repositoryContextTokens ?? 0);
-      const compactedBudget = budget
-        ? ContextBudgetSnapshotSchema.parse({
-            ...budget,
-            conversationTokens,
-            attachmentTokens,
-            measurementSource: "estimate",
-            tokensUsed: compactedTokens,
-            tokensRemaining: Math.max(
+      const budget = context.budgetSnapshot?.effectiveInputBudget;
+      const minimumGain = mode === "automatic" && !overflow && budget && before.inputTokens < budget
+        ? Math.min(512, Math.ceil(budget * 0.005))
+        : 1;
+      if (before.inputTokens - candidate.inputTokens < minimumGain) {
+        // A manual request can checkpoint progress on an already compacted
+        // transcript. Never replace the current input or retry on a no-op.
+        if (mode === "manual" && typeof previous === "string") {
+          return {
+            unchanged: true,
+            preservedContextReference: `context:${turn.id}:${previous}`,
+            summary: `Kept current compaction. ${summary}`.slice(
               0,
-              budget.effectiveInputBudget - compactedTokens,
+              CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
             ),
-            utilizationPercent: Math.min(
-              100,
-              (compactedTokens / budget.effectiveInputBudget) * 100,
-            ),
-          })
+          };
+        }
+        return null;
+      }
+      const compactedBudget = context.budgetSnapshot
+        ? snapshot(candidate, context.budgetSnapshot.contextWindowLimit)
         : undefined;
       return {
         context: {
           instructions: context.instructions,
           metadata: JsonRecordSchema.parse({
             ...context.metadata,
-            compactedContext: summary,
+            compactedContext,
             compactedTurnId: turn.id,
           }),
           ...(compactedBudget ? { budgetSnapshot: compactedBudget } : {}),
           ...(context.usage ? { usage: context.usage } : {}),
         },
-        preservedContextReference: `context:${turn.id}:compacted`,
+        preservedContextReference: `context:${turn.id}:${compactedContext}`,
         summary,
       };
     },
   };
-}
-
-function readPositiveInteger(value: unknown): number | null {
-  return typeof value === "number" && Number.isInteger(value) && value > 0
-    ? value
-    : null;
+  return { contextAssembly, contextCompaction };
 }

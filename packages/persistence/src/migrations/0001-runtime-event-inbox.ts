@@ -1,7 +1,4 @@
-import { harnessRecoveryReplyClaimsMigration } from "./0039-harness-recovery-reply-claims.js";
-import { harnessControlPlaneMigration } from "./0038-harness-control-plane.js";
-import { providerConnectionCustodyMigration } from "./0037-provider-connection-custody.js";
-import { harnessBindingsMigration } from "./0035-harness-bindings.js";
+import { taskCheckoutOriginalReferenceMigration } from "./0054-task-checkout-original-reference.js";
 import { buildRuntimeEventInboxStatusSqlList } from "../runtime-events/types.js";
 import { identitySessionBootstrapMigration } from "./0002-identity-session-bootstrap.js";
 import { workspaceBootstrapMigration } from "./0003-workspace-bootstrap.js";
@@ -38,8 +35,24 @@ import { threadTitleReadReceiptsMigration } from "./0023-thread-title-read-recei
 import { sessionReadReceiptsMigration } from "./0033-session-read-receipts.js";
 import { threadInputsAndContinuationsMigration } from "./0033-thread-inputs-and-continuations.js";
 import { legacyHistoryImportReceiptsMigration } from "./0034-legacy-history-import-receipts.js";
+import { nativeProviderAdmissionBindingMigration } from "./0042-native-provider-admission-binding.js";
+import { taskCheckoutIssuanceMigration } from "./0043-task-checkout-issuance.js";
+import { harnessBindingsMigration } from "./0045-harness-bindings.js";
+import { harnessRecoveryReceiptsMigration } from "./0052-harness-recovery-receipts.js";
+import { accountDeletionMigration } from "./0051-account-deletion.js";
+import { accountProvidersMigration } from "./0050-account-providers.js";
+import { cloudInvitationsMigration } from "./0049-cloud-invitations.js";
+import { hookObserverEventsMigration } from "./0048-hook-observer-events.js";
+import { antigravityHarnessMigration } from "./0047-antigravity-harness.js";
+import { harnessControlPlaneMigration } from "./0046-harness-control-plane.js";
+import { sessionActivityReviewMigration } from "./0053-session-activity-review.js";
+import { reviewedHandoffsMigration } from "./0057-reviewed-handoffs.js";
+import { sidebarPreferencesMigration } from "./0056-sidebar-preferences.js";
+import { hostedReviewedPublicationsMigration } from "./0055-hosted-reviewed-publications.js";
+import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
 import type { SqlMigration } from "./types.js";
 import { projectlessSessionRepositoryMigration } from "./0034-projectless-session-repository.js";
+import { providerConnectionCustodyMigration } from "./0037-provider-connection-custody.js";
 
 const RUNTIME_EVENT_INBOX_STATUS_SQL_LIST =
   buildRuntimeEventInboxStatusSqlList();
@@ -118,8 +131,21 @@ export const persistenceMigrations = [
   threadInputsAndContinuationsMigration,
   legacyHistoryImportReceiptsMigration,
   projectlessSessionRepositoryMigration,
-  harnessBindingsMigration,
   providerConnectionCustodyMigration,
+  workspaceConfigurationVersionMigration,
+  nativeProviderAdmissionBindingMigration,
+  taskCheckoutIssuanceMigration,
+  harnessBindingsMigration,
   harnessControlPlaneMigration,
-  harnessRecoveryReplyClaimsMigration,
+  antigravityHarnessMigration,
+  hookObserverEventsMigration,
+  cloudInvitationsMigration,
+  accountProvidersMigration,
+  accountDeletionMigration,
+  harnessRecoveryReceiptsMigration,
+  sessionActivityReviewMigration,
+  taskCheckoutOriginalReferenceMigration,
+  hostedReviewedPublicationsMigration,
+  sidebarPreferencesMigration,
+  reviewedHandoffsMigration,
 ] as const;

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updated": "2026-07-18",
+  "updated": "2026-11-11",
   "purpose": "Machine-readable inventory for LegionCode harness policy files. New *Policy.ts files must be classified here before they can enter apps/ or packages/.",
   "entries": [
     {
@@ -373,20 +373,20 @@
       "gate": "corepack pnpm --filter @legioncode/execution-engine test"
     },
     {
-      "path": "packages/harness-opencode/src/server/OpenCodePermissionPolicy.ts",
-      "owner": "harness-opencode",
+      "path": "packages/harness-codex/src/server/protocol/generated/v2/SandboxPolicy.ts",
+      "owner": "harness-codex-native-rpc-translation",
       "category": "permission",
-      "disposition": "keep-pure-policy",
-      "purpose": "Validate and freeze the pinned native OpenCode permission representation and compare ordered rules with the admitted canonical policy. This translator grants no host capability.",
-      "gate": "scripts/gates/check-architecture-boundaries.mjs"
+      "disposition": "convert-typed-protocol-projector",
+      "purpose": "Pinned generated native RPC translation data consumed by TurnStartParams and CodexDriver. The union describes the native request representation; it does not resolve canonical permissions or attest confinement. Preserve generated vendor bytes.",
+      "gate": "corepack pnpm --filter @repo/harness-codex check-types"
     },
     {
-      "path": "packages/harness-codex/src/server/protocol/generated/v2/SandboxPolicy.ts",
-      "owner": "harness-codex-pinned-protocol",
+      "path": "packages/harness-opencode/src/server/OpenCodePermissionPolicy.ts",
+      "owner": "harness-opencode-native-permission-translation",
       "category": "permission",
-      "disposition": "keep-pure-policy",
-      "purpose": "Generated type-only Codex 0.167.0 wire representation. The driver translates canonical host policy; this declaration neither selects policy nor attests execution confinement.",
-      "gate": "scripts/gates/check-architecture-boundaries.mjs"
+      "disposition": "convert-typed-protocol-projector",
+      "purpose": "Capture immutable native permission rules and compare effective native representations for OpenCodeV2Driver, OpenCodeSession and OpenCodeEventMapper. Canonical resolution and attestation remain with the injected resolvePolicy/assertEffectivePolicy authority; this adapter is not a competing permission owner.",
+      "gate": "corepack pnpm --filter @repo/harness-opencode check-types"
     }
   ]
 }

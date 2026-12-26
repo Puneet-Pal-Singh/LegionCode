@@ -5,6 +5,7 @@ import type {
   ProductMode,
 } from "@repo/platform-protocol";
 import {
+  HarnessOpeningCloudLeaseSchema,
   HARNESS_SERVICE_BRIDGE_PATH,
   HARNESS_SERVICE_CAPABILITY_PATH,
   HarnessServiceCapabilityRequestSchema,
@@ -19,7 +20,7 @@ import {
   type HarnessServiceCapability,
   type HarnessObservation,
   type HarnessCommitAck,
-} from "@repo/worker-protocol";
+} from "@repo/worker-protocol/private/harness";
 import type { SecureExecutionSessionPort } from "../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../types/ai";
 
@@ -33,6 +34,7 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
   private observer:
     | ((observation: HarnessObservation) => Promise<HarnessCommitAck>)
     | null = null;
+  private openingLease?: ReturnType<typeof HarnessOpeningCloudLeaseSchema.parse>;
   private closed = false;
   private queue: Promise<void> = Promise.resolve();
   private pendingBytes = 0;
@@ -86,6 +88,7 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
       type: "request",
       requestId: crypto.randomUUID(),
       operation: "open",
+      executionLease: HarnessOpeningCloudLeaseSchema.parse(this.openingLease),
       command: input.command,
     });
     if (result.operation !== "open")
@@ -231,6 +234,10 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
         }),
       );
       await ready;
+      this.openingLease = HarnessOpeningCloudLeaseSchema.parse({
+        kind: "cloud", leaseId: session.lease.leaseId,
+        generation: session.lease.generation, sandboxId: session.lease.sandboxId,
+      });
       signal.throwIfAborted();
     } finally {
       clearTimeout(timer);
@@ -268,6 +275,8 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
       this.send({ type: "ack", deliveryId: frame.deliveryId, ack });
       return;
     }
+    if (frame.type === "opening_claim" || frame.type === "opening_session")
+      throw new Error("Cloud session opening authority unavailable");
     const pending = this.pending.get(frame.requestId);
     if (!pending)
       throw new Error("Unknown harness service request correlation");

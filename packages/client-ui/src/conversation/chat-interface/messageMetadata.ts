@@ -35,13 +35,11 @@ export function buildLifecycleMessageMetadata(
           ? settledAtMs - startedAtMs
           : undefined,
       ),
-    timeLabel: fallback?.timeLabel ?? formatTimestamp(settledAtMs),
+    timeLabel: fallback?.timeLabel ?? messageTime(settledAtMs),
   };
 }
 
-type ConversationTurn = CanonicalConversationTurn<Message> & {
-  request?: RequestTiming;
-};
+type ConversationTurn = CanonicalConversationTurn<Message>;
 
 interface RequestTiming {
   modelId?: string;
@@ -55,10 +53,7 @@ export function buildChatMessageMetadata(
   resolveModelLabel: (modelId: string) => string,
   modeLabel = "Build",
 ): Record<string, ChatMessageMetadata> {
-  const turns = buildConversationTurns(messages);
-  const requests = buildRequestTimings(debugEvents);
-  assignRequestsToTurns(turns, requests);
-  return mapTurnsToMessageMetadata(turns, resolveModelLabel, modeLabel);
+  return buildTurnMessageMetadata(buildConversationTurns(messages), debugEvents, resolveModelLabel, modeLabel);
 }
 
 function buildRequestTimings(
@@ -122,37 +117,24 @@ function extractModelIdFromDebugPayload(payload: unknown): string | undefined {
   return undefined;
 }
 
-function assignRequestsToTurns(
-  turns: ConversationTurn[],
-  requests: RequestTiming[],
-): void {
-  let requestIndex = 0;
-  for (const turn of turns) {
-    if (!turn.userMessage) {
-      continue;
-    }
-    const request = requests[requestIndex];
-    if (request) {
-      turn.request = request;
-      requestIndex += 1;
-    }
-  }
-}
-
-function mapTurnsToMessageMetadata(
-  turns: ConversationTurn[],
+export function buildTurnMessageMetadata(
+  turns: readonly ConversationTurn[],
+  debugEvents: MessageTimingEvent[],
   resolveModelLabel: (modelId: string) => string,
   modeLabel: string,
 ): Record<string, ChatMessageMetadata> {
+  const requests = buildRequestTimings(debugEvents);
+  let requestIndex = 0;
   const metadata: Record<string, ChatMessageMetadata> = {};
   for (const turn of turns) {
-    const modelLabel = turn.request?.modelId
-      ? resolveModelLabel(turn.request.modelId)
+    const request = turn.userMessage ? requests[requestIndex++] : undefined;
+    const modelLabel = request?.modelId
+      ? resolveModelLabel(request.modelId)
       : undefined;
-    const userTimeLabel = formatTimestamp(
-      turn.userAtMs ?? turn.request?.startedAtMs,
+    const userTimeLabel = messageTime(
+      turn.userAtMs ?? request?.startedAtMs,
     );
-    const durationLabel = formatDuration(resolveTurnDurationMs(turn));
+    const durationLabel = formatDuration(resolveTurnDurationMs(turn, request));
 
     if (turn.userMessage) {
       metadata[turn.userMessage.id] = {
@@ -166,9 +148,9 @@ function mapTurnsToMessageMetadata(
         modeLabel,
         modelLabel,
         durationLabel,
-        timeLabel: formatTimestamp(
+        timeLabel: messageTime(
           resolveMessageTimestamp(assistantMessage) ??
-            turn.request?.finishedAtMs,
+            request?.finishedAtMs,
         ),
       };
     }
@@ -176,7 +158,7 @@ function mapTurnsToMessageMetadata(
   return metadata;
 }
 
-function resolveTurnDurationMs(turn: ConversationTurn): number | undefined {
+function resolveTurnDurationMs(turn: ConversationTurn, request?: RequestTiming): number | undefined {
   if (
     turn.userAtMs &&
     turn.assistantAtMs &&
@@ -185,24 +167,38 @@ function resolveTurnDurationMs(turn: ConversationTurn): number | undefined {
     return turn.assistantAtMs - turn.userAtMs;
   }
   if (
-    turn.request?.finishedAtMs &&
-    turn.request.startedAtMs &&
-    turn.request.finishedAtMs >= turn.request.startedAtMs
+    request?.finishedAtMs &&
+    request.startedAtMs &&
+    request.finishedAtMs >= request.startedAtMs
   ) {
-    return turn.request.finishedAtMs - turn.request.startedAtMs;
+    return request.finishedAtMs - request.startedAtMs;
   }
   return undefined;
 }
 
+let timeFormatter: Intl.DateTimeFormat | undefined;
+let weekdayFormatter: Intl.DateTimeFormat | undefined;
+function messageTime(timestampMs?: number): string | undefined {
+  const time = formatTimestamp(timestampMs);
+  if (!time || !timestampMs) return time;
+  const date = new Date(timestampMs);
+  if (date.toDateString() === new Date().toDateString()) return time;
+  weekdayFormatter ??= new Intl.DateTimeFormat(undefined, { weekday: "long" });
+  return weekdayFormatter.format(date) + " " + time;
+}
+
 export function formatTimestamp(timestampMs?: number): string | undefined {
-  if (!timestampMs) {
+  if (!timestampMs || !Number.isFinite(timestampMs)) {
     return undefined;
   }
-  const localizedTime = new Date(timestampMs).toLocaleTimeString([], {
+  timeFormatter ??= new Intl.DateTimeFormat(undefined, {
     hour: "numeric",
     minute: "2-digit",
     hour12: true,
   });
+  const date = new Date(timestampMs);
+  if (!Number.isFinite(date.getTime())) return undefined;
+  const localizedTime = timeFormatter.format(date);
 
   return localizedTime.replace(/\b(a\.?m\.?|p\.?m\.?)\b/gi, (meridiem) =>
     meridiem.toUpperCase(),

@@ -59,6 +59,10 @@ export class TaskCheckoutRunLifecycle {
     private readonly executionSession: SecureExecutionSessionPort,
   ) {}
 
+  get retainedForReview(): boolean {
+    return this.retainedUntilLeaseExpiry;
+  }
+
   get isSettled(): boolean {
     return this.settled;
   }

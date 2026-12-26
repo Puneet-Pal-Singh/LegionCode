@@ -1,10 +1,8 @@
-import type { HarnessOperations } from "@legioncode/app-server/server";
-import { verifyHostedHarnessAdmission } from "../../integration/app-server/HostedHarnessAdmission";
-import { requireAdmittedHarnessSelection, isDelegatedChat } from "../chat/ChatExecutionStrategy";
+import { advanceThreadInputQueue } from "@legioncode/app-server/thread-inputs";
+import { hostedThreadInputRepository } from "./ThreadInputRepositoryPort";
 import {
   ResumeTurnReceiptSchema,
   StartedThreadInputReceiptSchema,
-  StartQueuedThreadInputCommandSchema,
   ThreadInputReceiptSchema,
   TurnScopeBootstrapSchema,
   type ThreadInputCommand,
@@ -19,13 +17,16 @@ import {
   settleUnclaimedStartupFailure,
 } from "./AdmittedTurnExecutionService";
 import { createThreadInputCommandIdentity } from "./ThreadInputCommandIdentity";
-import { withTurnAdmissionRepository } from "../turn-admissions/TurnAdmissionPersistenceFactory";
+import { assertHostedNativeRootAdmissionAllowed, withTurnAdmissionRepository } from "../turn-admissions/TurnAdmissionPersistenceFactory";
 import { withThreadInputRepository } from "./ThreadInputPersistenceFactory";
 import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFactory";
 import { assertChatImageModelSupport } from "../chat/ChatImageModelPolicy";
 import { ThreadInputConflictError } from "@repo/persistence";
 import { readRunTerminal } from "./AdmittedTurnExecutionService";
-import { RunAdmissionService } from "../../runtime/RunAdmissionService";
+import { RunAdmissionService, type RunAdmissionGrant } from "../../runtime/RunAdmissionService";
+import { hasUserCloudAccess } from "../AuthService";
+import type { DeferredQueueStart, QueueCapacityWakeup } from "./QueueCapacityWakeup";
+import type { ClaimedNativeAttempt, NativeAttemptDisposition } from "../../runtime/RetainedNativeAttempt";
 import { toRuntimeRunMode } from "../chat/RuntimeRunMode";
 import { resolveSessionRepositoryContext } from "../workspaces/SessionRepositoryContext";
 
@@ -43,7 +44,62 @@ type StartedThreadInputReceipt = z.infer<
 
 /** Owns commands that reserve and dispatch a whole admitted turn. */
 export class ThreadInputCommandService {
-  constructor(private readonly env: Env, private readonly harnessOperations?: HarnessOperations) {}
+  constructor(private readonly env: Env, private readonly wakeup?: QueueCapacityWakeup) {}
+
+  /** Called by the retained original attempt only after its resource receipt. */
+  async onNativeAttemptSettled(
+    request: Request,
+    attempt: ClaimedNativeAttempt,
+    disposition: NativeAttemptDisposition = "closed",
+  ): Promise<void> {
+    const admitted = attempt.admission;
+    const current = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(admitted.turnId));
+    if (!current || !admitted.workspaceId || current.state !== "admitted" ||
+        current.userId !== admitted.userId || current.sessionId !== admitted.sessionId ||
+        current.workspaceId !== admitted.workspaceId || current.runId !== admitted.runId ||
+        current.threadId !== admitted.threadId || current.turnId !== admitted.turnId ||
+        current.runAttemptId !== admitted.runAttemptId) {
+      throw new Error("Settled Native attempt no longer matches its durable admission");
+    }
+    const type = await readRunTerminal(this.env, admitted.runId, admitted.turnId, {
+      threadId: admitted.threadId, runAttemptId: admitted.runAttemptId,
+    });
+    if (!type) throw new Error("Settled Native attempt has no canonical terminal receipt");
+    const admission = new RunAdmissionService(this.env);
+    if (disposition === "retained_for_review") {
+      if (type !== "turn.completed" || current.executionState !== "settled") {
+        throw new Error("Retained checkout lacks completed turn evidence");
+      }
+      await admission.retainCheckout(admitted.runAttemptId, attempt.admissionLease, attempt.claimId, attempt.correlationId);
+    } else {
+      await admission.releaseAttempt(admitted.runAttemptId, attempt.admissionLease, attempt.claimId, attempt.correlationId);
+    }
+    await this.onTurnTerminal({ type, request, completedRunId: admitted.runId,
+      userId: admitted.userId, sessionId: admitted.sessionId, threadId: admitted.threadId,
+      workspaceId: admitted.workspaceId, correlationId: attempt.correlationId });
+  }
+
+  async retryCapacityBlockedHead(request: Request): Promise<void> {
+    const retry = await this.wakeup?.take();
+    if (!retry) return;
+    const { userId, sessionId, command, completedRunId } = retry;
+    if (!await hasUserCloudAccess(request, this.env, userId)) return;
+    const { sessions } = await withTranscriptRepository(this.env, repo => repo.listSessions(userId, sessionId));
+    const session = sessions.find(entry => entry.id === sessionId);
+    if (!session?.repository || session.userId !== userId || session.threadId !== command.threadId ||
+        session.workspaceId !== command.workspaceId || session.activeRunId || session.archivedAt ||
+        session.status !== "completed" || session.latestRunId !== completedRunId) return;
+    const queue = await hostedThreadInputRepository(this.env).list({
+      userId, sessionId, threadId: command.threadId, workspaceId: command.workspaceId,
+    });
+    if (queue.paused || queue.activeRunId || queue.revision !== command.expectedThreadRevision) return;
+    const head = queue.items.find(item => item.delivery === "queue" || !item.receipt);
+    if (head?.itemId !== command.itemId || head.version !== command.expectedVersion ||
+        head.delivery !== "queue" || head.state !== "pending" || head.receipt) return;
+    // No conflict loop on wake. Only the exact previously selected head may start.
+    await this.startQueuedInput({ request, userId, sessionId, command, completedRunId, retry,
+      explicitStart: false, correlationId: crypto.randomUUID() });
+  }
 
   async reconcileTerminal(input: {
     readonly request: Request;
@@ -115,7 +171,7 @@ export class ThreadInputCommandService {
       existing.workspaceId === command.workspaceId &&
       existing.runAttemptId === identity.runAttemptId
     ) {
-      const resumed = await new ResumeTurnService(this.env, this.harnessOperations).resume({
+      const resumed = await new ResumeTurnService(this.env).resume({
         sessionId: input.sessionId,
         userId: input.userId,
         threadId: command.threadId,
@@ -164,7 +220,7 @@ export class ThreadInputCommandService {
       | undefined;
     let dispatchStarted = false;
     try {
-      const resumed = await new ResumeTurnService(this.env, this.harnessOperations).resume({
+      const resumed = await new ResumeTurnService(this.env).resume({
         sessionId: input.sessionId,
         userId: input.userId,
         threadId: command.threadId,
@@ -198,6 +254,7 @@ export class ThreadInputCommandService {
           workspaceId: command.workspaceId,
           correlationId: input.correlationId,
           identity: turnIdentity,
+          admissionLease: grant.lease,
           prompt: resumed.prompt.text,
           promptMessageId: resumed.originalPromptId,
           configuration: resumed.configuration,
@@ -218,17 +275,6 @@ export class ThreadInputCommandService {
             return settled;
           },
           onDispatchSettled: releaseGrantOnce,
-          onTerminal: (type) =>
-            this.onTurnTerminal({
-              type,
-              request,
-              executionContext: input.executionContext,
-              userId: input.userId,
-              sessionId: input.sessionId,
-              threadId: command.threadId,
-              workspaceId: command.workspaceId,
-              correlationId: input.correlationId,
-            }),
         });
       } else if (
         resumed.admission.executionState === "running" ||
@@ -275,6 +321,8 @@ export class ThreadInputCommandService {
     readonly command: StartQueuedThreadInputCommand;
     readonly correlationId: string;
     readonly explicitStart?: boolean;
+    readonly completedRunId?: string;
+    readonly retry?: DeferredQueueStart;
   }): Promise<
     | StartedThreadInputReceipt
     | import("@repo/platform-protocol").ThreadInputReceipt
@@ -302,6 +350,8 @@ export class ThreadInputCommandService {
     });
     if (
       item.delivery !== "queue" ||
+      (input.retry && (item.state !== "pending" || item.receipt || !repositoryContext ||
+        input.retry.repositoryFingerprint !== await fingerprint(repositoryContext))) ||
       (item.state === "pending" && item.version !== command.expectedVersion)
     ) {
       return ThreadInputReceiptSchema.parse({
@@ -332,17 +382,38 @@ export class ThreadInputCommandService {
         return storedReceipt;
       }
     }
+    await assertHostedNativeRootAdmissionAllowed(this.env, {
+      ...scope, ...identities, clientMessageId: `thread-input:${item.itemId}`,
+    });
     const admissionService = new RunAdmissionService(this.env);
-    const grant = await admissionService.enforce(
-      {
+    let grant: RunAdmissionGrant;
+    try {
+      grant = await admissionService.enforce({
         userId: input.userId,
         workspaceId: command.workspaceId,
         threadId: command.threadId,
         runAttemptId: identities.runAttemptId,
         mode: admissionMode(item.configuration.mode),
-      },
-      input.correlationId,
-    );
+      }, input.correlationId);
+    } catch (error) {
+      // Only an automatic start rejected before acquiring a lease is safe
+      // to defer. Reservation or dispatch errors below are never retried.
+      if (input.explicitStart !== false || !input.completedRunId || !repositoryContext ||
+          item.state !== "pending" || item.receipt || !this.wakeup ||
+          !await this.wakeup.schedule(error, identities.runAttemptId, {
+            userId: input.userId, sessionId: input.sessionId, command,
+            completedRunId: input.completedRunId, repositoryFingerprint: await fingerprint(repositoryContext),
+          }, input.retry)) throw error;
+      return ThreadInputReceiptSchema.parse({
+        status: "pending", itemId: item.itemId, clientInputId: item.clientInputId,
+        version: item.version, order: item.order, revision: command.expectedThreadRevision,
+      });
+    }
+    if (input.retry && grant.lease.created !== true) {
+      return ThreadInputReceiptSchema.parse({
+        status: "conflict", code: "queue_item_changed", message: "Queue item already has an admission lease.",
+      });
+    }
     let leaseTransferred = false;
     let preserveLease = false;
     let leaseReleased = false;
@@ -359,13 +430,6 @@ export class ThreadInputCommandService {
       | undefined;
     let dispatchStarted = false;
     try {
-      const verifiedCapture = item.configuration.harnessSelection ? await verifyHostedHarnessAdmission({
-        env: this.env, userId: input.userId, workspaceId: command.workspaceId, sessionId: input.sessionId, runId: identities.runId,
-        identity: TurnScopeBootstrapSchema.parse({ workspaceId: command.workspaceId, threadId: command.threadId, turnId: identities.turnId, runAttemptId: identities.runAttemptId }),
-        capture: item.configuration.harnessSelection, operations: this.harnessOperations, correlationId: input.correlationId,
-      }) : undefined;
-      const verifiedConfiguration = { ...item.configuration, harnessSelection: verifiedCapture };
-      const delegated = isDelegatedChat(verifiedConfiguration);
       const modelMetadata = await prepareAdmittedTurnModel({
         env: this.env,
         run: {
@@ -375,29 +439,25 @@ export class ThreadInputCommandService {
         },
         userId: input.userId,
         workspaceId: command.workspaceId,
-        configuration: verifiedConfiguration,
+        configuration: item.configuration,
       });
       if (item.mediaRefs.length > 0) assertChatImageModelSupport(modelMetadata);
       const session = await withTranscriptRepository(
         this.env,
-        async (repository) => {
-          const listed = await repository.listSessions(input.userId);
-          return (
-            listed.sessions.find(
-              (candidate) => candidate.id === input.sessionId,
-            ) ?? null
-          );
-        },
+        (repository) => repository.findSessionScope(input.userId, { sessionId: input.sessionId }),
       );
-      if (!session) throw new Error("Conversation not found.");
+      if (!session || session.id !== input.sessionId || session.userId !== input.userId)
+        throw new Error("Conversation not found.");
       const requestFingerprint = await fingerprint({
         itemId: item.itemId,
         version: command.expectedVersion,
         text: item.text,
         mediaRefs: item.mediaRefs,
-        configuration: verifiedConfiguration,
+        configuration: item.configuration,
       });
-      const queuedAdmission: import("@repo/persistence").ReserveQueuedStartInput & Pick<import("@repo/persistence").AdmitTurnWithPromptInput, "harnessSelection"> = {
+      const result = await withTurnAdmissionRepository(this.env, (repository) =>
+        repository.reserveQueuedStart({
+          executionRoute: "native",
           ...scope,
           expectedRevision: command.expectedThreadRevision,
           expectedVersion: item.version,
@@ -405,10 +465,9 @@ export class ThreadInputCommandService {
           ...identities,
           taskId: session.taskId ?? session.id,
           requestFingerprint,
-          harnessSelection: verifiedCapture,
           mode: item.configuration.mode ?? "auto_edit",
-          providerId: delegated ? null : verifiedConfiguration.providerId ?? null,
-          modelId: delegated ? verifiedCapture?.selection?.modelId ?? null : verifiedConfiguration.modelId ?? null,
+          providerId: item.configuration.providerId ?? null,
+          modelId: item.configuration.modelId ?? null,
           branch: repositoryContext?.repositoryBranch ?? null,
           explicitStart: input.explicitStart ?? true,
           promptMessage: {
@@ -431,8 +490,8 @@ export class ThreadInputCommandService {
               },
             ],
           },
-      };
-      const result = await withTurnAdmissionRepository(this.env, (repository) => repository.reserveQueuedStart(queuedAdmission));
+        }),
+      );
       if (
         result.status !== "admitted" ||
         !result.admission ||
@@ -461,10 +520,6 @@ export class ThreadInputCommandService {
         runAttemptId: result.admission.runAttemptId,
       });
       startupFailure = { run: result.run, identity: turnIdentity };
-      const admittedConfiguration = {
-        ...result.item.configuration,
-        harnessSelection: requireAdmittedHarnessSelection(verifiedCapture, result.admission, input.correlationId),
-      };
       const receipt = StartedThreadInputReceiptSchema.parse({
         status: "started",
         itemId: item.itemId,
@@ -502,9 +557,10 @@ export class ThreadInputCommandService {
           workspaceId: command.workspaceId,
           correlationId: input.correlationId,
           identity: turnIdentity,
-          prompt: result.item.text,
+          admissionLease: grant.lease,
+          prompt: item.text,
           promptMessageId: result.promptMessageId,
-          configuration: admittedConfiguration,
+          configuration: item.configuration,
           repository: repositoryContext,
           modelMetadata,
           onStartupFailure: async (error) => {
@@ -522,17 +578,6 @@ export class ThreadInputCommandService {
             return settled;
           },
           onDispatchSettled: releaseGrantOnce,
-          onTerminal: (type) =>
-            this.onTurnTerminal({
-              type,
-              request: input.request,
-              executionContext: input.executionContext,
-              userId: input.userId,
-              sessionId: input.sessionId,
-              threadId: command.threadId,
-              workspaceId: command.workspaceId,
-              correlationId: input.correlationId,
-            }),
         });
       } else if (
         result.admission.executionState === "running" ||
@@ -565,6 +610,7 @@ export class ThreadInputCommandService {
 
   async onTurnTerminal(input: {
     readonly type: "turn.completed" | "turn.failed" | "turn.interrupted";
+    readonly completedRunId?: string;
     readonly request: Request;
     readonly executionContext?: ExecutionContext;
     readonly userId: string;
@@ -583,28 +629,13 @@ export class ThreadInputCommandService {
       // Terminal append projects failure/Stop pause in the same canonical transaction.
       return;
     }
-    const snapshot = await withThreadInputRepository(this.env, (repository) =>
-      repository.list(scope),
-    );
-    if (snapshot.paused) return;
-    const next = snapshot.items.find(
-      (item) => item.delivery === "queue" && item.state === "pending",
-    );
-    if (!next) return;
-    await this.startQueuedInput({
-      request: input.request,
-      executionContext: input.executionContext,
-      userId: input.userId,
-      sessionId: input.sessionId,
-      correlationId: input.correlationId,
-      explicitStart: false,
-      command: StartQueuedThreadInputCommandSchema.parse({
-        operation: "thread.input.start",
-        threadId: input.threadId,
-        workspaceId: input.workspaceId,
-        itemId: next.itemId,
-        expectedVersion: next.version,
-        expectedThreadRevision: snapshot.revision,
+    const repository = hostedThreadInputRepository(this.env);
+    await advanceThreadInputQueue(scope, {
+      repository,
+      startQueued: ({ command, explicitStart }) => this.startQueuedInput({
+        completedRunId: input.completedRunId,
+        request: input.request, executionContext: input.executionContext, userId: input.userId,
+        sessionId: input.sessionId, correlationId: input.correlationId, command, explicitStart,
       }),
     });
   }

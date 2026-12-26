@@ -1,4 +1,3 @@
-import { LoaderCircle } from "lucide-react";
 
 export function ReviewLoadingState({
   className,
@@ -16,7 +15,7 @@ export function ReviewLoadingState({
           Recovering workspace after restart...
         </div>
       ) : (
-        <LoaderCircle className="animate-spin text-zinc-400" size={24} />
+        <span role="status" className="text-sm text-zinc-400">Loading review…</span>
       )}
     </div>
   );

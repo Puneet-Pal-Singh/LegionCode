@@ -1,4 +1,4 @@
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../../ports/Sandbox";
 import { resolveWorkspacePath } from "../security/PathGuard";
 import { runSafeCommand } from "../security/SafeCommand";
 import {

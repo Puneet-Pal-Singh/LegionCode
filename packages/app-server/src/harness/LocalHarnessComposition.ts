@@ -5,7 +5,7 @@ import { OpenCodeV2Driver } from "@repo/harness-opencode/server";
 import { RuntimeKernel, type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { StoredLocalWorkspaceGrant } from "@repo/event-store/local";
-import { HarnessSelectionSchema, type HarnessSelection, type ReplayLifecycleEventsRequest, type ReplayLifecycleEventsResponse, type ThreadId } from "@repo/platform-protocol";
+import { HarnessSelectionSchema, type HarnessSelection, type ThreadId } from "@repo/platform-protocol";
 import { AppServerOperationError } from "../server.js";
 import { LocalHarnessOperations } from "./LocalHarnessOperations.js";
 import { LocalWorkspaceLease } from "./LocalWorkspaceLease.js";
@@ -15,8 +15,7 @@ import { LocalTurnService, type LocalHarnessRuntimeServices, type LocalHarnessRu
 import { LocalHarnessExecution } from "./LocalHarnessExecution.js";
 import { settleLocalHarnessAttachment } from "./LocalHarnessSettlement.js";
 
-import { LocalProviderService } from "../local-providers.js";
-import { LocalThreadNotFoundError, LocalThreadService } from "../local-threads.js";
+import type { LocalThreadService } from "../local-threads.js";
 import { LocalWorkspaceService } from "../local-workspace.js";
 
 type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspaceRoot">;
@@ -39,36 +38,32 @@ export class LocalHarnessComposition {
   readonly environmentId: string;
   readonly workspaceService: LocalWorkspaceService;
   readonly threadService: LocalThreadService;
-  readonly providerService: LocalProviderService;
   readonly harnessOperations: LocalHarnessOperations;
   readonly turnService: LocalTurnService;
-  readonly gitSnapshots: LocalGitSnapshots;
   readonly leases: LocalWorkspaceLease;
-  readonly artifacts: LocalTurnArtifacts | undefined;
+  readonly artifacts: LocalTurnArtifacts;
   private runtimeServices: LocalHarnessRuntimeServices | undefined;
   private readonly configuredScopes: HarnessInstanceScope[] = [];
   private readonly registry = new HarnessRegistry();
   private readonly sessions = new HarnessSessionManager(this.registry);
   readonly harnessExecution = new HarnessExecutionPort(this.sessions);
 
-  constructor(private readonly persistence: LocalPersistence, storageDirectory?: string) {
+  constructor(
+    private readonly persistence: LocalPersistence,
+    owners: {
+      workspaceService: LocalWorkspaceService;
+      threadService: LocalThreadService;
+      harnessOperations: LocalHarnessOperations;
+      storageDirectory: string;
+    },
+  ) {
     this.environmentId = persistence.environmentId;
-    this.workspaceService = new LocalWorkspaceService({ workspaceGrants: persistence.workspaceGrants });
-    this.threadService = new LocalThreadService({
-      events: persistence.events,
-      getWorkspace: () => this.workspaceService.getCurrent(),
-    });
-    this.providerService = new LocalProviderService({ selectionStore: persistence.providerSelection });
+    this.workspaceService = owners.workspaceService;
+    this.threadService = owners.threadService;
+    this.harnessOperations = owners.harnessOperations;
     this.leases = new LocalWorkspaceLease(persistence, this.workspaceService,
       (turnId) => this.turnService.hasExecutionOwner(turnId));
-    this.gitSnapshots = new LocalGitSnapshots(persistence, this.workspaceService, this.threadService);
-    this.artifacts = storageDirectory ? new LocalTurnArtifacts(persistence, storageDirectory) : undefined;
-    this.harnessOperations = new LocalHarnessOperations({
-      environmentId: this.environmentId,
-      workspaceService: this.workspaceService,
-      threadService: this.threadService,
-      controlPlane: persistence.createHarnessControlPlane(this.threadService.actorUserId),
-    });
+    this.artifacts = new LocalTurnArtifacts(persistence, owners.storageDirectory);
     this.turnService = new LocalTurnService({
       persistence, threads: this.threadService, workspace: this.workspaceService, leases: this.leases,
       harnessOperations: this.harnessOperations,
@@ -77,7 +72,6 @@ export class LocalHarnessComposition {
         releaseAfterCanonicalSettlement: (session) => this.harnessExecution.releaseAfterCanonicalSettlement(session),
       }),
       readDiff: async (turnId) => {
-        if (!this.artifacts) throw new AppServerOperationError(503, "server_unavailable", "Local artifact storage is unavailable");
         return this.artifacts.readDiff(turnId);
       },
       resolveBinding: async (input) => {
@@ -129,35 +123,12 @@ export class LocalHarnessComposition {
       });
     } else if (binding.scope.harness === "claude") {
       this.registerInstance(binding.scope, new ClaudeDriver(), binding.configureHost);
-    } else {
+    } else if (binding.scope.harness === "opencode") {
       if (!binding.openCodeOptions) throw new Error("OpenCode requires configured native policy and quiescence authorities");
       this.registerInstance(binding.scope, new OpenCodeV2Driver(binding.openCodeOptions), binding.configureHost);
+    } else {
+      throw new Error("No local driver is configured for this harness");
     }
-  }
-
-  /** Reuses reviewed local replay authorization from PR617; no second event feed. */
-  async replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse> {
-    if (params.backend && params.backend !== "execution-engine-v1") {
-      throw new AppServerOperationError(400, "invalid_request", "Hosted execution backends are unavailable locally");
-    }
-    const first = await this.persistence.lifecycleEvents.replay({
-      turnId: params.turnId, afterSequence: null, limit: 1,
-    });
-    const event = first.events[0];
-    if (!event) throw new AppServerOperationError(404, "not_found", "Local turn was not found");
-    try {
-      await this.threadService.get(event.threadId);
-    } catch (error) {
-      if (error instanceof LocalThreadNotFoundError) {
-        throw new AppServerOperationError(404, "not_found", "Local turn was not found in the granted workspace");
-      }
-      throw error;
-    }
-    return this.persistence.lifecycleEvents.replay({
-      turnId: params.turnId,
-      afterSequence: params.afterSequence ?? null,
-      limit: params.limit ?? 1_000,
-    });
   }
 
   /** The canonical kernel exclusively selects delegated versus native execution.
@@ -169,10 +140,10 @@ export class LocalHarnessComposition {
     execution: Omit<DelegatedExecutionDependencies, "harness" | "observations">,
     selection: HarnessSelection,
   ): RuntimeKernel {
-    if (!this.artifacts) throw new AppServerOperationError(503, "server_unavailable", "Local immutable artifact storage is unavailable");
+    if (!dependencies.gitSnapshots) throw new Error("Local protected Git snapshot service is unavailable");
     return new RuntimeKernel({
       ...dependencies,
-      gitSnapshots: this.gitSnapshots,
+      gitSnapshots: new LocalGitSnapshots(dependencies.gitSnapshots, this.persistence, this.workspaceService, this.threadService),
       turnArtifacts: this.artifacts,
       lifecycleEvents: this.persistence.lifecycleEvents,
       delegated: {
@@ -215,7 +186,9 @@ export class LocalHarnessComposition {
     if (scope.environmentId !== this.environmentId) {
       throw new Error("A local harness instance cannot bind a different environment");
     }
+    if (!this.runtimeServices) throw new Error("Local harness opening authority is unavailable");
     this.registry.register({
+      openingAuthority: this.runtimeServices.openingAuthority,
       scope,
       driver,
       createHost: async (command) => {

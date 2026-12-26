@@ -1,3 +1,5 @@
+import { McpTargetSchema } from "../tools/McpCallTool.js";
+import { presentRunExecutable } from "./RunExecutablePresentation.js";
 import {
   isCodingToolId,
   type CodingToolInputByName,
@@ -131,7 +133,36 @@ const TOOL_PRESENTERS: Record<
     presentApplyPatch(validateToolPresentationInput("apply_patch", input)),
   format_file: (input) =>
     presentFormatFile(validateToolPresentationInput("format_file", input)),
+  web_search: (input) => {
+    const { query } = validateToolPresentationInput("web_search", input);
+    return {
+      description: `Search the web for “${query}”`,
+      displayText: `Searching the web for “${query}”`,
+      summary: `Web search · ${query}`,
+    };
+  },
   bash: (input) => presentBash(validateToolPresentationInput("bash", input)),
+  tool_discover: () => presentDefaultTool("tool_discover"),
+  mcp_call: (input) => {
+    // Historical activity needs only the target. Live execution separately
+    // requires the revision and exact approved arguments.
+    const { server, tool } = McpTargetSchema.parse(input);
+    const target = `${server} / ${tool}`;
+    return { description: `Call ${target}`, displayText: `Calling ${target}`, summary: `MCP · ${target}` };
+  },
+  shell_session: (input) => {
+    const { action } = validateToolPresentationInput("shell_session", input);
+    const stop = action === "stop";
+    return {
+      description: stop ? "Stop command" : "Read command output",
+      displayText: stop ? "Stopping command" : "Checking command output",
+      summary: stop ? "Stop command" : "Command output",
+    };
+  },
+  run_executable: (input) =>
+    presentRunExecutable(
+      validateToolPresentationInput("run_executable", input),
+    ),
   git_stage: (input) =>
     presentGitStage(validateToolPresentationInput("git_stage", input)),
   git_commit: (input) =>
@@ -160,6 +191,9 @@ const TOOL_PRESENTERS: Record<
     presentGitHubPullRequestList(
       validateToolPresentationInput("github_pr_list", input),
     ),
+  github_pr_update: input => presentPullRequestAction("Update", validateToolPresentationInput("github_pr_update", input)),
+  github_pr_merge: input => presentPullRequestAction("Merge", validateToolPresentationInput("github_pr_merge", input)),
+  github_pr_attach: input => presentPullRequestAction("Attach", validateToolPresentationInput("github_pr_attach", input)),
   github_pr_get: (input) =>
     presentGitHubPullRequestGet(
       validateToolPresentationInput("github_pr_get", input),
@@ -388,10 +422,11 @@ function presentGitPull(
 function presentGitCreatePullRequest(
   input: ToolPresentationInputByName["git_create_pull_request"],
 ): ToolPresentation {
+  const kind = input.draft ? "draft pull request" : "pull request";
   return {
-    description: `Create pull request ${input.title}`,
-    displayText: "Creating pull request",
-    summary: `Creating a pull request for ${input.owner}/${input.repo} with title "${input.title}".`,
+    description: `Create ${kind} ${input.title}`,
+    displayText: `Creating ${kind}`,
+    summary: `Creating a ${kind} for ${input.owner}/${input.repo} with title "${input.title}".`,
   };
 }
 
@@ -448,6 +483,11 @@ function presentGitHubPullRequestList(
     displayText: `Loading ${state} PRs${branchSuffix}`,
     summary: `Loading ${state} pull requests${branchSuffix} from ${input.owner}/${input.repo}.`,
   };
+}
+
+function presentPullRequestAction(action: string, input: ToolPresentationInputByName["github_pr_attach"]): ToolPresentation {
+  const summary = `${action} pull request ${input.owner}/${input.repo}#${input.number}`;
+  return { description: summary, displayText: summary, summary };
 }
 
 function presentGitHubPullRequestGet(

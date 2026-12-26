@@ -21,10 +21,7 @@ import {
   normalizeWorkspacePath,
   validateToolPath,
 } from "./ToolPathNormalization.js";
-import {
-  normalizeWorkspaceShellCommand,
-  resolveWorkspaceRelativeShellPath,
-} from "../lib/WorkspaceShellCommand.js";
+import { validateShellCwd } from "../lib/WorkspaceShellCommand.js";
 import {
   logAgenticLoopToolFinished,
   logAgenticLoopToolStarted,
@@ -47,8 +44,6 @@ import {
   type WriteFilePreflight,
 } from "./WriteFilePrecondition.js";
 
-const GIT_COMMIT_IDENTITY_CONFIG_SEGMENT_PATTERN =
-  /\bgit(?:\s+-C\s+\S+)?\s+config\b.*\buser\.(?:name|email)\b/i;
 const INTERNAL_RUNTIME_FEATURE_FLAGS_KEY = "__runtimeFeatureFlags";
 
 export async function executeAgenticLoopTool(
@@ -395,65 +390,14 @@ async function executeBashTool(
     | undefined,
 ): Promise<TaskResult> {
   const validatedInput = validateCodingToolInput("bash", taskInput);
-  const normalizedInput = normalizeWorkspaceShellCommand({
-    command: validatedInput.command,
-    cwd: validatedInput.cwd
-      ? normalizeWorkspacePath(validatedInput.cwd)
-      : undefined,
-  });
-  const command = normalizedInput.command.trim();
+  const { command, cwd = "." } = validatedInput;
+  validateShellCwd(cwd);
 
   if (!isConcreteCommandInput(command)) {
     return buildFailureResult(
       taskId,
       "Shell command must be a concrete non-empty command",
     );
-  }
-
-  if (isGitCommitIdentityConfigShellCommand(command)) {
-    return buildFailureResult(
-      taskId,
-      "Do not run git config user.name/user.email through bash in agent flow. Use git_commit with authorName and authorEmail, or retry commit from the Git commit dialog so OAuth-backed identity is used.",
-    );
-  }
-
-  if (isGitShellCommand(command)) {
-    return buildFailureResult(
-      taskId,
-      "Do not run git commands through bash in agent flow. Use dedicated git_* tools (git_status, git_diff, git_stage, git_commit, git_push, git_branch_switch, git_branch_create, git_pull, git_fetch) so approval, recovery, and branch-safety handling remain deterministic.",
-    );
-  }
-
-  if (/^ls(\s|$)/i.test(command)) {
-    const path = resolveWorkspaceRelativeShellPath(
-      normalizedInput.cwd,
-      extractDirectoryFromLsCommand(command),
-    );
-    validateSafePath(path);
-    return executeListFilesTool(executionService, taskId, {
-      description: "List files from shell shortcut",
-      path,
-    });
-  }
-
-  const catPath = extractPathFromCatCommand(command);
-  if (catPath) {
-    const path = resolveWorkspaceRelativeShellPath(
-      normalizedInput.cwd,
-      catPath,
-    );
-    validateSafePath(path);
-    return executeReadFileTool(executionService, taskId, {
-      description: "Read file from shell shortcut",
-      path,
-    });
-  }
-
-  const cwd = normalizedInput.cwd
-    ? normalizeWorkspacePath(normalizedInput.cwd)
-    : ".";
-  if (cwd !== ".") {
-    validateSafePath(cwd);
   }
 
   const shellState = createShellState({
@@ -510,14 +454,6 @@ async function executeGitStageTool(
   taskId: string,
   taskInput: TaskInput,
 ): Promise<TaskResult> {
-  const changeEvidence = await readGitChangeEvidence(executionService);
-  if (changeEvidence === "no_changes") {
-    return buildFailureResult(
-      taskId,
-      "I couldn't stage changes because there are no modified files in this workspace yet.",
-    );
-  }
-
   const validatedInput = validateCodingToolInput("git_stage", taskInput);
   const payload: Record<string, unknown> = {};
   if (validatedInput.files && validatedInput.files.length > 0) {
@@ -553,14 +489,6 @@ async function executeGitCommitTool(
   taskInput: TaskInput,
 ): Promise<TaskResult> {
   const validatedInput = validateCodingToolInput("git_commit", taskInput);
-  const changeEvidence = await readGitChangeEvidence(executionService);
-  if (changeEvidence === "no_changes") {
-    return buildFailureResult(
-      taskId,
-      "I couldn't create a commit because there are no staged or modified files yet.",
-    );
-  }
-
   const payload: Record<string, unknown> = {
     message: validatedInput.message.trim(),
   };
@@ -596,60 +524,6 @@ async function executeGitCommitTool(
       commitIdentityVerified: commitIdentityEvidence.verified,
     }),
   });
-}
-
-async function readGitChangeEvidence(
-  executionService: RuntimeExecutionService,
-): Promise<"changes_present" | "no_changes" | "unknown"> {
-  const gitStatusResult = await executeGatewayPlugin(
-    executionService,
-    "git_status",
-    {},
-  );
-  const failure = extractExecutionFailure(gitStatusResult);
-  if (failure) {
-    return "unknown";
-  }
-
-  const parsed = parseGitStatusPayload(formatExecutionResult(gitStatusResult));
-  if (!parsed) {
-    return "unknown";
-  }
-
-  const hasChanges =
-    parsed.hasStaged || parsed.hasUnstaged || parsed.files.length > 0;
-  return hasChanges ? "changes_present" : "no_changes";
-}
-
-function parseGitStatusPayload(
-  formattedResult: string,
-): { files: unknown[]; hasStaged: boolean; hasUnstaged: boolean } | null {
-  try {
-    const parsed = JSON.parse(formattedResult) as unknown;
-    if (!parsed || typeof parsed !== "object") {
-      return null;
-    }
-
-    const files = Array.isArray((parsed as { files?: unknown }).files)
-      ? ((parsed as { files: unknown[] }).files ?? [])
-      : [];
-    const hasStaged =
-      typeof (parsed as { hasStaged?: unknown }).hasStaged === "boolean"
-        ? ((parsed as { hasStaged: boolean }).hasStaged ?? false)
-        : false;
-    const hasUnstaged =
-      typeof (parsed as { hasUnstaged?: unknown }).hasUnstaged === "boolean"
-        ? ((parsed as { hasUnstaged: boolean }).hasUnstaged ?? false)
-        : false;
-
-    return {
-      files,
-      hasStaged,
-      hasUnstaged,
-    };
-  } catch {
-    return null;
-  }
 }
 
 async function executeGitPushTool(
@@ -737,6 +611,7 @@ async function executeGitCreatePullRequestTool(
     owner: validatedInput.owner.trim(),
     repo: validatedInput.repo.trim(),
     title: validatedInput.title.trim(),
+    draft: validatedInput.draft,
   };
   if (validatedInput.body) {
     payload.body = validatedInput.body.trim();
@@ -838,7 +713,7 @@ async function executeGitDiffTool(
   const result = await executeGatewayPlugin(
     executionService,
     "git_diff",
-    payload,
+    { ...payload, compact: true },
   );
   const failure = extractExecutionFailure(result);
   if (failure) {
@@ -871,6 +746,9 @@ async function executeGitHubPullRequestListTool(
     repo: validatedInput.repo.trim(),
     state: validatedInput.state,
     head: validatedInput.head?.trim(),
+    page: validatedInput.page,
+    perPage: validatedInput.perPage,
+    mergedLimit: validatedInput.mergedLimit,
   });
 }
 
@@ -888,6 +766,7 @@ async function executeGitHubPullRequestChecksGetTool(
     taskId,
     "github_pr_checks_get",
     {
+      page: validatedInput.page,
       owner: validatedInput.owner.trim(),
       repo: validatedInput.repo.trim(),
       number: validatedInput.number,
@@ -923,6 +802,7 @@ async function executeGitHubIssueGetTool(
 ): Promise<TaskResult> {
   const validatedInput = validateCodingToolInput("github_issue_get", taskInput);
   return executeGitHubReadTool(executionService, taskId, "github_issue_get", {
+    bodyOffset: validatedInput.bodyOffset,
     owner: validatedInput.owner.trim(),
     repo: validatedInput.repo.trim(),
     number: validatedInput.number,
@@ -1275,31 +1155,6 @@ async function readExistingFileContent(
   return { kind: "present", content: formatExecutionResult(result) };
 }
 
-function isGitCommitIdentityConfigShellCommand(command: string): boolean {
-  const commandSegments = splitShellCommandSegments(command);
-  return commandSegments.some((segment) =>
-    GIT_COMMIT_IDENTITY_CONFIG_SEGMENT_PATTERN.test(segment),
-  );
-}
-
-function isGitShellCommand(command: string): boolean {
-  const commandSegments = splitShellCommandSegments(command);
-  return commandSegments.some((segment) => {
-    const withoutEnvAssignments = segment.replace(
-      /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)*/,
-      "",
-    );
-    return /^git(?:\s|$)/i.test(withoutEnvAssignments.trim());
-  });
-}
-
-function splitShellCommandSegments(command: string): string[] {
-  return command
-    .split(/&&|\|\||;|\|/)
-    .map((segment) => segment.trim())
-    .filter((segment) => segment.length > 0);
-}
-
 function buildWriteActivityMetadata(
   path: string,
   change: "created" | "modified",
@@ -1503,37 +1358,6 @@ function splitLines(value: string): string[] {
 }
 
 export { normalizeWorkspacePath } from "./ToolPathNormalization.js";
-
-function extractDirectoryFromLsCommand(command: string): string {
-  const segments = command.split(/\s+/).slice(1);
-  for (let index = segments.length - 1; index >= 0; index -= 1) {
-    const segment = segments[index];
-    if (!segment || segment.startsWith("-")) {
-      continue;
-    }
-    return segment;
-  }
-  return ".";
-}
-
-function extractPathFromCatCommand(command: string): string | null {
-  const trimmed = command.trim();
-  const match = trimmed.match(/^cat\s+(.+)$/i);
-  if (!match?.[1]) {
-    return null;
-  }
-
-  const argument = match[1].trim();
-  if (!argument || /[|;&><]/.test(argument) || /\s/.test(argument)) {
-    return null;
-  }
-
-  if (argument.startsWith("-")) {
-    return null;
-  }
-
-  return argument;
-}
 
 function boundLogText(value: string, maxLength = 500): string {
   return value.length <= maxLength ? value : `${value.slice(0, maxLength)}...`;

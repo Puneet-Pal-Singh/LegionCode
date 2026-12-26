@@ -1,85 +1,51 @@
 import { AppServerOperationError, type HarnessOperations } from "@legioncode/app-server/server";
-import { AppServerEnvironmentIdSchema } from "@repo/platform-protocol";
-import type { HarnessStatusRequest } from "@repo/platform-protocol";
-import { isDomainError } from "../../domain/errors";
-import { withWorkspaceRepository } from "../../services/workspaces/WorkspacePersistenceFactory";
-import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
+import {
+  HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema,
+  HarnessGenerateRequestSchema, HarnessOpenCodeGoQuotaRequestSchema,
+  HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema, WorkspaceScopeIdSchema,
+} from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
+import { createHostedHarnessConnectionService } from "../../services/harness/HostedHarnessConnectionService";
+import { createPostgresHostedHarnessControlPlane } from "../../services/harness/PostgresHostedHarnessControlPlane";
 
-/** Supplied exclusively from the verified App Server principal, never the body. */
+/** The controller supplies its authenticated principal; submitted scopes never
+ * supply a user or establish the server's placement identity. */
 export interface HostedHarnessOperationContext {
   readonly userId: string;
   readonly workspaceId: string;
   readonly environmentId: string;
-  readonly correlationId: string;
   readonly signal: AbortSignal;
 }
-
-/** P12's connection authority implements this boundary. Each method must verify
- * environment/instance/connection ownership and placement eligibility against the
- * verified principal before host/provider work. select additionally owns durable
- * revision CAS and command deduplication; no preference lives in this adapter.
- * status/setup return usage:null unless the observation also matches the current
- * credential auth-owner generation. Reading status never silently changes payer.
- */
-export type HostedHarnessConnectionService = {
-  [Method in keyof HarnessOperations]: (
-    context: HostedHarnessOperationContext,
-    params: Parameters<HarnessOperations[Method]>[0],
-  ) => ReturnType<HarnessOperations[Method]>;
-};
 
 export function composeHostedHarnessOperations(
   request: Request,
   env: Env,
   userId: string,
-  service: HostedHarnessConnectionService,
+  expectedEnvironmentId: string | null,
 ): HarnessOperations {
-  const operation = async <Params extends HarnessStatusRequest, Result>(
-    params: Params,
-    action: (context: HostedHarnessOperationContext) => Promise<Result>,
-  ): Promise<Result> => {
-    const correlationId = request.headers.get("X-Correlation-Id") ?? crypto.randomUUID();
-    try {
-      const environment = AppServerEnvironmentIdSchema.safeParse(env.APP_SERVER_ENVIRONMENT_ID);
-      if (!environment.success) {
-        throw new AppServerOperationError(503, "server_unavailable", "Hosted environment identity is not configured", "HARNESS_ENVIRONMENT_UNAVAILABLE", false);
-      }
-      if (params.environmentId !== environment.data) {
-        throw new AppServerOperationError(404, "not_found", "Environment not found");
-      }
-      // Explicit workspace authorization: changing the UI's current workspace
-      // cannot retarget a saved Thread or authorize an unrelated setup request.
-      const owned = await withWorkspaceRepository(env, async (repository) =>
-        (await repository.listWorkspaces(userId)).some(({ workspace }) =>
-          workspace.id === params.workspaceId && workspace.userId === userId && workspace.status === "active",
-        ),
-      );
-      if (!owned) throw new AppServerOperationError(404, "not_found", "Workspace not found");
-      if ("sessionId" in params && "threadId" in params) {
-        const session = await withTranscriptRepository(env, async (repository) =>
-          (await repository.listSessions(userId)).sessions.find((candidate) => candidate.id === params.sessionId),
-        );
-        if (!session || session.userId !== userId || session.workspaceId !== params.workspaceId || session.threadId !== params.threadId) {
-          throw new AppServerOperationError(404, "not_found", "Conversation not found");
-        }
-      }
-      return await action({ userId, workspaceId: params.workspaceId, environmentId: params.environmentId, correlationId, signal: request.signal });
-    } catch (error) {
-      if (error instanceof AppServerOperationError) throw error;
-      if (isDomainError(error)) {
-        const code = error.status === 401 ? "unauthorized" : error.status === 403 ? "forbidden" : error.status === 404 ? "not_found" : error.status === 409 ? "conflict" : error.status >= 500 ? "server_unavailable" : "invalid_request";
-        throw new AppServerOperationError(error.status, code, error.message, error.code, error.retryable, correlationId);
-      }
-      // Connection errors must not expose provider payloads, secrets or paths.
-      throw new AppServerOperationError(503, "server_unavailable", "Harness operation is unavailable", "HARNESS_UNAVAILABLE", false, correlationId);
-    }
-  };
+  const service = createHostedHarnessConnectionService(
+    createPostgresHostedHarnessControlPlane(env, expectedEnvironmentId),
+  );
+  const context = (input: { workspaceId: string; environmentId: string }): HostedHarnessOperationContext =>
+    Object.freeze({ userId, workspaceId: input.workspaceId, environmentId: input.environmentId, signal: request.signal });
   return {
-    setup: (params) => operation(params, (context) => service.setup(context, params)),
-    status: (params) => operation(params, (context) => service.status(context, params)),
-    models: (params) => operation(params, (context) => service.models(context, params)),
-    readSelection: (params) => operation(params, (context) => service.readSelection(context, params)),
-    select: (params) => operation(params, (context) => service.select(context, params)),
+    listConnections: (input) => {
+      const params = HarnessConnectionsListRequestSchema.parse(input);
+      const workspace = WorkspaceScopeIdSchema.safeParse(params.workspaceId);
+      if (!workspace.success || !params.harness) {
+        throw new AppServerOperationError(400, "invalid_request", "Cloud connection inventory requires a workspace and harness");
+      }
+      return service.listConnections(context({ workspaceId: workspace.data, environmentId: params.environmentId }), params);
+    },
+    checkOpenCodeGoQuota: (input) => {
+      const params = HarnessOpenCodeGoQuotaRequestSchema.parse(input);
+      return service.checkOpenCodeGoQuota(context(params), params);
+    },
+    setup: (input) => { const params = HarnessSetupRequestSchema.parse(input); return service.setup(context(params), params); },
+    status: (input) => { const params = HarnessStatusRequestSchema.parse(input); return service.status(context(params), params); },
+    models: (input) => { const params = HarnessModelsRequestSchema.parse(input); return service.models(context(params), params); },
+    generate: (input) => { const params = HarnessGenerateRequestSchema.parse(input); return service.generate(context(params), params); },
+    readSelection: (input) => { const params = HarnessSelectionReadRequestSchema.parse(input); return service.readSelection(context(params), params); },
+    select: (input) => { const params = HarnessSelectRequestSchema.parse(input); return service.select(context(params), params); },
   };
 }

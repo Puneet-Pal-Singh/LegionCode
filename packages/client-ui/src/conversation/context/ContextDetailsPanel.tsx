@@ -1,7 +1,4 @@
-import type {
-  ContextBudgetSnapshot,
-  UsageCostSnapshot,
-} from "@legioncode/sdk";
+import type { ContextBudgetSnapshot, UsageCostSnapshot } from "@legioncode/sdk";
 import { formatCost, formatTokenCount } from "./context-format.js";
 
 interface ContextDetailsPanelProps {
@@ -41,7 +38,11 @@ export function ContextDetailsPanel({
           value={formatTokenCount(budget.contextWindowLimit)}
         />
         <Metric
-          label="Total tokens"
+          label={
+            budget.measurementSource === "estimate"
+              ? "Estimated context input"
+              : "Context input"
+          }
           value={formatTokenCount(budget.tokensUsed)}
         />
         <Metric
@@ -53,12 +54,24 @@ export function ContextDetailsPanel({
           value={formatTokenCount(budget.tokensRemaining)}
         />
         <Metric
-          label="Input tokens"
-          value={formatOptional(usage?.inputTokens)}
+          label="Provider input"
+          value={formatOptional(
+            usage?.measurementSource === "provider" || usage?.reportedSide === "input"
+              ? usage.inputTokens
+              : null,
+          )}
+        />
+        <Metric
+          label="Last request estimate"
+          value={formatOptional(usage?.requestEstimate?.inputTokens)}
         />
         <Metric
           label="Output tokens"
-          value={formatOptional(usage?.outputTokens)}
+          value={formatOptional(
+            usage?.measurementSource === "provider" || usage?.reportedSide === "output"
+              ? usage.outputTokens
+              : null,
+          )}
         />
         {usage?.reasoningTokens != null ? (
           <Metric
@@ -66,12 +79,14 @@ export function ContextDetailsPanel({
             value={formatTokenCount(usage.reasoningTokens)}
           />
         ) : null}
-        {usage?.cachedInputTokens != null ? (
-          <Metric
-            label="Cache tokens (read/write)"
-            value={`${formatTokenCount(usage.cachedInputTokens)} / —`}
-          />
-        ) : null}
+        <Metric
+          label="Cache read tokens"
+          value={formatOptional(usage?.cachedInputTokens)}
+        />
+        <Metric
+          label="Cache write tokens"
+          value={formatOptional(usage?.cacheWriteTokens)}
+        />
         <Metric
           label="User messages"
           value={formatTokenCount(session.userMessageCount)}
@@ -103,10 +118,14 @@ export function ContextDetailsPanel({
 
       <section className="mt-8 border-t border-zinc-800 pt-6">
         <div className="flex items-center justify-between gap-4">
-          <h3 className="font-medium text-zinc-100">Context breakdown</h3>
+          <h3 className="font-medium text-zinc-100">
+            Estimated input breakdown
+          </h3>
           <span className="text-zinc-400">
-            {formatTokenCount(budget.tokensUsed)} /{" "}
-            {formatTokenCount(budget.effectiveInputBudget)}
+            {formatTokenCount(
+              breakdown.reduce((total, item) => total + (item.tokens ?? 0), 0),
+            )}{" "}
+            tokens
           </span>
         </div>
         <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-zinc-800">
@@ -115,7 +134,7 @@ export function ContextDetailsPanel({
               key={segment.label}
               className={segment.color}
               style={{ width: `${segment.percent}%` }}
-              title={`${segment.label}: ${formatTokenCount(segment.tokens)}`}
+              title={`${segment.label}: ${formatOptional(segment.tokens)}`}
             />
           ))}
         </div>
@@ -123,10 +142,16 @@ export function ContextDetailsPanel({
           {breakdown.map((segment) => (
             <span key={segment.label} className="flex items-center gap-1.5">
               <span className={`size-2 rounded-full ${segment.color}`} />
-              {segment.label} {Math.round(segment.percent)}%
+              {segment.label} {formatOptional(segment.tokens)}
             </span>
           ))}
         </div>
+        {budget.attachmentTokens ? (
+          <p className="mt-3 text-zinc-400">
+            Images account for about {formatTokenCount(budget.attachmentTokens)} input tokens.
+            {" "}Compaction summarizes earlier text and keeps the images.
+          </p>
+        ) : null}
       </section>
 
       <p className="mt-8 border-t border-zinc-800 pt-5 text-zinc-500">
@@ -169,7 +194,7 @@ function formatTimestamp(value: string): string {
 
 interface ContextBreakdownSegment {
   label: string;
-  tokens: number;
+  tokens: number | null;
   percent: number;
   color: string;
 }
@@ -182,33 +207,18 @@ function buildContextBreakdown(
     ["Conversation", budget.conversationTokens, "bg-orange-300"],
     ["Tools", budget.toolDefinitionTokens, "bg-violet-400"],
     ["Attachments", budget.attachmentTokens, "bg-emerald-400"],
-    ["Repository", budget.repositoryContextTokens, "bg-blue-400"],
+    budget.skillTokens == null
+      ? (["Repository", budget.repositoryContextTokens, "bg-blue-400"] as const)
+      : (["Skills", budget.skillTokens, "bg-blue-400"] as const),
   ] as const;
   const knownTotal = known.reduce(
     (total, [, tokens]) => total + (tokens ?? 0),
     0,
   );
-  const withOther = [
-    ...known,
-    [
-      "Other",
-      Math.max(0, budget.tokensUsed - knownTotal),
-      "bg-zinc-500",
-    ] as const,
-  ];
-  const denominator = Math.max(1, budget.tokensUsed);
-
-  return withOther.flatMap(([label, tokens, color]) => {
-    if (tokens === null || tokens <= 0) {
-      return [];
-    }
-    return [
-      {
-        label,
-        tokens,
-        percent: (tokens / denominator) * 100,
-        color,
-      },
-    ];
-  });
+  return known.map(([label, tokens, color]) => ({
+    label,
+    tokens,
+    percent: knownTotal ? ((tokens ?? 0) / knownTotal) * 100 : 0,
+    color,
+  }));
 }

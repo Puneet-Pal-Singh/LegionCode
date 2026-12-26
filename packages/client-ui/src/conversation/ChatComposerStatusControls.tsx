@@ -1,22 +1,28 @@
 import { PRODUCT_MODES, type ProductMode } from "@repo/shared-types";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { ContextWindowIndicator } from "./ContextWindowIndicator.js";
 import { PermissionModeControl } from "./PermissionModeControl.js";
 
 interface ChatComposerPermissionControlProps {
   value?: ProductMode;
+  availableModes?: readonly ProductMode[];
+  environmentKind?: "hosted" | "local";
   onChange?: (mode: ProductMode) => void;
   disabled: boolean;
 }
 
 export function ChatComposerPermissionControl({
   value = PRODUCT_MODES.AUTO_FOR_SAFE,
+  environmentKind,
+  availableModes,
   onChange,
   disabled,
 }: ChatComposerPermissionControlProps) {
   return (
     <PermissionModeControl
       value={value}
+      availableModes={availableModes}
+      environmentKind={environmentKind}
       onChange={(mode) => onChange?.(mode)}
       disabled={disabled || !onChange}
       appearance="ghost"
@@ -33,4 +39,38 @@ export function ChatComposerContextControl(
   props: ChatComposerContextControlProps,
 ) {
   return <ContextWindowIndicator {...props} compact />;
+}
+
+/** Keep the existing composer controls in one tree while narrow containers reflow. */
+export function ChatComposerToolbar({
+  addControl,
+  modelPicker,
+  permissionControl,
+  planControl,
+  providerQuota,
+  actions,
+}: {
+  addControl: ReactNode;
+  modelPicker: ReactNode;
+  permissionControl: ReactNode;
+  planControl?: ReactNode;
+  providerQuota: ReactNode;
+  actions: ReactNode;
+}) {
+  return (
+    <div className="lc-composer-toolbar flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+      <div className="lc-composer-toolbar-controls flex min-w-0 flex-wrap items-center gap-1.5 sm:gap-2">
+        <div className="shrink-0">{addControl}</div>
+        {permissionControl}
+        {planControl}
+        {providerQuota}
+      </div>
+      <div className="lc-composer-toolbar-actions ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5">
+        <div className="lc-composer-toolbar-models flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+          {modelPicker}
+        </div>
+        {actions}
+      </div>
+    </div>
+  );
 }

@@ -33,7 +33,7 @@ export class ApprovalCoordinator {
         `Approval ${request.approvalId} requires a distinct approval item`,
       );
     }
-    const pending = this.createPending(request);
+    const pending = this.createPending(request, signal);
     const waitController = new AbortController();
     const waitSignal = signal
       ? AbortSignal.any([signal, waitController.signal])
@@ -132,8 +132,41 @@ export class ApprovalCoordinator {
     }
   }
 
+  /** After Stop fences fresh decisions, let any previously reserved winner
+   * finish before the caller enters the observation transaction. */
+  async waitForReservedSettlement(
+    approvalId: ApprovalRequestedPayload["approvalId"],
+  ): Promise<void> {
+    await this.pending.get(approvalId)?.settlement?.completion;
+  }
+
+  /** Reserve the existing canonical winner while a targeted native withdrawal
+   * commits through the same observation append transaction. No second append. */
+  reserveNativeWithdrawal(approvalId: ApprovalRequestedPayload["approvalId"], stopped = false): {
+    committed(): void;
+    failed(error: unknown): void;
+  } {
+    const pending = this.pending.get(approvalId);
+    // Stop may have drained the waiter before the exact native cancellation
+    // arrives. The observation draft still verifies the canonical pending item.
+    if (!pending && stopped) return { committed: () => undefined, failed: () => undefined };
+    if (!pending || pending.settlement)
+      throw new RuntimeKernelError("approval_resolution_conflict", "Approval withdrawal no longer owns an unresolved request");
+    let resolve!: () => void;
+    let reject!: (error: unknown) => void;
+    const completion = new Promise<void>((accept, fail) => { resolve = accept; reject = fail; });
+    void completion.catch(() => undefined);
+    const resolution = Object.freeze({ decision: "cancelled" as const, decidedBy: null, reason: "Native request withdrawn" });
+    pending.settlement = { resolution, completion };
+    return {
+      committed: () => { resolve(); pending.resolve({ status: "decided", resolution }); },
+      failed: (error) => { reject(error); pending.resolve({ status: "failed", error }); },
+    };
+  }
+
   private createPending(
     request: ApprovalRequestedPayload,
+    signal: AbortSignal | undefined,
   ): PendingApprovalResolution {
     const approvalId = request.approvalId;
     const existing = this.pending.get(approvalId);
@@ -151,6 +184,7 @@ export class ApprovalCoordinator {
       resolution,
       resolve,
       request,
+      signal,
       settlement: null,
     };
     this.pending.set(approvalId, pending);
@@ -166,6 +200,12 @@ export class ApprovalCoordinator {
       await pending.settlement.completion;
       return pending.settlement.resolution;
     }
+    if (pending.signal?.aborted) {
+      throw new RuntimeKernelError(
+        "turn_cancelled",
+        "Turn stopped before the approval decision was reserved.",
+      );
+    }
     if (resolution.grantScope) {
       if (resolution.decision !== "approved" || resolution.timedOut) {
         throw new RuntimeKernelError(
@@ -175,12 +215,12 @@ export class ApprovalCoordinator {
       }
       if (
         !pending.request.options.some(
-          (option) => option.id === "allow_matching_in_chat",
+          (option) => option.id === `allow_${resolution.grantScope}`,
         )
       ) {
         throw new RuntimeKernelError(
           "invalid_approval_grant_scope",
-          "The approval request did not offer matching-in-chat permission.",
+          "The approval request did not offer this permission scope.",
         );
       }
     }
@@ -217,6 +257,7 @@ interface PendingApprovalResolution {
   readonly resolution: Promise<ApprovalOutcome>;
   readonly resolve: (outcome: ApprovalOutcome) => void;
   readonly request: ApprovalRequestedPayload;
+  readonly signal: AbortSignal | undefined;
   settlement: {
     readonly resolution: ApprovalResolution;
     readonly completion: Promise<void>;

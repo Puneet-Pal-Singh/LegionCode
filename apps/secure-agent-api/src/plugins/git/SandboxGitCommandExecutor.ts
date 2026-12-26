@@ -5,7 +5,7 @@ import {
   parseGitIndexTransactionResult,
 } from "@repo/git-service/executor";
 import { GitServiceError } from "@repo/git-service/errors";
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../../ports/Sandbox";
 import type {
   GitCommandExecutionInput,
   GitCommandExecutionResult,
@@ -18,6 +18,7 @@ import { withToolboxCommandContext } from "../security/ToolboxCommandContext";
 
 export class SandboxGitCommandExecutor implements GitCommandExecutor {
   readonly supportsIndexTransactions = true as const;
+  readonly supportsArtifactIndexGuard = true as const;
   constructor(
     private readonly sandbox: Sandbox,
     private readonly toolboxContext: ToolboxCommandContext,

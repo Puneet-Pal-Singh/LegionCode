@@ -44,11 +44,13 @@ export class CloudHarnessExecutionPort implements DelegatedHarnessPort {
         "Cloud harness prior-generation resume unavailable; recovery required",
       );
     const command = HarnessStartCommandSchema.parse(input.command);
+    const executionLease = await this.supervisor.openingLease(command);
     const startCommandFingerprint = await fingerprintCommand(command);
     const request = CloudHarnessRequestSchema.parse({
       type: "request",
       requestId: crypto.randomUUID(),
       operation: "open",
+      executionLease,
       command,
     });
     encodeCloudHarnessBridgeFrame(request); // preflight BEFORE bootstrap or credential resolution

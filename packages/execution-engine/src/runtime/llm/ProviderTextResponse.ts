@@ -14,6 +14,12 @@ export function normalizeProviderTextResponse(input: {
   readonly normalizer: TranscriptPartNormalizer;
 }): LLMTextResponse {
   const { result } = input;
+  // Raw vendor metadata can include arbitrary echoed fields. Pricing has
+  // already consumed it before projection into durable transcript parts.
+  const { raw: _raw, ...usage } = result.usage;
+  for (const key of Object.keys(usage) as (keyof typeof usage)[]) {
+    if (usage[key] === undefined) delete usage[key];
+  }
   const toolCalls = result.toolCalls?.map((toolCall) => ({
     id: normalizeProviderToolCallId(toolCall.toolCallId) ?? crypto.randomUUID(),
     toolName: toolCall.toolName,
@@ -27,11 +33,11 @@ export function normalizeProviderTextResponse(input: {
       providerParts: result.transcriptParts,
       providerText: result.text,
       toolCalls,
-      usage: result.usage,
+      usage,
       finishReason: result.finishReason,
       outputIntent: input.outputIntent,
     }),
-    usage: result.usage,
+    usage,
     finishReason: result.finishReason,
     toolCalls,
     reasoningSummary: extractSafeReasoningSummary(result.transcriptParts),

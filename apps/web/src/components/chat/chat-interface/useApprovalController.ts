@@ -1,32 +1,32 @@
 import {
   useCallback,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type Dispatch,
-  type MutableRefObject,
-  type SetStateAction,
 } from "react";
 import type { ApprovalDecisionKind, ApprovalRequest } from "@repo/shared-types";
 import { RiskyActionCategorySchema } from "@repo/shared-types";
-import { ApprovalIdSchema } from "@legioncode/sdk";
+import { ApprovalIdSchema, projectApprovalPresentation } from "@legioncode/sdk";
 import { createWebPlatformClient } from "../../../services/api/platformClient";
 import type {
   LifecycleProjection,
   LifecycleProjectionApproval,
   PlatformClient,
+  SubmitLifecycleApprovalRequest,
 } from "@legioncode/sdk";
 import { getDisplayedApprovalDecisions } from "@legioncode/client-ui";
+import { CONVERSATION_RECOVERY_REASON } from "../../../hooks/chat/useConversationMutationAvailability";
 
 interface ApprovalControllerInput {
   lifecycleProjection: LifecycleProjection | null;
   sessionId: string;
   lifecycleClient?: Pick<PlatformClient, "submitLifecycleApproval">;
+  isMutationAllowed: () => boolean;
 }
 
 type PendingApprovalState = {
-  source: "lifecycle";
+  attempt: LifecycleProjection["runtimeAttempt"];
   request: ApprovalRequest;
   approval: LifecycleProjectionApproval;
   turnId: LifecycleProjection["turnId"];
@@ -37,78 +37,80 @@ export function useApprovalController(input: ApprovalControllerInput) {
     () => input.lifecycleClient ?? createWebPlatformClient(),
     [input.lifecycleClient],
   );
-  const [busyDecision, setBusyDecision] = useState<ApprovalDecisionKind | null>(
-    null,
-  );
-  const [error, setError] = useState<string | null>(null);
-  const [resolvedRequestId, setResolvedRequestId] = useState<string | null>(
-    null,
-  );
-  const submittingRef = useRef(false);
-  const pendingApprovalState = useMemo(
-    () =>
-      buildPendingApprovalState({
-        lifecycleProjection: input.lifecycleProjection,
-      }),
+  const pending = useMemo(
+    () => buildLifecycleApprovalState(input.lifecycleProjection),
     [input.lifecycleProjection],
   );
-  const projectedApproval = pendingApprovalState?.request ?? null;
-  const approvalIdentity = projectedApproval
-    ? `${input.sessionId}:${projectedApproval.turnId}:${projectedApproval.requestId}`
-    : null;
-  const pendingApproval =
-    approvalIdentity === resolvedRequestId ? null : projectedApproval;
+  const identity = pending ? JSON.stringify([
+    input.sessionId, pending.turnId, pending.attempt?.threadId, pending.attempt?.runAttemptId,
+    pending.approval.approvalId, pending.approval.itemId,
+  ]) : null;
+  const current = useRef({ identity, input });
+  const submitting = useRef(new Map<string, ApprovalDecisionKind>());
+  const [busyDecision, setBusyDecision] = useState<ApprovalDecisionKind | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [resolvedRequestId, setResolvedRequestId] = useState<string | null>(null);
 
-  useApprovalLifecycle(
-    projectedApproval,
-    input.sessionId,
-    setResolvedRequestId,
-    setError,
-  );
+  useLayoutEffect(() => {
+    current.current = { identity: identity === resolvedRequestId ? null : identity, input };
+    return () => { current.current.identity = null; };
+  }, [identity, input, resolvedRequestId]);
+  useLayoutEffect(() => {
+    // A request can still be in flight when the next one arrives via replay.
+    setBusyDecision(identity ? submitting.current.get(identity) ?? null : null);
+    setError(null);
+    if (!identity) setResolvedRequestId(null);
+  }, [identity]);
 
+  const pendingApproval = identity === resolvedRequestId ? null : pending?.request ?? null;
   const resolve = useCallback(
-    (decision: ApprovalDecisionKind) =>
-      resolveDecision({
-        decision,
-        lifecycleClient,
-        pendingApprovalState,
-        submittingRef,
-        setBusyDecision,
-        setError,
-        setResolvedRequestId,
-        resolvedApprovalIdentity: approvalIdentity,
-      }),
-    [approvalIdentity, lifecycleClient, pendingApprovalState],
+    async (decision: ApprovalDecisionKind, grantScope?: SubmitLifecycleApprovalRequest["grantScope"]) => {
+      if (!identity || !pending || !pendingApproval?.availableDecisions.includes(decision) ||
+          current.current.identity !== identity || !current.current.input.isMutationAllowed() ||
+          submitting.current.has(identity)) return;
+      submitting.current.set(identity, decision);
+      setBusyDecision(decision);
+      setError(null);
+      try {
+        await submitDecision(lifecycleClient, pending, decision, grantScope);
+        if (current.current.identity === identity) {
+          current.current.identity = null;
+          setBusyDecision(null);
+          setResolvedRequestId(identity);
+        }
+      } catch (error) {
+        if (current.current.identity === identity) {
+          setBusyDecision(null);
+          setError(error instanceof Error ? error.message : "Failed to resolve approval request.");
+        }
+      } finally {
+        submitting.current.delete(identity);
+      }
+    },
+    [identity, lifecycleClient, pending, pendingApproval],
   );
+  const mutationAllowed = input.isMutationAllowed();
 
   return {
     pendingApproval,
-    decisions: getDisplayedApprovalDecisions(pendingApproval),
-    matchingInChatOption:
-      pendingApprovalState?.approval.options.find(
-        (option) => option.id === "allow_matching_in_chat",
-      ) ?? null,
+    decisions: mutationAllowed ? getDisplayedApprovalDecisions(pendingApproval) : [],
+    grantOptions: pending?.approval.options ?? [],
     busyDecision,
-    error,
+    error: mutationAllowed ? error : CONVERSATION_RECOVERY_REASON,
     resolve,
   };
-}
-
-function buildPendingApprovalState(input: {
-  lifecycleProjection: LifecycleProjection | null;
-}): PendingApprovalState | null {
-  return buildLifecycleApprovalState(input.lifecycleProjection);
 }
 
 function buildLifecycleApprovalState(
   projection: LifecycleProjection | null,
 ): PendingApprovalState | null {
   const approval = projection?.pendingApproval;
-  if (!projection || !approval || approval.decision) {
+  if (!projection || projection.terminal || !approval || approval.decision) {
     return null;
   }
+  const presentation = projectApprovalPresentation(approval);
   return {
-    source: "lifecycle",
+    attempt: projection.runtimeAttempt,
     approval,
     turnId: projection.turnId,
     request: {
@@ -123,9 +125,11 @@ function buildLifecycleApprovalState(
       category: RiskyActionCategorySchema.catch("shell_command").parse(
         approval.metadata?.category,
       ),
-      title: approval.question,
+      title: presentation.title ?? approval.question,
       reason: approval.question,
-      actionFingerprint: `${projection.turnId}:${approval.approvalId}`,
+      command: presentation.command,
+      ...(presentation.available ? { cwd: presentation.cwd } : {}),
+      actionFingerprint: `${projection.turnId}:${projection.runtimeAttempt?.runAttemptId ?? ""}:${approval.approvalId}:${approval.itemId}`,
       availableDecisions: getCanonicalApprovalDecisions(approval),
       createdAt: approval.requestedAt,
     },
@@ -150,84 +154,33 @@ function getCanonicalApprovalDecisions(
   return decisions;
 }
 
-function useApprovalLifecycle(
-  projected: ApprovalRequest | null,
-  sessionId: string,
-  setResolvedRequestId: Dispatch<SetStateAction<string | null>>,
-  setError: Dispatch<SetStateAction<string | null>>,
-) {
-  const approvalIdentity = projected
-    ? `${sessionId}:${projected.turnId}:${projected.requestId}`
-    : null;
-  useEffect(() => {
-    setError(null);
-  }, [approvalIdentity, setError]);
-  useEffect(() => {
-    if (!projected) {
-      setResolvedRequestId(null);
-    }
-  }, [projected, setResolvedRequestId]);
-}
-
-interface ResolveDecisionInput {
-  readonly decision: ApprovalDecisionKind;
-  readonly lifecycleClient: Pick<PlatformClient, "submitLifecycleApproval">;
-  readonly pendingApprovalState: PendingApprovalState | null;
-  readonly submittingRef: MutableRefObject<boolean>;
-  readonly setBusyDecision: Dispatch<
-    SetStateAction<ApprovalDecisionKind | null>
-  >;
-  readonly setError: Dispatch<SetStateAction<string | null>>;
-  readonly setResolvedRequestId: Dispatch<SetStateAction<string | null>>;
-  readonly resolvedApprovalIdentity: string | null;
-}
-
-async function resolveDecision(input: ResolveDecisionInput): Promise<void> {
-  if (input.submittingRef.current || !input.pendingApprovalState) {
-    return;
-  }
-  input.submittingRef.current = true;
-  input.setBusyDecision(input.decision);
-  input.setError(null);
-  try {
-    if (input.pendingApprovalState.source === "lifecycle") {
-      const grantScope = mapApprovalGrantScope(input.decision);
-      await input.lifecycleClient.submitLifecycleApproval({
-        turnId: input.pendingApprovalState.turnId,
-        approvalId: ApprovalIdSchema.parse(
-          input.pendingApprovalState.approval.approvalId,
-        ),
-        decision: mapApprovalDecision(input.decision),
-        ...(grantScope ? { grantScope } : {}),
-        decidedBy: null,
-        reason: null,
-      });
-    }
-    if (input.resolvedApprovalIdentity) {
-      input.setResolvedRequestId(input.resolvedApprovalIdentity);
-    }
-  } catch (error) {
-    input.setError(
-      error instanceof Error
-        ? error.message
-        : "Failed to resolve approval request.",
-    );
-  } finally {
-    input.submittingRef.current = false;
-    input.setBusyDecision(null);
-  }
-}
-
-function mapApprovalGrantScope(
+async function submitDecision(
+  client: Pick<PlatformClient, "submitLifecycleApproval">,
+  { approval, turnId, attempt }: PendingApprovalState,
   decision: ApprovalDecisionKind,
-): "once" | "matching_in_chat" | undefined {
-  switch (decision) {
-    case "allow_once":
-      return "once";
-    case "allow_persistent_rule":
-      return "matching_in_chat";
-    default:
-      return undefined;
+  scope?: SubmitLifecycleApprovalRequest["grantScope"],
+): Promise<void> {
+  const grantScope = decision === "allow_once" ? "once"
+    : decision === "allow_persistent_rule" ? scope : undefined;
+  if (decision === "allow_persistent_rule" && (!grantScope || grantScope === "once" ||
+      !approval.options.some(option => option.id === `allow_${grantScope}`))) {
+    throw new Error("This request no longer offers the selected permission.");
+  }
+  const status = mapApprovalDecision(decision);
+  const receipt = await client.submitLifecycleApproval({
+    turnId,
+    approvalId: ApprovalIdSchema.parse(approval.approvalId),
+    decision: status,
+    ...(grantScope ? { grantScope } : {}),
+    decidedBy: null,
+    reason: null,
+  });
+  if (receipt.type !== "approval.decided" || receipt.turnId !== turnId ||
+      (attempt && (receipt.threadId !== attempt.threadId || receipt.runAttemptId !== attempt.runAttemptId)) ||
+      receipt.approvalId !== approval.approvalId || receipt.itemId !== approval.itemId ||
+      receipt.payload.status !== status ||
+      receipt.payload.grantScope !== (grantScope === "once" ? undefined : grantScope)) {
+    throw new Error("Could not confirm this decision. Check the pending request and retry.");
   }
 }
 

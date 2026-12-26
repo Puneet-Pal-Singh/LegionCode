@@ -1,26 +1,43 @@
-import { LocalHarnessControlPlane, type LocalHarnessControlPlanePort } from "./local/harness-control-plane.js";
+import { localSkillPackages } from "./local-skill-packages.js";
+import { localSkillPreferences } from "./local-skill-preferences.js";
+import { readLocalThreadUserHistory, type LocalThreadUserHistoryInput, type LocalThreadUserHistoryPage } from "./local-thread-user-history.js";
+import { platformFingerprint } from "./local-platform-fingerprint.js";
+import { LocalThreadInputRepository, type LocalQueuedInputStart } from "./thread-inputs/LocalThreadInputRepository.js";
+import { ThreadInputConflictError } from "./thread-inputs/errors.js";
+import type { ThreadInputRepository } from "./thread-inputs/types.js";
+import { LocalWorkspaceProjectRecords } from "./local-workspace-projects.js";
+import { LocalWorkspaceGrantRecords } from "./local-workspace-grants.js";
+import { GIT_IDENTITY_CHANGED, isLegacyGitMismatch, parseStoredGrant, type LocalFilesystemWorkspaceIdentity, type StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
+export type { LocalFilesystemWorkspaceIdentity, StoredLocalWorkspaceGrant } from "./local-workspace-grant.js";
+import { readLocalPlatformThreadActivity, type LocalThreadRuntimeScope, type LocalThreadRuntimeSummary } from "./local-thread-runtime-summary.js";
+import { LocalThreadReads } from "./local-thread-reads.js";
+import { hasLocalApprovalGrant, type LocalApprovalGrantQuery } from "./local-approval-grants.js";
+import { readLocalOwnedThread } from "./local-thread-ownership.js";
+import { LocalHarnessControlPlane, LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "./local/harness-control-plane.js";
 import { LocalHarnessObservationCommitPort } from "./local/harness-observation-port.js";
 import type { StoredHarnessSelection } from "./local/harness-bindings.js";
 import { initializeLocalHarnessBindings, validateLocalHarnessBindings, HarnessPersistenceError, LocalHarnessBindingRepository, type HarnessBindingRepository } from "./local/harness-bindings.js";
 import Database from "better-sqlite3";
-import { LocalTurnAdmissions } from "./local-turn-admissions.js";
+import { LocalProviderPreferencesRecords } from "./local-provider-preferences.js";
+import { LOCAL_FOLDER_PROFILE_MARKER, LOCAL_FOLDER_PROFILE_VERSION, LocalTurnAdmissions, type LocalFolderAnchor } from "./local-turn-admissions.js";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import {
+  EVENT_SCHEMA_VERSION,
   EventCursorSchema,
   EventScopeSchema,
-  LocalWorkspaceGrantPathSchema,
-  LocalWorkspaceGrantSchema,
   PlatformEventSchema,
   ProviderIdSchema,
   type EventCursor,
   type EventId,
   type PlatformEvent,
-  type LocalWorkspaceGrant,
   type ProviderId,
+  type TurnId,
   type UserId,
+  type WorkspaceId,
+  type LocalWorkspaceProject,
 } from "@repo/platform-protocol";
 import {
   LifecycleEventSchema,
@@ -29,6 +46,9 @@ import {
 import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "./errors.js";
 import { createStableEventFingerprint } from "./fingerprint.js";
+import { withLiveLifecycleReads } from "./live-lifecycle-store.js";
+import { LifecycleReplayPage } from "./lifecycle-replay-page.js";
+import { createLocalTurnArtifactStore, validateLocalTurnArtifacts } from "./local-turn-artifacts.js";
 import type {
   AppendEventInput,
   EventStore,
@@ -44,7 +64,11 @@ import type {
 } from "./lifecycle-types.js";
 
 const DATABASE_NAME = "local-events.sqlite";
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
+export type { LocalFolderAnchor } from "./local-turn-admissions.js";
+function supportedSchemaVersion(value: string | undefined): boolean {
+  return value === "1" || value === String(SCHEMA_VERSION) || value === LOCAL_FOLDER_PROFILE_VERSION;
+}
 const MAX_REPLAY_LIMIT = 1_000;
 const PROVIDER_SELECTION_METADATA_KEY = "provider_selection_v1";
 const ProviderSelectionSchema = z.object({
@@ -57,18 +81,6 @@ const LegacyPlatformFileSchema = z.object({
   version: z.literal(1),
   events: z.array(z.unknown()),
 }).strict();
-const StoredGrantSchema = z.object({
-  version: z.literal(1),
-  path: LocalWorkspaceGrantPathSchema,
-  grant: LocalWorkspaceGrantSchema,
-}).strict();
-
-export type StoredLocalWorkspaceGrant = {
-  readonly version: 1;
-  readonly path: string;
-  readonly grant: LocalWorkspaceGrant;
-};
-
 export interface LocalPersistenceOptions {
   readonly storageDirectory: string;
   readonly clock?: EventStoreClock;
@@ -101,23 +113,53 @@ type EventRow = {
  * before the local App Server can announce readiness.
  */
 export class LocalPersistence {
-  readonly events: EventStore & { listAll(): Promise<readonly PlatformEvent[]> };
+  readonly events: EventStore & { listAll(threadId?: PlatformEvent["threadId"]): Promise<readonly PlatformEvent[]> };
   readonly lifecycleEvents: LifecycleEventStore;
+  private readonly appendHarnessLifecycle: (event: LifecycleEvent) => LifecycleEvent;
+  readonly threadInputs: ThreadInputRepository & {
+    admitSideChat(...args: Parameters<LocalThreadInputRepository["admitSideChat"]>): Promise<ReturnType<LocalThreadInputRepository["admitSideChat"]>>;
+    reserveQueuedStart(input: LocalQueuedInputStart): Promise<ReturnType<LocalThreadInputRepository["reserveQueuedStart"]>>;
+    readForMedia: LocalThreadInputRepository["readForMedia"];
+    listAcceptedForTurn: LocalThreadInputRepository["listAcceptedForTurn"];
+  };
   readonly environmentId: string;
   readonly harnessBindings: HarnessBindingRepository;
+  readonly readAttachmentRetirement: LocalHarnessBindingRepository["readAttachmentRetirement"];
   readonly retireHarnessAttachment: (input: Parameters<LocalHarnessBindingRepository["retireHarnessAttachment"]>[0]) => Promise<void>;
+  readonly readThreadUserHistory: (input: LocalThreadUserHistoryInput) => Promise<LocalThreadUserHistoryPage>;
+  readonly turnArtifacts: ReturnType<typeof createLocalTurnArtifactStore>;
   readonly turnAdmissions: {
-    admit(candidate: TurnAdmission): Promise<{ admission: TurnAdmission; newlyAdmitted: boolean }>;
+    admit(candidate: TurnAdmission, credentialAcquisition?: Parameters<LocalTurnAdmissions["admit"]>[1], folderAnchor?: LocalFolderAnchor): Promise<{ admission: TurnAdmission; newlyAdmitted: boolean }>;
+    readFolderAnchor(turnId: TurnAdmission["turn"]["id"]): Promise<LocalFolderAnchor | null>;
+    hasFolderClosure(turnId: TurnAdmission["turn"]["id"]): Promise<boolean>;
+    recordFolderClosure(...args: Parameters<LocalTurnAdmissions["recordFolderClosure"]>): Promise<void>;
+    readCredentialAcquisition: (...args: Parameters<LocalTurnAdmissions["readCredentialAcquisition"]>) => Promise<Awaited<ReturnType<LocalTurnAdmissions["readCredentialAcquisition"]>>>;
+    matchesCredentialAcquisition: (...args: Parameters<LocalTurnAdmissions["matchesCredentialAcquisition"]>) => Promise<Awaited<ReturnType<LocalTurnAdmissions["matchesCredentialAcquisition"]>>>;
     findByRequest(threadId: string, clientRequestId: string): Promise<TurnAdmission | null>;
     getByTurn(turnId: string): Promise<TurnAdmission | null>;
-    listByThread(input: { threadId: string; afterCursor: EventCursor | null; limit: number }): Promise<{
+    hasMatchingInChatGrant(scope: LocalApprovalGrantQuery): Promise<boolean>;
+    readThreadSummary(scope: LocalThreadRuntimeScope): Promise<LocalThreadRuntimeSummary | null>;
+    readThreadActivity(scope: LocalThreadRuntimeScope): Promise<ReturnType<LocalTurnAdmissions["readThreadActivity"]>>;
+    listForRecovery(input: { afterCursor: EventCursor | null; limit: number }): Promise<{
       admissions: readonly TurnAdmission[]; nextCursor: EventCursor | null;
+    }>;
+    listByThread(input: { threadId: string; afterCursor: EventCursor | null; limit: number; latest?: boolean; maxBytes?: number }): Promise<{
+      admissions: readonly TurnAdmission[]; nextCursor: EventCursor | null; hasEarlier?: boolean;
     }>;
   };
   readonly workspaceGrants: {
-    read(): Promise<StoredLocalWorkspaceGrant | null>;
-    write(value: StoredLocalWorkspaceGrant): Promise<void>;
-    clear(): Promise<void>;
+    readonly gitIdentityChangedReason: string;
+    isLegacyGitMismatch(value: StoredLocalWorkspaceGrant): boolean;
+    read(workspaceId?: WorkspaceId): Promise<StoredLocalWorkspaceGrant | null>;
+    list(): Promise<readonly StoredLocalWorkspaceGrant[]>;
+    write(value: StoredLocalWorkspaceGrant, select?: boolean, remounted?: Extract<StoredLocalWorkspaceGrant, { version: 2 | 3 }>): Promise<void>;
+    select(workspaceId: WorkspaceId): Promise<void>;
+    clear(workspaceId?: WorkspaceId): Promise<void>;
+    listProjects(): Promise<LocalWorkspaceProject[]>;
+    findKnownWorkspaceId(identity: string | LocalFilesystemWorkspaceIdentity): Promise<WorkspaceId | null>;
+    rememberValidatedCurrent(value: Extract<StoredLocalWorkspaceGrant, { version: 2 | 3 }>): Promise<void>;
+    rememberUnlinked(workspaceIds: readonly WorkspaceId[]): Promise<void>;
+    hideProject(workspaceId: WorkspaceId): Promise<void>;
   };
   readonly providerSelection: {
     read(): Promise<{ readonly providerId: ProviderId; readonly modelId: string } | null>;
@@ -125,12 +167,36 @@ export class LocalPersistence {
     clear(): Promise<void>;
   };
 
+  /** Validate the review target in the same SQLite write transaction as the metadata append. */
+  appendThreadActivityReview(scope: LocalThreadRuntimeScope, terminalTurnId: TurnId, settled: boolean): boolean {
+    return this.guardStorage(() => this.database.transaction(() => {
+      const admissions = this.admissions;
+      if (!admissions) throw new LocalPersistenceError("unavailable", "Local activity reviews are unavailable");
+      const thread = readLocalOwnedThread(this.database, scope, false);
+      const activity = admissions.readThreadActivity(scope)?.activity ?? readLocalPlatformThreadActivity(this.database, scope);
+      if (thread.status === "archived" || !activity || !("outcome" in activity) || activity.turnId !== terminalTurnId) return false;
+      this.appendPlatformWithin({
+        threadId: thread.id,
+        workspaceId: thread.workspaceId,
+        runId: null,
+        scopeType: "thread",
+        scopeId: thread.id,
+        type: "thread.activity_review.updated",
+        payload: { terminalTurnId, settledAt: settled ? this.clock.now() : null },
+        idempotencyKey: `thread-activity-review:${thread.id}:${randomUUID()}`,
+        producer: { kind: "control_plane", id: "local-app-server" },
+        schemaVersion: EVENT_SCHEMA_VERSION,
+      });
+      return true;
+    }).immediate());
+  }
+
   createHarnessControlPlane(userId: UserId): LocalHarnessControlPlanePort {
     return new LocalHarnessControlPlane(this.database, { environmentId: this.environmentId, userId });
   }
 
   createHarnessObservationCommitPort(selection:StoredHarnessSelection) {
-    const port=new LocalHarnessObservationCommitPort(this.database,event=>this.appendLifecycleWithin(event),selection);
+    const port=new LocalHarnessObservationCommitPort(this.database,this.appendHarnessLifecycle,selection);
     return {
       recover:(session:Parameters<typeof port.recover>[0])=>this.guardHarnessStorage(()=>port.recover(session)),
       claimReply:(origin:Parameters<typeof port.claimReply>[0])=>this.guardHarnessStorage(()=>port.claimReply(origin)),
@@ -138,13 +204,27 @@ export class LocalPersistence {
       commit:(input:Parameters<typeof port.commit>[0])=>this.guardHarnessStorage(()=>port.commit(input)),
     };
   }
+  readonly skillPackages: ReturnType<typeof localSkillPackages>;
+  readonly skillPreferences: ReturnType<typeof localSkillPreferences>;
+  readonly providerPreferences: {
+    read(workspaceId: WorkspaceId): Promise<unknown | null>;
+    write(workspaceId: WorkspaceId, preferences: unknown): Promise<void>;
+    readProfileVisibility(): Promise<Record<string, string[]>>;
+    writeProfileVisibility(visibleModelIds: Record<string, string[]>): Promise<void>;
+  };
 
   private readonly database!: Database.Database;
+  private lifecycleReplayStatement?: Database.Statement;
+  private lifecycleKeyStatement?: Database.Statement;
+  private lifecycleTailStatement?: Database.Statement;
+  private insertEventStatement?: Database.Statement;
   private readonly storageDirectory: string;
   private readonly clock: EventStoreClock;
   private readonly idGenerator: EventStoreIdGenerator;
   private closed = false;
   private admissions?: LocalTurnAdmissions;
+  private readonly threadReads: LocalThreadReads;
+  private inputQueue?: LocalThreadInputRepository;
 
   constructor(options: LocalPersistenceOptions) {
     if (!isAbsolute(options.storageDirectory) || options.storageDirectory.includes("\0")) {
@@ -161,8 +241,9 @@ export class LocalPersistence {
       this.database = new Database(databasePath, { timeout: 0 });
       if (!existed) chmodSync(databasePath, 0o600);
       this.assertArchiveMarkerInOpenDatabase();
+      let validatedRevision: string | undefined;
       if (existed) {
-        this.validateExistingDatabaseBeforeMutation();
+        validatedRevision = this.validateExistingDatabaseBeforeMutation();
         const hasMetadata = this.database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='metadata'").get();
         if (hasMetadata) {
           validateLocalHarnessBindings(this.database);
@@ -172,8 +253,18 @@ export class LocalPersistence {
       this.configureAndAcquireExclusiveLock();
       this.createSchemaIfNew();
       this.migrateOrValidate();
-      this.validateDatabase();
-      const admissions = new LocalTurnAdmissions(this.database, (input) => this.appendPlatformWithin(input));
+      // Preflight already verified every row. Only reuse it on this connection
+      // after exclusive lock acquisition, with no intervening writes or migration.
+      if (validatedRevision === undefined || validatedRevision !== this.databaseRevision()) {
+        this.checkIntegrity();
+        this.validateDatabase();
+      }
+      this.turnArtifacts = createLocalTurnArtifactStore(this.database, (operation) => this.guardStorage(operation));
+      const admissions = new LocalTurnAdmissions(this.database, (input) => this.appendPlatformWithin(input),
+        (admission) => this.inputQueue?.onAdmissionWithin(admission),
+        (admission) => new LocalHarnessControlPlane(this.database, { environmentId: this.environmentId, userId: admission.run.userId })
+          .assertNativeAdmissionWithin({ workspaceId: admission.run.workspaceId, environmentId: this.environmentId,
+            threadId: admission.run.threadId, sessionId: admission.run.threadId }, admission.run.harnessSelection));
       this.environmentId = this.database.transaction(() => {
         admissions.initialize();
         initializeLocalHarnessBindings(this.database);
@@ -184,10 +275,39 @@ export class LocalPersistence {
         return environmentId;
       }).immediate();
       this.admissions = admissions;
+      this.threadReads = new LocalThreadReads(this.database, admissions);
+      const inputs = new LocalThreadInputRepository(this.database, admissions, (input) => this.appendPlatformWithin(input));
+      inputs.initialize();
+      this.inputQueue = inputs;
+      this.readThreadUserHistory = async (input) => this.guardStorage(() => readLocalThreadUserHistory(this.database, admissions, inputs, input));
+      this.threadInputs = {
+        admitSideChat: (...args) => this.guardThreadInputStorage(() => inputs.admitSideChat(...args)),
+        enqueue: (input) => this.guardThreadInputStorage(() => inputs.enqueue(input)),
+        list: (input) => this.guardThreadInputStorage(() => inputs.list(input)),
+        getById: (input) => this.guardThreadInputStorage(() => inputs.getById(input)),
+        update: (input) => this.guardThreadInputStorage(() => inputs.update(input)),
+        claimForSteering: (input) => this.guardThreadInputStorage(() => inputs.claimForSteering(input)),
+        remove: (input) => this.guardThreadInputStorage(() => inputs.remove(input)),
+        setPaused: (input) => this.guardThreadInputStorage(() => inputs.setPaused(input)),
+        recordReceipt: (input) => this.guardThreadInputStorage(() => inputs.recordReceipt(input)),
+        reserveQueuedStart: (input) => this.guardThreadInputStorage(() => inputs.reserveQueuedStart(input)),
+        readForMedia: (input) => this.guardThreadInputStorage(() => inputs.readForMedia(input)),
+        listAcceptedForTurn: (input) => this.guardThreadInputStorage(() => inputs.listAcceptedForTurn(input)),
+      };
       this.turnAdmissions = {
-        admit: async (candidate) => this.guardStorage(() => admissions.admit(candidate)),
+        admit: async (candidate, credentialAcquisition, folderAnchor) => this.guardStorage(() => admissions.admit(candidate, credentialAcquisition, folderAnchor)),
+        readFolderAnchor: async (turnId) => this.guardStorage(() => admissions.readFolderAnchor(turnId)),
+        hasFolderClosure: async (turnId) => this.guardStorage(() => admissions.hasFolderClosure(turnId)),
+        recordFolderClosure: async (...args) => this.guardStorage(() => admissions.recordFolderClosure(...args)),
+        readCredentialAcquisition: async (scope) => this.guardStorage(() => admissions.readCredentialAcquisition(scope)),
+        matchesCredentialAcquisition: async (scope, expected) => this.guardStorage(() => admissions.matchesCredentialAcquisition(scope, expected)),
         findByRequest: async (threadId, requestId) => this.guardStorage(() => admissions.findByRequest(threadId, requestId)),
         getByTurn: async (turnId) => this.guardStorage(() => admissions.getByTurn(turnId)),
+        hasMatchingInChatGrant: async (scope) => this.guardStorage(() =>
+          this.database.transaction(() => hasLocalApprovalGrant(this.database, scope))()),
+        readThreadSummary: async (scope) => this.guardStorage(() => this.threadReads.summary(scope)),
+        readThreadActivity: async (scope) => this.guardStorage(() => this.threadReads.activity(scope)),
+        listForRecovery: async (input) => this.guardStorage(() => admissions.listForRecovery(input)),
         listByThread: async (input) => this.guardStorage(() => admissions.listByThread(input)),
       };
       this.archiveLegacyFilesAfterCommit();
@@ -196,9 +316,29 @@ export class LocalPersistence {
       throw sanitizeOpenError(error);
     }
 
-    const harnessBindings = new LocalHarnessBindingRepository(this.database, (event) => this.appendLifecycleWithin(event), this.admissions);
+    const live = withLiveLifecycleReads({
+      append: async (event) => this.appendLifecycle(event),
+      appendBatch: async (events) => this.appendLifecycleBatch(events),
+      replay: async (input) => this.replayLifecycle(input),
+    });
+    this.lifecycleEvents = live;
+    this.appendHarnessLifecycle = event => {
+      const saved = this.appendLifecycleWithin(event);
+      // Harness observations own their synchronous SQLite transaction.
+      // Resume readers only after it unwinds. A rollback can at most
+      // trigger an empty read, never publish an uncommitted event.
+      queueMicrotask(() => live.invalidate(saved));
+      return saved;
+    };
+    const harnessBindings = new LocalHarnessBindingRepository(this.database, this.appendHarnessLifecycle, this.admissions);
+    this.readAttachmentRetirement = (scope) => this.guardHarnessStorage(() => harnessBindings.readAttachmentRetirement(scope));
     this.retireHarnessAttachment = (input) => this.guardHarnessStorage(() => harnessBindings.retireHarnessAttachment(input));
     this.harnessBindings = {
+      reserveOpening:(input)=>this.guardHarnessStorage(()=>harnessBindings.reserveOpening(input)),
+      beginOpeningDispatch:(input)=>this.guardHarnessStorage(()=>harnessBindings.beginOpeningDispatch(input)),
+      cancelReservedOpening:(input)=>this.guardHarnessStorage(()=>harnessBindings.cancelReservedOpening(input)),
+      acknowledgeOpening:(input)=>this.guardHarnessStorage(()=>harnessBindings.acknowledgeOpening(input)),
+      readOpening:(scope)=>this.guardHarnessStorage(()=>harnessBindings.readOpening(scope)),
       freezeAndClaim: (input) => this.guardHarnessStorage(() => harnessBindings.freezeAndClaim(input)),
       markRecoveryRequired: (input) => this.guardHarnessStorage(() => harnessBindings.markRecoveryRequired(input)),
       freeze: (selection, events) => this.guardHarnessStorage(() => harnessBindings.freeze(selection, events)),
@@ -211,22 +351,53 @@ export class LocalPersistence {
       append: async (input) => this.appendPlatform(input),
       appendBatch: async (inputs) => this.appendPlatformBatch(inputs),
       replay: async (input) => this.replayPlatform(input),
-      listAll: async () => this.listAllPlatform(),
-    };
-    this.lifecycleEvents = {
-      append: async (event) => this.appendLifecycle(event),
-      appendBatch: async (events) => this.appendLifecycleBatch(events),
-      replay: async (input) => this.replayLifecycle(input),
+      listAll: async (threadId) => this.listAllPlatform(threadId),
     };
     this.workspaceGrants = {
-      read: async () => this.readWorkspaceGrant(),
-      write: async (value) => this.writeWorkspaceGrant(value),
-      clear: async () => this.clearWorkspaceGrant(),
+      gitIdentityChangedReason: GIT_IDENTITY_CHANGED,
+      isLegacyGitMismatch,
+      read: async (workspaceId) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).read(workspaceId)),
+      list: async () => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).list()),
+      write: async (value, select, remounted) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).write(value, select, remounted)),
+      select: async (workspaceId) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).select(workspaceId)),
+      clear: async (workspaceId) => this.guardStorage(() => new LocalWorkspaceGrantRecords(this.database).clear(workspaceId)),
+      listProjects: async () => this.guardStorage(() => new LocalWorkspaceProjectRecords(this.database).list()),
+      findKnownWorkspaceId: async (identity) => this.guardStorage(() => new LocalWorkspaceProjectRecords(this.database).findWorkspaceId(identity)),
+      rememberValidatedCurrent: async (value) => this.guardStorage(() => this.database.transaction(() => {
+        const current = new LocalWorkspaceGrantRecords(this.database).read(value.grant.workspaceId);
+        const sameIdentity = current?.version === 2 && value.version === 2
+          ? current.gitMetadataIdentity === value.gitMetadataIdentity
+          : current?.version === 3 && value.version === 3 &&
+            current.filesystemIdentity.device === value.filesystemIdentity.device && current.filesystemIdentity.inode === value.filesystemIdentity.inode &&
+            current.filesystemIdentity.birthtimeNs === value.filesystemIdentity.birthtimeNs;
+        if (!current || !sameIdentity || current.grant.readiness !== "ready" || current.path !== value.path ||
+            current.grant.grantedAt !== value.grant.grantedAt)
+          throw new Error("Workspace grant changed before project association was retained");
+        new LocalWorkspaceProjectRecords(this.database).rememberValidated(value.grant,
+          value.version === 2 ? value.gitMetadataIdentity : value.filesystemIdentity);
+      }).immediate()),
+      rememberUnlinked: async (workspaceIds) => this.guardStorage(() => this.database.transaction(() => {
+        new LocalWorkspaceProjectRecords(this.database).rememberUnlinked(workspaceIds);
+      }).immediate()),
+      hideProject: async (workspaceId) => this.guardStorage(() => this.database.transaction(() => {
+        if (new LocalWorkspaceGrantRecords(this.database).read(workspaceId))
+          throw new Error("Revoke workspace access before hiding its project");
+        new LocalWorkspaceProjectRecords(this.database).hide(workspaceId);
+      }).immediate()),
     };
     this.providerSelection = {
       read: async () => this.readProviderSelection(),
       write: async (value) => this.writeProviderSelection(value),
       clear: async () => this.clearProviderSelection(),
+    };
+    this.skillPackages = localSkillPackages(this.database, operation => this.guardStorage(operation));
+    this.skillPreferences = localSkillPreferences(this.database, operation => this.guardStorage(operation));
+    const providerPreferences = new LocalProviderPreferencesRecords(this.database);
+    this.providerPreferences = {
+      read: async (workspaceId) => this.guardStorage(() => providerPreferences.read(workspaceId)),
+      write: async (workspaceId, preferences) => this.guardStorage(() => providerPreferences.write(workspaceId, preferences)),
+      readProfileVisibility: async () => this.guardStorage(() => providerPreferences.readProfileVisibility()),
+      writeProfileVisibility: async (visibleModelIds) => this.guardStorage(() => providerPreferences.writeProfileVisibility(visibleModelIds)),
     };
   }
 
@@ -242,6 +413,9 @@ export class LocalPersistence {
     if (String(journalMode).toLowerCase() !== "wal") {
       throw corruptStore("SQLite WAL mode could not be enabled");
     }
+    // Reclaim oversized WAL files on reuse after a checkpoint without
+    // forcing checkpoints during active writes.
+    this.database.pragma("journal_size_limit = 4194304");
     this.database.pragma("synchronous = FULL");
     const synchronous = this.database.pragma("synchronous", { simple: true });
     if (synchronous !== 2) throw corruptStore("SQLite FULL durability is unavailable");
@@ -272,7 +446,7 @@ export class LocalPersistence {
         throw new LocalPersistenceError("corrupt", "Local database schema is incomplete");
       }
       const schemaVersion = this.database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get() as { value: string } | undefined;
-      if (schemaVersion && schemaVersion.value !== String(SCHEMA_VERSION)) {
+      if (schemaVersion && !supportedSchemaVersion(schemaVersion.value)) {
         throw new LocalPersistenceError("corrupt", "Local database schema version is unsupported");
       }
       const marker = this.database.prepare("SELECT value FROM metadata WHERE key = 'legacy_migration_complete'").get() as { value: string } | undefined;
@@ -314,12 +488,13 @@ export class LocalPersistence {
 
   private migrateOrValidate(): void {
     const version = this.database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get() as { value: string } | undefined;
-    if (version && version.value !== String(SCHEMA_VERSION)) {
+    if (version && !supportedSchemaVersion(version.value)) {
       throw corruptStore("Local database schema version is unsupported");
     }
     const marker = this.database.prepare("SELECT value FROM metadata WHERE key = 'legacy_migration_complete'").get() as { value: string } | undefined;
     if (marker) {
       if (marker.value !== "1") throw corruptStore("Local migration marker is invalid");
+      this.migrateRetainedWorkspaceGrants();
       return;
     }
     if (this.hasArchivedMigrationEvidence()) {
@@ -339,8 +514,9 @@ export class LocalPersistence {
           .run(JSON.stringify(storedGrant));
       }
       this.database.prepare("INSERT INTO metadata(key, value) VALUES ('schema_version', ?)")
-        .run(String(SCHEMA_VERSION));
+        .run("1");
       this.database.prepare("INSERT INTO metadata(key, value) VALUES ('legacy_migration_complete', '1')").run();
+      this.migrateRetainedWorkspaceGrants();
     }).exclusive();
   }
 
@@ -443,35 +619,45 @@ export class LocalPersistence {
   }
 
   private appendLifecycleBatch(events: readonly LifecycleEvent[]): readonly LifecycleEvent[] {
-    return this.guardStorage(() => this.database.transaction(() => events.map((event) => this.appendLifecycleWithin(event))).immediate());
+    return this.guardStorage(() => this.database.transaction(() => {
+      // A write transaction owns the stream until commit. Only an actual
+      // insert can move its tail; an idempotent retry may return an older row.
+      const tails = new Map<string, LifecycleEvent>();
+      return events.map((event) => this.appendLifecycleWithin(event, tails));
+    }).immediate());
   }
 
-  private appendLifecycleWithin(input: LifecycleEvent): LifecycleEvent {
+  private appendLifecycleWithin(input: LifecycleEvent, tails?: Map<string, LifecycleEvent>): LifecycleEvent {
     const event = parseLifecycleEvent(input);
     this.admissions?.assertLifecycleIdentity(event);
     const fingerprint = createStableEventFingerprint(event);
-    const existing = this.database.prepare(`
-      SELECT event_json, fingerprint, family, stream_id, sequence, idempotency_key
+    this.lifecycleKeyStatement ??= this.database.prepare(`
+      SELECT event_json, fingerprint
       FROM events WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND idempotency_key = ?
-    `).get(event.turnId, event.idempotencyKey) as EventRow | undefined;
+    `);
+    const existing = this.lifecycleKeyStatement.get(event.turnId, event.idempotencyKey) as Pick<EventRow, "event_json" | "fingerprint"> | undefined;
     if (existing) {
       if (existing.fingerprint !== fingerprint) {
         throw new EventStoreError("idempotency_conflict", "Lifecycle idempotency key was already used for a different event");
       }
       return parseStoredLifecycleEvent(existing.event_json);
     }
-    const stream = this.database.prepare(`
+    const inserted = tails?.get(event.turnId);
+    this.lifecycleTailStatement ??= this.database.prepare(`
       SELECT thread_id, sequence, event_json FROM events
       WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ?
       ORDER BY sequence DESC LIMIT 1
-    `).get(event.turnId) as { thread_id: string; sequence: number; event_json: string } | undefined;
-    if (stream && stream.thread_id !== event.threadId) {
+    `);
+    const stored = inserted ? undefined : this.lifecycleTailStatement.get(event.turnId) as
+      { thread_id: string; sequence: number; event_json: string } | undefined;
+    if ((inserted && inserted.threadId !== event.threadId) || (stored && stored.thread_id !== event.threadId)) {
       throw new EventStoreError("corrupt_event_stream", "Lifecycle turn identity changed thread");
     }
-    if (stream && isTerminal(parseStoredLifecycleEvent(stream.event_json))) {
+    const previous = inserted ?? (stored && parseStoredLifecycleEvent(stored.event_json));
+    if (previous && isTerminal(previous)) {
       throw new EventStoreError("terminal_stream", "Turn already has terminal lifecycle evidence");
     }
-    const expected = (stream?.sequence ?? 0) + 1;
+    const expected = (inserted?.sequence ?? stored?.sequence ?? 0) + 1;
     if (event.sequence !== expected) {
       throw new EventStoreError("sequence_gap", `Lifecycle sequence must be ${expected}, received ${event.sequence}`);
     }
@@ -481,6 +667,8 @@ export class LocalPersistence {
       sequence: event.sequence, cursor: null, idempotencyKey: event.idempotencyKey,
       fingerprint, event,
     });
+    this.inputQueue?.projectLifecycleWithin(event);
+    tails?.set(event.turnId, event);
     return event;
   }
 
@@ -498,10 +686,14 @@ export class LocalPersistence {
     event: PlatformEvent | LifecycleEvent;
   }): void {
     try {
-      this.database.prepare(`
+      this.insertEventStatement ??= this.database.prepare(`
         INSERT INTO events(family, event_id, thread_id, turn_id, stream_type, stream_id, sequence, cursor, idempotency_key, fingerprint, event_json)
         VALUES (@family, @eventId, @threadId, @turnId, @streamType, @streamId, @sequence, @cursor, @idempotencyKey, @fingerprint, @eventJson)
-      `).run({ ...input, eventJson: JSON.stringify(input.event) });
+      `);
+      this.insertEventStatement.run({ ...input, eventJson: JSON.stringify(input.event) });
+      // Migration may insert events before the read cache exists. A rollback
+      // only costs a cache miss, as transactional reads always bypass it.
+      this.threadReads?.invalidate(input.threadId);
     } catch (error) {
       const code = error instanceof Error && "code" in error ? String(error.code) : "";
       if (code.startsWith("SQLITE_CONSTRAINT")) {
@@ -553,47 +745,63 @@ export class LocalPersistence {
       throw new EventStoreError("cursor_not_found", "Invalid lifecycle replay sequence");
     }
     const after = input.afterSequence ?? 0;
-    const rows = this.database.prepare(`
+    const page = new LifecycleReplayPage(input);
+    this.lifecycleReplayStatement ??= this.database.prepare(`
       SELECT event_json FROM events WHERE family = 'lifecycle' AND stream_type = 'turn' AND stream_id = ? AND sequence > ?
       ORDER BY sequence LIMIT ?
-    `).all(input.turnId, after, input.limit) as { event_json: string }[];
-    const events = rows.map(({ event_json }) => parseStoredLifecycleEvent(event_json));
-    for (const [index, event] of events.entries()) {
-      if (event.sequence !== after + index + 1) {
-        throw new EventStoreError("corrupt_event_stream", "Lifecycle replay contains a sequence gap");
-      }
+    `);
+    const rows = this.lifecycleReplayStatement.iterate(input.turnId, after, input.limit) as Iterable<{ event_json: string }>;
+    for (const { event_json } of rows) {
+      if (!page.append(parseStoredLifecycleEvent(event_json))) break;
     }
-    return { events, nextSequence: events.at(-1)?.sequence ?? null };
+    return page.result();
   }
 
-  private listAllPlatform(): readonly PlatformEvent[] {
+  private listAllPlatform(threadId?: PlatformEvent["threadId"]): readonly PlatformEvent[] {
     return this.guardStorage(() => {
-      const rows = this.database.prepare("SELECT event_json FROM events WHERE family = 'platform' ORDER BY insertion_order").all() as { event_json: string }[];
+      // A thread spans its metadata stream and multiple run streams. Preserve
+      // insertion order across them without decoding other conversations.
+      const rows = (threadId === undefined
+        ? this.database.prepare("SELECT event_json FROM events WHERE family = 'platform' ORDER BY insertion_order").all()
+        : this.database.prepare("SELECT event_json FROM events WHERE family = 'platform' AND thread_id = ? ORDER BY insertion_order").all(threadId)
+      ) as { event_json: string }[];
       return rows.map(({ event_json }) => parseStoredPlatformEvent(event_json));
     });
   }
 
-  private readWorkspaceGrant(): StoredLocalWorkspaceGrant | null {
-    return this.guardStorage(() => {
+  private migrateRetainedWorkspaceGrants(): void {
+    const version = this.database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get() as { value: string };
+    if (version.value === String(SCHEMA_VERSION) || version.value === LOCAL_FOLDER_PROFILE_VERSION) return;
+    if (version.value !== "1") throw corruptStore("Local database schema version is unsupported");
+    this.database.transaction(() => {
       const row = this.database.prepare("SELECT value_json FROM workspace_grant WHERE id = 1").get() as { value_json: string } | undefined;
-      if (!row) return null;
-      try { return parseStoredGrant(JSON.parse(row.value_json)); }
-      catch { throw corruptStore("Stored workspace grant is invalid"); }
-    });
+      const grant = row ? parseStoredGrant(JSON.parse(row.value_json)) : null;
+      this.database.exec(`ALTER TABLE workspace_grant RENAME TO workspace_grant_v1;
+        CREATE TABLE workspace_grant (workspace_id TEXT PRIMARY KEY NOT NULL, value_json TEXT NOT NULL);`);
+      if (grant && row) {
+        this.database.prepare("INSERT INTO workspace_grant(workspace_id, value_json) VALUES (?, ?)").run(grant.grant.workspaceId, row.value_json);
+        this.database.prepare("INSERT INTO metadata(key, value) VALUES ('selected_workspace_id_v1', ?)").run(grant.grant.workspaceId);
+      }
+      this.ensureAdmissionCredentialColumn();
+      this.database.exec("DROP TABLE workspace_grant_v1");
+      this.database.prepare("UPDATE metadata SET value = ? WHERE key = 'schema_version'").run(String(SCHEMA_VERSION));
+    }).immediate();
   }
 
-  private writeWorkspaceGrant(value: StoredLocalWorkspaceGrant): void {
-    let parsed: StoredLocalWorkspaceGrant;
-    try { parsed = parseStoredGrant(value); }
-    catch { throw corruptStore("Workspace grant is invalid"); }
-    this.guardStorage(() => this.database.transaction(() => {
-      this.database.prepare(`INSERT INTO workspace_grant(id, value_json) VALUES (1, ?)
-        ON CONFLICT(id) DO UPDATE SET value_json = excluded.value_json`).run(JSON.stringify(parsed));
-    }).immediate());
+  private ensureAdmissionCredentialColumn(): void {
+    if (this.validateAdmissionCredentialColumn(false) === false)
+      this.database.exec("ALTER TABLE turn_admissions ADD COLUMN credential_acquisition_json TEXT");
   }
 
-  private clearWorkspaceGrant(): void {
-    this.guardStorage(() => this.database.transaction(() => this.database.prepare("DELETE FROM workspace_grant WHERE id = 1").run()).immediate());
+  /** Undefined means the admission owner has not initialized its table yet. */
+  private validateAdmissionCredentialColumn(required: boolean): boolean | undefined {
+    const table = this.database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'turn_admissions'").get();
+    if (!table) return undefined;
+    const columns = this.database.pragma("table_info(turn_admissions)") as { name: string; type: string; notnull: number; pk: number; dflt_value: unknown }[];
+    const column = columns.find(({ name }) => name === "credential_acquisition_json");
+    if ((!column && required) || (column && (column.type.toUpperCase() !== "TEXT" || column.notnull !== 0 || column.pk !== 0 || column.dflt_value !== null)))
+      throw corruptStore("Private admission credential column is incompatible");
+    return column !== undefined;
   }
 
   private readProviderSelection(): { readonly providerId: ProviderId; readonly modelId: string } | null {
@@ -630,6 +838,15 @@ export class LocalPersistence {
     }).immediate());
   }
 
+  private async guardThreadInputStorage<T>(operation: () => T | Promise<T>): Promise<T> {
+    if (this.closed) throw new LocalPersistenceError("unavailable", "Local input persistence is closed");
+    try { return await operation(); }
+    catch (error) {
+      if (error instanceof ThreadInputConflictError || error instanceof LocalHarnessControlPlaneError || error instanceof EventStoreError || error instanceof LocalPersistenceError) throw error;
+      throw new LocalPersistenceError("unavailable", "Local input persistence could not complete safely");
+    }
+  }
+
   private readEnvironmentId(): string | null {
     const row = this.database.prepare("SELECT value FROM metadata WHERE key='local_environment_id_v1'").get() as { value: string } | undefined;
     if (!row) return null;
@@ -651,26 +868,45 @@ export class LocalPersistence {
     try {
       return operation();
     } catch (error) {
-      if (error instanceof EventStoreError || error instanceof LocalPersistenceError) throw error;
+      if (error instanceof LocalHarnessControlPlaneError || error instanceof EventStoreError || error instanceof LocalPersistenceError) throw error;
       throw new LocalPersistenceError("unavailable", "Local persistence operation failed safely");
     }
   }
 
-  private validateDatabase(): void {
+  private checkIntegrity(): void {
     const result = this.database.pragma("quick_check") as { quick_check: string }[];
     if (result.length !== 1 || result[0]?.quick_check !== "ok") throw corruptStore("Local database integrity check failed");
+  }
+
+  private databaseRevision(): string {
+    // data_version tracks commits by other connections. total_changes covers
+    // our own writes, and schema_version also covers DDL without row changes.
+    const data = this.database.pragma("data_version", { simple: true });
+    const schema = this.database.pragma("schema_version", { simple: true });
+    const writes = this.database.prepare("SELECT total_changes()").pluck().get();
+    return `${data}:${schema}:${writes}`;
+  }
+
+  private validateDatabase(): void {
     const marker = this.database.prepare("SELECT value FROM metadata WHERE key = 'legacy_migration_complete'").get() as { value: string } | undefined;
     const version = this.database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get() as { value: string } | undefined;
-    if (marker?.value !== "1" || version?.value !== String(SCHEMA_VERSION)) throw corruptStore("Local database metadata is invalid");
+    if (marker?.value !== "1" || !supportedSchemaVersion(version?.value)) throw corruptStore("Local database metadata is invalid");
+    const folderMarker = this.database.prepare("SELECT value FROM metadata WHERE key = ?")
+      .get(LOCAL_FOLDER_PROFILE_MARKER) as { value: string } | undefined;
+    if (version?.value === LOCAL_FOLDER_PROFILE_VERSION ? folderMarker?.value !== "1" : folderMarker !== undefined)
+      throw corruptStore("Local database folder migration marker is invalid");
     this.assertRequiredIndexes();
     this.validateProviderSelectionMetadata();
+    new LocalWorkspaceProjectRecords(this.database).list();
+    this.validateAdmissionCredentialColumn(version?.value !== "1");
+    validateLocalTurnArtifacts(this.database);
 
     const rows = this.database.prepare(`
       SELECT family, event_json, fingerprint, event_id, thread_id, turn_id,
         stream_type, stream_id, sequence, cursor, idempotency_key
       FROM events ORDER BY insertion_order
-    `).all() as EventRow[];
-    if (this.database.prepare("SELECT 1 FROM workspace_grant WHERE id != 1 LIMIT 1").get()) {
+    `).iterate() as Iterable<EventRow>;
+    if (version?.value === "1" && this.database.prepare("SELECT 1 FROM workspace_grant WHERE id != 1 LIMIT 1").get()) {
       throw corruptStore("Stored workspace grant identity is invalid");
     }
     const platformSequence = new Map<string, number>();
@@ -678,6 +914,9 @@ export class LocalPersistence {
     for (const row of rows) {
       if (row.family === "platform") {
         const event = parseStoredPlatformEvent(row.event_json);
+        if (event.type === "run.created" && event.payload.run.executionCapability === "folder_read_only" &&
+            version?.value !== LOCAL_FOLDER_PROFILE_VERSION)
+          throw corruptStore("Folder admission has no compatible profile version");
         const key = `${event.scopeType}:${event.scopeId}`;
         const expected = (platformSequence.get(key) ?? 0) + 1;
         if (event.sequence !== expected) throw corruptStore("Local platform event sequence is invalid");
@@ -706,7 +945,17 @@ export class LocalPersistence {
         throw corruptStore("Local event family is invalid");
       }
     }
-    this.readWorkspaceGrant();
+    if (version?.value === "1") {
+      const row = this.database.prepare("SELECT value_json FROM workspace_grant WHERE id = 1").get() as { value_json: string } | undefined;
+      if (row) {
+        try { parseStoredGrant(JSON.parse(row.value_json)); }
+        catch { throw corruptStore("Stored workspace grant is invalid"); }
+      }
+      if (this.database.prepare("SELECT 1 FROM metadata WHERE key = 'selected_workspace_id_v1'").get())
+        throw corruptStore("Legacy workspace selection is incompatible");
+    } else {
+      new LocalWorkspaceGrantRecords(this.database).validate();
+    }
   }
 
   private validateProviderSelectionMetadata(): void {
@@ -752,20 +1001,26 @@ export class LocalPersistence {
   private assertRequiredTableKeys(): void {
     const metadata = this.database.pragma("table_info(metadata)") as { name: string; type: string; pk: number }[];
     const events = this.database.pragma("table_info(events)") as { name: string; type: string; pk: number }[];
-    const grants = this.database.pragma("table_info(workspace_grant)") as { name: string; type: string; pk: number }[];
+    const grants = this.database.pragma("table_info(workspace_grant)") as { name: string; type: string; pk: number; notnull: number }[];
     const metadataKey = metadata.find(({ name }) => name === "key");
     const eventOrder = events.find(({ name }) => name === "insertion_order");
-    const grantId = grants.find(({ name }) => name === "id");
+    const version = this.database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get() as { value: string } | undefined;
+    const legacy = !version || version.value === "1";
+    const grantId = grants.find(({ name }) => name === (legacy ? "id" : "workspace_id"));
     const eventIndexes = this.database.pragma("index_list(events)") as { origin: string }[];
     const grantIndexes = this.database.pragma("index_list(workspace_grant)") as { origin: string }[];
     if (metadataKey?.type.toUpperCase() !== "TEXT" || metadataKey.pk !== 1
       || metadata.filter(({ pk }) => pk > 0).length !== 1
       || eventOrder?.type.toUpperCase() !== "INTEGER" || eventOrder.pk !== 1
       || events.filter(({ pk }) => pk > 0).length !== 1
-      || grantId?.type.toUpperCase() !== "INTEGER" || grantId.pk !== 1
+      || grantId?.type.toUpperCase() !== (legacy ? "INTEGER" : "TEXT") || grantId.pk !== 1
       || grants.filter(({ pk }) => pk > 0).length !== 1
       || eventIndexes.some(({ origin }) => origin === "pk")
-      || grantIndexes.some(({ origin }) => origin === "pk")) {
+      || (legacy && grantIndexes.some(({ origin }) => origin === "pk"))
+      || grants.length !== 2
+      || grants.find(({ name }) => name === "value_json")?.type.toUpperCase() !== "TEXT"
+      || grants.find(({ name }) => name === "value_json")?.notnull !== 1
+      || (!legacy && grantId.notnull !== 1)) {
       throw corruptStore("Local database primary keys are incompatible");
     }
   }
@@ -787,7 +1042,7 @@ export class LocalPersistence {
     try {
       const version = this.database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get() as { value: string } | undefined;
       const marker = this.database.prepare("SELECT value FROM metadata WHERE key = 'legacy_migration_complete'").get() as { value: string } | undefined;
-      if (version?.value !== String(SCHEMA_VERSION) || marker?.value !== "1") {
+      if (!supportedSchemaVersion(version?.value) || marker?.value !== "1") {
         throw new Error("missing migration marker");
       }
     } catch {
@@ -795,11 +1050,10 @@ export class LocalPersistence {
     }
   }
 
-  private validateExistingDatabaseBeforeMutation(): void {
-    const check = this.database.pragma("quick_check") as { quick_check: string }[];
-    if (check.length !== 1 || check[0]?.quick_check !== "ok") {
-      throw corruptStore("Local database integrity check failed");
-    }
+  private validateExistingDatabaseBeforeMutation(): string | undefined {
+    const revision = this.database.pragma("journal_mode", { simple: true }) === "wal"
+      ? this.databaseRevision() : undefined;
+    this.checkIntegrity();
     const tables = this.database.prepare(`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
     `).all() as { name: string }[];
@@ -809,19 +1063,23 @@ export class LocalPersistence {
       throw corruptStore("Local database schema is incomplete");
     }
     const version = this.database.prepare("SELECT value FROM metadata WHERE key = 'schema_version'").get() as { value: string } | undefined;
-    if (version && version.value !== String(SCHEMA_VERSION)) {
+    if (version && !supportedSchemaVersion(version.value)) {
       throw corruptStore("Local database schema version is unsupported");
     }
-    this.assertRequiredIndexes();
-    this.validateProviderSelectionMetadata();
+    const folderMarker = this.database.prepare("SELECT value FROM metadata WHERE key = ?")
+      .get(LOCAL_FOLDER_PROFILE_MARKER) as { value: string } | undefined;
+    if (version?.value === LOCAL_FOLDER_PROFILE_VERSION ? folderMarker?.value !== "1" : folderMarker !== undefined)
+      throw corruptStore("Local database folder migration marker is invalid");
     const marker = this.database.prepare("SELECT value FROM metadata WHERE key = 'legacy_migration_complete'").get() as { value: string } | undefined;
     if (marker) {
-      if (marker.value !== "1" || version?.value !== String(SCHEMA_VERSION)) {
+      if (marker.value !== "1" || !supportedSchemaVersion(version?.value)) {
         throw corruptStore("Local database metadata is invalid");
       }
       this.validateDatabase();
-      return;
+      return revision;
     }
+    this.assertRequiredIndexes();
+    this.validateProviderSelectionMetadata();
     const records = this.database.prepare("SELECT 1 FROM events UNION ALL SELECT 1 FROM workspace_grant LIMIT 1").get();
     if (records) throw corruptStore("Local database is populated without a migration marker");
   }
@@ -865,19 +1123,7 @@ function parseStoredLifecycleEvent(json: string): LifecycleEvent {
   catch { throw corruptStore("Stored lifecycle event is invalid"); }
 }
 
-function platformFingerprint(event: PlatformEvent): string {
-  const storeOwnedFields = new Set(["eventId", "sequence", "cursor", "createdAt"]);
-  const input = Object.fromEntries(Object.entries(event).filter(([key]) => !storeOwnedFields.has(key)));
-  return createStableEventFingerprint(input);
-}
 
-function parseStoredGrant(value: unknown): StoredLocalWorkspaceGrant {
-  const grant = StoredGrantSchema.parse(value);
-  if (!isAbsolute(grant.path) || grant.path.includes("\0")) {
-    throw new Error("Workspace grant path is invalid");
-  }
-  return grant;
-}
 
 function isTerminal(event: LifecycleEvent): boolean {
   return event.type === "turn.completed" || event.type === "turn.failed" || event.type === "turn.interrupted";

@@ -16,4 +16,5 @@ export {
 } from "./server/OpenCodeInstallation.js";
 
 export { OpenCodeV2Driver } from "./server/OpenCodeV2Driver.js";
+export type { OpenCodeSelectedApiKeyLease } from "./server/OpenCodeSelectedApiKey.js";
 export { OpenCodeServerOwner } from "./server/OpenCodeServerOwner.js";

@@ -1,5 +1,15 @@
-import type { Sandbox } from "@cloudflare/sandbox";
-import type { HarnessStartCommand } from "@repo/worker-protocol";
+/** The legacy SDK exposed these operations directly. Current sandbox bindings
+ * must provide the whole lease-scoped process capability before use. */
+interface HarnessProcess {
+  getStatus(): Promise<string>;
+  waitForPort(port: number, options: { path: string; status: number; timeout: number }): Promise<void>;
+}
+export interface HarnessSandbox {
+  getProcess(id: string): Promise<HarnessProcess | null>;
+  startProcess(command: string, options: { processId: string; autoCleanup: false }): Promise<HarnessProcess>;
+  wsConnect(request: Request, port: number): Promise<Response>;
+}
+import { HarnessOpeningCloudLeaseSchema, type HarnessStartCommand } from "@repo/worker-protocol";
 import {
   assertCloudHarnessLaunchAvailable,
   CLOUD_HARNESS_AVAILABILITY,
@@ -26,8 +36,9 @@ export interface CloudHarnessSupervisorAuthority {
   assertCleanup(target: CloudHarnessCleanupTarget): Promise<void>;
   sandbox(
     target: CloudHarnessTarget,
-  ): Promise<Pick<Sandbox, "startProcess" | "getProcess" | "wsConnect">>;
+  ): Promise<HarnessSandbox>;
   /** Private bridge token only, bound to this admission/lease/generation. */
+  openingLease?(command: HarnessStartCommand): Promise<unknown>;
   bridgeCredential(target: CloudHarnessActiveTarget): Promise<string>;
   cleanupBridgeCredential(target: CloudHarnessCleanupTarget): Promise<string>;
 }
@@ -38,6 +49,14 @@ export class CloudHarnessSupervisor {
   // capacity: no canonical settlement/tombstone authority is provided here.
   private readonly statusBoots = new Map<string, Promise<void>>();
   constructor(private readonly authority: CloudHarnessSupervisorAuthority) {}
+
+  async openingLease(command: HarnessStartCommand) {
+    await this.authorize({ operation: "open", command });
+    assertCloudHarnessLaunchAvailable();
+    const lease = HarnessOpeningCloudLeaseSchema.parse(await this.authority.openingLease?.(command));
+    if (lease.leaseId !== command.leaseId) throw new Error("Cloud harness checkout lease changed");
+    return lease;
+  }
 
   status() {
     return CLOUD_HARNESS_AVAILABILITY;

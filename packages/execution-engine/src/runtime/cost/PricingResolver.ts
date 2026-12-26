@@ -30,7 +30,7 @@ export class PricingResolver implements IPricingResolver {
   }
 
   resolve(usage: LLMUsage, raw?: unknown): PricingResolution {
-    if (typeof usage.cost === "number" && usage.cost > 0) {
+    if (typeof usage.cost === "number" && Number.isFinite(usage.cost) && usage.cost >= 0) {
       console.log("[cost/pricing] source=provider");
       return {
         providerCostUsd: usage.cost,
@@ -113,7 +113,7 @@ export class PricingResolver implements IPricingResolver {
     ];
     for (const key of directKeys) {
       const value = candidate[key];
-      if (typeof value === "number" && value > 0) {
+      if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
         return value;
       }
     }
@@ -122,7 +122,7 @@ export class PricingResolver implements IPricingResolver {
     if (usageValue && typeof usageValue === "object") {
       const usageRecord = usageValue as Record<string, unknown>;
       const nestedCost = usageRecord.total_cost ?? usageRecord.cost;
-      if (typeof nestedCost === "number" && nestedCost > 0) {
+      if (typeof nestedCost === "number" && Number.isFinite(nestedCost) && nestedCost >= 0) {
         return nestedCost;
       }
     }

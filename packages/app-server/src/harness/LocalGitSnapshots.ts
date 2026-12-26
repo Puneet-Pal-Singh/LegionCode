@@ -1,13 +1,11 @@
-import { DefaultGitService } from "@repo/git-service";
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { RuntimeGitSnapshotPort } from "@repo/runtime-kernel";
-import { createNodeGitExecutor, type LocalWorkspaceService } from "../local-workspace.js";
+import type { LocalWorkspaceService } from "../local-workspace.js";
 import type { LocalThreadService } from "../local-threads.js";
 
 /** Root authorization surrounds the existing canonical Git snapshot implementation. */
 export class LocalGitSnapshots implements RuntimeGitSnapshotPort {
-  private readonly git = new DefaultGitService(createNodeGitExecutor());
-  constructor(private readonly persistence: LocalPersistence, private readonly workspace: LocalWorkspaceService,
+  constructor(private readonly git: RuntimeGitSnapshotPort, private readonly persistence: LocalPersistence, private readonly workspace: LocalWorkspaceService,
     private readonly threads: LocalThreadService) {}
   async captureSnapshot(input: Parameters<RuntimeGitSnapshotPort["captureSnapshot"]>[0]) {
     await this.authorize(input.workspace);

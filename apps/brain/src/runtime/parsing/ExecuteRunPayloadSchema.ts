@@ -1,4 +1,3 @@
-import { isDelegatedHarnessRoute } from "../HarnessExecutionRoute";
 import { HarnessAdmissionSelectionSchema } from "@repo/platform-protocol";
 /**
  * ExecuteRunPayloadSchema - Zod schema for runtime execute requests.
@@ -11,6 +10,7 @@ import { ResumeWorkspaceSnapshotRefSchema, RunIdSchema, TurnScopeBootstrapSchema
 import {
   ApprovalDecisionKindSchema,
   BYOKModelPricingSchema,
+  BYOKModelCapabilitySchema,
   ProviderModelTransportSchema,
   ProductModeSchema,
   ReasoningEffortSchema,
@@ -81,6 +81,7 @@ export const SerializableToolDefinitionSchema = z.object({
  */
 export const ExecuteRunPayloadSchema = z.object({
   runId: RunIdSchema,
+  admissionLease: z.object({ leaseId: z.string().min(1), generation: z.string().min(1).max(256).optional(), created: z.boolean().optional() }).strict().optional(),
   identity: TurnScopeBootstrapSchema.optional(),
   resumeSnapshotRef: ResumeWorkspaceSnapshotRefSchema.optional(),
   userId: z.string().trim().min(1).optional(),
@@ -100,18 +101,22 @@ export const ExecuteRunPayloadSchema = z.object({
       providerTransport: ProviderModelTransportSchema.optional(),
       providerEndpoint: z.string().trim().min(1).url().optional(),
       harnessId: z.enum(["cloudflare-sandbox", "local-sandbox"]).optional(),
-      harnessSelection: HarnessAdmissionSelectionSchema.optional(),
       orchestratorBackend: OrchestratorBackendSchema,
       executionBackend: ExecutionBackendSchema,
+      harnessSelection: HarnessAdmissionSelectionSchema.optional(),
       harnessMode: HarnessModeSchema,
-      authMode: AuthModeSchema.optional(),
+      authMode: AuthModeSchema,
       metadata: z
         .object({
+          maxOutputTokens: z.number().int().safe().positive().optional(),
           contextWindowTokens: z.number().int().safe().positive().optional(),
           pricing: BYOKModelPricingSchema.optional(),
+          modelCapabilities: BYOKModelCapabilitySchema.optional(),
           reasoningEffort: ReasoningEffortSchema.optional(),
           featureFlags: z
             .object({
+              agenticLoopMaxSteps: z.number().int().min(1).max(128).optional(),
+              agenticLoopMaxToolCalls: z.number().int().min(0).max(400).optional(),
               agenticLoopV1: z.boolean().optional(),
               reviewerPassV1: z.boolean().optional(),
               ghCliLaneEnabled: z.boolean().optional(),
@@ -164,8 +169,6 @@ export const ExecuteRunPayloadSchema = z.object({
         }),
     })
     .superRefine((input, refinementCtx) => {
-      if (isDelegatedHarnessRoute(input)) return;
-      if (input.authMode === undefined) refinementCtx.addIssue({ code: z.ZodIssueCode.custom, path: ["authMode"], message: "Native execution requires an explicit authentication mode" });
       const hasProviderId = typeof input.providerId === "string";
       const hasModelId = typeof input.modelId === "string";
       if (hasProviderId !== hasModelId) {

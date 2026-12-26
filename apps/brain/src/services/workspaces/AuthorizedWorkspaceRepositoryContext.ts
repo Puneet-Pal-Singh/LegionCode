@@ -17,7 +17,7 @@ export async function resolveAuthorizedWorkspaceRepositoryContext(input: {
   readonly preferredBranch?: string | null;
 }): Promise<AuthorizedWorkspaceRepositoryContext | null> {
   return await withWorkspaceRepository(input.env, async (repository) => {
-    const workspaces = await repository.listWorkspaces(input.userId);
+    const workspaces = await repository.listWorkspaces(input.userId, input.workspaceId);
     const entry = workspaces.find(
       (candidate: WorkspaceListItem) =>
         candidate.workspace.id === input.workspaceId &&

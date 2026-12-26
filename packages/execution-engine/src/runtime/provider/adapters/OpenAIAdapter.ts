@@ -1,7 +1,6 @@
 // Shared runtime provider adapter.
 // Phase 3.1: Direct OpenAI provider adapter with standardized usage
 
-import { createOpenAI } from "@ai-sdk/openai";
 import type { LLMUsage } from "../../cost/types.js";
 import {
   OpenAICompatibleAdapter,
@@ -27,6 +26,7 @@ export class OpenAIAdapter extends OpenAICompatibleAdapter {
       defaultModel: config.defaultModel ?? "gpt-4o-mini",
       supportedModels: [],
       headers: config.headers,
+      ...(config.providerId === "openrouter" ? { fetch: fetchOpenRouter } : {}),
     };
     super(adapterConfig);
     this.provider = config.providerId ?? "openai";
@@ -47,3 +47,12 @@ export class OpenAIAdapter extends OpenAICompatibleAdapter {
     };
   }
 }
+
+// The pinned OpenAI SDK serializes reasoning as a top-level field. OpenRouter
+// uses the nested effort field on this same Chat Completions route.
+const fetchOpenRouter: typeof globalThis.fetch = (input, init) => {
+  if (typeof init?.body !== "string") return fetch(input, init);
+  const { reasoning_effort: effort, ...body } = JSON.parse(init.body) as Record<string, unknown>;
+  if (typeof effort !== "string") return fetch(input, init);
+  return fetch(input, { ...init, body: JSON.stringify({ ...body, reasoning: { effort } }) });
+};

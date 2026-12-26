@@ -29,9 +29,8 @@ Related public issues / PRs: <!-- N/A, or add links. -->
 
 ## Verification
 
-<!-- Include focused tests, type checks, gates, and relevant manual/E2E evidence. -->
+<!-- Include relevant checks, manual verification, and any gaps. -->
 
-- [ ] Tests:
 - [ ] Type / lint / build:
 - [ ] Architecture or conformance gates:
 - [ ] Manual or product-path verification:
@@ -76,7 +75,5 @@ Lifecycle evidence: <!-- Complete for lifecycle fixes; otherwise N/A. -->
 - Violated invariant:
 - Architectural root cause:
 - Duplicate authority or fallback removed:
-- Boundary regression test:
-- Lifecycle/conformance regression test:
 
 </details>

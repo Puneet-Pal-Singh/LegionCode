@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type {
-  HarnessClient,
   HarnessInstanceStatus,
   HarnessModelsResponse,
   HarnessNextSelection,
   HarnessSelectionReadRequest,
   HarnessSelectionResponse,
-} from "@legioncode/sdk";
+} from "@repo/platform-protocol";
+import type { AppServerClient } from "@legioncode/sdk";
+
+type HarnessClient = Pick<AppServerClient,
+  "readHarnessSelection" | "getHarnessStatus" | "getHarnessModels" | "selectHarness">;
 
 export interface HarnessSelectionProps {
   client: HarnessClient;
@@ -55,8 +58,8 @@ function HarnessSelectionContent({
     setModels(null);
     setError(null);
     void Promise.all([
-      client.readSelection({ workspaceId, environmentId, sessionId, threadId }),
-      client.status({ workspaceId, environmentId }),
+      client.readHarnessSelection({ workspaceId, environmentId, sessionId, threadId }),
+      client.getHarnessStatus({ workspaceId, environmentId }),
     ])
       .then(([selection, status]) => {
         if (!active) return;
@@ -98,7 +101,7 @@ function HarnessSelectionContent({
     setModels(null);
     if (!instance?.connectionId || instance.state !== "ready") return;
     void client
-      .models({
+      .getHarnessModels({
         workspaceId,
         environmentId,
         instanceId: instance.instanceId,
@@ -136,7 +139,7 @@ function HarnessSelectionContent({
     setSaving(true);
     setError(null);
     try {
-      const result = await client.select({
+      const result = await client.selectHarness({
         ...scope,
         expectedRevision: snapshot.revision,
         clientCommandId: crypto.randomUUID(),

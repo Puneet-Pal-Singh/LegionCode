@@ -29,7 +29,11 @@ import { composeHostedHarnessAdmission } from "../services/harness/HostedHarness
 /** Concrete Worker composition. The account, binding and execution capabilities
  * remain with P12/P13, P11 and P09. This class owns no provider loop or store. */
 export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort {
-  constructor(private readonly env: Env) {}
+  constructor(
+    private readonly env: Env,
+    private readonly lifecycleEvents: import("@repo/persistence").LifecycleEventStore,
+    private readonly accountAuthority?: import("./CloudHarnessAdmissionPorts").HarnessAdmissionAccountPort,
+  ) {}
 
   async prepare({
     payload,
@@ -98,7 +102,7 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
         "Saved conversation ownership or canonical thread identity does not match",
         payload.correlationId,
       );
-    const { accounts, bindings } = composeHostedHarnessAdmission(this.env);
+    const { accounts, bindings } = composeHostedHarnessAdmission(this.env, this.accountAuthority);
     const admission = await withTurnAdmissionRepository(
       this.env,
       (repository) => repository.getByTurnId(principal.turnId),
@@ -164,7 +168,15 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
         "Immutable artifact storage is unavailable",
         payload.correlationId,
       );
-    const issued = await new TaskCheckoutIssuer(this.env).issue(payload, {
+    const issued = await new TaskCheckoutIssuer(this.env).issueAdmitted(payload, {
+      beforeSessionAcquire: async ({ snapshot }) => ({
+        version: 1, domain: "delegated_harness",
+        scope: {
+          userId: principal.userId, brainSessionId: principal.sessionId, workspaceId: principal.workspaceId,
+          threadId: principal.threadId, turnId: principal.turnId, runAttemptId: principal.runAttemptId, runId: principal.runId,
+        },
+        delegatedRouteDigest: await digest(JSON.stringify({ principal, requested, facts, policy, snapshotId: snapshot.snapshotId })),
+      }),
       resumeSnapshot: payload.resumeSnapshotRef,
     });
     runtime.bindExecutionSession(issued.executionSession);
@@ -374,6 +386,12 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
         createdAt: checkout.createdAt,
         updatedAt: checkout.createdAt,
       };
+      type Observations = import("@repo/runtime-kernel").HarnessObservationCommitPort;
+      let observations: Observations | undefined;
+      const requireObservations = () => {
+        if (!observations) throw new Error("Harness session has no committed observation owner");
+        return observations;
+      };
       const port = runtime;
       const open = port.open.bind(port);
       const harness = {
@@ -381,6 +399,20 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
           await assertActive();
           const attached = await open(input);
           await bindings.attach({ principal, selection, session: attached });
+          const { events } = await this.lifecycleEvents.replay({ turnId: principal.turnId, afterSequence: null, limit: 1 });
+          const start = events[0];
+          const { lease } = await issued.executionSession.acquire();
+          if (start?.type !== "turn.started" || start.runAttemptId !== principal.runAttemptId ||
+              start.producer.id !== "brain-delegated-run" || !lease.executionDomainDigest)
+            throw new Error("Missing delegated execution identity");
+          observations = bindings.observationsForAttempt(principal, selection, {
+            claimId, checkoutId: checkout.checkoutId, snapshotId: checkout.snapshotId, filesystemRoot: checkout.filesystemRoot,
+            secureSessionId: checkout.secureSessionId, leaseId: checkout.leaseId, sandboxId: checkout.sandboxId,
+            generation: checkout.generation, executionDomainDigest: lease.executionDomainDigest,
+            startEventId: start.eventId, producerId: start.producer.id,
+            attachment: { instanceId: attached.instanceId, externalSessionId: attached.externalSessionId,
+              processGeneration: attached.processGeneration, authOwnerGeneration: selection.authOwnerGeneration },
+          });
           return attached;
         },
         execute: port.execute.bind(port),
@@ -426,7 +458,12 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
           },
           delegated: {
             harness,
-            observations: bindings.observationsForAttempt(principal, selection),
+            observations: {
+              lookup: observation => requireObservations().lookup(observation),
+              commit: input => requireObservations().commit(input),
+              recover: session => requireObservations().recover(session),
+              claimReply: origin => requireObservations().claimReply(origin),
+            },
             capabilities,
             assertActive,
           },
@@ -466,7 +503,7 @@ async function digest(text: string): Promise<string> {
 }
 
 function assertHostCapability(
-  status: import("@repo/worker-protocol").HarnessServiceCapability,
+  status: import("@repo/worker-protocol/private/harness").HarnessServiceCapability,
   mode: import("@repo/platform-protocol").ProductMode,
   correlationId: string,
 ) {

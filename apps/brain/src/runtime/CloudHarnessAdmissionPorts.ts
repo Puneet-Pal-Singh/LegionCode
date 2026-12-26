@@ -8,7 +8,7 @@ import type {
 } from "@repo/platform-protocol";
 import type { HarnessObservationCommitPort } from "@repo/runtime-kernel";
 import type { ProviderId } from "@repo/shared-types";
-import type { HarnessSession } from "@repo/worker-protocol";
+import type { HarnessSession } from "@repo/worker-protocol/private/harness";
 
 export interface HarnessAdmissionPrincipal {
   readonly userId: string;
@@ -79,6 +79,7 @@ export interface HarnessAdmissionBindingPort {
   observationsForAttempt(
     principal: HarnessAdmissionPrincipal,
     selection: HarnessSelection,
+    owner: import("@repo/persistence").HostedObservationOwner,
   ): HarnessObservationCommitPort;
   attach(input: {
     readonly principal: HarnessAdmissionPrincipal;

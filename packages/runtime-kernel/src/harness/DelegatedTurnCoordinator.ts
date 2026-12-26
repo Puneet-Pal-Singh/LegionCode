@@ -1,4 +1,4 @@
-import { JsonRecordSchema, toPublicProtocolError } from "@repo/platform-protocol";
+import { JsonRecordSchema, UserInputRequestSchema, normalizeUserInputResponse, toPublicProtocolError } from "@repo/platform-protocol";
 import type {
   HarnessSelection,
   ItemId,
@@ -51,6 +51,8 @@ export class DelegatedTurnCoordinator {
   private interruptSent = false;
   private integrityRecovery: Promise<HarnessObservationRecovery> | null = null;
   private readonly replies = new Set<string>();
+  private readonly withdrawnRequests = new Set<string>();
+  private readonly approvalRequests = new Map<string, Extract<import("@repo/worker-protocol").HarnessObservationPayload, { kind: "approval_requested" }>>();
   private readonly approvalJobs = new Set<Promise<void>>();
   private approvalFailure: unknown;
   private readonly userInputs = new Map<
@@ -120,6 +122,7 @@ export class DelegatedTurnCoordinator {
       lifecycle: this.options.lifecycle,
       persistence: dependencies.observations,
       onUserInput: (request) => {
+        UserInputRequestSchema.parse(request.payload);
         if (this.userInputs.has(request.requestId))
           throw new RuntimeKernelError(
             "approval_resolution_conflict",
@@ -127,7 +130,9 @@ export class DelegatedTurnCoordinator {
           );
         this.userInputs.set(request.requestId, request);
       },
+      onWithdrawal: (request) => this.reserveWithdrawal(request),
       onApproval: (approval) => {
+        this.approvalRequests.set(JSON.stringify(approval.replyTo), approval);
         const job = this.replyToApproval(approval).catch((error: unknown) => {
           this.approvalFailure = error;
         });
@@ -322,7 +327,8 @@ export class DelegatedTurnCoordinator {
   }
 
   async requireQuiescence(): Promise<Quiescent> {
-    if (!this.session)
+    const session = this.session;
+    if (!session)
       throw new RuntimeKernelError(
         "worker_failed",
         "Harness process identity is unknown; retain lease for recovery",
@@ -330,23 +336,23 @@ export class DelegatedTurnCoordinator {
     this.quiescent = null;
     const evidence = HarnessQuiescenceSchema.parse(
       await this.options.dependencies.harness.awaitQuiescence({
-        session: this.session,
+        session,
         timeoutMs: 2_000,
       }),
     );
-    if (sameHarnessSession(evidence.session, this.session) &&
+    if (sameHarnessSession(evidence.session, session) &&
       ((evidence.status === "unknown" && evidence.reason === "observation_integrity_lost") ||
        (evidence.status === "quiescent" && evidence.observationIntegrity === "lost"))) {
       // Cleanup outlives execution cancellation. Stop must not prevent the
       // canonical owner from recording integrity loss and retaining the lease.
       await this.resolveObservationIntegrity({
         command: this.options.command,
-        session: this.session,
+        session,
         signal: AbortSignal.timeout(2_000),
       });
     }
     if (
-      !sameHarnessSession(evidence.session, this.session) ||
+      !sameHarnessSession(evidence.session, session) ||
       evidence.status !== "quiescent" || evidence.observationIntegrity !== "complete"
     ) {
       throw new RuntimeKernelError(
@@ -354,8 +360,25 @@ export class DelegatedTurnCoordinator {
         "Harness quiescence is unproven; retain lease for recovery",
       );
     }
-    this.quiescent = evidence;
-    return evidence;
+    // The host must report the same barrier the canonical ingress acknowledged.
+    // A successful status request alone cannot authorize capture or release.
+    const committed = this.ingestor
+      ? this.ingestor.committedQuiescence
+      : (await this.options.dependencies.observations.recover(session)).quiescence;
+    if (
+      committed?.status !== "quiescent" ||
+      committed.observationIntegrity !== "complete" ||
+      !sameHarnessSession(committed.session, session) ||
+      committed.evidenceId !== evidence.evidenceId ||
+      committed.observedAt !== evidence.observedAt
+    ) {
+      throw new RuntimeKernelError(
+        "worker_failed",
+        "Harness quiescence does not match committed observations; retain lease for recovery",
+      );
+    }
+    this.quiescent = committed;
+    return committed;
   }
 
   async resolveObservationIntegrity(input: {
@@ -419,11 +442,19 @@ export class DelegatedTurnCoordinator {
         "User input request is no longer pending",
       );
     const key = JSON.stringify(request.replyTo);
-    if (this.replies.has(key))
+    if (this.replies.has(key) || this.withdrawnRequests.has(key))
       throw new RuntimeKernelError(
         "approval_resolution_conflict",
         "User input reply was already consumed",
       );
+    // Validate against the exact committed descriptor before consuming any handle.
+    // A malformed answer must not poison the valid correction's single-use claim.
+    let normalized: ReturnType<typeof normalizeUserInputResponse>;
+    try {
+      normalized = normalizeUserInputResponse(request.payload, response);
+    } catch {
+      throw new RuntimeKernelError("tool_policy_denied", "User input response does not match the pending question");
+    }
     // Reserve before the first await; concurrent replies cannot both append or send.
     this.replies.add(key);
     await this.options.dependencies.assertActive(this.options.command);
@@ -440,7 +471,7 @@ export class DelegatedTurnCoordinator {
     this.assertNotStopped();
     await this.options.lifecycle.respondUserInput(
       requestId,
-      response,
+      normalized,
       respondedBy,
     );
     this.userInputs.delete(requestId);
@@ -448,8 +479,41 @@ export class DelegatedTurnCoordinator {
     await this.options.dependencies.harness.control({
       kind: "user_input_reply",
       commandId: `user_input:${requestId}`,
-      reply: { replyTo: request.replyTo, response },
+      reply: { replyTo: request.replyTo, response: normalized },
     });
+  }
+
+  private async reserveWithdrawal(request: Extract<import("@repo/worker-protocol").HarnessObservationPayload, { kind: "request_withdrawn" }>) {
+    const stoppedCancellation = this.stopRequested && request.reason === "native_cancelled";
+    const key = JSON.stringify(request.replyTo);
+    const pending = request.requestType === "approval"
+      ? this.approvalRequests.get(key) : this.userInputs.get(request.requestId);
+    const matches = pending && JSON.stringify(pending.replyTo) === key &&
+      (pending.kind === "approval_requested"
+        ? pending.request.approvalId === request.requestId && pending.request.itemId === request.itemId
+        : pending.requestId === request.requestId && pending.itemId === request.itemId);
+    // Ingress already checked the exact committed origin. A reply may have
+    // removed this request from the coordinator before Stop reached the host.
+    if (this.withdrawnRequests.has(key) || (!stoppedCancellation && (!matches || this.replies.has(key))))
+      throw new RuntimeKernelError("approval_resolution_conflict", "Native withdrawal conflicts with a claimed or unknown request");
+    const approvalId = request.requestType === "approval"
+      ? request.requestId as import("@repo/platform-protocol").ApprovalId : null;
+    if (approvalId && stoppedCancellation)
+      await this.options.approvals.waitForReservedSettlement(approvalId);
+    const reservation = approvalId && !stoppedCancellation
+      ? this.options.approvals.reserveNativeWithdrawal(approvalId,
+          this.stopRequested || this.options.signal.aborted)
+      : undefined;
+    this.withdrawnRequests.add(key);
+    return {
+      preserveSettled: stoppedCancellation,
+      committed: () => {
+        reservation?.committed();
+        if (request.requestType === "approval") this.approvalRequests.delete(key);
+        else this.userInputs.delete(request.requestId);
+      },
+      failed: (error: unknown) => { reservation?.failed(error); },
+    };
   }
 
   private assertNotStopped(): void {
@@ -471,7 +535,6 @@ export class DelegatedTurnCoordinator {
         "approval_resolution_conflict",
         "Harness request was already consumed",
       );
-    this.replies.add(key);
     let decision: import("@repo/platform-protocol").ApprovalDecision;
     let grantScope:
       | import("@repo/platform-protocol").ApprovalGrantScope
@@ -498,10 +561,13 @@ export class DelegatedTurnCoordinator {
       else if (error.code === "turn_cancelled") decision = "cancelled";
       else throw error;
     }
+    // A native withdrawal has already committed canonical cancellation; send nothing.
+    if (this.withdrawnRequests.has(key)) return;
     // Never replay an ambiguous reply, including transport failure after send.
     if (signal.aborted || this.stopRequested) return;
     await dependencies.assertActive(command);
-    if (signal.aborted || this.stopRequested) return;
+    if (signal.aborted || this.stopRequested || this.withdrawnRequests.has(key)) return;
+    this.replies.add(key);
     if (
       (await dependencies.observations.claimReply(approval.replyTo)) !==
       "claimed"

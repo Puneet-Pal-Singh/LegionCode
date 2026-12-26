@@ -67,6 +67,9 @@ export function cloudHarnessRequestTarget(
   request: CloudHarnessRequest,
 ): CloudHarnessTarget {
   switch (request.operation) {
+    case "opening_fence":
+      // A pre-session fence cannot be authorized as a session cleanup request.
+      throw new Error("Cloud harness opening fence unavailable");
     case "open":
     case "execute":
       return { operation: request.operation, command: request.command };

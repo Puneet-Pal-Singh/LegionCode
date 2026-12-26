@@ -1,3 +1,4 @@
+export { isRoutineWorkspaceEdit } from "./reviewWorkspaceEdit.js";
 export {
   evaluateNetworkPermission,
   evaluatePathPermission,

@@ -11,8 +11,11 @@ function client() {
   return createHostedAppServerClient({ timeoutMs: null, maxResponseBytes: null });
 }
 
-export async function hydrateSessionsFromServer(): Promise<Record<string, AgentSession>> {
-  const sessions = await client().listSessions();
+export async function hydrateSessionsFromServer(accountId?: string): Promise<Record<string, AgentSession>> {
+  const sessions = await client().listSessions({ includeActivity: true });
+  if (accountId && sessions.some((session) => session.userId !== accountId)) {
+    throw new Error("The session list belongs to another account.");
+  }
   return Object.fromEntries(sessions.map(mapServerSession)
     .filter((session): session is AgentSession => session !== null)
     .map((session) => [session.id, session]));
@@ -48,6 +51,14 @@ export async function deleteArchivedSession(sessionId: string): Promise<void> {
 export async function hydrateArchivedSessionsFromServer(): Promise<AgentSession[]> {
   return (await client().listArchivedSessions()).map(mapServerSession)
     .filter((session): session is AgentSession => session !== null);
+}
+
+export async function setSessionActivityReview(
+  sessionId: string,
+  terminalTurnId: string,
+  settled: boolean,
+) {
+  return await client().setSessionActivityReview(sessionId, terminalTurnId, settled);
 }
 
 export async function acknowledgeSessionReadReceipt(
@@ -89,7 +100,11 @@ function mapped(session: ServerSessionRecord): AgentSession {
 export type ServerSessionRecord = HostedSession;
 
 export function mapServerSession(session: ServerSessionRecord): AgentSession | null {
-  const activeRunId = isCanonicalRunId(session.activeRunId)
+  // An idle, unbound draft can have a preallocated run but no turn to restore.
+  const unboundDraft = session.status === "idle" && session.repository === null &&
+    session.workspaceId === null && session.threadId === null &&
+    !session.latestRunId && !session.lastTerminalTurnId;
+  const activeRunId = !unboundDraft && isCanonicalRunId(session.activeRunId)
     ? session.activeRunId
     : null;
 
@@ -127,6 +142,10 @@ function mapServerThreadMetadata(
   | "titleVersion"
   | "titleStatus"
   | "lastTerminalTurnId"
+  | "lastTerminalTurn"
+  | "waitingForInputTurnId"
+  | "activityContext"
+  | "activityReview"
   | "lastAcknowledgedTerminalTurnId"
 > {
   return {
@@ -137,6 +156,10 @@ function mapServerThreadMetadata(
       ? { titleStatus: session.titleStatus }
       : {}),
     lastTerminalTurnId: session.lastTerminalTurnId ?? null,
+    ...(session.lastTerminalTurn !== undefined ? { lastTerminalTurn: session.lastTerminalTurn } : {}),
+    ...(session.waitingForInputTurnId !== undefined ? { waitingForInputTurnId: session.waitingForInputTurnId } : {}),
+    ...(session.activityContext ? { activityContext: session.activityContext } : {}),
+    ...(session.activityReview !== undefined ? { activityReview: session.activityReview } : {}),
     lastAcknowledgedTerminalTurnId:
       session.lastAcknowledgedTerminalTurnId ?? null,
   };

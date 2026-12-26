@@ -39,6 +39,9 @@ export type RuntimeLifecycleSettlementResult =
 
 export async function settleOwnedStartupFailure(input: {
   readonly store: LifecycleEventStore;
+  /** Only the original owner knows it has not entered the runtime. This
+   * settles the turn, never the separate admission lease or checkout. */
+  readonly disposition: { readonly kind: "no_exposure" | "preparation_failed" };
   readonly claim: { readonly turnId: TurnId; readonly claimId: string };
   readonly identity: OwnedStartupFailureIdentity;
   readonly markRecoveryRequired: (claim: {
@@ -52,6 +55,7 @@ export async function settleOwnedStartupFailure(input: {
   RuntimeLifecycleSettlementResult | { readonly status: "not_owned" }
 > {
   if (
+    (input.disposition?.kind !== "no_exposure" && input.disposition?.kind !== "preparation_failed") ||
     input.claim.turnId !== input.identity.turnId ||
     !(await input.markRecoveryRequired(input.claim))
   ) {
@@ -102,105 +106,40 @@ export async function settleOwnedStartupFailure(input: {
   });
 }
 
-export async function settleOrphanStop(input: {
+interface SettlementTarget {
   readonly store: LifecycleEventStore;
-  readonly admission: TurnAdmissionRecord;
   readonly identity: RuntimeLifecycleSettlementIdentity;
-  readonly admittedWorkspaceId: string;
-  readonly reason: string;
-}): Promise<
-  | RuntimeLifecycleSettlementResult
-  | { readonly status: "not_recovery_orphan" }
-  | { readonly status: "not_recoverable" }
-> {
-  if (
-    input.admission.state !== "admitted" ||
-    (input.admission.executionState !== "running" &&
-      input.admission.executionState !== "recovery_required") ||
-    input.admission.turnId !== input.identity.turnId ||
-    input.admission.runAttemptId !== input.identity.runAttemptId ||
-    input.admission.threadId !== input.identity.threadId ||
-    input.admission.workspaceId !== input.admittedWorkspaceId ||
-    input.admission.revisionOfTurnId !==
-      (input.identity.revisionOfTurnId ?? null) ||
-    input.admission.continuationOfTurnId !==
-      (input.identity.continuationOfTurnId ?? null) ||
-    input.admission.originalPromptId !==
-      (input.identity.originalPromptId ?? null)
-  ) {
-    return { status: "not_recovery_orphan" };
-  }
-  const history = await readLifecycleHistory(
-    input.store,
-    input.identity.turnId,
-  );
-  const terminalEvent = history.find(isTerminalEvent);
-  if (terminalEvent) {
-    return { status: "terminal_exists", terminalEvent };
-  }
-  if (history.length === 0) {
-    return await settleEmptyRuntimeLifecycle({
-      store: input.store,
-      identity: input.identity,
-      outcome: { type: "interrupted", reason: input.reason },
-    });
-  }
-
-  const constructedEvents: LifecycleEvent[] = [];
-  try {
-    const coordinator = RuntimeLifecycleCoordinator.restoreForInterruption(
-      {
-        ...input.identity,
-        sink: {
-          appendBatch: async (events) => {
-            constructedEvents.push(...events);
-            return events;
-          },
-        },
-        producerId: "brain-runtime-recovery",
-        clock: { now: () => new Date().toISOString() },
-      },
-      history,
-    );
-    await coordinator.interrupt(input.reason);
-  } catch {
-    return { status: "not_recoverable" };
-  }
-
-  try {
-    await input.store.appendBatch(constructedEvents);
-  } catch {
-    const afterConflict = await readLifecycleHistory(
-      input.store,
-      input.identity.turnId,
-    );
-    const terminalAfterConflict = afterConflict.find(isTerminalEvent);
-    return terminalAfterConflict
-      ? { status: "terminal_exists", terminalEvent: terminalAfterConflict }
-      : { status: "history_exists" };
-  }
-
-  const settledHistory = await readLifecycleHistory(
-    input.store,
-    input.identity.turnId,
-  );
-  const settledTerminal = settledHistory.find(isTerminalEvent);
-  return settledTerminal
-    ? { status: "settled", terminalEvent: settledTerminal }
-    : { status: "append_conflict" };
 }
 
-/**
- * Settles only turns with no lifecycle history. The append path and its
- * persistence transaction remain the sole authority for terminal state.
- */
-export async function settleEmptyRuntimeLifecycle(input: {
-  readonly store: LifecycleEventStore;
-  readonly identity: RuntimeLifecycleSettlementIdentity;
+interface EmptySettlement extends SettlementTarget {
   readonly outcome:
     | { readonly type: "failed"; readonly failure: ProtocolError }
     | { readonly type: "interrupted"; readonly reason: string };
+}
+
+/** The Stop owner holds the run lock and has verified the exact admission
+ * fence. A startup failure alone never authorizes closing started work. */
+export async function settleFencedNativeStop(input: SettlementTarget & {
+  readonly reason: string;
 }): Promise<RuntimeLifecycleSettlementResult> {
+  const history = await readLifecycleHistory(input.store, input.identity.turnId);
+  const terminalEvent = history.find(isTerminalEvent);
+  if (terminalEvent) return { status: "terminal_exists", terminalEvent };
+  if (!history.length) {
+    return appendEmptySettlement({
+      ...input, outcome: { type: "interrupted", reason: input.reason },
+    });
+  }
+  const events = await RuntimeLifecycleCoordinator.buildFencedNativeInterruption({
+    ...input.identity,
+    producerId: "runtime-kernel-native",
+    clock: { now: () => new Date().toISOString() },
+  }, history, input.reason);
+  return appendSettlement(input, events);
+}
+
+/** Settles only turns with no lifecycle history. */
+export async function settleEmptyRuntimeLifecycle(input: EmptySettlement): Promise<RuntimeLifecycleSettlementResult> {
   const existingHistory = await readLifecycleHistory(
     input.store,
     input.identity.turnId,
@@ -212,6 +151,10 @@ export async function settleEmptyRuntimeLifecycle(input: {
       : { status: "history_exists" };
   }
 
+  return appendEmptySettlement(input);
+}
+
+async function appendEmptySettlement(input: EmptySettlement): Promise<RuntimeLifecycleSettlementResult> {
   const constructedEvents: LifecycleEvent[] = [];
   const collectingSink = {
     appendBatch: async (events: readonly LifecycleEvent[]) => {
@@ -234,7 +177,20 @@ export async function settleEmptyRuntimeLifecycle(input: {
     } else {
       await coordinator.interrupt(input.outcome.reason);
     }
-    await input.store.appendBatch(constructedEvents);
+  } catch {
+    return { status: "append_conflict" };
+  }
+  return appendSettlement(input, constructedEvents);
+}
+
+/** One atomic append arbitrates racing settlements. Only return a terminal
+ * receipt after reading the durable winner, including ambiguous writes. */
+async function appendSettlement(
+  input: SettlementTarget,
+  events: readonly LifecycleEvent[],
+): Promise<RuntimeLifecycleSettlementResult> {
+  try {
+    await input.store.appendBatch(events);
   } catch {
     const afterConflict = await readLifecycleHistory(
       input.store,

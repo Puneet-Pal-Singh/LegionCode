@@ -1,3 +1,4 @@
+import { lockCanonicalLifecycleTurn } from "../lifecycle-events/PostgresLifecycleEventStore.js";
 import {
   HarnessAdmissionSelectionSchema,
   HarnessSelectionSchema,
@@ -9,7 +10,7 @@ import {
 import {
   HarnessSessionSchema,
   type HarnessSession,
-} from "@repo/worker-protocol";
+} from "@repo/worker-protocol/private/harness";
 import {
   HarnessPersistenceError,
   assertHarnessSelection,
@@ -18,7 +19,7 @@ import {
 } from "@repo/event-store";
 import type { SqlClient, SqlRow } from "../sql.js";
 import { PostgresHarnessBindingRepository } from "./PostgresHarnessBindingRepository.js";
-import { PostgresHarnessObservationCommitPort } from "./PostgresHarnessObservationCommitPort.js";
+import { PostgresHarnessControlPlaneRepository } from "./PostgresHarnessControlPlaneRepository.js";
 
 type Principal = Omit<StoredHarnessSelection, "selectionJson"> & {
   environmentId: string;
@@ -39,7 +40,7 @@ export class PostgresHarnessAdmissionBindingPort {
     admissionFingerprint: string,
   ): Promise<HarnessSelection | null> {
     return this.client.transaction(async (tx) => {
-      await lock(tx, principal.turnId);
+      await lockCanonicalLifecycleTurn(tx, principal.turnId);
       await this.receipt(tx, principal, expected, admissionFingerprint);
       const binding = await new PostgresHarnessBindingRepository(tx).read(
         principal,
@@ -67,7 +68,7 @@ export class PostgresHarnessAdmissionBindingPort {
     );
     this.validate(principal, selection, expected);
     return this.client.transaction(async (tx) => {
-      await lock(tx, principal.turnId);
+      await lockCanonicalLifecycleTurn(tx, principal.turnId);
       // Same session lock as selection CAS and canonical admission, before row locks.
       const session = await tx.query(
         "SELECT id FROM sessions WHERE id::text=$1 AND user_id::text=$2 AND workspace_id::text=$3 AND thread_id=$4 FOR UPDATE",
@@ -91,46 +92,15 @@ export class PostgresHarnessAdmissionBindingPort {
           })
         ).status;
       }
-      const current = await tx.query<{
-        revision: string | number;
-        selection_json: unknown;
-      }>(
-        `SELECT revision,selection_json FROM harness_next_selections WHERE user_id::text=$1 AND workspace_id=$2 AND environment_id=$3 AND session_id::text=$4 AND thread_id=$5 FOR UPDATE`,
-        [
-          principal.userId,
-          principal.workspaceId,
-          principal.environmentId,
-          principal.sessionId,
-          principal.threadId,
-        ],
-      );
-      const row = current.rows[0];
-      if (
-        !row ||
-        Number(row.revision) !== expected.selectionRevision ||
-        !same(json(row.selection_json), expected.selection)
-      )
-        reject(
-          "Authoritative harness selection changed before execution claim",
-        );
-      const configured = await tx.query(
-        `SELECT i.instance_id FROM harness_configured_instances i JOIN provider_credentials c ON c.id=i.connection_id
-        WHERE i.user_id::text=$1 AND i.workspace_id=$2 AND i.environment_id=$3 AND i.instance_id=$4 AND i.harness=$5 AND i.connection_id::text=$6 AND i.auth_owner_generation=$7
-        AND c.user_id=i.user_id AND c.auth_owner_generation=i.auth_owner_generation AND c.status='connected' AND c.deleted_at IS NULL AND c.refresh_claim_id IS NULL FOR SHARE OF i,c`,
-        [
-          principal.userId,
-          principal.workspaceId,
-          principal.environmentId,
-          selection.instanceId,
-          selection.harness,
-          selection.connectionId,
-          selection.authOwnerGeneration,
-        ],
-      );
-      if (!configured.rows[0])
-        reject(
-          "Selected configured instance/account generation is unavailable",
-        );
+      const current = await new PostgresHarnessControlPlaneRepository(tx).resolveAdmissionSelectionWithin(tx, {
+        scope: { userId: principal.userId, workspaceId: principal.workspaceId, environmentId: principal.environmentId },
+        expectedEnvironmentId: principal.environmentId,
+        sessionId: principal.sessionId,
+        threadId: principal.threadId,
+        capture: expected,
+      });
+      if (!current.credential || current.credential.authOwnerGeneration !== selection.authOwnerGeneration)
+        reject("Selected configured instance/account generation is unavailable");
       return (
         await repository.freezeAndClaim({
           selection: envelope(principal, selection),
@@ -138,22 +108,6 @@ export class PostgresHarnessAdmissionBindingPort {
         })
       ).status;
     });
-  }
-  observationsForAttempt(principal: Principal, selection: HarnessSelection) {
-    this.validate(principal, selection, {
-      environmentId: principal.environmentId,
-      selectionRevision: selection.selectionRevision,
-      selection: {
-        harness: selection.harness,
-        instanceId: selection.instanceId,
-        connectionId: selection.connectionId,
-        modelId: selection.modelId,
-      },
-    });
-    return new PostgresHarnessObservationCommitPort(
-      this.client,
-      envelope(principal, selection),
-    );
   }
   async attach(input: {
     principal: Principal;
@@ -169,7 +123,7 @@ export class PostgresHarnessAdmissionBindingPort {
     )
       reject("Learned session does not match frozen attempt");
     await this.client.transaction(async (tx) => {
-      await lock(tx, input.principal.turnId);
+      await lockCanonicalLifecycleTurn(tx, input.principal.turnId);
       await this.active(tx, input.principal, selection);
       const repo = new PostgresHarnessBindingRepository(tx);
       const prior = await repo.read(input.principal);
@@ -199,7 +153,7 @@ export class PostgresHarnessAdmissionBindingPort {
     selection: HarnessSelection,
   ): Promise<void> {
     await this.client.transaction(async (tx) => {
-      await lock(tx, principal.turnId);
+      await lockCanonicalLifecycleTurn(tx, principal.turnId);
       await this.active(tx, principal, selection);
     });
   }
@@ -319,9 +273,6 @@ function same(a: unknown, b: unknown) {
 }
 function json(v: unknown): unknown {
   return typeof v === "string" ? (JSON.parse(v) as unknown) : v;
-}
-async function lock(tx: SqlClient, id: string) {
-  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [id]);
 }
 function reject(message: string): never {
   throw new HarnessPersistenceError("binding_conflict", message);

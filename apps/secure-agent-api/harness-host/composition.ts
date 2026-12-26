@@ -4,6 +4,7 @@ import {
   HarnessExecutionPort,
   HarnessRegistry,
   HarnessSessionManager,
+  type HarnessOpeningAuthority,
   type HarnessInstanceScope,
   type HarnessRecoveryInput,
   type HarnessLaunchPolicy,
@@ -73,6 +74,7 @@ export class CloudHarnessComposition {
   readonly launchPolicy = new SandboxHarnessLaunchPolicy();
   constructor(
     private readonly authority: {
+      openingAuthority: HarnessOpeningAuthority;
       assertActive(target: CloudHarnessActiveTarget): Promise<void>;
       /** Cleanup is authorized by durable lease/process ownership, not provider reauthentication. */
       assertCleanup(target: CloudHarnessCleanupTarget): Promise<void>;
@@ -166,6 +168,7 @@ export class CloudHarnessComposition {
     driver: CodexDriver | ClaudeDriver | OpenCodeV2Driver,
   ): void {
     this.registry.register({
+      openingAuthority: this.authority.openingAuthority,
       scope,
       driver,
       createHost: async (command) => {

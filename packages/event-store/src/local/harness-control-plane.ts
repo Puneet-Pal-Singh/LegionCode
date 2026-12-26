@@ -1,19 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
-import { isAbsolute } from "node:path";
 import type Database from "better-sqlite3";
 import { z } from "zod";
 import {
   HarnessSetupRequestSchema, HarnessSetupResponseSchema,
   HarnessStatusRequestSchema, HarnessStatusResponseSchema,
   HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema, HarnessSelectionResponseSchema,
-  HarnessInstanceStatusSchema, LocalWorkspaceGrantSchema, LocalWorkspaceGrantPathSchema,
+  HarnessInstanceStatusSchema,
   PlatformEventSchema, UserIdSchema,
   type HarnessSetupRequest, type HarnessSetupResponse,
   type HarnessStatusRequest, type HarnessStatusResponse,
-  type HarnessSelectionReadRequest, type HarnessSelectRequest, type HarnessSelectionResponse,
+  type HarnessAdmissionSelection, type HarnessSelectionReadRequest, type HarnessSelectRequest, type HarnessSelectionResponse,
   type HarnessInstanceStatus, type Thread, type UserId,
 } from "@repo/platform-protocol";
 import { createStableEventFingerprint } from "../fingerprint.js";
+import { parseStoredGrant } from "../local-workspace-grant.js";
 import { LocalPersistenceError } from "../errors.js";
 
 /** Private accountless LOCAL operations, not a credential or runtime authority. */
@@ -27,7 +27,7 @@ export interface LocalHarnessControlPlanePort {
 export class LocalHarnessControlPlaneError extends Error {
   readonly name = "LocalHarnessControlPlaneError";
   constructor(
-    readonly code: "not_found" | "command_conflict" | "revision_conflict" | "instance_binding_conflict",
+    readonly code: "execution_unavailable" | "not_found" | "command_conflict" | "revision_conflict" | "instance_binding_conflict",
     message: string,
   ) { super(message); }
 }
@@ -42,12 +42,6 @@ const InstanceRecordsSchema = z.object({
 const ReceiptSchema = z.object({
   version: z.literal(1), fingerprint: z.string().min(1), response: z.unknown(),
 }).strict();
-// Preserve physical-grant identity added by the existing writer owner. No copy
-// of a grant or credential is persisted in this adapter's metadata records.
-const GrantEnvelopeSchema = z.object({
-  version: z.literal(1), path: LocalWorkspaceGrantPathSchema, grant: LocalWorkspaceGrantSchema,
-}).passthrough();
-
 /** Uses ONLY the process's existing exclusively owned SQLite writer. Every
  * operation is synchronous inside one immediate transaction; external health,
  * catalog, vault and provider I/O do not participate in the transaction.
@@ -116,6 +110,21 @@ export class LocalHarnessControlPlane implements LocalHarnessControlPlanePort {
     });
   }
 
+  /** Called synchronously by the sole admission writer, after exact receipt replay. */
+  assertNativeAdmissionWithin(value: HarnessSelectionReadRequest, intent?: HarnessAdmissionSelection): void {
+    if (!this.database.inTransaction)
+      throw new LocalPersistenceError("unavailable", "Native selection assertion requires the existing SQLite transaction");
+    const input = HarnessSelectionReadRequestSchema.parse(value);
+    const fingerprint = this.authorizeThread(input);
+    const saved = this.selection(input, fingerprint);
+    if (intent && (intent.environmentId !== saved.environmentId ||
+        intent.selectionRevision !== saved.revision || intent.selection !== null || saved.selection !== null)) {
+      fail("revision_conflict", "Local harness selection changed before Native admission");
+    }
+    if (saved.selection !== null)
+      fail("execution_unavailable", "The selected local harness execution is unavailable");
+  }
+
   async readSelection(value: HarnessSelectionReadRequest): Promise<HarnessSelectionResponse> {
     const input = HarnessSelectionReadRequestSchema.parse(value);
     return this.withWriter(() => {
@@ -160,12 +169,11 @@ export class LocalHarnessControlPlane implements LocalHarnessControlPlanePort {
     const environment = this.read("local_environment_id_v1", false);
     if (environment !== input.environmentId || input.environmentId !== this.environmentId)
       fail("not_found", "Harness operation belongs to another local environment");
-    const row = this.database.prepare("SELECT value_json FROM workspace_grant WHERE id=1")
-      .get() as { value_json: string } | undefined;
+    const row = this.database.prepare("SELECT value_json FROM workspace_grant WHERE workspace_id=?")
+      .get(input.workspaceId) as { value_json: string } | undefined;
     if (!row) fail("not_found", "Local harness workspace is not granted");
-    const grant = GrantEnvelopeSchema.parse(JSON.parse(row.value_json));
-    if (!isAbsolute(grant.path) || grant.path.includes("\0") ||
-        grant.grant.workspaceId !== input.workspaceId || grant.grant.readiness !== "ready" ||
+    const grant = parseStoredGrant(JSON.parse(row.value_json));
+    if (grant.grant.workspaceId !== input.workspaceId || grant.grant.readiness !== "ready" ||
         !grant.grant.capabilities.includes("filesystem"))
       fail("not_found", "Local harness workspace grant is unavailable");
     // Full stored identity includes the physical fence when supplied by the
@@ -188,7 +196,7 @@ export class LocalHarnessControlPlane implements LocalHarnessControlPlanePort {
           event.scopeType !== "thread" || event.scopeId !== input.threadId || event.sequence !== index + 1 ||
           (index === 0 && event.type !== "thread.created") || (index > 0 && event.type === "thread.created"))
         throw new LocalPersistenceError("corrupt", "Local Thread stream identity is inconsistent");
-      if (event.type === "thread.title.updated") continue;
+      if (event.type === "thread.title.updated" || event.type === "thread.activity_review.updated") continue;
       if (event.type !== "thread.created" && event.type !== "thread.pinned" && event.type !== "thread.unpinned" &&
           event.type !== "thread.archived" && event.type !== "thread.unarchived")
         throw new LocalPersistenceError("corrupt", "Local Thread stream contains an unexpected record");

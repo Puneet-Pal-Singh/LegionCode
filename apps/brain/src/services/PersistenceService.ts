@@ -1,5 +1,3 @@
-import { readAdmittedHarnessSelection } from "./chat/ChatExecutionStrategy";
-import { HarnessAdmissionSelectionSchema, type HarnessAdmissionSelection } from "@repo/platform-protocol";
 import type { CoreMessage } from "ai";
 import type { ChatImageAttachmentRef, JsonValue } from "@repo/shared-types";
 import type { TurnScopeBootstrap } from "@repo/platform-protocol";
@@ -11,6 +9,7 @@ import type {
   RunStatus,
   TranscriptRepository,
   TranscriptMessageRecord,
+  TurnAdmissionRecord,
   UpsertRunStepInput,
 } from "@repo/persistence";
 import { pruneToolResults } from "@legioncode/context-pruner";
@@ -24,8 +23,7 @@ import {
 } from "./chat/ImageMessageRedactor";
 import { persistChatMessageImages } from "./chat/ChatMessageImagePersistence";
 import { formatDiagnosticLogLine } from "../lib/diagnostic-log";
-import { PostgresTurnAdmissionRepository } from "@repo/persistence";
-import { withBrainPersistenceRepository } from "./persistence/BrainPersistenceRepositoryFactory";
+import { assertHostedNativeRootAdmissionAllowed, withTurnAdmissionRepository } from "./turn-admissions/TurnAdmissionPersistenceFactory";
 
 interface PersistMessageContext {
   userId?: string;
@@ -212,6 +210,21 @@ export class PersistenceService {
     }
   }
 
+  async assertNativeRootAdmissionAllowed(input: {
+    readonly sessionId: string; readonly runId: string; readonly userId: string;
+    readonly workspaceId: string; readonly identity: TurnScopeBootstrap; readonly message: CoreMessage;
+  }): Promise<void> {
+    const clientMessageId = readClientMessageId(input.message);
+    if (!clientMessageId) throw new ValidationError(
+      "A stable client message id is required before turn admission.", "CLIENT_MESSAGE_ID_REQUIRED",
+    );
+    await assertHostedNativeRootAdmissionAllowed(this.env, {
+      userId: input.userId, workspaceId: input.workspaceId, sessionId: input.sessionId,
+      threadId: input.identity.threadId, clientMessageId, runId: input.runId,
+      turnId: input.identity.turnId, runAttemptId: input.identity.runAttemptId,
+    });
+  }
+
   async admitUserTurn(input: {
     sessionId: string;
     runId: string;
@@ -224,8 +237,7 @@ export class PersistenceService {
     providerId?: string | null;
     modelId?: string | null;
     branch?: string | null;
-    harnessSelection?: HarnessAdmissionSelection;
-  }): Promise<{ id: string; run: RunRecord; harnessSelection?: HarnessAdmissionSelection }> {
+  }): Promise<{ id: string; run: RunRecord; admission: TurnAdmissionRecord }> {
     const clientMessageId = readClientMessageId(input.message);
     if (!clientMessageId) {
       throw new ValidationError(
@@ -233,6 +245,7 @@ export class PersistenceService {
         "CLIENT_MESSAGE_ID_REQUIRED",
       );
     }
+    await this.assertNativeRootAdmissionAllowed(input);
     const content = buildPersistenceDedupeContent(input.message);
     const dedupeKey = await this.generateMessageIdempotencyKey(
       input.sessionId,
@@ -247,27 +260,24 @@ export class PersistenceService {
       idempotencyKey: dedupeKey,
       revisionOfTurnId: input.identity.revisionOfTurnId,
     });
-    const harnessSelection = input.harnessSelection ? HarnessAdmissionSelectionSchema.parse(input.harnessSelection) : undefined;
     const requestFingerprint = await this.generateIdempotencyKey(
       input.sessionId,
       input.identity.turnId,
       `${clientMessageId}:${input.identity.revisionOfTurnId ?? "root"}:${input.mode}:${input.providerId ?? ""}:${input.modelId ?? ""}:${input.branch ?? ""}`,
-      `${content}:${JSON.stringify(input.message)}${harnessSelection ? `:harness:${JSON.stringify(harnessSelection)}` : ""}`,
+      `${content}:${JSON.stringify(input.message)}`,
     );
 
-    return await withBrainPersistenceRepository(
+    return await withTurnAdmissionRepository(
       this.env,
-      this.env.AUTH_TURN_ADMISSION_REPOSITORY,
-      (client) => new PostgresTurnAdmissionRepository(client),
       async (repository) => {
         const result = await repository.admitWithPrompt({
+          executionRoute: "native",
           sessionId: input.sessionId,
           clientMessageId,
           turnId: input.identity.turnId,
           runAttemptId: input.identity.runAttemptId,
           runId: input.runId,
           requestFingerprint,
-          ...(harnessSelection ? { harnessSelection } : {}),
           userId: input.userId,
           workspaceId: input.workspaceId,
           taskId: input.taskId,
@@ -287,7 +297,7 @@ export class PersistenceService {
             ),
           },
         });
-        return { id: result.promptMessageId, run: result.run, harnessSelection: readAdmittedHarnessSelection(result.admission) };
+        return { id: result.promptMessageId, run: result.run, admission: result.admission };
       },
     );
   }

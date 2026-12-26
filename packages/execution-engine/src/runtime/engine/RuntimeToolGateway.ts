@@ -1,6 +1,14 @@
+import { isPullRequestTool, parsePullRequestCommand, type PullRequestPort } from "../tools/PullRequestTools.js";
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
+import type { WorkerToolApproval, WorkerToolResult } from "@repo/runtime-kernel";
+import { createGrantMatcherKey } from "../contracts/RegistryToolAuthorization.js";
+import type { HostedBuildTools } from "../tools/HostedBuildTools.js";
+import { discoveryDefinition } from "../tools/ToolDiscovery.js";
+import { webSearchDefinition } from "../tools/WebSearchTool.js";
+import type { WebSearchPort } from "../mcp/ExaWebSearch.js";
 import {
   ProtocolErrorSchema,
+  toPublicProtocolError,
   type ProtocolError,
 } from "@repo/platform-protocol";
 import {
@@ -9,7 +17,6 @@ import {
 } from "../tools/CodingToolRegistry.js";
 import type {
   RuntimeExecutionService,
-  TaskInput,
   TaskResult,
 } from "../types.js";
 import {
@@ -34,10 +41,33 @@ export type RuntimeToolExecutionResult =
     }
   | { readonly kind: "cancelled"; readonly result: TaskResult };
 
+/** Recovery returns a failed call to the provider. It never replays the operation.
+ * Only the executor can confirm that a dispatched command actually finished. */
+export function classifyToolFailure(
+  result: Extract<RuntimeToolExecutionResult, { kind: "failed" }>,
+): Extract<WorkerToolResult, { kind: "failed" }> {
+  if (result.code !== "executor_failed") {
+    const code = result.code === "workspace_escape_denied" ? "path_denied"
+      : result.code === "tool_unavailable" || result.code === "tool_not_registered"
+        ? "tool_unavailable_in_backend" : "validation_failed";
+    return { kind: "failed", disposition: "recoverable", failure: toPublicProtocolError({ code }) };
+  }
+  const failure = result.failure ?? toPublicProtocolError(null);
+  const { code, details } = failure;
+  const settledExit = code === "command_failed" && details?.secureCode === "TOOL_COMMAND_EXITED" &&
+    details.secureStatus === "failure" && details.httpStatus === 422 && !failure.retryable;
+  const recoverable = settledExit || details?.reason === "github_pr_unconfirmed" || code === "file_not_found" || code === "validation_failed" ||
+    code === "path_denied" || code === "tool_unavailable_in_backend" ||
+    (code === "policy_denied" && details?.secureCode === "TOOL_POLICY_DENIED");
+  return { kind: "failed", disposition: recoverable ? "recoverable" : "terminal", failure };
+}
+
+
 export interface RuntimeToolGatewayInput {
   readonly taskId: string;
   readonly toolName: string;
-  readonly toolInput: TaskInput;
+  readonly toolInput: Record<string, unknown>;
+  readonly approval?: WorkerToolApproval | null;
   readonly onOutput?: (chunk: {
     message: string;
     source?: "stdout" | "stderr";
@@ -49,18 +79,31 @@ export interface RuntimeToolGatewayInput {
 
 /** Canonical registry/manifest/scope tool dispatch for kernel turns. */
 export class RuntimeToolGateway {
+  private readonly dispatchedIntegrations = new Set<string>();
+
+  private dispatchSealed = false;
   constructor(
     private readonly input: {
       readonly executor: RuntimeExecutionService;
+      readonly buildTools?: HostedBuildTools;
+      readonly pullRequests?: PullRequestPort;
+      readonly webSearch?: WebSearchPort;
       readonly manifest: RunCapabilityManifest;
       readonly scope: RuntimeWorkspaceScope;
     },
   ) {}
 
+  async awaitQuiescence(input: { readonly turnId: string; readonly timeoutMs: number }, uncertainCancellation: boolean): Promise<boolean> {
+    if (input.turnId !== this.input.scope.executionScope.turnId) return false;
+    this.dispatchSealed = true;
+    if (!this.input.executor.awaitQuiescence) return !uncertainCancellation;
+    return await this.input.executor.awaitQuiescence(input);
+  }
+
   async execute(
     input: RuntimeToolGatewayInput,
   ): Promise<RuntimeToolExecutionResult> {
-    if (await input.isCancelled?.()) {
+    if (this.dispatchSealed || await input.isCancelled?.()) {
       return {
         kind: "cancelled",
         result: {
@@ -83,7 +126,7 @@ export class RuntimeToolGateway {
         false,
       );
     }
-    if (!this.isAvailable(definition)) {
+    if (!this.isAvailable(definition) || (this.input.buildTools && !this.input.buildTools.available.has(definition.id))) {
       return this.failure(
         input.taskId,
         "tool_unavailable",
@@ -115,13 +158,38 @@ export class RuntimeToolGateway {
     }
 
     try {
+      // Validation/cancellation may have yielded while final settlement sealed
+      // creators. The executor independently rechecks its physical dispatch gate.
+      if (this.dispatchSealed) throw new Error("Native tool dispatch is closed");
       const result = await definition.execute(toolInput, {
-        execute: async (plugin, action, payload) =>
-          await this.input.executor.execute(plugin, action, payload, {
+        execute: async (plugin, action, payload) => {
+          if (plugin === "internal" && action === discoveryDefinition.route.action) {
+            input.signal?.throwIfAborted();
+            if (!this.input.buildTools) throw new Error("Tool discovery unavailable.");
+            return this.input.buildTools.discover(payload);
+          }
+          if (plugin === "internal" && isPullRequestTool(action)) {
+            const port = this.input.pullRequests;
+            if (!port || !await this.claimIntegration(payload, input))
+              return { metadata: { success: false, runtimeFailure: toPublicProtocolError({ code: "policy_denied" }) } };
+            try {
+              const signal = AbortSignal.any([AbortSignal.timeout(30000), ...(input.signal ? [input.signal] : [])]);
+              return { output: await port(parsePullRequestCommand(action, payload), signal) };
+            } catch {
+              return { metadata: { success: false, runtimeFailure: toPublicProtocolError({
+                code: "command_failed", details: { reason: "github_pr_unconfirmed" },
+              }) } };
+            }
+          }
+          if (plugin === "internal" && action === webSearchDefinition.route.action) {
+            return this.executeWebSearch(payload, input);
+          }
+          return this.input.executor.execute(plugin, action, payload, {
             scope: this.input.scope.executionScope,
             onOutput: input.onOutput,
             signal: input.signal,
-          }),
+          });
+        },
       });
       if (await input.isCancelled?.()) {
         return {
@@ -178,6 +246,49 @@ export class RuntimeToolGateway {
         false,
       );
     }
+  }
+
+  private async claimIntegration(
+    payload: Record<string, unknown>,
+    input: RuntimeToolGatewayInput,
+  ) {
+    const { manifest, scope: { executionScope } } = this.input;
+    const { approval, toolName, taskId } = input;
+    const metadata = approval?.requestMetadata;
+    if (
+      manifest.networkPolicy.mode === "deny" ||
+      manifest.approvalPolicy.mode !== "ask" ||
+      approval?.decision !== "approved" ||
+      approval.timedOut ||
+      approval.grantScope ||
+      approval.runId !== executionScope.runId ||
+      approval.runId !== manifest.runId ||
+      approval.turnId !== executionScope.turnId ||
+      approval.runAttemptId !== executionScope.runAttemptId ||
+      approval.toolCallId !== taskId ||
+      metadata?.toolName !== toolName ||
+      metadata.grantWorkspaceId !== executionScope.workspaceId ||
+      metadata.grantMatcherKey !== await createGrantMatcherKey(toolName, payload) ||
+      this.dispatchSealed || input.signal?.aborted ||
+      this.dispatchedIntegrations.has(taskId)
+    ) return false;
+    this.dispatchedIntegrations.add(taskId);
+    return true;
+  }
+
+  private async executeWebSearch(payload: Record<string, unknown>, input: RuntimeToolGatewayInput) {
+    const { webSearch } = this.input;
+    const { signal } = input;
+    if (!webSearch || !await this.claimIntegration(payload, input))
+      return { metadata: { success: false, runtimeFailure: toPublicProtocolError({ code: "policy_denied" }) } };
+    const result = await webSearch(payload, signal);
+    if (result.kind === "completed") {
+      return { output: result.output.content, metadata: result.output.metadata };
+    }
+    const runtimeFailure = result.kind === "failed"
+      ? result.failure
+      : toPublicProtocolError({ code: "command_cancelled" });
+    return { metadata: { success: false, runtimeFailure } };
   }
 
   private isAvailable(definition: ToolDefinition): boolean {

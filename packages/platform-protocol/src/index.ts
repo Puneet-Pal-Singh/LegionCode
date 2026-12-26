@@ -1,10 +1,30 @@
+export * from "./cloud-inspector.js";
+export {
+  MAX_WEB_SEARCH_RESULTS,
+  WebSearchResultSchema,
+  WebSearchResultsSchema,
+  type WebSearchResult,
+} from "./web-search.js";
+export {
+  LocalTurnConfigurationSchema,
+  LocalTurnConfigurationOptionsSchema,
+  LocalTurnMediaLimitsSchema,
+  parseLocalQueuedInputConfiguration,
+  type LocalTurnConfiguration,
+  type LocalTurnConfigurationOptions,
+  type LocalTurnMediaLimits,
+  type LocalQueuedInputConfiguration,
+} from "./local-turn-configuration.js";
 export {
   APP_SERVER_PROTOCOL_VERSION,
+  APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES,
+  appServerJsonByteLength,
   AppServerCapabilitySchema,
   AppServerConnectionStatusSchema,
   AppServerEnvironmentSnapshotSchema,
   AppServerErrorSchema,
   AppServerInitializeRequestSchema,
+  AppServerEnvironmentIdSchema,
   AppServerInitializeResponseSchema,
   AppServerUnavailableCapabilitySchema,
   LOCAL_APP_SERVER_CAPABILITIES,
@@ -120,14 +140,26 @@ export {
   FollowLifecycleRequestSchema,
   GetTurnDiffRequestSchema,
   GetTurnDiffResponseSchema,
+  LIFECYCLE_EVENT_BYTE_READ_REQUIRED,
+  LIFECYCLE_EVENT_CHUNK_MAX_BYTES,
+  LifecycleEventBytesReferenceSchema,
+  LifecycleEventBytesRequiredMetadataSchema,
+  ReadLifecycleEventChunkRequestSchema,
+  ReadLifecycleEventChunkResponseSchema,
   ReplayLifecycleEventsRequestSchema,
   ReplayLifecycleEventsResponseSchema,
+  NativeExecutionRecoveryProjectionSchema,
   SubmitLifecycleApprovalRequestSchema,
   type FollowLifecycleRequest,
   type GetTurnDiffRequest,
   type GetTurnDiffResponse,
+  type LifecycleEventBytesReference,
+  type LifecycleEventBytesRequiredMetadata,
+  type ReadLifecycleEventChunkRequest,
+  type ReadLifecycleEventChunkResponse,
   type ReplayLifecycleEventsRequest,
   type ReplayLifecycleEventsResponse,
+  type NativeExecutionRecoveryProjection,
   type SubmitLifecycleApprovalRequest,
 } from "./lifecycle-operations.js";
 export {
@@ -147,6 +179,7 @@ export {
   ThreadInputImageSchema,
   ThreadInputQueueItemSchema,
   ThreadInputQueueSnapshotSchema,
+  ThreadInputWorkspaceIdSchema,
   ThreadInputReceiptSchema,
   UpdateThreadInputCommandSchema,
   type ResumeTurnReceipt,
@@ -193,6 +226,10 @@ export {
   ThreadItemSchema,
   ThreadItemStatusSchema,
   ThreadItemTypeSchema,
+  ActivityContextSchema,
+  type ActivityContext,
+  ThreadActivityReviewSchema,
+  ThreadTerminalActivitySchema,
   ThreadSchema,
   ThreadStatusSchema,
   ThreadTitleSourceSchema,
@@ -212,6 +249,7 @@ export {
   type ThreadItemRole,
   type ThreadItemStatus,
   type ThreadItemType,
+  type ThreadTerminalActivity,
   type ThreadStatus,
   type ThreadTitleSource,
   type ThreadTitleStatus,
@@ -220,6 +258,7 @@ export {
   type TurnStatus,
 } from "./conversation.js";
 export {
+  isExecutionLimitCode,
   ProtocolErrorCodeSchema,
   ProtocolErrorSchema,
   toPublicProtocolError,
@@ -423,7 +462,9 @@ export {
   ContextCompactionPhaseSchema,
   CONTEXT_COMPACTION_SUMMARY_MAX_CHARS,
   ContextCompactionPayloadSchema,
+  TurnPermissionsParamsSchema,
   CompactTurnRequestSchema,
+  TurnPermissionsResultSchema,
   CompactTurnResponseSchema,
   LifecycleOperationBackendSchema,
   assertNextLifecycleSequence,
@@ -449,7 +490,9 @@ export {
   type UsageCostSnapshot,
   type ContextCompactionPhase,
   type ContextCompactionPayload,
+  type TurnPermissionsParams,
   type CompactTurnRequest,
+  type TurnPermissionsResult,
   type CompactTurnResponse,
   type LifecycleOperationBackend,
   type ApprovalLifecycle,
@@ -546,12 +589,16 @@ export {
   LocalWorkspaceCapabilitySchema,
   LocalWorkspaceGrantPathSchema,
   LocalWorkspaceGrantResponseSchema,
+  LocalWorkspaceProjectSchema,
+  LocalWorkspaceProjectsResponseSchema,
   LocalWorkspaceGrantSchema,
   LocalWorkspaceReadinessSchema,
   type GrantLocalWorkspaceRequest,
   type LocalWorkspaceCapability,
   type LocalWorkspaceGrant,
   type LocalWorkspaceGrantResponse,
+  type LocalWorkspaceProject,
+  type LocalWorkspaceProjectsResponse,
   type LocalWorkspaceReadiness,
 } from "./workspace-grants.js";
 export {
@@ -593,6 +640,8 @@ export {
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,
   HostedSessionReadReceiptRequestSchema,
+  HostedSessionActivityReviewRequestSchema,
+  HostedSessionActivityReviewResponseSchema,
   HostedSessionReadReceiptSchema,
   HostedSessionSchema,
   HostedTaskSchema,
@@ -607,10 +656,24 @@ export {
   type HostedSessionCreateRequest,
   type HostedSessionRenameRequest,
   type HostedSessionReadReceipt,
+  type HostedSessionActivityReviewRequest,
+  type HostedSessionActivityReviewResponse,
   type HostedSessionsResponse,
 } from "./hosted-sessions.js";
 
 export {
+  CloudEnvironmentCatalogSchema,
+  CloudFilesystemSnapshotSchema,
+  type CloudFilesystemSnapshot,
+  type CloudEnvironmentDefinition,
+  type CloudEnvironmentCatalog,
+  type CloudEnvironmentChange,
+  HostedWorkspaceConfigurationReadRequestSchema,
+  HostedWorkspaceConfigurationUpdateRequestSchema,
+  HostedWorkspaceConfigurationSchema,
+  type HostedWorkspaceConfigurationReadRequest,
+  type HostedWorkspaceConfigurationUpdateRequest,
+  type HostedWorkspaceConfiguration,
   HostedWorkspaceSelectRequestSchema,
   HostedWorkspaceListResponseSchema,
   HostedWorkspaceSelectResponseSchema,
@@ -632,5 +695,36 @@ export {
 } from "./harness/usage.js";
 export * from "./harness/operations.js";
 
-export { AppServerEnvironmentIdSchema } from "./app-server.js";
 export * from "./harness/observation-events.js";
+
+export {
+  TurnArtifactCommitSelectionSchema,
+  type TurnArtifactCommitSelection,
+  CommitTurnArtifactRequestSchema,
+  CommitTurnArtifactResponseSchema,
+  type CommitTurnArtifactRequest,
+  type CommitTurnArtifactResponse,
+  ReadTurnArtifactCommitRequestSchema,
+  ReadTurnArtifactCommitResponseSchema,
+  type ReadTurnArtifactCommitRequest,
+  type ReadTurnArtifactCommitResponse,
+} from "./git-artifact-operations.js";
+
+export {
+  ApprovalExecutionPresentationSchema,
+  type ApprovalExecutionPresentation,
+} from "./approval-presentation.js";
+
+export {
+  UserInputQuestionSchema,
+  UserInputRequestSchema,
+  UserInputResponseSchema,
+  SubmitUserInputResponseRequestSchema,
+  type SubmitUserInputResponseRequest,
+  normalizeUserInputResponse,
+  type UserInputQuestion,
+  type UserInputRequest,
+  type UserInputResponse,
+} from "./questions.js";
+
+export * from "./cloud-access.js";

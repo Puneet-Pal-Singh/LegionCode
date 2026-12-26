@@ -142,6 +142,8 @@ export class ClaudeSession implements HarnessLiveSession {
               args: options.args,
             });
             await supervised.ready;
+            if (!supervised.child)
+              throw new HarnessHostError("invalid_launch");
             return supervised.child;
           }, this.opening.host.environment),
         });

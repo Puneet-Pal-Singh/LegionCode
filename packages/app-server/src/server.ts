@@ -1,11 +1,21 @@
+import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
+export { UserInputResponses } from "./user-input-responses.js";
+import type { LocalProviderPreferenceScope } from "./protocol.js";
+import type { HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationRequest, HostedSavedPublicationResult } from "./protocol.js";
+import type { HostedRecoveredSavedPublicationRequest, HostedSavedCommitRecoveryRequest, HostedSavedCommitRecoveryResult } from "./protocol.js";
+import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
+import type { LocalWorkspaceGitStatusParams, LocalWorkspaceGitDiffParams, LocalWorkspaceGitComparisonRefsResult, LocalWorkspaceWorktreesParams, LocalWorkspaceWorktreesResult } from "./protocol.js";
+import type { LocalWorkspaceFileMentionsParams, LocalWorkspaceFileMentionsResult } from "./protocol.js";
+import type { ChatImageReadParams, ChatImageReadResult } from "./protocol.js";
 import type { LocalTurnStartParams, LocalTurnInterruptParams, LocalThreadHistoryParams, LocalThreadHistoryResult, CheckoutListFilesResult, CheckoutReadFileResult } from "./protocol.js";
 import type { BYOKPreference, BYOKPreferencesUpdateRequest, BYOKResolution, BYOKResolveRequest } from "@repo/shared-types";
 import type { DiffContent, GitBranchMutationResult, GitPullRequestMutationResult, GitPushMutationResult, GitStatusResponse } from "@repo/shared-types";
 import type { BYOKCredential, BYOKCredentialConnectRequest, BYOKCredentialUpdateRequest, BYOKCredentialValidateRequest, BYOKCredentialValidateResponse } from "@repo/shared-types";
 import type { BYOKDiscoveredProviderModelsQuery, BYOKDiscoveredProviderModelsResponse, BYOKDiscoveredProviderModelsRefreshResponse, NormalizedProviderError, ProviderRegistryEntry } from "@repo/shared-types";
+import type { HostedWorkspaceConfiguration, HostedWorkspaceConfigurationReadRequest, HostedWorkspaceConfigurationUpdateRequest } from "@repo/platform-protocol";
 import type { HostedWorkspaceListResponse, HostedWorkspaceSelection, HostedWorkspaceSelectRequest } from "@repo/platform-protocol";
 import type {
   RepositoryBranchesRequest,
@@ -17,21 +27,30 @@ import type {
   RepositoryTreeRequest,
   RepositoryTreeResponse,
 } from "@repo/platform-protocol";
-import type { HostedSession, HostedSessionCreateRequest, HostedSessionPullRequestsResponse, HostedSessionReadReceipt, HostedSessionRenameRequest, HostedSessionWorkspaceContext, HostedSessionWorkspaceContextRequest, HostedSessionsResponse, TurnId, TurnScopeBootstrap } from "@repo/platform-protocol";
-import type { ConversationHistoryRequest, ConversationHistoryResponse, AppServerError } from "@repo/platform-protocol";
+import type { HostedSession, HostedSessionActivityReviewRequest, HostedSessionActivityReviewResponse, HostedSessionCreateRequest, HostedSessionPullRequestsResponse, HostedSessionReadReceipt, HostedSessionRenameRequest, HostedSessionWorkspaceContext, HostedSessionWorkspaceContextRequest, HostedSessionsResponse, TurnId, TurnScopeBootstrap } from "@repo/platform-protocol";
+import type { ConversationHistoryRequest, ConversationHistoryResponse, AppServerError, LocalTurnConfigurationOptions } from "@repo/platform-protocol";
 import type {
   TurnAdmission,
   ChatRequestBody,
   HostedChatSubmissionResult,
+  TurnPermissionsParams,
   CompactTurnRequest,
+  TurnPermissionsResult,
   CompactTurnResponse,
   InterruptTurnResponse,
   GetTurnDiffRequest,
   GetTurnDiffResponse,
+  CommitTurnArtifactRequest,
+  CommitTurnArtifactResponse,
+  ReadTurnArtifactCommitRequest,
+  ReadTurnArtifactCommitResponse,
   LifecycleEvent,
   ReplayLifecycleEventsRequest,
   ReplayLifecycleEventsResponse,
+  ReadLifecycleEventChunkRequest,
+  ReadLifecycleEventChunkResponse,
   SubmitLifecycleApprovalRequest,
+  SubmitUserInputResponseRequest,
   ThreadInputCommand,
 } from "@repo/platform-protocol";
 import {
@@ -42,17 +61,21 @@ import {
   AppServerRequestSchema,
   AppServerResponseSchema,
   type AppServerMethod,
+  type ReviewedHandoffResult,
+  type SidebarResult,
   type AppServerRequest,
   type AppServerResponse,
 } from "./protocol.js";
 import { LocalPersistenceError } from "@repo/event-store/errors";
 import { initializeAppServer } from "./handshake.js";
 import type { LocalThreadService } from "./local-threads.js";
+import { LocalThreadActivityConflictError } from "./local-thread-activity-error.js";
 import type { LocalWorkspaceService } from "./local-workspace.js";
 import type { LocalProviderService, ProviderConfiguration } from "./local-providers.js";
 import type { EditArtifactDiffResponse, PromptArtifactReviewSource } from "@repo/shared-types";
 
 export type AppServerComposition = {
+  localSkills?: (params: LocalSkillsParams) => Promise<LocalSkillsResult>;
   harnessOperations?: HarnessOperations;
   environment: "local" | "hosted";
   serverId: string;
@@ -60,10 +83,25 @@ export type AppServerComposition = {
   environmentId?: string | null;
   workspaceService?: LocalWorkspaceService;
   localWorkspaceFilesService?: {
+    fileMentions?(params: LocalWorkspaceFileMentionsParams): Promise<LocalWorkspaceFileMentionsResult>;
     listFiles(params: LocalWorkspaceListFilesParams): Promise<LocalWorkspaceListFilesResult>;
     readFile(params: LocalWorkspaceReadFileParams): Promise<CheckoutReadFileResult>;
   };
+  localWorkspaceGitReadsService?: {
+    status(params: LocalWorkspaceGitStatusParams): Promise<GitStatusResponse>;
+    comparisonRefs?(params: Extract<AppServerRequest, { method: "git/comparisonRefs" }>["params"]): Promise<LocalWorkspaceGitComparisonRefsResult>;
+    diff(params: LocalWorkspaceGitDiffParams): Promise<DiffContent>;
+    listWorktrees?(params: LocalWorkspaceWorktreesParams): Promise<LocalWorkspaceWorktreesResult>;
+  };
+  localChatMediaService?: {
+    readImage(params: ChatImageReadParams): Promise<ChatImageReadResult>;
+  };
+  hostedChatMediaService?: {
+    readImage(params: Extract<ChatImageReadParams, { sessionId: string }>): Promise<ChatImageReadResult>;
+  };
   hostedWorkspaceService?: {
+    readConfiguration(params: HostedWorkspaceConfigurationReadRequest): Promise<HostedWorkspaceConfiguration>;
+    updateConfiguration(params: HostedWorkspaceConfigurationUpdateRequest): Promise<HostedWorkspaceConfiguration>;
     list(): Promise<HostedWorkspaceListResponse>;
     select(params: HostedWorkspaceSelectRequest): Promise<{ selection: HostedWorkspaceSelection }>;
   };
@@ -75,11 +113,15 @@ export type AppServerComposition = {
   };
   threadService?: LocalThreadService;
   localTurnService?: {
+    supportsFolderPlan?(): boolean;
+    getConfigurationOptions(): LocalTurnConfigurationOptions;
     startTurn(params: LocalTurnStartParams): Promise<TurnAdmission>;
     getTurn(turnId: TurnId): Promise<TurnAdmission>;
     readHistory(params: LocalThreadHistoryParams): Promise<LocalThreadHistoryResult>;
+    turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
     interruptTurn(params: LocalTurnInterruptParams): Promise<InterruptTurnResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+    submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   };
   providerService?: LocalProviderService;
   hostedProviderDiscoveryService?: {
@@ -94,6 +136,12 @@ export type AppServerComposition = {
     disconnect(runId: string | undefined, credentialId: string): Promise<void>;
     validate(runId: string | undefined, credentialId: string, request: BYOKCredentialValidateRequest): Promise<BYOKCredentialValidateResponse>;
   };
+  localProviderPreferenceService?: {
+    read(runId: string | undefined, scope?: LocalProviderPreferenceScope): Promise<BYOKPreference>;
+    update(runId: string | undefined, request: BYOKPreferencesUpdateRequest, scope?: LocalProviderPreferenceScope): Promise<BYOKPreference>;
+    readModelVisibility(scope?: LocalProviderPreferenceScope): Promise<Record<string, string[]>>;
+    setProviderVisibleModels(providerId: string, modelIds: string[], scope?: LocalProviderPreferenceScope): Promise<Record<string, string[]>>;
+  };
   hostedProviderPreferenceService?: {
     read(runId: string | undefined): Promise<BYOKPreference>;
     update(runId: string | undefined, request: BYOKPreferencesUpdateRequest): Promise<BYOKPreference>;
@@ -101,9 +149,12 @@ export type AppServerComposition = {
   };
   providerConfiguration?: ProviderConfiguration;
   sessionMetadataService?: {
-    list(): Promise<HostedSessionsResponse>;
+    sidebar(params: Extract<AppServerRequest, { method: "sidebar/preferences" }>["params"]): Promise<SidebarResult>;
+    reviewedHandoffs(params: Extract<AppServerRequest, { method: "handoff/reviewed" }>["params"]): Promise<ReviewedHandoffResult>;
+    list(params?: { includeActivity?: boolean; includeActivityContext?: boolean }): Promise<HostedSessionsResponse>;
     listArchived(): Promise<{ sessions: HostedSession[] }>;
     readReceipt(params: { sessionId: string; terminalTurnId: TurnId }): Promise<HostedSessionReadReceipt>;
+    setActivityReview(params: HostedSessionActivityReviewRequest): Promise<HostedSessionActivityReviewResponse>;
     workspaceContext(params: HostedSessionWorkspaceContextRequest): Promise<HostedSessionWorkspaceContext>;
     create(params: HostedSessionCreateRequest): Promise<{ session: HostedSession }>;
     rename(params: HostedSessionRenameRequest): Promise<{ session: HostedSession }>;
@@ -134,11 +185,14 @@ export type AppServerComposition = {
   };
   localLifecycleReplayService?: {
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
+    readLifecycleEventChunk?(params: ReadLifecycleEventChunkRequest): Promise<ReadLifecycleEventChunkResponse>;
   };
   hostedLifecycleOperationsService?: {
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
+    submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
+    turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
     compactTurn(params: CompactTurnRequest): Promise<CompactTurnResponse>;
   };
   hostedEditArtifactReadsService?: {
@@ -146,18 +200,35 @@ export type AppServerComposition = {
     reviewByMessage(params: Extract<AppServerRequest, { method: "artifact/reviewByMessage" }>["params"]): Promise<ArtifactReviewLookupResult>;
     diff(params: Extract<AppServerRequest, { method: "artifact/diff" }>["params"]): Promise<EditArtifactDiffResponse>;
   };
+  inspectCheckout?: (params: Extract<AppServerRequest, { method: "checkout/inspect" }>["params"]) =>
+    Promise<import("@repo/platform-protocol").CloudInspectionResult>;
   hostedCheckoutReadsService?: {
     listFiles(params: Extract<AppServerRequest, { method: "checkout/listFiles" }>["params"]): Promise<CheckoutListFilesResult>;
     readFile(params: Extract<AppServerRequest, { method: "checkout/readFile" }>["params"]): Promise<CheckoutReadFileResult>;
   };
+  localTurnArtifactReadsService?: {
+    getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
+  };
+  localTurnArtifactCommitService?: {
+    commitTurnArtifact(request: CommitTurnArtifactRequest): Promise<CommitTurnArtifactResponse>;
+    readTurnArtifactCommit?(request: ReadTurnArtifactCommitRequest): Promise<ReadTurnArtifactCommitResponse>;
+  };
   hostedGitOperationsService?: {
-    status(params: Extract<AppServerRequest, { method: "git/status" }>['params']): Promise<GitStatusResponse>;
-    diff(params: Extract<AppServerRequest, { method: "git/diff" }>['params']): Promise<DiffContent>;
+    status(params: Extract<Extract<AppServerRequest, { method: "git/status" }>['params'], { runId: string }>): Promise<GitStatusResponse>;
+    diff(params: Extract<Extract<AppServerRequest, { method: "git/diff" }>['params'], { runId: string }>): Promise<DiffContent>;
     stage(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
     commit(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<{ success: true }>;
     branch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
     push(params: Extract<AppServerRequest, { method: "git/push" }>['params']): Promise<GitPushMutationResult>;
     pullRequest(params: Extract<AppServerRequest, { method: "git/pullRequest" }>['params']): Promise<GitPullRequestMutationResult>;
+  };
+  hostedSavedCommitService?: {
+    target(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
+    commit(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    lookup(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    publish(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
+    recover?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
+    publishRecovered?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
   };
   hostedCodeArtifactReadsService?: {
     codeContent(params: Extract<AppServerRequest, { method: "artifact/codeContent" }>["params"]): Promise<{ content: string }>;
@@ -268,6 +339,12 @@ export async function handleAppServerHttpRequest(
       ok: true,
       result,
     });
+    if ((request.method === "thread/history" || request.method === "turn/lifecycleEvents" || request.method === "turn/lifecycleEventChunk") &&
+        appServerJsonByteLength(response) > APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES) {
+      throw new AppServerOperationError(503, "server_unavailable",
+        request.method === "thread/history" ? "History page exceeds the supported response size" : "Lifecycle response exceeds the supported response size",
+        request.method === "thread/history" ? "history_page_too_large" : "lifecycle_response_too_large", false);
+    }
     return { statusCode, headers: JSON_HEADERS, payload: response };
   } catch (error) {
     if (error instanceof AppServerProviderOperationError) {
@@ -328,37 +405,49 @@ async function dispatch(
   composition: AppServerComposition,
 ): Promise<unknown> {
   switch (request.method) {
+    case "harness/connections/list": {
+      if (!composition.harnessOperations?.listConnections ||
+          (composition.environment !== "hosted" &&
+            (request.params.providerId !== undefined || request.params.harness === "antigravity"))) {
+        throw new AppServerOperationError(503, "server_unavailable", "Harness connection inventory is unavailable", undefined, false);
+      }
+      return composition.harnessOperations.listConnections(request.params);
+    }
+    case "harness/opencode-go/quota": {
+      if (composition.environment !== "hosted" || !composition.harnessOperations?.checkOpenCodeGoQuota) {
+        throw new AppServerOperationError(503, "server_unavailable", "OpenCode Go allowance is unavailable", undefined, false);
+      }
+      return composition.harnessOperations.checkOpenCodeGoQuota(request.params);
+    }
     case "harness/setup": {
-      if (!composition.harnessOperations) throw new AppServerOperationError(
-        503, "server_unavailable", "Harness operations are unavailable in this environment", "HARNESS_UNAVAILABLE", false,
-      );
+      if (request.params.harness === "antigravity" && composition.environment !== "hosted")
+        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account setup requires a hosted workspace");
+      if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.setup(request.params);
     }
     case "harness/status": {
-      if (!composition.harnessOperations) throw new AppServerOperationError(
-        503, "server_unavailable", "Harness operations are unavailable in this environment", "HARNESS_UNAVAILABLE", false,
-      );
+      if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.status(request.params);
     }
     case "harness/models": {
-      if (!composition.harnessOperations) throw new AppServerOperationError(
-        503, "server_unavailable", "Harness operations are unavailable in this environment", "HARNESS_UNAVAILABLE", false,
-      );
+      if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.models(request.params);
     }
+    case "harness/generate": {
+      if (composition.environment !== "hosted" || !composition.harnessOperations?.generate)
+        throw new AppServerOperationError(503, "server_unavailable", "Cloud agent drafts are unavailable", undefined, false);
+      return composition.harnessOperations.generate(request.params);
+    }
     case "harness/selection/read": {
-      if (!composition.harnessOperations) throw new AppServerOperationError(
-        503, "server_unavailable", "Harness operations are unavailable in this environment", "HARNESS_UNAVAILABLE", false,
-      );
+      if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.readSelection(request.params);
     }
     case "harness/selection/select": {
-      if (!composition.harnessOperations) throw new AppServerOperationError(
-        503, "server_unavailable", "Harness operations are unavailable in this environment", "HARNESS_UNAVAILABLE", false,
-      );
+      if (request.params.selection?.harness === "antigravity" && composition.environment !== "hosted")
+        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account selection requires a hosted workspace");
+      if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
       return composition.harnessOperations.select(request.params);
     }
-
     case "repository/list": {
       if (!composition.hostedRepositoryReadService) throw new Error("unsupported");
       return composition.hostedRepositoryReadService.list(request.params);
@@ -377,7 +466,7 @@ async function dispatch(
     }
     case "session/list": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
-      return composition.sessionMetadataService.list();
+      return composition.sessionMetadataService.list(request.params);
     }
     case "session/archived": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -386,6 +475,10 @@ async function dispatch(
     case "session/readReceipt": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
       return composition.sessionMetadataService.readReceipt(request.params);
+    }
+    case "session/activityReview": {
+      if (!composition.sessionMetadataService) throw new Error("unsupported");
+      return composition.sessionMetadataService.setActivityReview(request.params);
     }
     case "session/workspaceContext": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -450,7 +543,22 @@ async function dispatch(
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
       return composition.hostedLifecycleOperationsService.replayLifecycleEvents(request.params);
     }
+    case "turn/lifecycleEventChunk": {
+      if (composition.environment !== "local") {
+        throw new AppServerOperationError(400, "invalid_request", "Lifecycle event byte reads require a local environment", undefined, false);
+      }
+      if (!composition.localLifecycleReplayService?.readLifecycleEventChunk) {
+        throw new AppServerOperationError(503, "server_unavailable", "Lifecycle event byte reads are unavailable", undefined, false);
+      }
+      return composition.localLifecycleReplayService.readLifecycleEventChunk(request.params);
+    }
     case "turn/diff": {
+      if (composition.environment === "local") {
+        if (!composition.localTurnArtifactReadsService) {
+          throw new AppServerOperationError(503, "server_unavailable", "Saved turn review is unavailable", undefined, false);
+        }
+        return composition.localTurnArtifactReadsService.getTurnDiff(request.params);
+      }
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
       return composition.hostedLifecycleOperationsService.getTurnDiff(request.params);
     }
@@ -461,6 +569,18 @@ async function dispatch(
       }
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
       return composition.hostedLifecycleOperationsService.submitLifecycleApproval(request.params);
+    }
+    case "turn/userInput": {
+      const service = composition.environment === "local"
+        ? composition.localTurnService : composition.hostedLifecycleOperationsService;
+      if (!service) throw new Error("unsupported");
+      return service.submitUserInputResponse(request.params);
+    }
+    case "turn/permissions": {
+      const local = composition.environment === "local";
+      const service = local ? composition.localTurnService : composition.hostedLifecycleOperationsService;
+      if (!service || local !== (request.params.sessionId === undefined)) throw new Error("unsupported");
+      return service.turnPermissions(request.params);
     }
     case "turn/compact": {
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
@@ -478,6 +598,10 @@ async function dispatch(
       if (!composition.hostedEditArtifactReadsService) throw new Error("unsupported");
       return composition.hostedEditArtifactReadsService.diff(request.params);
     }
+    case "checkout/inspect": {
+      if (!composition.inspectCheckout) throw new Error("unsupported");
+      return composition.inspectCheckout(request.params);
+    }
     case "checkout/listFiles": {
       if (!composition.hostedCheckoutReadsService) throw new Error("unsupported");
       return composition.hostedCheckoutReadsService.listFiles(request.params);
@@ -486,17 +610,79 @@ async function dispatch(
       if (!composition.hostedCheckoutReadsService) throw new Error("unsupported");
       return composition.hostedCheckoutReadsService.readFile(request.params);
     }
+    case "git/comparisonRefs": {
+      if (composition.environment !== "local" || !composition.localWorkspaceGitReadsService?.comparisonRefs) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local comparison refs are unavailable", "local_workspace_git_unavailable", false);
+      }
+      return composition.localWorkspaceGitReadsService.comparisonRefs(request.params);
+    }
     case "git/status": {
+      if ("workspaceId" in request.params) {
+        if (composition.environment !== "local") {
+          throw new AppServerOperationError(400, "invalid_request", "Workspace-scoped Git status requires a local environment", "git_scope_invalid", false);
+        }
+        if (!composition.localWorkspaceGitReadsService) {
+          throw new AppServerOperationError(503, "server_unavailable", "Local workspace Git reads are unavailable", "local_workspace_git_unavailable", false);
+        }
+        return composition.localWorkspaceGitReadsService.status(request.params);
+      }
+      if (composition.environment !== "hosted") {
+        throw new AppServerOperationError(400, "invalid_request", "Run-scoped Git status requires a hosted environment", "git_scope_invalid", false);
+      }
       if (!composition.hostedGitOperationsService) throw new Error("unsupported");
       return composition.hostedGitOperationsService.status(request.params);
     }
     case "git/diff": {
+      if ("workspaceId" in request.params) {
+        if (composition.environment !== "local") {
+          throw new AppServerOperationError(400, "invalid_request", "Workspace-scoped Git diff requires a local environment", "git_scope_invalid", false);
+        }
+        if (!composition.localWorkspaceGitReadsService) {
+          throw new AppServerOperationError(503, "server_unavailable", "Local workspace Git reads are unavailable", "local_workspace_git_unavailable", false);
+        }
+        return composition.localWorkspaceGitReadsService.diff(request.params);
+      }
+      if (composition.environment !== "hosted") {
+        throw new AppServerOperationError(400, "invalid_request", "Run-scoped Git diff requires a hosted environment", "git_scope_invalid", false);
+      }
       if (!composition.hostedGitOperationsService) throw new Error("unsupported");
       return composition.hostedGitOperationsService.diff(request.params);
     }
     case "git/stage": {
       if (!composition.hostedGitOperationsService) throw new Error("unsupported");
       return composition.hostedGitOperationsService.stage(request.params);
+    }
+    case "git/commitTurnArtifact": {
+      if (composition.environment !== "local" || !composition.localTurnArtifactCommitService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local Turn artifact commits are unavailable", undefined, false);
+      }
+      return composition.localTurnArtifactCommitService.commitTurnArtifact(request.params);
+    }
+    case "git/hostedSavedCommitTarget":
+    case "git/commitHostedSavedArtifact":
+    case "git/lookupHostedSavedCommit":
+    case "git/publishHostedSavedArtifact": {
+      const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
+      if (!service) throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit is unavailable.", undefined, false);
+      if (request.method === "git/hostedSavedCommitTarget") return service.target(request.params);
+      if (request.method === "git/commitHostedSavedArtifact") return service.commit(request.params);
+      if (request.method === "git/publishHostedSavedArtifact") return service.publish(request.params);
+      return service.lookup(request.params);
+    }
+    case "git/recoverHostedSavedCommit":
+    case "git/publishRecoveredHostedSavedArtifact": {
+      const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
+      if (request.method === "git/recoverHostedSavedCommit" && service?.recover)
+        return service.recover(request.params);
+      if (request.method === "git/publishRecoveredHostedSavedArtifact" && service?.publishRecovered)
+        return service.publishRecovered(request.params);
+      throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit recovery is unavailable.", undefined, false);
+    }
+    case "git/readTurnArtifactCommit": {
+      const commits = composition.localTurnArtifactCommitService;
+      if (composition.environment !== "local" || !commits?.readTurnArtifactCommit)
+        throw new AppServerOperationError(503, "server_unavailable", "Local saved commit recovery is unavailable");
+      return commits.readTurnArtifactCommit(request.params);
     }
     case "git/commit": {
       if (!composition.hostedGitOperationsService) throw new Error("unsupported");
@@ -525,6 +711,14 @@ async function dispatch(
     case "session/rename": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
       return composition.sessionMetadataService.rename(request.params);
+    }
+    case "handoff/reviewed": {
+      if (!composition.sessionMetadataService) throw new Error("unsupported");
+      return composition.sessionMetadataService.reviewedHandoffs(request.params);
+    }
+    case "sidebar/preferences": {
+      if (!composition.sessionMetadataService) throw new Error("unsupported");
+      return composition.sessionMetadataService.sidebar(request.params);
     }
     case "session/pin": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -560,13 +754,29 @@ async function dispatch(
         {
           environment: composition.environment,
           serverId: composition.serverId,
-          environmentId: composition.environmentId,
           serverVersion: composition.serverVersion,
+          environmentId: composition.environmentId,
           localWorkspaceFilesAvailable: Boolean(composition.localWorkspaceFilesService),
+          localWorkspaceGitReadsAvailable: Boolean(composition.localWorkspaceGitReadsService),
+          localWorkspaceWorktreesAvailable: Boolean(composition.localWorkspaceGitReadsService?.listWorktrees),
+          localTurnExecutionAvailable: Boolean(composition.localTurnService),
+          localThreadInputsAvailable: Boolean(composition.hostedThreadInputOperationsService),
+          localFolderPlanAvailable: composition.localTurnService?.supportsFolderPlan?.(),
+          localTurnConfiguration: composition.localTurnService?.getConfigurationOptions(),
+          localSavedReviewAvailable: Boolean(composition.localTurnArtifactReadsService),
+          localSavedCommitAvailable: Boolean(composition.localTurnArtifactCommitService),
         },
       );
       if (result.statusCode !== 200) throw new Error("initialize failed");
       return result.payload;
+    }
+    case "workspace/configuration/read": {
+      if (!composition.hostedWorkspaceService) throw new Error("unsupported");
+      return composition.hostedWorkspaceService.readConfiguration(request.params);
+    }
+    case "workspace/configuration/update": {
+      if (!composition.hostedWorkspaceService) throw new Error("unsupported");
+      return composition.hostedWorkspaceService.updateConfiguration(request.params);
     }
     case "workspace/list": {
       if (!composition.hostedWorkspaceService) throw new Error("unsupported");
@@ -582,11 +792,64 @@ async function dispatch(
       }
       return composition.localWorkspaceFilesService.listFiles(request.params);
     }
+    case "workspace/skills": {
+      if (composition.environment !== "local" || !composition.localSkills) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local skills are unavailable", undefined, false);
+      }
+      return composition.localSkills(request.params);
+    }
+    case "workspace/fileMentions": {
+      if (composition.environment !== "local" || !composition.localWorkspaceFilesService?.fileMentions) {
+        throw new AppServerOperationError(503, "server_unavailable", "Workspace file suggestions are unavailable", undefined, false);
+      }
+      return composition.localWorkspaceFilesService.fileMentions(request.params);
+    }
+    case "media/readImage": {
+      if ("turnId" in request.params) {
+        if (composition.environment !== "local") {
+          throw new AppServerOperationError(400, "invalid_request", "Turn-scoped image reads require a local environment", undefined, false);
+        }
+        if (!composition.localChatMediaService) {
+          throw new AppServerOperationError(503, "server_unavailable", "Local conversation images are unavailable", undefined, false);
+        }
+        return composition.localChatMediaService.readImage(request.params);
+      }
+      if (composition.environment !== "hosted") {
+        throw new AppServerOperationError(400, "invalid_request", "Session-scoped image reads require a hosted environment", undefined, false);
+      }
+      if (!composition.hostedChatMediaService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Hosted conversation images are unavailable", undefined, false);
+      }
+      return composition.hostedChatMediaService.readImage(request.params);
+    }
     case "workspace/readFile": {
       if (composition.environment !== "local" || !composition.localWorkspaceFilesService) {
         throw new AppServerOperationError(503, "server_unavailable", "Grant-scoped workspace reads are unavailable");
       }
       return composition.localWorkspaceFilesService.readFile(request.params);
+    }
+    case "workspace/localProjects": {
+      if (composition.environment !== "local" || !composition.workspaceService || !composition.threadService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local project navigation is unavailable");
+      }
+      const threads = await composition.threadService.listProjectMetadata();
+      const navigation = await composition.workspaceService.listProjects(threads.map((thread) => thread.workspaceId));
+      const visible = new Set(navigation.projects.map((project) => project.workspaceId));
+      return { ...navigation, threads: threads.filter((thread) => visible.has(thread.workspaceId)) };
+    }
+    case "workspace/localWorktrees": {
+      const reads = composition.localWorkspaceGitReadsService;
+      if (composition.environment !== "local" || !reads?.listWorktrees) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local worktree inventory is unavailable");
+      }
+      return reads.listWorktrees(request.params);
+    }
+    case "workspace/forgetLocalProject": {
+      if (composition.environment !== "local" || !composition.workspaceService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local project navigation is unavailable");
+      }
+      await composition.workspaceService.forgetProject(request.params.workspaceId);
+      return { forgotten: true };
     }
     case "workspace/current": {
       if (!composition.workspaceService) throw new Error("unsupported");
@@ -598,9 +861,17 @@ async function dispatch(
       }
       return { grant: await composition.workspaceService.grant({ path: request.params.path }) };
     }
+    case "workspace/grants": {
+      if (composition.environment !== "local" || !composition.workspaceService) throw new Error("unsupported");
+      return { grants: await composition.workspaceService.list() };
+    }
+    case "workspace/selectGrant": {
+      if (composition.environment !== "local" || !composition.workspaceService) throw new Error("unsupported");
+      return { grant: await composition.workspaceService.select(request.params.workspaceId) };
+    }
     case "workspace/revoke": {
       if (!composition.workspaceService) throw new Error("unsupported");
-      await composition.workspaceService.revoke();
+      await composition.workspaceService.revoke(request.params.workspaceId);
       return { revoked: true };
     }
     case "thread/list": {
@@ -633,6 +904,20 @@ async function dispatch(
       }
       return { thread: await composition.threadService.unpin(request.params.threadId) };
     }
+    case "thread/activityReview": {
+      if (composition.environment !== "local" || !composition.threadService) {
+        throw new AppServerOperationError(503, "server_unavailable", "Local activity review is unavailable");
+      }
+      const { threadId, terminalTurnId, settled } = request.params;
+      try {
+        return { thread: await composition.threadService.setActivityReview(threadId, terminalTurnId, settled) };
+      } catch (error) {
+        if (error instanceof LocalThreadActivityConflictError) {
+          throw new AppServerOperationError(409, "conflict", error.message);
+        }
+        throw error;
+      }
+    }
     case "thread/archive": {
       if (!composition.threadService) throw new Error("unsupported");
       return { thread: await composition.threadService.archive(request.params.threadId) };
@@ -653,11 +938,14 @@ async function dispatch(
         return composition.hostedProviderDiscoveryService.models(request.params.runId, request.params.providerId, request.params.query);
       }
       if (!composition.providerService) throw new Error("unsupported");
-      return composition.providerService.listModels(request.params.providerId);
+      return composition.providerService.listModels(request.params.providerId, request.params.query);
     }
     case "provider/models/refresh": {
-      if (!composition.hostedProviderDiscoveryService) throw new Error("unsupported");
-      return composition.hostedProviderDiscoveryService.refresh(request.params.runId, request.params.providerId);
+      if (composition.hostedProviderDiscoveryService) {
+        return composition.hostedProviderDiscoveryService.refresh(request.params.runId, request.params.providerId);
+      }
+      if (!composition.providerService) throw new Error("unsupported");
+      return composition.providerService.refreshProviderModels(request.params.providerId);
     }
     case "provider/credentials/list": {
       if (!composition.hostedProviderCredentialService) throw new Error("unsupported");
@@ -681,14 +969,32 @@ async function dispatch(
       return composition.hostedProviderCredentialService.validate(request.params.runId, request.params.credentialId, request.params.request);
     }
     case "provider/preferences/read": {
+      if (composition.environment === "local") {
+        if (!composition.localProviderPreferenceService) throw new Error("unsupported");
+        return composition.localProviderPreferenceService.read(request.params.runId, request.params.localScope);
+      }
       if (!composition.hostedProviderPreferenceService) throw new Error("unsupported");
       return composition.hostedProviderPreferenceService.read(request.params.runId);
     }
     case "provider/preferences/update": {
+      if (composition.environment === "local") {
+        if (!composition.localProviderPreferenceService) throw new Error("unsupported");
+        return composition.localProviderPreferenceService.update(request.params.runId, request.params.request, request.params.localScope);
+      }
       if (!composition.hostedProviderPreferenceService) throw new Error("unsupported");
       return composition.hostedProviderPreferenceService.update(request.params.runId, request.params.request);
     }
+    case "provider/local-model-visibility/read": {
+      if (composition.environment !== "local" || !composition.localProviderPreferenceService) throw new Error("unsupported");
+      return composition.localProviderPreferenceService.readModelVisibility(request.params.localScope);
+    }
+    case "provider/local-model-visibility/set": {
+      if (composition.environment !== "local" || !composition.localProviderPreferenceService) throw new Error("unsupported");
+      const { providerId, modelIds, localScope } = request.params;
+      return composition.localProviderPreferenceService.setProviderVisibleModels(providerId, modelIds, localScope);
+    }
     case "provider/resolve": {
+      if (composition.environment === "local") throw new Error("unsupported");
       if (!composition.hostedProviderPreferenceService) throw new Error("unsupported");
       return composition.hostedProviderPreferenceService.resolve(request.params.runId, request.params.request);
     }

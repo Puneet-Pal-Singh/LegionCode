@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { RuntimeCredentialReferenceSchema } from "@repo/platform-protocol/private/runtime-credential-reference";
+export { RuntimeCredentialReferenceSchema, type RuntimeCredentialReference } from "@repo/platform-protocol/private/runtime-credential-reference";
 import {
   ProviderIdSchema,
   type ProviderConnectionConfig,
@@ -33,11 +35,6 @@ export interface CredentialVault {
     apiKey: string,
     connectionConfig?: ProviderConnectionConfig,
   ): Promise<void>;
-  /** Internal host acquisition; key and endpoint configuration are one value. */
-  resolveRuntimeCredential(providerId: ProviderId): Promise<{
-    apiKey: string;
-    connectionConfig?: ProviderConnectionConfig;
-  } | null>;
   getApiKey(providerId: ProviderId): Promise<string | null>;
   getConnectionConfig(
     providerId: ProviderId,
@@ -83,40 +80,8 @@ export const CredentialSecretSchema = z.discriminatedUnion("type", [
 ]);
 export type CredentialSecret = z.infer<typeof CredentialSecretSchema>;
 
-/** Private host delivery only. Long-lived OAuth refresh material stays in custody. */
-export const RuntimeCredentialMaterialSchema = z.discriminatedUnion("type", [
-  CredentialSecretSchema.options[0],
-  CredentialSecretSchema.options[1].pick({
-    type: true,
-    accessToken: true,
-    expiresAt: true,
-    accountId: true,
-  }),
-  CredentialSecretSchema.options[2],
-]);
-export type RuntimeCredentialMaterial = z.infer<typeof RuntimeCredentialMaterialSchema>;
-
-/** Project a validated custody record; never transfer its refresh token or config. */
-export function projectRuntimeCredentialMaterial(
-  secret: CredentialSecret,
-): RuntimeCredentialMaterial {
-  return RuntimeCredentialMaterialSchema.parse(secret.type === "oauth" ? {
-    type: secret.type,
-    accessToken: secret.accessToken,
-    expiresAt: secret.expiresAt,
-    accountId: secret.accountId,
-  } : secret);
-}
-
-export const CredentialAcquisitionSchema = z
-  .object({
-    connectionId: z.string().uuid(),
-    userId: z.string().min(1),
-    providerId: ProviderIdSchema,
-    ownerGeneration: z.number().int().safe().positive(),
-    tokenMaterialVersion: z.number().int().safe().positive(),
-  })
-  .strict();
+export const CredentialAcquisitionSchema = RuntimeCredentialReferenceSchema
+  .extend({ userId: z.string().min(1) }).strict();
 export type CredentialAcquisition = z.infer<typeof CredentialAcquisitionSchema>;
 export type CredentialRefreshClaim = CredentialAcquisition & {
   refreshClaimId: string;

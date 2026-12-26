@@ -22,6 +22,7 @@ export function startCloudHarnessHost(options?: {
   ): Promise<CloudHarnessAuthenticatedContext>;
 }) {
   const disabled = new CloudHarnessComposition({
+    openingAuthority: { reserve: async () => { throw new CloudHarnessUnavailableError(); } },
     assertActive: async () => assertCloudHarnessLaunchAvailable(),
     assertCleanup: async () => {
       throw new CloudHarnessUnavailableError();

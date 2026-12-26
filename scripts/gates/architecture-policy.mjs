@@ -1,5 +1,6 @@
 export const PACKAGE_DEPENDENCY_POLICY = {
   "@repo/artifact-store": ["@repo/platform-protocol"],
+  "@repo/chat-media": ["@repo/shared-types"],
   "@repo/event-store": ["@repo/platform-protocol", "@repo/worker-protocol"],
   "@repo/git-service": ["@repo/platform-protocol"],
   "@repo/hook-protocol": ["@repo/platform-protocol"],
@@ -7,8 +8,8 @@ export const PACKAGE_DEPENDENCY_POLICY = {
   "@repo/persistence": [
     "@repo/event-store",
     "@repo/platform-protocol",
-    "@repo/worker-protocol",
     "@repo/shared-types",
+    "@repo/worker-protocol",
     "@repo/workspace-core",
   ],
   "@legioncode/sdk": [
@@ -20,6 +21,7 @@ export const PACKAGE_DEPENDENCY_POLICY = {
   "@repo/platform-protocol": [],
   "@repo/runtime-kernel": [
     "@repo/event-store",
+    "@repo/hook-protocol",
     "@repo/platform-protocol",
     "@repo/workspace-core",
     "@repo/worker-protocol",
@@ -30,6 +32,7 @@ export const PACKAGE_DEPENDENCY_POLICY = {
 
 export const APP_IMPORT_POLICY = {
   "@legioncode/brain": [
+    "@repo/chat-media",
     "@repo/hook-protocol",
     "@repo/observability",
     "@repo/persistence",
@@ -37,11 +40,9 @@ export const APP_IMPORT_POLICY = {
     "@repo/provider-core",
     "@repo/runtime-kernel",
     "@repo/shared-types",
-    "@repo/worker-protocol",
   ],
   "@legioncode/secure-agent-api": [
     "@repo/git-service",
-    "@repo/runtime-kernel",
     "@repo/observability",
     "@repo/shared-types",
     "@repo/worker-protocol",
@@ -51,6 +52,42 @@ export const APP_IMPORT_POLICY = {
     "@legioncode/sdk",
     "@repo/shared-types",
   ],
+};
+
+// Server admission bridges share Node-free private contracts. This permits
+// neither worker-protocol barrels nor worker implementation imports in Brain.
+export const APP_PRIVATE_IMPORT_POLICY = {
+  "@legioncode/secure-agent-api": {
+    "@repo/runtime-kernel": [
+      "apps/secure-agent-api/src/harness/CloudHarnessExecutionPort.ts",
+      "apps/secure-agent-api/harness-host/composition.ts",
+    ],
+    ...Object.fromEntries(["core", "codex", "claude", "opencode"].map(name => [
+      `@repo/harness-${name}/server`, ["apps/secure-agent-api/harness-host/composition.ts"],
+    ])),
+  },
+  "@legioncode/brain": {
+    "@repo/worker-protocol/private/harness": [
+      "apps/brain/src/runtime/CloudDelegatedRunPreparation.ts",
+      "apps/brain/src/runtime/CloudHarnessAdmissionPorts.ts",
+      "apps/brain/src/runtime/SecureHarnessExecutionPort.ts",
+    ],
+    "@repo/worker-protocol/private/execution-domain": [
+      "apps/brain/src/services/secure-execution/SecureExecutionSessionClient.ts",
+      "apps/brain/src/runtime/task-workspaces/TaskCheckoutIssuer.ts",
+      "apps/brain/src/runtime/RuntimeExecutionResources.ts",
+      "apps/brain/src/runtime/CloudDelegatedRunPreparation.ts",
+      "apps/brain/src/integration/app-server/OwnedCheckoutExecution.ts",
+    ],
+    "@repo/worker-protocol/private/native-checkout-bootstrap": [
+      "apps/brain/src/runtime/task-workspaces/NativeCheckoutBootstrap.ts",
+      "apps/brain/src/runtime/task-workspaces/TaskCheckoutIssuer.ts",
+      "apps/brain/src/services/secure-execution/SecureExecutionSessionClient.ts",
+    ],
+    "@repo/worker-protocol/private/native-sandbox-binding": [
+      "apps/brain/src/services/secure-execution/SecureExecutionSessionClient.ts",
+    ],
+  },
 };
 
 export const CANONICAL_AUTHORITIES = [

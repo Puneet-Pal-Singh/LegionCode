@@ -1,8 +1,4 @@
 import {
-  HarnessConnectionService,
-  type HarnessConnectionPolicy,
-} from "../../harness/HarnessConnectionService";
-import {
   DatabaseConfigurationError,
   persistenceMigrations,
   PostgresMigrationLedger,
@@ -11,6 +7,7 @@ import {
   readWorkerDatabaseConfig,
   type SqlClient,
   type WorkerDatabaseConfig,
+  NativeProviderBindingScopeSchema,
 } from "@repo/persistence";
 import { ProviderConfigService } from "../ProviderConfigService";
 import {
@@ -23,13 +20,26 @@ import {
 import { DependencyError } from "../../../domain/errors";
 import type { Env } from "../../../types/ai";
 import { getProviderEncryptionConfig } from "./ProviderEncryptionConfig";
+import {
+  NativeProviderCredentialResolver,
+  type NativeProviderCredentialContext,
+} from "../NativeProviderCredentialResolver";
+import { HarnessConnectionService, type HarnessSelectedAccountAuthority } from "../../harness/HarnessConnectionService";
+import { assertSelectedApiKeyRecord, projectSelectedApiKeyProvenance, unavailable } from "../../harness/SelectedApiKeyProvenance";
 
 export function createPostgresProviderConfigService(
   env: Env,
   userId: string,
   workspaceId: string,
   scopeKey?: string,
+  nativeContext?: NativeProviderCredentialContext,
 ): ProviderConfigService {
+  if (nativeContext) {
+    const scope = NativeProviderBindingScopeSchema.parse(nativeContext.scope);
+    if (scope.userId !== userId || scope.workspaceId !== workspaceId || scope.runId !== scopeKey) {
+      throw new Error("Native credential context does not match its provider store scope");
+    }
+  }
   const databaseConfig = readBrainDatabaseConfig(env);
   const sqlClient = createPostgresSqlClient(
     databaseConfig.connectionString,
@@ -38,19 +48,23 @@ export function createPostgresProviderConfigService(
   const encryptionConfig = getProviderEncryptionConfig(
     env as unknown as Record<string, unknown>,
   );
+  const credentialStore = new PostgresCredentialStore(
+    sqlClient,
+    userId,
+    workspaceId,
+    encryptionConfig.masterKey,
+    encryptionConfig.keyVersion,
+    encryptionConfig.previousMasterKey,
+  );
 
   return new ProviderConfigService({
     env,
     userId,
     workspaceId,
-    credentialStore: new PostgresCredentialStore(
-      sqlClient,
-      userId,
-      workspaceId,
-      encryptionConfig.masterKey,
-      encryptionConfig.keyVersion,
-      encryptionConfig.previousMasterKey,
-    ),
+    credentialStore,
+    ...(nativeContext ? { nativeCredentialResolver: new NativeProviderCredentialResolver({
+      context: nativeContext, credentials: credentialStore, env,
+    }) } : {}),
     preferenceStore: new PostgresPreferenceStore(
       sqlClient,
       userId,
@@ -59,7 +73,8 @@ export function createPostgresProviderConfigService(
     modelCacheStore: new PostgresProviderModelCacheStore(sqlClient, userId),
     auditLog: new PostgresProviderAuditLog(sqlClient, userId, workspaceId),
     quotaStore: new PostgresProviderQuotaStore(sqlClient, userId, workspaceId),
-    ensureReady: () => runAutomaticMigrations(databaseConfig, sqlClient),
+    ensureReady: () =>
+      runAutomaticMigrations(databaseConfig, sqlClient),
   });
 }
 
@@ -93,67 +108,36 @@ async function runPendingMigrations(client: SqlClient): Promise<void> {
   await runner.runPending(persistenceMigrations);
 }
 
-/** P13 supplies existing authenticated workspace/admission/fencing policy. */
+/** P11 calls the service INSIDE its canonical admission transaction. No new
+ * client/transaction, default lookup, driver or host is created here. Existing
+ * NativeProviderCredentialResolver/context wiring above remains unchanged. */
 export function createPostgresHarnessConnectionService(
   env: Env,
   userId: string,
   workspaceId: string,
-  policy: Omit<HarnessConnectionPolicy, "ensureReady">,
+  authority: HarnessSelectedAccountAuthority,
+  expectedEnvironmentId: string,
 ): HarnessConnectionService {
-  const databaseConfig = readBrainDatabaseConfig(env);
-  const client = createPostgresSqlClient(databaseConfig.connectionString);
-  const encryption = getProviderEncryptionConfig(
-    env as unknown as Record<string, unknown>,
-  );
-  const store = new PostgresCredentialStore(
-    client,
-    userId,
-    workspaceId,
-    encryption.masterKey,
-    encryption.keyVersion,
-    encryption.previousMasterKey,
-  );
-  return new HarnessConnectionService(
-    store,
-    {
-      ...policy,
-      ensureReady: () => runAutomaticMigrations(databaseConfig, client),
+  const encryption = getProviderEncryptionConfig(env as unknown as Record<string, unknown>);
+  return new HarnessConnectionService(authority, {
+    async projectSelectedApiKey(transaction, selected) {
+      if (selected.request.scope.userId !== userId || selected.request.scope.workspaceId !== workspaceId) throw unavailable();
+      const credentials = new PostgresCredentialStore(transaction, userId, workspaceId,
+        encryption.masterKey, encryption.keyVersion, encryption.previousMasterKey);
+      const expected = selected.credential;
+      // Existing custody read holds FOR SHARE on the explicit selected row
+      // through decrypt, Web Crypto awaits and projection. Never select default.
+      const locked = await credentials.getConnectionForAdmission(expected.providerId, expected.connectionId);
+      assertSelectedApiKeyRecord(selected, locked);
+      const acquired = await credentials.acquireConnection(expected);
+      if (!acquired) throw unavailable();
+      assertSelectedApiKeyRecord(selected, acquired.record);
+      const provenance = await projectSelectedApiKeyProvenance(selected, acquired.record, acquired.secret);
+      const current = await credentials.getConnectionForAdmission(expected.providerId, expected.connectionId);
+      assertSelectedApiKeyRecord(selected, current);
+      if (current.encryptedSecretJson !== acquired.record.encryptedSecretJson ||
+        JSON.stringify(current.connectionConfig) !== JSON.stringify(acquired.record.connectionConfig)) throw unavailable();
+      return provenance;
     },
-    {
-      async deliver(binding, expected, project) {
-        const result = await client.transaction(async (tx) => {
-          // The canonical owner locks turn/session/workspace/admission first.
-          // All nested repository transactions are savepoints on THIS client.
-          await policy.authorizeAttempt(binding, tx);
-          const locked = await tx.query(
-            "SELECT id FROM provider_credentials WHERE user_id=$1 AND id=$2 AND provider_id=$3 FOR UPDATE",
-            [userId, expected.connectionId, expected.providerId],
-          );
-          if (!locked.rows[0]) return null;
-          const acquired = await new PostgresCredentialStore(
-            tx,
-            userId,
-            workspaceId,
-            encryption.masterKey,
-            encryption.keyVersion,
-            encryption.previousMasterKey,
-          ).acquireConnection(expected);
-          if (!acquired) return null;
-          await policy.assertRouteAllowed(
-            binding,
-            acquired.record.providerId,
-            acquired.record.credentialKind,
-          );
-          policy.signal?.throwIfAborted();
-          // The row lock fences revoke/refresh throughout AES decryption and
-          // projection. Return plain access-only data, never this tx/store.
-          return project(acquired.record, acquired.secret);
-        });
-        // Commit is the linearization point. A later revocation fences the
-        // pinned process owner; cancellation can still suppress local delivery.
-        policy.signal?.throwIfAborted();
-        return result;
-      },
-    },
-  );
+  }, expectedEnvironmentId);
 }

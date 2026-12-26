@@ -1,4 +1,5 @@
 import {
+  observerTool,
   HookDefinitionSchema,
   HookHandlerIdSchema,
   type HookHandlerId,
@@ -39,7 +40,7 @@ export class HookDefinitionController {
         env,
         async (repository) => await repository.list(context.scope),
       );
-      return jsonResponse(request, env, { hooks });
+      return jsonResponse(request, env, { hooks: hooks.map((record) => record.definition) });
     } catch (error) {
       return hookDefinitionErrorResponse(request, env, error);
     }
@@ -72,6 +73,10 @@ export class HookDefinitionController {
         );
       }
 
+      if (definition.enabled && observerTool(definition) === null) {
+        return errorResponse(request, env, "Choose a registered handler for this event", 400, "UNKNOWN_HOOK_HANDLER");
+      }
+
       const hook = await withHookDefinitionRepository(
         env,
         async (repository) =>
@@ -81,7 +86,7 @@ export class HookDefinitionController {
             new Date().toISOString(),
           ),
       );
-      return jsonResponse(request, env, { hook });
+      return jsonResponse(request, env, { hook: hook.definition });
     } catch (error) {
       return hookDefinitionErrorResponse(request, env, error);
     }
@@ -139,6 +144,7 @@ async function readAuthorizedContext(
   if (!auth) {
     return errorResponse(request, env, "Unauthorized", 401);
   }
+  if (!auth.cloudAccess) return errorResponse(request, env, "Cloud invitation required", 403);
 
   const route = parseHookDefinitionRoute(new URL(request.url).pathname);
   if (!route || (routeKind === "item" && !route.handlerId)) {
@@ -146,7 +152,7 @@ async function readAuthorizedContext(
   }
 
   const ownsWorkspace = await withWorkspaceRepository(env, async (repository) =>
-    (await repository.listWorkspaces(auth.userId)).some(
+    (await repository.listWorkspaces(auth.userId, route.workspaceId)).some(
       (entry) => entry.workspace.id === route.workspaceId,
     ),
   );

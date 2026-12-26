@@ -1,11 +1,11 @@
 import { z } from "zod";
 import {
-  BYOKPreferencesPatchSchema,
   BYOKConnectRequestSchema,
   BYOKConnectResponseSchema,
   BYOKValidateRequestSchema,
   BYOKValidateResponseSchema,
   ProviderConnectionConfigSchema,
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
 } from "../provider.js";
 import {
   BYOKDiscoveredProviderModelSchema,
@@ -61,6 +61,7 @@ export const BYOKCredentialConnectRequestSchema = z
   .object({
     providerId: z.string().min(1).max(64),
     secret: z.string().min(1).max(4096),
+    cloudStorageConsent: z.literal(CLOUD_PROVIDER_KEY_STORAGE_CONSENT).optional(),
     label: z.string().min(1).max(256).optional(),
     config: ProviderConnectionConfigSchema.optional(),
   })
@@ -182,8 +183,19 @@ export type {
 /**
  * PATCH /api/byok/preferences
  */
-// Hosted and runtime requests share the canonical credential/default patch.
-export const BYOKPreferencesUpdateRequestSchema = BYOKPreferencesPatchSchema;
+export const BYOKPreferencesUpdateRequestSchema = z
+  .object({
+    defaultProviderId: z.string().min(1).max(64).optional(),
+    defaultModelId: z.string().min(1).optional(),
+    visibleModelIds: z.record(z.string(), z.array(z.string())).optional(),
+  })
+  .refine(
+    (value) =>
+      value.defaultProviderId !== undefined ||
+      value.defaultModelId !== undefined ||
+      value.visibleModelIds !== undefined,
+    { message: "At least one preference field is required" },
+  );
 export type BYOKPreferencesUpdateRequest = z.infer<
   typeof BYOKPreferencesUpdateRequestSchema
 >;

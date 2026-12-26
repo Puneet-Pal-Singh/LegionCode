@@ -6,7 +6,7 @@ import {
   type SubmissionAttempt,
   type SubmissionOutcome,
 } from "./submission-attempt-registry.js";
-import { hasCanonicalLifecycleEvidence } from "./submission-evidence.js";
+import { hasCanonicalLifecycleEvidence, reconcileRetainedSubmission } from "./submission-evidence.js";
 import type { PlatformClient } from "./types.js";
 
 /** The captured configuration and actual reservation handed to dispatch. */
@@ -28,7 +28,7 @@ export interface ConversationSubmissionBindings<TConfig> {
   readonly clientMessageId?: string;
   readonly intentKey: string;
   readonly intentFingerprint: string;
-  readonly lifecycleClient: Pick<PlatformClient, "followTurnLifecycle">;
+  readonly lifecycleClient: Pick<PlatformClient, "followTurnLifecycle" | "replayLifecycleEvents">;
   /** Resolve and capture the selected provider/configuration once. */
   readonly resolveProviderConfig: () => Promise<TConfig | null>;
   /** Bind the one active submission, optimistic identity and Stop target. */
@@ -94,8 +94,8 @@ export async function submitConversationMessage<TConfig>(
   }
   if (acquired.previousOutcome) return acquired.previousOutcome;
   const attempt = acquired.attempt;
-  input.onAttemptAcquired(attempt);
   try {
+    input.onAttemptAcquired(attempt);
     const providerConfig = await input.resolveProviderConfig();
     if (!providerConfig) {
       if (!input.isInvocationActive()) {
@@ -132,7 +132,14 @@ export async function submitConversationMessage<TConfig>(
       finishSubmissionAttempt(attempt, outcome);
       return outcome;
     }
-    if (attempt.stopRequested || input.isStopPending()) {
+    const alreadyAccepted = attempt.hadPriorDispatch &&
+      await reconcileRetainedSubmission(input.lifecycleClient, requestScope);
+    if (!alreadyAccepted && !input.isInvocationActive()) {
+      const outcome: SubmissionOutcome = { status: "inactive", scope: requestScope };
+      finishSubmissionAttempt(attempt, outcome);
+      return outcome;
+    }
+    if (!alreadyAccepted && (attempt.stopRequested || input.isStopPending())) {
       const outcome = cancelledBeforeDispatch(attempt, requestScope);
       finishSubmissionAttempt(attempt, outcome);
       input.onReservationCancelled(attempt, requestScope);
@@ -140,12 +147,14 @@ export async function submitConversationMessage<TConfig>(
     }
 
     try {
-      await input.dispatch({
-        config: providerConfig,
-        scope: requestScope,
-        clientMessageId: attempt.clientMessageId,
-        attempt,
-      });
+      if (!alreadyAccepted) {
+        await input.dispatch({
+          config: providerConfig,
+          scope: requestScope,
+          clientMessageId: attempt.clientMessageId,
+          attempt,
+        });
+      }
     } catch (transportError) {
       attempt.transportError ??=
         transportError instanceof Error
@@ -158,6 +167,7 @@ export async function submitConversationMessage<TConfig>(
       attempt.responseStatus < 300 &&
       attempt.responseTupleMatches;
     const canonicalTurnAccepted =
+      alreadyAccepted ||
       positivelyAcknowledged ||
       (await hasCanonicalLifecycleEvidence(
         input.lifecycleClient,

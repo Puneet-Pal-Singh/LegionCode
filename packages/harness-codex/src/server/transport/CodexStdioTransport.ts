@@ -9,6 +9,7 @@ export class CodexTransportError extends Error {
       | "overflow"
       | "timeout"
       | "io"
+      | "input_io"
       | "remote_error",
     /** Once written, a lost response cannot establish whether an operation ran. */
     readonly outcome: "unknown" | "rejected" = "unknown",
@@ -19,6 +20,24 @@ export class CodexTransportError extends Error {
     this.name = "CodexTransportError";
   }
 }
+
+/** Read-side framing evidence only. Driver observation/ACK drain and real process
+ * scope quiescence remain separate requirements before canonical settlement. */
+export type CodexOutputClosure =
+  | { readonly kind: "natural_eof"; readonly frameComplete: true }
+  | {
+      readonly kind: "unknown";
+      readonly reason:
+        | "timeout"
+        | "local_close"
+        | "io"
+        | "framed_eof_after_input_error"
+        | "incomplete_frame"
+        | "output_closed_early"
+        | "unresolved_requests"
+        | "invalid_frame"
+        | "overflow";
+    };
 
 export interface CodexServerRequest {
   readonly id: RequestId;
@@ -53,11 +72,20 @@ export class CodexStdioTransport {
   private readonly maxPendingRequests: number;
   private readonly requestTimeoutMs: number;
   private readonly pending = new Map<string, Pending>();
-  private readonly replies = new Set<string>();
+  private readonly replies = new Map<
+    string,
+    { readonly threadId: string | null }
+  >();
   private frameBuffer: Buffer;
   private frameBytes = 0;
   private nextId = 0;
   private closed = false;
+  private inputClosed = false;
+  private inputDrainDeadline: ReturnType<typeof setTimeout> | undefined;
+  private pendingWrites = 0;
+  private outputClosure: CodexOutputClosure | undefined;
+  private readonly outputClosed: Promise<CodexOutputClosure>;
+  private resolveOutputClosed!: (closure: CodexOutputClosure) => void;
 
   constructor(private readonly options: CodexTransportOptions) {
     this.maxFrameBytes = positiveLimit(
@@ -66,17 +94,23 @@ export class CodexStdioTransport {
     this.frameBuffer = Buffer.alloc(this.maxFrameBytes);
     this.maxPendingRequests = positiveLimit(options.maxPendingRequests ?? 64);
     this.requestTimeoutMs = positiveLimit(options.requestTimeoutMs ?? 30_000);
+    this.outputClosed = new Promise((resolve) => {
+      this.resolveOutputClosed = resolve;
+    });
     options.output.on("data", this.onData);
-    options.output.on("end", this.onEnd);
-    options.output.on("close", this.onEnd);
-    options.output.on("error", this.onError);
-    options.input.on("error", this.onError);
-    options.input.on("close", this.onEnd);
+    options.output.on("end", this.onOutputEnd);
+    options.output.on("close", this.onOutputClose);
+    options.output.on("error", this.onOutputError);
+    options.input.on("error", this.onInputError);
+    options.input.on("close", this.onInputClose);
+  }
+
+  get inputFailed(): boolean {
+    return this.inputDrainDeadline !== undefined;
   }
 
   request(method: string, params: unknown): Promise<unknown> {
-    if (this.closed)
-      return Promise.reject(new CodexTransportError("closed", "rejected"));
+    if (this.writingClosed) return Promise.reject(this.closedWriteError());
     if (this.pending.size >= this.maxPendingRequests) {
       return Promise.reject(new CodexTransportError("overflow", "rejected"));
     }
@@ -97,6 +131,9 @@ export class CodexStdioTransport {
       try {
         this.write(bytes);
       } catch (error) {
+        // An attempted write can still have a response on the independent read pipe.
+        if (error instanceof CodexTransportError && error.reason === "input_io")
+          return;
         this.fail(
           error instanceof CodexTransportError
             ? error
@@ -110,14 +147,59 @@ export class CodexStdioTransport {
     this.send(params === undefined ? { method } : { method, params });
   }
 
+  /** Wait without closing or resuming either stream. A timeout is not evidence
+   * of loss by itself and does not discard a later natural EOF receipt. */
+  async awaitOutputClosure(input: {
+    readonly timeoutMs: number;
+  }): Promise<CodexOutputClosure> {
+    if (
+      !Number.isSafeInteger(input.timeoutMs) ||
+      input.timeoutMs < 0 ||
+      input.timeoutMs > 60_000
+    )
+      throw new CodexTransportError("invalid_frame", "rejected");
+    if (this.outputClosure) return this.outputClosure;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.outputClosed,
+        new Promise<CodexOutputClosure>((resolve) => {
+          timer = setTimeout(
+            () => resolve({ kind: "unknown", reason: "timeout" }),
+            input.timeoutMs,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   close(): void {
+    this.recordOutputClosure({ kind: "unknown", reason: "local_close" });
     this.fail(
       new CodexTransportError(this.frameBytes > 0 ? "invalid_frame" : "closed"),
     );
   }
 
+  private get writingClosed(): boolean {
+    return (
+      this.closed ||
+      this.inputClosed ||
+      this.options.input.destroyed ||
+      this.options.input.writableEnded
+    );
+  }
+
+  private closedWriteError(): CodexTransportError {
+    return new CodexTransportError(
+      this.inputFailed ? "input_io" : "closed",
+      "rejected",
+    );
+  }
+
   private send(message: unknown): void {
-    if (this.closed) throw new CodexTransportError("closed", "rejected");
+    if (this.writingClosed) throw this.closedWriteError();
     this.write(this.serialize(message));
   }
 
@@ -144,20 +226,22 @@ export class CodexStdioTransport {
   }
 
   private write(bytes: Buffer): void {
-    if (this.closed) throw new CodexTransportError("closed", "rejected");
+    if (this.writingClosed) throw this.closedWriteError();
     if (this.options.input.writableLength + bytes.length > this.maxFrameBytes) {
       const error = new CodexTransportError("overflow");
       this.fail(error);
       throw error;
     }
+    this.pendingWrites++;
     try {
       this.options.input.write(bytes, (error: Error | null | undefined) => {
-        if (error) this.fail(new CodexTransportError("io"));
+        this.pendingWrites--;
+        if (error) this.onInputError();
       });
     } catch {
-      const error = new CodexTransportError("io");
-      this.fail(error);
-      throw error;
+      this.pendingWrites--;
+      this.onInputError();
+      throw new CodexTransportError("input_io");
     }
   }
 
@@ -203,6 +287,20 @@ export class CodexStdioTransport {
       if (typeof value.method !== "string" || hasResult || hasError)
         throw new CodexTransportError("invalid_frame");
       if (!hasId) {
+        if (value.method === "serverRequest/resolved") {
+          const { threadId, requestId } = parseCodexRequestResolution(
+            value.params,
+          );
+          const key = idKey(requestId);
+          const reply = this.replies.get(key);
+          if (reply) {
+            if (reply.threadId !== threadId)
+              throw new CodexTransportError("invalid_frame");
+            // Revoke the native capability before handing off to the asynchronous
+            // canonical observation queue. A stale reply must never reach stdin.
+            this.replies.delete(key);
+          }
+        }
         this.options.onNotification(value.method, value.params);
         return;
       }
@@ -211,29 +309,41 @@ export class CodexStdioTransport {
       const key = idKey(id);
       if (this.replies.has(key) || this.replies.size >= this.maxPendingRequests)
         throw new CodexTransportError("overflow");
-      this.replies.add(key);
-      let used = false;
+      const threadId = isRecord(value.params) ? value.params.threadId : null;
+      const reply = { threadId: typeof threadId === "string" ? threadId : null };
+      this.replies.set(key, reply);
       const settle = (payload: Record<string, unknown>): void => {
-        if (used || this.closed || !this.replies.has(key))
+        if (this.replies.get(key) !== reply)
           throw new CodexTransportError("closed", "rejected");
+        if (this.writingClosed) throw this.closedWriteError();
         const bytes = this.serialize({ id, ...payload });
-        used = true;
         this.replies.delete(key);
         this.write(bytes);
       };
-      this.options.onRequest(
-        Object.freeze({
-          id,
-          method: value.method,
-          params: value.params,
-          reply: (result: unknown) => settle({ result }),
-          reject: (code: number) => {
-            if (!Number.isSafeInteger(code))
-              throw new CodexTransportError("invalid_frame", "rejected");
-            settle({ error: { code, message: "Request rejected" } });
-          },
-        }),
-      );
+      try {
+        this.options.onRequest(
+          Object.freeze({
+            id,
+            method: value.method,
+            params: value.params,
+            reply: (result: unknown) => settle({ result }),
+            reject: (code: number) => {
+              if (!Number.isSafeInteger(code))
+                throw new CodexTransportError("invalid_frame", "rejected");
+              settle({ error: { code, message: "Request rejected" } });
+            },
+          }),
+        );
+      } catch (error) {
+        // An immediate reply can encounter a half-closed stdin. Subsequent
+        // stdout frames, including withdrawal of this request, still belong here.
+        if (
+          !this.writingClosed ||
+          !(error instanceof CodexTransportError) ||
+          (error.reason !== "closed" && error.reason !== "input_io")
+        )
+          throw error;
+      }
       return;
     }
     if (!hasId || !isId(value.id) || hasResult === hasError)
@@ -262,20 +372,84 @@ export class CodexStdioTransport {
     } else entry.resolve(value.result);
   }
 
-  private readonly onEnd = (): void =>
-    this.fail(
-      new CodexTransportError(this.frameBytes > 0 ? "invalid_frame" : "closed"),
+  private readonly onInputClose = (): void => {
+    // stdin can close before already-buffered stdout responses/observations drain.
+    // Fence new writes, but retain the read-side parser until its own EOF.
+    this.inputClosed = true;
+  };
+
+  private readonly onInputError = (): void => {
+    this.onInputClose();
+    if (this.closed || this.inputDrainDeadline) return;
+    // A write failure fences the outbound half permanently. Keep parsing stdout
+    // within the existing RPC budget, even when there are no pending RPC timers.
+    this.inputDrainDeadline = setTimeout(
+      () => this.fail(new CodexTransportError("input_io")),
+      this.requestTimeoutMs,
     );
-  private readonly onError = (): void =>
+    this.inputDrainDeadline.unref();
+  };
+
+  private readonly onOutputEnd = (): void => {
+    const inputFailed = this.inputFailed;
+    const unresolved =
+      this.pending.size > 0 || this.replies.size > 0 || this.pendingWrites > 0;
+    this.recordOutputClosure(
+      this.frameBytes > 0
+        ? { kind: "unknown", reason: "incomplete_frame" }
+        : inputFailed
+          ? { kind: "unknown", reason: "framed_eof_after_input_error" }
+          : unresolved
+            ? { kind: "unknown", reason: "unresolved_requests" }
+            : { kind: "natural_eof", frameComplete: true },
+    );
+    this.fail(
+      new CodexTransportError(
+        this.frameBytes > 0
+          ? "invalid_frame"
+          : inputFailed
+            ? "input_io"
+            : "closed",
+      ),
+    );
+  };
+
+  private readonly onOutputClose = (): void => {
+    // close/destroy without end cannot certify complete framing, even on exit 0.
+    if (!this.options.output.readableEnded)
+      this.recordOutputClosure({
+        kind: "unknown",
+        reason: "output_closed_early",
+      });
+    this.fail(new CodexTransportError("closed"));
+  };
+
+  private readonly onOutputError = (): void => {
+    this.recordOutputClosure({ kind: "unknown", reason: "io" });
     this.fail(new CodexTransportError("io"));
+  };
+
+  private recordOutputClosure(closure: CodexOutputClosure): void {
+    if (this.outputClosure) return;
+    this.outputClosure = Object.freeze(closure);
+    this.resolveOutputClosed(this.outputClosure);
+  }
 
   private fail(error: CodexTransportError): void {
     if (this.closed) return;
     this.closed = true;
+    if (this.inputDrainDeadline) clearTimeout(this.inputDrainDeadline);
+    this.recordOutputClosure({
+      kind: "unknown",
+      reason:
+        error.reason === "invalid_frame" || error.reason === "overflow"
+          ? error.reason
+          : "io",
+    });
     this.options.output.off("data", this.onData);
-    this.options.output.off("end", this.onEnd);
-    this.options.output.off("close", this.onEnd);
-    this.options.input.off("close", this.onEnd);
+    this.options.output.off("end", this.onOutputEnd);
+    this.options.output.off("close", this.onOutputClose);
+    this.options.input.off("close", this.onInputClose);
     // Keep error handlers until the host disposes streams; a late EPIPE must be handled.
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer);
@@ -305,6 +479,22 @@ function isId(value: unknown): value is RequestId {
     (typeof value === "number" && Number.isSafeInteger(value))
   );
 }
+
+/** Wire shape of ServerRequestResolvedNotification in the pinned app-server. */
+export function parseCodexRequestResolution(value: unknown): {
+  threadId: string;
+  requestId: RequestId;
+} {
+  if (
+    !isRecord(value) ||
+    typeof value.threadId !== "string" ||
+    value.threadId.length === 0 ||
+    !isId(value.requestId)
+  )
+    throw new CodexTransportError("invalid_frame");
+  return { threadId: value.threadId, requestId: value.requestId };
+}
+
 function idKey(id: RequestId): string {
   return `${typeof id}:${id}`;
 }

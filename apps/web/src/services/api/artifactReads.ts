@@ -6,6 +6,8 @@ import type {
 import {
   AppServerClientError,
   AppServerTransportError,
+  buildDiffContentFromTurnDiff,
+  TurnIdSchema,
   type ArtifactReviewLookupResult,
 } from "@legioncode/sdk";
 import { createHostedAppServerClient } from "./appServerClient.js";
@@ -35,14 +37,14 @@ export async function getEditArtifactReviewSourceByMessageWithStatus(input: {
   runId: string;
   assistantMessageId: string;
   identity: EditArtifactIdentity;
-}): Promise<ArtifactReviewLookupResult | { source: null; status: 404 }> {
+}, signal?: AbortSignal): Promise<ArtifactReviewLookupResult | { source: null; status: 404 }> {
   logClientEvent("artifact/lookup", "requested", {
     runId: input.runId,
     assistantMessageId: input.assistantMessageId,
   });
   let result: ArtifactReviewLookupResult | { source: null; status: 404 };
   try {
-    result = await createHostedAppServerClient({ timeoutMs: null, maxResponseBytes: null })
+    result = await createHostedAppServerClient({ signal, timeoutMs: null, maxResponseBytes: null })
       .getEditArtifactReviewSourceByMessage(input);
   } catch (error) {
     if (getAppServerStatus(error) !== 404) throw error;
@@ -67,9 +69,18 @@ export async function getEditArtifactDiff(input: {
   artifactId: string;
   path: string;
   identity: EditArtifactIdentity;
-}): Promise<EditArtifactDiffResponse> {
-  return createHostedAppServerClient({ timeoutMs: null, maxResponseBytes: null })
+}, signal?: AbortSignal): Promise<EditArtifactDiffResponse> {
+  return createHostedAppServerClient({ signal, timeoutMs: null, maxResponseBytes: null })
     .getEditArtifactDiff(input);
+}
+
+export async function readHostedSavedTurnFileDiff(turnId: string, signal: AbortSignal) {
+  const { diff } = await createHostedAppServerClient({ signal, timeoutMs: null, maxResponseBytes: null })
+    .getTurnDiff({ turnId: TurnIdSchema.parse(turnId) });
+  if (!diff || diff.turnId !== turnId) {
+    throw new Error("Saved changes are unavailable for this turn.");
+  }
+  return (path: string) => buildDiffContentFromTurnDiff(diff, path);
 }
 
 async function readNullableLookup(

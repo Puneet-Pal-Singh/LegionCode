@@ -1,7 +1,7 @@
 import { type FormEvent, useCallback, useMemo, useState } from "react";
 import type { Message } from "@ai-sdk/react";
 import type { ProductMode, RunMode } from "@repo/shared-types";
-import type { SubmissionOutcome } from "@legioncode/sdk";
+import type { SubmissionOutcome, PlatformHttpTransportOptions } from "@legioncode/sdk";
 import { useChatCore, type ChatAppendMessage } from "./useChatCore";
 import { useChatHydration } from "./useChatHydration";
 import { useChatArtifacts } from "./useChatArtifacts";
@@ -15,6 +15,7 @@ import type { HydrationStatus } from "../services/ChatHydrationService";
 import type { ActiveTurnProjection } from "./useActiveTurnProjection";
 
 export interface UseChatResult {
+  prepareHostedMutation: NonNullable<PlatformHttpTransportOptions["prepareRequest"]>;
   messages: Message[];
   restoredUserMessageIds: ReadonlySet<string>;
   optimisticUserMessageId: string | null;
@@ -75,6 +76,7 @@ export function useChat(
   isSessionPersistenceReady = true,
   onRunIdChange?: (runId: string) => void,
   workspaceContext?: HostedSessionWorkspaceContext | null,
+  turnSignal?: string,
 ): UseChatResult {
   const [transcriptState, setTranscriptState] = useState<{
     sessionId: string;
@@ -91,6 +93,7 @@ export function useChat(
     [sessionId],
   );
   const {
+    prepareHostedMutation,
     optimisticUserMessage,
     optimisticUserMessageId,
     input,
@@ -122,26 +125,22 @@ export function useChat(
     onServerProjectionAvailable,
     onRunIdChange,
     workspaceContext,
+    turnSignal,
   );
 
   const messages = useMemo(() => {
-    const verifiedIds = new Set(verifiedMessages.map((message) => message.id));
-    return [
-      ...verifiedMessages,
-      ...(optimisticUserMessage && !verifiedIds.has(optimisticUserMessage.id)
-        ? [optimisticUserMessage]
-        : []),
-    ];
+    if (!optimisticUserMessage || verifiedMessages.some((message) => message.id === optimisticUserMessage.id)) {
+      return verifiedMessages;
+    }
+    return [...verifiedMessages, optimisticUserMessage];
   }, [optimisticUserMessage, verifiedMessages]);
-  const restoredUserMessageIds = useMemo(
-    () =>
-      new Set(
-        verifiedMessages
-          .filter((message) => message.role === "user")
-          .map((message) => message.id),
-      ),
-    [verifiedMessages],
-  );
+  const restoredUserMessageIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of verifiedMessages) {
+      if (message.role === "user") ids.add(message.id);
+    }
+    return ids;
+  }, [verifiedMessages]);
 
 
   // Handle message hydration
@@ -161,6 +160,7 @@ export function useChat(
         ? `${activeRunId}:${activeTurnProjection.turnId}:started`
         : `${activeRunId}:initial`,
     isSessionPersistenceReady,
+    activeTurnProjection.projection?.inputSequence,
   );
   const reviseTurnAfterAcceptance = useCallback(
     async (turnId: string, content: string) => {
@@ -178,6 +178,7 @@ export function useChat(
   });
 
   return {
+    prepareHostedMutation,
     messages,
     restoredUserMessageIds,
     optimisticUserMessageId,

@@ -10,6 +10,33 @@ export interface ProviderSelectionSnapshot {
   selectedModelId: string | null;
 }
 
+interface HostedProviderSettings {
+  credentials: readonly ProviderCredential[];
+  preferences: ProviderPreference | null;
+}
+
+/** Hosted credential timestamps are projected at read time. Only changes to
+ * the saved connections or workspace preferences invalidate a live picker. */
+export function sameHostedProviderSettings(
+  current: HostedProviderSettings,
+  next: HostedProviderSettings,
+): boolean {
+  const a = current.preferences;
+  const b = next.preferences;
+  return !!a && !!b && a.userId === b.userId && a.workspaceId === b.workspaceId &&
+    a.defaultProviderId === b.defaultProviderId && a.defaultCredentialId === b.defaultCredentialId &&
+    a.defaultModelId === b.defaultModelId &&
+    JSON.stringify(a.visibleModelIds) === JSON.stringify(b.visibleModelIds) &&
+    current.credentials.length === next.credentials.length &&
+    current.credentials.every((key, index) => {
+      const other = next.credentials[index];
+      return other && key.credentialId === other.credentialId && key.providerId === other.providerId &&
+        key.status === other.status && key.label === other.label && key.keyFingerprint === other.keyFingerprint &&
+        key.lastValidatedAt === other.lastValidatedAt && key.lastErrorCode === other.lastErrorCode &&
+        key.lastErrorMessage === other.lastErrorMessage;
+    });
+}
+
 export function resolveSelectedModelIdForProvider<TModel extends { id: string }>(
   providerId: string,
   currentModelId: string | null,

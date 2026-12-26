@@ -1,4 +1,4 @@
-import type { Sandbox } from "@cloudflare/sandbox";
+import type { HarnessSandbox } from "./CloudHarnessSupervisor";
 import {
   assertCloudHarnessBridgeFrame,
   CLOUD_HARNESS_BRIDGE_LIMITS,
@@ -59,7 +59,7 @@ export class CloudHarnessBridgeTransport {
   }
 
   static async connect(
-    sandbox: Pick<Sandbox, "wsConnect">,
+    sandbox: Pick<HarnessSandbox, "wsConnect">,
     options: CloudHarnessBridgeOptions,
   ): Promise<CloudHarnessBridgeTransport> {
     let socket: WebSocket | null = null;

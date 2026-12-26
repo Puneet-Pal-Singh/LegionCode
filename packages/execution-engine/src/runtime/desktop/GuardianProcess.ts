@@ -4,13 +4,19 @@ import { isAbsolute, relative, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { constants as osConstants } from "node:os";
 import type { LocalProcessOutput } from "./NativeProcessOutput.js";
+import { CommandStream } from "./CommandOutput.js";
 import {
   buildSingleProcessMacSandbox,
   SingleProcessMacCapabilityError,
 } from "./SingleProcessMacSandbox.js";
 import type { SingleExecutableProcessInput } from "./SingleExecutableProcess.js";
+import { gitConfigurationHome } from "./GitConfigurationHome.js";
+import { CommandScratchError, prepareCommandEnvironment, SYSTEM_PATH } from "./LocalCommandEnvironment.js";
+import { parseNativeGitMetadataIdentity } from "./NativeFilesystemBridge.js";
 
 const OUTPUT_BYTES = 64 * 1024;
+const WORKSPACE_REVIEW_METADATA_BYTES = 1024 * 1024;
+const REVIEWED_PACK_BYTES = 8 * 1024 * 1024;
 const DEADLINE_MS = 60_000;
 const GRACE_MS = 250;
 
@@ -23,7 +29,25 @@ export class SingleProcessMacLifetimeUncertainError extends Error {
   }
 }
 
+/** Only canonical review inventories can exceed the ordinary patch budget. */
+function isWorkspaceReviewInventory(input: SingleExecutableProcessInput): boolean {
+  if (!input.readOnlyProbe || input.exactGitStdout || input.reviewedGitPack) return false;
+  const prefix = [
+    "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "core.fsmonitor=false", "--work-tree=.",
+  ];
+  if (!prefix.every((token, index) => input.args[index] === token)) return false;
+  const command = input.args.slice(prefix.length);
+  const refInventory = ["for-each-ref", "--count=4097", "--format=%(refname)%00%(symref)", "refs/heads", "refs/remotes"];
+  if (command.length === refInventory.length && refInventory.every((token, index) => command[index] === token)) return true;
+  const diff = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames"];
+  if (!diff.every((token, index) => command[index] === token)) return false;
+  const [format, nul, commit, terminator, ...rest] = command.slice(diff.length);
+  return (format === "--name-status" || format === "--numstat") && nul === "-z" &&
+    commit !== undefined && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(commit) && terminator === "--" && rest.length === 0;
+}
+
 type Receipt = {
+  preStart: boolean;
   pid: number;
   exitCode: number | null;
   signal: string | null;
@@ -35,6 +59,7 @@ export class GuardianProcess {
   readonly result: Promise<LocalProcessOutput>;
   private readonly guardian: ChildProcess;
   private readonly control: Writable;
+  private readonly assertBeforeGitStart: (() => void) | undefined;
   private receipt: Receipt | undefined;
   private targetPid: number | undefined;
   private closed = false;
@@ -42,6 +67,11 @@ export class GuardianProcess {
   private cleanGuardianExit = false;
   private uncertain = false;
   private stopped = false;
+  private exactOutput: Uint8Array | undefined;
+
+  get exactStdout(): Uint8Array | undefined {
+    return this.exactOutput;
+  }
 
   constructor(input: SingleExecutableProcessInput) {
     if (process.platform !== "darwin")
@@ -49,6 +79,35 @@ export class GuardianProcess {
         "Single-executable no-fork commands require Darwin Seatbelt",
       );
     input.signal.throwIfAborted();
+    if (input.assertBeforeGitStart !== undefined &&
+        (typeof input.assertBeforeGitStart !== "function" ||
+          input.commonGitFence === undefined || input.trustedGitContext === undefined))
+      throw new SingleProcessMacCapabilityError("A guarded Git start requires the original common writer loan");
+    this.assertBeforeGitStart = input.assertBeforeGitStart;
+    const gitStartDeadlineNs = input.gitStartDeadlineNs;
+    if (gitStartDeadlineNs !== undefined) {
+      // The pinned Electron 40.10.2 runtime uses libuv 1.51.0. On supported
+      // macOS versions it and libuv 1.46.0 both read mach_continuous_time().
+      if (
+        (process.versions.uv !== "1.51.0" && process.versions.uv !== "1.46.0") ||
+        this.assertBeforeGitStart === undefined ||
+        typeof gitStartDeadlineNs !== "bigint" ||
+        gitStartDeadlineNs <= 0n ||
+        gitStartDeadlineNs > 0xffff_ffff_ffff_ffffn
+      ) {
+        throw new SingleProcessMacCapabilityError(
+          "The saved-commit native deadline is unavailable",
+        );
+      }
+    }
+    if (input.exactGitStdout !== undefined &&
+        (input.exactGitStdout !== true || input.readOnlyProbe !== true))
+      throw new SingleProcessMacCapabilityError("Exact stdout requires the protected Git read profile");
+    if (input.readOnlyProbe !== undefined && input.readOnlyProbe !== true) {
+      throw new SingleProcessMacCapabilityError(
+        "Unsupported read-only Git probe policy",
+      );
+    }
     try {
       if (
         typeof input.processHelperPath !== "string" ||
@@ -68,12 +127,32 @@ export class GuardianProcess {
         error,
       );
     }
+    const reviewedPack = input.reviewedGitPack;
+    let args = input.args;
+    let gitStdin = input.stdin;
+    if (reviewedPack !== undefined) {
+      const { gitDirectory, commitSha, parentSha } = reviewedPack;
+      const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/u;
+      if (input.readOnlyProbe !== true || input.exactGitStdout !== true ||
+          input.args.length !== 0 || input.stdin !== undefined ||
+          !isAbsolute(gitDirectory) || !oid.test(commitSha) || !oid.test(parentSha) ||
+          commitSha.length !== parentSha.length || commitSha === parentSha)
+        throw new SingleProcessMacCapabilityError("Invalid reviewed Git pack request");
+      args = [
+        "--no-replace-objects", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
+        "-c", "core.fsmonitor=false", `--git-dir=${gitDirectory}`,
+        "pack-objects", "--stdout", "--revs", "--threads=1", "--window=0",
+        "--no-sparse", "--no-use-bitmap-index", "--no-reuse-delta",
+      ];
+      // The publishing receiver only has the approved parent's snapshot.
+      gitStdin = `--shallow ${parentSha}\n${commitSha}\n^${parentSha}\n`;
+    }
     if (
       !isAbsolute(input.executable) ||
       input.executable.includes("\0") ||
       Buffer.byteLength(input.executable) > 4_096 ||
-      input.args.length > 255 ||
-      input.args.some(
+      args.length > 255 ||
+      args.some(
         (arg) =>
           typeof arg !== "string" ||
           arg.includes("\0") ||
@@ -87,6 +166,7 @@ export class GuardianProcess {
     const sandbox = buildSingleProcessMacSandbox(
       input.executable,
       input.sandbox,
+      input.readOnlyProbe,
     );
     // The descriptor is the authority. Absolute cwd is made relative only
     // lexically; the C helper walks every component from FD5 without following
@@ -144,10 +224,36 @@ export class GuardianProcess {
       );
     }
     const gitEnvironment: Record<string, string> = {};
-    const maximumDeadline =
-      input.environment !== undefined || input.stdin !== undefined
-        ? 30_000
-        : DEADLINE_MS;
+    const privateGit =
+      input.environment !== undefined || gitStdin !== undefined;
+    if (
+      input.readOnlyProbe &&
+      (!privateGit ||
+        !input.trustedGitContext ||
+        input.environment?.GIT_OPTIONAL_LOCKS !== "0" ||
+        input.environment?.GIT_INDEX_FILE !== undefined ||
+        input.stdin !== undefined)
+    ) {
+      throw new SingleProcessMacCapabilityError(
+        "Read-only probes require canonical Git context without stdin or index selection",
+      );
+    }
+    if (input.readOnlyProbe) {
+      try {
+        if (
+          realpathSync(input.executable) !== input.executable ||
+          !statSync(input.executable).isFile()
+        ) {
+          throw new Error("Noncanonical executable");
+        }
+      } catch (error) {
+        throw new SingleProcessMacCapabilityError(
+          "Read-only Git requires its canonical selected executable",
+          error,
+        );
+      }
+    }
+    const maximumDeadline = privateGit ? 30_000 : DEADLINE_MS;
     const deadlineMs = input.timeoutMs ?? maximumDeadline;
     if (
       !Number.isSafeInteger(deadlineMs) ||
@@ -158,7 +264,47 @@ export class GuardianProcess {
         "Unsupported bounded Git command timeout",
       );
     }
-    if (input.environment !== undefined || input.stdin !== undefined) {
+    if (privateGit) {
+      const context = input.trustedGitContext;
+      try {
+        if (
+          !context ||
+          Object.keys(context).some(
+            (key) =>
+              ![
+                "homeDirectory",
+                "temporaryDirectory",
+                "xdgConfigHome",
+              ].includes(key),
+          )
+        )
+          throw new Error("Missing or unsupported private Git context");
+        for (const path of [
+          context.homeDirectory,
+          context.temporaryDirectory,
+        ]) {
+          if (
+            typeof path !== "string" ||
+            !isAbsolute(path) ||
+            path.includes("\0") ||
+            Buffer.byteLength(path) > 4_096 ||
+            realpathSync(path) !== path ||
+            !statSync(path).isDirectory()
+          )
+            throw new Error(
+              "Private Git context requires canonical directories",
+            );
+        }
+        gitEnvironment.HOME = context.homeDirectory;
+        gitEnvironment.TMPDIR = context.temporaryDirectory;
+        const xdg = gitConfigurationHome(context.xdgConfigHome);
+        if (xdg !== undefined) gitEnvironment.XDG_CONFIG_HOME = xdg;
+      } catch (error) {
+        throw new SingleProcessMacCapabilityError(
+          "Trusted private Git configuration context is unavailable",
+          error,
+        );
+      }
       for (const [key, value] of Object.entries(input.environment ?? {})) {
         if (
           !["GIT_INDEX_FILE", "GIT_OPTIONAL_LOCKS"].includes(key) ||
@@ -174,14 +320,18 @@ export class GuardianProcess {
         gitEnvironment[key] = value;
       }
       if (
-        input.stdin !== undefined &&
-        (typeof input.stdin !== "string" ||
-          Buffer.byteLength(input.stdin) > 8 * 1024 * 1024)
+        gitStdin !== undefined &&
+        (typeof gitStdin !== "string" ||
+          Buffer.byteLength(gitStdin) > 8 * 1024 * 1024)
       ) {
         throw new SingleProcessMacCapabilityError(
           "Canonical Git stdin exceeds its supported bound",
         );
       }
+    } else if (input.trustedGitContext !== undefined) {
+      throw new SingleProcessMacCapabilityError(
+        "Private Git context requires canonical Git invocation",
+      );
     }
     const writerLeaseFd = input.writerLease?.fd;
     if (input.writerLease !== undefined) {
@@ -204,43 +354,97 @@ export class GuardianProcess {
         );
       }
     }
+    let commonGit: { fds: readonly [number, number]; metadataIdentity: string } | undefined;
+    if (input.commonGitFence !== undefined) {
+      try {
+        const {
+          directoryFd,
+          directoryIdentity,
+          writerLeaseFd: commonLeaseFd,
+          metadataIdentity,
+        } = input.commonGitFence;
+        const descriptors = [input.cwdFd, writerLeaseFd, directoryFd, commonLeaseFd];
+        if (!privateGit || input.readOnlyProbe || this.assertBeforeGitStart === undefined || cwdRelative !== "" ||
+            typeof writerLeaseFd !== "number" ||
+            !Number.isSafeInteger(directoryFd) || directoryFd < 3 ||
+            !Number.isSafeInteger(commonLeaseFd) || commonLeaseFd < 3 ||
+            new Set(descriptors).size !== descriptors.length) {
+          throw new Error("Both independent writer-fence descriptor pairs are required");
+        }
+        const root = fstatSync(input.cwdFd, { bigint: true });
+        const rootLease = fstatSync(writerLeaseFd, { bigint: true });
+        const common = fstatSync(directoryFd, { bigint: true });
+        const commonLease = fstatSync(commonLeaseFd, { bigint: true });
+        if (!common.isDirectory() || !commonLease.isFile() ||
+            common.dev !== directoryIdentity.device || common.ino !== directoryIdentity.inode ||
+            (directoryIdentity.birthtimeNs !== undefined && common.birthtimeNs !== directoryIdentity.birthtimeNs) ||
+            (common.dev === root.dev && common.ino === root.ino) ||
+            (commonLease.dev === rootLease.dev && commonLease.ino === rootLease.ino)) {
+          throw new Error("The held common directory or writer fence changed");
+        }
+        commonGit = {
+          fds: [directoryFd, commonLeaseFd],
+          metadataIdentity: parseNativeGitMetadataIdentity(metadataIdentity),
+        };
+      } catch (error) {
+        throw new SingleProcessMacCapabilityError("The common Git writer-fence loan is unavailable", error);
+      }
+    }
     input.signal.throwIfAborted();
+    let scratch: ReturnType<typeof prepareCommandEnvironment> | undefined;
+    try {
+      if (!privateGit) scratch = prepareCommandEnvironment(input.sandbox.filesystemRoot);
+    } catch (error) {
+      throw new CommandScratchError("setup", error);
+    }
     this.guardian = spawn(
       input.processHelperPath,
       [
         "--timeout-ms",
         String(deadlineMs),
+        ...(gitStartDeadlineNs === undefined
+          ? []
+          : ["--git-start-deadline-ns", gitStartDeadlineNs.toString()]),
         "--term-grace-ms",
         String(GRACE_MS),
         "--cwd-fd",
         "5",
         ...(cwdRelative === "" ? [] : ["--cwd-relative", cwdRelative]),
         ...(writerLeaseFd === undefined ? [] : ["--lease-fd", "6"]),
+        ...(commonGit
+          ? [
+              "--common-dir-fd",
+              "7",
+              "--common-lease-fd",
+              "8",
+              "--git-metadata-identity",
+              commonGit.metadataIdentity,
+            ]
+          : []),
         "--profile",
-        sandbox.profile,
+        scratch ? sandbox.profile + "\n" + scratch.profile : sandbox.profile,
         "--",
         input.executable,
-        ...input.args,
+        ...args,
       ],
       {
         detached: true,
-        env: {
-          PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
-          HOME: input.sandbox.filesystemRoot,
-          TMPDIR: input.sandbox.filesystemRoot,
+        env: scratch?.env ?? {
+          PATH: SYSTEM_PATH,
           LANG: "C.UTF-8",
           ...gitEnvironment,
         },
-        // The guardian retains this same open description through waitpid;
-        // its target closes FD6 before exec. Never reopen/unlock the fence here.
+        // The guardian retains the original fence open descriptions through
+        // waitpid. Its target closes them before exec.
         stdio: [
-          input.stdin === undefined ? "ignore" : "pipe",
+          gitStdin === undefined ? "ignore" : "pipe",
           "pipe",
           "pipe",
           "pipe",
           "pipe",
           input.cwdFd,
           ...(writerLeaseFd === undefined ? [] : [writerLeaseFd]),
+          ...(commonGit?.fds ?? []),
         ],
       },
     );
@@ -275,12 +479,20 @@ export class GuardianProcess {
     this.result = new Promise((resolve, reject) => {
       let stdout: Buffer = Buffer.alloc(0);
       let stderr: Buffer = Buffer.alloc(0);
+      // Private Git protocols require byte-exact data or explicit rejection.
+      const output = privateGit ? null : {
+        stdout: new CommandStream(OUTPUT_BYTES),
+        stderr: new CommandStream(OUTPUT_BYTES),
+      };
+      const packChunks: Buffer[] = [];
+      let packBytes = 0;
       let truncated = false;
       let statusBuffer = "";
       let statusBytes = 0;
       let settled = false;
       let inputFailure: Error | undefined;
-      let inputSettled = input.stdin === undefined;
+      let progressFailed = false;
+      let inputSettled = gitStdin === undefined;
       const rejectUncertain = (message: string, cause?: unknown) => {
         this.uncertain = true;
         this.stop();
@@ -308,6 +520,17 @@ export class GuardianProcess {
           return;
         }
         settled = true;
+        // Never remove files while the process might still be running.
+        try {
+          scratch?.dispose();
+        } catch (error) {
+          reject(new CommandScratchError("cleanup", error));
+          return;
+        }
+        if (progressFailed) {
+          reject(new Error("Command output observer failed"));
+          return;
+        }
         if (inputFailure) {
           reject(
             new SingleProcessMacCapabilityError(
@@ -317,28 +540,58 @@ export class GuardianProcess {
           );
           return;
         }
+        if (input.exactGitStdout && !truncated)
+          this.exactOutput = reviewedPack ? Buffer.concat(packChunks, packBytes) : stdout;
         resolve({
           exitCode: this.receipt.exitCode,
           signal: this.receipt.signal,
-          stdout: stdout.toString("utf8"),
-          stderr: stderr.toString("utf8"),
-          truncated,
+          stdout: input.exactGitStdout ? "" : output?.stdout.text() ?? stdout.toString("utf8"),
+          stderr: output?.stderr.text() ?? stderr.toString("utf8"),
+          ...(output ? {
+            preStart: this.receipt.preStart,
+            stdoutBytes: output.stdout.bytes,
+            stderrBytes: output.stderr.bytes,
+          } : {}),
+          truncated: truncated || Boolean(output?.stdout.truncated || output?.stderr.truncated),
           timedOut: this.receipt.timedOut,
           outputClosed: false,
         });
       };
-      const append = (target: Buffer, chunk: Buffer) => {
-        const remaining = OUTPUT_BYTES - target.length;
+      const stdoutLimit = isWorkspaceReviewInventory(input) ? WORKSPACE_REVIEW_METADATA_BYTES : OUTPUT_BYTES;
+      const append = (target: Buffer, chunk: Buffer, limit: number) => {
+        const remaining = limit - target.length;
         if (chunk.length > remaining) truncated = true;
         return remaining > 0
           ? Buffer.concat([target, chunk.subarray(0, remaining)])
           : target;
       };
       stdoutStream.on("data", (chunk: Buffer) => {
-        stdout = append(stdout, chunk);
+        if (output) {
+          output.stdout.append(chunk);
+          if (input.onStdout && !progressFailed) {
+            try { input.onStdout(chunk); }
+            catch {
+              progressFailed = true;
+              this.stop();
+            }
+          }
+          return;
+        }
+        if (reviewedPack) {
+          if (chunk.length > REVIEWED_PACK_BYTES - packBytes) {
+            truncated = true;
+            this.stop();
+          } else if (!truncated) {
+            packChunks.push(chunk);
+            packBytes += chunk.length;
+          }
+          return;
+        }
+        stdout = append(stdout, chunk, stdoutLimit);
       });
       stderrStream.on("data", (chunk: Buffer) => {
-        stderr = append(stderr, chunk);
+        if (output) return output.stderr.append(chunk);
+        stderr = append(stderr, chunk, OUTPUT_BYTES);
       });
       status.on("data", (chunk: Buffer) => {
         statusBytes += chunk.length;
@@ -398,7 +651,7 @@ export class GuardianProcess {
         deadlineMs + GRACE_MS + 2_000,
       );
       watchdog.unref();
-      if (input.stdin !== undefined) {
+      if (gitStdin !== undefined) {
         const stdin = this.guardian.stdin;
         if (!(stdin instanceof Writable))
           rejectUncertain("Canonical Git stdin channel is unavailable");
@@ -422,7 +675,7 @@ export class GuardianProcess {
             inputSettled = true;
             finish();
           });
-          stdin.end(input.stdin);
+          stdin.end(gitStdin);
         }
       }
       if (input.signal.aborted) this.stop();
@@ -473,7 +726,17 @@ export class GuardianProcess {
       this.targetPid = record.pid;
       // Only the trusted, validated stopped-child receipt can release exec.
       // Never send a newline: every byte other than the first G cancels.
-      if (!this.stopped && !this.uncertain) this.control.write("G");
+      if (!this.stopped && !this.uncertain) {
+        try {
+          this.assertBeforeGitStart?.();
+        } catch {
+          // C keeps the native guardian responsible for reaping the stopped
+          // target. No permission to exec was sent for this original child.
+          this.stop();
+          return;
+        }
+        this.control.write("G");
+      }
       return;
     }
     const preStart = this.targetPid === undefined;
@@ -522,6 +785,7 @@ export class GuardianProcess {
       )
         throw new Error("Invalid guardian exit status");
       this.receipt = {
+        preStart,
         pid: record.pid,
         exitCode: record.exitCode,
         signal: null,
@@ -542,6 +806,7 @@ export class GuardianProcess {
     )?.[0];
     if (!signal) throw new Error("Unknown guardian terminal signal");
     this.receipt = {
+      preStart,
       pid: record.pid,
       exitCode: null,
       signal,

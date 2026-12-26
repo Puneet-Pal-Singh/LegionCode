@@ -46,6 +46,7 @@ export const HarnessSelectionSchema = z
       "codex_app_server_stdio",
       "claude_agent_sdk",
       "opencode_v2",
+      "antigravity_acp",
     ]),
   })
   .strict()
@@ -54,6 +55,7 @@ export const HarnessSelectionSchema = z
       codex: "codex_app_server_stdio",
       claude: "claude_agent_sdk",
       opencode: "opencode_v2",
+      antigravity: "antigravity_acp",
     } as const;
     if (selection.transport !== transport[selection.harness])
       context.addIssue({

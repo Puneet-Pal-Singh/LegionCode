@@ -12,7 +12,6 @@ import {
   getCodingCoreToolRegistry,
 } from "../tools/CodingToolRegistry.js";
 
-const AGENTIC_LOOP_DEFAULT_MAX_STEPS = 25;
 export const TASK_MODEL_NO_ACTION_CODE = "TASK_MODEL_NO_ACTION";
 const TOOL_EXECUTION_FAILED_CODE = "TOOL_EXECUTION_FAILED";
 
@@ -50,27 +49,6 @@ export function resolveAgenticLoopTools(
   );
 }
 
-export function getAgenticLoopMaxSteps(
-  metadata?: Record<string, unknown>,
-): number {
-  const featureFlags = metadata?.featureFlags;
-  if (typeof featureFlags !== "object" || featureFlags === null) {
-    return AGENTIC_LOOP_DEFAULT_MAX_STEPS;
-  }
-
-  const raw = (featureFlags as Record<string, unknown>).agenticLoopMaxSteps;
-  if (
-    typeof raw === "number" &&
-    Number.isInteger(raw) &&
-    raw > 0 &&
-    raw <= 128
-  ) {
-    return raw;
-  }
-
-  return AGENTIC_LOOP_DEFAULT_MAX_STEPS;
-}
-
 export function recordAgenticLoopMetadata(
   run: Run,
   result: AgenticLoopResult,
@@ -78,6 +56,7 @@ export function recordAgenticLoopMetadata(
   run.metadata.agenticLoop = {
     enabled: true,
     stopReason: result.stopReason,
+    executionBudget: result.executionBudget,
     stepsExecuted: result.stepsExecuted,
     toolExecutionCount: result.toolExecutionCount,
     failedToolCount: result.failedToolCount,
@@ -132,6 +111,25 @@ export function buildAgenticLoopFinalOutput(result: AgenticLoopResult): string {
 export function buildAgenticLoopFinalMessage(
   result: AgenticLoopResult,
 ): AssistantTurnOutput {
+  if (
+    result.stopReason === "model_output_limit_exceeded" ||
+    result.stopReason === "max_steps_reached" ||
+    result.stopReason === "budget_exceeded" ||
+    result.stopReason === "tool_loop_limit_exceeded"
+  ) {
+    return {
+      text: buildFallbackLoopSummary(result),
+      metadata: {
+        code: result.stopReason,
+        retryable: false,
+        resumeHint: getFallbackRetryHint(result.stopReason),
+      },
+      source: "runtime",
+    };
+  }
+  if (result.stopReason === "model_final_missing" || result.stopReason === "provider_failed") {
+    return { text: buildFallbackLoopSummary(result), source: "runtime" };
+  }
   const mutationScopedTurn = isMutationScopedTurn(result);
   const assistantText = getLastAssistantText(result.messages);
 
@@ -296,10 +294,14 @@ function getFallbackRetryHint(
   switch (stopReason) {
     case "tool_error":
       return "Retry the request after fixing the failed step.";
+    case "model_final_missing":
+    case "provider_failed":
+      return "Review completed work before continuing with the remaining steps.";
+    case "model_output_limit_exceeded":
     case "budget_exceeded":
-      return "Retry with a higher budget or simplify the request so fewer costly steps are needed.";
+    case "tool_loop_limit_exceeded":
     case "max_steps_reached":
-      return "Retry with a narrower prompt or increase max steps so the run can finish.";
+      return "Review the saved changes and continue only the remaining work within the available budget.";
     case "cancelled":
       return "Retry by resubmitting the request and keeping the run active until it completes.";
     default:
@@ -426,12 +428,20 @@ function describeLoopStopReason(
   stopReason: AgenticLoopResult["stopReason"],
 ): string {
   switch (stopReason) {
+    case "model_final_missing":
+      return "The model stopped without returning a final answer.";
+    case "provider_failed":
+      return "The model request failed before completion.";
     case "tool_error":
       return "I stopped because a required tool action failed.";
     case "budget_exceeded":
       return "I stopped because the run hit the execution budget.";
+    case "model_output_limit_exceeded":
+      return "The model reached its output limit before finishing.";
     case "max_steps_reached":
-      return "I ran out of tool steps before I could finish the request.";
+      return "The model step limit was reached before completion.";
+    case "tool_loop_limit_exceeded":
+      return "The requested batch would exceed the tool call limit.";
     case "cancelled":
       return "The run was cancelled before I could finish the answer.";
     case "llm_stop":
@@ -628,10 +638,6 @@ function describeSingleFailedTool(
     return `A shell step failed because it tried to change into ${missingShellPath}, which does not exist in this sandbox. I should have rerun that command from the run workspace instead; if you need that exact machine-specific path, run it in your local terminal.`;
   }
 
-  if (isGitShellFailure(event)) {
-    return "I couldn't finish the git step in the sandbox because the shell command was malformed for the bounded executor. Retry the step so it uses the dedicated git action, or complete the git command in your local terminal.";
-  }
-
   if (isNonFastForwardPushFailure(event)) {
     return "I couldn't finish the push because the remote branch already had newer commits. Your file changes were already committed locally, so they were not lost. Sync the branch with a fast-forward-only pull and retry the push, or resolve the branch conflict in your local terminal.";
   }
@@ -642,15 +648,6 @@ function describeSingleFailedTool(
 
   if (isPullRequestShellFailure(event)) {
     return "I couldn't finish the pull request step because it was attempted through bash instead of the dedicated GitHub-backed PR action. Retry the step so it creates the PR with the dedicated tool, or open the PR manually in your local terminal.";
-  }
-
-  if (isGitMutationGateFailure(event)) {
-    return [
-      "I couldn't finish the push because the safety gate did not find a successful file edit or committed-change handoff for this run.",
-      `The tool reported: ${summarizeLifecycleDetail(event.detail)}`,
-      "No new commit or pull request was created.",
-      "Retry after committing the intended changes, or ask me to push/create the PR from an already committed branch.",
-    ].join(" ");
   }
 
   const missingPackageScript = extractMissingPackageScriptFailure(event);
@@ -709,10 +706,6 @@ function deriveToolFailureResumeHint(
     return "Retry the step from the workspace root. If the command truly depends on a local-machine path, run it in your local terminal instead.";
   }
 
-  if (isGitShellFailure(event)) {
-    return "Retry the git step so it uses the dedicated git action. If needed, finish the remaining git command in your local terminal.";
-  }
-
   if (isNonFastForwardPushFailure(event)) {
     return "The changes are already committed locally. Retry by syncing the branch with git_pull, then run git_push again. If the pull cannot fast-forward, resolve the branch conflict in your local terminal.";
   }
@@ -723,10 +716,6 @@ function deriveToolFailureResumeHint(
 
   if (isPullRequestShellFailure(event)) {
     return "Retry the pull request step so it uses the dedicated PR action. If needed, open the pull request from your local terminal.";
-  }
-
-  if (isGitMutationGateFailure(event)) {
-    return "Retry after committing the intended changes, or ask me to push/create the PR from the already committed branch if the edits are already committed.";
   }
 
   const missingPackageScript = extractMissingPackageScriptFailure(event);
@@ -796,20 +785,6 @@ function describeToolAction(toolName: string): string {
   }
 }
 
-function isGitShellFailure(event: AgenticLoopToolLifecycleEvent): boolean {
-  if (event.toolName !== "bash" || event.metadata?.family !== "shell") {
-    return false;
-  }
-
-  const command = event.metadata.command;
-  if (!/\bgit\b/.test(command)) {
-    return false;
-  }
-
-  const detail = `${event.detail ?? ""} ${event.metadata.stderr ?? ""}`;
-  return /invalid command argument/i.test(detail);
-}
-
 function isNonFastForwardPushFailure(
   event: AgenticLoopToolLifecycleEvent,
 ): boolean {
@@ -848,31 +823,6 @@ function isPullRequestShellFailure(
 
   const detail = `${event.detail ?? ""} ${event.metadata.stderr ?? ""}`;
   return /invalid (arguments|command argument)|maximum length|too big/i.test(
-    detail,
-  );
-}
-
-function isGitMutationGateFailure(
-  event: AgenticLoopToolLifecycleEvent,
-): boolean {
-  if (event.toolName !== "git_push") {
-    return false;
-  }
-
-  const metadata = event.metadata as Record<string, unknown> | undefined;
-  const metadataText = metadata
-    ? [
-        metadata.error,
-        metadata.message,
-        metadata.reason,
-        metadata.detail,
-        metadata.stderr,
-      ]
-        .filter((value): value is string => typeof value === "string")
-        .join(" ")
-    : "";
-  const detail = `${event.detail ?? ""} ${metadataText}`;
-  return /no successful file mutation|no successful file mutation or committed-change evidence/i.test(
     detail,
   );
 }

@@ -1,6 +1,6 @@
-import type { HarnessOperations } from "@legioncode/app-server/server";
+import { isDelegatedChat } from "../services/chat/ChatExecutionStrategy";
 import { verifyHostedHarnessAdmission } from "../integration/app-server/HostedHarnessAdmission";
-import { isDelegatedChat, assertHostedChatEnvironment } from "../services/chat/ChatExecutionStrategy";
+import { composeHostedHarnessOperations } from "../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../types/ai";
 import { DomainError } from "../domain/errors";
 import { parseRequestBody, validateWithSchema } from "../http/validation";
@@ -50,7 +50,6 @@ export async function bindAuthenticatedChatRequest(
   input: unknown,
   correlationId: string,
   verifiedPrincipal?: { userId: string; session: UserSessionRecord },
-  harnessOperations?: HarnessOperations,
 ): Promise<AuthenticatedChatRequest> {
   const body = validateWithSchema<ChatRequestBody>(
     input,
@@ -69,13 +68,11 @@ export async function bindAuthenticatedChatRequest(
   }
 
   const delegated = isDelegatedChat(body, correlationId);
-  if (!delegated) {
-    validateWithSchema(
-      { providerId: body.providerId, modelId: body.modelId },
-      ChatProviderSelectionSchema,
-      correlationId,
-    );
-  }
+  if (!delegated) validateWithSchema(
+    { providerId: body.providerId, modelId: body.modelId },
+    ChatProviderSelectionSchema,
+    correlationId,
+  );
   const imageInput = validateChatImageInput(body, correlationId);
   const executionScope = await resolveExecutionScope(
     req,
@@ -95,12 +92,16 @@ export async function bindAuthenticatedChatRequest(
     );
   }
 
-  assertHostedChatEnvironment(body.harnessSelection, env.APP_SERVER_ENVIRONMENT_ID, correlationId);
   if (body.harnessSelection) {
-    body.harnessSelection = await verifyHostedHarnessAdmission({
-      env, ...executionScope, sessionId, runId, identity: body.identity,
-      capture: body.harnessSelection, operations: harnessOperations, correlationId,
+    await verifyHostedHarnessAdmission({
+      env, ...executionScope, sessionId, runId, identity: body.identity, capture: body.harnessSelection,
+      operations: composeHostedHarnessOperations(req, env, executionScope.userId, env.APP_SERVER_ENVIRONMENT_ID ?? null),
+      correlationId,
     });
+    // The current hosted submitter only admits Native. Never drop a captured
+    // selection and then fall through to a different model or billing route.
+    if (delegated) throw new DomainError("HARNESS_EXECUTION_UNAVAILABLE",
+      "Hosted harness execution is unavailable for this environment.", 503, false, correlationId);
   }
 
   return {

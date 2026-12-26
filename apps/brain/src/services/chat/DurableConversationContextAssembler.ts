@@ -1,20 +1,13 @@
 import type { CoreMessage } from "ai";
 import { TurnIdSchema, type LifecycleEvent } from "@repo/platform-protocol";
-import type { TranscriptMessageRecord } from "@repo/persistence";
-import type {
-  ListTranscriptInput,
-  ListTranscriptResult,
-  ReplayLifecycleEventsInput,
-  ReplayLifecycleEventsResult,
-} from "@repo/persistence";
+import type { ReplayLifecycleEventsResult, TranscriptMessageRecord } from "@repo/persistence";
 import type { Env } from "../../types/ai";
 import {
   normalizeTaskToolSequence,
   projectLifecycleToolMessages,
   projectTaskContext,
 } from "@legioncode/execution-engine/runtime/engine";
-import { BrainLifecycleEventStore } from "../lifecycle/BrainLifecycleEventStore";
-import { withTranscriptRepository } from "../sessions/TranscriptPersistenceFactory";
+import { withContextReaders, type ContextReaders } from "../sessions/TranscriptPersistenceFactory";
 import { projectActiveTranscriptBranch } from "./TranscriptBranchProjection";
 import {
   restoreTranscriptMessage,
@@ -33,35 +26,10 @@ const MAX_TOOL_OUTPUT_CHARS = 600;
 
 /** Builds model context from durable transcript and lifecycle truth. */
 export class DurableConversationContextAssembler {
-  private readonly readTranscriptPage: (
-    input: ListTranscriptInput,
-  ) => Promise<ListTranscriptResult>;
-  private readonly replayLifecyclePage: (
-    input: ReplayLifecycleEventsInput,
-  ) => Promise<ReplayLifecycleEventsResult>;
-
   constructor(
     private readonly env: Env,
-    dependencies: {
-      readTranscriptPage?: (
-        input: ListTranscriptInput,
-      ) => Promise<ListTranscriptResult>;
-      replayLifecyclePage?: (
-        input: ReplayLifecycleEventsInput,
-      ) => Promise<ReplayLifecycleEventsResult>;
-    } = {},
-  ) {
-    this.readTranscriptPage =
-      dependencies.readTranscriptPage ??
-      ((input) =>
-        withTranscriptRepository(this.env, (repository) =>
-          repository.listTranscript(input),
-        ));
-    const lifecycleStore = new BrainLifecycleEventStore(this.env);
-    this.replayLifecyclePage =
-      dependencies.replayLifecyclePage ??
-      ((input) => lifecycleStore.replay(input));
-  }
+    private readonly dependencies: Partial<ContextReaders> = {},
+  ) {}
 
   async assemble(input: {
     sessionId: string;
@@ -73,13 +41,16 @@ export class DurableConversationContextAssembler {
     originalPromptId?: string;
     imageModelMetadata?: ChatImageModelMetadata;
   }): Promise<CoreMessage[]> {
-    const { messages: durableTranscript, supersededTurnIds } =
-      await this.readTranscript(input.sessionId, input.userId);
-    const lifecycleByTurn = await this.readLifecycleEvents(durableTranscript, [
-      input.currentTurnId,
-      ...(input.continuationOfTurnId ? [input.continuationOfTurnId] : []),
-      ...(input.revisionOfTurnId ? [input.revisionOfTurnId] : []),
-    ]);
+    const { messages: durableTranscript, supersededTurnIds, lifecycleByTurn } =
+      await withContextReaders(this.env, this.dependencies, async (readers) => {
+        const transcript = await this.readTranscript(readers, input.sessionId, input.userId);
+        const lifecycleByTurn = await this.readLifecycleEvents(readers, transcript.messages, [
+          input.currentTurnId,
+          ...(input.continuationOfTurnId ? [input.continuationOfTurnId] : []),
+          ...(input.revisionOfTurnId ? [input.revisionOfTurnId] : []),
+        ]);
+        return { ...transcript, lifecycleByTurn };
+      });
     const lifecycleEvents = [...lifecycleByTurn.values()].flat();
     const acceptedInputs = readAcceptedInputReceipts(lifecycleEvents);
     const transcript = projectActiveTranscriptBranch(
@@ -287,6 +258,7 @@ export class DurableConversationContextAssembler {
   }
 
   private async readTranscript(
+    readers: ContextReaders,
     sessionId: string,
     userId: string,
   ): Promise<{
@@ -298,7 +270,7 @@ export class DurableConversationContextAssembler {
     let cursor: number | null = 0;
     let snapshot: number | null = null;
     while (cursor !== null) {
-      const page = await this.readTranscriptPage({
+      const page = await readers.readTranscriptPage({
         sessionId,
         userId,
         cursor,
@@ -318,6 +290,7 @@ export class DurableConversationContextAssembler {
   }
 
   private async readLifecycleEvents(
+    readers: ContextReaders,
     transcript: readonly TranscriptMessageRecord[],
     additionalTurnIds: readonly string[] = [],
   ): Promise<Map<string, LifecycleEvent[]>> {
@@ -331,24 +304,32 @@ export class DurableConversationContextAssembler {
         (turnId) => !byTurn.has(turnId),
       );
       pendingTurnIds.clear();
-      const pages = await Promise.all(
-        turnIds.map(async (turnId) => {
-          const parsedTurnId = TurnIdSchema.safeParse(turnId);
-          if (!parsedTurnId.success) {
-            return [turnId, [] as LifecycleEvent[]] as const;
+      const pages = new Map<string, LifecycleEvent[]>();
+      // Bulk reads only cover the first page. A full page still resumes from
+      // its own exact sequence, independently of shorter or empty streams.
+      for (let offset = 0; offset < turnIds.length; offset += 8) {
+        const group = turnIds.slice(offset, offset + 8).map((turnId) => ({
+          turnId, parsed: TurnIdSchema.safeParse(turnId),
+        }));
+        const validIds = group.flatMap(({ parsed }) => parsed.success ? [parsed.data] : []);
+        const starts = validIds.length > 1 ? await readers.replayStarts?.(validIds) : undefined;
+        for (const { turnId, parsed } of group) {
+          if (!parsed.success) {
+            pages.set(turnId, []);
+            continue;
           }
           const events = new Map<string, LifecycleEvent>();
           let afterSequence: number | null = null;
           do {
-            const page = await this.replayLifecyclePage({
-              turnId: parsedTurnId.data,
+            const first = afterSequence === null ? starts?.get(parsed.data) : undefined;
+            const page: ReplayLifecycleEventsResult = first ?? await readers.replayLifecyclePage({
+              turnId: parsed.data,
               afterSequence,
               limit: LIFECYCLE_PAGE_SIZE,
+              endAtTail: true,
             });
             for (const event of page.events) {
-              if (event.turnId === parsedTurnId.data) {
-                events.set(event.eventId, event);
-              }
+              if (event.turnId === parsed.data) events.set(event.eventId, event);
             }
             if (
               page.nextSequence !== null &&
@@ -359,14 +340,9 @@ export class DurableConversationContextAssembler {
             }
             afterSequence = page.nextSequence;
           } while (afterSequence !== null);
-          return [
-            turnId,
-            [...events.values()].sort(
-              (left, right) => left.sequence - right.sequence,
-            ),
-          ] as const;
-        }),
-      );
+          pages.set(turnId, [...events.values()].sort((left, right) => left.sequence - right.sequence));
+        }
+      }
       for (const [turnId, events] of pages) {
         byTurn.set(turnId, events);
         for (const event of events) {

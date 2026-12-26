@@ -1,3 +1,10 @@
+import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
+import { NativeArtifactGitLookupResultSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
+  NativeCheckoutSnapshotResultSchema, NativeRetainedArtifactLookupResultSchema,
+  type NativeArtifactGitReceipt, type NativeCheckoutBootstrapIntent } from "@repo/worker-protocol/private/native-checkout-bootstrap";
+import { SessionNativeArtifactCommitRequestSchema, SessionNativeBootstrapRequestSchema, SessionNativeCheckoutSnapshotRequestSchema,
+  SessionNativeReviewedPackRequestSchema,
+  SessionNativeRetainedArtifactPackRequestSchema, SessionNativeRetainedArtifactReceiptRequestSchema } from "../schemas/http-api";
 /**
  * Session API Handlers
  * HTTP endpoints for the canonical Brain-to-secure-runtime boundary.
@@ -25,6 +32,16 @@ import type {
 import type { RuntimeEventPublisher } from "../services/runtime-events/InternalRuntimeEventClient";
 import type { JsonValue } from "@repo/shared-types";
 import {
+  snapshotExecutionDomain,
+  sameExecutionDomain,
+  type ServerExecutionDomainBinding,
+} from "@repo/worker-protocol/private/execution-domain";
+import {
+  validExecutionDomain,
+  matchesDomainWorkspace,
+  hasExecutionDomain,
+} from "../core/ExecutionSessionDomain";
+import {
   createSandboxLease,
   type SandboxExecutionLease,
 } from "../ports/SandboxExecutionLease";
@@ -39,6 +56,9 @@ const SESSION_TTL_MS = 3600000;
 const EXECUTION_NOT_IMPLEMENTED_CODE = "EXECUTION_NOT_IMPLEMENTED";
 
 interface SessionRecord {
+  executionDomain?: ServerExecutionDomainBinding;
+  nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
+  nativeSandboxBinding?: NativeSandboxPhysicalBinding;
   runId: string;
   taskId: string;
   repoPath: string;
@@ -183,7 +203,10 @@ async function storeSession(
   repoPath: string,
   token: string,
   workspaceScope: WorkspaceScope,
-): Promise<{ expiresAt: number; lease: SandboxExecutionLease }> {
+  executionDomain?: ServerExecutionDomainBinding,
+  nativeCheckoutIntent?: NativeCheckoutBootstrapIntent,
+): Promise<{ expiresAt: number; lease: SandboxExecutionLease; nativeSandboxBinding?: NativeSandboxPhysicalBinding }> {
+  const domain = executionDomain ? snapshotExecutionDomain(executionDomain) : undefined;
   const sessionStore = getRuntimeSessionStore(runtime);
   if (!sessionStore) {
     throw new Error("Session storage is unavailable");
@@ -192,6 +215,7 @@ async function storeSession(
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_MS;
   const lease = await createSandboxLease({
+    executionDomain: domain,
     workspaceScope,
     owner: sessionId,
     correlationId: `secure-api:${sessionId}`,
@@ -206,8 +230,12 @@ async function storeSession(
     createdAt: now,
     workspaceScope,
     lease,
+    ...(domain ? { executionDomain: domain } : {}),
+    ...(nativeCheckoutIntent ? { nativeCheckoutIntent } : {}),
   });
-  return { expiresAt, lease };
+  const nativeSandboxBinding = domain?.domain === "legioncode_native"
+    ? snapshotNativeSandboxPhysicalBinding((await sessionStore.getExecutionSession(sessionId))?.nativeSandboxBinding) : undefined;
+  return { expiresAt, lease, ...(nativeSandboxBinding ? { nativeSandboxBinding } : {}) };
 }
 
 async function getActiveSession(
@@ -254,18 +282,15 @@ async function recordLog(
   });
 }
 
-async function authorizeSessionRequest(
+export async function authorizeSessionRequest(
   request: Request,
   runtime: RuntimeStub,
   sessionId: string,
-  preserveExpiredLease = false,
 ): Promise<
   { ok: true; session: SessionRecord } | { ok: false; response: Response }
 > {
-  const sessionStore = preserveExpiredLease ? getRuntimeSessionStore(runtime) : null;
-  const session = sessionStore
-    ? await sessionStore.getExecutionSession(sessionId)
-    : await getActiveSession(runtime, sessionId);
+  const sessionStore = getRuntimeSessionStore(runtime);
+  const session = await sessionStore?.getExecutionSession(sessionId);
   if (!session || session.expiresAt <= Date.now()) {
     return {
       ok: false,
@@ -283,6 +308,23 @@ async function authorizeSessionRequest(
       ok: false,
       response: errorResponse("Unauthorized", "UNAUTHORIZED", 401),
     };
+  }
+
+  if (hasExecutionDomain(session)) {
+    const domain = await validExecutionDomain(session);
+    if (
+      !domain ||
+      !requestMatchesDomain(request, domain, session.workspaceScope)
+    ) {
+      return {
+        ok: false,
+        response: errorResponse(
+          "Execution domain binding unavailable",
+          "UNAUTHORIZED",
+          401,
+        ),
+      };
+    }
   }
 
   return { ok: true, session };
@@ -304,25 +346,32 @@ async function fetchManifest(runtime: RuntimeStub): Promise<unknown> {
 
 function getRuntimeExecutionPort(
   runtime: RuntimeStub,
+  requireOriginalNative = false,
 ): Pick<SandboxExecutionPort, "executeTask"> &
-  Partial<Pick<SandboxExecutionPort, "cancelTask">> | null {
+  Partial<Pick<SandboxExecutionPort, "cancelTask" | "getNativeCommandClosure">> | null {
   const candidate = runtime as Record<string, unknown>;
-  const executionPort = candidate.executionPort;
+  const executionPort = requireOriginalNative ? undefined : candidate.executionPort;
   if (
     executionPort &&
     typeof executionPort === "object" &&
     typeof (executionPort as SandboxExecutionPort).executeTask === "function"
   ) {
     return executionPort as Pick<SandboxExecutionPort, "executeTask"> &
-      Partial<Pick<SandboxExecutionPort, "cancelTask">>;
+      Partial<Pick<SandboxExecutionPort, "cancelTask" | "getNativeCommandClosure">>;
   }
 
-  const executeTask = candidate.executeTask;
-  if (typeof executeTask !== "function") {
+  const execute = candidate.executeTask;
+  if (typeof execute !== "function") {
     return null;
   }
+  const executeTask = requireOriginalNative ? execute.bind(runtime) : execute;
 
   return {
+    getNativeCommandClosure: async (sessionId, lease, taskId) => {
+      const method = candidate.getNativeCommandClosure;
+      if (typeof method !== "function") return undefined;
+      return await (method as NonNullable<SandboxExecutionPort["getNativeCommandClosure"]>)(sessionId, lease, taskId);
+    },
     executeTask: (sessionId: string, input: TaskExecutionInput) =>
       (
         executeTask as (
@@ -336,7 +385,10 @@ function getRuntimeExecutionPort(
         return false;
       }
       return await (
-        cancelTask as (leaseIdArg: string, taskIdArg: string) => Promise<boolean>
+        cancelTask as (
+          leaseIdArg: string,
+          taskIdArg: string,
+        ) => Promise<boolean>
       )(leaseId, taskId);
     },
   };
@@ -421,6 +473,8 @@ async function replaceDeadLease(
 ): Promise<void> {
   const sessionStore = getRuntimeSessionStore(runtime);
   if (!sessionStore) return;
+  // Marked attempts require their canonical claim/recovery owner; never issue a replacement here.
+  if (hasExecutionDomain(session)) return;
   if (session.lease.generation >= 1) {
     await sessionStore.storeExecutionSession(sessionId, {
       ...session,
@@ -515,6 +569,10 @@ export async function handleCreateSession(
     }
 
     const { runId, taskId, repoPath, workspaceScope } = validation.data;
+    const domain = validation.data.executionDomain ? snapshotExecutionDomain(validation.data.executionDomain) : undefined;
+    if (domain && !requestMatchesDomain(request, domain, workspaceScope)) {
+      return errorResponse("Execution domain binding unavailable", "EXECUTION_DOMAIN_BINDING_UNAVAILABLE", 409);
+    }
     const sessionId = generateSessionId();
     const token = generateToken();
     const storedSession = await storeSession(
@@ -525,6 +583,8 @@ export async function handleCreateSession(
       repoPath,
       token,
       workspaceScope,
+      domain,
+      validation.data.nativeCheckoutIntent ? NativeCheckoutBootstrapIntentSchema.parse(validation.data.nativeCheckoutIntent) : undefined,
     );
     const manifest = await fetchManifest(runtime);
 
@@ -533,6 +593,7 @@ export async function handleCreateSession(
       token,
       expiresAt: storedSession.expiresAt,
       lease: storedSession.lease,
+      ...(storedSession.nativeSandboxBinding ? { nativeSandboxBinding: storedSession.nativeSandboxBinding } : {}),
     };
     if (manifest) {
       response.manifest = manifest;
@@ -577,6 +638,11 @@ export async function handleBorrowSession(
       );
     }
     const session = await sessionStore.getExecutionSession(sessionId);
+    const domain = validation.data.executionDomain ? snapshotExecutionDomain(validation.data.executionDomain) : undefined;
+    if (session && (!await matchesStoredDomain(request, session, domain) ||
+      (domain?.domain === "legioncode_native" && !samePhysicalBinding(session.nativeSandboxBinding, validation.data.nativeSandboxBinding)))) {
+      return errorResponse("Execution domain binding unavailable", "EXECUTION_DOMAIN_BINDING_UNAVAILABLE", 409);
+    }
     if (!isExactBorrowableSession(session, validation.data)) {
       return errorResponse(
         "The original secure checkout session is unavailable for Git borrowing",
@@ -584,16 +650,46 @@ export async function handleBorrowSession(
         503,
       );
     }
+    let nativeCheckoutReady: unknown, nativeGitIdentity: unknown;
+    if (validation.data.observeNativeGitIdentity) {
+      const inspect = runtime.getNativeCheckoutQualifiedGitIdentity;
+      if (domain?.domain !== "legioncode_native" || typeof inspect !== "function")
+        return errorResponse("Original Native Git identity unavailable", "NATIVE_GIT_IDENTITY_REQUIRED", 409);
+      try {
+        const observed = await inspect.call(runtime, sessionId, session.lease);
+        nativeCheckoutReady = observed.evidence;
+        nativeGitIdentity = observed.gitIdentity;
+        if (!nativeCheckoutReady || !nativeGitIdentity) throw new Error("NATIVE_GIT_IDENTITY_UNAVAILABLE");
+        const current = await sessionStore.getExecutionSession(sessionId);
+        if (!isExactBorrowableSession(current, validation.data) || current.token !== session.token ||
+            !await matchesStoredDomain(request, current, domain) ||
+            !samePhysicalBinding(current.nativeSandboxBinding, validation.data.nativeSandboxBinding))
+          throw new Error("NATIVE_GIT_IDENTITY_UNAVAILABLE");
+      } catch { return errorResponse("Original Native Git identity unavailable", "NATIVE_GIT_IDENTITY_REQUIRED", 409); }
+    } else if (validation.data.requireNativeBootstrap) {
+      const inspect = runtime.getNativeCheckoutReadyEvidence;
+      if (domain?.domain !== "legioncode_native" || typeof inspect !== "function")
+        return errorResponse("Original Native bootstrap evidence unavailable", "NATIVE_BOOTSTRAP_PROVENANCE_REQUIRED", 409);
+      try { nativeCheckoutReady = await inspect.call(runtime, sessionId, session.lease); }
+      catch { return errorResponse("Original Native platform evidence unavailable", "NATIVE_BOOTSTRAP_PROVENANCE_REQUIRED", 409); }
+    }
     return jsonResponse({
+      ...(nativeCheckoutReady ? { nativeCheckoutReady } : {}),
+      ...(nativeGitIdentity ? { nativeGitIdentity } : {}),
       sessionId,
       token: session.token,
       expiresAt: session.expiresAt,
       lease: session.lease,
+      ...(session.nativeSandboxBinding ? { nativeSandboxBinding: session.nativeSandboxBinding } : {}),
     }, 200);
   } catch (error) {
     const message = sanitizeUnknownError(error);
     console.error(`[api/session/borrow] Failed: ${sanitizeLogText(message)}`);
-    return errorResponse("The original secure checkout session is unavailable for Git borrowing", "SESSION_BORROW_UNAVAILABLE", 503);
+    return errorResponse(
+      "The original secure checkout session is unavailable for Git borrowing",
+      "SESSION_BORROW_UNAVAILABLE",
+      503,
+    );
   }
 }
 
@@ -601,16 +697,234 @@ function isExactBorrowableSession(
   session: SessionRecord | null,
   expected: SessionBorrowRequest,
 ): session is SessionRecord {
-  if (!session || session.cleanupInProgress || !session.token) return false;
+  return !!session && !session.cleanupInProgress && !!session.token &&
+    session.expiresAt > Date.now() && session.lease.expiresAt > Date.now() &&
+    matchesBorrowedSessionIdentity(session, expected);
+}
+
+function matchesBorrowedSessionIdentity(session: SessionRecord, expected: SessionBorrowRequest): boolean {
   const lease = session.lease;
-  return session.runId === expected.runId &&
-    session.expiresAt > Date.now() &&
-    lease.expiresAt > Date.now() &&
+  return (
+    session.runId === expected.runId &&
     lease.leaseId === expected.lease.leaseId &&
     lease.sandboxId === expected.lease.sandboxId &&
     lease.generation === expected.lease.generation &&
     workspaceScopesEqual(session.workspaceScope, expected.workspaceScope) &&
-    workspaceScopesEqual(lease.workspaceScope, expected.workspaceScope);
+    workspaceScopesEqual(lease.workspaceScope, expected.workspaceScope)
+  );
+}
+
+/** Internal service and exact session bearer are both required by this setup
+ * command. It never accepts provider credentials, environment or proof bytes. */
+export async function handleNativeCheckoutBootstrap(request: Request, runtime: RuntimeStub): Promise<Response> {
+  const validation = await validateRequestBody(request, SessionNativeBootstrapRequestSchema);
+  if (!validation.valid) return errorResponse("Invalid Native bootstrap request", "INVALID_REQUEST", 400);
+  const auth = await authorizeSessionRequest(request, runtime, validation.data.sessionId);
+  if (!auth.ok) return auth.response;
+  if ((await validExecutionDomain(auth.session))?.domain !== "legioncode_native" || typeof runtime.bootstrapNativeCheckout !== "function")
+    return errorResponse("Native bootstrap unavailable", "NATIVE_BOOTSTRAP_UNAVAILABLE", 409);
+  try {
+    const receipt = await runtime.bootstrapNativeCheckout.call(runtime, validation.data.sessionId, auth.session.lease, validation.data.gitToken);
+    return jsonResponse({ receipt }, 200);
+  } catch { return errorResponse("Original Native bootstrap requires reconciliation", "NATIVE_BOOTSTRAP_ORIGINAL_UNKNOWN", 409); }
+}
+
+/** The private route checks the service binding before this handler. The actor
+ * owns snapshot execution and closure for the original Native lease. */
+export async function handleNativeCheckoutSnapshot(
+  request: Request,
+  runtime: RuntimeStub,
+  enforceExecutionSafety: () => Promise<Response | null>,
+): Promise<Response> {
+  const validation = await validateRequestBody(request, SessionNativeCheckoutSnapshotRequestSchema);
+  if (!validation.valid) return errorResponse("Invalid Native checkout snapshot request", "INVALID_REQUEST", 400);
+  const { sessionId, original, operation } = validation.data;
+  const domain = original.executionDomain;
+  const stopping = operation.kind === "stop";
+  const unavailable = () => errorResponse("Original Native checkout snapshot unavailable", "NATIVE_CHECKOUT_SNAPSHOT_UNAVAILABLE", 409);
+  if (domain?.domain !== "legioncode_native" || !original.nativeSandboxBinding || original.requireNativeBootstrap !== undefined ||
+      original.observeNativeGitIdentity !== undefined || typeof runtime.executeNativeCheckoutSnapshot !== "function") return unavailable();
+  try {
+    const auth = await authorizeSessionRequest(request, runtime, sessionId);
+    if (!auth.ok) return auth.response;
+    if (auth.session.lease.owner !== sessionId || !await matchesStoredDomain(request, auth.session, domain) ||
+        !samePhysicalBinding(auth.session.nativeSandboxBinding, original.nativeSandboxBinding)) return unavailable();
+    if (stopping) {
+      // A pending snapshot can still settle without qualifying the checkout again.
+      if (!matchesBorrowedSessionIdentity(auth.session, original)) return unavailable();
+    } else {
+      if (!isExactBorrowableSession(auth.session, original) || request.signal.aborted) return unavailable();
+      const safetyResponse = await enforceExecutionSafety();
+      if (safetyResponse) return safetyResponse;
+      if (request.signal.aborted) return unavailable();
+    }
+    const result = NativeCheckoutSnapshotResultSchema.parse(await runtime.executeNativeCheckoutSnapshot.call(
+      runtime, sessionId, auth.session.lease, operation,
+    ));
+    if (result.kind !== operation.kind) return unavailable();
+    if (result.kind === "capture" && operation.kind === "capture") {
+      const { receipt } = result;
+      const binding = receipt.binding;
+      const scope = original.workspaceScope;
+      if (receipt.operationId !== operation.dispatch.operationId || receipt.phase !== operation.dispatch.phase ||
+          binding.sessionId !== sessionId || binding.leaseId !== original.lease.leaseId ||
+          binding.sandboxId !== original.lease.sandboxId || binding.generation !== original.lease.generation ||
+          binding.executionDomainDigest !== auth.session.lease.executionDomainDigest || binding.workspaceId !== scope.workspaceId ||
+          binding.runId !== scope.runId || binding.threadId !== scope.threadId || binding.turnId !== scope.turnId ||
+          binding.runAttemptId !== scope.runAttemptId) return unavailable();
+    }
+    if (!stopping) {
+      const current = await authorizeSessionRequest(request, runtime, sessionId);
+      if (!current.ok || current.session.lease.owner !== sessionId || !isExactBorrowableSession(current.session, original) ||
+          !await matchesStoredDomain(request, current.session, domain) ||
+          !samePhysicalBinding(current.session.nativeSandboxBinding, original.nativeSandboxBinding) ||
+          request.signal.aborted) return unavailable();
+    }
+    return jsonResponse(result, 200, { "Cache-Control": "no-store" });
+  } catch {
+    return unavailable();
+  }
+}
+
+/** The authenticated Brain service supplies the approved saved turn and the
+ * session bearer. The original Secure actor still verifies authorization and
+ * current physical ownership immediately before creating any Git process. */
+export async function handleNativeArtifactCommit(request: Request, runtime: RuntimeStub): Promise<Response> {
+  const validation = await validateRequestBody(request, SessionNativeArtifactCommitRequestSchema);
+  if (!validation.valid) return errorResponse("Invalid saved artifact commit request", "INVALID_REQUEST", 400);
+  const { sessionId, original, authorization } = validation.data;
+  const auth = await authorizeSessionRequest(request, runtime, sessionId);
+  if (!auth.ok) return auth.response;
+  const domain = original.executionDomain;
+  if (domain?.domain !== "legioncode_native" || !original.nativeSandboxBinding ||
+      !isExactBorrowableSession(auth.session, original) ||
+      !await matchesStoredDomain(request, auth.session, domain) ||
+      !samePhysicalBinding(auth.session.nativeSandboxBinding, original.nativeSandboxBinding) ||
+      typeof runtime.publishNativeCheckoutArtifact !== "function")
+    return errorResponse("Original Native checkout unavailable", "NATIVE_ARTIFACT_GIT_ORIGINAL_UNAVAILABLE", 409);
+  try {
+    const receipt = NativeArtifactGitReceiptSchema.parse(await runtime.publishNativeCheckoutArtifact.call(
+      runtime, sessionId, auth.session.lease, authorization,
+    ));
+    return jsonResponse({ receipt: nativeArtifactCommitReceiptForClient(receipt) }, 200);
+  } catch {
+    return errorResponse("Saved artifact commit outcome requires reconciliation", "NATIVE_ARTIFACT_GIT_RECONCILIATION_REQUIRED", 409);
+  }
+}
+
+/** The internal lookup proof authorizes only an exact read. A retired session
+ * has no usable bearer and cannot go through the live commit entry point. */
+export async function handleNativeArtifactCommitLookup(request: Request, runtime: RuntimeStub): Promise<Response> {
+  const validation = await validateRequestBody(request, SessionNativeArtifactCommitRequestSchema);
+  if (!validation.valid) return errorResponse("Invalid saved artifact lookup", "INVALID_REQUEST", 400);
+  const { sessionId, original, authorization } = validation.data;
+  const scope = nativeArtifactReadScope(request, original);
+  const headers = { "Cache-Control": "no-store" };
+  if (!scope || typeof runtime.lookupNativeArtifactGitResult !== "function")
+    return jsonResponse({ state: "unavailable" }, 200, headers);
+  try {
+    const result = NativeArtifactGitLookupResultSchema.parse(await runtime.lookupNativeArtifactGitResult.call(
+      runtime, sessionId, scope, authorization,
+    ));
+    return jsonResponse(result.state === "settled"
+      ? { state: "settled", receipt: nativeArtifactCommitReceiptForClient(result.receipt) }
+      : result, 200, headers);
+  } catch {
+    return jsonResponse({ state: "unavailable" }, 200, headers);
+  }
+}
+
+export async function handleNativeReviewedPack(request: Request, runtime: RuntimeStub): Promise<Response> {
+  const validation = await validateRequestBody(request, SessionNativeReviewedPackRequestSchema);
+  if (!validation.valid) return errorResponse("Invalid reviewed pack request", "INVALID_REQUEST", 400);
+  const { sessionId, original, authorization, commitSha } = validation.data;
+  const scope = nativeArtifactReadScope(request, original);
+  if (!scope || typeof runtime.readNativeReviewedPack !== "function") return nativeReviewedPackUnavailable();
+  try {
+    const result: unknown = await runtime.readNativeReviewedPack.call(runtime, sessionId, scope, authorization, commitSha);
+    return nativeReviewedPackResponse(request, result, commitSha);
+  } catch {
+    return nativeReviewedPackUnavailable();
+  }
+}
+
+export async function handleNativeRetainedArtifactReceipt(request: Request, runtime: RuntimeStub): Promise<Response> {
+  const validation = await validateRequestBody(request, SessionNativeRetainedArtifactReceiptRequestSchema);
+  if (!validation.valid) return errorResponse("Invalid retained artifact request", "INVALID_REQUEST", 400);
+  const { sessionId, original, authorization } = validation.data;
+  const scope = nativeArtifactReadScope(request, original);
+  const headers = { "Cache-Control": "no-store" };
+  const unavailable = () => jsonResponse({ state: "unavailable" }, 200, headers);
+  if (!scope || typeof runtime.lookupNativeRetainedArtifactReceipt !== "function") return unavailable();
+  try {
+    const result = NativeRetainedArtifactLookupResultSchema.parse(await runtime.lookupNativeRetainedArtifactReceipt.call(
+      runtime, sessionId, scope, authorization,
+    ));
+    if (result.state !== "settled" || request.signal.aborted) return unavailable();
+    return jsonResponse({ state: "settled", receipt: nativeArtifactCommitReceiptForClient(result.receipt) }, 200, headers);
+  } catch {
+    return unavailable();
+  }
+}
+
+export async function handleNativeRetainedArtifactPack(request: Request, runtime: RuntimeStub): Promise<Response> {
+  const validation = await validateRequestBody(request, SessionNativeRetainedArtifactPackRequestSchema);
+  if (!validation.valid) return errorResponse("Invalid retained pack request", "INVALID_REQUEST", 400);
+  const { sessionId, original, authorization, operationId, commitSha } = validation.data;
+  const scope = nativeArtifactReadScope(request, original);
+  if (!scope || typeof runtime.readNativeRetainedArtifactPack !== "function") return nativeReviewedPackUnavailable();
+  try {
+    const result: unknown = await runtime.readNativeRetainedArtifactPack.call(
+      runtime, sessionId, scope, authorization, operationId, commitSha,
+    );
+    return nativeReviewedPackResponse(request, result, commitSha, operationId);
+  } catch {
+    return nativeReviewedPackUnavailable();
+  }
+}
+
+function nativeReviewedPackUnavailable(): Response {
+  return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
+}
+
+function nativeReviewedPackResponse(request: Request, result: unknown, commitSha: string, operationId?: string): Response {
+  if (!result || typeof result !== "object" || !("receipt" in result) || !("pack" in result) ||
+      !(result.pack instanceof Uint8Array)) return nativeReviewedPackUnavailable();
+  const receipt = NativeArtifactGitReceiptSchema.parse(result.receipt);
+  const pack = receipt.reviewedPack;
+  if (receipt.outcome !== "committed" || receipt.candidateSha !== commitSha ||
+      (operationId !== undefined && receipt.operationId !== operationId) ||
+      !pack || result.pack.byteLength !== pack.byteLength || request.signal.aborted) return nativeReviewedPackUnavailable();
+  return new Response(Uint8Array.from(result.pack), { headers: {
+    "Content-Type": "application/x-git-packed-objects",
+    "Content-Length": String(pack.byteLength),
+    "Cache-Control": "no-store",
+    "X-LegionCode-Git-Operation": receipt.operationId,
+    "X-LegionCode-Git-Commit": receipt.candidateSha,
+    "X-LegionCode-Pack-SHA256": pack.sha256,
+    "X-LegionCode-Pack-Bytes": String(pack.byteLength),
+  } });
+}
+
+function nativeArtifactReadScope(request: Request, original: SessionBorrowRequest) {
+  const domain = original.executionDomain;
+  if (domain?.domain !== "legioncode_native" || !original.nativeSandboxBinding ||
+      original.requireNativeBootstrap !== undefined || original.observeNativeGitIdentity !== undefined ||
+      !requestMatchesDomain(request, domain, original.workspaceScope)) return null;
+  return {
+    executionDomain: domain,
+    nativeSandboxBinding: original.nativeSandboxBinding,
+    workspaceScope: original.workspaceScope,
+    lease: original.lease,
+  };
+}
+
+function nativeArtifactCommitReceiptForClient(receipt: NativeArtifactGitReceipt) {
+  // Existing commit clients receive the same wire receipt. The pack reference
+  // stays with the original Secure owner for a separately authorized read.
+  const projected = { ...receipt };
+  delete projected.reviewedPack;
+  return projected;
 }
 
 /**
@@ -639,7 +953,47 @@ export async function handleResumeSession(
     if (!validation.valid) {
       return errorResponse(validation.error, "INVALID_REQUEST", 400);
     }
-    const session = await getActiveSession(runtime, sessionId);
+    const domain = validation.data.executionDomain
+      ? snapshotExecutionDomain(validation.data.executionDomain)
+      : undefined;
+    if (
+      domain &&
+      !requestMatchesDomain(request, domain, validation.data.workspaceScope)
+    ) {
+      return errorResponse(
+        "Execution domain binding unavailable",
+        "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
+        409,
+      );
+    }
+    const rawSession =
+      await getRuntimeSessionStore(runtime)?.getExecutionSession(sessionId);
+    if (
+      rawSession &&
+      (!(await matchesStoredDomain(request, rawSession, domain)) ||
+        (domain?.domain === "legioncode_native" && !samePhysicalBinding(rawSession.nativeSandboxBinding, validation.data.nativeSandboxBinding)))
+    ) {
+      return errorResponse(
+        "Execution domain binding unavailable",
+        "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
+        409,
+      );
+    }
+    if (
+      domain &&
+      (!rawSession ||
+        rawSession.expiresAt <= Date.now() ||
+        rawSession.lease.expiresAt <= Date.now())
+    ) {
+      return errorResponse(
+        "The original marked execution session is unavailable",
+        "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
+        503,
+      );
+    }
+    const session = domain
+      ? rawSession
+      : await getActiveSession(runtime, sessionId);
     if (!session) {
       if (validation.data.lease.generation >= 1) {
         return errorResponse(
@@ -712,7 +1066,7 @@ export async function handleResumeSession(
       session.lease.generation === validation.data.lease.generation;
     const pendingReplacement =
       session.lease.generation === validation.data.lease.generation + 1;
-    if (!exactLease && !pendingReplacement) {
+    if ((!exactLease && !pendingReplacement) || (domain && !exactLease)) {
       return errorResponse(
         "Persisted checkout lease generation does not match the secure session",
         "SESSION_SCOPE_MISMATCH",
@@ -740,6 +1094,7 @@ export async function handleResumeSession(
         token,
         expiresAt: resumed.expiresAt,
         lease: resumed.lease,
+        ...(resumed.nativeSandboxBinding ? { nativeSandboxBinding: resumed.nativeSandboxBinding } : {}),
         replaced: pendingReplacement,
       },
       200,
@@ -753,10 +1108,35 @@ export async function handleResumeSession(
   }
 }
 
+function requestMatchesDomain(
+  request: Request,
+  domain: ServerExecutionDomainBinding,
+  workspace: WorkspaceScope,
+): boolean {
+  return (
+    new URL(request.url).searchParams.get("session") ===
+      domain.scope.brainSessionId && matchesDomainWorkspace(domain, workspace)
+  );
+}
+async function matchesStoredDomain(
+  request: Request,
+  session: SessionRecord,
+  expected: ServerExecutionDomainBinding | undefined,
+): Promise<boolean> {
+  if (!expected) return !hasExecutionDomain(session);
+  const actual = await validExecutionDomain(session);
+  return (
+    !!actual &&
+    sameExecutionDomain(actual, expected) &&
+    requestMatchesDomain(request, actual, session.workspaceScope)
+  );
+}
+
 export async function handleExecuteTask(
   request: Request,
   runtime: RuntimeStub,
   runtimeEventPublisher?: RuntimeEventPublisher,
+  authorizeNativeDispatch?: () => Response | null,
 ): Promise<Response> {
   const requestId = crypto.randomUUID();
   const startedAt = Date.now();
@@ -787,12 +1167,7 @@ export async function handleExecuteTask(
         400,
       );
     }
-    const auth = await authorizeSessionRequest(
-      request,
-      runtime,
-      sessionId,
-      validation.data.borrowedLease !== undefined,
-    );
+    const auth = await authorizeSessionRequest(request, runtime, sessionId);
     if (!auth.ok) {
       console.warn(
         `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${validation.data.taskId} action=${validation.data.action} status=unauthorized elapsedMs=${Date.now() - startedAt}`,
@@ -823,7 +1198,30 @@ export async function handleExecuteTask(
       );
     }
 
-    const executionPort = getRuntimeExecutionPort(runtime);
+    const marked = hasExecutionDomain(auth.session);
+    if (marked && auth.session.lease.expiresAt <= Date.now()) {
+      return errorResponse(
+        "The original marked lease has expired",
+        "EXECUTION_DOMAIN_BINDING_UNAVAILABLE",
+        409,
+      );
+    }
+    if (marked) {
+      const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
+      if (denied !== null) return denied;
+      // The physical owner validates Ready on the original lease before dispatch.
+      // The HTTP route cannot qualify the sandbox or use the generic port instead.
+      if (borrowedLease || auth.session.cleanupInProgress || auth.session.lease.owner !== sessionId ||
+          (await validExecutionDomain(auth.session))?.domain !== "legioncode_native" ||
+          typeof runtime.getNativeCheckoutReadyEvidence !== "function" || typeof runtime.executeTask !== "function") {
+        return errorResponse(
+          "Marked execution requires its actual runtime owner",
+          "EXECUTION_DOMAIN_NOT_READY",
+          503,
+        );
+      }
+    }
+    const executionPort = getRuntimeExecutionPort(runtime, marked);
     if (!executionPort) {
       await recordLog(
         runtime,
@@ -886,7 +1284,8 @@ export async function handleExecuteTask(
       result: executionResult,
     });
 
-    if (executionResult.status === "sandbox_unavailable" && !borrowedLease) {
+    if (executionResult.status === "sandbox_unavailable" && !marked && !borrowedLease &&
+      executionResult.error?.code !== "NATIVE_COMMAND_CLOSURE_UNKNOWN" && executionResult.nativeCommandClosure?.state !== "unknown") {
       await replaceDeadLease(runtime, sessionId, auth.session);
     }
 
@@ -902,7 +1301,10 @@ export async function handleExecuteTask(
     console.log(
       `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${executionResult.taskId} action=${validation.data.action} status=${executionResult.status} outputLength=${executionResult.output?.length ?? 0} durationMs=${executionResult.metrics?.duration ?? "none"} elapsedMs=${Date.now() - startedAt}`,
     );
-    return jsonResponse(executionResult, getExecutionHttpStatus(executionResult));
+    return jsonResponse(
+      executionResult,
+      getExecutionHttpStatus(executionResult),
+    );
   } catch (error) {
     const msg = sanitizeUnknownError(error);
     console.error(
@@ -1053,7 +1455,8 @@ export async function handleCancelTask(
     auth.session.lease.leaseId,
     taskId,
   );
-  return jsonResponse({ cancelled, taskId }, 200);
+  const nativeCommandClosure = await executionPort.getNativeCommandClosure?.(sessionId, auth.session.lease, taskId);
+  return jsonResponse({ cancelled, taskId, ...(nativeCommandClosure ? { nativeCommandClosure } : {}) }, 200);
 }
 
 export async function addLog(
@@ -1074,8 +1477,16 @@ export async function getSession(
   if (!session) {
     return null;
   }
-  const { token: _token, ...publicSession } = session;
-  return publicSession;
+  const { executionDomainDigest: _digest, ...lease } = session.lease;
+  return {
+    runId: session.runId,
+    taskId: session.taskId,
+    repoPath: session.repoPath,
+    expiresAt: session.expiresAt,
+    createdAt: session.createdAt,
+    workspaceScope: session.workspaceScope,
+    lease,
+  };
 }
 
 export async function isSessionValid(
@@ -1084,4 +1495,9 @@ export async function isSessionValid(
 ): Promise<boolean> {
   const session = await getActiveSession(runtime, sessionId);
   return session !== null;
+}
+
+function samePhysicalBinding(stored: unknown, supplied: unknown): boolean {
+  try { return JSON.stringify(snapshotNativeSandboxPhysicalBinding(stored)) === JSON.stringify(snapshotNativeSandboxPhysicalBinding(supplied)); }
+  catch { return false; }
 }

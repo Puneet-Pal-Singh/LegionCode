@@ -2,6 +2,7 @@ import {
   CredentialSecretSchema,
   CredentialAcquisitionSchema,
   ProviderConnectionConfigSchema,
+  ProviderIdSchema,
   type CredentialAcquisition,
   type CredentialRefreshClaim,
   type CredentialSecret,
@@ -11,15 +12,20 @@ import {
   acquisition,
   matches,
   sameOAuthAccount,
+  snapshotReconnectInput,
+  assertReconnectOwner,
+  CredentialReconnectConflict,
 } from "./connection-custody.js";
 import type {
   BYOKPreferences,
   BYOKPreferencesPatch,
   ProviderId,
 } from "@repo/shared-types";
+import { providerKeyConsentAudit } from "./provider-key-consent-audit.js";
 import { CredentialEncryptionService } from "./credential-encryption.js";
 import type {
   CredentialConnectionStore,
+  CredentialSelectionSnapshot,
   CreateCredentialConnectionInput,
   CredentialStore,
   PreferenceStore,
@@ -46,6 +52,7 @@ export class MemoryCredentialStore
     masterKey: string,
     private readonly keyVersion: string,
     previousMasterKey?: string,
+    readonly auditLog = new MemoryProviderAuditLog(),
   ) {
     this.codec = new ConnectionSecretCodec(
       masterKey,
@@ -53,6 +60,105 @@ export class MemoryCredentialStore
       previousMasterKey,
     );
   }
+  async reconnectCredential(
+    input: SetCredentialInput,
+    preferences: PreferenceStore,
+    consent: Parameters<CredentialStore["reconnectCredential"]>[2],
+  ): Promise<ProviderCredentialRecord> {
+    input = snapshotReconnectInput(input);
+    this.authorize(input.userId);
+    if (
+      !(preferences instanceof MemoryPreferenceStore) ||
+      !preferences.ownsCredentialScope(this.userId, this.workspaceId)
+    )
+      throw new Error(
+        "Credential reconnect requires canonical preference ownership",
+      );
+    if (!this.encryption.isValidKeyFormat(input.apiKey))
+      throw new Error("Invalid API key format");
+    // Same ordering as PostgreSQL: fence every intent before its first await.
+    const epoch = this.epochs.get(input.providerId) ?? 0;
+    const selection = await preferences.captureCredentialSelection();
+    const bindSelection = selection.providerId === input.providerId;
+    const selectedId = bindSelection ? selection.credentialId : undefined;
+    const before =
+      selectedId !== undefined
+        ? await this.getConnection(selectedId)
+        : await this.getCredential(input.providerId);
+    if (selectedId !== undefined && !before)
+      throw new CredentialReconnectConflict();
+    if (
+      before &&
+      (before.userId !== this.userId ||
+        before.providerId !== input.providerId ||
+        before.credentialKind !== "api_key" ||
+        before.refreshClaimId !== null ||
+        (before.deletedAt !== null && before.status !== "revoked"))
+    )
+      throw new CredentialReconnectConflict();
+    const owner = before ? structuredClone(before) : null;
+    const prepared = this.newRecord(input, crypto.randomUUID(), !bindSelection);
+    prepared.encryptedSecretJson = await this.codec.encode(
+      { type: "api_key", apiKey: input.apiKey },
+      prepared,
+    );
+    const auditEvent = providerKeyConsentAudit(prepared, consent);
+    prepared.keyFingerprint = await this.encryption.generateFingerprint(
+      input.apiKey,
+    );
+    try {
+      return preferences.commitCredentialSelection(
+        selection,
+        bindSelection ? prepared.credentialId : undefined,
+        () => {
+          // All validation/allocation precedes the synchronous final mutation.
+          // No await can expose a new credential without its preference binding.
+          if ((this.epochs.get(input.providerId) ?? 0) !== epoch)
+            throw new CredentialReconnectConflict();
+          const current = owner
+            ? (this.records.get(owner.credentialId) ?? null)
+            : this.findDefault(input.providerId);
+          assertReconnectOwner(current, owner, this.userId, input.providerId);
+          if (this.records.has(prepared.credentialId))
+            throw new CredentialReconnectConflict();
+          const nextEpoch = (this.epochs.get(input.providerId) ?? 0) + 1;
+          if (
+            !Number.isSafeInteger(nextEpoch) ||
+            (owner &&
+              owner.deletedAt === null &&
+              !Number.isSafeInteger(owner.authOwnerGeneration + 1))
+          )
+            throw new CredentialReconnectConflict();
+          const now = new Date().toISOString();
+          const retired =
+            owner && owner.deletedAt === null
+              ? {
+                  ...owner,
+                  authOwnerGeneration: owner.authOwnerGeneration + 1,
+                  status: "revoked" as const,
+                  deletedAt: now,
+                  updatedAt: now,
+                  encryptedSecretJson: "{}",
+                  refreshClaimId: null,
+                  isDefault: false,
+                }
+              : null;
+          const result = structuredClone(prepared);
+          this.auditLog.record(auditEvent);
+          if (retired) this.records.set(retired.credentialId, retired);
+          this.records.set(prepared.credentialId, prepared);
+          this.epochs.set(input.providerId, nextEpoch);
+          return result;
+        },
+      );
+    } catch (error) {
+      if (error instanceof CredentialReconnectConflict) throw error;
+      throw new Error(
+        "Credential connection outcome is unknown; reconcile before retrying",
+      );
+    }
+  }
+
   async getCredential(
     providerId: ProviderId,
   ): Promise<ProviderCredentialRecord | null> {
@@ -92,11 +198,36 @@ export class MemoryCredentialStore
   }
   async setCredential(
     input: SetCredentialInput,
+    expected?: CredentialAcquisition,
   ): Promise<ProviderCredentialRecord> {
+    input = {
+      ...input,
+      providerId: ProviderIdSchema.parse(input.providerId),
+      connectionConfig: input.connectionConfig
+        ? ProviderConnectionConfigSchema.parse(input.connectionConfig)
+        : undefined,
+    };
     this.authorize(input.userId);
+    const captured = expected
+      ? CredentialAcquisitionSchema.parse(expected)
+      : undefined;
+    if (
+      captured &&
+      (captured.userId !== this.userId ||
+        captured.providerId !== input.providerId)
+    )
+      throw new Error("Credential reconnect scope mismatch");
     if (!this.encryption.isValidKeyFormat(input.apiKey))
       throw new Error("Invalid API key format");
     const before = this.findDefault(input.providerId);
+    if (
+      captured &&
+      (!before ||
+        before.credentialId !== captured.connectionId ||
+        before.authOwnerGeneration !== captured.ownerGeneration ||
+        before.tokenMaterialVersion !== captured.tokenMaterialVersion)
+    )
+      throw new Error("Credential changed during reconnect");
     const epoch = this.epochs.get(input.providerId) ?? 0;
     const next = this.newRecord(
       input,
@@ -129,6 +260,14 @@ export class MemoryCredentialStore
   async createConnection(
     input: CreateCredentialConnectionInput,
   ): Promise<ProviderCredentialRecord> {
+    input = {
+      ...input,
+      providerId: ProviderIdSchema.parse(input.providerId),
+      secret: CredentialSecretSchema.parse(input.secret),
+      connectionConfig: input.connectionConfig
+        ? ProviderConnectionConfigSchema.parse(input.connectionConfig)
+        : undefined,
+    };
     this.authorize(input.userId);
     const secret = CredentialSecretSchema.parse(input.secret);
     const next = this.newRecord(input, crypto.randomUUID(), false);
@@ -142,8 +281,8 @@ export class MemoryCredentialStore
     return structuredClone(next);
   }
   async acquireConnection(expected: CredentialAcquisition) {
+    expected = CredentialAcquisitionSchema.parse(expected);
     this.authorize(expected.userId);
-    CredentialAcquisitionSchema.parse(expected);
     const before = this.records.get(expected.connectionId);
     if (!before || !matches(before, expected) || before.refreshClaimId)
       return null;
@@ -152,8 +291,8 @@ export class MemoryCredentialStore
     return { record: structuredClone(before), secret };
   }
   async claimRefresh(expected: CredentialAcquisition) {
+    expected = CredentialAcquisitionSchema.parse(expected);
     this.authorize(expected.userId);
-    CredentialAcquisitionSchema.parse(expected);
     const before = this.records.get(expected.connectionId);
     if (
       !before ||
@@ -174,6 +313,13 @@ export class MemoryCredentialStore
     claim: CredentialRefreshClaim,
     secret: Extract<CredentialSecret, { type: "oauth" }>,
   ): Promise<ProviderCredentialRecord | null> {
+    const { refreshClaimId, ...owner } = claim;
+    claim = {
+      ...CredentialAcquisitionSchema.parse(owner),
+      refreshClaimId:
+        CredentialAcquisitionSchema.shape.connectionId.parse(refreshClaimId),
+    };
+    const parsed = CredentialSecretSchema.parse(secret);
     this.authorize(claim.userId);
     const before = this.records.get(claim.connectionId);
     if (
@@ -183,7 +329,6 @@ export class MemoryCredentialStore
     )
       return null;
     const previous = await this.codec.decode(before);
-    const parsed = CredentialSecretSchema.parse(secret);
     if (!sameOAuthAccount(previous, parsed))
       throw new Error("Refresh cannot change credential ownership or scope");
     const next = {
@@ -201,6 +346,7 @@ export class MemoryCredentialStore
   async revokeConnection(
     expected: CredentialAcquisition,
   ): Promise<ProviderCredentialRecord | null> {
+    expected = CredentialAcquisitionSchema.parse(expected);
     this.authorize(expected.userId);
     const before = this.records.get(expected.connectionId);
     if (
@@ -229,9 +375,28 @@ export class MemoryCredentialStore
     this.records.set(next.credentialId, next);
     return structuredClone(next);
   }
-  async deleteCredential(providerId: ProviderId): Promise<void> {
-    this.epochs.set(providerId, (this.epochs.get(providerId) ?? 0) + 1);
+  async deleteCredential(
+    providerId: ProviderId,
+    expected?: CredentialAcquisition,
+  ): Promise<void> {
+    const captured = expected
+      ? CredentialAcquisitionSchema.parse(expected)
+      : undefined;
+    if (
+      captured &&
+      (captured.userId !== this.userId || captured.providerId !== providerId)
+    )
+      throw new Error("Credential disconnect scope mismatch");
     const before = this.findDefault(providerId);
+    if (
+      captured &&
+      (!before ||
+        before.credentialId !== captured.connectionId ||
+        before.authOwnerGeneration !== captured.ownerGeneration ||
+        before.tokenMaterialVersion !== captured.tokenMaterialVersion)
+    )
+      throw new Error("Credential changed during disconnect");
+    this.epochs.set(providerId, (this.epochs.get(providerId) ?? 0) + 1);
     if (before) await this.revokeConnection(acquisition(before));
   }
   async listCredentialProviders(): Promise<ProviderId[]> {
@@ -250,6 +415,7 @@ export class MemoryCredentialStore
     providerId: ProviderId,
     updates: Parameters<CredentialStore["updateCredentialMetadata"]>[1],
   ): Promise<void> {
+    updates = { ...updates };
     if (updates.status === "revoked") return this.deleteCredential(providerId);
     const before = this.findDefault(providerId);
     if (!before || before.status !== "connected") return;
@@ -300,11 +466,10 @@ export class MemoryCredentialStore
     id: string,
     isDefault: boolean,
   ): ProviderCredentialRecord {
-    if (
-      input.connectionConfig &&
-      ProviderConnectionConfigSchema.parse(input.connectionConfig)
-        .providerId !== input.providerId
-    )
+    const connectionConfig = input.connectionConfig
+      ? ProviderConnectionConfigSchema.parse(input.connectionConfig)
+      : undefined;
+    if (connectionConfig && connectionConfig.providerId !== input.providerId)
       throw new Error("Credential configuration scope mismatch");
     const now = new Date().toISOString();
     return {
@@ -320,7 +485,7 @@ export class MemoryCredentialStore
       isDefault,
       keyFingerprint: "unavailable",
       encryptedSecretJson: "{}",
-      connectionConfig: input.connectionConfig,
+      connectionConfig,
       keyVersion: this.keyVersion,
       status: "connected",
       lastValidatedAt: null,
@@ -333,24 +498,69 @@ export class MemoryCredentialStore
   }
 }
 
+interface MemoryPreferenceState {
+  readonly value: BYOKPreferences;
+  readonly version: number;
+}
 export class MemoryPreferenceStore implements PreferenceStore {
-  private readonly preferences = new Map<string, BYOKPreferences>();
-
   constructor(
     private readonly userId: string,
     private readonly workspaceId: string,
+    private readonly preferences = new Map<string, MemoryPreferenceState>(),
   ) {}
 
-  async getPreferences(): Promise<BYOKPreferences> {
-    return this.clonePreferences(
-      this.preferences.get(this.key()) ?? this.defaultPreferences(),
-    );
+  ownsCredentialScope(userId: string, workspaceId: string): boolean {
+    return userId === this.userId && workspaceId === this.workspaceId;
   }
-
+  async captureCredentialSelection(): Promise<CredentialSelectionSnapshot> {
+    const state = this.preferences.get(this.key());
+    return {
+      providerId: state?.value.defaultProviderId,
+      credentialId: state?.value.defaultCredentialId,
+      version: state ? String(state.version) : null,
+    };
+  }
+  /** Shared map entry is the version authority, including across wrappers.
+   * Final credential and preference map changes execute without an await. */
+  commitCredentialSelection<T>(
+    expected: CredentialSelectionSnapshot,
+    credentialId: string | undefined,
+    commit: () => T,
+  ): T {
+    expected = { ...expected };
+    const state = this.preferences.get(this.key());
+    if (
+      (state ? String(state.version) : null) !== expected.version ||
+      state?.value.defaultProviderId !== expected.providerId ||
+      state?.value.defaultCredentialId !== expected.credentialId
+    )
+      throw new CredentialReconnectConflict();
+    const next =
+      credentialId !== undefined
+        ? this.clonePreferences({
+            ...(state?.value ?? this.defaultPreferences()),
+            defaultCredentialId:
+              CredentialAcquisitionSchema.shape.connectionId.parse(
+                credentialId,
+              ),
+            updatedAt: new Date().toISOString(),
+          })
+        : null;
+    const version = (state?.version ?? 0) + 1;
+    if (next && (!expected.providerId || !Number.isSafeInteger(version)))
+      throw new CredentialReconnectConflict();
+    const result = commit();
+    if (next) this.preferences.set(this.key(), { value: next, version });
+    return result;
+  }
+  async getPreferences(): Promise<BYOKPreferences> {
+    return this.currentPreferences();
+  }
   async updatePreferences(
     patch: BYOKPreferencesPatch,
   ): Promise<BYOKPreferences> {
-    const current = await this.getPreferences();
+    patch = structuredClone(patch);
+    const current = this.currentPreferences();
     const next = this.clonePreferences({
       defaultProviderId: patch.defaultProviderId ?? current.defaultProviderId,
       defaultCredentialId:
@@ -364,34 +574,41 @@ export class MemoryPreferenceStore implements PreferenceStore {
       credentialLabels: current.credentialLabels,
       updatedAt: new Date().toISOString(),
     });
-
-    this.preferences.set(this.key(), next);
+    this.publish(next);
     return this.clonePreferences(next);
   }
-
   async setCredentialLabel(credentialId: string, label: string): Promise<void> {
-    const current = await this.getPreferences();
-    this.preferences.set(this.key(), {
+    const current = this.currentPreferences();
+    this.publish({
       ...current,
-      credentialLabels: {
-        ...current.credentialLabels,
-        [credentialId]: label,
-      },
+      credentialLabels: { ...current.credentialLabels, [credentialId]: label },
       updatedAt: new Date().toISOString(),
     });
   }
-
   async deleteCredentialLabel(credentialId: string): Promise<void> {
-    const current = await this.getPreferences();
+    const current = this.currentPreferences();
     const credentialLabels = { ...current.credentialLabels };
     delete credentialLabels[credentialId];
-    this.preferences.set(this.key(), {
+    this.publish({
       ...current,
       credentialLabels,
       updatedAt: new Date().toISOString(),
     });
   }
-
+  private publish(value: BYOKPreferences): void {
+    const version = (this.preferences.get(this.key())?.version ?? 0) + 1;
+    if (!Number.isSafeInteger(version))
+      throw new Error("Preference version unavailable");
+    this.preferences.set(this.key(), {
+      value: this.clonePreferences(value),
+      version,
+    });
+  }
+  private currentPreferences(): BYOKPreferences {
+    return this.clonePreferences(
+      this.preferences.get(this.key())?.value ?? this.defaultPreferences(),
+    );
+  }
   private defaultPreferences(): BYOKPreferences {
     return {
       defaultProviderId: undefined,
@@ -401,7 +618,6 @@ export class MemoryPreferenceStore implements PreferenceStore {
       updatedAt: new Date().toISOString(),
     };
   }
-
   private clonePreferences(preferences: BYOKPreferences): BYOKPreferences {
     return {
       ...preferences,
@@ -409,7 +625,6 @@ export class MemoryPreferenceStore implements PreferenceStore {
       credentialLabels: { ...preferences.credentialLabels },
     };
   }
-
   private key(): string {
     return `${this.userId}:${this.workspaceId}`;
   }
@@ -430,6 +645,10 @@ export class MemoryProviderAuditLog implements ProviderAuditLog {
   private readonly events: ProviderAuditEvent[] = [];
 
   async appendAuditEvent(event: ProviderAuditEvent): Promise<void> {
+    this.record(event);
+  }
+
+  record(event: ProviderAuditEvent): void {
     this.events.push({ ...event });
   }
 

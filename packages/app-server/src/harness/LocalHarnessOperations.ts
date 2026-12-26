@@ -1,17 +1,24 @@
 import {
+  HarnessConnectionsListRequestSchema, HarnessConnectionsListResponseSchema,
+  type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
   HarnessModelsResponseSchema, HarnessSelectionResponseSchema, HarnessSetupResponseSchema,
-  HarnessStatusResponseSchema,
+  HarnessStatusResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema, WorkspaceIdSchema,
   type HarnessInstanceStatus, type HarnessModelsRequest, type HarnessModelsResponse,
   type HarnessSelectRequest, type HarnessSelectionReadRequest, type HarnessSelectionResponse,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse,
 } from "@repo/platform-protocol";
 import type { HarnessOperations } from "@legioncode/app-server/server";
 import { LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "@repo/event-store";
+import { LocalPersistenceError } from "@repo/event-store/errors";
 import { AppServerOperationError } from "../server.js";
 import type { LocalWorkspaceService } from "../local-workspace.js";
 import type { LocalThreadService } from "../local-threads.js";
 
 export type { LocalHarnessControlPlanePort } from "@repo/event-store";
+
+export interface LocalHarnessConnectionInventory {
+  listConnections(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse>;
+}
 
 type DiscoveryServices = Partial<Pick<HarnessOperations, "models" | "status">>;
 
@@ -19,17 +26,49 @@ type DiscoveryServices = Partial<Pick<HarnessOperations, "models" | "status">>;
  * canonical selection store. No provider launch, credential read or alternate store.
  */
 export class LocalHarnessOperations implements HarnessOperations {
-  private selectionQueue: Promise<void> = Promise.resolve();
+  private readonly selectionQueues = new Map<string, Promise<void>>();
   private modelsReader: HarnessOperations["models"] | undefined;
   private statusReader: HarnessOperations["status"] | undefined;
   private discoveryBound = false;
 
   constructor(private readonly options: {
     readonly environmentId: string;
+    readonly connectionInventory?: LocalHarnessConnectionInventory;
     readonly workspaceService: LocalWorkspaceService;
     readonly threadService: LocalThreadService;
     readonly controlPlane: LocalHarnessControlPlanePort;
   }) {}
+
+  async listConnections(params: HarnessConnectionsListRequest): Promise<HarnessConnectionsListResponse> {
+    const captured = Object.freeze(HarnessConnectionsListRequestSchema.parse(params));
+    if (captured.environmentId !== this.options.environmentId) {
+      throw new AppServerOperationError(403, "unauthorized", "Connection inventory requires this Local environment");
+    }
+    if (!captured.workspaceId) {
+      throw new AppServerOperationError(400, "invalid_request", "Local connection inventory requires a granted workspace");
+    }
+    const unavailable = (reason = "Saved Local connection metadata is unavailable") => HarnessConnectionsListResponseSchema.parse({
+      environmentId: captured.environmentId, workspaceId: captured.workspaceId, harness: captured.harness ?? null,
+      connections: [], availability: "unavailable",
+      reason, observedAt: new Date().toISOString(),
+    });
+    if (captured.harness !== "codex" || !this.options.connectionInventory) return unavailable();
+    const workspaceId = WorkspaceIdSchema.safeParse(captured.workspaceId);
+    if (!workspaceId.success) throw new AppServerOperationError(403, "unauthorized", "Invalid local workspace");
+    const binding = await this.options.workspaceService.bindForFilesystem(workspaceId.data);
+    try {
+      binding.assertCurrent();
+      const result = HarnessConnectionsListResponseSchema.parse(await this.options.connectionInventory.listConnections(captured));
+      binding.assertCurrent();
+      if (result.environmentId !== captured.environmentId || result.workspaceId !== captured.workspaceId ||
+          result.harness !== captured.harness || result.connections.some((entry) => entry.providerId !== "openai")) return unavailable();
+      return result;
+    } catch {
+      return unavailable();
+    } finally {
+      await binding.close();
+    }
+  }
 
   /** Trusted discovery only. Bootstrap cannot replace the canonical setup,
    * instance identities, selection CAS or command-receipt authority.
@@ -58,10 +97,10 @@ export class LocalHarnessOperations implements HarnessOperations {
   }
 
   async status(params: HarnessStatusRequest): Promise<HarnessStatusResponse> {
-    await this.authorizeScope(params);
+    await this.authorizeScope(params, "read");
     const stored = await this.readStoredStatus(params);
     if (!this.statusReader) {
-      await this.authorizeScope(params);
+      await this.authorizeScope(params, "read");
       return stored;
     }
     const observed = HarnessStatusResponseSchema.parse(await this.statusReader(params));
@@ -76,7 +115,7 @@ export class LocalHarnessOperations implements HarnessOperations {
     }
     const result = { instances: stored.instances.map((instance) =>
       observed.instances.find((candidate) => this.sameInstance(instance, candidate)) ?? instance) };
-    await this.authorizeScope(params);
+    await this.authorizeScope(params, "read");
     return result;
   }
 
@@ -97,14 +136,15 @@ export class LocalHarnessOperations implements HarnessOperations {
   }
 
   async readSelection(params: HarnessSelectionReadRequest): Promise<HarnessSelectionResponse> {
-    await this.authorizeThread(params);
+    await this.authorizeThread(params, "read");
     const result = await this.controlPlaneOperation(() => this.options.controlPlane.readSelection(params));
-    await this.authorizeThread(params);
+    await this.authorizeThread(params, "read");
     return this.validateSelectionResponse(params, result);
   }
 
   async select(params: HarnessSelectRequest): Promise<HarnessSelectionResponse> {
-    return this.serializeSelection(() => this.selectWithin(params));
+    const captured = HarnessSelectRequestSchema.parse(params);
+    return this.serializeSelection(captured, () => this.selectWithin(captured));
   }
 
   /** Freeze admission intent while local selection commands are excluded. The
@@ -112,13 +152,31 @@ export class LocalHarnessOperations implements HarnessOperations {
    * and receipts. A picker change can only affect a later admitted attempt.
    */
   withSelection<T>(params: HarnessSelectionReadRequest,
-    admit: (saved: HarnessSelectionResponse) => Promise<T>): Promise<T> {
-    return this.serializeSelection(async () => admit(await this.readSelection(params)));
+    admit: (saved: HarnessSelectionResponse, published: () => void) => Promise<T>): Promise<T> {
+    const captured = HarnessSelectionReadRequestSchema.parse(params);
+    let release!: () => void;
+    const publication = new Promise<void>((resolve) => { release = resolve; });
+    let resolveResult!: (value: T | PromiseLike<T>) => void;
+    let rejectResult!: (reason: unknown) => void;
+    const result = new Promise<T>((resolve, reject) => { resolveResult = resolve; rejectResult = reject; });
+    void this.serializeSelection(captured, async () => {
+      try {
+        const saved = await this.readSelection(captured);
+        void Promise.resolve().then(() => admit(saved, release)).then(resolveResult, rejectResult).finally(release);
+        await publication;
+      } catch (error) { rejectResult(error); release(); }
+    });
+    return result;
   }
 
-  private serializeSelection<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.selectionQueue.then(operation);
-    this.selectionQueue = result.then(() => undefined, () => undefined);
+  private serializeSelection<T>(scope: HarnessSelectionReadRequest, operation: () => Promise<T>): Promise<T> {
+    const key = JSON.stringify([scope.environmentId, scope.workspaceId, scope.sessionId, scope.threadId]);
+    const result = (this.selectionQueues.get(key) ?? Promise.resolve()).then(operation);
+    const tail = result.then(() => undefined, () => undefined);
+    this.selectionQueues.set(key, tail);
+    void tail.then(() => {
+      if (this.selectionQueues.get(key) === tail) this.selectionQueues.delete(key);
+    });
     return result;
   }
 
@@ -132,19 +190,32 @@ export class LocalHarnessOperations implements HarnessOperations {
     return this.validateSelectionResponse(params, result);
   }
 
-  private async authorizeScope(params: HarnessStatusRequest): Promise<void> {
+  private async authorizeScope(params: HarnessStatusRequest, access: "read" | "execution" = "execution"): Promise<void> {
     if (params.environmentId !== this.options.environmentId) {
       throw new AppServerOperationError(403, "unauthorized", "This harness operation belongs to a different environment");
     }
-    const workspace = await this.options.workspaceService.getCurrent();
-    if (!workspace || workspace.readiness !== "ready" || workspace.workspaceId !== params.workspaceId) {
+    const workspaceId = WorkspaceIdSchema.safeParse(params.workspaceId);
+    if (!workspaceId.success) {
       throw new AppServerOperationError(403, "unauthorized", "The local harness workspace is not granted");
     }
-    await this.options.workspaceService.requireExecutionGrant(workspace.workspaceId);
+    try {
+      // Selection and status reads also belong to filesystem-only projects.
+      // Setup, model operations and selection mutations retain the Git gate.
+      if (access === "read") {
+        const binding = await this.options.workspaceService.bindForFilesystem(workspaceId.data);
+        try { binding.assertCurrent(); }
+        finally { await binding.close(); }
+      } else {
+        await this.options.workspaceService.requireExecutionGrant(workspaceId.data);
+      }
+    } catch (error) {
+      if (error instanceof LocalPersistenceError || error instanceof AppServerOperationError) throw error;
+      throw new AppServerOperationError(403, "unauthorized", "The local harness workspace is not granted");
+    }
   }
 
-  private async authorizeThread(params: HarnessSelectionReadRequest): Promise<void> {
-    await this.authorizeScope(params);
+  private async authorizeThread(params: HarnessSelectionReadRequest, access: "read" | "execution" = "execution"): Promise<void> {
+    await this.authorizeScope(params, access);
     const thread = await this.options.threadService.get(params.threadId);
     // A local Thread is the local conversation authority; no hosted Session is created.
     if (thread.status !== "active" || thread.workspaceId !== params.workspaceId || params.sessionId !== thread.id) {

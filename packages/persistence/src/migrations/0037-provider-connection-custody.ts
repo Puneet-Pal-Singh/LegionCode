@@ -1,7 +1,8 @@
 import type { SqlMigration } from "./types.js";
 export const providerConnectionCustodyMigration: SqlMigration = {
   id: "0037_provider_connection_custody",
-  description: "Connection-scoped credential generations, explicit defaults and durable absent-default fencing",
+  description:
+    "Connection-scoped credential generations, explicit defaults and durable absent-default fencing",
   statements: [
     `ALTER TABLE provider_credentials ADD COLUMN auth_owner_generation BIGINT NOT NULL DEFAULT 1 CHECK(auth_owner_generation>0 AND auth_owner_generation<=9007199254740991)`,
     `ALTER TABLE provider_credentials ADD COLUMN token_material_version BIGINT NOT NULL DEFAULT 1 CHECK(token_material_version>0 AND token_material_version<=9007199254740991)`,

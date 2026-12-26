@@ -1,8 +1,5 @@
 import { RUN_WORKFLOW_STEPS } from "@repo/shared-types";
-import {
-  type CodingToolId,
-  isCodingToolId,
-} from "../tools/CodingToolRegistry.js";
+import { isCodingToolId } from "../tools/CodingToolRegistry.js";
 import { executeAgenticLoopTool } from "./AgenticLoopToolExecutor.js";
 import {
   AgenticLoopCancelledError,
@@ -66,9 +63,6 @@ export function buildAgenticLoopCallbacks(input: {
   env: RunEngineEnv;
   runId: string;
 }): AgenticLoopCallbacks {
-  let hasMutationEvidence = false;
-  let scopeDecisionRequested = false;
-  const allowResumeGitPush = canResumeGitPushFromContinuation(input.run);
   return {
     executeTool: input.directExecutionService
       ? async (toolCall) =>
@@ -81,15 +75,6 @@ export function buildAgenticLoopCallbacks(input: {
             runRepo: input.runRepo,
             env: input.env,
             runId: input.runId,
-            hasMutationEvidence,
-            scopeDecisionRequested,
-            allowResumeGitPush,
-            setHasMutationEvidence: (value) => {
-              hasMutationEvidence = value;
-            },
-            setScopeDecisionRequested: (value) => {
-              scopeDecisionRequested = value;
-            },
           })
       : undefined,
     onToolRequested: async (toolCall) => {
@@ -164,9 +149,6 @@ export function buildAgenticLoopCallbacks(input: {
       });
     },
     onToolCompleted: async (toolCall, result, executionTimeMs) => {
-      if (toolCall.toolName === "write_file") {
-        hasMutationEvidence = true;
-      }
       await input.runEventRecorder.recordToolCompleted(
         {
           id: toolCall.id,
@@ -198,11 +180,6 @@ async function executeDirectToolCall(input: {
   runRepo: RunRepository;
   env: RunEngineEnv;
   runId: string;
-  hasMutationEvidence: boolean;
-  scopeDecisionRequested: boolean;
-  allowResumeGitPush: boolean;
-  setHasMutationEvidence: (value: boolean) => void;
-  setScopeDecisionRequested: (value: boolean) => void;
 }): Promise<TaskResult> {
   const toolPresentation = getToolPresentation(
     input.toolCall.toolName,
@@ -212,45 +189,6 @@ async function executeDirectToolCall(input: {
     throw new Error(
       `Unsupported direct agentic tool: ${input.toolCall.toolName}`,
     );
-  }
-
-  const shouldProbeWorkspaceState = needsGitMutationEvidenceProbe(
-    input.toolCall.toolName,
-  );
-  const workspaceMutationProbe = shouldProbeWorkspaceState
-    ? await detectWorkspaceMutationEvidence(input.directExecutionService)
-    : {
-        hasMutationEvidence: false,
-        changedFiles: [] as string[],
-        probeFailed: false,
-        probeError: undefined,
-      };
-  if (
-    shouldProbeWorkspaceState &&
-    workspaceMutationProbe.probeFailed &&
-    !input.hasMutationEvidence
-  ) {
-    throw PermissionGateError.fromDeny(
-      buildMutationProbeFailureMessage(workspaceMutationProbe.probeError),
-    );
-  }
-  const hasWorkspaceMutationEvidence =
-    !input.hasMutationEvidence && workspaceMutationProbe.hasMutationEvidence;
-  const hasMutationEvidence =
-    input.hasMutationEvidence || hasWorkspaceMutationEvidence;
-  if (hasWorkspaceMutationEvidence) {
-    input.setHasMutationEvidence(true);
-  }
-
-  const diffRelevanceDenial = resolveLocalDiffScopeDenial({
-    toolName: input.toolCall.toolName,
-    toolArgs: input.toolCall.args,
-    scopeDecisionRequested: input.scopeDecisionRequested,
-    changedFiles: workspaceMutationProbe.changedFiles,
-  });
-  if (diffRelevanceDenial) {
-    input.setScopeDecisionRequested(true);
-    throw PermissionGateError.fromDeny(diffRelevanceDenial);
   }
 
   const permissionState =
@@ -264,8 +202,6 @@ async function executeDirectToolCall(input: {
     workflowIntent: permissionState.workflowIntent,
     toolName: input.toolCall.toolName,
     toolArgs: input.toolCall.args,
-    hasMutationEvidence,
-    allowResumeGitPush: input.allowResumeGitPush,
     ownerUserId: input.run.metadata.actorUserId,
     approvalStore: input.permissionApprovalStore,
   });
@@ -327,7 +263,7 @@ async function executeDirectToolCall(input: {
     throw PermissionGateError.fromDeny(permissionResult.reason);
   }
 
-  const result = await executeAgenticLoopTool(input.directExecutionService, {
+  return executeAgenticLoopTool(input.directExecutionService, {
     taskId: input.toolCall.id,
     toolName: input.toolCall.toolName,
     toolInput: {
@@ -348,217 +284,6 @@ async function executeDirectToolCall(input: {
       );
     },
   });
-  if (isWorkspaceContentMutation(input.toolCall.toolName)) {
-    input.setHasMutationEvidence(true);
-  }
-  return result;
-}
-
-function isWorkspaceContentMutation(toolName: CodingToolId): boolean {
-  return (
-    toolName === "write_file" ||
-    toolName === "edit_file" ||
-    toolName === "multi_edit" ||
-    toolName === "apply_patch" ||
-    toolName === "format_file"
-  );
-}
-
-function needsGitMutationEvidenceProbe(toolName: CodingToolId): boolean {
-  return (
-    toolName === "git_stage" ||
-    toolName === "git_commit" ||
-    toolName === "git_push"
-  );
-}
-
-async function detectWorkspaceMutationEvidence(
-  executionService: RuntimeExecutionService,
-): Promise<{
-  hasMutationEvidence: boolean;
-  changedFiles: string[];
-  probeFailed: boolean;
-  probeError?: string;
-}> {
-  try {
-    const result = await executionService.execute("git", "git_status", {});
-    const payload = extractJsonOutputPayload(result);
-    if (!payload) {
-      return {
-        hasMutationEvidence: false,
-        changedFiles: [],
-        probeFailed: false,
-      };
-    }
-
-    const hasStaged = payload.hasStaged === true;
-    const hasUnstaged = payload.hasUnstaged === true;
-    const files = Array.isArray(payload.files) ? payload.files : [];
-    const changedFiles = files
-      .map((file) => {
-        if (typeof file === "string") {
-          return file.trim();
-        }
-
-        const record = toRecord(file);
-        return record && typeof record.path === "string"
-          ? record.path.trim()
-          : "";
-      })
-      .filter((filePath): filePath is string => filePath.length > 0);
-
-    return {
-      hasMutationEvidence: hasStaged || hasUnstaged || files.length > 0,
-      changedFiles,
-      probeFailed: false,
-    };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.warn(
-      `[agentic-loop/callbacks] git_status mutation probe failed: ${errorMessage}`,
-    );
-    return {
-      hasMutationEvidence: false,
-      changedFiles: [],
-      probeFailed: true,
-      probeError: errorMessage,
-    };
-  }
-}
-
-function resolveLocalDiffScopeDenial(input: {
-  toolName: CodingToolId;
-  toolArgs: Record<string, unknown>;
-  scopeDecisionRequested: boolean;
-  changedFiles: string[];
-}): string | null {
-  if (input.scopeDecisionRequested) {
-    return null;
-  }
-
-  if (!needsGitMutationEvidenceProbe(input.toolName)) {
-    return null;
-  }
-
-  if (input.changedFiles.length === 0) {
-    return null;
-  }
-
-  const requestedFiles = extractRequestedFilesFromGitArgs(
-    input.toolName,
-    input.toolArgs,
-  );
-  if (
-    requestedFiles.length > 0 &&
-    requestedFilesCoverChangedFiles({
-      requestedFiles,
-      changedFiles: input.changedFiles,
-    })
-  ) {
-    return null;
-  }
-
-  if (requestedFiles.length === 0 && input.changedFiles.length === 1) {
-    return null;
-  }
-
-  return buildLocalDiffScopePrompt(input.changedFiles);
-}
-
-function extractRequestedFilesFromGitArgs(
-  toolName: CodingToolId,
-  toolArgs: Record<string, unknown>,
-): string[] {
-  if (toolName !== "git_stage") {
-    return [];
-  }
-
-  const files = toolArgs.files;
-  if (!Array.isArray(files)) {
-    return [];
-  }
-
-  return files
-    .filter((value): value is string => typeof value === "string")
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0);
-}
-
-function buildLocalDiffScopePrompt(changedFiles: string[]): string {
-  const changedPreview =
-    changedFiles.length === 0
-      ? "none detected"
-      : changedFiles.slice(0, 6).join(", ");
-
-  return [
-    "Before staging/committing/pushing, I need one scope decision because the current local diff scope is not explicit.",
-    `Detected changed files: ${changedPreview}.`,
-    "Tell me exactly which files or target scope to use, then I will continue.",
-  ].join(" ");
-}
-
-function requestedFilesCoverChangedFiles(input: {
-  requestedFiles: string[];
-  changedFiles: string[];
-}): boolean {
-  const requestedFiles = input.requestedFiles.map(normalizePath);
-  const changedFiles = input.changedFiles.map(normalizePath);
-  return changedFiles.every((changedPath) =>
-    requestedFiles.some(
-      (requestedPath) =>
-        changedPath === requestedPath ||
-        changedPath.endsWith(`/${requestedPath}`) ||
-        requestedPath.endsWith(`/${changedPath}`),
-    ),
-  );
-}
-
-function normalizePath(path: string): string {
-  return path.trim().replace(/\\+/g, "/");
-}
-
-function buildMutationProbeFailureMessage(
-  probeError: string | undefined,
-): string {
-  const detail = probeError ? ` git_status failed with: ${probeError}.` : "";
-  return [
-    "I couldn't verify local workspace changes before staging/committing/pushing.",
-    detail,
-    "Retry the request so I can re-check git status, or provide explicit file scope.",
-  ]
-    .join(" ")
-    .trim();
-}
-
-function extractJsonOutputPayload(
-  value: unknown,
-): Record<string, unknown> | null {
-  const record = toRecord(value);
-  if (!record) {
-    return null;
-  }
-
-  if (record.success === false) {
-    return null;
-  }
-
-  const output = record.output;
-  if (typeof output !== "string" || output.trim().length === 0) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(output) as unknown;
-    return toRecord(parsed);
-  } catch {
-    return null;
-  }
-}
-
-function toRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)
-    : null;
 }
 
 function resolveRuntimeFeatureFlags(
@@ -586,19 +311,4 @@ function resolveRuntimeFeatureFlags(
     ghCliCiEnabled,
     ghCliPrCommentEnabled,
   };
-}
-
-function canResumeGitPushFromContinuation(run: Run): boolean {
-  const continuation = run.metadata.continuation;
-  if (!continuation || continuation.failedToolName !== "git_push") {
-    return false;
-  }
-
-  if (!continuation.hasTrustedGitCommitIdentity) {
-    return false;
-  }
-
-  return continuation.completedGitSteps.some((step) =>
-    /^Commit created:/i.test(step.trim()),
-  );
 }

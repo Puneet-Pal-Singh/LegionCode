@@ -18,6 +18,34 @@ export interface HookAuditProjectionState {
   readonly events: readonly HookInvocationAuditEvent[];
 }
 
+export interface HookStatsReadModel {
+  readonly runs: number;
+  readonly blocked: number;
+  readonly failed: number;
+  readonly history: readonly {
+    readonly audit: HookInvocationAuditEvent;
+    readonly status: HookInvocationStatus | "blocked";
+  }[];
+}
+
+/** The projection has one row per invocation. A tool's own outcome never
+ * determines whether the hook blocked the action or failed to execute. */
+export function buildHookStats(state: HookAuditProjectionState): HookStatsReadModel {
+  let blocked = 0;
+  let failed = 0;
+  const history = state.events.map(audit => {
+    const status = audit.invocation.status;
+    const decision = audit.outcomeSummary?.status;
+    if (status === "completed" && (decision === "block" || decision === "stop" || decision === "deny")) {
+      blocked++;
+      return { audit, status: "blocked" as const };
+    }
+    if (status === "failed" || status === "timed_out") failed++;
+    return { audit, status };
+  });
+  return { runs: history.length, blocked, failed, history };
+}
+
 export interface HookSettingsAuditReadModel {
   readonly handlerId: string;
   readonly source: HookInvocationAuditEvent["invocation"]["source"];

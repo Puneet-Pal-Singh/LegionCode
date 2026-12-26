@@ -14,6 +14,7 @@ import {
   RunAttemptIdSchema,
   ThreadIdSchema,
   TurnIdSchema,
+  WorkspaceIdSchema,
 } from "./ids.js";
 import { RunModeSchema } from "./conversation.js";
 import { WorkspaceScopeIdSchema } from "./turn-scope-bootstrap.js";
@@ -82,10 +83,13 @@ export const StartedThreadInputReceiptSchema = z.object({
 }).strict();
 export type StartedThreadInputReceipt = z.infer<typeof StartedThreadInputReceiptSchema>;
 
+// Local grants use platform workspace IDs. Hosted authorization still requires a UUID.
+export const ThreadInputWorkspaceIdSchema = z.union([WorkspaceIdSchema, WorkspaceScopeIdSchema]);
+
 const ThreadWorkspaceScopeSchema = z
   .object({
     threadId: ThreadIdSchema,
-    workspaceId: WorkspaceScopeIdSchema,
+    workspaceId: ThreadInputWorkspaceIdSchema,
   })
   .strict();
 
@@ -264,7 +268,7 @@ export type ThreadInputQueueItem = z.infer<typeof ThreadInputQueueItemSchema>;
 export const ThreadInputQueueSnapshotSchema = z
   .object({
     threadId: ThreadIdSchema,
-    workspaceId: WorkspaceScopeIdSchema,
+    workspaceId: ThreadInputWorkspaceIdSchema,
     revision: z.number().int().nonnegative().safe(),
     paused: z.boolean(),
     pauseReason: z.string().max(2_000).nullable(),

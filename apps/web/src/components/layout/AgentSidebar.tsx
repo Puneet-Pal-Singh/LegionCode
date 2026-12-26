@@ -1,18 +1,17 @@
 import { useMemo } from "react";
-import { ThreadSidebar } from "@legioncode/client-ui";
-import type { HostedSessionPullRequestsResponse } from "@legioncode/sdk";
+import { ThreadSidebar, useSetupChatIds, type SettingsSection, type ThreadSidebarProps } from "@legioncode/client-ui";
+import type { AppServerClient, HostedSessionPullRequestsResponse } from "@legioncode/sdk";
 import type {
   AgentSession,
   SessionHydrationStatus,
 } from "../../hooks/useSessionManager";
+import { privateChatLink } from "../../lib/privateChatLink";
 import { PROJECTLESS_SELECTION_ID, projectAgentSessionsForSidebar } from "../../lib/session-sidebar-selectors";
-import {
-  SidebarAccountMenu,
-  type SidebarAccountUser,
-} from "./SidebarAccountMenu";
+
 
 interface AgentSidebarProps {
   sessions: AgentSession[];
+  setupClient: AppServerClient | null;
   visible?: boolean;
   repositories: string[];
   repositoryLabels?: Readonly<Record<string, string>>;
@@ -20,27 +19,27 @@ interface AgentSidebarProps {
   activeSessionId: string | null;
   hydrationStatus?: SessionHydrationStatus;
   onSelect: (id: string) => void;
-  onCreate: (repo?: string) => void;
-  onPin?: (id: string) => void | Promise<void>;
-  onUnpin?: (id: string) => void | Promise<void>;
+  onCreate: (repo?: string) => Promise<string | undefined>;
+  onPin?: (id: string, source?: "drop") => void | Promise<void>;
+  onUnpin?: (id: string, source?: "drop") => void | Promise<void>;
+  onMarkRead: (id: string) => Promise<void>;
   onArchive: (id: string) => void | Promise<void>;
   onUnarchive?: (id: string) => void | Promise<void>;
+  onActivityReview?: ThreadSidebarProps["onActivityReview"];
   onRenameSession?: (id: string, title: string) => Promise<void>;
   onRemoveRepository?: (repo: string) => void;
   onRenameRepository?: (oldName: string, newName: string) => void;
   onClose?: () => void;
   onAddRepository: () => void;
-  onOpenSettings: () => void;
-  accountUser?: SidebarAccountUser | null;
+  onOpenSettings: (section?: SettingsSection) => void;
   pullRequestsBySessionId?: ReadonlyMap<string, HostedSessionPullRequestsResponse>;
   onVisibleSelectionChange?: (selectionId: string, visible: boolean) => void;
   onPreviewSelectionChange?: (selectionId: string | null) => void;
-  onLogout?: () => Promise<void>;
-  width?: number;
 }
 
 export function AgentSidebar({
   sessions,
+  setupClient,
   visible = true,
   repositories,
   repositoryLabels = {},
@@ -51,25 +50,27 @@ export function AgentSidebar({
   onCreate,
   onPin,
   onUnpin,
+  onMarkRead,
   onArchive,
   onUnarchive,
+  onActivityReview,
   onRenameSession,
   onRemoveRepository,
   onRenameRepository,
   onClose,
   onAddRepository,
   onOpenSettings,
-  accountUser,
   pullRequestsBySessionId,
   onVisibleSelectionChange,
   onPreviewSelectionChange,
-  onLogout,
-  width = 280,
 }: AgentSidebarProps): React.ReactElement {
+  const setupChatIds = useSetupChatIds(setupClient, sessions);
+  const chatLinks = useMemo(() => new Map(sessions.map(session => [session.id, privateChatLink(session)])), [sessions]);
   const model = useMemo(
     () =>
       projectAgentSessionsForSidebar({
         sessions,
+        setupChatIds,
         repositories,
         repositoryLabels,
         hiddenRepositoryIds,
@@ -83,20 +84,18 @@ export function AgentSidebar({
       repositories,
       repositoryLabels,
       sessions,
+      setupChatIds,
     ],
   );
-  const footer = (
-    <SidebarAccountMenu
-      user={accountUser}
-      onOpenSettings={onOpenSettings}
-      onLogout={onLogout}
-    />
-  );
+
 
   return (
     <ThreadSidebar
+      platform="web"
+      chatLinks={chatLinks}
       model={model}
       visible={visible}
+      onActivityReview={onActivityReview}
       recentWorkspaceSelectionId={PROJECTLESS_SELECTION_ID}
       onSelect={onSelect}
       onCreate={(workspaceSelectionId) =>
@@ -106,6 +105,11 @@ export function AgentSidebar({
             : workspaceSelectionId,
         )
       }
+      onCreateInSection={async place => {
+        const id = await onCreate();
+        if (!id) throw new Error("Chat creation was not confirmed.");
+        place(id, "hosted");
+      }}
       onAddWorkspace={onAddRepository}
       canManageWorkspace={(workspaceSelectionId) =>
         workspaceSelectionId !== PROJECTLESS_SELECTION_ID
@@ -124,6 +128,7 @@ export function AgentSidebar({
             }
           : undefined
       }
+      onMarkRead={onMarkRead}
       onArchive={(selectionId) => onArchive(selectionId)}
       onPin={onPin}
       onUnpin={onUnpin}
@@ -133,8 +138,7 @@ export function AgentSidebar({
       onVisibleSelectionChange={onVisibleSelectionChange}
       onPreviewSelectionChange={onPreviewSelectionChange}
       onClose={onClose}
-      footer={footer}
-      width={width}
+      onOpenSettings={onOpenSettings}
     />
   );
 }

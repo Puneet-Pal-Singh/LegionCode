@@ -1,4 +1,4 @@
-import { TurnIdSchema } from "@repo/platform-protocol";
+import { EventSequenceSchema, RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema } from "@repo/platform-protocol";
 
 /** Fields consumed by transcript grouping; callers retain their full message type. */
 export interface ConversationMessage {
@@ -15,6 +15,7 @@ export interface ConversationTurn<
   key: string;
   turnId?: string;
   userMessage?: TMessage;
+  steer?: { threadId: string; runAttemptId: string; acceptedSequence: number };
   assistantMessages?: TMessage[];
   userAtMs?: number;
   assistantAtMs?: number;
@@ -24,25 +25,27 @@ export function buildConversationTurns<TMessage extends ConversationMessage>(
   messages: TMessage[],
 ): ConversationTurn<TMessage>[] {
   const turns: ConversationTurn<TMessage>[] = [];
+  const latestUserByTurnId = new Map<string, ConversationTurn<TMessage>>();
   for (const message of collapseRepeatedMessageIds(messages)) {
     const messageAtMs = resolveMessageTimestamp(message);
     const canonicalTurnId = readCanonicalTurnId(message);
     if (message.role === "user") {
-      turns.push({
+      const turn: ConversationTurn<TMessage> = {
         key: message.id,
         ...(canonicalTurnId ? { turnId: canonicalTurnId } : {}),
         userMessage: message,
+        steer: readSteerBoundary(message),
         userAtMs: messageAtMs,
-      });
+      };
+      turns.push(turn);
+      if (canonicalTurnId) latestUserByTurnId.set(canonicalTurnId, turn);
       continue;
     }
     if (message.role !== "assistant") {
       continue;
     }
     const matchingCanonicalUser = canonicalTurnId
-      ? turns.find(
-          (turn) => turn.userMessage && turn.turnId === canonicalTurnId,
-        )
+      ? latestUserByTurnId.get(canonicalTurnId)
       : undefined;
     if (matchingCanonicalUser) {
       matchingCanonicalUser.assistantMessages ??= [];
@@ -58,6 +61,20 @@ export function buildConversationTurns<TMessage extends ConversationMessage>(
     });
   }
   return turns;
+}
+
+/** A persisted steer is part of its original attempt, even after replay. */
+function readSteerBoundary(message: ConversationMessage) {
+  const identity = readMessageMetadata(message)?.canonicalIdentity;
+  if (!identity || typeof identity !== "object" || Array.isArray(identity)) return;
+  const fields = identity as Record<string, unknown>;
+  if (typeof fields.inputId !== "string" || !fields.inputId) return;
+  const sequence = EventSequenceSchema.safeParse(fields.acceptedSequence);
+  const thread = ThreadIdSchema.safeParse(fields.threadId);
+  const attempt = RunAttemptIdSchema.safeParse(fields.runAttemptId);
+  if (sequence.success && thread.success && attempt.success) {
+    return { acceptedSequence: sequence.data, threadId: thread.data, runAttemptId: attempt.data };
+  }
 }
 
 export function readCanonicalTurnId(
@@ -86,22 +103,14 @@ function readMessageMetadata(
 
 function collapseRepeatedMessageIds<TMessage extends ConversationMessage>(
   messages: TMessage[],
-): TMessage[] {
+): IterableIterator<TMessage> {
+  // Replacing a Map value preserves its first insertion position. Iterate
+  // directly so hydration needs neither a second ID set nor a copy of the list.
   const latestById = new Map<string, TMessage>();
   for (const message of messages) {
     latestById.set(message.id, message);
   }
-
-  const emittedIds = new Set<string>();
-  const collapsed: TMessage[] = [];
-  for (const message of messages) {
-    if (emittedIds.has(message.id)) {
-      continue;
-    }
-    emittedIds.add(message.id);
-    collapsed.push(latestById.get(message.id) ?? message);
-  }
-  return collapsed;
+  return latestById.values();
 }
 
 export function resolveMessageTimestamp(

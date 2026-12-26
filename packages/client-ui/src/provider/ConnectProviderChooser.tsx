@@ -6,8 +6,9 @@
  */
 
 import React, { useMemo, useState, useRef, useEffect } from "react";
-import { Search, AlertCircle, CheckCircle, ArrowLeft } from "lucide-react";
+import { Search, AlertCircle, CheckCircle, ArrowLeft, HardDrive, LockKeyhole } from "lucide-react";
 import {
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   type CloudflareAIGatewayConnectionConfig,
   type CloudflareAIConnectionConfig,
   type CloudflareWorkersAIConnectionConfig,
@@ -27,15 +28,19 @@ export interface ConnectProviderChooserProps {
     secret: string,
     label?: string,
     config?: ProviderConnectionConfig,
+    cloudStorageConsent?: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   ) => Promise<void>;
   isConnecting?: boolean;
   error?: string | null;
   errorRecovery?: { message: string; remediation: string } | null;
   success?: string | null;
+  onBackToProviders?: () => void;
   onErrorClear?: () => void;
   presentation?: "card" | "plain";
   showTitle?: boolean;
+  inlineAgent?: boolean;
   initialSelectedProviderId?: string;
+  credentialStorage?: "device" | "cloud";
 }
 
 /**
@@ -68,10 +73,13 @@ export function ConnectProviderChooser({
   error = null,
   errorRecovery = null,
   success = null,
+  onBackToProviders,
   onErrorClear,
   presentation = "card",
   showTitle = true,
+  inlineAgent = false,
   initialSelectedProviderId,
+  credentialStorage,
 }: ConnectProviderChooserProps): React.ReactElement {
   const providerOptions = useMemo((): ProviderOption[] => {
     return catalog.map((entry) => ({ entry, displayName: entry.displayName }));
@@ -96,6 +104,8 @@ export function ConnectProviderChooser({
   const [cloudflareAccountId, setCloudflareAccountId] = useState("");
   const [cloudflareGatewayId, setCloudflareGatewayId] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const firstField = useRef<HTMLInputElement>(null);
+  const storageId = React.useId();
 
   const filteredProviders = useMemo((): ProviderOption[] => {
     if (!searchQuery.trim()) {
@@ -155,6 +165,12 @@ export function ConnectProviderChooser({
     (cloudflareAccountId.trim().length > 0 &&
       (!isGatewayRoute || cloudflareGatewayId.trim().length > 0));
 
+  const savesToCloud = credentialStorage === "cloud";
+  const canSubmit =
+    !isConnecting &&
+    apiSecret.trim().length > 0 &&
+    isCredentialFormComplete;
+
   const buildConnectionConfig = ():
     | CloudflareAIConnectionConfig
     | CloudflareWorkersAIConnectionConfig
@@ -188,13 +204,15 @@ export function ConnectProviderChooser({
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
 
-    if (!selectedProviderId || !apiSecret.trim() || !isCredentialFormComplete) {
+    if (!selectedProviderId || !canSubmit) {
       return;
     }
 
     try {
       const config = buildConnectionConfig();
-      if (config) {
+      if (savesToCloud) {
+        await onConnect(selectedProviderId, apiSecret, undefined, config, CLOUD_PROVIDER_KEY_STORAGE_CONSENT);
+      } else if (config) {
         await onConnect(selectedProviderId, apiSecret, undefined, config);
       } else {
         await onConnect(selectedProviderId, apiSecret);
@@ -210,6 +228,8 @@ export function ConnectProviderChooser({
   useEffect(() => {
     if (view === "providers" && searchInputRef.current) {
       searchInputRef.current.focus();
+    } else if (view === "credentials") {
+      firstField.current?.focus();
     }
   }, [view]);
 
@@ -226,15 +246,20 @@ export function ConnectProviderChooser({
     : "api-key";
 
   return (
-    <div className={rootClassName}>
+    <div className={view === "credentials" && !inlineAgent && presentation === "plain" ? "lc-key-setup" : rootClassName}>
       {showTitle && (
         <div className="flex items-center justify-between">
           <h3 className="text-base font-semibold">Connect provider</h3>
         </div>
       )}
 
+      {error && !errorRecovery && (
+        <p role="alert" className="text-sm text-red-300">
+          Couldn’t confirm the key was saved. Check your saved keys in Providers before trying again.
+        </p>
+      )}
       {error && errorRecovery && (
-        <div className="rounded-lg border border-red-800 bg-red-950/30 p-3 space-y-1">
+        <div role="alert" className="rounded-lg border border-red-800 bg-red-950/30 p-3 space-y-1">
           <div className="flex items-start gap-2">
             <AlertCircle size={16} className="text-red-400 shrink-0 mt-0.5" />
             <div className="text-sm">
@@ -250,7 +275,7 @@ export function ConnectProviderChooser({
       )}
 
       {success && (
-        <div className="flex items-start gap-2 rounded-lg border border-green-900 bg-green-950/30 p-3">
+        <div role="status" aria-live="polite" className="flex items-start gap-2 rounded-lg border border-green-900 bg-green-950/30 p-3">
           <CheckCircle size={16} className="text-green-400 shrink-0 mt-0.5" />
           <p className="text-sm text-green-200">{success}</p>
         </div>
@@ -325,163 +350,86 @@ export function ConnectProviderChooser({
       )}
 
       {view === "credentials" && selectedProvider && (
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div className="flex items-center justify-between">
-            <button
-              type="button"
-              onClick={handleBackToProviders}
-              className="inline-flex items-center gap-2 text-sm text-neutral-400 hover:text-neutral-200"
-              aria-label="Back to providers"
-            >
-              <ArrowLeft size={14} />
-              Back
+        <form onSubmit={handleSubmit} className="lc-key-form">
+          {(!inlineAgent || catalog.length > 1) && (
+            <button type="button" className="lc-key-back" aria-label="Back to providers"
+              onClick={onBackToProviders ?? handleBackToProviders} disabled={isConnecting}>
+              <ArrowLeft size={15} aria-hidden /> Providers
             </button>
-          </div>
+          )}
 
-          <div>
-            <h4 className="text-xl font-semibold text-neutral-100">
-              Connect {selectedProvider.displayName}
-            </h4>
-            <p className="mt-3 text-sm text-neutral-400">
-              {selectedProvider.keyFormat?.description ??
-                `Enter your ${selectedProvider.displayName} API key to connect this provider.`}
-            </p>
-          </div>
+          {!inlineAgent && (
+            <h3 className="lc-key-heading">
+              <ProviderIcon providerId={selectedProvider.providerId} />
+              {selectedProvider.displayName}
+            </h3>
+          )}
+
+          {isLegacyCloudflareSelected && (
+            <div className="lc-segmented" role="group" aria-label="Cloudflare route">
+              {([
+                { value: "workers-ai-direct", label: "Workers AI" },
+                { value: "ai-gateway", label: "AI Gateway" },
+              ] as const).map(({ value, label }) => (
+                <button key={value} type="button" disabled={isConnecting}
+                  aria-pressed={cloudflareRouteMode === value}
+                  onClick={() => setCloudflareRouteMode(value)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {isCloudflareSelected && (
-            <div className="space-y-4 rounded-lg border border-neutral-800 bg-neutral-950/40 p-3">
-              {isLegacyCloudflareSelected && (
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-neutral-200">
-                    Cloudflare route
-                  </label>
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {[
-                      {
-                        value: "workers-ai-direct" as const,
-                        label: "Workers AI",
-                      },
-                      {
-                        value: "ai-gateway" as const,
-                        label: "AI Gateway",
-                      },
-                    ].map((option) => (
-                      <button
-                        key={option.value}
-                        type="button"
-                        disabled={isConnecting}
-                        onClick={() => setCloudflareRouteMode(option.value)}
-                        className={`rounded-md border px-3 py-2 text-left text-sm transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                          cloudflareRouteMode === option.value
-                            ? "border-blue-500 bg-blue-950/40 text-blue-100"
-                            : "border-neutral-700 bg-neutral-900 text-neutral-300 hover:border-neutral-500"
-                        }`}
-                      >
-                        {option.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label
-                  htmlFor="cloudflare-account-id"
-                  className="mb-2 block text-sm font-medium text-neutral-200"
-                >
-                  Cloudflare Account ID
-                </label>
-                <input
-                  id="cloudflare-account-id"
-                  type="text"
+            <div className="lc-key-fields">
+              <label>
+                Account ID
+                <input ref={firstField} type="text" required disabled={isConnecting}
+                  autoComplete="off" spellCheck={false} placeholder="Cloudflare account ID"
                   value={cloudflareAccountId}
-                  onChange={(e) => {
-                    setCloudflareAccountId(e.target.value);
-                    if (onErrorClear) {
-                      onErrorClear();
-                    }
-                  }}
-                  placeholder="1234567890abcdef1234567890abcdef"
-                  required
-                  disabled={isConnecting}
-                  className="w-full rounded-lg border border-neutral-700 bg-neutral-800/80 px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
+                  onChange={event => { setCloudflareAccountId(event.target.value); onErrorClear?.(); }} />
+              </label>
               {isGatewayRoute && (
-                <div>
-                  <label
-                    htmlFor="cloudflare-gateway-id"
-                    className="mb-2 block text-sm font-medium text-neutral-200"
-                  >
-                    AI Gateway name
-                  </label>
-                  <input
-                    id="cloudflare-gateway-id"
-                    type="text"
+                <label>
+                  Gateway name
+                  <input type="text" required disabled={isConnecting}
+                    autoComplete="off" spellCheck={false} placeholder="my-gateway"
                     value={cloudflareGatewayId}
-                    onChange={(e) => {
-                      setCloudflareGatewayId(e.target.value);
-                      if (onErrorClear) {
-                        onErrorClear();
-                      }
-                    }}
-                    placeholder="my-gateway"
-                    required
-                    disabled={isConnecting}
-                    className="w-full rounded-lg border border-neutral-700 bg-neutral-800/80 px-3 py-2 text-sm transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
+                    onChange={event => { setCloudflareGatewayId(event.target.value); onErrorClear?.(); }} />
+                </label>
               )}
             </div>
           )}
 
-          <div>
-            <label
-              htmlFor={keyInputId}
-              className="mb-2 block text-sm font-medium text-neutral-200"
-            >
-              {selectedProvider.displayName} API key
-            </label>
-            <input
-              id={keyInputId}
-              type="password"
-              value={apiSecret}
-              onChange={(e) => {
-                setApiSecret(e.target.value);
-                if (onErrorClear) {
-                  onErrorClear();
-                }
-              }}
-              placeholder="API key"
-              required
-              disabled={isConnecting}
-              className={`
-                w-full rounded-lg border border-neutral-700 bg-neutral-800/80 px-3 py-2 text-sm
-                transition-colors disabled:opacity-50 disabled:cursor-not-allowed
-                ${error ? "border-red-700 bg-red-950/20" : ""}
-                focus:outline-none focus:ring-2 focus:ring-blue-500
-              `}
-            />
-          </div>
+          <label htmlFor={keyInputId}>
+            <span>
+              {inlineAgent && selectedProvider.displayName + " "}
+              {isCloudflareSelected ? "API token" : "API key"}
+            </span>
+            <input id={keyInputId} ref={isCloudflareSelected ? undefined : firstField}
+              type="password" autoComplete="off" spellCheck={false}
+              placeholder={selectedProvider.keyFormat?.prefix
+                ? selectedProvider.keyFormat.prefix + "…"
+                : isCloudflareSelected ? "Paste your token" : "Paste your API key"}
+              required disabled={isConnecting} value={apiSecret}
+              aria-label={selectedProvider.displayName + (isCloudflareSelected ? " API token" : " API key")}
+              aria-describedby={credentialStorage ? storageId : undefined}
+              onChange={event => { setApiSecret(event.target.value); onErrorClear?.(); }} />
+          </label>
+          {isCloudflareSelected && selectedProvider.keyFormat?.description && (
+            <p className="lc-key-hint">{selectedProvider.keyFormat.description}</p>
+          )}
 
-          <div className="flex gap-2 pt-2">
-            <button
-              type="submit"
-              disabled={
-                isConnecting || !apiSecret.trim() || !isCredentialFormComplete
-              }
-              className={`
-                inline-flex px-4 py-2 rounded-lg font-medium text-sm
-                transition-colors disabled:opacity-50 disabled:cursor-not-allowed
-                ${
-                  isConnecting || !apiSecret.trim() || !isCredentialFormComplete
-                    ? "bg-neutral-700 text-neutral-400"
-                    : "bg-blue-600 text-white hover:bg-blue-700"
-                }
-              `}
-            >
-              {isConnecting ? "Submitting..." : "Submit"}
+          <div className="lc-key-footer">
+            {credentialStorage && (
+              <p id={storageId}>
+                {savesToCloud
+                  ? <><LockKeyhole size={14} aria-hidden /> Encrypted and saved in this Cloud workspace for Web and Desktop.</>
+                  : <><HardDrive size={14} aria-hidden /> Encrypted on this device using your system credential store.</>}
+              </p>
+            )}
+            <button type="submit" disabled={!canSubmit}>
+              {isConnecting ? "Saving…" : "Save"}
             </button>
           </div>
         </form>

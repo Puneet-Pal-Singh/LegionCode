@@ -7,22 +7,16 @@ import {
   StoredHarnessAttachmentSchema,
   harnessSelectionFingerprint,
   assertHarnessSelection,
-  assertHarnessOrigin,
   assertHarnessAttachmentChange,
-  validateHarnessObservation,
   assertEventScope,
-  assertLearnedExternalTurn,
   sameHarnessOrigin,
   type StoredHarnessSelection,
   type StoredHarnessAttachment,
   type StoredHarnessBinding,
-  type HarnessObservationCommit,
-  type HarnessObservationAck,
-  type HarnessBindingRepository,
   type HarnessExecutionClaimResult,
 } from "@repo/event-store";
 import type { SqlClient, SqlRow } from "../sql.js";
-import { PostgresLifecycleEventStore } from "../lifecycle-events/PostgresLifecycleEventStore.js";
+import { PostgresLifecycleEventStore, lockCanonicalLifecycleTurn } from "../lifecycle-events/PostgresLifecycleEventStore.js";
 
 interface BindingRow extends SqlRow {
   selection_json: unknown;
@@ -31,14 +25,10 @@ interface BindingRow extends SqlRow {
   external_turn_id: string | null;
   last_observation_sequence: number | string;
 }
-interface ReceiptRow extends SqlRow {
-  observation_fingerprint: string;
-  event_ids_json: unknown;
-}
 type Scope = Pick<StoredHarnessSelection, "userId" | "turnId" | "runAttemptId">;
 
 /** Uses the admission lock and the canonical lifecycle writer, never a parallel log. */
-export class PostgresHarnessBindingRepository implements HarnessBindingRepository {
+export class PostgresHarnessBindingRepository {
   constructor(private readonly client: SqlClient) {}
 
   async freezeAndClaim(input: {
@@ -53,7 +43,7 @@ export class PostgresHarnessBindingRepository implements HarnessBindingRepositor
         "Execution claim identity is invalid",
       );
     return this.client.transaction(async (tx) => {
-      await lockCanonicalTurn(tx, selection.turnId);
+      await lockCanonicalLifecycleTurn(tx, selection.turnId);
       const claim = await new PostgresTurnAdmissionRepository(
         tx,
       ).claimExecution({ ...selection, claimId: input.claimId });
@@ -79,7 +69,7 @@ export class PostgresHarnessBindingRepository implements HarnessBindingRepositor
     claimId: string;
   }): Promise<boolean> {
     return this.client.transaction(async (tx) => {
-      await lockCanonicalTurn(tx, input.selection.turnId);
+      await lockCanonicalLifecycleTurn(tx, input.selection.turnId);
       await requiredBinding(tx, input.selection);
       return new PostgresTurnAdmissionRepository(tx).markRecoveryRequired({
         turnId: input.selection.turnId,
@@ -93,7 +83,7 @@ export class PostgresHarnessBindingRepository implements HarnessBindingRepositor
   ): Promise<StoredHarnessBinding> {
     const selection = StoredHarnessSelectionSchema.parse(value);
     return this.client.transaction(async (tx) => {
-      await lockCanonicalTurn(tx, selection.turnId);
+      await lockCanonicalLifecycleTurn(tx, selection.turnId);
       await requireAdmission(tx, selection);
       for (const event of events) assertEventScope(selection, event);
       await new PostgresLifecycleEventStore(tx).appendBatch(events);
@@ -132,7 +122,7 @@ export class PostgresHarnessBindingRepository implements HarnessBindingRepositor
     events?: readonly LifecycleEvent[];
   }): Promise<StoredHarnessBinding> {
     return this.client.transaction(async (tx) => {
-      await lockCanonicalTurn(tx, input.selection.turnId);
+      await lockCanonicalLifecycleTurn(tx, input.selection.turnId);
       await requireAdmission(tx, input.selection);
       const binding = await requiredBinding(tx, input.selection);
       if (sameHarnessOrigin(binding.attachment, input.origin)) return binding;
@@ -156,132 +146,6 @@ export class PostgresHarnessBindingRepository implements HarnessBindingRepositor
         attachment: input.origin,
         lastObservationSequence: 0,
       };
-    });
-  }
-  async lookupObservation(
-    input: Omit<HarnessObservationCommit, "events">,
-  ): Promise<HarnessObservationAck | null> {
-    validateHarnessObservation({ ...input, events: [] });
-    return this.client.transaction(async (tx) => {
-      await lockCanonicalTurn(tx, input.selection.turnId);
-      const binding = await requiredBinding(tx, input.selection);
-      assertHarnessOrigin(binding.attachment, input.origin);
-      assertLearnedExternalTurn(binding, input.learnedExternalTurnId);
-      const result = await tx.query<ReceiptRow>(
-        "SELECT observation_fingerprint,event_ids_json FROM harness_observation_receipts WHERE turn_id=$1 AND process_generation=$2 AND sequence=$3",
-        [
-          input.selection.turnId,
-          input.origin.processGeneration,
-          input.sequence,
-        ],
-      );
-      const receipt = result.rows[0];
-      if (!receipt) return null;
-      if (receipt.observation_fingerprint !== input.observationFingerprint)
-        throw new HarnessPersistenceError(
-          "observation_conflict",
-          "Observation sequence already contains different evidence",
-        );
-      const eventIds = jsonValue(receipt.event_ids_json);
-      if (
-        !Array.isArray(eventIds) ||
-        !eventIds.every((id): id is string => typeof id === "string")
-      )
-        throw new HarnessPersistenceError(
-          "corrupt",
-          "Stored observation receipt is invalid",
-        );
-      return { sequence: input.sequence, eventIds, duplicate: true };
-    });
-  }
-  async appendObservation(
-    input: HarnessObservationCommit,
-  ): Promise<HarnessObservationAck> {
-    validateHarnessObservation(input);
-    return this.client.transaction(async (tx) => {
-      await lockCanonicalTurn(tx, input.selection.turnId);
-      // Preserve lock order with admission and terminal append. Duplicate ACKs
-      // remain readable after settlement, but new observations cannot revive it.
-      const admission = await tx.query<{ execution_state: string }>(
-        `SELECT a.execution_state FROM canonical_turn_admissions a
-        JOIN sessions s ON s.id=a.session_id WHERE a.turn_id=$1 AND a.run_attempt_id=$2 AND s.user_id=$3 FOR UPDATE OF a`,
-        [
-          input.selection.turnId,
-          input.selection.runAttemptId,
-          input.selection.userId,
-        ],
-      );
-      if (!admission.rows[0])
-        throw new HarnessPersistenceError(
-          "admission_required",
-          "Owned admitted attempt was not found",
-        );
-      const binding = await requiredBinding(tx, input.selection);
-      assertHarnessOrigin(binding.attachment, input.origin);
-      assertLearnedExternalTurn(binding, input.learnedExternalTurnId);
-      const receipt = await tx.query<ReceiptRow>(
-        `SELECT observation_fingerprint,event_ids_json FROM harness_observation_receipts
-        WHERE turn_id=$1 AND process_generation=$2 AND sequence=$3`,
-        [
-          input.selection.turnId,
-          input.origin.processGeneration,
-          input.sequence,
-        ],
-      );
-      const prior = receipt.rows[0];
-      if (prior) {
-        if (prior.observation_fingerprint !== input.observationFingerprint)
-          throw new HarnessPersistenceError(
-            "observation_conflict",
-            "Observation sequence already contains different evidence",
-          );
-        const eventIds = jsonValue(prior.event_ids_json);
-        if (
-          !Array.isArray(eventIds) ||
-          !eventIds.every((id): id is string => typeof id === "string")
-        )
-          throw new HarnessPersistenceError(
-            "corrupt",
-            "Stored observation receipt is invalid",
-          );
-        return { sequence: input.sequence, eventIds, duplicate: true };
-      }
-      if (admission.rows[0].execution_state === "settled")
-        throw new HarnessPersistenceError(
-          "stale_origin",
-          "Attempt is already settled",
-        );
-      if (input.sequence !== binding.lastObservationSequence + 1)
-        throw new HarnessPersistenceError(
-          "sequence_gap",
-          "Harness observation sequence has a gap",
-        );
-      // Nested transaction is a savepoint on this SAME tx/connection. Returning
-      // an ACK happens only after the enclosing transaction commits successfully.
-      const events = await new PostgresLifecycleEventStore(tx).appendBatch(
-        input.events,
-      );
-      const eventIds = events.map((event) => event.eventId);
-      await tx.query(
-        `INSERT INTO harness_observation_receipts(turn_id,process_generation,sequence,observation_fingerprint,event_ids_json)
-        VALUES ($1,$2,$3,$4,$5::jsonb)`,
-        [
-          input.selection.turnId,
-          input.origin.processGeneration,
-          input.sequence,
-          input.observationFingerprint,
-          JSON.stringify(eventIds),
-        ],
-      );
-      await tx.query(
-        "UPDATE harness_bindings SET last_observation_sequence=$2,external_turn_id=COALESCE(external_turn_id,$3) WHERE turn_id=$1",
-        [
-          input.selection.turnId,
-          input.sequence,
-          input.learnedExternalTurnId ?? null,
-        ],
-      );
-      return { sequence: input.sequence, eventIds, duplicate: false };
     });
   }
 }
@@ -422,12 +286,4 @@ async function readBinding(
 }
 function jsonValue(value: unknown): unknown {
   return typeof value === "string" ? (JSON.parse(value) as unknown) : value;
-}
-
-async function lockCanonicalTurn(tx: SqlClient, turnId: string): Promise<void> {
-  // Same turn-stream lock as PostgresLifecycleEventStore. Take it before row
-  // locks so terminal projection cannot deadlock with observation ingress.
-  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-    turnId,
-  ]);
 }

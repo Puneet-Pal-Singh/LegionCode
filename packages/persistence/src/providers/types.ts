@@ -1,4 +1,5 @@
 import type {
+  CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
   CredentialSecret,
   CredentialAcquisition,
   CredentialRefreshClaim,
@@ -111,15 +112,34 @@ export interface CredentialConnectionStore {
   ): Promise<ProviderCredentialRecord | null>;
 }
 
+/** Private optimistic snapshot of the existing workspace preference row. */
+export interface CredentialSelectionSnapshot {
+  readonly providerId?: ProviderId;
+  readonly credentialId?: string;
+  readonly version: string | null;
+}
+
 export interface CredentialStore extends CredentialConnectionStore {
+  /** Explicit Connect replaces a captured credential and its preference atomically. */
+  reconnectCredential(
+    input: SetCredentialInput,
+    preferences: PreferenceStore,
+    consent: typeof CLOUD_PROVIDER_KEY_STORAGE_CONSENT,
+  ): Promise<ProviderCredentialRecord>;
   getCredential(
     providerId: ProviderId,
   ): Promise<ProviderCredentialRecord | null>;
   getCredentialWithKey(
     providerId: ProviderId,
   ): Promise<{ record: ProviderCredentialRecord; apiKey: string } | null>;
-  setCredential(input: SetCredentialInput): Promise<ProviderCredentialRecord>;
-  deleteCredential(providerId: ProviderId): Promise<void>;
+  setCredential(
+    input: SetCredentialInput,
+    expected?: CredentialAcquisition,
+  ): Promise<ProviderCredentialRecord>;
+  deleteCredential(
+    providerId: ProviderId,
+    expected?: CredentialAcquisition,
+  ): Promise<void>;
   listCredentialProviders(): Promise<ProviderId[]>;
   updateCredentialMetadata(
     providerId: ProviderId,

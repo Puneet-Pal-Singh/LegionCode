@@ -60,97 +60,28 @@ In practice:
 
 - `execution-engine` owns continuation, recovery, activity metadata, and tool
   contracts.
-- shell owns raw command execution like `npm test`, `ls`, or one-off commands
-  that do not have a safer dedicated tool.
+- Shell runs commands in the selected workspace, including Git when available.
 
-## Why Git Uses The Internal Git Plugin Instead Of Shell
+## Git commands and structured actions
 
-We intentionally prefer the dedicated git path for branch, stage, commit, push,
-pull, and PR flows.
+The model can choose Git through Bash, an available executable tool, or a
+structured Git action. It must respect the selected workspace, shell access,
+approval mode and any user restrictions. A shell request stays a command
+through dispatch and replay. It receives no implicit GitHub credentials.
 
-The canonical path is:
+For example, the model can use `git diff --cached` for inspection or
+`git_status` when structured branch and file information is useful. The
+agent loop does not insert a status call before stage, commit or push.
+An authorized push can target commits made before this run. Checkout
+validation, change snapshots and publication checks have separate purposes.
 
-`execution-engine` -> Brain `ExecutionService` -> secure-agent-api git plugin -> sandbox git CLI
-
-We do not default to raw shell for git because the git path needs stronger
-guarantees than a generic `bash -lc "..."` string can provide.
-
-The dedicated git path gives us:
-
-- typed arguments instead of fragile shell strings
-- safer validation for paths, refs, and payload size
-- cleaner token injection for authenticated GitHub operations
-- better activity metadata for the UI
-- better continuation recovery because branch/commit/push state is structured
-- clearer user-facing errors when a git step fails
-
-Shell is still useful, but it is the fallback for generic workspace commands,
-not the canonical path for git workflows.
-
-## Why Hybrid Wins
-
-The best long-term product shape is not "plugin only" or "shell only". It is a
-hybrid model:
-
-- use dedicated plugins for high-value, repeatable workflows where the product
-  should understand the action,
-- use shell for open-ended commands where flexibility matters more than
-  structured recovery.
-
-This matters even more as LegionCode expands to desktop use.
-
-Why plugins scale well:
-
-- security is easier to enforce with typed inputs and narrower permissions,
-- telemetry is cleaner because the runtime understands the exact action,
-- recovery is better because continuation state is structured,
-- support and debugging are easier because failures map to known steps.
-
-Why shell still matters:
-
-- users need freedom for arbitrary local development commands,
-- not every workflow deserves a first-class product abstraction,
-- power users expect terminal-like behavior for exploration and one-off tasks.
-
-The risk is not that the git plugin exists. The real risk would be forcing all
-workflows through plugins and removing shell flexibility. The current design
-tries to avoid that mistake:
-
-- plugin-first for canonical git and GitHub workflows,
-- shell available as the escape hatch for general development work.
-
-For LegionCode, that means git durability and predictable recovery are product
-advantages, not scaling drawbacks, as long as shell remains available for the
-long tail of flexible tasks.
-
-## What Shell Contains
-
-The shell path is best for commands such as:
-
-- package manager and test commands
-- build or lint commands
-- repo inspection that truly needs a command-line tool
-- machine-like workflows that do not yet have a dedicated structured tool
-
-Examples:
-
-- `pnpm test`
-- `npm run lint`
-- `rg "pattern" src`
-
-Examples that should prefer dedicated tools instead of shell:
-
-- creating a branch
-- staging files
-- creating a commit
-- pushing a branch
-- opening a pull request through the run-aware GitHub flow
+The direct loop reviews potentially mutating Git shell commands with the
+full command and working directory. Structured stage and commit tools
+require explicit paths. GitHub integrations handle authenticated API calls.
 
 ## Why Continuation Reliability Depends on This
 
-Recent runtime fixes depend on this distinction.
-
-When git runs through the dedicated path, the runtime can persist structured
+When Git runs through the dedicated path, the runtime can persist structured
 state such as:
 
 - which files were already changed,

@@ -1,8 +1,12 @@
-import { Anchor } from "lucide-react";
-import { useCallback, useState } from "react";
+import { Pencil } from "lucide-react";
+import { useCallback } from "react";
+import { HookAuditAction } from "./HookStats.js";
+import { StoredOutput } from "../StoredOutput.js";
 import { cn } from "../../classnames.js";
 import type { HookInvocationAuditEvent } from "@legioncode/sdk";
 import type { ChatMessageMetadata } from "./types.js";
+
+export { HookAuditAction };
 
 export function MessageActions({
   content,
@@ -20,11 +24,11 @@ export function MessageActions({
   const metadataText = metadata
     ? isUser
       ? (metadata.timeLabel ?? "")
-      : [metadata.modeLabel, metadata.modelLabel, metadata.timeLabel]
+      : [metadata.modelLabel, metadata.timeLabel]
           .filter((value): value is string => Boolean(value?.trim()))
           .join(" · ")
     : "";
-  if (isUser && !metadataText && !onEdit) return null;
+  if (isUser && !metadataText && !onEdit && !content) return null;
   return (
     <MessageActionRow
       content={content}
@@ -61,11 +65,14 @@ function MessageActionRow({
   return (
     <div
       className={cn(
-        "mt-2 flex items-center gap-2 text-xs text-zinc-500",
-        isUser ? "justify-end" : "justify-start",
+        "mt-2 flex items-center gap-2 text-[length:var(--lc-text-meta)] text-zinc-400",
+        isUser
+          ? "justify-end transition-opacity [@media(hover:hover)_and_(pointer:fine)]:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
+          : "justify-start",
       )}
     >
       {!isUser && canCopy && <CopyButton onCopy={handleCopy} />}
+      {!isUser && canCopy && <StoredOutput name="Reply.md" kind="export" content={content} automatic={false} />}
       {!isUser && hookAudits.length > 0 ? (
         <HookAuditAction audits={hookAudits} />
       ) : null}
@@ -76,7 +83,7 @@ function MessageActionRow({
           className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-200"
           aria-label="Edit prompt"
         >
-          Edit
+          <Pencil size={14} aria-hidden="true" />
         </button>
       ) : null}
       {metadataText ? (
@@ -93,59 +100,6 @@ function MessageActionRow({
       {isUser && canCopy && <CopyButton onCopy={handleCopy} />}
     </div>
   );
-}
-
-function HookAuditAction({
-  audits,
-}: {
-  audits: readonly HookInvocationAuditEvent[];
-}) {
-  const [isOpen, setIsOpen] = useState(false);
-  return (
-    <span className="relative">
-      <button
-        type="button"
-        onClick={() => setIsOpen((value) => !value)}
-        className={cn(
-          "rounded p-1 transition hover:bg-zinc-800 hover:text-zinc-200",
-          isOpen ? "bg-zinc-800 text-zinc-200" : "text-zinc-500",
-        )}
-        aria-label="View hook activity"
-        aria-expanded={isOpen}
-      >
-        <Anchor size={14} aria-hidden="true" />
-      </button>
-      {isOpen ? (
-        <span className="ui-surface-popover absolute bottom-8 left-0 z-40 block min-w-64 p-3 text-left text-sm text-zinc-200">
-          <span className="mb-2 block font-medium">Hooks</span>
-          <span className="space-y-1.5">
-            {audits.map((audit) => (
-              <span
-                key={audit.invocation.invocationId}
-                className="flex items-center justify-between gap-5"
-              >
-                <span className="text-zinc-200">
-                  {formatHookEventName(audit.invocation.eventName)}
-                </span>
-                <span className="capitalize text-zinc-500">
-                  {audit.invocation.source} ·{" "}
-                  {formatHookStatus(audit.invocation.status)}
-                </span>
-              </span>
-            ))}
-          </span>
-        </span>
-      ) : null}
-    </span>
-  );
-}
-
-function formatHookEventName(eventName: string): string {
-  return eventName.replace(/([a-z])([A-Z])/g, "$1 $2");
-}
-
-function formatHookStatus(status: string): string {
-  return status.replaceAll("_", " ");
 }
 
 function CopyButton({ onCopy }: { onCopy: () => Promise<void> }) {

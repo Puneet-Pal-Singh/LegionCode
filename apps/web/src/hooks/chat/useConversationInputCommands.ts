@@ -1,15 +1,17 @@
-import { useCallback, useMemo, type MutableRefObject } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import {
   createConversationInputCommands,
-  ThreadInputConfigurationSchema,
+  createChatThreadInputConfiguration,
 } from "@legioncode/sdk";
 import type { ProductMode, RunMode, ReasoningEffort } from "@repo/shared-types";
 import type { ThreadInputReceipt } from "@legioncode/sdk";
 import type { PlatformClient } from "@legioncode/sdk";
 import type { ChatImageAttachment } from "@legioncode/client-ui";
 import { resolveReasoningEffortForRequest } from "../../lib/model-reasoning-preferences";
-import type { CapturedHarnessSelection } from "../../lib/chat-execution-selection";
-import { createConversationScope } from "../conversationScope";
+import { resolveRuntimeHarnessId } from "../../lib/chat-request";
+import {
+  createConversationScope,
+} from "../conversationScope";
 import type { ConversationScope } from "@legioncode/sdk";
 
 export function useConversationInputCommands(input: {
@@ -21,11 +23,7 @@ export function useConversationInputCommands(input: {
   selectedProviderId?: string | null;
   selectedModelId?: string | null;
   selectedModelEfforts?: readonly ReasoningEffort[];
-  readHarnessSelection: () => Promise<CapturedHarnessSelection | undefined>;
-  lifecycleClient: Pick<
-    PlatformClient,
-    "steerTurn" | "enqueueThreadInput" | "resumeTurn"
-  >;
+  lifecycleClient: Pick<PlatformClient, "steerTurn" | "enqueueThreadInput" | "resumeTurn">;
   scopeRef: MutableRefObject<ConversationScope | null>;
   runScopeRef: MutableRefObject<string>;
   generationRef: MutableRefObject<number>;
@@ -35,8 +33,11 @@ export function useConversationInputCommands(input: {
   clearInput: () => void;
   setError: (error: string | null) => void;
   commitScope: (scope: ConversationScope) => void;
+  isMutationAllowed: (scope?: ConversationScope | null) => boolean;
 }) {
   const commands = useMemo(() => createConversationInputCommands(), []);
+  const current = useRef(input);
+  useLayoutEffect(() => { current.current = input; }, [input]);
   const submitFollowUp = useCallback(
     async (
       text: string,
@@ -53,30 +54,20 @@ export function useConversationInputCommands(input: {
         name: image.name,
         mediaType: image.mediaType,
       }));
-      if (!capturedScope || (!capturedText.trim() && images.length === 0)) {
+      if (!input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope) ||
+          !capturedScope || (!capturedText.trim() && images.length === 0)) {
         return false;
       }
 
-      let configuration: ReturnType<
-        typeof ThreadInputConfigurationSchema.parse
-      >;
+      let configuration: ReturnType<typeof createChatThreadInputConfiguration>;
       try {
-        configuration =
-          delivery === "steer"
-            ? ThreadInputConfigurationSchema.parse({})
-            : await buildInputConfiguration(input);
+        configuration = buildInputConfiguration(input);
       } catch {
         input.setError(
-          "Conversation settings could not be captured. Check the selected agent connection or Native provider and try again.",
+          "Conversation settings are invalid. Check the selected provider, model, and reasoning effort.",
         );
         return false;
       }
-      if (
-        !input.isActiveRunInvocation(capturedRunScope, capturedGeneration) ||
-        input.scopeRef.current?.sessionId !== capturedScope.sessionId ||
-        input.scopeRef.current?.runAttemptId !== capturedScope.runAttemptId
-      )
-        return false;
       const fingerprint = JSON.stringify({
         workspaceId: capturedScope.workspaceId,
         threadId: capturedScope.threadId,
@@ -84,7 +75,7 @@ export function useConversationInputCommands(input: {
         runAttemptId: capturedScope.runAttemptId,
         delivery,
         capturedDraftVersion,
-        // Mutable settings cannot turn an uncertain delivery into a new command.
+        ...(delivery === "queue" ? { configuration } : {}),
         text: capturedText,
         images: (attachments?.imageAttachments ?? []).map((image) => ({
           id: image.id,
@@ -93,6 +84,7 @@ export function useConversationInputCommands(input: {
         })),
       });
       try {
+        if (!input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
         const receipt = await commands.submitFollowUp(input.lifecycleClient, {
           fingerprint,
           scope: capturedScope,
@@ -100,36 +92,29 @@ export function useConversationInputCommands(input: {
           content: { text: capturedText, images },
           configuration,
         });
-        if (
-          !input.isActiveRunInvocation(capturedRunScope, capturedGeneration) ||
-          input.scopeRef.current?.sessionId !== capturedScope.sessionId ||
-          input.scopeRef.current?.runId !== capturedScope.runId ||
-          input.scopeRef.current?.threadId !== capturedScope.threadId ||
-          input.scopeRef.current?.workspaceId !== capturedScope.workspaceId ||
-          input.scopeRef.current?.turnId !== capturedScope.turnId ||
-          input.scopeRef.current?.runAttemptId !== capturedScope.runAttemptId
-        ) {
-          return false;
-        }
+        const live = current.current;
+        const scope = live.scopeRef.current;
+        const sameThread = live.sessionId === capturedScope.sessionId && (!scope ||
+          (scope.sessionId === capturedScope.sessionId && scope.threadId === capturedScope.threadId &&
+            scope.workspaceId === capturedScope.workspaceId));
+        const sameAttempt = sameThread && live.isActiveRunInvocation(capturedRunScope, capturedGeneration) &&
+          scope?.runId === capturedScope.runId && scope.turnId === capturedScope.turnId &&
+          scope.runAttemptId === capturedScope.runAttemptId;
         if (receipt.status === "conflict") {
-          input.setError(receipt.message);
+          if (sameAttempt) live.setError(receipt.message);
           return false;
         }
-        if (
-          (delivery === "steer" &&
-            receipt.status !== "accepted" &&
-            receipt.status !== "applied" &&
-            receipt.status !== "unconfirmed") ||
-          (delivery === "queue" &&
-            receipt.status !== "pending" &&
-            receipt.status !== "started")
-        ) {
-          input.setError(
-            "The server returned an unexpected follow-up receipt.",
-          );
+        const accepted = delivery === "queue"
+          ? receipt.status === "pending" || receipt.status === "started"
+          : (receipt.status === "accepted" || receipt.status === "applied" || receipt.status === "unconfirmed") &&
+            receipt.targetTurnId === capturedScope.turnId && receipt.targetRunAttemptId === capturedScope.runAttemptId;
+        if (!accepted) {
+          if (sameAttempt) live.setError("The server returned an unexpected follow-up receipt.");
           return false;
         }
-        if (receipt.status === "started") {
+        // The queue poll can observe the successor before this response arrives.
+        // A valid receipt still settles the captured draft, never the new run.
+        if (sameAttempt && receipt.status === "started") {
           const nextScope = createConversationScope({
             workspaceId: capturedScope.workspaceId,
             threadId: capturedScope.threadId,
@@ -138,14 +123,12 @@ export function useConversationInputCommands(input: {
             sessionId: capturedScope.sessionId,
             runId: receipt.runId,
           });
-          input.onRunIdChange?.(receipt.runId);
-          input.commitScope(nextScope);
+          live.onRunIdChange?.(receipt.runId);
+          live.commitScope(nextScope);
         }
-        if (
-          input.inputVersionRef.current === capturedDraftVersion &&
-          input.latestInputRef.current === capturedText
-        ) {
-          input.clearInput();
+        if (sameThread && live.inputVersionRef.current === capturedDraftVersion &&
+            live.latestInputRef.current === capturedText) {
+          live.clearInput();
         }
         return true;
       } catch (submitError) {
@@ -167,41 +150,32 @@ export function useConversationInputCommands(input: {
       const capturedScope = input.scopeRef.current;
       const capturedRunScope = input.runScopeRef.current;
       const capturedGeneration = input.generationRef.current;
-      if (!capturedScope) return false;
-      let configuration: ReturnType<
-        typeof ThreadInputConfigurationSchema.parse
-      >;
+      if (!capturedScope || !input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
+      let configuration: ReturnType<typeof createChatThreadInputConfiguration>;
       try {
-        configuration = await buildInputConfiguration(input);
+        configuration = buildInputConfiguration(input);
       } catch {
         input.setError(
-          "Conversation settings could not be captured. Check the selected agent connection or Native provider and try again.",
+          "Conversation settings are invalid. Check the selected provider, model, and reasoning effort.",
         );
         return false;
       }
-      if (
-        !input.isActiveRunInvocation(capturedRunScope, capturedGeneration) ||
-        input.scopeRef.current?.sessionId !== capturedScope.sessionId ||
-        input.scopeRef.current?.runAttemptId !== capturedScope.runAttemptId
-      )
-        return false;
       const fingerprint = JSON.stringify({
         workspaceId: capturedScope.workspaceId,
         threadId: capturedScope.threadId,
         turnId: capturedScope.turnId,
         runAttemptId: capturedScope.runAttemptId,
         expectedTerminalSequence,
+        configuration,
       });
       try {
-        const receipt = await commands.resumeInterruptedTurn(
-          input.lifecycleClient,
-          {
-            fingerprint,
-            scope: capturedScope,
-            expectedTerminalSequence,
-            configuration,
-          },
-        );
+        if (!input.isMutationAllowed(capturedScope) || !current.current.isMutationAllowed(capturedScope)) return false;
+        const receipt = await commands.resumeInterruptedTurn(input.lifecycleClient, {
+          fingerprint,
+          scope: capturedScope,
+          expectedTerminalSequence,
+          configuration,
+        });
         if (
           !input.isActiveRunInvocation(capturedRunScope, capturedGeneration) ||
           input.scopeRef.current?.threadId !== capturedScope.threadId ||
@@ -278,26 +252,22 @@ export function useConversationInputCommands(input: {
   return { submitFollowUp, resumeInterruptedTurn, applyStartedQueueReceipt };
 }
 
-async function buildInputConfiguration(input: {
+function buildInputConfiguration(input: {
   sessionId: string;
   mode: RunMode;
   productMode?: ProductMode;
   selectedProviderId?: string | null;
   selectedModelId?: string | null;
   selectedModelEfforts?: readonly ReasoningEffort[];
-  readHarnessSelection: () => Promise<CapturedHarnessSelection | undefined>;
 }) {
-  const harnessSelection = await input.readHarnessSelection();
-  const delegated = Boolean(harnessSelection?.selection);
-  return ThreadInputConfigurationSchema.parse({
-    ...(harnessSelection ? { harnessSelection } : {}),
-    mode: input.mode === "build" ? "auto_edit" : input.mode,
+  return createChatThreadInputConfiguration({
+    mode: input.mode,
     ...(input.productMode ? { productMode: input.productMode } : {}),
-    ...(delegated ? {} : { harnessId: "cloudflare-sandbox" as const }),
-    ...(!delegated && input.selectedProviderId && input.selectedModelId
+    harnessId: resolveRuntimeHarnessId(input.sessionId),
+    ...(input.selectedProviderId && input.selectedModelId
       ? { providerId: input.selectedProviderId, modelId: input.selectedModelId }
       : {}),
-    ...(!delegated && input.selectedProviderId && input.selectedModelId
+    ...(input.selectedProviderId && input.selectedModelId
       ? (() => {
           const reasoningEffort = resolveReasoningEffortForRequest(
             input.selectedProviderId!,

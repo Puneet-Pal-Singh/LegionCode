@@ -41,19 +41,11 @@ export async function resolveHostedResourceScope(
     const ownedSessionId = sessionId ?? run!.sessionId;
 
     const session = await readScopeRepository(correlationId, () =>
-      withTranscriptRepository(env, async (repository) => {
-        const active = (await repository.listSessions(userId)).sessions.find(
-          (candidate) => candidate.id === ownedSessionId,
-        );
-        if (active) return active;
-        return (
-          (await repository.listArchivedSessions(userId)).find(
-            (candidate) => candidate.id === ownedSessionId,
-          ) ?? null
-        );
-      }),
+      withTranscriptRepository(env, (repository) =>
+        repository.findSessionScope(userId, { sessionId: ownedSessionId, includeArchived: true }),
+      ),
     );
-    if (!session || session.userId !== userId) {
+    if (!session || session.id !== ownedSessionId || session.userId !== userId) {
       if (sessionId) throw new DomainError("SESSION_NOT_FOUND", "Conversation not found", 404, false, correlationId);
       throw unauthorized(correlationId);
     }
@@ -97,7 +89,7 @@ export async function resolveHostedResourceScope(
     correlationId,
     () =>
       withWorkspaceRepository(env, async (repository) =>
-        (await repository.listWorkspaces(userId)).some(
+        (await repository.listWorkspaces(userId, workspaceId)).some(
           ({ workspace }) =>
             workspace.id === workspaceId &&
             workspace.userId === userId &&

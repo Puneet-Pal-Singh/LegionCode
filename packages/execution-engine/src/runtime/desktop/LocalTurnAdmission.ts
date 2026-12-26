@@ -6,11 +6,17 @@ import {
   ThreadItemSchema,
   RunIdSchema,
   ItemIdSchema,
+  LocalTurnConfigurationSchema,
+  ContentDigestSchema,
+  HarnessAdmissionSelectionSchema,
   createTurnId,
   createRunAttemptId,
+  type HarnessAdmissionSelection,
   type Run,
   type Thread,
   type WorkspaceId,
+  type RunMode,
+  type LocalTurnConfiguration,
 } from "@repo/platform-protocol";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
 
@@ -23,13 +29,25 @@ export interface LocalTurnAdmissionInput {
   readonly modelId: Run["modelId"];
   readonly workerId: Run["workerId"];
   readonly permissionProfileId: Run["permissionProfileId"];
+  readonly configuration?: LocalTurnConfiguration;
+  readonly executionCapability?: "folder_read_only";
+  readonly imageFingerprint?: string;
+  readonly harnessSelection?: HarnessAdmissionSelection;
 }
 
 /** Runtime creates initial product records; callers supply trusted selection and identities. */
 export function createLocalTurnAdmission(
   input: LocalTurnAdmissionInput,
+  mode: RunMode = "ask",
 ): TurnAdmission {
   const thread = ThreadSchema.parse(input.thread);
+  const imageFingerprint = input.imageFingerprint === undefined
+    ? undefined : ContentDigestSchema.parse(input.imageFingerprint);
+  const harnessSelection = input.harnessSelection === undefined
+    ? undefined : HarnessAdmissionSelectionSchema.parse(input.harnessSelection);
+  if (harnessSelection && harnessSelection.selection !== null) {
+    throw new Error("Local Native admission requires an explicit Native selection");
+  }
   if (thread.workspaceId !== input.workspaceId || thread.status !== "active") {
     throw new Error(
       "Local turn requires an active thread in the granted workspace",
@@ -38,7 +56,7 @@ export function createLocalTurnAdmission(
   if (
     !input.clientRequestId.trim() ||
     input.clientRequestId.length > 200 ||
-    !input.prompt.trim() ||
+    (!input.prompt.trim() && imageFingerprint === undefined) ||
     input.prompt.length > 200_000
   ) {
     throw new Error("Local turn requires a bounded request key and prompt");
@@ -50,12 +68,13 @@ export function createLocalTurnAdmission(
     userId: thread.userId,
     workspaceId: thread.workspaceId,
     status: "queued",
-    mode: "ask",
+    mode,
     providerId: input.providerId,
     modelId: input.modelId,
     workerId: input.workerId,
     permissionProfileId: input.permissionProfileId,
-    executionCapability: "repository",
+    executionCapability: input.executionCapability ?? "repository",
+    ...(harnessSelection ? { harnessSelection } : {}),
     startedAt: null,
     completedAt: null,
     createdAt: now,
@@ -66,7 +85,7 @@ export function createLocalTurnAdmission(
     id: createTurnId(),
     threadId: thread.id,
     runId: run.id,
-    parentTurnId: null,
+    parentTurnId: thread.lastTerminalTurnId,
     status: "queued",
     startedAt: null,
     completedAt: null,
@@ -84,7 +103,13 @@ export function createLocalTurnAdmission(
     type: "user_message",
     role: "user",
     status: "completed",
-    content: { text: input.prompt },
+    content: {
+      text: input.prompt,
+      ...(imageFingerprint ? { imageFingerprint } : {}),
+      ...(input.configuration ? {
+        configuration: LocalTurnConfigurationSchema.parse(input.configuration),
+      } : {}),
+    },
     createdAt: now,
     completedAt: now,
     eventSequence: 0,

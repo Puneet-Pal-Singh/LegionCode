@@ -7,7 +7,8 @@ import {
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../persistence/BrainPersistenceRepositoryFactory";
-import type { HarnessAttemptCredentialBinding } from "./HarnessConnectionService";
+import type { HarnessAdmissionAccountPort } from "../../runtime/CloudHarnessAdmissionPorts";
+type HarnessAttemptCredentialBinding = Parameters<HarnessAdmissionAccountPort["resolveForAttempt"]>[0];
 
 /** Credential custody consumes the existing admission/binding authority, rather
  * than reconstructing an active attempt from a subset of stored JSON fields. */

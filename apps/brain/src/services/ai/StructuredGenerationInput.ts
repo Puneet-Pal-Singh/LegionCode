@@ -1,4 +1,5 @@
 import type { CoreMessage } from "ai";
+import type { LLMUsage } from "@legioncode/execution-engine/runtime/cost";
 import type { ProviderModelTransport } from "@repo/shared-types";
 import type { ZodSchema } from "zod";
 
@@ -13,4 +14,5 @@ export interface StructuredGenerationInput<T> {
   temperature?: number;
   maxTokens?: number;
   abortSignal?: AbortSignal;
+  onUsage?: (usage: LLMUsage) => void;
 }

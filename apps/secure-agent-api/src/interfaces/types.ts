@@ -1,6 +1,7 @@
 // src/interfaces/types.ts
-import { Sandbox } from "@cloudflare/sandbox";
+import type { Sandbox } from "../ports/Sandbox";
 import type { WorkspaceScope } from "../ports/SandboxExecutionLease";
+import type { NativeCommandCapability } from "../toolbox/contracts/OwnedSandboxCommand";
 
 // Definition for the callback function
 export type LogCallback = (
@@ -26,7 +27,8 @@ export interface PluginResult {
     reason: string;
     correctionGuidance: string;
     executionStarted: false;
-  };
+  } | { kind: "file_not_found" | "invalid_input" | "policy_denied" }
+    | { kind: "command_exited"; exitCode: number };
 }
 
 /**
@@ -36,6 +38,8 @@ export interface PluginResult {
 export interface PluginExecutionContext {
   workspaceScope: WorkspaceScope;
   borrowedLease?: boolean;
+  nativeCommands?: NativeCommandCapability;
+  cloudFiles?: import("../ports/CloudFiles").CloudFiles;
 }
 
 // OpenAI Tool Definition Schema
