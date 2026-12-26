@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ModelIdSchema } from "../ids.js";
+import { ModelIdSchema, RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema } from "../ids.js";
 import { WorkspaceScopeIdSchema } from "../turn-scope-bootstrap.js";
 import { HarnessKindSchema } from "./kind.js";
 
@@ -13,12 +13,18 @@ export const HarnessTeamTargetSchema = z.object({
   label: reference,
 }).strict();
 
+const sourceAttempt = z.object({
+  threadId: ThreadIdSchema,
+  runAttemptId: RunAttemptIdSchema,
+}).strict();
+
 const replyTo = z.object({ runId: reference, childId: reference }).strict().optional();
 
 export const HarnessTeamCommandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("start"), runId: reference, prompt,
     context: z.string().max(31_000).optional(), sourceTurnId: reference.optional(), replyTo,
+    sourceAttempt: sourceAttempt.optional(),
     lead: HarnessTeamTargetSchema.optional(), reviewers: z.array(HarnessTeamTargetSchema).max(4),
     synthesis: HarnessTeamTargetSchema.optional(),
   }).strict(),
@@ -26,6 +32,15 @@ export const HarnessTeamCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("retry"), runId: reference, childId: reference, commandId: reference }).strict(),
 ]).superRefine((command, ctx) => {
   if (command.type !== "start") return;
+  if (command.sourceTurnId || command.sourceAttempt) {
+    if (!command.sourceAttempt || !TurnIdSchema.safeParse(command.sourceTurnId).success ||
+        command.lead || command.replyTo || !command.reviewers.length) {
+      ctx.addIssue({ code: "custom", message: "Select a saved chat attempt and at least one reviewer" });
+    }
+    if ((command.context?.length ?? 0) > 24_000 || containsTeamCredential(command.prompt, command.context ?? "")) {
+      ctx.addIssue({ code: "custom", message: "Review history exceeds the limit or may contain credentials" });
+    }
+  }
   if (command.replyTo && (!command.lead || !command.context || command.sourceTurnId || command.reviewers.length))
     ctx.addIssue({ code: "custom", message: "A follow-up needs one recipient and one saved reply" });
   if (command.synthesis && !command.reviewers.length)
@@ -49,6 +64,7 @@ export const HarnessTeamChildSchema = z.object({
 }).strict();
 export const HarnessTeamRunSchema = z.object({
   id: reference, prompt, createdAt: z.string().datetime(), sourceTurnId: reference.optional(), replyTo,
+  sourceStatus: z.enum(["waiting", "ready", "unavailable"]).optional(),
   children: z.array(HarnessTeamChildSchema).min(1).max(6),
 }).strict();
 export const MAX_HARNESS_TEAM_RUNS = 12;
