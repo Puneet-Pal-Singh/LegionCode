@@ -51,21 +51,31 @@ export function estimateAgentBatch(
   tasks: NativeAssignment[],
   parent: LLMTextRequest & { model: string; providerId: string; maxOutputTokens: number },
   tools?: LLMTextRequest["tools"],
-): LLMTextResponse["usage"] {
-  let promptTokens = estimateInputUsage(estimateRequest(parent));
+) {
+  const initial = new Map<NativeAssignment, { input: number; output: number }>();
+  const output = Math.min(2048, parent.maxOutputTokens);
+  const synthesisInput = estimateInputUsage(estimateRequest(parent)) + tasks.length * output;
+  let promptTokens = synthesisInput;
   let completionTokens = parent.maxOutputTokens;
   for (const task of tasks) {
     const child = childRequest(task, parent.maxOutputTokens);
-    promptTokens += estimateInputUsage(estimateRequest({
+    const input = estimateInputUsage(estimateRequest({
       providerId: parent.providerId, model: parent.model,
       providerTransport: parent.providerTransport, ...child,
       ...(tools ? { tools, system: inspectionPrompt } : {}),
-    })) + child.maxOutputTokens;
-    completionTokens += child.maxOutputTokens;
+    }));
+    initial.set(task, { input, output });
+    promptTokens += input;
+    completionTokens += output;
   }
-  return {
+  const usage: LLMTextResponse["usage"] = {
     provider: parent.providerId, model: parent.model, measurementSource: "estimate",
     promptTokens, completionTokens, totalTokens: promptTokens + completionTokens,
+  };
+  return {
+    usage, initial,
+    synthesis: { ...usage, promptTokens: synthesisInput, completionTokens: parent.maxOutputTokens,
+      totalTokens: synthesisInput + parent.maxOutputTokens },
   };
 }
 
@@ -145,6 +155,7 @@ async function runChild(batch: Batch, task: NativeAssignment, index: number, par
         error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError) throw error;
     return { name: task.name, status };
   } finally {
+    batch.cloud?.reserve.release(task);
     unregister?.();
   }
   if (!reply) {

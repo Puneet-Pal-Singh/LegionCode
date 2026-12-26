@@ -12,35 +12,40 @@ export interface CloudChildControls {
   steps: number;
   admit: (ids: string[]) => boolean;
   countStep: () => void;
-  reserve: (request: LLMTextRequest) => Promise<() => void>;
+  reserve: ReturnType<typeof childReservations>;
 }
 
-// Include concurrent, unbilled requests and leave room for the parent to
-// synthesize the results. Reserve synchronously before yielding to a sibling.
-export function childReservations(parent: Usage, children: number,
+type Estimate = { input: number; output: number };
+
+// Batch admission covers the first request of every child before any can
+// start. A fast child must not spend the allowance of a slower sibling.
+export function childReservations(parent: Usage, initial: Map<NativeAssignment, Estimate>,
   allowed: (usage: Usage) => Promise<boolean>) {
-  const holds = new Map<object, { input: number; output: number }>();
-  return async (request: LLMTextRequest) => {
-    const key = {};
-    holds.set(key, {
-      input: estimateInputUsage(estimateRequest(request)),
-      output: request.maxOutputTokens ?? 0,
-    });
-    let promptTokens = parent.promptTokens + children * 2048;
-    let completionTokens = parent.completionTokens;
-    for (const hold of holds.values()) {
-      promptTokens += hold.input;
-      completionTokens += hold.output;
-    }
-    const release = () => { holds.delete(key); };
-    try {
-      if (!await allowed({ ...parent, promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }))
-        throw new Error("Insufficient budget for additional inspection");
-      return release;
-    } catch (error) {
-      release();
-      throw error;
-    }
+  const holds = new Map(initial);
+  let queue = Promise.resolve();
+  return {
+    async acquire(task: NativeAssignment, step: number, request: LLMTextRequest) {
+      if (!step) return;
+      // Serialize only budget decisions. Provider requests run concurrently.
+      const admission = queue.then(async () => {
+        const proposed = {
+          input: estimateInputUsage(estimateRequest(request)),
+          output: request.maxOutputTokens ?? 0,
+        };
+        let promptTokens = parent.promptTokens + proposed.input;
+        let completionTokens = parent.completionTokens + proposed.output;
+        for (const hold of holds.values()) {
+          promptTokens += hold.input;
+          completionTokens += hold.output;
+        }
+        if (!await allowed({ ...parent, promptTokens, completionTokens, totalTokens: promptTokens + completionTokens }))
+          throw new Error("Insufficient budget for additional inspection");
+        holds.set(task, proposed);
+      });
+      queue = admission.catch(() => undefined);
+      return admission;
+    },
+    release(task: NativeAssignment) { holds.delete(task); },
   };
 }
 
@@ -69,14 +74,14 @@ export async function inspectIndependently(
       tools: final ? undefined : controls.workspace.tools,
       system: inspectionPrompt + (final ? " Finish now with the evidence available. No tools remain." : ""),
     };
-    const release = await controls.reserve(request);
+    await controls.reserve.acquire(task, step, request);
     let response: LLMTextResponse;
     try {
       signal.throwIfAborted();
       if (step) controls.countStep();
       response = await generate(request);
     } finally {
-      release();
+      controls.reserve.release(task);
     }
     signal.throwIfAborted();
     const calls = response.toolCalls;

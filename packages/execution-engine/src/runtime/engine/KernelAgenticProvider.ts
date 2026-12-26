@@ -419,7 +419,8 @@ export class KernelAgenticProvider implements ProviderPort {
     const allowed = async (usage: LLMTextResponse["usage"]) =>
       (await budget?.checkBudget?.(runId, usage))?.allowed !== false &&
       (await budget?.checkSessionBudget?.(conversationId, usage))?.allowed !== false;
-    if (!await allowed(estimateAgentBatch(tasks, parent, workspace?.tools))) {
+    const estimate = estimateAgentBatch(tasks, parent, workspace?.tools);
+    if (!await allowed(estimate.usage)) {
       return { error: "Insufficient budget for this batch. Synthesize without delegation." };
     }
     await assertNativeRunNotCancelled(isRunCancelled);
@@ -432,7 +433,7 @@ export class KernelAgenticProvider implements ProviderPort {
           workspace, steps,
           admit: ids => this.execution.admitBatch(ids) === "admitted",
           countStep: () => { this.stepsExecuted++; },
-          reserve: childReservations(estimateAgentBatch([], parent), tasks.length, allowed),
+          reserve: childReservations(estimate.synthesis, estimate.initial, allowed),
         } : undefined,
         tasks,
         attempt: input.runAttemptId,
