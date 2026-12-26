@@ -69,6 +69,8 @@ export const HarnessTeamChildSchema = z.object({
 export const HarnessTeamRunSchema = z.object({
   id: reference, prompt, createdAt: z.string().datetime(), sourceTurnId: reference.optional(), replyTo,
   sourceStatus: z.enum(["waiting", "ready", "unavailable"]).optional(),
+  sourceAttempt: sourceAttempt.optional(),
+  retryReceipts: z.array(z.object({ commandId: reference, childId: reference }).strict()).max(64).optional(),
   children: z.array(HarnessTeamChildSchema).min(1).max(6),
 }).strict();
 export const MAX_HARNESS_TEAM_RUNS = 12;

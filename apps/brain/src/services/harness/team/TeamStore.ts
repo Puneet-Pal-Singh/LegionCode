@@ -17,6 +17,13 @@ const entrySchema = z.object({
 }).strict();
 const history = z.array(entrySchema).max(MAX_HARNESS_TEAM_RUNS);
 export type Entry = z.infer<typeof entrySchema>;
+
+// Project only the identities required for lost response recovery. Prepared
+// evidence, internal job identifiers and execution leases stay on the server.
+export function teamReceipt({ run, sourceAttempt, attempts }: Entry) {
+  return { ...run, sourceAttempt, retryReceipts: attempts.length ? attempts : undefined };
+}
+
 export const active = (child: HarnessTeamChild) => child.state === "running" || child.state === "queued";
 const conflict = (message: string) => new AppServerOperationError(409, "conflict", message, undefined, false);
 export const jobLifetime = 60 * 60_000;

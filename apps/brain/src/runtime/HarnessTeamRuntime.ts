@@ -4,7 +4,7 @@ import { AppServerOperationError } from "@legioncode/app-server/server";
 import { HarnessTeamCommandSchema } from "@repo/platform-protocol";
 import type { Env } from "../types/ai";
 import { addressSchema, advanceTeam } from "../services/harness/team/TeamQueue";
-import { admit, jobLifetime, openTeamStore } from "../services/harness/team/TeamStore";
+import { admit, jobLifetime, openTeamStore, teamReceipt } from "../services/harness/team/TeamStore";
 
 const admission = addressSchema.extend({ command: HarnessTeamCommandSchema });
 const wake = addressSchema.extend({ expires: z.number() });
@@ -27,7 +27,7 @@ export class HarnessTeamRuntime extends DurableObject<Env> {
       });
       try {
         const entries = await store.update(items => admit(items, command, id));
-        return Response.json({ runs: entries.map(item => item.run) });
+        return Response.json({ runs: entries.map(teamReceipt) });
       } catch (error) {
         if (error instanceof AppServerOperationError && error.statusCode === 409)
           return new Response(error.message, { status: 409 });
