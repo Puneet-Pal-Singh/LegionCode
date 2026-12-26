@@ -710,10 +710,6 @@ export class RuntimeKernel {
             throw error;
           }
         },
-        onIntermediateUsage: async (usage: UsageCostSnapshot) => {
-          prepared.executionSignal.throwIfAborted();
-          await prepared.lifecycle.updateUsage(usage);
-        },
         onVisibleDelta: (delta: string) => {
           previewId ??= ItemIdSchema.parse(`itm_${turn.id.slice(4)}_preview_${++previewNumber}`);
           return prepared.lifecycle.appendPreview(previewId, delta, prepared.executionSignal);
