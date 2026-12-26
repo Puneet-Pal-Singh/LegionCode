@@ -10,6 +10,7 @@ import {
 } from "@legioncode/sdk";
 import { acceptLifecycleReplayPage } from "@legioncode/sdk/platform/lifecycle-ordering";
 import { ProtocolTimestampSchema, type HostedSession } from "@repo/platform-protocol";
+import { pausedWorkerLabel } from "./cloudDispatch.js";
 import { CloudWorkerActivity } from "./cloudWorkerActivity.js";
 import { readWorkerScope, workerLifecycle, type WorkerBinding, type WorkerScope } from "./cloudWorkerScope.js";
 
@@ -180,7 +181,7 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
 
   const unassigned = status === "idle" && !threadId && !session.lastTerminalTurnId;
   const fallback = unassigned ? "Awaiting assignment" : status === "completed" ? "Completed" : status === "failed" ? "Failed"
-    : status === "waiting_for_approval" ? "Waiting for approval" : status === "paused" ? "Paused" : "Preparing";
+    : status === "waiting_for_approval" ? "Waiting for approval" : status === "paused" ? pausedWorkerLabel(session) : "Preparing";
   const value = result?.owner === owner ? result.value : null;
   const useSessionPhase = !value || (settled && value.error && value.phase !== "Recovery required") ||
     (value.phase === "Queued" && !value.history.length && (status === "paused" || status === "waiting_for_approval"));

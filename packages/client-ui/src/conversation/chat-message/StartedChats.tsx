@@ -2,7 +2,7 @@ import { projectConversationHistoryMessages, startedChats, type AppServerClient,
 import { MessageCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { safeChatText } from "../hosted/chatExchange.js";
-import type { LocalPeer } from "../hosted/cloudDispatch.js";
+import { pausedWorkerLabel, type LocalPeer } from "../hosted/cloudDispatch.js";
 import { useChatDirectory, type ChatDestination } from "./ChatLink.js";
 
 type Row = ChatDestination & { id: string; reader?: LocalPeer | AppServerClient };
@@ -79,7 +79,9 @@ function LaunchList({ projection }: { projection: LifecycleProjection }) {
         if (!host || !session || !dispatch || dispatch.source.kind !== host.source.kind ||
             dispatch.source.id !== host.source.id || dispatch.turnId !== projection.turnId ||
             dispatch.attemptId !== projection.runtimeAttempt?.runAttemptId || dispatch.proposalId !== request?.requestId) continue;
-        rows.set(id, { ...chat, id, detail: "Cloud · " + session.status[0]?.toUpperCase() + session.status.slice(1).replaceAll("_", " "),
+        const phase = session.status === "paused" ? pausedWorkerLabel(session) :
+          session.status[0]?.toUpperCase() + session.status.slice(1).replaceAll("_", " ");
+        rows.set(id, { ...chat, id, detail: "Cloud · " + phase,
           reader: session.status === "completed" ? host.client : undefined });
       }
     }
