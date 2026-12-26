@@ -76,6 +76,8 @@ export function createAppServerHttpTransport(
       signal?.addEventListener("abort", abort, { once: true });
       if (options.signal?.aborted || signal?.aborted) controller.abort();
       // A cold agent can require a sandbox boot and a verified runtime download.
+      const teamCommand = envelope.method === "harness/team/command";
+      const teamRequest = teamCommand || envelope.method === "harness/team/read";
       const agentRequest = envelope.method === "harness/models" || envelope.method === "harness/generate";
       const action = envelope.method === "workspace/configuration/update" && envelope.params.patch.environmentChange?.action;
       const building = action === "build" || action === "setup";
@@ -85,7 +87,7 @@ export function createAppServerHttpTransport(
       const timeout = options.timeoutMs === null ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, options.timeoutMs ?? (building ? 900_000 : agentRequest || inspecting ? 300_000 : inspection ? 20_000 : 5_000));
+      }, options.timeoutMs ?? (teamCommand ? 1_260_000 : teamRequest ? 20_000 : building ? 900_000 : agentRequest || inspecting ? 300_000 : inspection ? 20_000 : 5_000));
 
       try {
         const assertPreparedRequest = options.prepareRequest?.(envelope);
@@ -96,7 +98,7 @@ export function createAppServerHttpTransport(
           if (normalizedName === "accept" || normalizedName === "content-type" || normalizedName === "authorization") continue;
           headers.set(name, value);
         }
-        if (envelope.method === "harness/generate" || envelope.method === "turn/userInput") headers.set("X-LegionCode-AppServer-Method", envelope.method);
+        if (teamCommand || envelope.method === "harness/generate" || envelope.method === "turn/userInput") headers.set("X-LegionCode-AppServer-Method", envelope.method);
         headers.set("Accept", "application/json");
         headers.set("Content-Type", "application/json");
         if (options.credential) headers.set("Authorization", `Bearer ${options.credential}`);
@@ -123,7 +125,7 @@ export function createAppServerHttpTransport(
         onResponse?.(responseMetadata);
         const result = await readBoundedJson(
           response,
-          options.maxResponseBytes === undefined ? APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES : options.maxResponseBytes,
+          options.maxResponseBytes === undefined ? (teamRequest ? 10 * 1024 * 1024 : APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES) : options.maxResponseBytes,
           options.responsePreviewLimit ?? 120,
         );
         if (result === undefined) {
