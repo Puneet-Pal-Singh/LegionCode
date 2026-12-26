@@ -10,6 +10,7 @@ import { useWebComposerProviderControls } from "./useWebComposerProviderControls
 type WebChatInputBarProps = Omit<
   ChatInputBarProps,
   | "renderModelPicker"
+  | "teamBuilders"
   | "providerNotice"
   | "providerQuota"
   | "showContextWindowUsage"
@@ -79,6 +80,7 @@ export function WebChatInputBar({
     <ChatInputBar
       {...props}
       {...providerControls}
+      teamBuilders={selected || lead.blocked ? undefined : providerControls.teamBuilders}
       teamLead={selected ? {
         source: selected.harness, modelId: selected.modelId, accountId: selected.connectionId,
       } : providerControls.teamLead}

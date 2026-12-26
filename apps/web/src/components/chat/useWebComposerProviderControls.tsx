@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { isProviderModelAvailable } from "@legioncode/client-ui";
+import { ChatInputBar, isProviderModelAvailable } from "@legioncode/client-ui";
 import type { ProviderId } from "@repo/shared-types";
 import {
   AXIS_PROVIDER_ID,
@@ -114,6 +114,12 @@ export function useWebComposerProviderControls({
 
   return {
     openProviderSettings,
+    teamBuilders: useMemo(() => status === "ready" && isComposerAvailable && !isComposerActiveRun
+      ? ChatInputBar.nativeBuilders(WEB_PROVIDER_POLICY, {
+          catalog, credentials, selectedCredentialId, providerModels, visibleModelIds, applySessionSelection,
+        })
+      : undefined, [status, isComposerAvailable, isComposerActiveRun, catalog, credentials, selectedCredentialId,
+        providerModels, visibleModelIds, applySessionSelection]),
     teamLead: selectedProviderId && selectedModelId && selectedCredentialId ? {
       source: selectedProviderId, modelId: selectedModelId, accountId: selectedCredentialId,
     } : undefined,

@@ -2,7 +2,7 @@ import { ModelPickerPopover, type ModelPickerReasoning } from "@legioncode/clien
 import { createProviderProductPolicy } from "@repo/shared-types";
 import type { useDesktopHostedProviderSettings } from "./useDesktopHostedProviderSettings";
 
-const policy = createProviderProductPolicy("production");
+export const hostedPickerPolicy = createProviderProductPolicy("production");
 
 export function DesktopHostedModelPicker({ openRequest, controls, disabled = false, onConnectProvider, onManageAgents, onManageModels, reasoning }: {
   openRequest?: number;
@@ -20,7 +20,7 @@ export function DesktopHostedModelPicker({ openRequest, controls, disabled = fal
   return <ModelPickerPopover
     key={provider.credentialScopeKey}
     openRequest={openRequest}
-    policy={policy}
+    policy={hostedPickerPolicy}
     catalog={provider.catalog}
     credentials={connected}
     providerModels={provider.providerModels}
