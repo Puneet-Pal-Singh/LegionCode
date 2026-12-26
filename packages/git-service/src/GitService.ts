@@ -1,7 +1,9 @@
 import { LocalWorkspaceGrantSchema, RunIdSchema } from "@repo/platform-protocol";
 
 import { listReviewRefs, readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
+import { COMMIT_HOOK_FAILURE } from "./commit-hook.js";
 import type { GitCommandExecutor } from "./executor.js";
+import { readStagedSelection, selectionConflict, validateSelection } from "./staged-selection.js";
 import { readGitRepositoryHead } from "./repository-head.js";
 import { listGitWorktrees, createGitWorktree, removeGitWorktree } from "./worktrees.js";
 import { readGitRepositoryMetadataPaths } from "./repository-metadata.js";
@@ -366,6 +368,10 @@ export class DefaultGitService {
     return await this.mutateExplicitPaths(input, "reset", "HEAD");
   }
 
+  readStagedSelection(input: GitStageInput) {
+    return readStagedSelection(this.executor, input);
+  }
+
   async commit(input: GitCommitInput): Promise<GitCommitResult> {
     const runId = RunIdSchema.parse(input.workspace.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
@@ -381,16 +387,25 @@ export class DefaultGitService {
       }
       expectedBranchRef = `refs/heads/${validateBranchNamePolicy(input.expectedBranchRef.slice(11))}`;
     }
-    if (input.expectedTerminalTreeId !== undefined && this.executor.supportsArtifactIndexGuard !== true) {
-      throw new GitServiceError("git_process_containment_unavailable", "Immutable artifact commits require a proven pre-HEAD index guard");
+    if (this.executor.supportsArtifactIndexGuard !== true) {
+      throw new GitServiceError("git_process_containment_unavailable", "Selected commits require a proven pre-HEAD index guard");
     }
     if (this.executor.supportsIndexTransactions !== true) {
       throw new GitServiceError("git_process_containment_unavailable", "Git executor does not advertise contained atomic index transactions");
     }
+    const direct = input.expectedTerminalTreeId === undefined;
+    if (direct !== (input.expectedSelection !== undefined)) {
+      throw new GitServiceError("invalid_git_input", "Provide exactly one captured staged selection or immutable artifact");
+    }
+    const expectedSelection = input.expectedSelection
+      ? validateSelection(paths, input.expectedSelection.status)
+      : undefined;
     const args = [
       "-c", `user.name=${input.author.name}`,
       "-c", `user.email=${input.author.email}`,
-      "--literal-pathspecs", "commit", "--only", "-m", message, "--", ...paths,
+      "--literal-pathspecs", "commit",
+      // Native artifact publication validates its legacy wire envelope.
+      ...(direct ? ["-m", message] : ["--only", "-m", message, "--", ...paths]),
     ];
 
     const result = await this.executor.execute({
@@ -399,6 +414,7 @@ export class DefaultGitService {
       args,
       indexTransaction: {
         paths,
+        ...(expectedSelection ? { expectedSelection } : {}),
         ...(input.expectedTerminalTreeId !== undefined ? { expectedTerminalTreeId: validateGitObjectId(input.expectedTerminalTreeId) } : {}),
         ...(input.expectedBaselineTreeId !== undefined ? { expectedBaselineTreeId: validateGitObjectId(input.expectedBaselineTreeId) } : {}),
         ...(input.expectedHeadSha !== undefined ? { expectedHeadSha: validateGitObjectId(input.expectedHeadSha) } : {}),
@@ -407,13 +423,20 @@ export class DefaultGitService {
       timeoutMs: DEFAULT_GIT_COMMAND_TIMEOUT_MS,
     });
     if (result.indexPublication === "indeterminate") {
-      throw new GitServiceError("git_commit_indeterminate", "Git commit may have advanced its branch but index publication failed; do not retry automatically", { reason: result.stderr, exitCode: result.exitCode });
+      throw new GitServiceError("git_commit_indeterminate", "Git commit outcome is uncertain. Inspect the branch, HEAD and staging before retrying. Do not retry automatically.", {
+        ...(!direct ? { reason: result.stderr } : {}),
+        exitCode: result.exitCode,
+      });
     }
     if (result.exitCode === 126) {
       throw new GitServiceError("git_process_containment_unavailable", result.stderr);
     }
     if (result.artifactConflict) {
+      if (direct) throw selectionConflict();
       throw new GitServiceError("git_artifact_conflict", "Selected files no longer match the immutable artifact or its baseline");
+    }
+    if (result.exitCode !== 0 && result.stderr === COMMIT_HOOK_FAILURE) {
+      throw new GitServiceError("git_command_failed", COMMIT_HOOK_FAILURE, { exitCode: result.exitCode });
     }
     if (result.exitCode !== 0) {
       throw createGitCommandFailedError(args, result.exitCode, getCommandErrorText(result));
