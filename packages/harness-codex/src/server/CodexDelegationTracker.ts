@@ -19,6 +19,23 @@ type Child = {
 export function createCodexDelegationTracker(emit: (event: ObservedDelegation) => Promise<void>) {
   const children = new Map<string, Child>();
   const deferred = new Map<string, ObservedDelegation>();
+  type EarlyUpdate = Pick<ObservedDelegation, "reportedReply"> & { status?: "completed" | "interrupted" | "failed" };
+  // Native notifications may precede the spawn acknowledgement. Retain only
+  // bounded display data for this driver, never publish an unbound thread.
+  const pending = new Map<string, EarlyUpdate[]>();
+  async function updateChild(id: string, update: EarlyUpdate) {
+    const known = children.get(id);
+    if (known) return record({ ...known.evidence, ...update });
+    if (id.length > 256 || !id) return;
+    const updates = pending.get(id) ?? [];
+    if (!updates.length && pending.size >= 32) {
+      const oldest = pending.keys().next().value;
+      if (oldest !== undefined) pending.delete(oldest);
+    }
+    if (updates.length >= 4) updates.shift();
+    updates.push(update);
+    pending.set(id, updates);
+  }
 
   async function record(event: ObservedDelegation) {
     const { reportedReply, ...incoming } = event;
@@ -29,14 +46,14 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
     const evidence = {
       ...prior,
       ...incoming,
-      status: prior && (incoming.status === "unknown" || (settled && incoming.status === "working"))
+      status: prior && (incoming.status === "unknown" || settled)
         ? prior.status : incoming.status,
       reportedModel: incoming.reportedModel ?? prior?.reportedModel ?? null,
     };
     const replyIds = child?.replyIds ?? [];
     const reply = reportedReply && !replyIds.includes(reportedReply.id) ? reportedReply : undefined;
     if (!reply && prior && evidence.status === prior.status && evidence.reportedModel === prior.reportedModel &&
-        evidence.reportedAgentPath === prior.reportedAgentPath &&
+        evidence.title === prior.title && evidence.reportedAgentPath === prior.reportedAgentPath &&
         evidence.reportedReasoningEffort === prior.reportedReasoningEffort) return;
     await emit(reply ? { ...evidence, reportedReply: reply } : evidence);
     children.set(providerChildId, { evidence, replyIds: reply ? [...replyIds.slice(-15), reply.id] : replyIds });
@@ -45,18 +62,15 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
   return {
     async observeChild(id: string, method: string, raw: unknown,
       status?: "completed" | "interrupted" | "failed") {
-      const child = children.get(id);
-      if (!child) return;
-      if (status) return record({ ...child.evidence, status });
+      if (status) return updateChild(id, { status });
       if (method !== "item/completed") return;
       const message = childMessage.safeParse(raw);
       if (!message.success) return;
       const item = message.data.item;
-      await record({
-        ...child.evidence,
+      await updateChild(id, {
         reportedReply: {
           id: item.id,
-          text: item.text.slice(0, 16_384),
+          text: item.text.slice(0, 16_384).replace(/[\uD800-\uDBFF]$/u, ""),
           truncated: item.text.length > 16_384,
         },
       });
@@ -65,6 +79,9 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       const id = event.providerChildId;
       if (!children.has(id) && children.size >= 4096) return;
       await record(event);
+      const early = pending.get(id);
+      pending.delete(id);
+      if (early) for (const update of early) await updateChild(id, update);
       const result = deferred.get(id);
       deferred.delete(id);
       if (result && (event.status === "working" || event.status === "unknown" || event.status === result.status))
