@@ -594,14 +594,17 @@ function readWindow(
     // Inspect the whole source line before it loses its key or token prefix.
     const fragmented = column > 0 || bytes.length > MAX_READ_LINE_BYTES;
     const sensitive = fragmented && /authorization|cookie|password|secret|token|(?:api|access)[_-]?key|bearer|basic\s|gh[pousr]_|github_pat_|sk-|private key/i.test(line);
-    const text = sensitive ? "[REDACTED]" : new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(column));
-    const part = truncateUtf8(text, MAX_READ_LINE_BYTES, "");
-    const row = `${offset + index + 1}: ${part.value}`;
+    const chunk = bytes.subarray(column, column + MAX_READ_LINE_BYTES);
+    // Streaming decode leaves a split code point for the next window.
+    const text = sensitive ? "[REDACTED]" : new TextDecoder("utf-8", {
+      fatal: true, ignoreBOM: true,
+    }).decode(chunk, { stream: true });
+    const row = `${offset + index + 1}: ${text}`;
     remaining -= utf8ByteLength(row) + 1;
     if (remaining < 0) break;
     rows.push(row);
-    if (part.truncated) {
-      nextByteColumn = column + utf8ByteLength(part.value);
+    if (!sensitive && column + chunk.length < bytes.length) {
+      nextByteColumn = column + utf8ByteLength(text);
       break;
     }
   }
