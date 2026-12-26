@@ -1,7 +1,14 @@
 import { z } from "zod";
-import type { ObservedDelegation } from "@repo/platform-protocol";
+import { ObservedDelegationSchema, type ObservedDelegation } from "@repo/platform-protocol";
 
+const turnId = ObservedDelegationSchema.innerType().shape.childTurnId.unwrap();
+const childStart = z.object({
+  threadId: z.string().min(1).max(256),
+  turn: z.object({ id: turnId, status: z.literal("inProgress") }),
+});
+const childTerminal = z.object({ turn: z.object({ id: turnId }) });
 const childMessage = z.object({
+  turnId,
   item: z.object({
     type: z.literal("agentMessage"),
     id: z.string().min(1).max(256),
@@ -12,6 +19,7 @@ const childMessage = z.object({
 type Child = {
   evidence: Omit<ObservedDelegation, "reportedReply">;
   replyIds: string[];
+  seenTurns: Set<string>;
 };
 
 // Spawn acknowledgements and activity may arrive in either order. Only these
@@ -19,55 +27,98 @@ type Child = {
 export function createCodexDelegationTracker(emit: (event: ObservedDelegation) => Promise<void>) {
   const children = new Map<string, Child>();
   const deferred = new Map<string, ObservedDelegation>();
-  type EarlyUpdate = Pick<ObservedDelegation, "reportedReply"> & { status?: "completed" | "interrupted" | "failed" };
+  type EarlyUpdate = Pick<ObservedDelegation, "reportedReply" | "reportedAgentNickname" |
+    "reportedAgentRole" | "childTurnId" | "childTurnStarted"> & { status?: ObservedDelegation["status"] };
   // Native notifications may precede the spawn acknowledgement. Retain only
   // bounded display data for this driver, never publish an unbound thread.
   const pending = new Map<string, EarlyUpdate[]>();
   async function updateChild(id: string, update: EarlyUpdate) {
     const known = children.get(id);
-    if (known) return record({ ...known.evidence, ...update });
+    if (known) {
+      const current = known.evidence;
+      const next = update.childTurnId;
+      if (next) {
+        if (update.childTurnStarted) {
+          if (known.seenTurns.has(next)) return;
+        } else if ((current.childTurnId && current.childTurnId !== next) ||
+            (!current.childTurnId && current.status !== "working" && current.status !== "unknown")) {
+          // A late terminal also rules out a subsequent replay of its start.
+          if (update.status) known.seenTurns.add(next);
+          return;
+        }
+        known.seenTurns.add(next);
+      }
+      return record({ ...current, ...update });
+    }
     if (id.length > 256 || !id) return;
     const updates = pending.get(id) ?? [];
     if (!updates.length && pending.size >= 32) {
       const oldest = pending.keys().next().value;
       if (oldest !== undefined) pending.delete(oldest);
     }
-    if (updates.length >= 4) updates.shift();
+    if (updates.length >= 8) {
+      const index = updates.findIndex(item => item.reportedReply);
+      if (index < 0) return;
+      updates.splice(index, 1);
+    }
     updates.push(update);
     pending.set(id, updates);
   }
 
   async function record(event: ObservedDelegation) {
-    const { reportedReply, ...incoming } = event;
+    const { reportedReply, childTurnStarted, ...incoming } = event;
     const { providerChildId } = incoming;
     const child = children.get(providerChildId);
     const prior = child?.evidence;
+    // Parent wait/spawn/activity snapshots carry no child turn identity.
+    // They may enrich labels but cannot settle or supply a scoped reply.
+    const unscoped = prior?.childTurnId !== undefined && !incoming.childTurnId;
     const settled = prior && prior.status !== "unknown" && prior.status !== "working";
     const evidence = {
       ...prior,
       ...incoming,
-      status: prior && (incoming.status === "unknown" || settled)
+      status: prior && !childTurnStarted && (incoming.status === "unknown" || settled || unscoped)
         ? prior.status : incoming.status,
       reportedModel: incoming.reportedModel ?? prior?.reportedModel ?? null,
     };
     const replyIds = child?.replyIds ?? [];
-    const reply = reportedReply && !replyIds.includes(reportedReply.id) ? reportedReply : undefined;
-    if (!reply && prior && evidence.status === prior.status && evidence.reportedModel === prior.reportedModel &&
+    const reply = !unscoped && reportedReply && !replyIds.includes(reportedReply.id) ? reportedReply : undefined;
+    if (!reply && prior && evidence.childTurnId === prior.childTurnId &&
+        evidence.reportedAgentNickname === prior.reportedAgentNickname &&
+        evidence.reportedAgentRole === prior.reportedAgentRole &&
+        evidence.status === prior.status && evidence.reportedModel === prior.reportedModel &&
         evidence.title === prior.title && evidence.reportedAgentPath === prior.reportedAgentPath &&
         evidence.reportedReasoningEffort === prior.reportedReasoningEffort) return;
-    await emit(reply ? { ...evidence, reportedReply: reply } : evidence);
-    children.set(providerChildId, { evidence, replyIds: reply ? [...replyIds.slice(-15), reply.id] : replyIds });
+    await emit({ ...evidence, ...(childTurnStarted ? { childTurnStarted } : {}),
+      ...(reply ? { reportedReply: reply } : {}) });
+    children.set(providerChildId, { evidence, seenTurns: child?.seenTurns ?? new Set(),
+      replyIds: reply ? [...replyIds.slice(-15), reply.id] : replyIds });
   }
 
   return {
+    observeLabels(id: string, labels: Pick<ObservedDelegation, "reportedAgentNickname" | "reportedAgentRole">) {
+      return updateChild(id, labels);
+    },
+    async observeStart(raw: unknown, parentId: string) {
+      const start = childStart.safeParse(raw);
+      if (!start.success || start.data.threadId === parentId) return;
+      await updateChild(start.data.threadId, {
+        childTurnId: start.data.turn.id, childTurnStarted: true, status: "working",
+      });
+    },
     async observeChild(id: string, method: string, raw: unknown,
       status?: "completed" | "interrupted" | "failed") {
-      if (status) return updateChild(id, { status });
+      if (status) {
+        const terminal = childTerminal.safeParse(raw);
+        if (terminal.success) await updateChild(id, { childTurnId: terminal.data.turn.id, status });
+        return;
+      }
       if (method !== "item/completed") return;
       const message = childMessage.safeParse(raw);
       if (!message.success) return;
       const item = message.data.item;
       await updateChild(id, {
+        childTurnId: message.data.turnId,
         reportedReply: {
           id: item.id,
           text: item.text.slice(0, 16_384).replace(/[\uD800-\uDBFF]$/u, ""),
@@ -78,8 +129,8 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
     async identify(event: ObservedDelegation) {
       const id = event.providerChildId;
       if (!children.has(id) && children.size >= 4096) return;
-      await record(event);
       const early = pending.get(id);
+      await record(early?.some(update => update.childTurnId) ? { ...event, status: "unknown" } : event);
       pending.delete(id);
       if (early) for (const update of early) await updateChild(id, update);
       const result = deferred.get(id);
