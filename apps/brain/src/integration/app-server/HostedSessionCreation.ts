@@ -1,4 +1,4 @@
-import { type HostedSessionCreateRequest } from "@repo/platform-protocol";
+import { HostedWriterSchema, type HostedSessionCreateRequest } from "@repo/platform-protocol";
 import type { SessionRecord } from "@repo/persistence";
 import type { Env } from "../../types/ai";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
@@ -27,6 +27,7 @@ async function ensureTranscriptSession(
   return await withTranscriptRepository(env, (repository) =>
     repository.ensureSession({
       sessionId: body.sessionId,
+      ...(body.writer ? { writer: HostedWriterSchema.parse(body.writer) } : {}),
       userId,
       workspaceId: body.workspaceId ?? null,
       title: body.title ?? "Untitled task",
