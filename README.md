@@ -100,7 +100,7 @@ Send **use more cloud agents** in a local chat to review two assignments. The se
 
 In a local Desktop chat linked to one Cloud project, select a local CLI model or use Native in Build mode. For example, select **Codex** and a model available to your signed-in CLI. Desktop runs the local assignment and any parent work in read-only mode using that CLI’s file-based sign-in. You don’t need to enter a LegionCode Native provider key for Codex. Only the Cloud assignment goes to LegionCode Cloud, which uses its own hosted model and GitHub access.
 
-Send the following three lines to finish the original turn after launch confirmation. Add a fourth line such as `Parent: Identify the package manager.` to give the original chat its own work. The parent can finish while a longer task is still running. Use the chat list above the composer to open or stop an individual task. If Cloud reports a GitHub access problem, open **Settings → Git & worktrees → Choose repository → Manage GitHub access**. Check which chats started before sending again.
+Send the following three lines to finish the original turn after launch confirmation. Add a fourth line such as `Parent: Identify the package manager.` to give the original chat its own work. The parent can finish while a longer task is still running. Open a task from the chat list above the composer. To stop just that task, hover over its row or focus it with the keyboard, then select **Stop** and confirm **Stop?** within 3.5 seconds. If Cloud reports a GitHub access problem, open **Settings → Git & worktrees → Choose repository → Manage GitHub access**. Check which chats started before sending again.
 
 ```text
 Start one local chat and one Cloud chat.

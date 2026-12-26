@@ -18,7 +18,7 @@ export interface SpawnedChat {
   harness?: ActivityContext["harness"];
   phase: string;
   open: () => void;
-  stop?: () => Promise<void>;
+  stop?: { runId: string; interrupt: () => Promise<void> };
 }
 
 export function ChatPopup({ phases, children }: { phases: string[]; children: ReactNode }) {
@@ -111,7 +111,7 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
   const location = cloud ? "Cloud" : "Local";
   const label = chat.harness === "native" ? "Native" : chat.harness ? activityHarnessName(chat.harness) : location;
   const finished = phase === "Completed" || phase === "Stopped" || phase === "Failed";
-  const canStop = chat.stop && !finished && phase !== "Stopping";
+  const stop = !finished && phase !== "Stopping" ? chat.stop : undefined;
   useEffect(() => {
     if (finished) setFailed(false);
   }, [finished]);
@@ -126,22 +126,49 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
         <span className="sr-only">{phase}</span>
       </button>
       <div className="relative flex min-w-14 items-center justify-end px-1 text-xs text-zinc-400">
-        <span aria-hidden className={"inline-flex items-center gap-1.5 " + (canStop ?
+        <span aria-hidden className={"inline-flex items-center gap-1.5 " + (stop ?
           "group-hover/chat:invisible group-focus-within/chat:invisible [@media(hover:none)]:invisible" : "")} title={phase}>
           {alert ? <CircleAlert size={14} className="text-amber-300" /> :
             working ? <><LoaderCircle size={14} className="motion-safe:animate-spin" />{popup?.shown && <ChatAge createdAt={chat.createdAt} />}</> :
             phase === "Completed" ? <Check size={14} /> : phase === "Paused" ? <Pause size={14} /> :
             phase}
         </span>
-        {canStop && <button type="button" aria-label={"Stop " + chat.title}
-          className="pointer-events-none absolute right-0 inline-flex h-7 min-w-12 cursor-pointer items-center justify-center rounded-md bg-white/10 px-2 text-[13px] font-medium text-zinc-100 opacity-0 hover:bg-white/20 focus-visible:outline-2 group-hover/chat:pointer-events-auto group-hover/chat:opacity-100 group-focus-within/chat:pointer-events-auto group-focus-within/chat:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"
-          onClick={async () => {
+        {popup?.shown && stop && <StopChat key={stop.runId} title={chat.title}
+          onConfirm={async () => {
             setStopping(true);
             setFailed(false);
-            try { await chat.stop?.(); } catch { setFailed(true); } finally { setStopping(false); }
-          }}>Stop</button>}
+            try { await stop.interrupt(); } catch { setFailed(true); } finally { setStopping(false); }
+          }} />}
       </div>
     </div>
     {failed && !finished && <p role="alert" className="px-2 py-1 text-xs text-amber-200">Stop unconfirmed. Open the chat to check its status.</p>}
   </>;
+}
+
+const STOP_CONFIRM_MS = 3500;
+
+// Mounted only for the visible popup and keyed to the specific run.
+function StopChat({ title, onConfirm }: { title: string; onConfirm: () => Promise<void> }) {
+  const [deadline, setDeadline] = useState(0);
+  useEffect(() => {
+    if (!deadline) return;
+    const timer = setTimeout(() => setDeadline(0), Math.max(0, deadline - performance.now()));
+    return () => clearTimeout(timer);
+  }, [deadline]);
+  return <button type="button" aria-label={(deadline ? "Confirm stop " : "Stop ") + title}
+    className={"absolute right-0 inline-flex h-7 min-w-12 cursor-pointer items-center justify-center rounded-md px-2 text-[13px] font-medium focus-visible:outline-2 " +
+      (deadline ? "bg-red-400/20 text-red-400 hover:bg-red-400/30" :
+        "pointer-events-none bg-white/10 text-zinc-100 opacity-0 hover:bg-white/20 group-hover/chat:pointer-events-auto group-hover/chat:opacity-100 group-focus-within/chat:pointer-events-auto group-focus-within/chat:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100")}
+    onBlur={() => setDeadline(0)}
+    onKeyDown={event => { if (event.repeat) event.preventDefault(); }}
+    onClick={event => {
+      event.currentTarget.focus({ preventScroll: true });
+      const now = performance.now();
+      if (now >= deadline) {
+        setDeadline(now + STOP_CONFIRM_MS);
+        return;
+      }
+      setDeadline(0);
+      void onConfirm();
+    }}>{deadline ? "Stop?" : "Stop"}</button>;
 }

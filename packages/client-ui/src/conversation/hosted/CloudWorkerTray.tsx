@@ -42,9 +42,12 @@ function WorkerCard({ host, session, report }: {
   return <ChatRow cloud chat={{
     id: session.id, title: workerTitle(session), phase: display, harness: session.activityContext?.harness,
     createdAt: session.createdAt, open: () => host.open(session.id),
-    stop: stop ? async () => {
-      try { await stop(); }
-      finally { evidence.refresh(); void host.refresh(session.id).catch(() => undefined); }
+    stop: stop && session.activeRunId ? {
+      runId: session.activeRunId,
+      interrupt: async () => {
+        try { await stop(); }
+        finally { evidence.refresh(); void host.refresh(session.id).catch(() => undefined); }
+      },
     } : undefined,
   }} />;
 }
