@@ -1,14 +1,14 @@
-import { hasProtectedStorage } from "./protected-storage";
+import { profileFile, readDeviceProfile, stored } from "./device-profile";
+import { openPrivate, sealPrivate } from "./protected-storage";
 import { profileDirectory } from "./account-profile";
 import { discoveryArguments, prepareShadowHome } from "./codex-profile-options";
 import { DatabaseSync } from "node:sqlite";
 import { readCodexCatalog } from "./local-codex-catalog";
-import { app, dialog, safeStorage, shell } from "electron";
+import { app, dialog, shell } from "electron";
 import { execFile } from "node:child_process";
 import {
   accessSync,
   constants,
-  readFileSync,
   realpathSync,
   renameSync,
   statSync,
@@ -24,7 +24,6 @@ import {
   IntegrationId,
   CatalogResult,
   LocalProfilePreferences,
-  defaultPreferences,
   discoveryVariablePattern,
   type CatalogKind,
   type ProfileCommand,
@@ -39,51 +38,27 @@ import { sameRuntimeCredentialReference } from "./runtime-credentials";
 import { withVerifiedCodex } from "./local-codex-sign-in";
 
 const run = promisify(execFile);
-const stored = z.object({
-  grant: z.string().optional(),
-  prefs: LocalProfilePreferences,
-  variables: z.record(z.string(), z.string()),
-  password: z.string(),
-});
 const home = () => app.getPath("home");
 const directory = () => profileDirectory();
-const file = (kind: CatalogKind) =>
-  join(directory(), `provider-profile-${kind}.json`);
 const expand = (path: string) =>
   path.startsWith("~/") ? join(home(), path.slice(2)) : path;
 const displayPath = (path: string) =>
   path.startsWith(home() + sep) ? "~" + path.slice(home().length) : path;
 
-function read(kind: CatalogKind): z.infer<typeof stored> {
-  try {
-    return stored.parse(JSON.parse(readFileSync(file(kind), "utf8")));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-      throw new Error("Could not read provider settings.");
-    return {
-      prefs: {
-        ...defaultPreferences,
-        label: agentNames[kind],
-      },
-      variables: {},
-      password: "",
-    };
-  }
-}
+const read = (kind: CatalogKind) => readDeviceProfile(directory(), kind);
 
 function persist(kind: CatalogKind, data: z.infer<typeof stored>) {
-  const target = file(kind);
-  writeFileSync(target + ".tmp", JSON.stringify(data), { mode: 0o600 });
-  renameSync(target + ".tmp", target);
+  const target = profileFile(directory(), kind);
+  const temporary = target + "." + crypto.randomUUID();
+  writeFileSync(temporary, JSON.stringify(data), { mode: 0o600, flag: "wx" });
+  renameSync(temporary, target);
 }
 
 function encrypt(value: string) {
-  if (!hasProtectedStorage())
-    throw new Error("The system credential store is unavailable.");
-  return safeStorage.encryptString(value).toString("base64");
+  return sealPrivate(directory(), "agent", value).toString("base64");
 }
 function decrypt(value: string) {
-  return safeStorage.decryptString(Buffer.from(value, "base64"));
+  return openPrivate(directory(), "agent", Buffer.from(value, "base64"));
 }
 
 function readGrant(data: z.infer<typeof stored>) {

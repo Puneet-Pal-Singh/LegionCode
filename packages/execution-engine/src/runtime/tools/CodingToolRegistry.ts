@@ -912,7 +912,7 @@ export const CODING_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
     id: "read_file",
     title: "Read File",
     description:
-      "Read a capped, line-numbered text window from a workspace file. If truncated, call read_file again with the reported nextOffset and any nextByteColumn as byteColumn, or use grep/glob to narrow.",
+      "Read a capped, line-numbered text window from a workspace file. List unfamiliar directories first. Repository skills use .agents/skills/<name>/SKILL.md. If truncated, call read_file again with the reported nextOffset and any nextByteColumn as byteColumn, or use grep/glob to narrow.",
     inputSchema: READ_FILE_TOOL_INPUT_SCHEMA,
     permission: WORKSPACE_READ_PERMISSION,
     sandboxClass: "read",

@@ -1,7 +1,6 @@
 import { Pencil } from "lucide-react";
 import { useCallback } from "react";
 import { HookAuditAction } from "./HookStats.js";
-import { StoredOutput } from "../StoredOutput.js";
 import { cn } from "../../classnames.js";
 import type { HookInvocationAuditEvent } from "@legioncode/sdk";
 import type { ChatMessageMetadata } from "./types.js";
@@ -72,7 +71,6 @@ function MessageActionRow({
       )}
     >
       {!isUser && canCopy && <CopyButton onCopy={handleCopy} />}
-      {!isUser && canCopy && <StoredOutput name="Reply.md" kind="export" content={content} automatic={false} />}
       {!isUser && hookAudits.length > 0 ? (
         <HookAuditAction audits={hookAudits} />
       ) : null}

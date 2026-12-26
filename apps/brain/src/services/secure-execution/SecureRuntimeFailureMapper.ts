@@ -86,7 +86,8 @@ function mapSecureStatus(
       const bash = context.plugin === "bash" && context.action === "run";
       const filesystem = context.plugin === "filesystem";
       if (error?.code === "TOOL_FILE_NOT_FOUND" && filesystem &&
-          (context.action === "read_file" || context.action === "list_files")) {
+          (context.action === "read_file" || context.action === "list_files" ||
+           context.action === "glob" || context.action === "grep")) {
         return { code: "file_not_found" };
       }
       if (error?.code === "TOOL_COMMAND_EXITED" && bash) {

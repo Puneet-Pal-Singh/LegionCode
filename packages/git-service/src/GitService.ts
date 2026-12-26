@@ -1,3 +1,4 @@
+import { readStagedSelection } from "./staged-selection.js";
 import { LocalWorkspaceGrantSchema, RunIdSchema } from "@repo/platform-protocol";
 
 import { listReviewRefs, readBranchReviewFiles, resolveReviewBase } from "./branch-review.js";
@@ -72,7 +73,9 @@ import {
 } from "./validation.js";
 
 const GIT_DIFF_ARGS = [
+  "--literal-pathspecs",
   "diff",
+  "--no-textconv",
   "--no-ext-diff",
   "--find-renames",
 ] as const;
@@ -366,6 +369,10 @@ export class DefaultGitService {
     return await this.mutateExplicitPaths(input, "reset", "HEAD");
   }
 
+  readStagedSelection(input: GitStageInput): Promise<string> {
+    return readStagedSelection(this.executor, input);
+  }
+
   async commit(input: GitCommitInput): Promise<GitCommitResult> {
     const runId = RunIdSchema.parse(input.workspace.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
@@ -381,12 +388,18 @@ export class DefaultGitService {
       }
       expectedBranchRef = `refs/heads/${validateBranchNamePolicy(input.expectedBranchRef.slice(11))}`;
     }
-    if (input.expectedTerminalTreeId !== undefined && this.executor.supportsArtifactIndexGuard !== true) {
-      throw new GitServiceError("git_process_containment_unavailable", "Immutable artifact commits require a proven pre-HEAD index guard");
+    if (this.executor.supportsArtifactIndexGuard !== true) {
+      throw new GitServiceError("git_process_containment_unavailable", "Selected commits require a proven pre-HEAD index guard");
     }
     if (this.executor.supportsIndexTransactions !== true) {
       throw new GitServiceError("git_process_containment_unavailable", "Git executor does not advertise contained atomic index transactions");
     }
+    if (input.expectedTerminalTreeId !== undefined && input.expectedStagedDiff !== undefined) {
+      throw new GitServiceError("invalid_git_input", "Choose one commit content source");
+    }
+    const expectedStagedDiff = input.expectedTerminalTreeId === undefined
+      ? input.expectedStagedDiff ?? await this.readStagedSelection(input)
+      : undefined;
     const args = [
       "-c", `user.name=${input.author.name}`,
       "-c", `user.email=${input.author.email}`,
@@ -399,6 +412,7 @@ export class DefaultGitService {
       args,
       indexTransaction: {
         paths,
+        ...(expectedStagedDiff !== undefined ? { expectedStagedDiff } : {}),
         ...(input.expectedTerminalTreeId !== undefined ? { expectedTerminalTreeId: validateGitObjectId(input.expectedTerminalTreeId) } : {}),
         ...(input.expectedBaselineTreeId !== undefined ? { expectedBaselineTreeId: validateGitObjectId(input.expectedBaselineTreeId) } : {}),
         ...(input.expectedHeadSha !== undefined ? { expectedHeadSha: validateGitObjectId(input.expectedHeadSha) } : {}),
@@ -413,6 +427,9 @@ export class DefaultGitService {
       throw new GitServiceError("git_process_containment_unavailable", result.stderr);
     }
     if (result.artifactConflict) {
+      if (input.expectedTerminalTreeId === undefined) {
+        throw new GitServiceError("git_artifact_conflict", "Review the staged diff for every selected file before committing. Staging or repository state may have changed.");
+      }
       throw new GitServiceError("git_artifact_conflict", "Selected files no longer match the immutable artifact or its baseline");
     }
     if (result.exitCode !== 0) {
@@ -561,8 +578,8 @@ export class DefaultGitService {
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths = validateExplicitRepoPaths(input.paths);
     const args = revision
-      ? [command, revision, "--", ...paths]
-      : [command, "--", ...paths];
+      ? ["--literal-pathspecs", command, revision, "--", ...paths]
+      : ["--literal-pathspecs", command, "--", ...paths];
     const result = await this.executor.execute({
       runId,
       cwd: workspaceRoot,

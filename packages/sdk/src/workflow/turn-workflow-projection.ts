@@ -1,3 +1,4 @@
+import { endDelegations, observeDelegation, type WorkflowDelegation } from "./delegations.js";
 import { githubMcpTarget, pullRequestTitle } from "./integration-output.js";
 import { executablePresentation, gitCommandLabel } from "./command-presentation.js";
 import { editExcerpt } from "./edit-excerpt.js";
@@ -164,6 +165,7 @@ export interface WorkflowTerminal {
 }
 
 export interface TurnWorkflowProjection {
+  readonly delegations?: readonly WorkflowDelegation[];
   readonly turnId: TurnId;
   readonly revisionOfTurnId?: TurnId | null;
   readonly continuationOfTurnId?: TurnId | null;
@@ -348,6 +350,14 @@ function applyKnownEvent(
         resumeUnavailableReason: reason ?? "snapshot_unavailable",
       };
     }
+    case "delegation.observed":
+      return projection.terminal ? projection : {
+        ...projection, delegations: observeDelegation(projection.delegations, event),
+      };
+    case "run_attempt.succeeded":
+    case "run_attempt.interrupted":
+    case "run_attempt.failed":
+      return { ...projection, delegations: endDelegations(projection.delegations, event, true) };
     case "run_attempt.started":
       return {
         ...projection,
@@ -690,6 +700,7 @@ function settleTurn(
   return {
     ...projection,
     items: settledItems,
+    delegations: endDelegations(projection.delegations, event),
     pendingApproval: null,
     terminal: {
       state,
@@ -1027,7 +1038,10 @@ function earlierTimestamp(current: string | null, candidate: string): string {
   return Date.parse(candidate) < Date.parse(current) ? candidate : current;
 }
 
-export function workflowPhaseLabel(phase: WorkflowPhase): string {
+export function workflowPhaseLabel(
+  phase: WorkflowPhase,
+  items: readonly WorkflowItem[] = [],
+): string {
   switch (phase) {
     case "starting":
       return "Starting";
@@ -1035,8 +1049,12 @@ export function workflowPhaseLabel(phase: WorkflowPhase): string {
       return "Working";
     case "waiting_for_approval":
       return "Waiting for approval";
-    case "waiting_for_user_input":
-      return "Waiting for your input";
+    case "waiting_for_user_input": {
+      const pending = items.filter(item => item.request?.state === "pending");
+      return pending.length && pending.every(item => item.request?.form?.chatExchange)
+        ? "Waiting for chat"
+        : "Waiting for your input";
+    }
     case "completed":
       return "Completed";
     case "failed":

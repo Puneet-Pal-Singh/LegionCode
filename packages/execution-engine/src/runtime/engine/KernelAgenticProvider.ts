@@ -1,4 +1,7 @@
-import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
+import { nativeAgentTool, parseAgentTasks } from "../tools/NativeAgentTool.js";
+import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
+import { chatAccess, chatForm } from "../tools/ChatExchange.js";
+import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
   toPublicProtocolError,
@@ -151,6 +154,7 @@ export class KernelAgenticProvider implements ProviderPort {
   >();
   private consumedToolResults = 0;
   private stepsExecuted = 0;
+  private delegated = false;
   // A smaller-context retry re-enters generateNext for the same model step.
   private recoveryAttempt = 0;
   private readonly execution: ExecutionBudgetTracker;
@@ -162,10 +166,12 @@ export class KernelAgenticProvider implements ProviderPort {
   private stopReason: StopReason = "llm_stop";
   private readonly toolLifecycle: AgenticLoopToolLifecycleEvent[] = [];
   private readonly transcript = new RuntimeKernelProviderTranscript();
+  private readonly chat: ReturnType<typeof chatAccess>;
   private readonly requiresMutation: boolean;
 
   constructor(
     private readonly options: {
+      localChildren?: boolean;
       runId: string;
       conversationId: string;
       agentType: string;
@@ -187,10 +193,11 @@ export class KernelAgenticProvider implements ProviderPort {
       messages: CoreMessage[];
       /** Host-derived capability facts, never model or repository input. */
       workspaceReadiness?: string;
+      skillContext?: string;
       tools: Record<string, CoreTool>;
       llmGateway: Pick<ILLMGateway, "generateText">;
       budget?: Pick<IBudgetManager, "isOverBudget"> &
-        Partial<Pick<IBudgetManager, "isOverSessionBudget">>;
+        Partial<Pick<IBudgetManager, "isOverSessionBudget" | "checkBudget" | "checkSessionBudget">>;
       legacyObserver?: Pick<
         RunEventRecorder,
         "recordRunProgress" | "recordMessageEmitted" | "recordToolRequested"
@@ -224,6 +231,7 @@ export class KernelAgenticProvider implements ProviderPort {
     this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
+    this.chat = chatAccess(taskContext.activeTask, options.input.mode === "build", options.localChildren);
     this.requiresMutation = false;
   }
 
@@ -282,11 +290,27 @@ export class KernelAgenticProvider implements ProviderPort {
     );
   }
 
+  chatRequest(name: string, args: unknown) {
+    if (this.options.maxToolCalls === 0) return;
+    return chatForm(this.chat, name, args);
+  }
+
+  private get launchOnly() {
+    return !!this.chat.tools.start_child_chats && !this.chat.tools.wait_for_chat;
+  }
+
   get requestTools(): Readonly<Record<string, CoreTool>> {
     if (this.options.maxToolCalls === 0) return {};
+    // A dispatch-only parent has no workspace assignment. Once launch has
+    // been attempted (including uncertain delivery), only synthesis remains.
+    if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
+      ...this.chat.tools,
+      ...(!this.chat.tools.start_child_chats && this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
+      ...(!this.chat.tools.start_child_chats && !this.delegated && this.execution.canRequestModel(this.stepsExecuted + 2)
+        ? { spawn_agents: nativeAgentTool } : {}),
     };
     // Keep equivalent selections byte-stable across discovery order changes.
     return Object.fromEntries(Object.keys(tools).sort().map(key => [key, tools[key]!]));
@@ -297,6 +321,10 @@ export class KernelAgenticProvider implements ProviderPort {
     prompt: string,
     repositoryContext = this.options.input.repositoryContext,
   ): string {
+    if (this.launchOnly && this.lastToolArgsByName.has("start_child_chats")) {
+      return buildAgenticLoopSystemPrompt({ finalSynthesisOnly: true, tools: {} }) +
+        "\nReport confirmed and unconfirmed launches briefly. The app attaches chat links automatically.";
+    }
     const workspace = buildAgenticLoopWorkspaceContext({
       repositoryContext,
       prompt,
@@ -341,6 +369,90 @@ export class KernelAgenticProvider implements ProviderPort {
       (await budget?.isOverSessionBudget?.(conversationId))
     ) {
       this.stopAtLimit("cost_limit_exceeded");
+    }
+  }
+
+  private modelRoute() {
+    const { input } = this.options;
+    return {
+      model: input.modelId,
+      providerId: input.providerId,
+      runtimeModelId: input.runtimeModelId,
+      providerTransport: input.providerTransport,
+      providerEndpoint: input.providerEndpoint,
+      requestReasoningSummary: this.outputBudget.requestReasoningSummary,
+      reasoningEffort: parseReasoningEffort(input.metadata?.reasoningEffort),
+    };
+  }
+
+  async spawnAgents(
+    input: ProviderCallInput,
+    call: ToolCallItemContent,
+    observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
+  ): Promise<ToolResult["output"]> {
+    if (!this.options.maxToolCalls || this.delegated || call.toolName !== "spawn_agents") {
+      throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
+    }
+    const tasks = parseAgentTasks(call.input);
+    this.delegated = true;
+    // Reserve all child steps atomically and leave a response for parent synthesis.
+    if (!this.execution.canRequestModel(this.stepsExecuted + tasks.length)) {
+      return { error: "Insufficient model steps for this batch. Synthesize without delegation." };
+    }
+    const { runId, conversationId, agentType, isRunCancelled, llmGateway } = this.options;
+    await this.checkCost();
+    const { budget } = this.options;
+    const context = { runId, sessionId: conversationId, turnId: input.turn.id, agentType, phase: "task" as const };
+    if (budget?.checkBudget || budget?.checkSessionBudget) {
+      const tools = this.requestTools;
+      const estimate = estimateAgentBatch(tasks, {
+        ...this.modelRoute(),
+        context,
+        model: this.options.input.modelId ?? input.run.modelId,
+        providerId: this.options.input.providerId ?? input.run.providerId,
+        system: this.requestSystem(tools, input.context.instructions),
+        messages: buildProviderContextMessages({
+          messages: this.messages,
+          compactedContext: readContextString(input.context.metadata, "compactedContext"),
+          activeTaskStartIndex: this.activeTaskStartIndex,
+        }),
+        tools,
+        maxOutputTokens: this.outputBudget.maxOutputTokens,
+      });
+      if ((await budget.checkBudget?.(runId, estimate))?.allowed === false ||
+          (await budget.checkSessionBudget?.(conversationId, estimate))?.allowed === false) {
+        return { error: "Insufficient budget for this batch. Synthesize without delegation." };
+      }
+    }
+    await assertNativeRunNotCancelled(isRunCancelled);
+    assertSignalNotAborted(input.signal);
+    this.stepsExecuted += tasks.length;
+    this.recordToolStarted(call);
+    try {
+      const reports = await runNativeAgentBatch({
+        tasks,
+        attempt: input.runAttemptId,
+        callId: call.toolCallId,
+        gateway: llmGateway,
+        route: {
+          ...this.modelRoute(),
+          context,
+        },
+        maxOutputTokens: this.outputBudget.maxOutputTokens,
+        signal: input.signal,
+        isRunCancelled,
+        observe,
+        account: usage => this.accountIntermediateUsage(input, usage),
+      });
+      this.recordToolCompleted(call, {
+        taskId: call.toolCallId, status: "DONE", completedAt: new Date(),
+      });
+      return { reports };
+    } catch (error) {
+      this.recordToolFailed(call, "Native delegation stopped.", true);
+      if (error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError)
+        this.stopAtLimit("cost_limit_exceeded");
+      throw error;
     }
   }
 
@@ -394,6 +506,11 @@ export class KernelAgenticProvider implements ProviderPort {
         this.recoveryAttempt,
       );
 
+      // Keep skill references out of history, compaction and isolated child calls.
+      const skills = this.options.skillContext;
+      if (skills) messages.unshift({ role: "user", content: skills });
+
+      const tools = finalRecovery ? {} : this.requestTools;
       if (finalRecovery) {
         const recovered = await this.requestWithProviderRecovery(
           input,
@@ -406,6 +523,7 @@ export class KernelAgenticProvider implements ProviderPort {
                 maxOutputTokens: this.outputBudget.maxOutputTokens,
                 onVisibleDelta,
                 messages,
+                skillPrefix: skills ? true : undefined,
                 system: buildAgenticLoopSystemPrompt({
                   finalSynthesisOnly: true,
                   tools: {},
@@ -428,7 +546,6 @@ export class KernelAgenticProvider implements ProviderPort {
         responseParts = response.parts ?? [];
         toolCalls = response.toolCalls ?? [];
       } else {
-        const tools = this.requestTools;
         const response = await this.requestWithProviderRecovery(
           input,
           context,
@@ -438,21 +555,15 @@ export class KernelAgenticProvider implements ProviderPort {
               maxOutputTokens: this.outputBudget.maxOutputTokens,
               onVisibleDelta,
               messages,
+              skillPrefix: skills ? true : undefined,
               system: this.requestSystem(
                 tools,
                 providerContext.instructions,
                 readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
               ),
               tools: Object.keys(tools).length ? tools : undefined,
-              model: this.options.input.modelId,
-              providerId: this.options.input.providerId,
-              runtimeModelId: this.options.input.runtimeModelId,
-              providerTransport: this.options.input.providerTransport,
-              providerEndpoint: this.options.input.providerEndpoint,
+              ...this.modelRoute(),
               temperature: 0.2,
-              reasoningEffort: parseReasoningEffort(
-                this.options.input.metadata?.reasoningEffort,
-              ),
               signal: input.signal,
             });
           },
@@ -462,6 +573,19 @@ export class KernelAgenticProvider implements ProviderPort {
         responseReasoningSummary = response.reasoningSummary;
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
         responseParts = response.parts ?? [];
+      }
+      const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
+      const invalidLaunch = this.launchOnly && (toolCalls.length > 1 ||
+        toolCalls.some(call => call.toolName !== "start_child_chats" || !tools.start_child_chats));
+      if (invalidLaunch || batches.length > 1 || (batches.length && !tools.spawn_agents)) {
+        // No provider step will carry this response. Charge it outside request
+        // recovery before cancellation or validation can end the run.
+        await this.accountIntermediateUsage(input, responseUsage);
+        await assertNativeRunNotCancelled(this.options.isRunCancelled);
+        assertSignalNotAborted(input.signal);
+        throw new RuntimeKernelError("invalid_tool_input", invalidLaunch
+          ? "Only one launch is permitted for this request."
+          : "Only one available delegation batch is permitted.");
       }
       // A request promise can reject during credential resolution, before dispatch.
       // Publish once, outside provider recovery, only after a successful response.
@@ -829,7 +953,11 @@ export class KernelAgenticProvider implements ProviderPort {
       kind: "tool_call",
       ...(toolCall.toolName === "request_user_input" && this.options.maxToolCalls > 0
         ? { userInput: parseNativeQuestions(toolCall.args) }
-        : {}),
+        : toolCall.toolName === "propose_cloud_work" && this.options.input.mode === "build" && this.options.maxToolCalls > 0
+          ? { userInput: parseCloudProposal(toolCall.args) }
+          : Object.hasOwn(this.chat.tools, toolCall.toolName)
+            ? { userInput: this.chatRequest(toolCall.toolName, toolCall.args) }
+            : {}),
       itemId: ItemIdSchema.parse(toProtocolId("itm", toolCall.id)),
       content: ToolCallItemContentSchema.parse({
         toolCallId: protocolToolCallId,
@@ -841,6 +969,11 @@ export class KernelAgenticProvider implements ProviderPort {
       ...(reasoning ? { reasoning } : {}),
       ...(usage ? { usage } : {}),
     };
+  }
+
+  private async accountIntermediateUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): Promise<void> {
+    const snapshot = this.recordUsage(input, usage);
+    await input.onIntermediateUsage?.(snapshot);
   }
 
   recordUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): UsageCostSnapshot {

@@ -466,11 +466,13 @@ async function dispatch(
     }
     case "session/list": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
-      return composition.sessionMetadataService.list(request.params);
+      const result = await composition.sessionMetadataService.list(request.params);
+      return request.params.includeDispatch ? result : { ...result, sessions: result.sessions.map(withoutDispatch) };
     }
     case "session/archived": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
-      return composition.sessionMetadataService.listArchived();
+      const result = await composition.sessionMetadataService.listArchived();
+      return request.params.includeDispatch ? result : { ...result, sessions: result.sessions.map(withoutDispatch) };
     }
     case "session/readReceipt": {
       if (!composition.sessionMetadataService) throw new Error("unsupported");
@@ -1102,4 +1104,11 @@ function isLoopbackOrigin(value: string | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+// Installed Desktop builds validate each session strictly. Only clients that
+// understand worker links can accept dispatch metadata in a session list.
+function withoutDispatch(session: HostedSession): HostedSession {
+  const { dispatch: _dispatch, ...compatible } = session;
+  return compatible;
 }

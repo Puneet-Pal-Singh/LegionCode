@@ -57,8 +57,11 @@ export class DesktopHostedAppServer {
     try {
       return await this.account.run(input.scope, async (session) => {
         controller?.signal.throwIfAborted();
+        // Foreground polling waits for the previous read before scheduling another.
+        const listing = request.method === "session/list" || request.method === "workspace/list";
         const transport = createAppServerHttpTransport({
-          baseUrl: BRAIN, credentials: "include", timeoutMs: request.method === "harness/generate" ? 300_000 : null,
+          baseUrl: BRAIN, credentials: "include",
+          timeoutMs: listing ? 30_000 : request.method === "harness/generate" ? 300_000 : null,
           signal: controller?.signal,
           acceptThreadInputConflict: true,
           requestHeaders: (envelope) => ({

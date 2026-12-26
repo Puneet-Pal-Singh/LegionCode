@@ -1,4 +1,5 @@
-import { decryptToken, GitHubAPIClient } from "@legioncode/github-bridge";
+import { AppServerOperationError } from "@legioncode/app-server/server";
+import { GitHubAPIError } from "@legioncode/github-bridge";
 import {
   WorkspaceSnapshotSchema,
   createWorkspaceSnapshotId,
@@ -7,7 +8,7 @@ import {
   type WorkspaceSnapshot,
 } from "@repo/platform-protocol";
 import { DomainError } from "../../domain/errors";
-import { getUserSessionByUserId } from "../../services/AuthService";
+import { withCloudGitHubAccess } from "../../services/workspaces/CloudFilesystem";
 import type { Env } from "../../types/ai";
 
 export interface AuthorizedRepositorySelection {
@@ -22,6 +23,7 @@ export interface WorkspaceSnapshotCaptureInput {
   readonly workspaceId: string;
   readonly repository: AuthorizedRepositorySelection;
   readonly correlationId: string;
+  readonly pin?: { repositoryId?: string; commit?: string; tree?: string; branch?: string };
 }
 
 export interface WorkspaceSnapshotCapturePort {
@@ -40,51 +42,25 @@ export class AuthorizedWorkspaceSnapshotCaptureService implements WorkspaceSnaps
     input: WorkspaceSnapshotCaptureInput,
   ): Promise<WorkspaceSnapshot> {
     assertGitHubRepositorySelection(input.repository, input.correlationId);
-    const session = await getUserSessionByUserId(this.env, input.userId);
-    if (!session?.encryptedToken) {
-      throw new DomainError(
-        "TASK_SNAPSHOT_AUTH_REQUIRED",
-        "Reconnect GitHub before starting an isolated cloud task.",
-        401,
-        false,
-        input.correlationId,
-      );
-    }
-
-    let client: GitHubAPIClient;
+    const { owner, repo } = input.repository;
+    const pin = input.pin;
     try {
-      const token = await decryptToken(
-        session.encryptedToken,
-        this.env.GITHUB_TOKEN_ENCRYPTION_KEY,
-      );
-      client = new GitHubAPIClient(token);
-    } catch {
-      throw new DomainError(
-        "TASK_SNAPSHOT_AUTH_INVALID",
-        "GitHub authorization could not be used to capture this task workspace. Reconnect GitHub and retry.",
-        401,
-        false,
-        input.correlationId,
-      );
-    }
-
-    try {
-      const repository = await client.getRepository(
-        input.repository.owner,
-        input.repository.repo,
-      );
-      const requestedRef =
-        input.repository.branch?.trim() || repository.default_branch;
-      const commitId = await client.getBranchSha(
-        repository.owner.login,
-        repository.name,
-        requestedRef,
-      );
-      const commit = await client.getCommit(
-        repository.owner.login,
-        repository.name,
-        commitId,
-      );
+      const { repository, requestedRef, commit } = await withCloudGitHubAccess(this.env, input.userId, async client => {
+        const repository = await client.getRepository(owner, repo);
+        if ((pin?.repositoryId && String(repository.id) !== pin.repositoryId) ||
+            repository.full_name.toLowerCase() !== `${owner}/${repo}`.toLowerCase())
+          throw new DomainError("CLOUD_REPOSITORY_ACCESS_DENIED", "The repository identity changed. Select it again.",
+            409, false, input.correlationId);
+        const requestedRef = pin?.branch || input.repository.branch?.trim() || repository.default_branch;
+        // The head may have advanced since admission. Resolve that exact commit
+        // through the current user's grant and reject a mismatched tree.
+        const commitId = pin?.commit || await client.getBranchSha(owner, repo, requestedRef);
+        const commit = await client.getCommit(owner, repo, commitId);
+        if (commit.sha !== commitId || (pin?.tree && pin.tree !== commit.tree.sha))
+          throw new DomainError("CLOUD_ENVIRONMENT_UNAVAILABLE", "The pinned revision could not be verified. Rebuild the environment.",
+            409, false, input.correlationId);
+        return { repository, requestedRef, commit };
+      });
       const workspaceId = workspaceIdFromExternalId(input.workspaceId);
       const authorizedByUserId = userIdFromExternalId(input.userId);
       const resolvedRef = `refs/heads/${requestedRef}`;
@@ -127,6 +103,14 @@ export class AuthorizedWorkspaceSnapshotCaptureService implements WorkspaceSnaps
       });
     } catch (error) {
       if (error instanceof DomainError) throw error;
+      if ((error instanceof AppServerOperationError && error.operationCode === "GITHUB_AUTHENTICATION_REQUIRED") ||
+          (error instanceof GitHubAPIError && error.status === 401))
+        throw new DomainError("TASK_SNAPSHOT_AUTH_REQUIRED", "Reconnect GitHub in Settings → Git → Manage GitHub access.",
+          401, false, input.correlationId);
+      if (error instanceof GitHubAPIError && !error.rateLimited && [403, 404].includes(error.status))
+        throw new DomainError("CLOUD_REPOSITORY_ACCESS_DENIED",
+          `Cannot read ${owner}/${repo}. Check the selected revision and grant access in Settings → Git → Manage GitHub access.`,
+          403, false, input.correlationId);
       throw new DomainError(
         "TASK_SNAPSHOT_RESOLUTION_FAILED",
         "The selected repository and branch could not be resolved to an authorized immutable commit.",
@@ -144,8 +128,7 @@ function assertGitHubRepositorySelection(
 ): void {
   const baseUrl = repository.baseUrl?.trim();
   if (
-    !repository.owner.trim() ||
-    !repository.repo.trim() ||
+    ![repository.owner, repository.repo].every(value => /^[a-zA-Z0-9_.-]{1,100}$/.test(value) && value !== "." && value !== "..") ||
     (baseUrl && !/^https:\/\/(?:www\.)?github\.com(?:\/|$)/iu.test(baseUrl))
   ) {
     throw new DomainError(

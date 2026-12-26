@@ -221,6 +221,7 @@ export interface GitCommitIdentity {
 }
 
 export interface GitCommitInput {
+  readonly expectedStagedDiff?: string;
   /** Trusted immutable artifact guard, resolved by the host rather than the client. */
   readonly expectedTerminalTreeId?: string;
   readonly expectedBaselineTreeId?: string;

@@ -3,6 +3,7 @@ import { CLOUD_FILESYSTEM_PATH, type CloudFilesystemRequest } from "@repo/worker
 export { archivePrefix } from "@repo/worker-protocol/private/native-checkout-bootstrap";
 import { NativeSandboxPhysicalBindingSchema, snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitLookupResultSchema, NativeArtifactGitPlanSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
+  CLOUD_AUTHORITY_QUERY, WORKSPACE_ONLY_PREFLIGHT_VERSION,
   NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
   NATIVE_CHECKOUT_SNAPSHOT_PATH, NativeCheckoutSnapshotOperationSchema, NativeCheckoutSnapshotResultSchema,
   NativeCheckoutBootstrapReceiptSchema, nativeArtifactGitAuthorizationBytes, parseNativeCheckoutReadyEvidence,
@@ -44,16 +45,26 @@ const CHECKOUT_SNAPSHOT_DIFF_MAX_BYTES = 5_000_000;
 
 /** A deployment precondition only. A positive result cannot attest a checkout
  * or authorize tools, and never returns a session or deployment identifier. */
-export async function assertSecureNativeCheckoutPreflight(env: Env): Promise<void> {
+export async function resolveSecureCloudAuthority(env: Env): Promise<"signed" | "workspace"> {
+  if (env.NATIVE_CHECKOUT_MODE !== undefined && env.NATIVE_CHECKOUT_MODE !== "signed")
+    throw new Error("INVALID_CHECKOUT_MODE");
+  // Restrict automatic negotiation to the paired development services. Other
+  // deployments keep their explicit, server-selected checkout policy.
+  const automatic = env.NATIVE_CHECKOUT_MODE === undefined && env.ENVIRONMENT === "development";
+  if (!automatic && env.NATIVE_CHECKOUT_MODE === undefined) return "workspace";
   const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
   if (!secret) throw new Error("NATIVE_CHECKOUT_PREFLIGHT_UNAVAILABLE");
   const signal = AbortSignal.timeout(CHECKOUT_PREFLIGHT_TIMEOUT_MS);
   try {
-    const response = await env.SECURE_API.fetch(`http://internal${NATIVE_CHECKOUT_PREFLIGHT_PATH}`, {
+    const query = automatic ? `?${CLOUD_AUTHORITY_QUERY}=1` : "";
+    const response = await env.SECURE_API.fetch(`http://internal${NATIVE_CHECKOUT_PREFLIGHT_PATH}${query}`, {
       method: "GET", redirect: "manual", signal: signal as import("@cloudflare/workers-types").AbortSignal, headers: { "X-Internal-Runtime-Secret": secret },
     });
-    if (!signal.aborted && !response.redirected && response.status === 204 && response.body === null &&
-        response.headers.get(NATIVE_CHECKOUT_PREFLIGHT_HEADER) === NATIVE_CHECKOUT_PREFLIGHT_VERSION) return;
+    if (!signal.aborted && !response.redirected && response.status === 204 && response.body === null) {
+      const authority = response.headers.get(NATIVE_CHECKOUT_PREFLIGHT_HEADER);
+      if (authority === NATIVE_CHECKOUT_PREFLIGHT_VERSION) return "signed";
+      if (automatic && authority === WORKSPACE_ONLY_PREFLIGHT_VERSION) return "workspace";
+    }
     await response.body?.cancel();
   } catch { /* The probe has no resource or session side effects. */ }
   throw new Error("NATIVE_CHECKOUT_PREFLIGHT_UNAVAILABLE");

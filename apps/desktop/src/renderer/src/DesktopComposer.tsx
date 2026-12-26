@@ -1,3 +1,4 @@
+import { useDesktopCloudWorkers } from "./useDesktopCloudWorkers";
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { resolveImageInputSupport } from "@repo/shared-types";
@@ -8,6 +9,7 @@ import {
   ChatErrorNotice,
   ChatInputBar,
   LocalAgentButton,
+  type SpawnedChat,
   type ChatInputBarProps,
   type ChatSubmitAttachments,
   type ComposerDelivery,
@@ -16,6 +18,7 @@ import {
   type ModelPickerHarness,
 } from "@legioncode/client-ui";
 import {
+  childChatRequest, deviceChatSelection, supportsDeviceChat, ProviderIdSchema, type HarnessNextSelection,
   type LocalWorkspaceGrant,
   type ThreadId,
   type WorkspaceId,
@@ -40,6 +43,7 @@ import {
   type DesktopModelPickerClient,
 } from "./DesktopModelPicker";
 import {
+  desktopDraftMode,
   type DesktopComposerDraftBinding,
 } from "./useDesktopComposerDraft";
 
@@ -49,6 +53,7 @@ export interface DesktopComposerProps {
   grantedAt: LocalWorkspaceGrant["grantedAt"] | null;
   fileAvailability: { available: true } | { available: false; reason: string };
   threadId: ThreadId | null;
+  localChats?: readonly SpawnedChat[];
   providerReady?: boolean;
   unboundDraft?: DesktopComposerDraftBinding;
   draft?: DesktopComposerDraftBinding;
@@ -61,9 +66,11 @@ export interface DesktopComposerProps {
   layout?: "hero" | "docked";
   isHidden?: boolean;
   showNativeRoute?: boolean;
+  pairUnavailable?: string;
   recoveredPrompt?: { clientRequestId: string; prompt: string; imageIds: readonly string[] } | null;
   viewActive?: boolean;
   submissionUnavailableReason?: string;
+  onCloudReport?: (text: string, requestId: string, provider: NonNullable<DesktopComposerProps["pendingSelection"]>) => Promise<void>;
   onSubmit?: (
     prompt: string,
     configuration: LocalTurnConfiguration,
@@ -73,6 +80,7 @@ export interface DesktopComposerProps {
     images?: LocalTurnStartParams["images"],
     delivery?: ComposerDelivery,
     draftImageIds?: readonly string[],
+    device?: HarnessNextSelection,
   ) => Promise<boolean>;
   canFollowUp?: boolean;
   onStop?: () => Promise<void>;
@@ -112,6 +120,7 @@ function ThreadComposer({
   grantedAt,
   fileAvailability,
   threadId,
+  localChats = [],
   providerReady = true,
   unboundDraft,
   draft,
@@ -124,9 +133,11 @@ function ThreadComposer({
   layout,
   isHidden = false,
   showNativeRoute = true,
+  pairUnavailable,
   recoveredPrompt,
   viewActive = true,
   submissionUnavailableReason,
+  onCloudReport,
   onSubmit,
   canFollowUp = false,
   onStop,
@@ -169,16 +180,17 @@ function ThreadComposer({
     if (sent?.annotationIds.length) browserDraft?.remove(sent.annotationIds);
     for (const id of recoveredPrompt.imageIds) removeImage?.(id);
   }, [recoveredPrompt, updateDraft, browserDraft, removeImage, outstanding]);
-  const initialMode = initialConfiguration?.mode ?? (configurationOptions
-    ? configurationOptions.modes.includes("build") ? "build" : "plan"
-    : undefined);
+  const initialMode = desktopDraftMode(configurationOptions, initialConfiguration);
   useEffect(() => {
-    if (draft !== unboundDraft || draft.value.configurationTouched || !initialMode) return;
+    if (draft !== unboundDraft || draft.value.configurationTouched) return;
     updateDraft((current) => current.configurationTouched || current.configuration.mode === initialMode
       ? current
       : { ...current, configuration: { ...current.configuration, mode: initialMode } });
   }, [initialMode, draft, unboundDraft, updateDraft]);
-  const configuration = pendingConfiguration ?? draft.value.configuration;
+  // CLI pairs run with a read-only admission even when launched from Build.
+  // Keep the draft mode stable during delivery and unchanged retries.
+  const configuration = pendingConfiguration && !draft.value.harnessChoice
+    ? pendingConfiguration : draft.value.configuration;
   const availableProductModes = configurationOptions?.productModesByMode?.[configuration.mode]
     ?? configurationOptions?.productModes ?? [];
   const configurationLocked = busy || pendingConfiguration !== null;
@@ -294,9 +306,20 @@ function ThreadComposer({
   const handoff = useDesktopHandoff("local", workspaceId, threadId ?? inputDomId,
     viewActive && !isHidden && !localChoice && !configurationLocked && !submitting && !deliveryPending,
     layout === "hero", input, changeInput);
-  const cloudReview = !busy && !imageDraft?.attachments.length && !browserDraft?.entries.length &&
-    !attached?.length && !contextAction ? handoff.command?.reviewRequest : undefined;
+  const canReport = onCloudReport && scopeReady && showNativeRoute && selectedRoute &&
+    !modelPicker.unavailableReason && !configurationLocked && !submitting && !deliveryPending &&
+    !submissionUnavailableReason && configurationOptions?.modes.includes("plan") &&
+    (configurationOptions.productModesByMode?.plan ?? configurationOptions.productModes).includes("ask_always");
+  const workers = useDesktopCloudWorkers("local", workspaceId, threadId,
+    viewActive && !isHidden && !!threadId, input, changeInput,
+    !localChoice && canReport ? (text, requestId) => onCloudReport(text, requestId, selectedRoute) : undefined,
+    !localChoice && showNativeRoute && selectedRoute ? selectedRoute : undefined, localChats);
+  const cloudReview = !configurationLocked && !submitting && !deliveryPending && !imageDraft?.isReading &&
+    !imageDraft?.attachments.length && !browserDraft?.entries.length && !attached?.length && !contextAction
+    ? workers.review ? () => workers.review?.(configuration.mode !== "build" || Boolean(goal)) : handoff.command?.reviewRequest
+    : undefined;
   const commands: NonNullable<ChatInputBarProps["composerCommands"]>[number][] = [];
+  if (workers.command) commands.push(workers.command);
   if (handoff.command) commands.push(handoff.command);
   if (onSideChat && !submitting && !pendingConfiguration) {
     commands.push({ name: "side", description: "Open a side chat in this workspace", run: onSideChat },
@@ -321,9 +344,21 @@ function ThreadComposer({
   const reasoningNeedsConfirmation = !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
     Boolean(requestedReasoning && selectedEffort === undefined);
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
-  const canReviewHandoff = Boolean(localChoice && selectedAgent?.openTerminal && !configurationLocked &&
+  const pair = localChoice && childChatRequest(input);
+  const devicePair = pair && configuration.mode === "build" && threadId && !pairUnavailable && showNativeRoute && selectedAgent?.openTerminal &&
+    supportsDeviceChat(localChoice.harnessId) && !attached?.length &&
+    !imageDraft?.attachments.length && !browserDraft?.entries.length && !contextAction && !goal ? localChoice : undefined;
+  const canReviewHandoff = Boolean(!pair && localChoice && selectedAgent?.openTerminal && !configurationLocked &&
     workspaceId && grantedAt && viewActive && !isHidden && !submitting);
-  const localExecutionNotice = localChoice
+  const localExecutionNotice = pair
+    ? devicePair ? `Local uses ${selectedAgent?.label} in read-only mode. Only the Cloud assignment goes to LegionCode Cloud.`
+      : configuration.mode === "plan" ? "Switch to Build to launch chats. Local CLI work stays read-only."
+      : pairUnavailable ?? submissionUnavailableReason ?? (!threadId ? "Open a local project chat first."
+        : !selectedAgent?.openTerminal || !supportsDeviceChat(localChoice.harnessId)
+          ? "Choose an installed CLI with noninteractive support." : "Remove attachments and goals before starting chats.")
+    : localChoice && cloudReview && workers.review
+    ? "Cloud workers use your hosted model. Your selected CLI stays local."
+    : localChoice
     ? selectedAgent?.openTerminal
       ? input.trim()
         ? "Send opens a handoff preview. Insert the reviewed text in the CLI to continue."
@@ -331,7 +366,7 @@ function ThreadComposer({
       : "Open Coding agents to check the installed CLI."
     : undefined;
   const unavailable =
-    localExecutionNotice ??
+    (devicePair ? undefined : localExecutionNotice) ??
     submissionUnavailableReason ??
     (!scopeReady
       ? "Choose or restore a workspace and create a task before sending."
@@ -344,7 +379,7 @@ function ThreadComposer({
           ? "This permission level is unavailable in the current environment."
           : undefined) ??
     (submitting ? "Confirming message delivery…" : undefined) ??
-    (pendingSelection ? undefined : modelPicker.unavailableReason) ??
+    (devicePair || pendingSelection ? undefined : modelPicker.unavailableReason) ??
     (reasoningNeedsConfirmation ? "Confirm the reasoning effort for this model before sending." : undefined);
 
   async function submit(attachments?: ChatSubmitAttachments, delivery?: ComposerDelivery) {
@@ -369,7 +404,9 @@ function ThreadComposer({
     setSubmitting(true);
     setError(null);
     try {
-      const expectedSelection = pendingSelection ?? modelPicker.selection;
+      const device = devicePair ? deviceChatSelection(devicePair.harnessId, devicePair.modelId) : undefined;
+      const expectedSelection = device ? { providerId: ProviderIdSchema.parse(device.harness), modelId: device.modelId }
+        : pendingSelection ?? modelPicker.selection;
       if (!expectedSelection)
         throw new Error("Select a provider and model before sending.");
       if (delivery && (attached || contextAction)) {
@@ -384,7 +421,7 @@ function ThreadComposer({
       }
       const accepted = await onSubmit(
         sent,
-        pendingConfiguration ?? {
+        device ? { mode: "plan", productMode: "ask_always" } : pendingConfiguration ?? {
           ...configuration,
           ...(attached ? { mcpTools: attached } : {}),
           ...(selectedEffort !== undefined ? { reasoningEffort: selectedEffort } : {}),
@@ -393,6 +430,7 @@ function ThreadComposer({
         images,
         delivery,
         attachments?.imageAttachments.map((item) => item.id),
+        device,
       );
       if (accepted) {
         if (outstanding) outstanding.current = null;
@@ -446,7 +484,8 @@ function ThreadComposer({
           onOpenToolSettings("mcp");
         } : undefined}
       />}
-      {handoff.panel}
+      {workers.panel}
+    {handoff.panel}
       <ChatInputBar
         composerCommands={commands}
         loadMcpTools={build && openPicker ? availableMcpTools : undefined}
@@ -566,7 +605,7 @@ function ThreadComposer({
         providerNotice={localExecutionNotice ? (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
             <span role="status">{localExecutionNotice}</span>
-            {selectedAgent?.openTerminal && (
+            {!pair && selectedAgent?.openTerminal && !cloudReview && (
               <LocalAgentButton review={reviewHandoff} agent={selectedAgent} choice={localChoice} disabled={configurationLocked} />
             )}
             <button type="button" className="underline"
@@ -595,7 +634,11 @@ function ThreadComposer({
             cloudReview();
             return false;
           }
-          if (!localChoice) return submit(attachments);
+          if (/^\/cloud(?:\s|$)/iu.test(input.trim())) {
+            setError("Open a connected project chat and send the Cloud command without attachments or tools.");
+            return false;
+          }
+          if (devicePair || !localChoice) return submit(attachments);
           // Preview leaves native drafts and attachments in the composer.
           if (canReviewHandoff) reviewHandoff.current?.();
           return false;

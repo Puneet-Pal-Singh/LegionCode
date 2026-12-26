@@ -3,9 +3,10 @@ import { McpProvider } from "./components/mcp/McpProvider";
 import { lazy, Suspense, useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef } from "react";
 import {
   ClientShell,
-  CloudAgentProvider,
+  CloudAgentProvider, CloudWorkerHost, WorkerAdmission,
   ClientShellLoading,
   ChatErrorNotice,
+  SubagentWorkspace,
   WorkspaceFrame,
   layoutViewport,
   getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
@@ -48,6 +49,7 @@ import { doesSessionContextMatchRepository } from "./lib/repository-context-matc
 import { resolveTaskRepositoryFullName } from "./lib/session-github-context";
 import { useSetupPreferenceScope } from "./hooks/useSetupPreferenceScope";
 import { useSessionPullRequests, Welcome, CloudPending, AccountProvider, PendingMenu } from "@legioncode/client-ui";
+import { rememberCloudThreadForSignIn, useCloudThreadLink } from "./hooks/useCloudThreadLink";
 import { beginSignIn, chooseGitHubAccount, removeConnection, initiateGitHubReauthorization } from "./services/GitHubService";
 import {
   subscribeToOpenSettingsDialog,
@@ -159,7 +161,7 @@ function AccountGate() {
   if (!user || sessionCheckError) return <Welcome busy={busy} error={sessionCheckError
     ? "Connect to the internet to verify your account." : message}
     retry={() => { dismissError(); void refreshSession(); }}
-    login={provider => { setBusy(true); beginSignIn(provider); }} />;
+    login={provider => { setBusy(true); rememberCloudThreadForSignIn(); beginSignIn(provider); }} />;
   return <AccountProvider key={user.id} actions={{
     user, refresh: refreshSession, logout, deleteAccount,
     link: provider => beginSignIn(provider, "link"),
@@ -190,7 +192,9 @@ function AppContent() {
     ? user?.id
     : undefined;
   const hostedContext = useMemo(() => verifiedUserId
-    ? { userId: verifiedUserId, client: createHostedAppServerClient() }
+    ? { userId: verifiedUserId, client: createHostedAppServerClient(),
+        // Private checkout and admission can exceed the metadata client's five-second budget.
+        workers: createHostedAppServerClient({ timeoutMs: 90_000, maxResponseBytes: null }) }
     : null, [verifiedUserId]);
   const currentHostedContext = useRef(hostedContext);
   const [hostedInitialization, setHostedInitialization] = useState<{
@@ -501,13 +505,21 @@ function AppContent() {
     (
       sessionId: string,
       id: InitialPromptSubmissionId,
-      status: InitialPromptSubmissionStatus,
+      status: InitialPromptSubmissionStatus | "stopped",
     ) => {
       const current = initialPromptSubmissionsRef.current[sessionId];
-      if (current?.id !== id || current.status !== "submitting") return;
+      if (current?.id !== id || (current.status !== "submitting" &&
+          !(current.status === "queued" && status === "stopped"))) return;
+      if (status === "stopped") {
+        // Keep the saved task and exact prompt for an explicit retry. A
+        // reservation may already exist, so keep its client ID as well.
+        retireSubmissionIntent(sessionId, `client_msg_${id}`);
+      }
       updateInitialPromptSubmissions((submissions) => ({
         ...submissions,
-        [sessionId]: { ...current, status },
+        [sessionId]: status === "stopped"
+          ? { ...current, status: "failed", stoppedBeforeSend: true }
+          : { ...current, status },
       }));
     },
     [updateInitialPromptSubmissions],
@@ -531,7 +543,7 @@ function AppContent() {
       if (current?.id !== id || current.status !== "failed") return;
       updateInitialPromptSubmissions((submissions) => ({
         ...submissions,
-        [sessionId]: { ...current, status: "queued" },
+        [sessionId]: { ...current, status: "queued", stoppedBeforeSend: false },
       }));
     },
     [updateInitialPromptSubmissions],
@@ -860,21 +872,9 @@ function AppContent() {
     if (isCompact) setIsSidebarOpen(false);
   }, [acknowledgeSession, activeSessionId, isCompact, setActiveSessionId, setIsGitReviewOpen, setGitReviewSessionId, setIsSidebarOpen]);
 
-  const [missingLinkedChat, setMissingLinkedChat] = useState(false);
-  useEffect(() => {
-    if (!verifiedUserId || sessionHydrationStatus !== "ready") return;
-    const openLink = () => {
-      if (!location.hash.startsWith("#chat=")) return;
-      const requested = new URLSearchParams(location.hash.slice(1)).get("chat");
-      const target = sessions.find(item => item.id === requested && !item.archivedAt && isSessionPersistenceReady(item.persistenceStatus));
-      history.replaceState(history.state, "", location.pathname + location.search);
-      setMissingLinkedChat(!target);
-      if (target) handleSelectSession(target.id);
-    };
-    openLink();
-    window.addEventListener("hashchange", openLink);
-    return () => window.removeEventListener("hashchange", openLink);
-  }, [verifiedUserId, sessions, sessionHydrationStatus, handleSelectSession]);
+  const [missingLinkedChat, setMissingLinkedChat] = useCloudThreadLink(
+    verifiedUserId, sessionHydrationStatus, sessions, handleSelectSession,
+  );
 
   /**
    * Handle repository selection from RepoPicker
@@ -958,6 +958,13 @@ function AppContent() {
     <ClientShell
       environment={environment.status === "ready" ? undefined : environment}
     >
+      <SubagentWorkspace scope={JSON.stringify([hostedContext?.userId, providerScopeWorkspaceId, activeSessionId, activeSession?.threadId])} show={() => setIsRightSidebarOpen(true)}>
+      <CloudWorkerHost.Provider value={activeSession && hostedContext && isSessionPersistenceReady(activeSession.persistenceStatus) ? {
+        client: hostedContext.workers, owner: hostedContext.userId,
+        source: { kind: "hosted", id: activeSession.id }, workspaceId: activeSession.workspaceId,
+        sessions: sessions.flatMap(session => session.hostedWorker && !session.archivedAt ? [session.hostedWorker] : []),
+        refresh: refreshSessionProjection, open: handleSelectSession,
+      } : null}>
       <WorkspaceFrame
         environmentProject={activeSession && hostedContext && providerScopeWorkspaceId ? {
           client: hostedContext.client, workspaceId: providerScopeWorkspaceId,
@@ -1097,6 +1104,8 @@ function AppContent() {
         {/* Main Workspace Layer */}
         <div className="flex min-h-0 flex-1 overflow-hidden relative bg-black">
           <SetupLauncher.Provider value={settingsProject?.openSetup}>
+          <WorkerAdmission client={hostedContext?.workers} owner={verifiedUserId}
+            session={activeSession?.hostedWorker} refresh={refreshSessionProjection}>
           <SessionSubmissionContext.Provider value={canFinishSubmission}>
             {activeSessionId && activeSession ? (
               <SessionConversationSurface
@@ -1106,7 +1115,7 @@ function AppContent() {
                   activeSession.activeRunId ?? activeSession.latestRunId ?? ""
                 }
                 turnSignal={JSON.stringify([
-                  activeSession.status, activeSession.lastTerminalTurnId, activeSession.waitingForInputTurnId,
+                  activeSession.status, activeSession.lastTerminalTurnId, activeSession.waitingForInputTurnId, activeSession.updatedAt,
                 ])}
                 mode={activeSession.mode}
                 initialProductMode={setupDrafts[activeSessionId]?.productMode}
@@ -1224,7 +1233,11 @@ function AppContent() {
                       >
                         <AgentSetup
                           sessionTitle={activeSession.name}
-                          environmentProject={settingsProject}
+                          requiresRepository={Boolean(activeSession.repository)}
+                          environmentProject={activeSession.repository && activeSession.workspaceId && hostedContext
+                            ? { client: hostedContext.client, workspaceId: activeSession.workspaceId,
+                                scopeKey: JSON.stringify([hostedContext.userId, activeSessionId]), openSetup: settingsProject?.openSetup }
+                            : undefined}
                           draftRef={setupDraftReaderRef}
                           sessionId={activeSessionId}
                           productMode={productMode}
@@ -1241,6 +1254,7 @@ function AppContent() {
                           onBranchSelect={handleExplicitBranchSelect}
                           onNoProject={handleChooseNoProject}
                           onStart={(config) => {
+                            if (activeSessionIdRef.current !== activeSessionId) throw new Error("Reopen this Cloud draft before sending.");
                             setSessionMode(activeSessionId, config.mode);
                             const submission: InitialPromptSubmission = {
                               id: createInitialPromptSubmissionId(
@@ -1335,6 +1349,7 @@ function AppContent() {
               </div>
             )}
           </SessionSubmissionContext.Provider>
+          </WorkerAdmission>
           </SetupLauncher.Provider>
 
           {showRepoPicker && isAuthenticated ? (
@@ -1374,6 +1389,8 @@ function AppContent() {
           </Suspense>}
         </div>
       </WorkspaceFrame>
+      </CloudWorkerHost.Provider>
+      </SubagentWorkspace>
     </ClientShell>
     </CloudAgentProvider>
     </McpProvider>
