@@ -1,3 +1,4 @@
+import { LocalSubagentAssignmentSchema } from "@repo/platform-protocol";
 import { RuntimeKernelError } from "@repo/runtime-kernel";
 import { z } from "zod";
 
@@ -14,13 +15,26 @@ export const nativeAgentTool = {
   parameters: z.object({ tasks: z.array(assignment).min(1).max(3) }).strict(),
 };
 
-export function parseAgentTasks(input: unknown): NativeAssignment[] {
+function distinct(values: string[]) {
+  return new Set(values.map(value => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase())).size === values.length;
+}
+
+export function validLocalAssignments(inputs: readonly unknown[]) {
+  const batch = z.array(LocalSubagentAssignmentSchema).min(1).max(3).safeParse(inputs);
+  return batch.success && distinct(batch.data.map(t => t.title)) && distinct(batch.data.map(t => t.task));
+}
+
+export function readAgentTasks(input: unknown): NativeAssignment[] | undefined {
   const parsed = nativeAgentTool.parameters.safeParse(input);
   if (parsed.success) {
     const { tasks } = parsed.data;
-    const names = new Set(tasks.map(({ name }) => name.toLowerCase()));
-    const goals = new Set(tasks.map(({ task }) => task.normalize("NFKC").replace(/\s+/gu, " ").toLowerCase()));
-    if (names.size === tasks.length && goals.size === tasks.length) return tasks;
+    if (distinct(tasks.map(t => t.name)) && distinct(tasks.map(t => t.task))) return tasks;
   }
+  return undefined;
+}
+
+export function parseAgentTasks(input: unknown): NativeAssignment[] {
+  const tasks = readAgentTasks(input);
+  if (tasks) return tasks;
   throw new RuntimeKernelError("invalid_tool_input", "Expected 1-3 distinct named tasks with bounded evidence.");
 }

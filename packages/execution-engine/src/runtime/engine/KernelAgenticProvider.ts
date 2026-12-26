@@ -1,4 +1,4 @@
-import { nativeAgentTool, parseAgentTasks } from "../tools/NativeAgentTool.js";
+import { nativeAgentTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
 import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
@@ -577,8 +577,8 @@ export class KernelAgenticProvider implements ProviderPort {
       const schedule = this.options.childResultInference?.schedule;
       const invalidDelegation = toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && (!schedule || !offered?.subagent_spawn ||
-          assignments.length > 3 || assignments.length !== toolCalls.length)) ||
-        (batches.length > 0 && (!offered?.spawn_agents || batches.length !== 1 || toolCalls.length !== 1));
+          assignments.length !== toolCalls.length || !validLocalAssignments(assignments.map(call => call.args)))) ||
+        (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
       if (invalidDelegation) {
         // Discard the entire proposal before allocating a single child or wait.
         // Charge the actual model response even when the retry cannot run.
@@ -589,7 +589,7 @@ export class KernelAgenticProvider implements ProviderPort {
           throw new RuntimeKernelError("invalid_tool_input", "Invalid or unavailable subagent batch.");
         }
         await this.checkCost();
-        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, with at most three independent assignments in one batch and no other calls. Otherwise continue the task directly.";
+        delegationCorrection = "\nYour previous tool batch was rejected. Nothing started. Use only available tools, with at most three distinct, uniquely named assignments in one batch and no other calls. Otherwise continue the task directly.";
         continue;
       }
       if (schedule && assignments.length) {
