@@ -41,15 +41,25 @@ function normalize(token: string) {
   return token.replace(/^@|[.:]+$/gu, "");
 }
 
-export function matchesName(label: string, token: string) {
+function matchesName(label: string, token: string) {
   const value = label.toLowerCase();
   return value === token || value.split(/[^\p{L}\p{N}]+/u).includes(token);
 }
 
-export function resolveMention(token: string, models: readonly TeamModel[]) {
+function splitMention(token: string) {
   const qualifier = token.match(/:(codex|claude|opencode|antigravity)$/u);
-  const pool = qualifier ? models.filter(model => model.harness === qualifier[1]) : models;
-  const alias = qualifier ? token.slice(0, qualifier.index) : token;
+  return { alias: qualifier ? token.slice(0, qualifier.index) : token, harness: qualifier?.[1] };
+}
+
+export function matchesBuilder(token: string, route: { source: string; modelId: string }) {
+  const { alias, harness } = splitMention(token);
+  return harness ? route.source.toLowerCase() === harness && matchesName(route.modelId, alias)
+    : matchesName(route.source, alias) || matchesName(route.modelId, alias);
+}
+
+export function resolveMention(token: string, models: readonly TeamModel[]) {
+  const { alias, harness } = splitMention(token);
+  const pool = harness ? models.filter(model => model.harness === harness) : models;
   const exact = pool.filter(model => [model.modelId, model.model, model.account, model.account.split(" · ")[0]]
     .some(label => label?.toLowerCase() === alias));
   return exact.length ? exact : pool.filter(model =>
