@@ -8,7 +8,7 @@ import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerm
 import { SubagentActivity } from "./SubagentActivity.js";
 import { usePublishSubagents, useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 import { WorkflowRequestsActive } from "./WorkflowRequestRow.js";
-import { SubagentReply } from "./SubagentReply.js";
+import { ParentUpdates, SubagentReply } from "./SubagentReply.js";
 import { LocalSubagentRequests } from "./LocalSubagentRequests.js";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
 
@@ -411,6 +411,9 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
       {assistantText ? (
         <SubagentReply text={assistantText} at={child.settledAt} />
       ) : null}
+      {child.resultState === "consumed" && terminal?.state === "completed" && (
+        <ParentUpdates reports={[{ id: child.delegationId, createdAt: child.settledAt }]} />
+      )}
       {terminal && terminal.state !== "completed" ? (
         <p role="status">{terminal.content || (terminal.state === "failed_runtime" ? "This subagent failed." : "This subagent was stopped.")}</p>
       ) : null}

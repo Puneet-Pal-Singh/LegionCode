@@ -14,6 +14,8 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
   readonly lastSequence: number;
   readonly replies: readonly (NonNullable<ObservedDelegation["reportedReply"]> & {
     readonly createdAt?: string;
+    readonly startedAt?: string;
+    readonly inspections?: WorkflowDelegation["inspections"];
     readonly childTurnId?: string;
     readonly cloudTask?: string;
   })[];
@@ -80,6 +82,8 @@ export function observeDelegation(
   // Scope only the projected key, keeping the canonical payload intact.
   const reply = reportedReply && childTurnId
     ? { ...reportedReply, createdAt: event.createdAt, childTurnId, cloudTask: data.cloudTask ?? previous?.cloudTask,
+        startedAt: previous?.childTurnId === childTurnId ? previous.firstObservedAt : undefined,
+        inspections: data.provider === "native" ? closeInspections(previous?.inspections) : undefined,
         id: JSON.stringify([childTurnId, reportedReply.id]) }
     : reportedReply && { ...reportedReply, createdAt: event.createdAt };
   const appendReply = reply && !replies.some(item => item.id === reply.id);

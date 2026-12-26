@@ -1,9 +1,10 @@
-import { SubagentReply } from "./SubagentReply.js";
+import { ParentUpdates, SubagentReply } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
 import { ArrowLeft, ChevronRight, LoaderCircle, FileSearch } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { activityCounts, outcome } from "./SubagentActivity.js";
+import { formatTurnDuration } from "./workflowPresentation.js";
 import { SubagentMark } from "./SubagentMark.js";
 import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 
@@ -69,6 +70,43 @@ function Assignment({ task }: { task: string }) {
   );
 }
 
+function WorkspaceActivity({ inspections }: Pick<Subagent["report"], "inspections">) {
+  return (
+    <>
+      {Boolean(inspections?.length) && (
+        <ol aria-label="Workspace activity" className="mb-3 space-y-1 border-l border-[var(--lc-color-border)] pl-3 text-xs text-zinc-400">
+          {inspections?.map(item => (
+            <li key={item.id} className="flex items-center gap-2 py-1">
+              {item.state === "running" && <LoaderCircle size={13} aria-hidden className="motion-safe:animate-spin" />}
+              {operations[item.tool]}
+              <span className="ml-auto capitalize">{item.state}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </>
+  );
+}
+
+function Report({ reply }: { reply: Subagent["report"]["replies"][number] }) {
+  const duration = reply.startedAt && reply.createdAt && formatTurnDuration(reply.startedAt, reply.createdAt, Date.now());
+  return (
+    <div className="mb-5">
+      {reply.cloudTask && (
+        <details className="mb-3 text-sm text-zinc-400">
+          <summary className="group/work flex min-h-8 w-fit cursor-pointer list-none items-center gap-1 hover:text-zinc-200">
+            {duration ? "Worked for " + duration : "Assignment"}
+            <ChevronRight size={14} aria-hidden className="group-open/work:rotate-90" />
+          </summary>
+          <p className="mb-2 whitespace-pre-wrap text-xs">{reply.cloudTask}</p>
+          <WorkspaceActivity inspections={reply.inspections} />
+        </details>
+      )}
+      <SubagentReply text={reply.text} at={reply.createdAt} truncated={reply.truncated} />
+    </div>
+  );
+}
+
 function Replies({ agent }: { agent: Subagent }) {
   const { report } = agent;
   const historical = (reply: typeof report.replies[number]) =>
@@ -90,26 +128,12 @@ function Replies({ agent }: { agent: Subagent }) {
       {report.omittedReplies ? <p className="mb-3 text-xs text-zinc-400">
         Showing the latest {report.replies.length} replies. {report.omittedReplies} earlier {report.omittedReplies === 1 ? "reply" : "replies"} omitted.
       </p> : null}
-      {earlier.map(reply => (
-        <div key={reply.id} className="mb-4">
-          {reply.cloudTask && <Assignment task={reply.cloudTask} />}
-          <SubagentReply text={reply.text} at={reply.createdAt} truncated={reply.truncated} />
-        </div>
-      ))}
-      {report.cloudTask && <Assignment task={report.cloudTask} />}
-      {Boolean(report.inspections?.length) && (
-        <ol aria-label="Workspace activity" className="mb-3 space-y-1 border-l border-[var(--lc-color-border)] pl-3 text-xs text-zinc-400">
-          {report.inspections?.map(item => (
-            <li key={item.id} className="flex items-center gap-2 py-1">
-              {item.state === "running" && <LoaderCircle size={13} aria-hidden className="motion-safe:animate-spin" />}
-              {operations[item.tool]}
-              <span className="ml-auto capitalize">{item.state}</span>
-            </li>
-          ))}
-        </ol>
-      )}
+      {earlier.map(reply => <Report key={reply.id} reply={reply} />)}
+      {!current.length && report.cloudTask && <Assignment key={report.childTurnId} task={report.cloudTask} />}
+      {current.length === 0 && <WorkspaceActivity inspections={report.inspections} />}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
-      {current.map(reply => <SubagentReply key={reply.id} text={reply.text} at={reply.createdAt} truncated={reply.truncated} />)}
+      {current.map(reply => <Report key={reply.id} reply={reply} />)}
+      {report.provider === "native" && <ParentUpdates reports={report.replies} />}
       {report.cloudPreview ? (
         <p aria-busy="true" className="whitespace-pre-wrap">{report.cloudPreview}<span aria-hidden className="motion-safe:animate-pulse"> ▍</span></p>
       ) : !current.length && (
