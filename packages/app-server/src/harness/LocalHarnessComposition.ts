@@ -4,7 +4,6 @@ import { ClaudeDriver } from "@repo/harness-claude/server";
 import { OpenCodeV2Driver } from "@repo/harness-opencode/server";
 import { RuntimeKernel, type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
 import type { LocalPersistence } from "@repo/event-store/local";
-import type { StoredLocalWorkspaceGrant } from "@repo/event-store/local";
 import { HarnessSelectionSchema, type HarnessSelection, type ThreadId } from "@repo/platform-protocol";
 import { AppServerOperationError } from "../server.js";
 import { LocalHarnessOperations } from "./LocalHarnessOperations.js";
@@ -18,8 +17,10 @@ import { settleLocalHarnessAttachment } from "./LocalHarnessSettlement.js";
 import type { LocalThreadService } from "../local-threads.js";
 import { LocalWorkspaceService } from "../local-workspace.js";
 
+type ExecutionGrant = Awaited<ReturnType<LocalWorkspaceService["requireExecutionGrant"]>>;
 type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspaceRoot">;
-type ConfigureHost = (command: Parameters<HarnessInstance["createHost"]>[0]) => Promise<HostConfiguration>;
+type LocalStartCommand = Parameters<HarnessInstance["createHost"]>[0];
+type ConfigureHost = (command: LocalStartCommand) => Promise<HostConfiguration>;
 
 /** Private Node bootstrap, constructed after the one local SQLite writer and
  * grant/lease owners exist. This callback never crosses HTTP or renderer IPC.
@@ -194,7 +195,8 @@ export class LocalHarnessComposition {
       createHost: async (command) => {
         const { thread, grant } = await this.assertLocalExecution(command);
         // Resolve the selected instance's protected environment only after local scope checks.
-        return this.createGrantedHost(thread.id, grant, await configureHost(command));
+        const { selection, leaseId } = command;
+        return this.createGrantedHost(thread.id, grant, await configureHost(command), { selection, leaseId });
       },
     });
     this.configuredScopes.push(Object.freeze({ ...scope }));
@@ -298,16 +300,29 @@ export class LocalHarnessComposition {
 
   private async createGrantedHost(
     threadId: ThreadId,
-    grant: StoredLocalWorkspaceGrant,
+    grant: ExecutionGrant,
     configuration: HostConfiguration,
+    command?: Pick<LocalStartCommand, "selection" | "leaseId">,
   ): Promise<HarnessHost> {
     const launchPolicy = configuration.launchPolicy;
-    return createHarnessHost({
+    const settle = launchPolicy.settleProtectedProcess?.bind(launchPolicy);
+    // Reject probe-only policies before CORE reserves or dispatches an opening.
+    if (command?.selection.harness === "codex" && !settle) {
+      throw new Error("Codex protected settlement authority unavailable");
+    }
+    const host: HarnessHost = await createHarnessHost({
       ...configuration,
       workspaceRoot: grant.path,
       launchPolicy: {
         // Cleanup belongs to the original launch owner even after grant revocation.
-        settleProtectedProcess: launchPolicy.settleProtectedProcess?.bind(launchPolicy),
+        settleProtectedProcess: settle && ((request) => {
+          if (command && (request.leaseId !== command.leaseId ||
+              request.session.runAttemptId !== command.selection.runAttemptId ||
+              request.session.instanceId !== command.selection.instanceId)) {
+            throw new Error("Protected settlement does not match the local harness opening");
+          }
+          return settle(request);
+        }),
         assertEnforced: async (boundary) => {
           if (boundary.workspaceRoot !== grant.path) {
             throw new Error("Harness policy root does not match the authorized local workspace");
@@ -319,16 +334,20 @@ export class LocalHarnessComposition {
           // A host may be prepared before its process starts. A later revoke,
           // workspace switch or grant replacement must fence that launch too.
           await this.assertCurrentGrant(threadId, grant);
+          // Stop or connection revocation can fence CORE during the grant lookup.
+          if (host.mutationsFenced) throw new Error("Local harness launch is fenced");
           return launchPolicy.launch(request);
         },
       },
     });
+    return host;
   }
 
-  private async assertCurrentGrant(threadId: ThreadId, expected: StoredLocalWorkspaceGrant): Promise<void> {
+  private async assertCurrentGrant(threadId: ThreadId, expected: ExecutionGrant): Promise<void> {
     const thread = await this.threadService.get(threadId);
     const current = await this.workspaceService.requireExecutionGrant(thread.workspaceId);
     if (thread.status !== "active" || current.path !== expected.path ||
+        current.gitMetadataIdentity !== expected.gitMetadataIdentity ||
         current.grant.workspaceId !== expected.grant.workspaceId ||
         current.grant.grantedAt !== expected.grant.grantedAt) {
       throw new Error("The local workspace grant changed before process launch");
