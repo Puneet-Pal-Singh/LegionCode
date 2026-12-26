@@ -8,13 +8,13 @@ import { site } from "@/lib/site";
 import LegionCodeMark from "@/components/logo/legioncode-mark";
 
 const navigation = [
-  ["Desktop", "/#workspace"],
+  ["Desktop", "/download/"],
   ["Agents", "/#integrations"],
-  ["Cloud", "/#cloud"],
+  ["Cloud", "/cloud/"],
   ["Models", "/#byok"],
   ["Security", "/#security"],
+  ["Pricing", "/pricing/"],
   ["Docs", "/docs/"],
-  ["Changelog", "/docs/changelog/"],
 ];
 
 export default function Header() {

@@ -8,10 +8,12 @@ const groups = {
   Product: [
     ["Download for macOS", "/download/"],
     ["Cloud", "/cloud/"],
+    ["Pricing", "/pricing/"],
     ["Coding agents", "/#integrations"],
     ["Security", "/#security"],
   ],
   Resources: [
+    ["Interactive demo", "/#workspace"],
     ["Documentation", "/docs/"],
     ["Git worktrees", "/#worktrees"],
     ["Models and BYOK", "/#byok"],

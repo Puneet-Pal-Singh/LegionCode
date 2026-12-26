@@ -7,12 +7,16 @@ import ByokSection from "./byok-section";
 
 const questions = [
   [
-    "What does LegionCode cost?",
-    "LegionCode Desktop is free and open source under the MIT license. You pay your model provider for API usage. LegionCode Cloud compute is separate and currently requires an invitation.",
+    "Can I use Desktop without paying for Cloud?",
+    "Yes. Desktop is free and open source. You can run tasks on an Apple silicon Mac without an invitation. You still need a model provider or a supported agent account.",
+  ],
+  [
+    "What do I pay for with my own API key?",
+    "Your provider bills your account directly for tokens. LegionCode adds no markup. Cloud compute is separate and invite-only. We haven’t announced Cloud pricing yet.",
   ],
   [
     "Can I use my existing subscription?",
-    "If your harness offers account sign-in, use it to connect your existing plan. For direct model access, use an API key. Some subscriptions bill API usage separately.",
+    "Connect your ChatGPT account through Codex or sign in through Claude Code where supported. Your plan limits still apply. Check Settings → Coding agents for connections available in your build.",
   ],
   [
     "Can I use open-weight models?",
@@ -31,8 +35,8 @@ const questions = [
     "Local commands run on your Mac. Your model provider receives context for each request, which can include source code. Cloud tasks also check out your repository in a remote sandbox.",
   ],
   [
-    "Where can I run LegionCode?",
-    "Install Desktop on an Apple silicon Mac, or use Cloud in a browser on Windows, Linux or macOS. Check the installation notes on GitHub before you download Desktop.",
+    "Does the Mac preview include everything in the demo?",
+    "The demo shows the development build. Available agents and Cloud features can differ in the public preview. Check the release notes on the download page before installing.",
   ],
 ];
 
@@ -45,9 +49,17 @@ export default function ProductTour() {
       <Worktrees />
       <Security />
       <section className="grid gap-10 py-20 sm:py-24 lg:grid-cols-[1fr_2fr] lg:gap-14 lg:py-28">
-        <h2 className="text-4xl font-medium leading-[1.05] tracking-[-0.05em] text-white sm:text-5xl">
-          Frequently asked questions
-        </h2>
+        <div>
+          <h2 className="text-4xl font-medium leading-[1.05] tracking-[-0.05em] text-white sm:text-5xl">
+            Frequently asked questions
+          </h2>
+          <a
+            href="/pricing/"
+            className="mt-5 inline-block text-sm hover:underline"
+          >
+            Compare Desktop and Cloud →
+          </a>
+        </div>
         <div>
           {questions.map(([title, copy]) => (
             <details
