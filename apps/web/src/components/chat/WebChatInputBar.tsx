@@ -113,14 +113,18 @@ export function WebChatInputBar({
           Next turn · {selected ? (harnessCatalog.find(item => item.kind === selected.harness)?.label ?? selected.harness) +
             " · " + selected.modelId : lead.receipt ? "Native" : "Check agent"} {expanded ? "▴" : "▾"}
         </button>
-        {lead.blocked && <span role="status" className="ml-2">{lead.blocked} <button type="button" className="underline" onClick={lead.retry}>Refresh</button></span>}
+        {lead.blocked && <span role="status" className="ml-2">{lead.blocked} <button type="button" className="underline" onClick={lead.retry}>Refresh</button>
+          {lead.continueNative && <button className="ml-2 underline" type="button" onClick={lead.continueNative}>Continue with Native</button>}
+        </span>}
         {expanded && <div className="mt-2 space-y-2 rounded-xl border border-white/10 p-3 [&_select]:max-w-full [&_select]:bg-zinc-900 [&_select]:p-1">
           <HarnessSelection {...lead.picker} />
           {lead.notice && <p role="status">{lead.notice}</p>}
           {selected && <p>The model picker below controls Native and separate Cloud drafts.</p>}
         </div>}
       </div>}
-      {!lead.picker && lead.notice && !props.isHidden && <p className="mb-2 text-xs text-zinc-400">{lead.notice}</p>}
+      {!lead.picker && lead.notice && !props.isHidden && <p className="mb-2 text-xs text-zinc-400">{lead.notice}
+        {lead.retry && <button type="button" className="ml-2 underline" onClick={lead.retry}>Refresh agents</button>}
+      </p>}
       {!selected && setupLaunch && !loadingCloudProviders && !hasMessages && !readyForSetup && !props.isHidden &&
         <div className="mb-3 flex flex-wrap items-center justify-center gap-2 text-sm text-zinc-400">
           {needsProvider ? <>Connect a provider to start setup.

@@ -766,7 +766,8 @@ export function useChatCore(
               delete body.messages;
               return { retry: ChatRequestBodySchema.parse(body) };
             }
-            if (expectedLead !== undefined && JSON.stringify(expectedLead) !== JSON.stringify(lead.receipt ?? null))
+            if (expectedLead !== undefined && (expectedLead === null ? Boolean(lead.receipt?.selection)
+                : JSON.stringify(expectedLead) !== JSON.stringify(lead.receipt)))
               throw new Error("The agent changed while the first message was queued. Review the selection and send again.");
             const harnessSelection = await lead.capture();
             if (harnessSelection?.selection) return { harnessSelection };

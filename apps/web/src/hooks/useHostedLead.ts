@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AppServerClient, HostedSessionWorkspaceContext } from "@legioncode/sdk";
 import {
   HarnessSelectionReadRequestSchema,
@@ -14,6 +14,7 @@ type Lead = {
   blocked?: string;
   notice?: string;
   retry?: () => void;
+  continueNative?: () => void;
   capture: () => Promise<HarnessAdmissionSelection | undefined>;
 };
 const native: Lead = { sessionId: "", capture: async () => undefined };
@@ -32,15 +33,23 @@ export function useRepositoryLead(
 ): Lead {
   const { sessionId, workspaceId, threadId } = context ?? {};
   const [refresh, setRefresh] = useState(0);
+  const eligible = Boolean(context?.repository && context.workspaceStatus === "active");
   const owner = useMemo(() => {
     const parsed = HarnessSelectionReadRequestSchema.safeParse({ sessionId, workspaceId, environmentId, threadId });
-    return client && parsed.success ? { client, scope: parsed.data, refresh } : null;
-  }, [client, environmentId, sessionId, threadId, workspaceId, refresh]);
+    return eligible && client && parsed.success ? { client, scope: parsed.data, refresh } : null;
+  }, [eligible, client, environmentId, sessionId, threadId, workspaceId, refresh]);
+  const committed = useRef<typeof owner>(null);
+  useLayoutEffect(() => {
+    committed.current = owner;
+    return () => { committed.current = null; };
+  }, [owner]);
+  const [nativeOwner, chooseNative] = useState<typeof owner>(null);
   const [view, show] = useState<{
     owner: NonNullable<typeof owner>;
     receipt?: HarnessSelectionResponse;
     blocked?: string;
     notice?: string;
+    failed?: boolean;
   }>();
   const binding = useMemo(() => {
     if (!owner) return;
@@ -49,6 +58,7 @@ export function useRepositoryLead(
     let generation = 0;
     let current: HarnessSelectionResponse | undefined;
     const sync = async (request: () => Promise<HarnessSelectionResponse>) => {
+      if (committed.current !== owner) throw new Error("The conversation changed.");
       const operation = ++generation;
       show(previous => ({ owner, notice: previous?.owner === owner ? previous.notice : undefined, receipt: current, blocked: "Checking the next turn’s agent…" }));
       try {
@@ -73,13 +83,12 @@ export function useRepositoryLead(
             }
           } catch { /* Keep the saved choice visible and allow switching back to Native. */ }
         }
-        if (operation === generation) {
-          current = receipt;
-          show(previous => ({ owner, receipt, blocked, notice: previous?.owner === owner ? previous.notice : undefined }));
-        }
+        if (committed.current !== owner || operation !== generation) throw new Error("The agent selection changed.");
+        current = receipt;
+        show(previous => ({ owner, receipt, blocked, notice: previous?.owner === owner ? previous.notice : undefined }));
         return { receipt, blocked };
       } catch (error) {
-        if (operation === generation) show({ owner, receipt: current, blocked: "Could not confirm the saved agent. Refresh before sending." });
+        if (committed.current === owner && operation === generation) show({ owner, receipt: current, failed: true, blocked: "Could not confirm the saved agent. Refresh before sending." });
         throw error;
       }
     };
@@ -100,19 +109,23 @@ export function useRepositoryLead(
         },
       },
     };
-    return { read, picker };
+    return { read, picker, initialize: () => generation === 0 ? read() : undefined };
   }, [owner]);
   useEffect(() => {
-    void binding?.read().catch(() => undefined);
+    void binding?.initialize()?.catch(() => undefined);
   }, [binding]);
   if (!sessionId || !context?.repository || context.workspaceStatus !== "active") return native;
   if (!binding || !owner) return { ...native, sessionId,
     blocked: initializing ? "Checking agent availability…" : undefined,
     notice: initializing ? undefined : "Native only · Agent selection needs a hosted thread." };
+  if (nativeOwner === owner) return { ...native, sessionId,
+    retry: () => setRefresh(value => value + 1),
+    notice: "Using Native in this view. Saved agent settings could not be checked." };
   const state = view?.owner === owner ? view : undefined;
   const receipt = state?.receipt;
   const blocked = state ? state.blocked : "Checking the next turn’s agent…";
   return {
+    continueNative: state?.failed && !receipt?.selection ? () => chooseNative(owner) : undefined,
     sessionId, receipt, blocked, notice: state?.notice, picker: binding.picker,
     retry: () => setRefresh(value => value + 1),
     capture: async () => {
