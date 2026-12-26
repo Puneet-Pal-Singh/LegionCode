@@ -10,6 +10,7 @@ import { TeamProfiles, useTeamProfiles } from "./TeamProfiles.js";
 import { containsCredential } from "./reviewSource.js";
 import { useTeamCatalog } from "./useTeamCatalog.js";
 import { WriterPlanner } from "./WriterPlanner.js";
+import { ModelRoute } from "./ModelRoute.js";
 import { useWriterNavigation } from "./WriterNavigation.js";
 import { HarnessReviewFocusSchema, MAX_HARNESS_TEAM_RUNS, type HarnessStatusRequest } from "@repo/platform-protocol";
 
@@ -173,7 +174,19 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     } finally { setSending(false); }
   }
 
+  function display(model: TeamModel) {
+    const nickname = profiles.find(item => item.harness === model.harness && item.modelId === model.modelId);
+    return { source: model.harness, name: nickname?.name ?? model.model,
+      detail: [model.label, model.account, model.modelId].join(" · ") };
+  }
   return <>
+    <ModelRoute steps={[
+      { role: proposal ? "Propose" : "Build", models: proposal ? [display(proposal)] :
+        lead === "chat" && chatLead ? [{ source: chatLead.source, name: chatLead.modelId,
+          detail: chatLead.source + " · " + chatLead.modelId }] : [] },
+      { role: "Review", models: reviewers.map(display) },
+      { role: "Combine", models: synthesis ? [display(synthesis)] : [] },
+    ]} />
     {suggestion.reviewFirst && lead === "review" && <p className="text-amber-300">
       Reviews run first. Bring the results to chat to start a build separately. This won’t launch a machine.
     </p>}

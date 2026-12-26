@@ -5,6 +5,7 @@ import { WorkspaceDialogFrame } from "../workspace/WorkspaceDialogFrame.js";
 import { HandoffHistory } from "./handoffHistory.js";
 import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
 import type { ChatBuilder, ChatLead } from "./team/TeamPlanner.js";
+import { ModelRoute } from "./team/ModelRoute.js";
 
 export interface ChatContinuationRoute {
   scope: string;
@@ -30,7 +31,7 @@ export function ChatContinuation({ route, current, builders, input, available, c
   const title = useId();
   const read = useContext(HandoffHistory);
   const history = read();
-  const [snapshot] = useState(() => ({ history, input }));
+  const [snapshot] = useState(() => ({ history, input, initial: route.confirmed ? current : undefined }));
   const preview = useHandoffPreview(snapshot.history, snapshot.input.trim(), "cloud");
   const { prepared } = preview;
   const [choice, choose] = useState<ChatLead | undefined>(route.confirmed ? current : undefined);
@@ -92,12 +93,20 @@ export function ChatContinuation({ route, current, builders, input, available, c
     report("Delivery wasn’t confirmed. Check this thread before trying again.");
   }
 
+  function display(model?: ChatLead) {
+    return model ? [{ source: model.source, name: model.modelId, detail: model.source + " · " + model.modelId }] : [];
+  }
   return <PickerModal layer="dialog">
     <WorkspaceDialogFrame labelledBy={title} onClose={close} closeDisabled={!!pending}>
       <div className="grid min-h-0 gap-3 overflow-y-auto p-5 text-sm">
         <h2 id={title} className="pr-9 text-lg font-semibold">Continue with another model</h2>
-        <p>Stay in this thread. Changing the chat model applies immediately, even if you close this window.</p>
-        {route.hostedAgent ? <p>Next turn · {current?.source} · {current?.modelId}</p> :
+        <ModelRoute steps={[
+          { role: "Previous selection", models: snapshot.initial && confirmed && !matches(snapshot.initial, current)
+            ? display(snapshot.initial) : [] },
+          { role: "Next turn", models: confirmed ? display(current) : [] },
+        ]} />
+        <p className="text-xs text-zinc-400">This conversation stays here. Your model selection takes effect immediately and stays selected if you close this window.</p>
+        {!route.hostedAgent &&
           <label className="grid min-w-0 gap-1">Model and account
             <select className="min-w-0 rounded-lg bg-zinc-800 p-2" value={target?.key ?? ""}
               disabled={!!pending || stale} onChange={event => {
@@ -108,8 +117,9 @@ export function ChatContinuation({ route, current, builders, input, available, c
               {options.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
             </select>
           </label>}
-        <p className="text-xs text-zinc-400">For a hosted agent, choose its connection under Next turn before opening this window.
-          Native models require a single connected account per provider.</p>
+        <p className="text-xs text-zinc-400">{route.hostedAgent
+          ? "To change coding agents, close this window and choose a connection under Next turn."
+          : "Only providers with one connected account are listed. Choose hosted agents under Next turn."}</p>
         <HandoffPreview {...preview} disabled={!!pending} setMode={mode => { approve(false); preview.setMode(mode); }} />
         <strong>Exact message to send</strong>
         <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/30 p-3 text-xs">{prepared.text}</pre>
