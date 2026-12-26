@@ -295,8 +295,15 @@ export class KernelAgenticProvider implements ProviderPort {
     return chatForm(this.chat, name, args);
   }
 
+  private get launchOnly() {
+    return !!this.chat.tools.start_child_chats && !this.chat.tools.wait_for_chat;
+  }
+
   get requestTools(): Readonly<Record<string, CoreTool>> {
     if (this.options.maxToolCalls === 0) return {};
+    // A dispatch-only parent has no workspace assignment. Once launch has
+    // been attempted (including uncertain delivery), only synthesis remains.
+    if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
@@ -325,7 +332,7 @@ export class KernelAgenticProvider implements ProviderPort {
         this.options.workspaceReadiness,
         workspace,
       ].filter(Boolean).join("\n"),
-      finalSynthesisOnly: false,
+      finalSynthesisOnly: this.launchOnly && this.lastToolArgsByName.has("start_child_chats"),
       planMode: this.options.input.mode === "plan",
       tools,
     });
@@ -564,13 +571,17 @@ export class KernelAgenticProvider implements ProviderPort {
         responseParts = response.parts ?? [];
       }
       const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
-      if (batches.length > 1 || (batches.length && !tools.spawn_agents)) {
+      const invalidLaunch = this.launchOnly && (toolCalls.length > 1 ||
+        toolCalls.some(call => call.toolName !== "start_child_chats" || !tools.start_child_chats));
+      if (invalidLaunch || batches.length > 1 || (batches.length && !tools.spawn_agents)) {
         // No provider step will carry this response. Charge it outside request
         // recovery before cancellation or validation can end the run.
         await this.accountIntermediateUsage(input, responseUsage);
         await assertNativeRunNotCancelled(this.options.isRunCancelled);
         assertSignalNotAborted(input.signal);
-        throw new RuntimeKernelError("invalid_tool_input", "Only one available delegation batch is permitted.");
+        throw new RuntimeKernelError("invalid_tool_input", invalidLaunch
+          ? "Only one launch is permitted for this request."
+          : "Only one available delegation batch is permitted.");
       }
       // A request promise can reject during credential resolution, before dispatch.
       // Publish once, outside provider recovery, only after a successful response.
