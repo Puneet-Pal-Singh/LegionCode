@@ -10,7 +10,7 @@ type NativePicker = Pick<ProviderSettingsPort,
   applySessionSelection(request: { providerId: string; credentialId: string; modelId: string }): Promise<unknown>;
 };
 
-export function nativeChatBuilders(policy: ProviderProductPolicy, picker: NativePicker): readonly ChatBuilder[] {
+export function nativeChatBuilders(policy: ProviderProductPolicy, picker: NativePicker) {
   return picker.catalog.flatMap(({ providerId, displayName }) => {
     if (!canShowProviderInPrimaryUi(policy, providerId)) return [];
     const connected = picker.credentials.filter(key => key.providerId === providerId && key.status === "connected");
@@ -30,6 +30,6 @@ export function nativeChatBuilders(policy: ProviderProductPolicy, picker: Native
           // Pin the displayed account even if the picker changes while setup is open.
           await picker.applySessionSelection({ providerId, credentialId, modelId: model.id });
         },
-      }));
+      } satisfies ChatBuilder));
   });
 }
