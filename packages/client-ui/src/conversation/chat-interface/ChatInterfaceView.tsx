@@ -133,6 +133,7 @@ export interface ChatInterfaceViewProps {
   loadCompletedTurnFileDiff: (file: FileStatus) => Promise<DiffContent>;
   completedTurnReview: CompletedTurnReview;
   lifecycleProjection: LifecycleProjection | null;
+  renderSubagents?: (projection: LifecycleProjection) => ReactNode;
   onUserMessageEdit?: (turnId: string, content: string) => Promise<boolean>;
   onCompact?: () => void;
   pendingWorkflow: boolean;
@@ -398,6 +399,9 @@ function TurnWorkflowEntry({
     : null;
   const isCurrentTurn = props.lifecycleProjection?.turnId === turnId;
   const terminal = entry.projection.terminal;
+  const subagents = entry.projection.nativeSubagentSpawnWorkerId
+    ? props.renderSubagents?.(entry.projection)
+    : null;
   // Web can already expose the current interruption next to its resume control.
   const snapshotNotice = isCurrentTurn && props.composerShowsResumeNotice && terminal?.state === "interrupted"
     ? null : workspaceSnapshotNotice(entry.projection);
@@ -470,6 +474,7 @@ function TurnWorkflowEntry({
         )}
         projection={entry.projection}
         onArtifactOpen={props.onArtifactOpen}
+        subagents={subagents}
       />
       {terminal?.state !== "completed" &&
       entry.projection.assistantText.trim() ? (

@@ -165,6 +165,7 @@ export interface WorkflowTerminal {
 }
 
 export interface TurnWorkflowProjection {
+  readonly nativeSubagentSpawnWorkerId?: string;
   readonly delegations?: readonly WorkflowDelegation[];
   readonly turnId: TurnId;
   readonly revisionOfTurnId?: TurnId | null;
@@ -399,6 +400,8 @@ function applyKnownEvent(
     case "tool_call.interrupted":
       return {
         ...handleToolCallEvent(projection, event, type),
+        ...(event.producer.kind === "runtime_kernel" && event.payload.toolName === "subagent_spawn"
+          ? { nativeSubagentSpawnWorkerId: event.producer.id } : {}),
         phase: "working",
       };
     case "approval.requested":
@@ -612,6 +615,8 @@ function handleToolCallEvent(
         inputSummary: readDisplayInput(payload),
         outputSummary: readDisplayOutput(payload),
         ...readToolDetails(payload),
+        ...(payload.toolName === "subagent_spawn" || payload.toolName === "subagent_wait"
+          ? { toolName: payload.toolName } : {}),
         planSteps: [],
         compactionPhase: null,
         startedAt: event.createdAt,

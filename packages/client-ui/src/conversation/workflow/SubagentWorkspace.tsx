@@ -4,14 +4,22 @@ import type { WorkflowDelegation } from "@legioncode/sdk";
 export interface Subagent {
   id: string;
   name: string;
-  report: WorkflowDelegation;
+  report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
+    "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "parentEnded" | "omittedReplies"> & {
+    firstObservedAt?: string;
+    lastObservedAt?: string;
+  };
+  attemptId?: string;
+  detail?: ReactNode;
+  stop?: () => void;
+  stopping?: boolean;
 }
 
 interface Directory {
   agents: readonly Subagent[];
   selected: string | null;
   request: number;
-  open: (id: string) => void;
+  open: (id: string | null) => void;
   back: () => void;
 }
 
@@ -20,8 +28,14 @@ const Registrations = createContext<Register | null>(null);
 const Workspace = createContext<Directory | null>(null);
 export const useSubagentWorkspace = () => useContext(Workspace);
 
-export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[]) {
+export function usePublishSubagents(agents?: readonly Subagent[]) {
   const register = useContext(Registrations);
+  useLayoutEffect(() => {
+    if (agents?.length) return register?.(agents);
+  }, [register, agents]);
+}
+
+export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[]) {
   const agents = useMemo(() => {
     const counts = new Map<string, number>();
     return reports?.map(report => {
@@ -36,9 +50,7 @@ export function useSubagents(turnId: string, reports?: readonly WorkflowDelegati
       };
     });
   }, [reports, turnId]);
-  useLayoutEffect(() => {
-    if (agents?.length) return register?.(agents);
-  }, [register, agents]);
+  usePublishSubagents(agents);
   return agents;
 }
 
@@ -67,7 +79,8 @@ export function SubagentWorkspace({ scope, show, children }: {
       for (const agent of group) unique.set(agent.id, agent);
     }
     return [...unique.values()].sort((a, b) =>
-      b.report.firstObservedAt.localeCompare(a.report.firstObservedAt));
+      Number(b.report.status === "working") - Number(a.report.status === "working") ||
+      (b.report.firstObservedAt ?? "").localeCompare(a.report.firstObservedAt ?? ""));
   }, [scope, groups]);
   const value: Directory = {
     agents, selected: selection.id, request: selection.request,

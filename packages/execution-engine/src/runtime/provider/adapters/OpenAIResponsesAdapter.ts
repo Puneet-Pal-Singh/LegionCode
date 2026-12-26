@@ -19,6 +19,7 @@ interface OpenAIResponsesConfig {
 }
 
 const OPENAI_RESPONSES_TIMEOUT_MS = 150_000;
+const MAX_BOUND_RESPONSES_BYTES = 16 * 1024 * 1024;
 // Bound a single unfinished SSE event independently of the request timeout.
 const MAX_RESPONSES_EVENT_CHARS = 16 * 1024 * 1024;
 
@@ -108,13 +109,14 @@ export class OpenAIResponsesAdapter implements ProviderAdapter {
     return true;
   }
 
-  async generate(params: GenerationParams): Promise<GenerationResult> {
+  async generate(params: GenerationParams, beforeDispatch?: ResponsesDispatchGuard): Promise<GenerationResult> {
     const model = this.resolveModel(params.model);
     const payload = await requestResponsesCompletion({
       endpoint: this.endpoint,
       apiKey: this.apiKey,
       body: buildResponsesRequestBody(params, model),
       signal: params.signal,
+      beforeDispatch,
     });
     const usage = normalizeResponsesUsage(payload.usage, this.provider, model);
     if (payload.status === "incomplete") return incompleteResult(payload, usage);
@@ -519,12 +521,24 @@ async function* readResponsesEvents(
   }
 }
 
+export type ResponsesDispatchGuard = (request: Readonly<{
+  endpoint: string;
+  serializedBody: string;
+}>) => Promise<void>;
+
 async function requestResponsesCompletion(input: {
   endpoint: string;
   apiKey: string;
   body: Record<string, unknown>;
   signal?: AbortSignal;
+  beforeDispatch?: ResponsesDispatchGuard;
 }): Promise<ResponsesPayload> {
+  let serializedBody: string | undefined;
+  if (input.beforeDispatch) {
+    input.signal?.throwIfAborted();
+    serializedBody = JSON.stringify(input.body);
+    await input.beforeDispatch({ endpoint: input.endpoint, serializedBody });
+  }
   if (input.signal?.aborted) {
     throw new ProviderError(
       "openai-responses",
@@ -547,13 +561,31 @@ async function requestResponsesCompletion(input: {
         Authorization: `Bearer ${input.apiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(input.body),
+      body: serializedBody ?? JSON.stringify(input.body),
+      ...(input.beforeDispatch ? { redirect: "error" } : {}),
       signal: abortController.signal,
     });
+    if (!response.ok && input.beforeDispatch) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ProviderError(
+        "openai-responses",
+        `Responses request failed with status ${response.status}`,
+        undefined,
+        {
+          statusCode: response.status,
+          retryable:
+            response.status === 408 ||
+            response.status === 429 ||
+            response.status >= 500,
+        },
+      );
+    }
     if (!response.ok) throw await responseFailure(response);
     let payload: unknown;
     try {
-      payload = await response.json();
+      payload = input.beforeDispatch
+        ? await readBoundResponsesJson(response, abortController.signal)
+        : await response.json();
     } catch (error) {
       if (abortController.signal.aborted) throw error;
       throw new ProviderError(
@@ -587,6 +619,30 @@ async function requestResponsesCompletion(input: {
   } finally {
     clearTimeout(timeoutId);
     input.signal?.removeEventListener("abort", abort);
+  }
+}
+
+async function readBoundResponsesJson(response: Response, signal: AbortSignal): Promise<unknown> {
+  if (!response.body) throw new Error("Missing Responses body");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const chunks: string[] = [];
+  let received = 0;
+  try {
+    while (true) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > MAX_BOUND_RESPONSES_BYTES) throw new Error("Responses body exceeded its byte limit");
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    signal.throwIfAborted();
+    chunks.push(decoder.decode());
+    return JSON.parse(chunks.join("")) as unknown;
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
 }
 

@@ -1,3 +1,4 @@
+export { LOCAL_SUBAGENT_ROLES, isSubagentSource, LocalSubagentAssignmentSchema, type LocalSubagentAssignment, type LocalSubagentRole } from "./local-subagents.js";
 export * from "./cloud-inspector.js";
 export {
   MAX_WEB_SEARCH_RESULTS,

@@ -6,6 +6,27 @@ import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 
 const providers = { native: "Native", codex: "Codex", opencode: "OpenCode" };
 
+export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
+  const workspace = useSubagentWorkspace();
+  if (!workspace?.agents.length) return null;
+  const agents = workspace.agents;
+  const active = agents.filter(agent => agent.report.status === "working").length;
+  const done = agents.filter(agent => agent.report.status === "completed").length;
+  const other = agents.length - done - active;
+  return (
+    <button type="button" onClick={() => { dismiss(); workspace.open(null); }}
+      className="flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-xs hover:bg-white/5">
+      <span className="flex -space-x-1">{agents.slice(0, 3).map(agent =>
+        <SubagentMark key={agent.id} name={agent.id} size={16} />)}</span>
+      <span>Subagents</span>
+      <span className="ml-auto text-zinc-400 tabular-nums">
+        {[active && active + " working", done && done + " done", other && other + " other"].filter(Boolean).join(" · ")}
+      </span>
+      <ChevronRight size={14} aria-hidden />
+    </button>
+  );
+}
+
 function Replies({ agent }: { agent: Subagent }) {
   const { report } = agent;
   const container = useRef<HTMLDivElement>(null);
@@ -20,6 +41,9 @@ function Replies({ agent }: { agent: Subagent }) {
       onScroll={({ currentTarget: node }) => {
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
       }}>
+      {report.omittedReplies ? <p className="mb-3 text-xs text-zinc-400">
+        Showing the latest {report.replies.length} replies. {report.omittedReplies} earlier {report.omittedReplies === 1 ? "reply" : "replies"} omitted.
+      </p> : null}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
       {report.replies.length ? report.replies.map(reply => (
         <article key={reply.id} className="border-b border-[var(--lc-color-border)] py-3 first:pt-0 last:border-0">
@@ -78,7 +102,12 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
             <ArrowLeft size={16} />
           </button>
           <SubagentMark name={current.id} size={22} />
-          <h3 ref={heading} tabIndex={-1} className="min-w-0 text-sm font-medium [overflow-wrap:anywhere]">{current.name}</h3>
+          <h3 ref={heading} tabIndex={-1} className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{current.name}</h3>
+          {current.stop && <button type="button" disabled={current.stopping} onClick={current.stop}
+            aria-label={"Stop " + current.name}
+            className="rounded-lg px-2 py-1 text-xs hover:bg-white/10 disabled:opacity-50">
+            {current.stopping ? "Stopping…" : "Stop"}
+          </button>}
         </div>
         <div className="mt-2 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
           <p role="status">{outcome(current)} · {providers[report.provider]}</p>
@@ -86,7 +115,9 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           {report.reportedAgentPath && <p>{report.title}</p>}
         </div>
       </header>
-      <Replies key={current.id} agent={current} />
+      {current.detail
+        ? visible && <div key={current.id} className="min-h-0 flex-1 overflow-auto px-4 py-3">{current.detail}</div>
+        : <Replies key={current.id} agent={current} />}
     </section>
   );
 }

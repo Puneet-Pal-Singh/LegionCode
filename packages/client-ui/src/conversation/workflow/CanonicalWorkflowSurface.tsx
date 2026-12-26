@@ -10,11 +10,14 @@ import {
 import { useDevicePreference } from "../../settings/devicePreferences.js";
 import { settledEdits, WorkflowEdits } from "./workflowEdits.js";
 import { AttachedPullRequest } from "./ToolCallInspector.js";
+import { type LifecycleProjection } from "@legioncode/sdk";
+import { useSubagentWorkspace } from "./SubagentWorkspace.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
 import {
   formatTurnDuration,
   resolveWorkflowTitle,
+  withoutSubagentTools,
 } from "./workflowPresentation.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 
@@ -27,15 +30,28 @@ export interface TurnDisclosure {
 interface CanonicalWorkflowSurfaceProps {
   turnDisclosure?: TurnDisclosure;
   precedingActivity?: TurnWorkflowProjection["items"];
-  projection: TurnWorkflowProjection;
+  projection: TurnWorkflowProjection & Partial<Pick<LifecycleProjection, "runtimeAttempt">>;
+  subagents?: ReactNode;
   activityStart?: number;
   live: boolean;
   imageActivity?: ReactNode;
   onArtifactOpen?: ArtifactOpenHandler;
 }
 
+// Only Native turns subscribe to their inspector's accepted graph. The graph
+// stays mounted when collapsed so the count follows the same attempt as the tab.
+function NativeWorkflowTitle({ projection, duration, attemptId }: {
+  projection: TurnWorkflowProjection;
+  duration: string;
+  attemptId: string;
+}) {
+  const count = useSubagentWorkspace()?.agents.filter(agent => agent.attemptId === attemptId).length;
+  return resolveWorkflowTitle(projection, duration, count);
+}
+
 export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   projection,
+  subagents,
   activityStart = 0,
   turnDisclosure,
   precedingActivity,
@@ -48,15 +64,19 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [override, setOverride] = useState<boolean>();
   const expanded = turnDisclosure?.expanded ?? override ?? expandWorkflow;
+  const hideControls = Boolean(projection.nativeSubagentSpawnWorkerId && (subagents || precedingActivity));
   const items = precedingActivity ?? projection.items;
   const edits = useMemo(() => settledEdits(projection), [projection]);
   const activity = useMemo(() => {
-    if (!edits?.size) return groupToolActivity(items, activityStart);
-    return groupToolActivity(items.slice(activityStart).filter(item => {
+    if (!edits?.size && !hideControls) return groupToolActivity(items, activityStart);
+    const slice = items.slice(activityStart);
+    const visible = hideControls ? withoutSubagentTools(slice) : slice;
+    if (!edits?.size) return groupToolActivity(visible);
+    return groupToolActivity(visible.filter(item => {
       const edit = edits.get(item.itemId);
       return !edit || edit.operations[0]?.itemId === item.itemId;
     }));
-  }, [items, activityStart, edits]);
+  }, [items, activityStart, edits, hideControls]);
   const hasTools = Boolean(terminal) && projection.items.some(isCollapsibleOperation);
   const collapsible = Boolean(terminal && (hasTools || terminal.state !== "completed"));
   const showSummary = collapsible && (!turnDisclosure || turnDisclosure.first);
@@ -83,10 +103,12 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     projection.settledAt,
     Date.now(),
   );
-  const title = resolveWorkflowTitle(projection, duration);
+  const title = subagents && projection.runtimeAttempt
+    ? <NativeWorkflowTitle projection={projection} duration={duration} attemptId={projection.runtimeAttempt.runAttemptId} />
+    : resolveWorkflowTitle(projection, duration);
 
   const canExpand = hasTools || activity.length > visible.length;
-  if (!showLive && !showSummary && !imageActivity && !segments.length && !agents?.length) return null;
+  if (!showLive && !showSummary && !imageActivity && !segments.length && !subagents && !agents?.length) return null;
 
   return (
     <section
@@ -95,6 +117,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
       data-phase={projection.phase}
       data-terminal-state={terminal?.state ?? undefined}
       className="max-w-full"
+      onFocusCapture={terminal ? undefined : () => setOverride(true)}
     >
       {showSummary ? <WorkflowSummaryButton
         expanded={expanded}
@@ -115,6 +138,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
           />
         </WorkflowEdits.Provider>
       ) : null}
+      {subagents}
       {agents?.length ? <SubagentActivity agents={agents} /> : null}
     </section>
   );

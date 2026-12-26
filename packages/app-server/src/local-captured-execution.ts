@@ -25,6 +25,7 @@ import { getCodingCoreToolRegistry } from "@legioncode/execution-engine/runtime/
 import type { LocalTurnAttemptIdentity } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyTurnExecutor";
 import { LocalTurnPreparationFailure } from "@legioncode/execution-engine/runtime/desktop/LocalTurnPreparationFailure";
 import type {
+  LocalCapturedDelegation,
   LocalTurnExecutionCapability,
   LocalQuiescentWorker,
 } from "@legioncode/execution-engine/runtime/desktop/LocalTurnExecutionCapability";
@@ -114,6 +115,7 @@ export function createLocalCapturedExecutionCapability(
       binding: LocalWorkspaceExecutionBinding,
       signal: AbortSignal,
       toolAuthorization: ToolAuthorizationPort,
+      delegation?: LocalCapturedDelegation,
     ) {
       if (!toolAuthorization?.authorize) {
         throw new Error("Captured file execution requires the canonical tool authorizer");
@@ -275,10 +277,14 @@ export function createLocalCapturedExecutionCapability(
             attempt,
             binding: workerBinding,
             readFile: filesystem.readFile.bind(filesystem),
-            readWindow: filesystem.readWindow.bind(filesystem),
+            readWindow: async input => {
+              const window = await filesystem.readWindow(input);
+              if (!input.signal.aborted) delegation?.remember(input, window);
+              return window;
+            },
             listDirectory: filesystem.listDirectory.bind(filesystem),
           }),
-          attempt.threadId,
+          attempt.threadId, undefined, undefined, delegation?.execute,
         );
         const files = new LocalGuardedFileWorker({
           admission,
@@ -350,6 +356,8 @@ export function createLocalCapturedExecutionCapability(
             switch (tool.toolCall.toolName) {
               case "shell_session":
                 return sessions.control(tool);
+              case "subagent_spawn":
+              case "subagent_wait":
               case "read_file":
               case "list_files":
               case "grep":
@@ -422,6 +430,7 @@ export function createLocalCapturedExecutionCapability(
         );
         return {
           worker,
+          supportsDelegation: Boolean(delegation),
           async proveStartCapture(identity) {
             const request = { turnId: attempt.turnId, timeoutMs: 500 };
             const closed = await Promise.all(

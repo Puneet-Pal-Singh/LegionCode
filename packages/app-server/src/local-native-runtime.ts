@@ -1,3 +1,5 @@
+import { createSubagentSnapshot } from "./local-subagent-snapshot.js";
+import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
 import { mcpCatalogFailure } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { contextAction, contextAdmissions } from "./local-context-history.js";
 import type { LocalSkills } from "./skills/service.js";
@@ -26,6 +28,7 @@ import {
 import {
   isExecutionLimitCode,
   PermissionProfileIdSchema,
+  ProviderIdSchema,
   LocalTurnConfigurationSchema,
   TurnAdmissionSchema,
   PRODUCT_MODES,
@@ -99,7 +102,7 @@ export interface LocalNativeRuntimeOptions extends LocalNativeRuntimeCredentialP
   readonly persistence: Pick<
     LocalPersistence,
     "turnAdmissions" | "lifecycleEvents" | "turnArtifacts"
-  > & Partial<Pick<LocalPersistence, "threadInputs">>;
+  > & Partial<Pick<LocalPersistence, "threadInputs" | "childResults">>;
   readonly workerId: WorkerId;
   readonly permissionProfileId: PermissionProfileId;
   readonly resolvePermissionPolicy: (productMode: ProductMode) => Promise<PermissionPolicy>;
@@ -144,6 +147,8 @@ export function createLocalNativeRuntime(
       "Native runtime requires the trusted absolute filesystem helper path",
     );
   }
+  const childResults = options.persistence.childResults;
+  const subagents = childResults ? { mode: "plan" as const, build: options.capability?.artifactCapture === "required", providerId: ProviderIdSchema.parse("openai") } : undefined;
   const approvals = createApprovalWaitPort(options.persistence.lifecycleEvents);
   const availableCapability: LocalTurnExecutionCapability<LocalWorkspaceExecutionBinding> =
     options.capability
@@ -189,7 +194,13 @@ export function createLocalNativeRuntime(
             : undefined,
           createExecutionPorts(admission, bound, signal, authorization) {
             if ("folderAnchor" in bound) throw new Error("Captured execution requires a repository binding");
-            return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization);
+            return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization, snapshot ? {
+              remember: snapshot.remember,
+              execute: async (input) => {
+                if (!supervisor) throw new Error("No delegated task was scheduled for this attempt.");
+                return supervisor.delegate(input);
+              },
+            } : undefined);
           },
         } : repositoryCapability;
       let permissionPolicy: Promise<PermissionPolicy> | undefined;
@@ -225,13 +236,17 @@ export function createLocalNativeRuntime(
           binding.assertCurrent();
           return granted;
         },
-      } : undefined, preparedAdmission.run.userId, availableToolIds);
+      } : undefined, preparedAdmission.run.userId, availableToolIds, preparedAdmission.run.id);
       const filesystem = new NativeFilesystemBridge({
         helperPath,
         rootDirectory: binding.rootDirectory,
         ...(folder ? { observeExecution: folder.observeNativeExecution } : {}),
       });
       const providerRequests = new NativeProviderRequests();
+      const snapshot = subagents && !folder && (configuration.mode === subagents.mode || subagents.build) &&
+        preparedAdmission.run.providerId === subagents.providerId && modelSnapshot.capabilities?.supportsTools !== false
+        ? createSubagentSnapshot() : undefined;
+      let supervisor: ReturnType<typeof createSubagentSupervisor> | undefined;
       let hookTarget: LocalBuildHookTarget | null = null;
       let commandHooks: LocalCommandHookTarget | undefined;
       let manifestGitClosureUnknown = false;
@@ -330,7 +345,11 @@ export function createLocalNativeRuntime(
             },
             binding: bound,
             readFile: filesystem.readFile.bind(filesystem),
-            readWindow: filesystem.readWindow.bind(filesystem),
+            readWindow: async input => {
+              const window = await filesystem.readWindow(input);
+              if (!input.signal.aborted) snapshot?.remember(input, window);
+              return window;
+            },
             listDirectory: filesystem.listDirectory.bind(filesystem),
           });
         },
@@ -353,18 +372,21 @@ export function createLocalNativeRuntime(
             if ("folderAnchor" in bound) return;
             try {
               const git = await options.createGitService(bound, signal);
-              await manifests.create(await readManifest(admission, bound, git, signal));
+              const manifest = await readManifest(admission, bound, git, signal);
+              await manifests.create(manifest);
+              return manifest;
             } catch (error) {
               // A rejected Git operation does not prove physical closure.
               manifestGitClosureUnknown = true;
               throw error;
             }
           };
-          const [manifest, conversation] = await Promise.allSettled([
+          const [loaded, conversation] = await Promise.allSettled([
             loadManifest(),
             readConversation(options.persistence, admission, signal, options.media),
           ]);
-          if (manifest.status === "rejected") throw manifest.reason;
+          if (loaded.status === "rejected") throw loaded.reason;
+          const manifest = loaded.value;
           if (conversation.status === "rejected") throw conversation.reason;
           const { messages, settledCallIds } = conversation.value;
           bound.assertCurrent();
@@ -383,7 +405,9 @@ export function createLocalNativeRuntime(
             model: modelSnapshot,
             resolveCredential: createLocalNativeCredentialResolver(credentialReference, options.acquireRuntimeCredential),
           });
-          const gateway = {
+          const gateway: typeof protectedGateway = {
+            generateChildResultText: (...args) =>
+              providerRequests.track(() => protectedGateway.generateChildResultText(...args)),
             generateText: (request: Parameters<typeof protectedGateway.generateText>[0]) =>
               providerRequests.track(() => {
                 signal.throwIfAborted();
@@ -392,7 +416,14 @@ export function createLocalNativeRuntime(
                 return protectedGateway.generateText(request);
               }),
           };
+          if (snapshot && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
+            supervisor = createSubagentSupervisor({
+              admission, configuration, snapshot, binding: bound, manifest, signal, results: childResults,
+              gateway, toolAuthorization, approvals,
+            });
+          }
           const provider = createLocalNativeProviderPorts({
+            childResultInference: supervisor?.childResultInference,
             admission,
             messages,
             settledCallIds,
@@ -410,6 +441,10 @@ export function createLocalNativeRuntime(
           });
           // The provider has verified these tools against the captured backend.
           for (const id of execution ? Object.keys(execution.tools) : provider.availableToolIds) availableToolIds.add(id);
+          if (supervisor) {
+            availableToolIds.add("subagent_spawn");
+            availableToolIds.add("subagent_wait");
+          }
           let hooks: ReturnType<typeof createLocalBuildHooks> | undefined;
           if (execution && admission.run.mode === "auto_edit" && !("folderAnchor" in bound)) {
             hookTarget = await options.connectBuildHooks?.(bound) ?? null;
@@ -423,6 +458,7 @@ export function createLocalNativeRuntime(
           }
           const kernelPorts = {
             ...provider,
+            delegate: supervisor?.delegate,
             ...(hooks ? { hooks } : {}),
             ...("folderAnchor" in bound ? { folderReadScope: Object.freeze({
               kind: "folder_read_only" as const,
@@ -449,6 +485,7 @@ export function createLocalNativeRuntime(
         // The provider cancellation poll races its observer with cancellation.
         // Keep the original adapter promises until they actually settle before
         // accepting writer release, closing this binding or publishing closure.
+        if (supervisor && !(await supervisor.drain())) return false;
         await providerRequests.drain();
         await hookTarget?.drain();
         await commandHooks?.drain();
@@ -493,7 +530,12 @@ export function createLocalNativeRuntime(
           }
           return { mode: liveMode, revision };
         },
-        interrupt: executor.interrupt.bind(executor),
+        child: (turnId) => supervisor?.child(turnId),
+        async interrupt(turnId, reason) {
+          if (supervisor && turnId === preparedAdmission.turn.id) {
+            await Promise.all([supervisor.stop(reason), executor.interrupt(turnId, reason)]);
+          } else await executor.interrupt(turnId, reason);
+        },
         acceptThreadInputAttempt: executor.acceptThreadInputAttempt.bind(executor),
         supportsImageInput: resolveImageInputSupport(modelSnapshot) === true,
         resolveApproval: executor.resolveApproval,
@@ -562,7 +604,7 @@ export function createLocalNativeRuntime(
       return reconcileLocalNativePlanTurn({
         admission,
         ...(folder ? { verifiedFolderAdmission: true as const } : {}),
-        lifecycleEvents: options.persistence.lifecycleEvents,
+        lifecycleEvents: childResults?.lifecycleForRecovery(admission.turn.id) ?? options.persistence.lifecycleEvents,
         workerId,
         permissionProfileId,
         producerId: workerId,
@@ -571,6 +613,7 @@ export function createLocalNativeRuntime(
     },
     folderPlanAvailable: true,
     configurationOptions: {
+      ...(subagents ? { subagents } : {}),
       modes: availableCapability.artifactCapture === "required" ? ["plan", "build"] : ["plan"],
       productModes: Object.values(PRODUCT_MODES),
       productModesByMode: {

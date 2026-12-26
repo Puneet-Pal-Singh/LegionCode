@@ -24,7 +24,7 @@ type TerminalEvent = Extract<
 const MAX_RESTORED_HISTORY_BYTES = 16 * 1024 * 1024;
 const MAX_RESTORED_HISTORY_EVENTS = 10_000;
 const encoder = new TextEncoder();
-const readOnlyTools: ReadonlySet<string> = new Set(LOCAL_READ_ONLY_TOOL_IDS);
+const readOnlyTools: ReadonlySet<string> = new Set([...LOCAL_READ_ONLY_TOOL_IDS, "subagent_spawn", "subagent_wait"]);
 
 export class LocalNativePlanRecoveryError extends Error {
   readonly code = "local_native_plan_recovery_failed";

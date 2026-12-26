@@ -1,6 +1,7 @@
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { InspectionContext, InspectionMenu } from "./CloudInspection.js";
 import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
+import { SubagentSummary } from "../conversation/workflow/SubagentPanel.js";
 import { useSummaryContent } from "./SummaryContent.js";
 import { SummaryFiles } from "./SummaryFiles.js";
 import { SectionHeading, SummaryLoading, summaryRowClass, summaryActionClass, summaryIconClass, summarySectionsClass } from "./SummaryRows.js";
@@ -363,6 +364,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
         enabled expanded={props.isBranchOpen} readOnly={props.readOnlyBranch} triggerRef={props.branchTriggerRef} />}
       {onOpenCommit && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16}/>} label="Commit or push" onClick={onOpenCommit}/>}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
+      <SubagentSummary dismiss={props.onClose} />
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;
   }
@@ -400,6 +402,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
         result={pullRequestResult}
         onRetry={props.onRetryPullRequests}
       />
+      <SubagentSummary dismiss={props.onClose} />
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
     </div>
   );

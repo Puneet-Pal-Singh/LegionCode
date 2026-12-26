@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import {
   workflowPhaseLabel,
@@ -7,7 +8,7 @@ import {
 interface WorkflowSummaryButtonProps {
   expanded: boolean;
   phase: TurnWorkflowProjection["phase"];
-  title: string;
+  title: ReactNode;
   collapsible: boolean;
   onToggle: () => void;
 }

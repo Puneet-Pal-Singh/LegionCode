@@ -1,6 +1,7 @@
 import { selectLocalCapturedTools } from "./LocalCapturedExecution.js";
 import { commandReadiness } from "./LocalCommandEnvironment.js";
 import type { LocalCapturedExecutionPorts } from "./LocalTurnExecutionCapability.js";
+import { LocalSubagentAssignmentSchema } from "@repo/platform-protocol";
 import { buildProviderContextMessages, summarizeConversationForCompaction } from "../engine/NativeProviderContextMessages.js";
 import type { CoreMessage, CoreTool } from "ai";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
@@ -31,6 +32,9 @@ export function createLocalNativeProviderPorts(options: {
   >;
   readonly metadata?: RunInput["metadata"];
   readonly repositoryContext?: RunInput["repositoryContext"];
+  readonly attachedSourcesOnly?: boolean;
+  readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
+  readonly maxSteps?: number;
   readonly budget?: KernelAgenticProviderOptions["budget"];
   readonly execution?: Pick<
     LocalCapturedExecutionPorts,
@@ -79,6 +83,7 @@ export function createLocalNativeProviderPorts(options: {
   }
   const reads = options.execution ? tools : planTools();
   for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
+    if (options.attachedSourcesOnly && id !== "read_file") continue;
     const tool = reads[id];
     if (!tool && options.execution) continue;
     if (!tool || tool.type === "provider-defined") throw new Error("Registered local read tool is unavailable");
@@ -93,6 +98,18 @@ export function createLocalNativeProviderPorts(options: {
     options.metadata,
     options.execution ? "build" : "inspect",
   );
+  if (options.childResultInference?.schedule && !options.attachedSourcesOnly) {
+    tools.subagent_spawn = {
+      description: [
+        "Optional. Only when the user or trusted project instructions explicitly request delegation, consider independent read-only investigations.",
+        "Handle simple or sequential tasks directly. For code tasks, read relevant sources with read_file first.",
+        "Children see only their assignment and eligible frozen source files already read by you (up to 8 files).",
+        "Choose explore for evidence, review for risks or plan for options. Give each a short task title and self-contained instructions.",
+        "Issue up to three calls in one batch. Reports return automatically. Only the parent may make changes.",
+      ].join(" "),
+      parameters: LocalSubagentAssignmentSchema,
+    };
+  }
   const provider = new KernelAgenticProvider({
     runId: admission.run.id,
     conversationId: admission.run.threadId,
@@ -104,9 +121,12 @@ export function createLocalNativeProviderPorts(options: {
     ...(tools.run_executable ? { workspaceReadiness: commandReadiness(Boolean(shell)) } : {}),
     llmGateway: options.gateway,
     skillContext: skills,
+    attachedSourcesOnly: options.attachedSourcesOnly,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
+    childResultInference: options.childResultInference,
     ...executionBudget,
+    maxSteps: Math.min(options.maxSteps ?? executionBudget.maxSteps, executionBudget.maxSteps),
   });
   return {
     provider,

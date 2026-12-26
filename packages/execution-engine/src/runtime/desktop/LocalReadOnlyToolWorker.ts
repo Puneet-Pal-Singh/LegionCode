@@ -15,6 +15,10 @@ import { RuntimeWorkspaceScope } from "../engine/RuntimeWorkspaceScope.js";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 
+export type LocalDelegationOperation = (
+  input: Parameters<WorkerProtocolPort["executeTool"]>[0],
+) => Promise<WorkerToolResult>;
+
 /** Translates the existing registry/gateway result; RuntimeKernel alone appends lifecycle. */
 export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
   readonly executionCapability = "read_only" as const;
@@ -28,6 +32,7 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
     private readonly threadId: ThreadId,
     private readonly toolTracker?: NativeProviderToolTracker,
     private readonly folder?: { readonly scope: RuntimeFolderReadScope; readonly root: string },
+    private readonly delegate?: LocalDelegationOperation,
   ) {}
 
   executeTool(
@@ -36,6 +41,9 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
     if (this.folder || input.workspace.runId !== input.runId ||
         input.workspace.executionLocation !== "desktop_local") {
       return Promise.resolve(failure("Local worker requires its canonical desktop workspace"));
+    }
+    if (this.delegate && (input.toolCall.toolName === "subagent_spawn" || input.toolCall.toolName === "subagent_wait")) {
+      return this.track(input.turnId, this.delegate(input));
     }
     return this.track(input.turnId, this.executeReadTool(input, input.workspace.workspaceId, input.workspace.filesystemRoot));
   }
@@ -88,6 +96,7 @@ export class LocalReadOnlyToolWorker implements WorkerProtocolPort {
     workspaceId: RuntimeFolderReadScope["workspaceId"],
     root: string,
   ): Promise<WorkerToolResult> {
+
     // This allowlist is a backend capability, independent of approval or model input.
     if (
       isPrivatePlanPath(input.toolCall.input.path) ||
