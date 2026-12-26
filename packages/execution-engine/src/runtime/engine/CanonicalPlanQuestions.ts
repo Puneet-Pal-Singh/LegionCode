@@ -28,17 +28,45 @@ export function readPlanQuestions(
   calls: ReadonlyMap<string, unknown>,
   proposalSequence: number,
 ): PlanClarification[] {
-  const receipts = events.filter(event =>
-    event.type === "turn.blocking_changed" || "requestId" in event ||
-    ("itemId" in event && event.itemId && kinds.get(event.itemId) === "user_input_request"),
-  );
   const answered: PlanClarification[] = [];
   const requests = new Set<string>();
   const terminal = events.at(-1);
-  for (let i = 0; i < receipts.length; i += 6) {
-    const [start, request, waiting, resolution, first, last] = receipts.slice(i, i + 6);
-    if (start?.type !== "item.started" || start.payload.kind !== "user_input_request" ||
-        request?.type !== "user_input.requested" || request.itemId !== start.itemId ||
+  const inspecting = new Set<string>();
+  let cancelledRequest = false;
+  let cursor = 0;
+
+  // Read through the original stream. A manual compaction can run while
+  // waiting, but no model step can apply steering or dispatch another tool.
+  function nextReceipt(): LifecycleEvent | undefined {
+    while (cursor < events.length) {
+      const event = events[cursor++]!;
+      if (event.type === "usage.updated" || event.type === "turn.input.accepted" ||
+          event.type === "context_budget.updated") continue;
+      if ("itemId" in event && event.itemId && kinds.get(event.itemId) === "context_compaction" &&
+          (event.type.startsWith("context_compaction.") || event.type.startsWith("item."))) continue;
+      return event;
+    }
+  }
+
+  while (cursor < events.length) {
+    const start = events[cursor++]!;
+    if (start.type === "turn.blocking_changed" || "requestId" in start) throw invalid();
+    if (!("itemId" in start) || !start.itemId) continue;
+    const kind = kinds.get(start.itemId);
+    if (cancelledRequest && kind !== "context_compaction") throw invalid();
+    if (kind === "tool_call") {
+      if (start.type === "item.started") inspecting.add(start.itemId);
+      else if (start.type.startsWith("item.")) inspecting.delete(start.itemId);
+    }
+    if (kind !== "user_input_request") continue;
+    if (start.type !== "item.started" || inspecting.size) throw invalid();
+
+    const request = nextReceipt();
+    const waiting = nextReceipt();
+    const resolution = nextReceipt();
+    const first = nextReceipt();
+    const last = nextReceipt();
+    if (request?.type !== "user_input.requested" || request.itemId !== start.itemId ||
         waiting?.type !== "turn.blocking_changed" || waiting.itemId !== undefined ||
         !resolution || !("requestId" in resolution) || resolution.itemId !== start.itemId ||
         resolution.requestId !== request.requestId || !first || !last ||
@@ -63,8 +91,8 @@ export function readPlanQuestions(
         blocking.parse(cleared.payload).blockingState.kind !== "none") throw invalid();
     if (cancelled) {
       const { reason } = cancellation.parse(resolution.payload);
-      if (i + 6 !== receipts.length ||
-          !((terminal?.type === "turn.failed" && settled.type === "item.failed") ||
+      cancelledRequest = true;
+      if (!((terminal?.type === "turn.failed" && settled.type === "item.failed") ||
             (terminal?.type === "turn.interrupted" && settled.type === "item.interrupted" &&
               settled.payload.reason === reason && terminal.payload.outcome.reason === reason))) throw invalid();
       continue;

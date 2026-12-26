@@ -1,6 +1,6 @@
 import {
   LifecycleEventSchema, RunSchema, TurnSchema,
-  type ItemKind, type LifecycleEvent, type Run as ProtocolRun, type RunAttemptId, type Turn,
+  type ItemKind, type LifecycleEvent, type Run as ProtocolRun, type RunAttemptId, type ToolCallBatchId, type Turn,
 } from "@repo/platform-protocol";
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
 import type { RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
@@ -50,7 +50,7 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
     turn.threadId !== protocolRun.threadId) throw invalid();
 
   const events: LifecycleEvent[] = [];
-  const calls = new Map<string, { itemId: string; name: string }>();
+  const calls = new Map<string, { itemId: string; name: string; batchId?: ToolCallBatchId }>();
   const inspectionItems = new Set<string>();
   const itemId = `itm_${turn.id.slice(4)}_plan`;
   const kinds = new Map<string, ItemKind>();
@@ -84,14 +84,16 @@ export async function readCanonicalPlanTerminal(run: Run, input: CanonicalPlanCo
         const name = event.payload.toolName;
         if (!name || !isPlanInspectionTool(name) || kinds.get(event.itemId) !== "tool_call" ||
           calls.has(event.toolCallId) || inspectionItems.has(event.itemId)) throw invalid();
-        calls.set(event.toolCallId, { itemId: event.itemId, name });
+        calls.set(event.toolCallId, { itemId: event.itemId, name, batchId: event.payload.callBatchId });
         inspectionItems.add(event.itemId);
       } else if ("toolCallId" in event && event.type.startsWith("tool_call.")) {
         const call = calls.get(event.toolCallId);
         if (!call || toolSettlements.has(call.itemId) || call.itemId !== event.itemId ||
           ("toolName" in event.payload && event.payload.toolName && event.payload.toolName !== call.name)) throw invalid();
-        if (event.type !== "tool_call.input_delta" && event.type !== "tool_call.output_delta")
-          toolSettlements.set(call.itemId, event.type.replace("tool_call.", "item."));
+        const delta = event.type === "tool_call.input_delta" || event.type === "tool_call.output_delta";
+        if ((!delta || event.payload.callBatchId !== undefined) && event.payload.callBatchId !== call.batchId)
+          throw invalid();
+        if (!delta) toolSettlements.set(call.itemId, event.type.replace("tool_call.", "item."));
       }
       if (event.type.startsWith("approval.") || event.type.startsWith("artifact.") ||
         event.type === "turn.diff_updated" || event.type === "file_change.patch_updated" ||
