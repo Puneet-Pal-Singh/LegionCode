@@ -1,6 +1,6 @@
 import type { LocalPeer } from "@legioncode/client-ui";
 import { LocalTurnStartParamsSchema, projectConversationHistoryMessages, type AppServerClient } from "@legioncode/sdk";
-import type { Thread, TurnAdmission } from "@repo/platform-protocol";
+import { isDeviceChat, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
 import { stopLocalAdmission, assertDesktopAdmissionScope, readDesktopHistoryWindow, retryDesktopDelivery } from "./desktop-conversation-history";
@@ -82,13 +82,15 @@ export function useDesktopLocalPeer(
           const threadId = child.id;
           const route = await client.readHarnessSelection({ environmentId, workspaceId, threadId, sessionId: threadId });
           if (route.environmentId !== environmentId || route.workspaceId !== workspaceId || route.threadId !== threadId ||
-              route.sessionId !== threadId || route.selection !== null) throw new Error("Local child requires Native.");
-          const { providerId, modelId } = launch.admission.run;
+              route.sessionId !== threadId || route.selection !== null) throw new Error("The local chat route changed.");
+          const { providerId, modelId, harnessSelection } = launch.admission.run;
+          const selection = harnessSelection?.selection ?? null;
+          if (selection && !isDeviceChat(selection)) throw new Error("Unsupported local chat route.");
           const request = LocalTurnStartParamsSchema.parse({
             workspaceId, threadId, clientRequestId: "local-child-" + launch.requestId,
             prompt: launch.local, mode: "plan", productMode: "ask_always",
             expectedSelection: { providerId, modelId },
-            harnessSelection: { environmentId, selectionRevision: route.revision, selection: null },
+            harnessSelection: { environmentId, selectionRevision: route.revision, selection },
           });
           const receipt = await retryDesktopDelivery(client, child, null, request, delivery);
           assertDesktopAdmissionScope(receipt, child);

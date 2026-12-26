@@ -28,7 +28,7 @@ import {
   projectConversationHistoryMessages,
 } from "@legioncode/sdk";
 import { harnessLabels } from "@legioncode/client-ui";
-import { childChatRequest, type Thread, type TurnAdmission } from "@repo/platform-protocol";
+import { childChatRequest, isDeviceChat, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer, type DesktopComposerProps } from "./DesktopComposer";
@@ -208,7 +208,7 @@ function SelectedConversation({
       const tasks = typeof text === "string" &&
         (images == null || (Array.isArray(images) && images.length === 0)) &&
         !receipt.clientRequestId.startsWith("agent-report-") && childChatRequest(text);
-      if (tasks && !thread.parentThreadId && receipt.turn.threadId === thread.id && receipt.run.mode === "auto_edit" &&
+      if (tasks && !thread.parentThreadId && receipt.turn.threadId === thread.id && (receipt.run.mode === "auto_edit" || isDeviceChat(receipt.run.harnessSelection?.selection)) &&
           cloud?.workspaceId && !selectedHarness && !sideMove) {
         const { owner, workspaceId } = cloud;
         const requestId = crypto.randomUUID();
@@ -494,6 +494,7 @@ function SelectedConversation({
               layout={layout}
               isHidden={!active || composerHidden}
               viewActive={active}
+              canLaunchPair={!!cloud?.workspaceId && !thread.parentThreadId && !sideMove && !!localPeer}
               showNativeRoute={agent.state === "ready" && !selectedHarness}
               deliveryPending={conversation.deliveryPending}
               recoveredPrompt={conversation.recoveredPrompt}
@@ -518,15 +519,17 @@ function SelectedConversation({
                   }, undefined, undefined, [], requestId);
                   if (!confirmed) throw new Error("Waiting for the local chat to accept the Cloud report.");
                 } : undefined}
-              onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
+              onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds, device) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
+                if (device && (!cloud?.workspaceId || thread.parentThreadId || sideMove || delivery ||
+                    agent.selection.selection || !localPeer || !childChatRequest(prompt))) return Promise.resolve(false);
                 if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
                 setSendError(null);
                 sideMove?.setMoving(true);
                 return conversation.submit(prompt, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
-                  selection: agent.selection.selection,
+                  selection: device ?? agent.selection.selection,
                 }, images, sideMove?.source, draftImageIds).catch((error: unknown) => {
                   // The welcome composer unmounts on send. Keep a rejection with its thread.
                   setSendError(error instanceof Error ? error.message : "Could not send the message.");
