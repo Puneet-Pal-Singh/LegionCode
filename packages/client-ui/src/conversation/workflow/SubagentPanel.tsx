@@ -215,7 +215,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   const effort = report.reportedReasoningEffort?.replace(/^./, char => char.toUpperCase());
   const model = [report.reportedModel, effort].filter(Boolean).join(" · ");
   return (
-    <section className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
+    <section key={current.id} className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
         event.preventDefault();
@@ -230,7 +230,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           <SubagentMark name={current.id} size={22} />
           <h3 ref={heading} tabIndex={-1} className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{current.name}</h3>
           {model && <span title={model} className="max-w-[42%] truncate text-xs text-zinc-400">{model}</span>}
-          <CloudChildStop key={current.id} agent={current} />
+          <CloudChildStop agent={current} />
           {current.stop && <button type="button" disabled={current.stopping} onClick={current.stop}
             aria-label={"Stop " + current.name}
             className="rounded-lg px-2 py-1 text-xs hover:bg-white/10 disabled:opacity-50">
@@ -238,7 +238,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           </button>}
         </div>
       </header>
-      <details key={current.id} className="max-h-[30%] space-y-1 overflow-auto px-4 pt-3 text-xs text-zinc-400 [overflow-wrap:anywhere]">
+      <details className="max-h-[30%] space-y-1 overflow-auto px-4 pt-3 text-xs text-zinc-400 [overflow-wrap:anywhere]">
           <summary className="cursor-pointer hover:text-zinc-200">
             <span role="status"><span className="sr-only">{current.name} </span>{outcome(current)}</span>
             {" · "}{report.cloudTask ? "Cloud" : providers[report.provider]}
@@ -248,9 +248,9 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           {report.reportedAgentPath && <p>{report.title}</p>}
       </details>
       {current.detail
-        ? visible && <div key={current.id} className="min-h-0 flex-1 overflow-auto px-4 py-3">{current.detail}</div>
-        : <Replies key={current.id} agent={current} />}
-      <CloudChildComposer key={"composer-" + current.id} agent={current} />
+        ? visible && <div className="min-h-0 flex-1 overflow-auto px-4 py-3">{current.detail}</div>
+        : <Replies agent={current} />}
+      <CloudChildComposer agent={current} />
     </section>
   );
 }
