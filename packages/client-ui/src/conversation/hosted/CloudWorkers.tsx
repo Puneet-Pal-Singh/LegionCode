@@ -121,6 +121,7 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
   host: CloudHost; review: Review; close: (accepted: string[], uncertain: string[]) => void; accepted: (ids: string[]) => void; canSend?: () => boolean;
 }) {
   const [open, setOpen] = useState(!review.proposal);
+  const [followUp, setFollowUp] = useState(!review.proposal);
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   useLayoutEffect(() => {
@@ -167,7 +168,7 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
     setError("");
     try {
       const jobs = pending ?? planWorkers(host, project, tasks, review.proposal);
-      if (!pending) rememberCloudBatch(host, jobs);
+      if (!pending && followUp) rememberCloudBatch(host, jobs);
       setPending(jobs);
       const { failed, message } = await deliver(host, jobs, () => mounted.current && (!canSend || canSend()), launched.current);
       if (!mounted.current) return;
@@ -214,6 +215,11 @@ export function DispatchReview({ host, review, close, accepted, canSend }: {
             <p>{target?.authority === "signed" ? "Commands require approval." :
               "Repository access only. Builds and shell commands are unavailable."}</p>
           </div> : !error && <p role="status">Checking destination…</p>}
+        {workspaceId && review.proposal && <label className="flex items-center gap-2 text-zinc-300">
+          <input type="checkbox" disabled={!!pending || sending} checked={followUp}
+            onChange={event => setFollowUp(event.target.checked)} />
+          Send results back to this chat when the work finishes
+        </label>}
         {workspaceId && tasks.map((task, index) => <label key={index} className="block font-medium">
           {tasks.length === 1 ? "Assignment" : "Worker " + (index + 1)}
           <textarea className="mt-1.5 block max-h-[26dvh] min-h-20 w-full resize-none overflow-auto rounded-xl border border-white/10 bg-black/25 px-3 py-2.5 text-sm leading-relaxed font-normal outline-none [field-sizing:content] placeholder:text-zinc-500 focus:border-white/35 disabled:opacity-70"

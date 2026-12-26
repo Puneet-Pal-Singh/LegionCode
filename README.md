@@ -106,6 +106,10 @@ Local: Identify the local build command.
 Cloud: Check the supported Node version in the repository.
 ```
 
+The final answer links to chats that confirmed their launch. Open a row to follow its progress. When reviewing a proposed Cloud launch, select **Send results back to this chat** to start a follow-up here when the work finishes. Leave it off to finish after launch. Direct Cloud commands keep their existing follow-up behavior.
+
+Final replies group HTML previews, Markdown reports and linked HTTPS documents below the answer. Use **Open** to view an item or its arrow for copy and download options where available. HTML source downloads as text.
+
 On Desktop, select **Handoff** or type `/handoff`. Review the history, choose **Continue in Cloud** or **Continue on this computer**, then insert it into an empty draft in the linked project. Add your next request and send when ready.
 
 To continue from Web, open **Share a read-only copy on Web** in the Desktop handoff. Check the selected text for private information, then choose **Save read-only copy**. Only the displayed user and assistant text is shared with your account in that project. On Web, open **Handoff** in the same project to read a copy, remove it, or choose **Continue in Cloud** to prepare a new draft. Each project supports up to ten copies. Removing a copy leaves the original chat and any new drafts intact.

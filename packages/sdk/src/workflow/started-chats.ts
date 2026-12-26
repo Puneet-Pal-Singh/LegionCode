@@ -26,6 +26,6 @@ export function startedChats(request?: WorkflowRequest) {
   const answer = request.answers.find(a => a.questionId === "cloudDispatch")?.value;
   const ids = /^Admitted workers ([\da-f-]+(?:, [\da-f-]+)*)(?:\. Unconfirmed requests |$)/iu.exec(answer ?? "")?.[1];
   if (!ids) return [];
-  const parsed = z.array(sessionId).max(cloudAssignments.length).safeParse(ids.split(", "));
+  const parsed = z.array(sessionId).max(2).safeParse(ids.split(", "));
   return parsed.success ? parsed.data.map(id => ({ id, local: false })) : [];
 }
