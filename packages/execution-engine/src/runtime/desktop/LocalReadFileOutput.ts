@@ -13,7 +13,9 @@ export function formatLocalReadFile(input: {
   /** Present when the native helper already selected the window. */
   readonly totalLines?: number;
   readonly partial?: boolean;
-}) {
+}, audience?: "child") {
+  const byteLimit = audience === "child" ? 16 * 1024 : MAX_OUTPUT_BYTES;
+  const lineLimit = audience === "child" ? 8 * 1024 : MAX_LINE_BYTES;
   if (input.content.includes("\0"))
     throw new Error("Binary files are unavailable in text reads");
   const lines =
@@ -38,12 +40,12 @@ export function formatLocalReadFile(input: {
         throw new Error("Invalid UTF-8 continuation column");
       encoded = encoded.subarray(column);
     }
-    let end = Math.min(MAX_LINE_BYTES, encoded.length);
+    let end = Math.min(lineLimit, encoded.length);
     while (end < encoded.length && end > 0 && (encoded[end]! & 0xc0) === 0x80) end--;
     const shortened = end < encoded.length || (input.partial && i === window.length - 1);
     const numbered = `${offset + i + 1}: ${encoded.subarray(0, end).toString("utf8")}`;
     const size = Buffer.byteLength(numbered) + 1;
-    if (bytes + size > MAX_OUTPUT_BYTES) break;
+    if (bytes + size > byteLimit) break;
     bytes += size;
     selected.push(numbered);
     if (shortened) {

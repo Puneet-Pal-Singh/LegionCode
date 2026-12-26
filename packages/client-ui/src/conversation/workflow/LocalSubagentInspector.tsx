@@ -1,3 +1,4 @@
+import { SteerTurnCommandSchema } from "@repo/platform-protocol";
 import { useCallback, useLayoutEffect, useMemo, type ReactNode, useRef, useState } from "react";
 import {
   applyConversationLifecycleEvent, applyConversationLifecycleRecovery, createLifecycleProjection,
@@ -10,7 +11,7 @@ import { ChatMessage } from "../ChatMessage.js";
 import { LocalSubagentRequests } from "./LocalSubagentRequests.js";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
 
-type Client = Pick<AppServerClient, "interruptLocalTurn" | "readLocalSubagentGraph" | "readLocalSubagentRequests" | "replayLocalSubagentLifecycleEvents">;
+type Client = Pick<AppServerClient, "steerTurn" | "interruptLocalTurn" | "readLocalSubagentGraph" | "readLocalSubagentRequests" | "replayLocalSubagentLifecycleEvents">;
 type GraphParams = Parameters<Client["readLocalSubagentGraph"]>[0];
 type RequestPage = Extract<Awaited<ReturnType<Client["readLocalSubagentRequests"]>>, { status: "available" }>;
 type Graph = Awaited<ReturnType<Client["readLocalSubagentGraph"]>>;
@@ -50,6 +51,34 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
   const [loading, setLoading] = useState(true);
   const workspace = useSubagentWorkspace();
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set());
+  const [drafts, setDrafts] = useState(new Map<string, Draft>());
+  const pending = useRef(new Set<string>());
+  const message = useCallback(async (child: Member, draft: Draft) => {
+    const { turnId, threadId, workspaceId, runAttemptId } = child.scope;
+    if (pending.current.has(turnId) || !draft.text.trim()) return;
+    pending.current.add(turnId);
+    const update = (next: Draft) => setDrafts(previous =>
+      previous.get(turnId)?.id === draft.id ? new Map(previous).set(turnId, next) : previous);
+    update({ ...draft, state: "sending" });
+    try {
+      const receipt = await client.steerTurn(SteerTurnCommandSchema.parse({
+        operation: "turn.steer", clientInputId: draft.id, threadId, workspaceId,
+        expectedTurnId: turnId, expectedRunAttemptId: runAttemptId,
+        content: { text: draft.text, images: [] },
+      }));
+      if ((receipt.status !== "accepted" && receipt.status !== "applied") ||
+          (receipt.status === "accepted" && receipt.clientInputId !== draft.id) ||
+          receipt.targetTurnId !== turnId || receipt.targetRunAttemptId !== runAttemptId) {
+        throw new Error("Delivery unconfirmed");
+      }
+      update({ id: draft.id, text: "", state: receipt.status });
+    } catch {
+      update({ ...draft, state: "error" });
+    } finally {
+      pending.current.delete(turnId);
+      following.current?.refresh();
+    }
+  }, [client]);
   const [error, setError] = useState<string>();
   const following = useRef<ReturnType<typeof followLocalSubagentGraph> | null>(null);
   const [laterPage, setLaterPage] = useState(false);
@@ -113,13 +142,20 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
       },
       stop: live && active ? () => void stop(member) : undefined,
       stopping: stopping.has(member.scope.turnId),
-      detail: <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
+      detail: <>
+        <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
         drain={transcriptDrain} sequenceHint={member.sequence}
         renderApproval={live ? (projection) => renderApproval?.({
           scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
-        }) : undefined} />,
+        }) : undefined} />
+        <ChildComposer name={member.name} active={live && member.executionEvidence === "started"}
+          draft={drafts.get(member.scope.turnId)}
+          change={text => setDrafts(last => new Map(last).set(member.scope.turnId,
+            { id: crypto.randomUUID(), text, state: "editing" }))}
+          send={draft => void message(member, draft)} />
+      </>,
     };
-  }), [graph, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
+  }), [graph, drafts, message, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
   usePublishSubagents(agents);
 
   return (
@@ -144,6 +180,50 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
       {graph?.next ? <button type="button" className={button} disabled={loading}
         onClick={() => { setLaterPage(true); void following.current?.graph(graph.next); }}>More assignments</button> : null}
     </div>
+  );
+}
+
+type Draft = {
+  id: string;
+  text: string;
+  state: "editing" | "sending" | "accepted" | "applied" | "error";
+};
+
+function ChildComposer({ name, active, draft, change, send }: {
+  name: string;
+  active: boolean;
+  draft?: Draft;
+  change: (text: string) => void;
+  send: (draft: Draft) => void;
+}) {
+  if (!active && !draft?.text) return null;
+  const busy = draft?.state === "sending";
+  return (
+    <form className="sticky bottom-0 mt-4 rounded-xl border border-[var(--lc-color-border)] bg-zinc-900 p-2"
+      onSubmit={event => {
+        event.preventDefault();
+        if (active && !busy && draft?.text.trim()) send(draft);
+      }}>
+      <textarea aria-label={"Message " + name} placeholder={"Message " + name} maxLength={2048}
+        className="block w-full resize-none bg-transparent p-1 text-sm outline-none focus-visible:ring-1 focus-visible:ring-zinc-500"
+        rows={2} value={draft?.text ?? ""} readOnly={!active || busy}
+        onChange={event => change(event.currentTarget.value)}
+        onKeyDown={event => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }
+        }} />
+      <div className="flex items-center justify-between gap-2">
+        <span role="status" className="text-xs text-zinc-400">
+          {!active ? "Agent stopped. Draft retained." : draft?.state === "error" ? "Delivery unconfirmed."
+            : draft?.state === "accepted" ? "Accepted for the next step" : draft?.state === "applied" ? "Applied" : ""}
+        </span>
+        <button type="submit" className={button} disabled={!active || busy || !draft?.text.trim()}>
+          {busy ? "Sending…" : draft?.state === "error" ? "Retry" : "Send"}
+        </button>
+      </div>
+    </form>
   );
 }
 

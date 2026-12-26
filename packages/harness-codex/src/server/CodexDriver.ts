@@ -30,6 +30,7 @@ import {
   codexCompletedDelegation,
   codexEventPayload,
   codexItemId,
+  codexThreadLabels,
   codexWaitDelegations,
   nativeIdentity,
 } from "./CodexEventMapper.js";
@@ -359,6 +360,21 @@ export class CodexDriver implements HarnessDriver {
             method === "account/gatewayOAuth/changed"))
       ) {
         fail();
+        return;
+      }
+      if (method === "thread/started") {
+        const child = codexThreadLabels(raw);
+        if (child) enqueue(child, async () => {
+          if (session && child.threadId !== session.externalSessionId)
+            await delegations.observeLabels(child.threadId, child.labels);
+        });
+        return;
+      }
+      if (method === "turn/started") {
+        // Root turn admission belongs to the turn/start response.
+        enqueue(raw, async () => {
+          if (session) await delegations.observeStart(raw, session.externalSessionId);
+        });
         return;
       }
       if (method === "serverRequest/resolved") {
