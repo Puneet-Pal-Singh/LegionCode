@@ -33,6 +33,7 @@ export interface AdmittedTurnExecution {
   readonly executionContext?: ExecutionContext;
   readonly sessionId: string;
   readonly run: RunRecord;
+  readonly admission: import("@repo/persistence").TurnAdmissionRecord;
   readonly userId: string;
   readonly workspaceId: string;
   readonly correlationId: string;
@@ -123,6 +124,7 @@ export async function dispatchAdmittedTurn(
           repositoryBaseUrl: input.repository?.repositoryBaseUrl,
           identity: input.identity,
           preAdmitted: {
+            admission: input.admission,
             run: input.run,
             promptMessageId: input.promptMessageId,
             ...(input.resumeSnapshotRef

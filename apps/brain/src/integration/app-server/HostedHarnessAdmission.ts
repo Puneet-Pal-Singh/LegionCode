@@ -1,5 +1,7 @@
 import { requireAdmittedHarnessSelection, assertHostedChatEnvironment } from "../../services/chat/ChatExecutionStrategy";
-import type { HarnessOperations } from "@legioncode/app-server/server";
+import { composeHostedHarnessOperations } from "./HostedHarnessOperations";
+import { assertHostCapability } from "../../runtime/CloudDelegatedRunPreparation";
+import { SecureHarnessExecutionPort } from "../../runtime/SecureHarnessExecutionPort";
 import {
   HarnessAdmissionSelectionSchema,
   HarnessModelsResponseSchema,
@@ -7,6 +9,7 @@ import {
   HarnessStatusResponseSchema,
   type HarnessAdmissionSelection,
   type TurnScopeBootstrap,
+  type ProductMode,
 } from "@repo/platform-protocol";
 import { DomainError } from "../../domain/errors";
 import { withTurnAdmissionRepository } from "../../services/turn-admissions/TurnAdmissionPersistenceFactory";
@@ -25,7 +28,8 @@ export async function verifyHostedHarnessAdmission(input: {
   runId: string;
   identity: TurnScopeBootstrap;
   capture: HarnessAdmissionSelection;
-  operations: HarnessOperations | undefined;
+  request: Request;
+  productMode?: ProductMode;
   correlationId: string;
 }): Promise<HarnessAdmissionSelection> {
   const { capture, correlationId } = input;
@@ -42,8 +46,16 @@ export async function verifyHostedHarnessAdmission(input: {
     // still be rejected by canonical admission, never repaired here from settings.
     if (admission.state === "admitted") return requireAdmittedHarnessSelection(capture, admission, correlationId)!;
   }
-  const operations = input.operations;
-  if (!operations) throw new DomainError("HARNESS_ADMISSION_COMPOSITION_REQUIRED", "Harness admission is unavailable in this environment", 503, false, correlationId);
+  if (capture.selection) {
+    const mode = input.productMode ?? "ask_always";
+    const host = new SecureHarnessExecutionPort(input.env, {
+      userId: input.userId, workspaceId: input.workspaceId, sessionId: input.sessionId,
+      runId: input.runId, threadId: input.identity.threadId, turnId: input.identity.turnId,
+      runAttemptId: input.identity.runAttemptId,
+    });
+    assertHostCapability(await host.capability(mode, capture), mode, correlationId);
+  }
+  const operations = composeHostedHarnessOperations(input.request, input.env, input.userId, capture.environmentId);
   const scope = { workspaceId: input.workspaceId, environmentId: capture.environmentId };
   const saved = HarnessSelectionResponseSchema.parse(await operations.readSelection({ ...scope, sessionId: input.sessionId, threadId: input.identity.threadId }));
   const requested = capture.selection;

@@ -1,3 +1,5 @@
+import { isDelegatedChat } from "../../services/chat/ChatExecutionStrategy";
+import { resolveSessionRepositoryContext } from "../../services/workspaces/SessionRepositoryContext";
 import { PersistenceService } from "../../services/PersistenceService";
 import { ValidationError } from "../../domain/errors";
 import type { AgentType } from "@legioncode/execution-engine/runtime";
@@ -78,7 +80,7 @@ export async function submitHostedChat(
     identity,
   } = chatRequest;
   const admissionService = new RunAdmissionService(env);
-  let nativeOwnershipTransferred = false;
+  let ownershipTransferred = false;
   let admissionGrant:
     | Awaited<ReturnType<RunAdmissionService["enforce"]>>
     | undefined;
@@ -106,7 +108,12 @@ export async function submitHostedChat(
     const submittedMessage = coreMessages[coreMessages.length - 1];
     if (!submittedMessage || submittedMessage.role !== "user")
       throw new ValidationError("Latest chat message must be the submitted user prompt", "LATEST_MESSAGE_NOT_USER", correlationId);
-    await new PersistenceService(env).assertNativeRootAdmissionAllowed({
+    const delegated = isDelegatedChat(body, correlationId);
+    const repository = delegated ? await resolveSessionRepositoryContext({
+      env, userId, workspaceId, sessionId, preferredBranch: body.repositoryBranch,
+    }) : body;
+    if (!repository) throw new ValidationError("Delegated execution requires a saved repository", "HARNESS_REPOSITORY_REQUIRED", correlationId);
+    if (!delegated) await new PersistenceService(env).assertNativeRootAdmissionAllowed({
       sessionId, runId, userId, workspaceId, identity, message: submittedMessage,
     });
     admissionGrant = await admissionService.enforce(
@@ -116,13 +123,13 @@ export async function submitHostedChat(
 
     const executionStartedAt = Date.now();
     const useCase = new HandleChatRequest(env);
-    const trustedModelMetadata: ChatModelMetadata =
+    const trustedModelMetadata: ChatModelMetadata | undefined = delegated ? undefined :
       await resolveAdmissionChatModelMetadata(env, { userId, workspaceId, runId }, {
         providerId: body.providerId,
         modelId: body.modelId,
       });
 
-    const reasoningEffortError = validateChatReasoningEffort(
+    const reasoningEffortError = trustedModelMetadata && validateChatReasoningEffort(
       body.reasoningEffort,
       trustedModelMetadata,
     );
@@ -159,15 +166,15 @@ export async function submitHostedChat(
         productMode: body.productMode,
         workflowIntent: body.workflowIntent,
         workflowEntrypoint: body.workflowEntrypoint,
-        repositoryOwner: body.repositoryOwner,
-        repositoryName: body.repositoryName,
-        repositoryBranch: body.repositoryBranch,
-        repositoryBaseUrl: body.repositoryBaseUrl,
-        contextWindowTokens: trustedModelMetadata.contextWindow,
-        pricing: trustedModelMetadata.pricing,
-        providerRuntimeRoute: trustedModelMetadata.runtimeRoute,
-        modelCapabilities: trustedModelMetadata.capabilities,
-        modelInputModalities: trustedModelMetadata.inputModalities,
+        repositoryOwner: repository.repositoryOwner,
+        repositoryName: repository.repositoryName,
+        repositoryBranch: repository.repositoryBranch,
+        repositoryBaseUrl: repository.repositoryBaseUrl,
+        contextWindowTokens: trustedModelMetadata?.contextWindow,
+        pricing: trustedModelMetadata?.pricing,
+        providerRuntimeRoute: trustedModelMetadata?.runtimeRoute,
+        modelCapabilities: trustedModelMetadata?.capabilities,
+        modelInputModalities: trustedModelMetadata?.inputModalities,
         reasoningEffort: body.reasoningEffort,
         tools: body.tools,
         identity,
@@ -190,7 +197,7 @@ export async function submitHostedChat(
       }),
     );
     // Transfer before transport: a lost ACK can still leave a claimed attempt.
-    nativeOwnershipTransferred = true;
+    ownershipTransferred = true;
     const doResponse = await executeViaRunEngineDurableObject(
       env,
       runId,
@@ -243,7 +250,7 @@ export async function submitHostedChat(
     );
     throw error;
   } finally {
-    if (admissionGrant && !nativeOwnershipTransferred) {
+    if (admissionGrant && !ownershipTransferred) {
       await admissionService.release(admissionGrant, correlationId);
     }
   }

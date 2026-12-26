@@ -105,7 +105,7 @@ export const ExecuteRunPayloadSchema = z.object({
       executionBackend: ExecutionBackendSchema,
       harnessSelection: HarnessAdmissionSelectionSchema.optional(),
       harnessMode: HarnessModeSchema,
-      authMode: AuthModeSchema,
+      authMode: AuthModeSchema.optional(),
       metadata: z
         .object({
           maxOutputTokens: z.number().int().safe().positive().optional(),
@@ -169,6 +169,8 @@ export const ExecuteRunPayloadSchema = z.object({
         }),
     })
     .superRefine((input, refinementCtx) => {
+      if (input.harnessMode === "platform_owned" && !input.authMode)
+        refinementCtx.addIssue({ code: "custom", path: ["authMode"], message: "Native execution requires an auth mode" });
       const hasProviderId = typeof input.providerId === "string";
       const hasModelId = typeof input.modelId === "string";
       if (hasProviderId !== hasModelId) {

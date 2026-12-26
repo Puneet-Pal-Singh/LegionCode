@@ -502,7 +502,7 @@ async function digest(text: string): Promise<string> {
     .join("");
 }
 
-function assertHostCapability(
+export function assertHostCapability(
   status: import("@repo/worker-protocol/private/harness").HarnessServiceCapability,
   mode: import("@repo/platform-protocol").ProductMode,
   correlationId: string,

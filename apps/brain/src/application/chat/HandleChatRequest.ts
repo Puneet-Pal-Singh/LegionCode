@@ -1,3 +1,4 @@
+import { isDelegatedChat, requireAdmittedHarnessSelection } from "../../services/chat/ChatExecutionStrategy";
 /**
  * HandleChatRequest Use-Case
  * Single Responsibility: Orchestrate chat request processing
@@ -93,6 +94,7 @@ export interface HandleChatRequestInput {
   /** A command path already reserved and admitted this turn under its canonical lock. */
   preAdmitted?: {
     readonly run: RunRecord;
+    readonly admission: TurnAdmissionRecord;
     readonly promptMessageId: string;
     readonly resumeSnapshotRef?: ResumeWorkspaceSnapshotRef;
   };
@@ -124,8 +126,9 @@ export interface HandleChatRequestOutput {
       harnessId?: RuntimeHarnessId;
       orchestratorBackend: RuntimeOrchestratorBackend;
       executionBackend: RuntimeExecutionBackend;
+      harnessSelection?: HarnessAdmissionSelection;
       harnessMode: RuntimeHarnessMode;
-      authMode: RuntimeAuthMode;
+      authMode?: RuntimeAuthMode;
       metadata?: Record<string, unknown>;
       repositoryContext?: RepositoryContext;
     };
@@ -174,7 +177,8 @@ export class HandleChatRequest {
       identity,
     } = input;
 
-    const runtimeSelections = this.resolveRuntimeSelections(input);
+    const delegated = isDelegatedChat(input, correlationId);
+    const runtimeSelections = this.resolveRuntimeSelections(input, delegated);
     const mode = input.mode ?? DEFAULT_RUN_MODE;
 
     try {
@@ -187,19 +191,19 @@ export class HandleChatRequest {
         capabilities: input.modelCapabilities,
         inputModalities: input.modelInputModalities,
       };
-      assertSubmittedImageModelSupport([lastUserMessage], imageModelMetadata);
+      if (delegated && Array.isArray(lastUserMessage.content) && lastUserMessage.content.some(part => part.type === "image"))
+        throw new ValidationError("Delegated prompts do not support images", "HARNESS_IMAGES_UNAVAILABLE", correlationId);
+      if (!delegated) assertSubmittedImageModelSupport([lastUserMessage], imageModelMetadata);
 
       const repositorySlug =
         repositoryOwner && repositoryName
           ? `${repositoryOwner}/${repositoryName}`
           : undefined;
       const taskId = input.taskId ?? sessionId;
-      const contextWindowTokens = resolveContextWindowTokens(input);
-      const providerRuntimeRoute =
-        input.providerRuntimeRoute ??
-        resolveProviderRuntimeRoute(input.providerId, input.modelId);
-      const normalizedProviderRuntimeRoute =
-        normalizeProviderRuntimeRoute(providerRuntimeRoute);
+      const contextWindowTokens = delegated ? undefined : resolveContextWindowTokens(input);
+      const normalizedProviderRuntimeRoute = delegated ? {} : normalizeProviderRuntimeRoute(
+        input.providerRuntimeRoute ?? resolveProviderRuntimeRoute(input.providerId, input.modelId),
+      );
 
       let persistedRun: RunRecord | undefined;
       let persistedAdmission: TurnAdmissionRecord | undefined;
@@ -223,6 +227,7 @@ export class HandleChatRequest {
       let persistedUserMessageId: string;
       if (input.preAdmitted) {
         persistedRun = input.preAdmitted.run;
+        persistedAdmission = input.preAdmitted.admission;
         persistedUserMessageId = input.preAdmitted.promptMessageId;
       } else {
         const admittedTurn = await this.persistenceService.admitUserTurn({
@@ -234,9 +239,10 @@ export class HandleChatRequest {
           identity,
           message: lastUserMessage,
           harnessSelection: input.harnessSelection,
+          productMode: input.productMode,
           mode,
-          providerId: input.providerId ?? null,
-          modelId: input.modelId ?? null,
+          providerId: delegated ? null : input.providerId ?? null,
+          modelId: delegated ? input.harnessSelection?.selection?.modelId : input.modelId ?? null,
           branch: repositoryBranch ?? null,
         });
         persistedRun = admittedTurn.run;
@@ -252,9 +258,10 @@ export class HandleChatRequest {
         }),
       );
 
+      const harnessSelection = requireAdmittedHarnessSelection(input.harnessSelection, persistedAdmission, correlationId);
       // Both reads depend on the committed prompt, and neither consumes the
       // other's result. Join the preview before dispatch, even on context failure.
-      const preview = input.preAdmitted ? undefined :
+      const preview = delegated || input.preAdmitted ? undefined :
         scheduleInitialThreadTitle(this.env, this.persistenceService, {
           sessionId,
           userId,
@@ -268,7 +275,7 @@ export class HandleChatRequest {
           // Paid title inference belongs to the actual claimed Native owner.
           // Submission persists only its deterministic first-message preview.
         });
-      const executionMessages = await new DurableConversationContextAssembler(this.env).assemble({
+      const executionMessages = delegated ? [lastUserMessage] : await new DurableConversationContextAssembler(this.env).assemble({
         sessionId,
         userId,
         currentTurnId: identity.turnId,
@@ -295,20 +302,20 @@ export class HandleChatRequest {
           agentType,
           prompt,
           sessionId,
-          providerId: input.providerId,
-          modelId: input.modelId,
+          providerId: delegated ? undefined : input.providerId,
+          modelId: delegated ? undefined : input.modelId,
           ...normalizedProviderRuntimeRoute,
           harnessId: input.harnessId,
-          ...(persistedAdmission?.harnessSelection ? { harnessSelection: persistedAdmission.harnessSelection } : {}),
+          harnessSelection,
           orchestratorBackend: runtimeSelections.orchestratorBackend,
           executionBackend: runtimeSelections.executionBackend,
           harnessMode: runtimeSelections.harnessMode,
           authMode: runtimeSelections.authMode,
           metadata: {
             ...(contextWindowTokens ? { contextWindowTokens } : {}),
-            ...(input.pricing ? { pricing: input.pricing } : {}),
-            ...(input.modelCapabilities ? { modelCapabilities: input.modelCapabilities } : {}),
-            ...(input.reasoningEffort
+            ...(!delegated && input.pricing ? { pricing: input.pricing } : {}),
+            ...(!delegated && input.modelCapabilities ? { modelCapabilities: input.modelCapabilities } : {}),
+            ...(!delegated && input.reasoningEffort
               ? { reasoningEffort: input.reasoningEffort }
               : {}),
             featureFlags: {
@@ -346,7 +353,7 @@ export class HandleChatRequest {
               : undefined,
         },
         messages: executionMessages,
-        tools: input.tools,
+        tools: delegated ? undefined : input.tools,
       };
 
       console.log(
@@ -378,17 +385,17 @@ export class HandleChatRequest {
     }
   }
 
-  private resolveRuntimeSelections(input: HandleChatRequestInput): {
+  private resolveRuntimeSelections(input: HandleChatRequestInput, delegated: boolean): {
     orchestratorBackend: RuntimeOrchestratorBackend;
     executionBackend: RuntimeExecutionBackend;
     harnessMode: RuntimeHarnessMode;
-    authMode: RuntimeAuthMode;
+    authMode?: RuntimeAuthMode;
   } {
     return {
       orchestratorBackend: input.orchestratorBackend ?? "execution-engine-v1",
       executionBackend: input.executionBackend ?? "cloudflare_sandbox",
-      harnessMode: input.harnessMode ?? "platform_owned",
-      authMode: input.authMode ?? "api_key",
+      harnessMode: delegated ? "delegated" : "platform_owned",
+      authMode: delegated ? undefined : input.authMode ?? "api_key",
     };
   }
 
