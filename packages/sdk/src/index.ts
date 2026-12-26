@@ -334,7 +334,6 @@ export {
   workflowPhaseLabel,
   type TurnWorkflowProjection,
   type WorkflowItem,
-  type WorkflowDelegation,
   type WorkflowTerminal,
   type WorkflowTerminalState,
   type WorkflowPhase,
@@ -467,3 +466,4 @@ export { loadCompletePickerInventory, loadManageProviderModelInventory, shouldLo
 export {
   createHookDefinitionsClient, HookDefinitionsClientError, type HookDefinitionsClient,
 } from "./platform/hook-definitions.js";
+export type { WorkflowDelegation } from "./workflow/delegations.js";

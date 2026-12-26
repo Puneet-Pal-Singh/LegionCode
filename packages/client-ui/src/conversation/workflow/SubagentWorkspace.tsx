@@ -1,86 +1,97 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
+import type { WorkflowDelegation } from "@legioncode/sdk";
 
 export interface Subagent {
   id: string;
-  title: string;
-  status: "working" | "completed" | "failed" | "interrupted" | "unknown";
-  started?: string;
-  ended?: string;
-  model?: string | null;
-  effort?: string;
-  detail: ReactNode;
+  name: string;
+  report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
+    "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "parentEnded"> & {
+    firstObservedAt?: string;
+    lastObservedAt?: string;
+  };
+  attemptId?: string;
+  detail?: ReactNode;
   stop?: () => void;
   stopping?: boolean;
 }
 
 interface Directory {
   agents: readonly Subagent[];
-  groupSize: (key: string) => number;
   selected: string | null;
   request: number;
   open: (id: string | null) => void;
   back: () => void;
 }
 
-type Publish = (key: string, group: readonly Subagent[]) => () => void;
-const Registrations = createContext<Publish | null>(null);
+type Register = (agents: readonly Subagent[]) => () => void;
+const Registrations = createContext<Register | null>(null);
 const Workspace = createContext<Directory | null>(null);
-
 export const useSubagentWorkspace = () => useContext(Workspace);
 
-export function usePublishSubagents(key: string, group: readonly Subagent[]) {
-  const publish = useContext(Registrations);
+export function usePublishSubagents(agents?: readonly Subagent[]) {
+  const register = useContext(Registrations);
   useLayoutEffect(() => {
-    if (group.length) return publish?.(key, group);
-  }, [publish, key, group]);
+    if (agents?.length) return register?.(agents);
+  }, [register, agents]);
 }
 
-// The header and the sidebar consume the exact groups rendered by this thread.
-// Opening the panel never starts a second graph poller or another child run.
+export function useSubagents(turnId: string, reports?: readonly WorkflowDelegation[]) {
+  const agents = useMemo(() => {
+    const counts = new Map<string, number>();
+    return reports?.map(report => {
+      const path = report.reportedAgentPath?.split("/").at(-1);
+      const title = path ? path.replace(/_/g, " ").replace(/^./, c => c.toUpperCase()) : report.title;
+      const count = (counts.get(title) ?? 0) + 1;
+      counts.set(title, count);
+      return {
+        id: JSON.stringify([turnId, report.runAttemptId, report.delegationId]),
+        name: count === 1 ? title : title + " " + count,
+        report,
+      };
+    });
+  }, [reports, turnId]);
+  usePublishSubagents(agents);
+  return agents;
+}
+
+// Register only mounted turn surfaces. Scope changes invalidate both selection
+// and registrations before the new thread can paint.
 export function SubagentWorkspace({ scope, show, children }: {
   scope: string;
   show: () => void;
   children: ReactNode;
 }) {
-  const [groups, setGroups] = useState(new Map<string, { scope: string; group: readonly Subagent[] }>());
+  const [groups, setGroups] = useState(new Map<readonly Subagent[], string>());
   const [selection, setSelection] = useState({ scope, id: null as string | null, request: 0 });
   if (selection.scope !== scope) setSelection({ scope, id: null, request: 0 });
-  const publish = useCallback<Publish>((key, group) => {
-    const registration = { scope, group };
-    setGroups((prior) => new Map(prior).set(key, registration));
-    return () => setGroups((prior) => {
-      if (prior.get(key) !== registration) return prior;
-      const next = new Map(prior);
-      next.delete(key);
+  const register = useCallback<Register>(agents => {
+    setGroups(previous => new Map(previous).set(agents, scope));
+    return () => setGroups(previous => {
+      const next = new Map(previous);
+      next.delete(agents);
       return next;
     });
   }, [scope]);
   const agents = useMemo(() => {
     const unique = new Map<string, Subagent>();
-    for (const registration of groups.values()) {
-      if (registration.scope !== scope) continue;
-      for (const agent of registration.group) unique.set(agent.id, agent);
+    for (const [group, owner] of groups) {
+      if (owner !== scope) continue;
+      for (const agent of group) unique.set(agent.id, agent);
     }
     return [...unique.values()].sort((a, b) =>
-      (b.ended ?? b.started ?? "").localeCompare(a.ended ?? a.started ?? ""),
-    );
+      Number(b.report.status === "working") - Number(a.report.status === "working") ||
+      (b.report.firstObservedAt ?? "").localeCompare(a.report.firstObservedAt ?? ""));
   }, [scope, groups]);
-  const value = useMemo<Directory>(() => ({
-    agents,
-    groupSize(key) {
-      const entry = groups.get(key);
-      return entry?.scope === scope ? entry.group.length : 0;
-    },
-    selected: selection.id,
-    request: selection.request,
+  const value: Directory = {
+    agents, selected: selection.id, request: selection.request,
     open(id) {
-      setSelection((last) => ({ scope, id, request: last.request + 1 }));
+      setSelection(last => ({ scope, id, request: last.request + 1 }));
       show();
     },
-    back() { setSelection((last) => ({ ...last, id: null })); },
-  }), [agents, groups, scope, selection, show]);
+    back() { setSelection(last => ({ ...last, id: null })); },
+  };
   return (
-    <Registrations.Provider value={publish}>
+    <Registrations.Provider value={register}>
       <Workspace.Provider value={value}>{children}</Workspace.Provider>
     </Registrations.Provider>
   );

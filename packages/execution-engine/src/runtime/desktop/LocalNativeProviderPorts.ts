@@ -93,16 +93,7 @@ export function createLocalNativeProviderPorts(options: {
         ? { ...tool, description: "Find workspace files using *, ? and ** path segments." }
         : tool;
   }
-  // Only the original user input is eligible for history and compaction.
-  // Send the reference as user-level data, including on retries after compaction.
   const skills = options.skillContext;
-  const gateway: Pick<ILLMGateway, "generateText"> = skills ? {
-    generateText: request => options.gateway.generateText({
-      ...request,
-      skillPrefix: true,
-      messages: [{ role: "user", content: skills }, ...request.messages],
-    }),
-  } : options.gateway;
   const executionBudget = resolveExecutionBudget(
     options.metadata,
     options.execution ? "build" : "inspect",
@@ -128,7 +119,9 @@ export function createLocalNativeProviderPorts(options: {
     settledCallIds: options.settledCallIds,
     tools,
     ...(tools.run_executable ? { workspaceReadiness: commandReadiness(Boolean(shell)) } : {}),
-    llmGateway: gateway,
+    llmGateway: options.gateway,
+    skillContext: skills,
+    attachedSourcesOnly: options.attachedSourcesOnly,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
     childResultInference: options.childResultInference && {

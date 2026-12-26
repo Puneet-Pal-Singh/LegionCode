@@ -4,7 +4,7 @@ import type {
   ContextBudgetSnapshot,
   UsageCostSnapshot,
 } from "@legioncode/sdk";
-import { environmentTab, changesTab, createLauncherTab, openWorkspaceTool, closeWorkspaceTool, type ContextSessionSnapshot, type WorkspaceToolTab } from "@legioncode/client-ui";
+import { useSubagentTab, type SubagentTab, environmentTab, changesTab, createLauncherTab, openWorkspaceTool, closeWorkspaceTool, type ContextSessionSnapshot, type WorkspaceToolTab } from "@legioncode/client-ui";
 
 export interface SelectedFile {
   path: string;
@@ -38,6 +38,7 @@ type WebToolTab =
   | ReturnType<typeof createLauncherTab>
   | typeof environmentTab
   | typeof changesTab
+  | SubagentTab
   | (WorkspaceToolTab & { content: SidebarContentTab });
 
 export function useWorkspaceState() {
@@ -65,6 +66,7 @@ export function useWorkspaceState() {
     setState((current) => openWorkspaceTool(current, tool));
     setContentError(null);
   }, []);
+  useSubagentTab(open);
   const openContent = useCallback((content: SidebarContentTab) => {
     const kind = content.kind === "empty" ? "files" : content.kind;
     const title = kind === "files" ? "Files" : content.path.split("/").at(-1) || content.path;

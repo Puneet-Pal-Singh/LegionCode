@@ -105,9 +105,12 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
       ? live ? "working" : "unknown"
       : member.executionEvidence;
     return {
-      id: member.delegationId, title: member.name, status,
-      started: member.startedAt, ended: member.settledAt,
-      model: member.modelId, effort: member.reasoningEffort,
+      id: member.delegationId, name: member.name, attemptId: scope.runAttemptId,
+      report: {
+        title: member.name, provider: "native", status, replies: [],
+        firstObservedAt: member.startedAt, lastObservedAt: member.settledAt ?? member.startedAt,
+        reportedModel: member.modelId, reportedReasoningEffort: member.reasoningEffort,
+      },
       stop: live && active ? () => void stop(member) : undefined,
       stopping: stopping.has(member.scope.turnId),
       detail: <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
@@ -117,7 +120,7 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
         }) : undefined} />,
     };
   }), [graph, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
-  usePublishSubagents(scope.runAttemptId, agents);
+  usePublishSubagents(agents);
 
   return (
     <div className="min-w-0">
@@ -255,7 +258,7 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
         <p role="status" className="text-sm text-zinc-400">{loading ? "Opening conversation…" : "Waiting for the first update…"}</p>
       ) : null}
       {projection.pendingApproval && !projection.terminal ? renderApproval?.(projection) : null}
-      {projection.lastSequence > 0 ? <CanonicalWorkflowSurface projection={projection} /> : null}
+      {projection.lastSequence > 0 ? <CanonicalWorkflowSurface projection={projection} live={!projection.terminal} /> : null}
       {assistantText ? (
         <ChatMessage message={{ id: child.scope.turnId, role: "assistant", content: assistantText }} />
       ) : null}

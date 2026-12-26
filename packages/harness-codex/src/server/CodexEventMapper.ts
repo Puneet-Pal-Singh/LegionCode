@@ -42,7 +42,7 @@ export function codexEventPayload(
       item: z.object({ id: z.string().min(1), type: z.string() }).passthrough(),
     })
     .parse(raw);
-  if (method === "item/completed") {
+  if (method === "item/completed" || item.type === "subAgentActivity") {
     const delegation = codexDelegation(item, threadId, attempt);
     if (delegation) return { kind: "delegation_observed", delegation };
   }
@@ -133,7 +133,17 @@ const completedActivity = nativeIdentity.extend({
 export function codexCompletedDelegation(raw: unknown, attempt: string): ObservedDelegation | null {
   const evidence = completedActivity.safeParse(raw);
   if (!evidence.success || evidence.data.item.agentThreadId === evidence.data.threadId) return null;
-  return observedCodexChild(attempt, evidence.data.item.agentThreadId, "completed", null);
+  const item = evidence.data.item;
+  return observedCodexChild(attempt, item.agentThreadId, "completed", item.model ?? null, activityMetadata(item));
+}
+
+function activityMetadata({ agentPath, reasoningEffort }: { agentPath?: unknown; reasoningEffort?: unknown }) {
+  const path = ObservedDelegationSchema.shape.reportedAgentPath.safeParse(agentPath);
+  const effort = ObservedDelegationSchema.shape.reportedReasoningEffort.safeParse(reasoningEffort);
+  return {
+    ...(path.success && path.data ? { reportedAgentPath: path.data } : {}),
+    ...(effort.success && effort.data ? { reportedReasoningEffort: effort.data } : {}),
+  };
 }
 
 const spawn = z.object({
@@ -212,16 +222,11 @@ function codexDelegation(
   if (item.type === "subAgentActivity") {
     const evidence = activity.safeParse(item);
     if (!evidence.success) return null;
-    const { agentThreadId, model, agentPath, reasoningEffort } = evidence.data;
+    const { agentThreadId, model } = evidence.data;
     providerChildId = agentThreadId;
     status = "working";
     reportedModel = model ?? null;
-    const path = ObservedDelegationSchema.shape.reportedAgentPath.safeParse(agentPath);
-    const effort = ObservedDelegationSchema.shape.reportedReasoningEffort.safeParse(reasoningEffort);
-    reportedMetadata = {
-      ...(path.success && path.data ? { reportedAgentPath: path.data } : {}),
-      ...(effort.success && effort.data ? { reportedReasoningEffort: effort.data } : {}),
-    };
+    reportedMetadata = activityMetadata(evidence.data);
   } else if (item.type === "collabAgentToolCall") {
     const evidence = spawn.safeParse(item);
     if (!evidence.success || evidence.data.senderThreadId !== parentId)

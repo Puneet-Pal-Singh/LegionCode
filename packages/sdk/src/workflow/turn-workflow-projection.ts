@@ -1,3 +1,4 @@
+import { endDelegations, observeDelegation, type WorkflowDelegation } from "./delegations.js";
 import { githubMcpTarget, pullRequestTitle } from "./integration-output.js";
 import { executablePresentation, gitCommandLabel } from "./command-presentation.js";
 import { editExcerpt } from "./edit-excerpt.js";
@@ -15,7 +16,6 @@ import type {
   ContextBudgetSnapshot,
   ItemId,
   LifecycleEvent,
-  ObservedDelegation,
   Run,
   TurnDiffPayload,
   TurnId,
@@ -164,15 +164,9 @@ export interface WorkflowTerminal {
   readonly occurredAt: string;
 }
 
-export interface WorkflowDelegation extends Readonly<ObservedDelegation> {
-  readonly firstSequence: number;
-  readonly lastSequence: number;
-  readonly replies?: readonly NonNullable<ObservedDelegation["reportedReply"]>[];
-  readonly firstObservedAt: string;
-  readonly lastObservedAt: string;
-}
-
 export interface TurnWorkflowProjection {
+  readonly nativeSubagentSpawnWorkerId?: string;
+  readonly delegations?: readonly WorkflowDelegation[];
   readonly turnId: TurnId;
   readonly revisionOfTurnId?: TurnId | null;
   readonly continuationOfTurnId?: TurnId | null;
@@ -184,8 +178,6 @@ export interface TurnWorkflowProjection {
   readonly resumeUnavailableReason: string | null;
   readonly lastSequence: number;
   readonly items: readonly WorkflowItem[];
-  readonly delegations?: readonly WorkflowDelegation[];
-  readonly nativeSubagentSpawnWorkerId?: string;
   /** Transcript snapshots can still contain previews withdrawn by the kernel. */
   readonly replacedPreviewIds?: readonly ItemId[];
   readonly pendingApproval: WorkflowApproval | null;
@@ -359,6 +351,14 @@ function applyKnownEvent(
         resumeUnavailableReason: reason ?? "snapshot_unavailable",
       };
     }
+    case "delegation.observed":
+      return projection.terminal ? projection : {
+        ...projection, delegations: observeDelegation(projection.delegations, event),
+      };
+    case "run_attempt.succeeded":
+    case "run_attempt.interrupted":
+    case "run_attempt.failed":
+      return { ...projection, delegations: endDelegations(projection.delegations, event, true) };
     case "run_attempt.started":
       return {
         ...projection,
@@ -392,13 +392,6 @@ function applyKnownEvent(
     case "item.interrupted":
       return { ...settleItem(projection, event, type), phase: "working" };
     case "tool_call.started":
-      return {
-        ...handleToolCallEvent(projection, event, type),
-        ...(event.producer.kind === "runtime_kernel" && event.payload.toolName === "subagent_spawn"
-          ? { nativeSubagentSpawnWorkerId: event.producer.id }
-          : {}),
-        phase: "working",
-      };
     case "tool_call.input_delta":
     case "tool_call.output_delta":
     case "tool_call.completed":
@@ -407,6 +400,8 @@ function applyKnownEvent(
     case "tool_call.interrupted":
       return {
         ...handleToolCallEvent(projection, event, type),
+        ...(event.producer.kind === "runtime_kernel" && event.payload.toolName === "subagent_spawn"
+          ? { nativeSubagentSpawnWorkerId: event.producer.id } : {}),
         phase: "working",
       };
     case "approval.requested":
@@ -435,8 +430,6 @@ function applyKnownEvent(
         ...projection,
         usage: readUsage(readPayload(event)),
       };
-    case "delegation.observed":
-      return applyDelegationObservation(projection, event);
     case "context_compaction.requested":
     case "context_compaction.started":
     case "context_compaction.completed":
@@ -455,42 +448,6 @@ function applyKnownEvent(
     default:
       return projection;
   }
-}
-
-function applyDelegationObservation(
-  projection: TurnWorkflowProjection,
-  event: Extract<LifecycleEvent, { type: "delegation.observed" }>,
-): TurnWorkflowProjection {
-  const delegations = projection.delegations ?? [];
-  const previous = delegations.find(
-    (delegation) => delegation.delegationId === event.payload.delegationId,
-  );
-  if (previous && previous.lastSequence >= event.sequence) return projection;
-  const reply = event.payload.reportedReply;
-  const replies = previous?.replies ?? [];
-  const observation: WorkflowDelegation = {
-    ...event.payload,
-    status: event.payload.status === "unknown"
-      ? (previous?.status ?? "unknown")
-      : event.payload.status,
-    replies: reply && !replies.some((entry) => entry.id === reply.id)
-      ? [...replies.slice(-15), reply] : replies,
-    reportedModel: event.payload.reportedModel ?? previous?.reportedModel ?? null,
-    reportedAgentPath: event.payload.reportedAgentPath ?? previous?.reportedAgentPath,
-    reportedReasoningEffort: event.payload.reportedReasoningEffort ?? previous?.reportedReasoningEffort,
-    firstSequence: previous?.firstSequence ?? event.sequence,
-    lastSequence: event.sequence,
-    firstObservedAt: previous?.firstObservedAt ?? event.createdAt,
-    lastObservedAt: event.createdAt,
-  };
-  return {
-    ...projection,
-    delegations: previous
-      ? delegations.map((delegation) =>
-          delegation === previous ? observation : delegation,
-        )
-      : [...delegations, observation],
-  };
 }
 
 function readItemId(event: LifecycleEvent): ItemId | null {
@@ -748,6 +705,7 @@ function settleTurn(
   return {
     ...projection,
     items: settledItems,
+    delegations: endDelegations(projection.delegations, event),
     pendingApproval: null,
     terminal: {
       state,

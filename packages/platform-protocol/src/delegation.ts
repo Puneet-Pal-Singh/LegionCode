@@ -5,7 +5,7 @@ import { DelegationIdSchema } from "./ids.js";
 export const ObservedDelegationSchema = z
   .object({
     delegationId: DelegationIdSchema,
-    provider: z.enum(["codex", "opencode"]),
+    provider: z.enum(["native", "codex", "opencode"]),
     providerChildId: z.string().min(1).max(256),
     title: z.string().trim().min(1).max(256),
     status: z.enum([

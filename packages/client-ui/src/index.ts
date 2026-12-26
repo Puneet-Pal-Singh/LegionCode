@@ -71,9 +71,6 @@ export { TreeFilter } from "./review/TreeFilter.js";
 export { CODE_TYPOGRAPHY_STYLE } from "./review/codeTypography.js";
 export { REVIEW_SOURCE_LABELS, type ReviewScope, type ReviewSourceKind } from "./review/reviewScope.js";
 export * from "./review/reviewComments.js";
-export { SubagentWorkspace, useSubagentWorkspace } from "./conversation/workflow/SubagentWorkspace.js";
-export { useSubagentTab, type SubagentTab } from "./workspace/useSubagentTab.js";
-export { SubagentPanel } from "./conversation/workflow/SubagentPanel.js";
 export { LocalSubagentInspector } from "./conversation/workflow/LocalSubagentInspector.js";
 export { InlineCommentComposer } from "./review/InlineCommentComposer.js";
 export { CanonicalWorkflowSurface } from "./conversation/workflow/CanonicalWorkflowSurface.js";
@@ -250,3 +247,5 @@ export { createLauncherTab, changesTab, openWorkspaceTool, closeWorkspaceTool } 
 
 export { ResumeCloudSetup } from "./workspace/ResumeCloudSetup.js";
 export { createSetupLaunch, type SetupChat, type SetupLaunch } from "./workspace/cloudEnvironmentSetup.js";
+export { SubagentWorkspace } from "./conversation/workflow/SubagentWorkspace.js";
+export { useSubagentTab, type SubagentTab } from "./workspace/useSubagentTab.js";

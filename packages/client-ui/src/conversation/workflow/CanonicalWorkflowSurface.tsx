@@ -1,3 +1,5 @@
+import { SubagentActivity } from "./SubagentActivity.js";
+import { useSubagents } from "./SubagentWorkspace.js";
 import { memo, useMemo, useState, type ReactNode } from "react";
 import {
   groupToolActivity,
@@ -9,8 +11,7 @@ import { useDevicePreference } from "../../settings/devicePreferences.js";
 import { settledEdits, WorkflowEdits } from "./workflowEdits.js";
 import { AttachedPullRequest } from "./ToolCallInspector.js";
 import { type LifecycleProjection } from "@legioncode/sdk";
-import { ProviderDelegationRoster, providerAgents } from "./ProviderDelegationRoster.js";
-import { usePublishSubagents, useSubagentWorkspace } from "./SubagentWorkspace.js";
+import { useSubagentWorkspace } from "./SubagentWorkspace.js";
 import { WorkflowDisclosure } from "./WorkflowDisclosure.js";
 import { WorkflowSummaryButton } from "./WorkflowSummaryButton.js";
 import {
@@ -44,7 +45,7 @@ function NativeWorkflowTitle({ projection, duration, attemptId }: {
   duration: string;
   attemptId: string;
 }) {
-  const count = useSubagentWorkspace()?.groupSize(attemptId);
+  const count = useSubagentWorkspace()?.agents.filter(agent => agent.attemptId === attemptId).length;
   return resolveWorkflowTitle(projection, duration, count);
 }
 
@@ -59,12 +60,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
   onArtifactOpen,
 }: CanonicalWorkflowSurfaceProps) {
   const terminal = projection.terminal;
-  // A silent provider is not evidence that a child finished or is still active.
-  const reports = useMemo(() => precedingActivity ? undefined : terminal ? projection.delegations?.map((report) =>
-    report.status === "working" ? { ...report, status: "unknown" as const } : report,
-  ) : projection.delegations, [projection.delegations, terminal, precedingActivity]);
-  const agents = useMemo(() => providerAgents(reports ?? []), [reports]);
-  usePublishSubagents(projection.turnId, agents);
+  const agents = useSubagents(projection.turnId, precedingActivity ? undefined : projection.delegations);
   const expandWorkflow = useDevicePreference("expandWorkflow");
   const [override, setOverride] = useState<boolean>();
   const expanded = turnDisclosure?.expanded ?? override ?? expandWorkflow;
@@ -112,7 +108,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     : resolveWorkflowTitle(projection, duration);
 
   const canExpand = hasTools || activity.length > visible.length;
-  if (!showLive && !showSummary && !imageActivity && !segments.length && !subagents && !agents.length) return null;
+  if (!showLive && !showSummary && !imageActivity && !segments.length && !subagents && !agents?.length) return null;
 
   return (
     <section
@@ -132,7 +128,6 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
       /> : null}
       {attachments.map(attachment => <AttachedPullRequest key={attachment.url} attachment={attachment} />)}
       {imageActivity}
-      {reports?.length ? <ProviderDelegationRoster delegations={reports} /> : null}
       {showLive || segments.length > 0 ? (
         <WorkflowEdits.Provider value={edits}>
           <WorkflowDisclosure
@@ -144,6 +139,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
         </WorkflowEdits.Provider>
       ) : null}
       {subagents && <div hidden={Boolean(terminal) && !expanded} className="mt-1">{subagents}</div>}
+      {agents?.length ? <SubagentActivity agents={agents} /> : null}
     </section>
   );
 });

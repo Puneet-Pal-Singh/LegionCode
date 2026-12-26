@@ -64,6 +64,7 @@ export function structuredPlanProvider(
 ): ProviderPort {
   const calls = new Map<string, ToolCallItemContent>();
   return {
+    spawnAgents: inspector.spawnAgents.bind(inspector),
     enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
     hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),
     hasPendingThreadInputs: inspector.hasPendingThreadInputs.bind(inspector),
@@ -73,9 +74,12 @@ export function structuredPlanProvider(
       // create another assistant item before the canonical Plan answer.
       const step = await inspector.generateNext({ ...input, onVisibleDelta: undefined });
       if (step.kind === "tool_call") {
-        if (!isPlanInspectionTool(step.content.toolName))
+        if (isPlanInspectionTool(step.content.toolName)) {
+          calls.set(step.content.toolCallId, step.content);
+        } else if (step.content.toolName !== "spawn_agents") {
           throw new Error("Tool unavailable in Plan");
-        calls.set(step.content.toolCallId, step.content);
+        }
+        // Child reports inform the inspector but are never checkout evidence.
         // Only the structured answer is a user-facing assistant item.
         return {
           kind: step.kind,

@@ -3,20 +3,6 @@ import {
   type WorkflowItem,
 } from "@legioncode/sdk";
 
-import { useState, useEffect } from "react";
-export function useWorkflowClock(settled: boolean, intervalMs = 1_000): number {
-  const [now, setNow] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (settled) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), intervalMs);
-    return () => window.clearInterval(timer);
-  }, [settled, intervalMs]);
-
-  return now;
-}
-
 export function formatTurnDuration(
   startedAt: string | null,
   settledAt: string | null,
