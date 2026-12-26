@@ -248,3 +248,4 @@ export { ResumeCloudSetup } from "./workspace/ResumeCloudSetup.js";
 export { createSetupLaunch, type SetupChat, type SetupLaunch } from "./workspace/cloudEnvironmentSetup.js";
 
 export { HarnessUsage, type HarnessUsageProps } from "./harness/HarnessUsage.js";
+export { HarnessSelection, type HarnessSelectionProps } from "./harness/HarnessSelection.js";
