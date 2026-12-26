@@ -7,12 +7,19 @@ import { createHostedHarnessConnectionService } from "../HostedHarnessConnection
 import type { HostedHarnessControlPlane } from "../PostgresHostedHarnessControlPlane";
 import { active, type Entry, type TeamStore } from "./TeamStore";
 
+const specialties: Record<NonNullable<HarnessTeamChild["target"]["focus"]>, string> = {
+  correctness: "Check behavior against the request. Prioritize regressions, edge cases and failure recovery.",
+  security: "Check trust boundaries, access control and exposure of sensitive data. Recommend protective changes.",
+  performance: "Check latency, resource use and redundant work. Separate measured costs from estimates.",
+  usability: "Check task completion, accessibility and recovery from confusing or blocked states.",
+};
+
 function instructions(entry: Entry, role: HarnessTeamChild["role"]) {
   const context = entry.preparedContext ?? entry.context;
   const lead = entry.run.children.find(child => child.role === "lead");
   if (role === "synthesis") {
     const reviews = entry.run.children.filter(child => child.role === "reviewer").map(child => ({
-      harness: child.target.harness, model: child.target.modelId, review: child.output,
+      harness: child.target.harness, model: child.target.modelId, focus: child.target.focus, review: child.output,
     }));
     return [
       "Synthesize a final answer to the request. Attribute findings by harness and model, flag disagreements and explain uncertainty.",
@@ -77,7 +84,8 @@ export async function executeTeamPhase(
       (child.role === "synthesis" && item.role === "reviewer")).map(item => item.output ?? "");
     if (containsTeamCredential(entry.run.prompt, entry.preparedContext ?? entry.context ?? "", ...evidence))
       return { state: "failed", error: "Possible credentials in shared input. Nothing was sent to this agent. Start a new run with safe excerpts." };
-    const prompt = instructions(entry, child.role);
+    const focus = child.role === "reviewer" && child.target.focus;
+    const prompt = (focus ? specialties[focus] + "\n\n" : "") + instructions(entry, child.role);
     if (prompt.length > 32_000)
       return { state: "failed", error: "Combined input exceeds 32000 characters. Nothing was clipped or sent. Start a new run with less context or shorter responses." };
     const placement = { ...context, signal };

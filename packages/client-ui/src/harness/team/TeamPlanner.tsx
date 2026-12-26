@@ -8,7 +8,7 @@ import { isWorking, type TeamRequest, type TeamSession } from "./TeamSession.js"
 import { ChatBuilderPicker } from "./ChatBuilderPicker.js";
 import { containsCredential } from "./reviewSource.js";
 import { useTeamCatalog } from "./useTeamCatalog.js";
-import { MAX_HARNESS_TEAM_RUNS, type HarnessStatusRequest } from "@repo/platform-protocol";
+import { HarnessReviewFocusSchema, MAX_HARNESS_TEAM_RUNS, type HarnessStatusRequest } from "@repo/platform-protocol";
 
 export interface ChatLead {
   source: string;
@@ -90,6 +90,8 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const [search, setSearch] = useState("");
   const [sending, setSending] = useState(false);
   const reviewers = picked ?? suggestion.reviewers;
+  const [focus, setFocus] = useState<Record<string, TeamRequest["reviewers"][number]["focus"]>>({});
+  const targets = reviewers.map(model => ({ ...captureTarget(model), focus: focus[routeKey(model)] }));
   const [summaryKey, setSummaryKey] = useState("");
   const synthesis = reviewers.length ? options.find(option => routeKey(option) === summaryKey) : undefined;
   const readHistory = useContext(HandoffHistory);
@@ -100,7 +102,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const budget = proposal && reviewers.length ? 15_000 : 31_000;
   const prompt = text.trim();
   const context = preview.prepared.context.trim();
-  const share = JSON.stringify([prompt, context, chatLead, reviewers.map(routeKey), synthesis && routeKey(synthesis)]);
+  const share = JSON.stringify([prompt, context, chatLead, targets, synthesis && routeKey(synthesis)]);
   const approved = permission === share;
   const sensitive = containsCredential(prompt, context);
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
@@ -139,7 +141,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     const request: TeamRequest = { type: "start", runId: crypto.randomUUID(), prompt,
       ...(context ? { context } : {}), ...(proposal ? { lead: captureTarget(proposal) } : {}),
       ...(synthesis ? { synthesis: captureTarget(synthesis) } : {}),
-      reviewers: reviewers.map(captureTarget) };
+      reviewers: targets };
     try {
       if (lead === "chat") {
         close();
@@ -177,12 +179,25 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     </>}
     <div className="flex flex-wrap items-center gap-1.5">
       <span className="mr-1 text-zinc-400">Reviewers</span>
-      {reviewers.map(model => <button key={routeKey(model)} type="button" className={button + " bg-white/5"}
+      {reviewers.map(model => <div key={routeKey(model)} className="flex min-w-0 max-w-full items-center rounded-md border border-white/10 bg-white/5">
+        <button type="button" className={button + " min-w-0 !border-0"}
         title={model.label + " · " + model.account} aria-label={"Remove " + model.label + " · " + model.account}
         onClick={() => setPicked(reviewers.filter(item => item !== model))}>
         <ProviderIcon providerId={icon(model.harness)} className="!size-4" />
         <span className="max-w-40 truncate">{model.model}</span>
-        <span className="max-w-24 truncate text-zinc-400">{model.account}</span><X size={12} /></button>)}
+        <span className="max-w-24 truncate text-zinc-400">{model.account}</span><X className="shrink-0" size={12} /></button>
+        <select aria-label={"Review focus for " + model.label + " · " + model.account}
+          className="max-w-28 rounded-md bg-zinc-800 px-1 py-1.5 text-zinc-100"
+          value={focus[routeKey(model)] ?? ""} onChange={event => {
+            const choice = HarnessReviewFocusSchema.safeParse(event.target.value);
+            setFocus(current => ({ ...current, [routeKey(model)]: choice.success ? choice.data : undefined }));
+            setPermission(undefined);
+          }}>
+          <option value="">General</option>
+          {HarnessReviewFocusSchema.options.map(value =>
+            <option key={value} value={value}>{value[0]?.toUpperCase()}{value.slice(1)}</option>)}
+        </select>
+      </div>)}
       <span className="ml-auto text-zinc-500">{reviewers.length}/4</span>
     </div>
     {needsChoice && <div className="flex flex-wrap items-center gap-2 text-amber-300">

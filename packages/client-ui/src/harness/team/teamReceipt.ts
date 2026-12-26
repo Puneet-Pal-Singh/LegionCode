@@ -20,6 +20,6 @@ export function matchesTeamReceipt(command: HarnessTeamCommand, run: HarnessTeam
     const child = run.children[index];
     return child?.role === role && child.target.harness === target.harness &&
       child.target.instanceId === target.instanceId && child.target.connectionId === target.connectionId &&
-      child.target.modelId === target.modelId;
+      child.target.modelId === target.modelId && child.target.focus === target.focus;
   });
 }

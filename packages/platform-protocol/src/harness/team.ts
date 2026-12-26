@@ -5,12 +5,14 @@ import { HarnessKindSchema } from "./kind.js";
 
 const reference = z.string().min(1).max(256).refine(value => value.trim() === value);
 const prompt = z.string().max(31_000).refine(value => !!value.trim());
+export const HarnessReviewFocusSchema = z.enum(["correctness", "security", "performance", "usability"]);
 export const HarnessTeamTargetSchema = z.object({
   harness: HarnessKindSchema,
   instanceId: reference,
   connectionId: reference,
   modelId: reference.refine(value => ModelIdSchema.safeParse(value).success),
   label: reference,
+  focus: HarnessReviewFocusSchema.optional(),
 }).strict();
 
 const sourceAttempt = z.object({
@@ -32,6 +34,8 @@ export const HarnessTeamCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("retry"), runId: reference, childId: reference, commandId: reference }).strict(),
 ]).superRefine((command, ctx) => {
   if (command.type !== "start") return;
+  if (command.lead?.focus || command.synthesis?.focus)
+    ctx.addIssue({ code: "custom", message: "Only reviewers can have a review focus" });
   if (command.sourceTurnId || command.sourceAttempt) {
     if (!command.sourceAttempt || !TurnIdSchema.safeParse(command.sourceTurnId).success ||
         command.lead || command.replyTo || !command.reviewers.length) {
