@@ -1,3 +1,4 @@
+import { prepareDesktopPrivateDirectory } from "./desktop-private-profile";
 import { DEVICE_KEY_CLOUD_CHANNEL } from "../shared/device-key-cloud";
 import { useDeviceKeyInCloud } from "./device-key-cloud";
 import { createDesktopWorktree } from "./managed-worktree";
@@ -107,6 +108,14 @@ process.stderr.on("error", handleConsoleError);
 const preloadPath = fileURLToPath(
   new URL("../preload/index.cjs", import.meta.url),
 );
+// Electron otherwise derives two roots from the development package name and
+// the packaged product name. Pin both before session creation and the lock.
+if (process.platform === "darwin" && !app.commandLine.hasSwitch("user-data-dir")) {
+  const profile = join(app.getPath("appData"), "@legioncode", "desktop");
+  prepareDesktopPrivateDirectory(profile);
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
+}
 const isPrimaryInstance = app.requestSingleInstanceLock();
 if (!isPrimaryInstance) app.quit();
 let providerCredentialStore: DesktopProviderCredentialStore | null = null;
