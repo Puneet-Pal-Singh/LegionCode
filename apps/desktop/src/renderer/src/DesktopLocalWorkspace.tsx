@@ -47,7 +47,8 @@ import { DesktopComposer } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
 import { DesktopLinkedWorktreePicker } from "./DesktopLinkedWorktreePicker";
 import { useDesktopProjectNavigation, type DesktopProjectIntent } from "./useDesktopProjectNavigation";
-import { useDesktopComposerDraft } from "./useDesktopComposerDraft";
+import { childBuildDraft, isDelegatedWorktree, useLocalDelegations, type LocalDelegationJob } from "./DesktopLocalDelegation";
+import { useDesktopComposerDraft, type DesktopComposerDraftValue, type DesktopComposerDraftHandoff } from "./useDesktopComposerDraft";
 import { useDesktopPendingTitleProjectionRefresh } from "./useDesktopPendingTitleProjectionRefresh";
 import { DesktopWorkspaceReview } from "./DesktopWorkspaceReview";
 import type { DesktopReviewSource } from "@legioncode/client-ui/review";
@@ -201,6 +202,18 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const [pendingThreadSelections, setPendingThreadSelections] = useState(0);
   const [newDraftRequested, setNewDraftRequested] = useState(false);
   const drafts = useDesktopComposerDraft();
+  const delegation = useLocalDelegations();
+  const savedDrafts = useRef(new Map<string, DesktopComposerDraftHandoff>());
+  const draftSequence = useRef(0);
+  function rememberDraft(key: string, thread: Thread, value: DesktopComposerDraftValue) {
+    const saved = {
+      id: --draftSequence.current, threadId: thread.id, workspaceId: thread.workspaceId, value,
+      consume() {
+        if (savedDrafts.current.get(key) === saved) savedDrafts.current.delete(key);
+      },
+    };
+    savedDrafts.current.set(key, saved);
+  }
   const [threadActionFailed, setThreadActionFailed] = useState(false);
   function setThreadError(message: string | null) {
     setThreadActionFailed(Boolean(message));
@@ -758,7 +771,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     await changeWorkspace({ kind: "folder", selection });
   }
 
-  async function changeWorkspace(source: DesktopWorkspaceAccessSource): Promise<void> {
+  async function changeWorkspace(source: DesktopWorkspaceAccessSource,
+    job?: LocalDelegationJob): Promise<void> {
     if (!active || !sdkReady || !appServerClient || workspaceCommand.current) return;
     const client = appServerClient;
     const retainedSource = source.kind === "retained" ? Object.freeze({ ...source }) : null;
@@ -829,6 +843,37 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     setWorkspace(granted);
     closeCompactSidebar();
     void projects.refresh();
+    if (job) {
+      rememberDraft(draftScope, job.parent, job.readDraft());
+      delegation.pendingTasks.set(draftScope, job.task);
+      if (granted.workspaceId === job.parent.workspaceId || !isDelegatedWorktree(workspace, granted)) {
+        setThreadError("Could not verify the isolated worktree. No task was sent. Reopen the parent chat from Projects.");
+        return;
+      }
+      const scope = threadScope.current;
+      const selection = selectionRequest.current;
+      const current = () => scope === threadScope.current && selection === selectionRequest.current &&
+        workspaceAccessContext.current.client === client && workspaceAccessContext.current.enabled;
+      try {
+        const child = await client.createThread(undefined, { workspaceId: granted.workspaceId, grantedAt: granted.grantedAt });
+        if (child.workspaceId !== granted.workspaceId || child.userId !== job.parent.userId ||
+            child.id === job.parent.id || child.status !== "active") throw new Error("Invalid subagent thread");
+        rememberDraft(`${granted.workspaceId}:${granted.grantedAt}:${child.id}`, child, childBuildDraft(job.task));
+        delegation.pendingTasks.delete(draftScope);
+        try {
+          await delegation.record(job.parent, child);
+        } catch {
+          if (current()) setNotice({ message: "Couldn’t save the parent link. Both chats remain available in Projects." });
+        }
+        if (!current()) return;
+        setNewDraftRequested(false);
+        setSelectedThread(child);
+        await refreshThreads(child.id);
+      } catch {
+        if (current()) setThreadError("Couldn’t confirm the subagent chat. Check this worktree in Projects before retrying. No task was sent.");
+      }
+      return;
+    }
     if (intent && projects.currentIntent.current === intent) {
       if (granted.workspaceId !== intent.workspaceId || granted.readiness !== "ready") {
         setThreadError("The selected folder belongs to a different project.");
@@ -1300,7 +1345,30 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               client={appServerClient}
               thread={selectedThread}
               environmentId={initialization?.environmentId ?? null}
-              draftHandoff={drafts.handoffFor(selectedThread)}
+              draftHandoff={drafts.handoffFor(selectedThread) ?? savedDrafts.current.get(draftScope)}
+              delegation={{
+                recoveredTask: delegation.pendingTasks.get(draftScope),
+                links: delegation.links, failed: delegation.failed, threads: sidebarThreads,
+                open: (id, draft) => {
+                  if (renderedThreadScope !== threadScope.current || workspaceCommand.current || workspacePickerActive.current) return;
+                  rememberDraft(draftScope, selectedThread, draft);
+                  void openThread(id);
+                },
+                delegate: canBrowseWorktrees && !workspaceUnconfirmed && workspace.repositoryIdentity &&
+                  selectedThread.status === "active" && workspaceAvailability.execution.available &&
+                  turnConfigurationOptions?.modes.includes("build") ? (task, readDraft) => {
+                    const selection = selectionRequest.current;
+                    void chooseWorkspace(false, {
+                      mode: "managed-worktree", purpose: "delegate", workspaceId: workspace.workspaceId, grantedAt: workspace.grantedAt,
+                    }, async picked => {
+                      if (renderedThreadScope !== threadScope.current || selection !== selectionRequest.current) {
+                        setNotice({ message: "Chat changed. Check Storage for the new worktree. No task was sent." });
+                        return;
+                      }
+                      await changeWorkspace({ kind: "folder", selection: picked }, { parent: selectedThread, task, readDraft });
+                    });
+                  } : undefined,
+              }}
               browserDraft={browserDrafts.draft}
               imageDraft={imageDraft}
               providerReady={sdkReady}

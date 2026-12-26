@@ -14,7 +14,8 @@ export function useDesktopWorkspacePicker(input: {
   const current = useRef(input);
   const inFlight = useRef(false);
   current.current = input;
-  const choose = useCallback(async (preserveProjectIntent = false, request?: WorkspacePickRequest): Promise<void> => {
+  const choose = useCallback(async (preserveProjectIntent = false, request?: WorkspacePickRequest,
+    onSelection?: (selection: WorkspaceSelection) => Promise<void>): Promise<void> => {
     const context = current.current;
     if (inFlight.current || !context.enabled || context.commandActive.current || context.pickerActive.current) return;
     inFlight.current = true;
@@ -31,7 +32,7 @@ export function useDesktopWorkspacePicker(input: {
       // Grant fences synchronously; its post-grant task selection is no longer
       // inside the native picker and must use the returned canonical workspace.
       context.pickerActive.current = false;
-      await current.current.onPicked(selected);
+      await (onSelection ?? current.current.onPicked)(selected);
     } catch {
       current.current.onError(request);
     } finally {
