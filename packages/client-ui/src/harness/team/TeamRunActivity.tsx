@@ -3,6 +3,8 @@ import { ArrowDownToLine, Check, ChevronRight, CircleAlert, CircleStop, Clock, C
 import { quoteAgentReply, type HarnessTeamChild, type HarnessTeamRun } from "@legioncode/sdk";
 import { MarkdownMessageContent } from "../../conversation/chat-message/MessageContent.js";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
+import { containsCredential } from "./reviewSource.js";
+import { TeamFollowUp } from "./TeamFollowUp.js";
 import { isWorking, type TeamSession } from "./TeamSession.js";
 
 const focus = "rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lc-color-focus)]";
@@ -16,6 +18,10 @@ function roleLabel(role: string) {
     case "synthesis": return "Synthesis";
     default: return "Agent";
   }
+}
+
+function quotedResult(child: HarnessTeamChild) {
+  return child.state === "completed" ? quoteAgentReply(child.target.label, child.output ?? "") : "";
 }
 
 function Avatar({ child }: { child: HarnessTeamChild }) {
@@ -54,6 +60,9 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
   const count = run.children.length;
   const [expanded, setExpanded] = useState(count === 1);
   const panel = useId();
+  const reviews = run.children.filter(child => child.role !== "lead").map(quotedResult).filter(Boolean);
+  const bundle = reviews.join("\n\n");
+  const sensitive = containsCredential("", bundle);
   return <article className="grid min-w-0 gap-2 text-[var(--lc-color-text-primary)]">
     {!run.sourceTurnId && <div className="min-w-0 max-w-[90%] justify-self-end whitespace-pre-wrap rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 [overflow-wrap:anywhere]">{run.prompt}</div>}
     <div className="flex flex-wrap items-center gap-2">
@@ -68,7 +77,12 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
       </button>
       {isWorking(run) && <button type="button" className={action} onClick={() => void team.command({ type: "stop", runId: run.id })}>
         <Square size={10} /> Stop all</button>}
+      {!isWorking(run) && bundle && <button type="button" className={action} disabled={sensitive}
+        title="Append completed reviews to your draft without sending" onClick={() => team.insert(bundle)}>
+        <ArrowDownToLine size={13} /> Bring reviews to chat ({reviews.length})
+      </button>}
     </div>
+    {sensitive && <p role="status" className="text-xs">A review may contain credentials. Select safe excerpts manually.</p>}
     <div id={panel} hidden={!expanded} className="min-w-0 space-y-2 border-l border-[var(--lc-color-border-subtle)] pl-3">
       {run.children.map(child => <Child expanded={expanded} key={child.id} child={child} team={team} run={run} blocked={blocked} />)}
     </div>
@@ -78,7 +92,8 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
 function Child({ child, team, run, blocked, expanded }: RunProps & { child: HarnessTeamChild; expanded: boolean }) {
   const [copied, setCopied] = useState("");
   const busy = child.state === "queued" || child.state === "running";
-  const quote = quoteAgentReply(child.target.label, child.output ?? "");
+  const quote = quotedResult(child);
+  const sensitive = containsCredential("", quote);
   async function copy() {
     try {
       await navigator.clipboard.writeText(quote);
@@ -101,14 +116,16 @@ function Child({ child, team, run, blocked, expanded }: RunProps & { child: Harn
         })}><RotateCw size={12} /> Retry review</button>}
     </div>
     {child.error && <p className="mt-2 text-xs">{child.error}</p>}
-    {quote && <>
-      {expanded && child.output && <div className="mt-2 overflow-x-auto"><MarkdownMessageContent content={child.output} /></div>}
+    {expanded && child.output && <div className="mt-2 overflow-x-auto"><MarkdownMessageContent content={child.output} /></div>}
+    {sensitive && <p className="mt-2 text-xs">Sharing blocked because this reply may contain credentials.</p>}
+    {quote && !sensitive && <>
       <div className="mt-1 flex flex-wrap gap-1">
         <button type="button" className={action} onClick={() => team.insert(quote)}>
           <ArrowDownToLine size={12} /> Insert in chat</button>
         <button type="button" className={action} onClick={() => void copy()}>
           {copied === "Copied" ? <Check size={12} /> : <Copy size={12} />}{copied || "Copy"}</button>
       </div>
+      <TeamFollowUp team={team} target={child.target} context={quote} blocked={blocked} />
     </>}
   </div>;
 }
