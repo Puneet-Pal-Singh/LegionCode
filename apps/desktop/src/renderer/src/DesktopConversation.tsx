@@ -194,7 +194,6 @@ function SelectedConversation({
       : "The saved agent selection is unavailable.";
   // The current local history owner is composed with turn execution. Do not issue
   // unsupported history requests or fabricate an empty saved transcript.
-  const localChats = useLocalChats(active ? thread : null, threads);
   const cloud = useDesktopWorkerHost("local", thread.workspaceId, thread.id, active);
   const [launch, setLaunch] = useState<LocalLaunch>();
   const conversation = useDesktopConversation(
@@ -248,6 +247,7 @@ function SelectedConversation({
   );
   const localPeer = useDesktopLocalPeer(client, thread, workspaceGrantAt, environmentId,
     active && showAgentSelection && providerReady && !sideMove, launch, onThreadsChanged);
+  const localChats = useLocalChats(active ? thread : null, threads, execution.available ? localPeer?.stopChat : undefined);
   const reportIds = useMemo(() => new Map(conversation.admissions.map(item =>
     [item.userMessage.id, item.clientRequestId])), [conversation.admissions]);
   const workerHost = cloud && { ...cloud, reportIds, localPeer };

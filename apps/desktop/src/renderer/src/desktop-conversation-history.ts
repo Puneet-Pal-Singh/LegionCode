@@ -129,3 +129,19 @@ export function assertDesktopAdmissionScope(admission: TurnAdmission, thread: Th
     throw new Error("Local admission does not belong to the selected thread");
   }
 }
+
+export function stopLocalAdmission(client: AppServerClient, latest: TurnAdmission): Promise<void> {
+  return client.interruptLocalTurn({
+    workspaceId: latest.run.workspaceId, threadId: latest.turn.threadId,
+    runId: latest.run.id, turnId: latest.turn.id, runAttemptId: latest.runAttemptId,
+    reason: "User stopped the local turn.",
+  }).then((receipt) => {
+    const terminal = receipt.terminalEvent;
+    if (receipt.runId !== latest.run.id || (terminal && (
+      terminal.threadId !== latest.turn.threadId || terminal.turnId !== latest.turn.id || terminal.runAttemptId !== latest.runAttemptId
+    ))) throw new Error("Stop receipt belongs to another attempt");
+    if (!receipt.accepted && receipt.status !== "settled") {
+      throw new Error("The active runtime did not accept Stop");
+    }
+  });
+}

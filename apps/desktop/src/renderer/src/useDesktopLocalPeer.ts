@@ -3,7 +3,7 @@ import { LocalTurnStartParamsSchema, projectConversationHistoryMessages, type Ap
 import type { Thread, TurnAdmission } from "@repo/platform-protocol";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { useProjectNavigation } from "./DesktopProjectNavigation";
-import { assertDesktopAdmissionScope, readDesktopHistoryWindow, retryDesktopDelivery } from "./desktop-conversation-history";
+import { stopLocalAdmission, assertDesktopAdmissionScope, readDesktopHistoryWindow, retryDesktopDelivery } from "./desktop-conversation-history";
 import { assertReceiptMatchesPrompt } from "./useDesktopConversation";
 
 function busy(thread: Thread) {
@@ -18,7 +18,7 @@ export type LocalLaunch = {
 export function useDesktopLocalPeer(
   client: AppServerClient, thread: Thread, grantedAt: string, environmentId: string | null, enabled: boolean,
   launch?: LocalLaunch, onThreadsChanged?: () => void,
-): LocalPeer | undefined {
+): (LocalPeer & { stopChat: (id: string, run: string, turn: string) => Promise<void> }) | undefined {
   const { open, location } = useProjectNavigation();
   const refresh = useRef(onThreadsChanged);
   refresh.current = onThreadsChanged;
@@ -97,6 +97,25 @@ export function useDesktopLocalPeer(
       open(id) {
         signal();
         if (visible.has(id)) navigate.current("local", { kind: "thread", id });
+      },
+      async stopChat(id, run, turn) {
+        const current = signal();
+        try {
+          const target = await peer(id);
+          if (target.parentThreadId !== sourceId || target.activeRunId !== run) throw new Error("Chat run changed.");
+          const page = await client.getThreadHistoryPage({
+            workspaceId, threadId: target.id, latest: true, limit: 1, messageLimit: 1,
+          }, current);
+          const latest = page.admissions.at(-1);
+          if (!latest || latest.run.id !== run || latest.turn.id !== turn) throw new Error("Chat turn changed.");
+          assertDesktopAdmissionScope(latest, target);
+          const live = await peer(id);
+          if (live.parentThreadId !== sourceId || live.activeRunId !== run) throw new Error("Chat run changed.");
+          current.throwIfAborted();
+          await stopLocalAdmission(client, latest);
+        } finally {
+          if (!current.aborted) refresh.current?.();
+        }
       },
       async read(id) {
         const target = await peer(id);

@@ -17,7 +17,7 @@ import { beginReplyTiming, useConversationTurnLifecycle } from "@legioncode/clie
 import { ChatImageAttachmentRefSchema, type EventCursor, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { readDesktopHistoryWindow, retryDesktopDelivery, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
+import { stopLocalAdmission, readDesktopHistoryWindow, retryDesktopDelivery, assertDesktopAdmissionScope as assertScope, type DesktopHistoryWindow, DESKTOP_HISTORY_PAGE_SIZE as HISTORY_PAGE_SIZE } from "./desktop-conversation-history";
 const REPLAY_CONCURRENCY = 2;
 // IPC sends outlive their view. A rapid return to the same chat should
 // read history after its start settles, without delaying any other chat.
@@ -514,19 +514,8 @@ export function useDesktopConversation(
     if (!enabled || !scopeMatches || !historyReady || loading || !latestPage || nextCursor !== null || body.window?.hasLater || !executionActive || !controller || controller.signal.aborted || !latest || projections[latest.turn.id]?.terminal) return;
     if (stopCommand.current) return stopCommand.current;
     setInterrupting(true);
-    const request = client.interruptLocalTurn({
-      workspaceId: latest.run.workspaceId, threadId: latest.turn.threadId,
-      runId: latest.run.id, turnId: latest.turn.id, runAttemptId: latest.runAttemptId,
-      reason: "User stopped the local turn.",
-    }).then((receipt) => {
+    const request = stopLocalAdmission(client, latest).then(() => {
       if (controller.signal.aborted || scope.current !== controller) return;
-      const terminal = receipt.terminalEvent;
-      if (receipt.runId !== latest.run.id || (terminal && (
-        terminal.threadId !== latest.turn.threadId || terminal.turnId !== latest.turn.id || terminal.runAttemptId !== latest.runAttemptId
-      ))) throw new Error("Stop receipt belongs to another attempt");
-      if (!receipt.accepted && receipt.status !== "settled") {
-        throw new Error("The active runtime did not accept Stop");
-      }
       // A receipt requests another canonical read; it never settles the projection.
       active.retry();
     }).catch((error: unknown) => {

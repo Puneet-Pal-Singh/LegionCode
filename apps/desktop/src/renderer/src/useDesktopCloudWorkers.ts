@@ -32,7 +32,8 @@ export function useDesktopWorkerHost(
     } : null;
 }
 
-export function useLocalChats(source: Thread | null, threads?: readonly Thread[]): SpawnedChat[] {
+export function useLocalChats(source: Thread | null, threads?: readonly Thread[],
+  stop?: (id: string, run: string, turn: string) => Promise<void>): SpawnedChat[] {
   const { open } = useProjectNavigation();
   if (!source || source.status !== "active" || source.archivedAt || !threads) return [];
   return threads.flatMap(chat => {
@@ -44,7 +45,10 @@ export function useLocalChats(source: Thread | null, threads?: readonly Thread[]
       activity?.blocking === "waiting_for_user_input" ? "Waiting for input" :
       activity?.blocking === "waiting_for_approval" ? "Waiting for approval" :
       chat.activeRunId || activity ? "Working" : "Idle";
+    const run = chat.activeRunId;
+    const turn = activity && "blocking" in activity ? activity.turnId : undefined;
     return [{ id: chat.id, title: chat.title, phase, harness: chat.activityContext?.harness,
+      stop: stop && run && turn ? () => stop(chat.id, run, turn) : undefined,
       createdAt: chat.createdAt, open: () => open("local", { kind: "thread", id: chat.id }) }];
   });
 }
