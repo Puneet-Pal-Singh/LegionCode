@@ -25,7 +25,7 @@ export function composeHostedHarnessTeam(
     signal.throwIfAborted();
     let entries = await store.update(command ? items => admit(items, command, owner) : undefined);
     if (entries.some(item => item.lease?.owner === owner)) {
-      // Keep the HTTP request alive for both phases. Independent reads and
+      // Keep the HTTP request alive through all phases. Independent reads and
       // stops use the same session object without taking its execution lease.
       await executeTeam(store, owner, plane, context);
       entries = await store.update();
