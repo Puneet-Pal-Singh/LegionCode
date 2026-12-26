@@ -36,7 +36,8 @@
   },
   "pnpm": {
     "patchedDependencies": {
-      "@pierre/trees@1.1.1": "patches/@pierre__trees@1.1.1.patch"
+      "@pierre/trees@1.1.1": "patches/@pierre__trees@1.1.1.patch",
+      "zod@3.25.1": "patches/zod@3.25.1.patch"
     },
     "overrides": {
       "brace-expansion@1": "1.1.22",
