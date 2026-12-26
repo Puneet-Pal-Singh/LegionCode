@@ -1,0 +1,109 @@
+import { useId, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { ProviderIcon } from "../../provider/ProviderIcon.js";
+import type { TeamProfile } from "./teamProfileStore.js";
+
+const brands = {
+  codex: ["openai", "OpenAI · Codex"],
+  claude: ["claude", "Claude Code"],
+  opencode: ["opencode", "OpenCode"],
+  antigravity: ["gemini", "Antigravity"],
+} as const;
+
+function identify(token: string, profiles: readonly TeamProfile[]): TeamProfile | undefined {
+  const qualified = token.match(/^([\p{L}\p{N}][\p{L}\p{N}_.\/-]*):([a-z]+)$/iu);
+  if (!qualified) {
+    const nickname = token.replace(/:$/u, "").toLowerCase();
+    return profiles.find(profile => profile.name.toLowerCase() === nickname);
+  }
+  const [, name, qualifier] = qualified;
+  if (!name || !qualifier) return;
+  const harness = qualifier.toLowerCase();
+  if (harness === "codex" || harness === "claude" || harness === "opencode" || harness === "antigravity") {
+    return { name, modelId: name, harness };
+  }
+}
+
+// Mirror the exclusions in assignments.instruction while retaining UTF-16 caret offsets.
+function maskExamples(input: string) {
+  const blank = (value: string) => " ".repeat(value.length);
+  return input
+    .replace(/^ *~~~[\s\S]*?(?:^ *~~~.*$|(?![\s\S]))/gmu, blank)
+    .replace(/^[ \t]*Quoted reply from [^\r\n]* for review only[ \t]*$/gimu, blank)
+    .replace(/^(?:[ \t]*>| {0,3}\t| {4}).*$/gmu, blank)
+    .replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60{2}[^\n]*?\x60{2}|\x60[^\x60]*(?:\x60|$)|"[^"]*(?:"|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|(?:^|[\s,(])'[^']*(?:'|$)/gu, blank);
+}
+
+function MentionChip({ profile }: { profile: TeamProfile }) {
+  const id = useId();
+  const [icon, provider] = brands[profile.harness];
+  return <>
+    <button type="button" popoverTarget={id} aria-label={profile.name + ", " + provider + ", " + profile.modelId}
+      className="inline-flex cursor-pointer max-w-full items-center gap-1.5 rounded-lg bg-white/10 px-2 py-0.5 align-middle text-[0.94em] font-medium text-zinc-100 ring-1 ring-inset ring-white/5 transition-colors hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-blue-400"
+      onClick={event => {
+        const panel = document.getElementById(id);
+        if (!panel) return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        panel.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 248)) + "px";
+        const above = rect.top > window.innerHeight / 2;
+        panel.style.top = above ? "auto" : rect.bottom + 6 + "px";
+        panel.style.bottom = above ? window.innerHeight - rect.top + 6 + "px" : "auto";
+      }}>
+      <ProviderIcon providerId={icon} className="!size-[1.1rem] !text-zinc-100" />
+      <span className="truncate">{profile.name}</span>
+    </button>
+    <div id={id} popover="auto" role="group" aria-label="Model details"
+      className="fixed inset-auto m-0 w-[240px] max-w-[calc(100vw-16px)] max-h-[45dvh] overflow-auto rounded-xl border border-white/10 bg-zinc-900 p-3 text-sm text-zinc-100 shadow-xl">
+      <div className="flex items-center gap-2 font-medium"><ProviderIcon providerId={icon} className="!size-[1.1rem]" />{provider}</div>
+      <div className="mt-1 break-all text-zinc-300">{profile.modelId}</div>
+    </div>
+  </>;
+}
+
+interface MentionDraftProps {
+  input: string;
+  profiles: readonly TeamProfile[];
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
+  enabled: boolean;
+  children: ReactNode;
+}
+
+export function MentionDraft({ input, profiles, textareaRef, enabled, children }: MentionDraftProps) {
+  const parts: ReactNode[] = [];
+  let start = 0;
+  function appendText(end: number) {
+    if (end > start) parts.push(<span key={"text" + start} data-offset={start}>{input.slice(start, end)}</span>);
+  }
+  if (enabled && input.length <= 31_000 && input.includes("@")) {
+    for (const match of maskExamples(input).matchAll(/[^\s,()!?]+/gu)) {
+      if (!match[0].startsWith("@")) continue;
+      const token = match[0].slice(1).replace(/[.;]$/u, "");
+      const profile = identify(token, profiles);
+      if (!profile) continue;
+      appendText(match.index);
+      parts.push(<MentionChip key={match.index} profile={profile} />);
+      start = match.index + 1 + token.length - Number(token.endsWith(":"));
+    }
+  }
+  const preview = parts.length > 0;
+  if (preview) appendText(input.length);
+
+  function edit(event: MouseEvent<HTMLDivElement>) {
+    if ((event.target as Element).closest("button, [popover]")) return;
+    const field = textareaRef.current;
+    if (!field) return;
+    const caret = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+    const run = caret?.offsetNode.parentElement;
+    const offset = run && event.currentTarget.contains(run) ? run.dataset.offset : undefined;
+    const position = caret && offset !== undefined ? Number(offset) + caret.offset : input.length;
+    field.focus();
+    field.setSelectionRange(position, position);
+  }
+
+  return <div className={preview ? "relative [&>textarea]:absolute [&>textarea]:top-0 [&>textarea]:pointer-events-none [&>textarea]:opacity-0" : undefined}>
+    {preview && <div onClick={edit}
+      className="max-h-[200px] cursor-text overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] px-[0.2rem] py-[0.15rem] text-[length:var(--lc-text-body)] leading-relaxed text-white [.lc-composer-welcome-surface_&]:min-h-[3.5rem]">
+      {parts}
+    </div>}
+    {children}
+  </div>;
+}

@@ -1,3 +1,4 @@
+import { MentionDraft } from "../harness/team/MentionDraft.js";
 import { LivePermissionControl, useTurnControls } from "./TurnControls.js";
 import { createPortal } from "react-dom";
 import { useSummaryComposer } from "../workspace/SummaryContent.js";
@@ -932,6 +933,7 @@ function ChatInputBarView({
             <span className="min-w-0 truncate">{input.split("\n", 1)[0]}</span>
             <span className="shrink-0 text-xs text-zinc-400 hover:text-white">Review request</span>
           </button>}
+          <MentionDraft input={input} profiles={profiles} textareaRef={textareaRef} enabled={teamEligible && !planning && !isFocused && !composing}>
           <textarea
             hidden={collapsedSetup}
             spellCheck={spellcheck}
@@ -975,6 +977,7 @@ function ChatInputBarView({
             className={`w-full bg-transparent text-sm text-white placeholder-zinc-500 focus:outline-none resize-none overflow-x-hidden overflow-y-auto min-h-[20px] ${hasInput ? "max-h-[200px]" : "max-h-[400px]"}`}
             style={{ lineHeight: "1.5", fieldSizing: "content" }}
           />
+          </MentionDraft>
           {!collapsedSetup && !composerPreferences.plainTextComposer && input.trim() ? (
             <details open className="mt-2 border-t border-zinc-800/70 pt-2">
               <summary className="w-fit cursor-pointer select-none text-[11px] text-zinc-500 hover:text-zinc-300">
