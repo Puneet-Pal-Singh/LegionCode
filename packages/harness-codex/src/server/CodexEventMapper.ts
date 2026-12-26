@@ -138,8 +138,8 @@ export function codexCompletedDelegation(raw: unknown, attempt: string): Observe
 }
 
 function activityMetadata({ agentPath, reasoningEffort }: { agentPath?: unknown; reasoningEffort?: unknown }) {
-  const path = ObservedDelegationSchema.shape.reportedAgentPath.safeParse(agentPath);
-  const effort = ObservedDelegationSchema.shape.reportedReasoningEffort.safeParse(reasoningEffort);
+  const path = ObservedDelegationSchema.innerType().shape.reportedAgentPath.safeParse(agentPath);
+  const effort = ObservedDelegationSchema.innerType().shape.reportedReasoningEffort.safeParse(reasoningEffort);
   return {
     ...(path.success && path.data ? { reportedAgentPath: path.data } : {}),
     ...(effort.success && effort.data ? { reportedReasoningEffort: effort.data } : {}),
