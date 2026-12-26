@@ -59,8 +59,7 @@ const IDLE_SWITCH_WARNING =
 const ACTIVE_RUN_SWITCH_WARNING = "Stop the current run before changing mode.";
 const WARNING_AUTO_DISMISS_MS = 4000;
 const BUILD_PLACEHOLDER = "Ask LegionCode anything, @ for files";
-const PLAN_PLACEHOLDER =
-  "Inspect the codebase and outline a safe plan without executing changes";
+const PLAN_PLACEHOLDER = "What should we plan?";
 
 export interface ChatInputBarProps extends ComposerSources {
   /** New-chat welcome controls, rendered below the input surface. */
@@ -262,13 +261,13 @@ function ChatInputBarView({
       ? "⌘+Enter"
       : "Ctrl+Enter";
   const isPlanMode = mode === "plan";
-  const canSwitchToBuild = Boolean(onModeChange) &&
-    (!availableModes || availableModes.includes("build"));
+  const nextMode = isPlanMode ? "build" : "plan";
+  const canSwitchMode = Boolean(onModeChange) && !isComposerActiveRun && !inputReadOnly &&
+    !isHidden && viewActive && (!availableModes || availableModes.includes(nextMode));
   useSummaryComposer(viewActive && !isHidden && (!isComposerActiveRun || onFollowUpSubmit) ? {
     addSource: attachmentsAvailable ? () => imageInputRef.current?.click() : undefined,
   } : null);
   const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
-  const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
   const canSuggest = isFocused && viewActive && !isHidden && !composing && !hasSelection;
   const activeMention = useMemo(
     () => findActiveFileMention(input, cursorPosition),
@@ -344,6 +343,12 @@ function ChatInputBarView({
     }
 
     if (picker.handle(e)) return;
+    if (e.key === "Tab" && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
+        !picker.listId && !shouldShowFilePicker && canSwitchMode) {
+      e.preventDefault();
+      if (!e.repeat) handleModeChange(nextMode);
+      return;
+    }
     if (shouldShowFilePicker) {
       if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey &&
           (isLoadingRepoTree || repoTreeError || e.repeat)) {
@@ -533,8 +538,7 @@ function ChatInputBarView({
   if (onOpenToolSettings) commands.push({
     name: "skills", description: "Manage skills", run: () => onOpenToolSettings("skills"),
   });
-  const nextMode = isPlanMode ? "build" : "plan";
-  if (onModeChange && !isComposerActiveRun && (!availableModes || availableModes.includes(nextMode))) {
+  if (canSwitchMode) {
     commands.push({
       name: nextMode, description: isPlanMode ? "Switch to Build mode" : "Switch to Plan mode",
       run: () => handleModeChange(nextMode),
@@ -853,10 +857,20 @@ function ChatInputBarView({
               setIsFocused(e.currentTarget === document.activeElement);
               setHasSelection(e.currentTarget.selectionStart !== e.currentTarget.selectionEnd);
               setUnconfirmedFollowUp(false);
-              onChange(e.target.value);
-              setCursorPosition(
-                e.target.selectionStart ?? e.target.value.length,
-              );
+              const value = e.currentTarget.value;
+              // A leading /plan can include a draft. Never escalate to Build from pasted text.
+              const prefix = !composing && canSwitchMode && !isPlanMode && /^\/plan[ \t]+/iu.exec(value);
+              if (prefix) {
+                handleModeChange("plan");
+                const position = Math.max(0, e.currentTarget.selectionStart - prefix[0].length);
+                const draft = value.slice(prefix[0].length);
+                pendingCaret.current = { value: draft, position };
+                onChange(draft);
+                setCursorPosition(position);
+              } else {
+                onChange(value);
+                setCursorPosition(e.currentTarget.selectionStart);
+              }
               setDismissedMentionKey(null);
             }}
             onPaste={(event) => {
@@ -959,19 +973,19 @@ function ChatInputBarView({
             planControl={isPlanMode ? (
               <button
                 type="button"
-                disabled={planControlDisabled}
+                disabled={!canSwitchMode}
                 aria-describedby={planDescriptionId}
                 onClick={() => {
                   handleModeChange("build");
                   textareaRef.current?.focus();
                 }}
-                title={planControlDisabled ? "Plan mode" : "Plan mode · Switch to Build"}
-                aria-label={planControlDisabled ? "Plan mode active" : "Switch to Build"}
+                title={canSwitchMode ? "Switch to Build (Shift+Tab)" : "Plan mode"}
+                aria-label={canSwitchMode ? "Switch to Build" : "Plan mode active"}
                 className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-zinc-300 transition-colors enabled:hover:bg-zinc-800/70 enabled:hover:text-zinc-100 disabled:cursor-default"
               >
                 <ListTodo size={14} aria-hidden="true" />
                 Plan
-                <span id={planDescriptionId} className="sr-only">Plan mode inspects and outlines steps without running normal mutating execution.</span>
+                <span id={planDescriptionId} className="sr-only">Plan mode is read-only. Switch to Build to make changes.</span>
               </button>
             ) : undefined}
             providerQuota={providerQuota}
