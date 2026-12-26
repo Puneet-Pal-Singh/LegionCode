@@ -67,6 +67,15 @@ export async function bindAuthenticatedChatRequest(
   }
 
   const delegated = isDelegatedChat(body, correlationId);
+  if (delegated && body.expectedCredentialId !== undefined) {
+    throw new DomainError(
+      "NATIVE_CREDENTIAL_CONFLICT",
+      "Delegated turns cannot use a native provider account.",
+      409,
+      false,
+      correlationId,
+    );
+  }
   if (!delegated) validateWithSchema(
     { providerId: body.providerId, modelId: body.modelId },
     ChatProviderSelectionSchema,

@@ -31,6 +31,8 @@ export const ChatRequestBodySchema = z.object({
   mode: ChatRunModeSchema.optional(),
   providerId: z.string().optional(),
   modelId: z.string().optional(),
+  /** Hosted admission compares this with the server-selected connection. */
+  expectedCredentialId: z.string().uuid().optional(),
   harnessId: z.enum(["cloudflare-sandbox", "local-sandbox"]).optional(),
   orchestratorBackend: z
     .enum(["execution-engine-v1", "cloudflare_agents"])
