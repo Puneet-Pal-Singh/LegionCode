@@ -154,6 +154,8 @@ export interface StartTurnResult {
 }
 
 export interface ProviderCallInput {
+  /** Only the current Build turn can submit a worker edit through its own tool policy. */
+  readonly executeWorkerEdit?: (call: ToolCallItemContent, signal: AbortSignal) => Promise<boolean>;
   /** A distinct inference completed inside this step, before its final call. */
   readonly onIntermediateUsage?: (usage: UsageCostSnapshot) => Promise<void>;
   /** A provider can still choose a tool after sending visible prose. */

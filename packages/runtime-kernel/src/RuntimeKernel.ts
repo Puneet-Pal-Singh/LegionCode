@@ -13,6 +13,7 @@ import {
   TurnSchema,
   LifecycleEventSchema,
   LifecycleTransitionError,
+  type ToolCallItemContent,
   type LifecycleEvent,
   type UsageCostSnapshot,
   type Run,
@@ -702,6 +703,18 @@ export class RuntimeKernel {
       let dispatchedContext = queuedContext ?? await refreshContext();
       let previewId: ProviderStepItemId | undefined;
       const providerInput = {
+        executeWorkerEdit: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
+          ? async (call: ToolCallItemContent, signal: AbortSignal) => {
+            prepared.executionSignal.throwIfAborted();
+            if (signal.aborted || call.toolName !== "edit_file" || dispatched.has(call.toolCallId) ||
+                toolCallCount + 1 >= this.maxToolCalls) return false;
+            dispatched.add(call.toolCallId);
+            toolCallCount++;
+            const result = await tools.execute(run, runAttemptId, turn, workspace,
+              ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
+              AbortSignal.any([prepared.executionSignal, signal]));
+            return !result.failure;
+          } : undefined,
         onIntermediateUsage: async (usage: UsageCostSnapshot) => {
           prepared.executionSignal.throwIfAborted();
           await prepared.lifecycle.updateUsage(usage);

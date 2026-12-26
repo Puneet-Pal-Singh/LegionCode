@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const LOCAL_SUBAGENT_ROLES = {
+  worker: { name: "Worker", description: "Implement exact edits in assigned files" },
   explore: { name: "Explorer", description: "Trace code and find evidence" },
   review: { name: "Reviewer", description: "Find bugs and edge cases" },
   plan: { name: "Planner", description: "Compare options and outline steps" },
@@ -17,7 +18,8 @@ export function isSubagentSource(path: string) {
 }
 
 export const LocalSubagentAssignmentSchema = z.object({
-  role: z.enum(["explore", "review", "plan"]),
+  role: z.enum(["explore", "review", "plan", "worker"]),
+  owned_paths: z.array(z.string().max(500).refine(isSubagentSource)).min(1).max(4).optional(),
   title: z.string().trim().min(1).max(64).regex(/^[^\r\n]+$/u),
   task: z.string().trim().min(1).max(2000),
 }).strict();
