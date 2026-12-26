@@ -6,7 +6,7 @@ export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
-    "childTurnId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "omittedReplies"> & {
+    "childTurnId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "activity" | "activityTruncated" | "omittedReplies"> & {
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
@@ -102,7 +102,7 @@ export function SubagentWorkspace({ scope, show, children }: {
     }
     return [...unique.values()].sort((a, b) =>
       Number(b.report.status === "working") - Number(a.report.status === "working") ||
-      (b.report.firstObservedAt ?? "").localeCompare(a.report.firstObservedAt ?? ""));
+      (b.report.lastObservedAt ?? "").localeCompare(a.report.lastObservedAt ?? "") || a.id.localeCompare(b.id));
   }, [scope, groups]);
   const commands = useCloudChildCommands(scope, owner, agents.find(agent => agent.id === selection.id));
   const value: Directory = {

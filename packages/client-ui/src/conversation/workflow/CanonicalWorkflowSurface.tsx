@@ -78,7 +78,8 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     }));
   }, [items, activityStart, edits, hideControls]);
   const hasTools = Boolean(terminal) && projection.items.some(isCollapsibleOperation);
-  const collapsible = Boolean(terminal && (hasTools || terminal.state !== "completed"));
+  const hasAgents = Boolean(subagents || projection.nativeSubagentSpawnWorkerId || projection.delegations?.length);
+  const collapsible = Boolean(terminal && (hasTools || hasAgents || terminal.state !== "completed"));
   const showSummary = collapsible && (!turnDisclosure || turnDisclosure.first);
   // Preserve the discussion when work is folded, including the assistant
   // update that led to each steer. Leave the final answer to its own surface.
@@ -107,7 +108,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     ? <NativeWorkflowTitle projection={projection} duration={duration} attemptId={projection.runtimeAttempt.runAttemptId} />
     : resolveWorkflowTitle(projection, duration);
 
-  const canExpand = hasTools || activity.length > visible.length;
+  const canExpand = hasTools || hasAgents || activity.length > visible.length;
   if (!showLive && !showSummary && !imageActivity && !segments.length && !subagents && !agents?.length) return null;
 
   return (
@@ -138,8 +139,12 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
           />
         </WorkflowEdits.Provider>
       ) : null}
-      {subagents}
-      {agents?.length ? <SubagentActivity agents={agents} /> : null}
+      {subagents || agents?.length ? (
+        <div hidden={collapsible && !expanded}>
+          {subagents}
+          {agents?.length ? <SubagentActivity agents={agents} /> : null}
+        </div>
+      ) : null}
     </section>
   );
 });

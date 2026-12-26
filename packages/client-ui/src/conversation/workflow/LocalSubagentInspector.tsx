@@ -33,6 +33,20 @@ function groupAssignments(children: readonly Member[]) {
   });
 }
 
+function assignmentActivity(assignments: readonly Member[]) {
+  const activity: NonNullable<Subagent["report"]["activity"]>[number][] = [];
+  for (const task of assignments) {
+    if (task.startedAt) {
+      activity.push({ kind: (task.worker?.generation ?? 1) > 1 ? "followup" : "started", at: task.startedAt });
+    }
+    const kind = task.executionEvidence;
+    if (task.settledAt && (kind === "completed" || kind === "failed" || kind === "interrupted")) {
+      activity.push({ kind, at: task.settledAt });
+    }
+  }
+  return activity;
+}
+
 const button = "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-400 hover:bg-white/5 hover:text-zinc-100 disabled:opacity-50";
 
 type Props = {
@@ -151,6 +165,7 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
       id, name: member.name, attemptId: scope.runAttemptId,
       report: {
         title: member.name, provider: "native", status, replies: [],
+        activity: assignmentActivity([...previous, member]),
         reportedAgentRole: member.worker ? LOCAL_SUBAGENT_ROLES[member.worker.role].name : undefined,
         firstObservedAt: member.startedAt, lastObservedAt: member.settledAt ?? member.startedAt,
         reportedModel: member.modelId, reportedReasoningEffort: member.reasoningEffort,
