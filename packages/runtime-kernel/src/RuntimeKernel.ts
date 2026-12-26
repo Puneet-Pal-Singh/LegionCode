@@ -678,10 +678,7 @@ export class RuntimeKernel {
     // A child may report a dispatched tool in a subsequent iteration.
     // All callbacks must share one counter rather than a per-iteration binding.
     let toolCallCount = 0;
-    for (
-      toolCallCount <= this.maxToolCalls;
-      toolCallCount += 1
-    ) {
+    for (; toolCallCount <= this.maxToolCalls; toolCallCount += 1) {
       prepared.executionSignal.throwIfAborted();
       const refreshContext = async (): ReturnType<ContextAssemblyPort["assemble"]> => {
         // A manual compaction may finish while assembly reads the transcript.
