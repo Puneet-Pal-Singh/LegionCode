@@ -7,6 +7,7 @@ import type { CloudChildControls } from "./CloudChildLoop.js";
 
 type Worker = {
   identity: ObservedDelegation;
+  editor?: CloudChildControls["editor"];
   controller: AbortController;
   generation: number;
   history: CoreMessage[];
@@ -34,6 +35,7 @@ export class NativeAgentSession {
 
   constructor(readonly reserve: CloudChildControls["reserve"]) {}
 
+  hasName(name: string) { return Boolean(this.lookup(name)); }
   get hasRoom() { return this.workers.size < 3; }
   get pending() {
     return [...this.workers.values()].some(worker => !worker.closed && (!worker.result || worker.unread));
@@ -62,7 +64,7 @@ export class NativeAgentSession {
     if (!worker) {
       if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name, up to three agents per turn." };
       const identity = await identify(batch, task.name, 0);
-      worker = { identity, controller: new AbortController(), generation: 0,
+      worker = { identity, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
         history: [], inbox: [], unread: false, closed: false };
       this.workers.set(identity.delegationId, worker);
     }
@@ -71,7 +73,7 @@ export class NativeAgentSession {
     current.result = undefined;
     current.generation++;
     const signal = batch.signal ? AbortSignal.any([batch.signal, this.shutdown.signal]) : this.shutdown.signal;
-    const cloud = { ...batch.cloud, generation: current.generation, history: current.history, inbox: current.inbox };
+    const cloud = { ...batch.cloud, editor: current.editor, generation: current.generation, history: current.history, inbox: current.inbox };
     const job = runChild({ ...batch, cloud }, task, 0, signal, current);
     current.job = job.then(result => {
       current.result = current.inbox.length ? { ...result, undeliveredMessages: current.inbox.length } : result;

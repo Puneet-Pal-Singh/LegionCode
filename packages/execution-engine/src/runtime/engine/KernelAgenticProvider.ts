@@ -1,3 +1,4 @@
+import { WorkerEdits, requestEdit, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { childReservations } from "./CloudChildLoop.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
@@ -134,6 +135,7 @@ export interface NativeModelStepProgress {
 }
 
 export interface LocalChildChannel {
+  editor?: WorkerEditor;
   accepting: boolean;
   inbox: string[];
   history?: readonly CoreMessage[];
@@ -166,6 +168,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private stepsExecuted = 0;
   private delegated = false;
   private agents?: NativeAgentSession;
+  private readonly edits = new WorkerEdits();
   private readonly localWaits: AgenticLoopToolCall[] = [];
   private readonly localAssignments: unknown[] = [];
   private localFollowups = 0;
@@ -174,6 +177,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private get spent() { return this.stepsExecuted + this.childSteps; }
 
   async stopAgents() {
+    this.edits.close();
     await this.agents?.stop();
     await this.options.childResultInference?.finish?.();
   }
@@ -225,7 +229,8 @@ export class KernelAgenticProvider implements ProviderPort {
         control?: (name: string, target?: string, message?: string) => Promise<ToolResult["output"]>;
         followup?: (target: string, message: string) => Record<string, unknown> | undefined;
         finish?: () => Promise<void>;
-        schedule?: (assignments: readonly AgenticLoopToolCall[], resume?: string) => AgenticLoopToolCall[];
+        ready?: (all: boolean) => Promise<void>;
+        schedule?: (assignments: readonly AgenticLoopToolCall[], resume?: string, editors?: readonly (WorkerEditor | undefined)[]) => AgenticLoopToolCall[];
       };
       budget?: Pick<IBudgetManager, "isOverBudget"> &
         Partial<Pick<IBudgetManager, "isOverSessionBudget" | "checkBudget" | "checkSessionBudget">>;
@@ -323,7 +328,10 @@ export class KernelAgenticProvider implements ProviderPort {
 
   get requestTools(): Readonly<Record<string, CoreTool>> {
     if (this.options.maxToolCalls === 0) return {};
-    if (this.options.attachedSourcesOnly) return this.options.tools;
+    if (this.options.attachedSourcesOnly) {
+      return this.options.childChannel?.editor && this.execution.canRequestModel(this.spent + 1)
+        ? { ...this.options.tools, request_edit: requestEdit } : this.options.tools;
+    }
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
@@ -442,10 +450,16 @@ export class KernelAgenticProvider implements ProviderPort {
       throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
     }
     let target: string | undefined;
+    let workerArgs: Record<string, unknown> | undefined;
     let tasks;
     if (workspace) {
       if (call.toolName === "spawn_agent") {
-        const { name, role, task, evidence } = agentControls.spawn_agent.parameters.parse(call.input);
+        const args = agentControls.spawn_agent.parameters.parse(call.input);
+        const { name, role, task, evidence } = args;
+        if (!this.edits.accepts([args], Boolean(input.executeWorkerEdit && this.options.tools.edit_file)))
+          return { error: "Only Build workers can own distinct, explicit source files." };
+        if (this.agents?.hasName(name)) return { error: "Choose a unique worker name." };
+        workerArgs = args;
         tasks = [{ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" }];
       } else {
         if (!this.agents) return { error: "No agents started." };
@@ -457,7 +471,10 @@ export class KernelAgenticProvider implements ProviderPort {
             tasks = [task];
           }
         }
-        if (!tasks) return this.agents.control(call, input.signal, this.options.isRunCancelled);
+        if (!tasks) {
+          const result = this.agents.control(call, input.signal, this.options.isRunCancelled);
+          return call.toolName === "wait_agent" ? this.edits.duringWait(result, input, this.execution, 1) : result;
+        }
       }
     } else tasks = parseAgentTasks(call.input);
     const steps = Math.min(12, Math.floor((this.options.maxSteps - this.spent - (workspace ? 2 : 1)) / tasks.length));
@@ -516,7 +533,7 @@ export class KernelAgenticProvider implements ProviderPort {
       if (workspace) {
         this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
         output = await this.agents.start({ ...batch, cloud: {
-          workspace, steps, reserve: this.agents.reserve,
+          workspace, steps, editor: workerArgs && this.edits.assign(workerArgs), reserve: this.agents.reserve,
           admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
           countStep: () => {
             if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
@@ -684,6 +701,22 @@ export class KernelAgenticProvider implements ProviderPort {
         continue;
       }
       if (channel && !toolCalls.length) channel.accepting = false;
+      if (toolCalls.some(call => call.toolName === "request_edit")) {
+        const call = toolCalls[0]!;
+        if (!channel?.editor || !offered?.request_edit || !input.signal || toolCalls.length !== 1 ||
+            this.execution.admitBatch([toProtocolId("toolcall", call.id)]) !== "admitted") {
+          throw new RuntimeKernelError("tool_policy_denied", "Request one authorized worker edit at a time.");
+        }
+        const usage = this.recordUsage(input, responseUsage);
+        await input.onIntermediateUsage?.(usage);
+        await input.discardPreview?.();
+        const result = await channel.editor.submit(call.args, input.signal);
+        input.signal.throwIfAborted();
+        this.messages.push(buildAssistantMessage("", toolCalls),
+          buildToolResultMessage([{ toolId: call.id, toolName: call.toolName, result }]));
+        await this.checkCost();
+        continue;
+      }
       let assignments = toolCalls.filter(call => call.toolName === "subagent_spawn");
       const batches = toolCalls.filter(call => call.toolName === "spawn_agents");
       const schedule = this.options.childResultInference?.schedule;
@@ -711,6 +744,7 @@ export class KernelAgenticProvider implements ProviderPort {
       const invalidDelegation = invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
           assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
+          !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerEdit && this.options.tools.edit_file)) ||
           !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
         (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
       if (invalidDelegation) {
@@ -730,7 +764,7 @@ export class KernelAgenticProvider implements ProviderPort {
         toolCalls = assignments;
         const waits = schedule(assignments.map(call => ({
           ...call, id: toProtocolId("toolcall", call.id),
-        })), resume);
+        })), resume, resume ? undefined : assignments.map(call => this.edits.assign(call.args)));
         this.localWaits.push(...waits);
         if (resume) this.localFollowups++;
         else this.localAssignments.push(...assignments.map(call => call.args));
@@ -743,6 +777,8 @@ export class KernelAgenticProvider implements ProviderPort {
           responseParts = [];
           responseReasoningSummary = undefined;
         }
+        const ready = this.options.childResultInference?.ready?.(!toolCalls.length);
+        if (ready) await this.edits.duringWait(ready, input, this.execution, this.localWaits.length);
         toolCalls = this.localWaits.splice(0, toolCalls.length ? 1 : this.localWaits.length);
       }
       if (this.agents?.pending && !toolCalls.length) {
@@ -853,6 +889,10 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   recordToolCompleted(toolCall: ToolCallItemContent, result: TaskResult): void {
+    if (toolCall.toolName === "read_file" && typeof toolCall.input.path === "string" &&
+        result.status === "DONE" && result.output?.content) {
+      this.options.childChannel?.editor?.read(toolCall.input.path);
+    }
     if (isMutatingCodingToolId(toolCall.toolName)) {
       this.completedMutatingToolCount += 1;
     } else {

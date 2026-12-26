@@ -17,6 +17,7 @@ export const agentControls = {
     parameters: assignment.extend({
       evidence: assignment.shape.evidence.optional(),
       role: LocalSubagentAssignmentSchema.shape.role.optional(),
+      owned_paths: LocalSubagentAssignmentSchema.shape.owned_paths,
     }),
   },
   list_agents: {
