@@ -321,6 +321,10 @@ export class KernelAgenticProvider implements ProviderPort {
     prompt: string,
     repositoryContext = this.options.input.repositoryContext,
   ): string {
+    if (this.launchOnly && this.lastToolArgsByName.has("start_child_chats")) {
+      return buildAgenticLoopSystemPrompt({ finalSynthesisOnly: true, tools: {} }) +
+        "\nReport confirmed and unconfirmed launches briefly. The app attaches chat links automatically.";
+    }
     const workspace = buildAgenticLoopWorkspaceContext({
       repositoryContext,
       prompt,
@@ -332,7 +336,7 @@ export class KernelAgenticProvider implements ProviderPort {
         this.options.workspaceReadiness,
         workspace,
       ].filter(Boolean).join("\n"),
-      finalSynthesisOnly: this.launchOnly && this.lastToolArgsByName.has("start_child_chats"),
+      finalSynthesisOnly: false,
       planMode: this.options.input.mode === "plan",
       tools,
     });
