@@ -22,6 +22,7 @@ type Estimate = { input: number; output: number };
 export function childReservations(parent: Usage, initial: Map<NativeAssignment, Estimate>,
   allowed: (usage: Usage) => Promise<boolean>) {
   const holds = new Map(initial);
+  const settling = new Set<NativeAssignment>();
   let queue = Promise.resolve();
   let notifyRelease: (() => void) | undefined;
   return {
@@ -66,7 +67,16 @@ export function childReservations(parent: Usage, initial: Map<NativeAssignment, 
       queue = admission.catch(() => undefined);
       return admission;
     },
+    track(task: NativeAssignment, transport: Promise<unknown>) {
+      settling.add(task);
+      const done = () => {
+        settling.delete(task);
+        if (holds.delete(task)) notifyRelease?.();
+      };
+      void transport.then(done, done);
+    },
     release(task: NativeAssignment) {
+      if (settling.has(task)) return;
       if (holds.delete(task)) notifyRelease?.();
     },
   };
@@ -102,7 +112,9 @@ export async function inspectIndependently(
     try {
       signal.throwIfAborted();
       if (step) controls.countStep();
-      response = await generate(request);
+      response = await generate({
+        ...request, onTransport: original => controls.reserve.track(task, original),
+      });
     } finally {
       controls.reserve.release(task);
     }

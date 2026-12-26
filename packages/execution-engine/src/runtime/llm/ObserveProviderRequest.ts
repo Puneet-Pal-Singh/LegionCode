@@ -5,6 +5,7 @@ import type { NativeProviderRequests } from "./NativeProviderRequests.js";
  * includes any late receipt write, even when the transport ignores cancellation.
  */
 export async function observeProviderRequest<T>(options: {
+  onTransport?: (receipt: Promise<unknown>) => void;
   owner?: Pick<NativeProviderRequests, "track">;
   signal?: AbortSignal;
   timeoutMs: number;
@@ -29,6 +30,7 @@ export async function observeProviderRequest<T>(options: {
   };
   try {
     const original = options.owner ? options.owner.track(operation) : operation();
+    options.onTransport?.(original);
     return await Promise.race([cancellation, original]);
   } finally {
     clearTimeout(timer);

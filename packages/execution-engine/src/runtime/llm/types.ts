@@ -31,6 +31,8 @@ export interface LLMCallContext {
 }
 
 export interface LLMTextRequest {
+  /** Internal reservation fence. Never forwarded to provider adapters. */
+  onTransport?: (receipt: Promise<unknown>) => void;
   onVisibleDelta?: VisibleDeltaSink;
   maxOutputTokens?: number;
   context: LLMCallContext;
