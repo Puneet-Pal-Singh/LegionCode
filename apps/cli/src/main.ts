@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { executeSignedCodex } from "@repo/harness-codex/standalone";
+import { homedir, tmpdir } from "node:os";
 import { CloudCliError } from "./errors.js";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { cloudDestination, executeCloudTurn, planCloudWorkers, hostedConversationScope, hostedConversationIdentity } from "@legioncode/sdk";
@@ -14,11 +16,14 @@ const help = `LegionCode Cloud · development
   legioncode projects [--json]
   legioncode threads [--project owner/repo] [--json]
   legioncode read THREAD_ID [--json]
+  legioncode exec --local --harness codex [--model ID] [--approve-for-me] [--json] "task"
   legioncode exec --cloud [--parent THREAD_ID] [--project owner/repo] [--env ID] [--provider ID] [--model ID] [--json] [--detach] "task"
   legioncode exec resume --cloud THREAD_ID "follow-up"
   legioncode watch THREAD_ID [--json]
   legioncode diagnose THREAD_ID [--json]  (latest saved Cloud turn, metadata only)
 
+Local Codex uses the signed macOS CLI and ChatGPT login in this checkout.
+It defaults to read-only. --approve-for-me opts into Codex automatic review and workspace writes.
 Use - to read a prompt from stdin. New tasks use the selected Cloud project and
 branch unless a project or published environment is specified. No local files
 are uploaded. --detach returns after admission. Ctrl-C stops watching only.
@@ -56,6 +61,7 @@ async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
+      local: { type: "boolean" }, "approve-for-me": { type: "boolean" },
       help: { type: "boolean", short: "h" }, cloud: { type: "boolean" }, json: { type: "boolean" },
       provider: { type: "string" }, model: { type: "string" }, harness: { type: "string" },
       parent: { type: "string" }, project: { type: "string" }, env: { type: "string" }, detach: { type: "boolean" },
@@ -68,7 +74,8 @@ async function main() {
   if (resume) args.shift();
   const diagnostic = command === "diagnose";
   const watch = command === "watch" || diagnostic;
-  const allowed = command === "exec" ? ["cloud", "model", "provider", "harness", "detach", ...(resume ? [] : ["project", "env", "parent"])]
+  const local = command === "exec" && values.local;
+  const allowed = local ? ["local", "harness", "model", "approve-for-me"] : command === "exec" ? ["cloud", "model", "provider", "harness", "detach", ...(resume ? [] : ["project", "env", "parent"])]
     : command === "login" ? ["provider"] : command === "threads" ? ["project"] : [];
   if (Object.keys(values).some(key => key !== "json" && !allowed.includes(key)) ||
       Object.values(values).some(value => typeof value === "string" && (!value.trim() || value.length > 256)))
@@ -79,6 +86,18 @@ async function main() {
     if (command === "login") await login(provider);
     else await logout();
     return emit({ type: "account." + command, message: command === "login" ? "Signed in to development." : "Signed out." });
+  }
+  if (local) {
+    if (args.length !== 1 || resume || values.harness !== "codex") throw new UsageError("Expected exec --local --harness codex and one task.");
+    const prompt = await promptOf(args[0]!);
+    const controller = new AbortController();
+    process.once("SIGINT", () => controller.abort());
+    failure = "Could not confirm local Codex completion. Check the signed macOS Codex CLI, ChatGPT login and workspace before retrying.";
+    await executeSignedCodex({ home: homedir(), protectedDirectory: tmpdir(), workspace: process.cwd(),
+      signal: controller.signal, model: values.model, prompt, approveForMe: !!values["approve-for-me"],
+      emit: event => emit(event.type === "item.completed"
+        ? { ...event, item: { ...event.item, text: stripVTControlCharacters(event.item.text) } } : event) });
+    return;
   }
   if (values.harness && values.harness !== "native")
     throw new UsageError("That harness has no hosted worker runtime. No task was started.");
