@@ -131,15 +131,27 @@ export function structuredPlanProvider(
       // Keep their measurements distinct even when Stop interrupts synthesis.
       if (step.usage) await input.onIntermediateUsage?.(step.usage);
       input.signal?.throwIfAborted();
-      let usage = input.onIntermediateUsage ? undefined : step.usage;
       const clarifications = collectPlanClarifications(questions, calls, input.toolResults);
-      const answer = await complete({ findings, clarifications }, {
-        signal: input.signal,
-        turnId: input.turn.id,
-        onUsage: receipt => { usage = inspector.recordUsage(input, receipt); },
-      });
+      // PlannerService delivers its measurement synchronously. Start the append
+      // there and join it even if Stop prevents the proposal from returning.
+      let settlement: ReturnType<KernelAgenticProvider["settleUsage"]> | undefined;
+      let answer;
+      try {
+        answer = await complete({ findings, clarifications }, {
+          signal: input.signal,
+          turnId: input.turn.id,
+          onUsage: receipt => {
+            if (settlement) throw new Error("Duplicate Plan synthesis receipt");
+            settlement = inspector.settleUsage(input, receipt);
+          },
+        });
+      } finally {
+        const failure = await settlement;
+        if (failure) throw failure.error;
+      }
+      if (!settlement) throw new Error("Missing Plan synthesis usage");
       input.signal?.throwIfAborted();
-      return { kind: "complete", ...answer, usage };
+      return { kind: "complete", ...answer };
     },
   };
 }

@@ -843,7 +843,27 @@ export class KernelAgenticProvider implements ProviderPort {
     };
   }
 
-  recordUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): UsageCostSnapshot {
+  // Receipt failures are data until outside transport recovery. Even a sink
+  // timeout must never be classified as a retryable inference failure.
+  async settleUsage(
+    input: ProviderCallInput,
+    usage: LLMTextResponse["usage"],
+  ): Promise<{ error: unknown } | undefined> {
+    try {
+      if (!input.onResponseUsage) throw new Error("Missing native usage sink");
+      await input.onResponseUsage(this.recordUsage(input, usage));
+    } catch (error) {
+      console.warn(formatRuntimeDiagnosticLogLine("runtime-kernel/native", "usage-unsettled", {
+        runId: this.options.runId,
+        turnId: input.turn.id,
+        runAttemptId: input.runAttemptId,
+        received: Boolean(usage),
+      }));
+      return { error };
+    }
+  }
+
+  private recordUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): UsageCostSnapshot {
     if (!usage) {
       throw new RuntimeKernelError("provider_failed", "Provider returned no usage record");
     }
