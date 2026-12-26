@@ -2,9 +2,11 @@ import { createContext } from "react";
 import type { ComposerHandoff } from "../composerHandoff.js";
 import {
   AppServerClientError, captureReviewedSubmission, workspaceIdFromExternalId,
-  type AppServerClient, type ConversationScope, type HarnessTeamCommand, type HarnessTeamRun,
+  type AppServerClient, type HarnessTeamCommand, type HarnessTeamRun,
 } from "@legioncode/sdk";
 import type { HarnessStatusRequest } from "@repo/platform-protocol";
+import { matchesTeamReceipt } from "./teamReceipt.js";
+import { scheduledReview } from "./reviewSource.js";
 
 export type TeamRequest = Extract<HarnessTeamCommand, { type: "start" }>;
 export type TeamOwner = { client: AppServerClient; workspaceId: HarnessStatusRequest["workspaceId"]; sessionId: string };
@@ -19,7 +21,7 @@ interface TeamState {
   scope?: HarnessStatusRequest & { sessionId: string };
   pending: number;
   notice?: string;
-  waiting?: { request: TeamRequest; turn?: ConversationScope };
+  waiting?: { request: TeamRequest };
   uncertain?: Exclude<HarnessTeamCommand, { type: "stop" }>;
 }
 
@@ -96,7 +98,7 @@ export class TeamSession {
       const { runs } = await client.readHarnessTeam(scope, controller.signal);
       if (generation !== this.generation || version !== this.readVersion) return;
       const uncertain = this.state.uncertain;
-      const found = uncertain?.type === "start" && runs.some(run => run.id === uncertain.runId);
+      const found = uncertain?.type === "start" && runs.some(run => matchesTeamReceipt(uncertain, run));
       this.update({ scope, runs, status: "ready", ...(found ? { uncertain: undefined, notice: undefined } : {}) });
     } catch {
       if (generation !== this.generation || version !== this.readVersion) return;
@@ -118,14 +120,14 @@ export class TeamSession {
     try {
       const { runs } = await send({ ...scope, command });
       if (generation !== this.generation) return false;
-      if (!runs.some(run => run.id === command.runId)) throw new Error();
+      if (!runs.some(run => matchesTeamReceipt(command, run))) throw new Error();
       ++this.readVersion;
       this.update({ runs, status: "ready", ...(command === uncertain ? { uncertain: undefined } : {}) });
       return true;
     } catch (error) {
       if (generation !== this.generation) return false;
       if (error instanceof AppServerClientError && error.code === "server_error" &&
-          ["conflict", "unauthorized", "not_found", "invalid_request"].includes(error.serverCode ?? "")) {
+          ["conflict", "unauthorized", "forbidden", "not_found", "invalid_request"].includes(error.serverCode ?? "")) {
         this.update({ notice: error.serverCode === "conflict" ? error.message :
           "The request was declined. Check this workspace and the selected accounts." });
         return false;
@@ -161,14 +163,15 @@ export class TeamSession {
       this.update({ waiting: undefined, notice: "Could not confirm this chat turn. No review was sent. Check its status before resending." });
       return;
     }
-    this.update({ waiting: { request, turn: scope } });
-  }
-
-  settleReview(turn: ConversationScope, result: { context: string } | { error: string }) {
-    const waiting = this.state.waiting;
-    if (!waiting || waiting.turn !== turn) return;
+    const generation = this.generation;
+    const command = scheduledReview(request, scope);
     this.cancelReview();
-    if ("error" in result) { this.update({ notice: result.error }); return; }
-    void this.command({ ...waiting.request, context: result.context, sourceTurnId: turn.turnId });
+    if (!command) {
+      this.update({ notice: "Could not verify the review request. The chat was sent without reviewers." });
+      return;
+    }
+    if (!await this.command(command) && generation === this.generation && !this.state.uncertain && !this.state.notice) {
+      this.update({ notice: "Reviews could not be scheduled. Check the saved chat before trying again." });
+    }
   }
 }
