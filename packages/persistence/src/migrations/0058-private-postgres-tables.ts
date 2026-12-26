@@ -95,6 +95,11 @@ export const privatePostgresTablesMigration: SqlMigration = {
 
       FOREACH relation_name IN ARRAY ARRAY['${privateTables.join("', '")}']
       LOOP
+        -- Only PostgresMigrationLedger creates the ledger. Consumers that
+        -- apply the statements directly still require every application table.
+        IF relation_name = 'schema_migrations' AND to_regclass('public.schema_migrations') IS NULL THEN
+          CONTINUE;
+        END IF;
         target := format('public.%I', relation_name)::regclass;
         EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', target);
         EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE %s FROM %s', target, grantees);
