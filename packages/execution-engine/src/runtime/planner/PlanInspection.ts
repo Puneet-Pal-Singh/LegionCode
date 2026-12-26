@@ -1,10 +1,17 @@
-import type { ToolCallItemContent } from "@repo/platform-protocol";
+import {
+  ItemIdSchema, ToolCallItemContentSchema, UsageCostSnapshotSchema,
+  UserInputRequestSchema, type ToolCallItemContent,
+} from "@repo/platform-protocol";
 import type { CoreMessage, CoreTool } from "ai";
 import {
   PLAN_INSPECTION_TOOLS,
   isPlanInspectionTool,
 } from "@repo/runtime-kernel/ports";
-import type { ProviderPort } from "@repo/runtime-kernel";
+import type { ProviderCallInput, ProviderPort } from "@repo/runtime-kernel";
+import { parseNativeQuestions } from "../tools/NativeQuestionTool.js";
+import {
+  collectPlanClarifications, type PlanInspectionReport, type PlanQuestion,
+} from "./PlanClarifications.js";
 import type { PlanRequestOptions } from "./PlannerService.js";
 import type { KernelAgenticProvider } from "../engine/KernelAgenticProvider.js";
 import { getCodingCoreToolRegistry } from "../tools/CodingToolRegistry.js";
@@ -54,36 +61,67 @@ export function planHistory(
 
 export function structuredPlanProvider(
   inspector: KernelAgenticProvider,
+  scope: Pick<ProviderCallInput, "run" | "turn" | "runAttemptId">,
   complete: (
-    findings: string,
+    report: PlanInspectionReport,
     options: PlanRequestOptions,
   ) => Promise<{
     itemId: import("@repo/platform-protocol").ItemId;
     output: string;
   }>,
+  onSuperseded: () => void,
 ): ProviderPort {
+  const questions: PlanQuestion[] = [];
+  const itemIds = new Set<string>([`itm_${scope.turn.id.slice(4)}_plan`]);
+  const measuredBatches = new Set<string>();
   const calls = new Map<string, ToolCallItemContent>();
   return {
     enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
     hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),
     hasPendingThreadInputs: inspector.hasPendingThreadInputs.bind(inspector),
-    flushThreadInputs: inspector.flushThreadInputs.bind(inspector),
+    flushThreadInputs() {
+      // The kernel calls this port only after rejecting completion. Invalidate
+      // the candidate even if flushing fails or Stop wins before the next step.
+      onSuperseded();
+      return inspector.flushThreadInputs();
+    },
     async generateNext(input) {
+      if (input.run.id !== scope.run.id || input.turn.id !== scope.turn.id ||
+          input.turn.threadId !== scope.run.threadId || input.turn.runId !== scope.run.id ||
+          input.runAttemptId !== scope.runAttemptId || input.run.workspaceId !== scope.run.workspaceId)
+        throw new Error("Plan inspection scope changed");
       // Inspector prose is intermediate evidence. A streamed preview would
       // create another assistant item before the canonical Plan answer.
       const step = await inspector.generateNext({ ...input, onVisibleDelta: undefined });
       if (step.kind === "tool_call") {
-        if (!isPlanInspectionTool(step.content.toolName))
-          throw new Error("Tool unavailable in Plan");
-        calls.set(step.content.toolCallId, step.content);
-        // Only the structured answer is a user-facing assistant item.
-        return {
-          kind: step.kind,
-          itemId: step.itemId,
-          content: step.content,
-          usage: step.usage,
-          callBatchId: step.callBatchId,
-        };
+        const itemId = ItemIdSchema.parse(step.itemId);
+        const content = ToolCallItemContentSchema.parse(step.content);
+        const { toolCallId, toolName, callBatchId } = content;
+        const usage = UsageCostSnapshotSchema.optional().parse(step.usage);
+        if (itemIds.has(itemId) || calls.has(toolCallId) ||
+            questions.some(question => question.requestId === toolCallId) ||
+            (step.callBatchId !== undefined && step.callBatchId !== callBatchId))
+          throw new Error("Invalid Plan tool identity");
+
+        // A native batch carries usage on its first call only. Questions
+        // never enter the workspace allowlist or inspection evidence map.
+        let userInput: typeof step.userInput;
+        if (toolName === "request_user_input") {
+          const expected = parseNativeQuestions(content.input);
+          const form = UserInputRequestSchema.parse(step.userInput);
+          if (!expected || JSON.stringify(form) !== JSON.stringify(expected) ||
+              !callBatchId || (!usage && !measuredBatches.has(callBatchId)))
+            throw new Error("Invalid Plan clarification");
+          questions.push({ itemId, requestId: toolCallId, form });
+          userInput = form;
+        } else {
+          if (step.userInput !== undefined || !isPlanInspectionTool(toolName))
+            throw new Error("Tool unavailable in Plan");
+          calls.set(toolCallId, content);
+        }
+        itemIds.add(itemId);
+        if (usage && callBatchId) measuredBatches.add(callBatchId);
+        return { kind: step.kind, itemId, content, userInput, usage, callBatchId };
       }
       if (inspector.buildResult().stopReason === "budget_exceeded")
         throw new Error("Plan inspection exceeded its budget");
@@ -94,7 +132,8 @@ export function structuredPlanProvider(
       if (step.usage) await input.onIntermediateUsage?.(step.usage);
       input.signal?.throwIfAborted();
       let usage = input.onIntermediateUsage ? undefined : step.usage;
-      const answer = await complete(findings, {
+      const clarifications = collectPlanClarifications(questions, calls, input.toolResults);
+      const answer = await complete({ findings, clarifications }, {
         signal: input.signal,
         turnId: input.turn.id,
         onUsage: receipt => { usage = inspector.recordUsage(input, receipt); },
