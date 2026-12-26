@@ -41,11 +41,11 @@ export function ChatPopup({ phases, children }: { phases: string[]; children: Re
   };
   const keyboard = useRef(false);
   useLayoutEffect(() => {
-    if (mode === "open" && keyboard.current) {
+    if (mode === "open" && position.visibility === "visible" && keyboard.current) {
       keyboard.current = false;
       panel.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
     }
-  }, [mode]);
+  }, [mode, position.visibility]);
   const count = phases.length + (phases.length === 1 ? " chat" : " chats");
   const warning = phases.some(phase => attention.has(phase));
   const running = phases.some(phase => active.has(phase));

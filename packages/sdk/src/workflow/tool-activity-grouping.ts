@@ -126,14 +126,14 @@ export function chatToolLabel(item: WorkflowItem): string | null {
   if (!chat || !request) return null;
   const action = chat.action;
   if (request.state === "pending") return {
-    start_child_chats: "Starting child chats", read_chat: "Reading chat", wait_for_chat: "Waiting for chats", send_message_to_chat: "Sending message to chat",
+    start_child_chats: "Starting chats", read_chat: "Reading chat", wait_for_chat: "Waiting for chats", send_message_to_chat: "Sending message to chat",
   }[action];
   if (request.state === "cancelled") return "Chat operation cancelled";
   const result = request.answers[0]?.value ?? "";
   if (request.state === "timed_out" || result.startsWith("Still running.")) return "Chat wait timed out";
   if (result.startsWith("No unique active chat")) return "Chat unavailable";
   if (result.startsWith("Chat operation unconfirmed")) return "Chat operation unconfirmed";
-  if (action === "start_child_chats") return result.startsWith("Child chats admitted.") ? "Started child chats" : "Check child chats";
+  if (action === "start_child_chats") return result.startsWith("Child chats admitted.") ? "Started chats" : "Check chats";
   const admitted = result.startsWith("Message admitted");
   if (action === "send_message_to_chat") return admitted ? "Sent message to chat" : "Message not sent";
   if (action === "wait_for_chat") {

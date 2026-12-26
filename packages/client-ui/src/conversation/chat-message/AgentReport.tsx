@@ -55,7 +55,7 @@ export function AgentReport({ sender, text }: { sender: string; text: string }) 
   const body = useMemo(() => readableReport(text), [text]);
   return <div className="min-w-0 text-[length:var(--lc-text-body)] leading-6 text-zinc-400">
     <div className="flex min-w-0 items-center gap-1.5">
-      {link ? <>From <ChatLink chat={link} /></> : <span>{localParent ? "From local parent chat" : "Agent message"}</span>}
+      {link ? <>From <ChatLink chat={link} /></> : <span>{localParent ? "From local chat" : "Agent message"}</span>}
       <button type="button" className="shrink-0 rounded p-1 hover:text-white focus-visible:outline-2"
         aria-controls={id} aria-expanded={expanded} aria-label={expanded ? "Hide agent message" : "Show agent message"}
         onClick={() => setExpanded(value => !value)}>

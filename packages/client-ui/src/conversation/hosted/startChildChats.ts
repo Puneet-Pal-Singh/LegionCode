@@ -78,5 +78,5 @@ async function observe({ client, scope }: Receipt, cancel: AbortSignal) {
   } catch {
     cancel.throwIfAborted();
   }
-  return { status: "No confirmed final answer. Open the child chat to check progress." };
+  return { status: "No confirmed final answer. Open the chat to check progress." };
 }

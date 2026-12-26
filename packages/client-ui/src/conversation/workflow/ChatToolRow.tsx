@@ -61,8 +61,8 @@ export function ChatToolRow({ item, className }: { item: WorkflowItem; className
   if (!action || !item.request) return null;
   if (item.request.form?.chatExchange?.action === "start_child_chats") {
     const { related, local, host, byId } = directory;
-    const links = related.filter(row => row.dispatch?.source.id === host?.source.id &&
-      row.dispatch?.proposalId === item.request?.requestId).map(row => row.id);
+    const links = related.filter(row => row.dispatch && row.dispatch.source.id === host?.source.id &&
+      row.dispatch.source.kind === host.source.kind && row.dispatch.proposalId === item.request?.requestId).map(row => row.id);
     const answer = item.request.answers[0]?.value;
     if (answer && local) {
       const id = localChildId(answer);
@@ -97,7 +97,7 @@ export function CreatedChats({ request, className }: { request: WorkflowRequest;
   const status = request.state === "pending" ? "Review Cloud assignments" :
     result.startsWith("Declined.") ? "Cloud work declined" :
       result.includes("Unconfirmed requests") ? "Cloud launch unconfirmed" :
-        result.startsWith("Admitted workers ") ? "Started Cloud work" : "Cloud request";
+        result.startsWith("Admitted workers ") ? "Started Cloud chats" : "Cloud request";
   return <div className={cn("flex flex-wrap items-center gap-x-3 text-zinc-400", className)}>
     <span>{status}</span>
     {workers.map(s => {
