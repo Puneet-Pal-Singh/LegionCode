@@ -26,6 +26,7 @@
 		"ws": "^8.19.0"
 	},
 	"dependencies": {
+		"@repo/runtime-kernel": "workspace:*",
 		"@repo/git-service": "workspace:*",
 		"@repo/observability": "workspace:*",
 		"@repo/shared-types": "workspace:*",

@@ -364,6 +364,46 @@ importers:
         specifier: 4.70.0
         version: 4.70.0(@cloudflare/workers-types@4.20260226.1)
 
+  apps/secure-agent-api/harness-host:
+    dependencies:
+      '@repo/harness-claude':
+        specifier: workspace:*
+        version: link:../../../packages/harness-claude
+      '@repo/harness-codex':
+        specifier: workspace:*
+        version: link:../../../packages/harness-codex
+      '@repo/harness-core':
+        specifier: workspace:*
+        version: link:../../../packages/harness-core
+      '@repo/harness-opencode':
+        specifier: workspace:*
+        version: link:../../../packages/harness-opencode
+      '@repo/runtime-kernel':
+        specifier: workspace:*
+        version: link:../../../packages/runtime-kernel
+      '@repo/worker-protocol':
+        specifier: workspace:*
+        version: link:../../../packages/worker-protocol
+      ws:
+        specifier: 8.19.0
+        version: 8.19.0
+      zod:
+        specifier: 3.25.1
+        version: 3.25.1
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.9
+        version: 24.10.9
+      '@types/ws':
+        specifier: 8.5.10
+        version: 8.5.10
+      esbuild:
+        specifier: 0.25.12
+        version: 0.25.12
+      typescript:
+        specifier: 5.9.2
+        version: 5.9.2
+
   apps/secure-agent-api:
     dependencies:
       '@repo/git-service':
@@ -372,6 +412,9 @@ importers:
       '@repo/observability':
         specifier: workspace:*
         version: link:../../packages/observability
+      '@repo/runtime-kernel':
+        specifier: workspace:*
+        version: link:../../packages/runtime-kernel
       '@repo/shared-types':
         specifier: workspace:*
         version: link:../../packages/shared-types

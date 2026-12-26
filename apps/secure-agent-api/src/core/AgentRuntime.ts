@@ -1,3 +1,4 @@
+import { findCloudHarnessLease } from "../harness/CloudHarnessLeaseLookup";
 import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { selectNativeSandboxBinding, resolveNativeSandbox } from "./OriginalSandboxResolver";
 import { CloudflareArtifactStoreAdapter } from "../adapters/CloudflareArtifactStoreAdapter";
@@ -1399,6 +1400,13 @@ export class AgentRuntime extends DurableObject<Env> {
 
       await this.scheduleExecutionSessionAlarm();
     });
+  }
+
+  /** Private service binding lookup by canonical checkout identity. */
+  async getHarnessExecutionSession(
+    lease: Pick<SandboxExecutionLease, "leaseId" | "sandboxId" | "generation">,
+  ): Promise<RuntimeSessionRecord | null> {
+    return findCloudHarnessLease(await this.listExecutionSessions(), lease);
   }
 
   async getExecutionSession(
