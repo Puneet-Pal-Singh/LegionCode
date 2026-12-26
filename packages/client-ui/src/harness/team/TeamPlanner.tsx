@@ -5,6 +5,7 @@ import { HandoffPreview, useHandoffPreview } from "../HandoffPreview.js";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
 import { captureTarget, routeKey, suggestAssignments, type TeamModel } from "./assignments.js";
 import { isWorking, type TeamRequest, type TeamSession } from "./TeamSession.js";
+import { ChatBuilderPicker } from "./ChatBuilderPicker.js";
 import { containsCredential } from "./reviewSource.js";
 import { useTeamCatalog } from "./useTeamCatalog.js";
 import type { HarnessStatusRequest } from "@repo/platform-protocol";
@@ -15,7 +16,14 @@ export interface ChatLead {
   accountId: string;
 }
 
+export interface ChatBuilder extends ChatLead {
+  key: string;
+  label: string;
+  select: () => Promise<void>;
+}
+
 interface Props {
+  builders?: readonly ChatBuilder[];
   chatLead?: ChatLead;
   team: TeamSession;
   text: string;
@@ -62,9 +70,12 @@ const button = "inline-flex items-center gap-1 rounded-md border border-white/10
 const icon = (agent: string) => agent === "antigravity" ? "gemini" : agent;
 type Lead = "chat" | "review" | TeamModel;
 
-function Assignments({ team, chatLead, text, sendChat, canSendChat, options, close, accepted }: Props & { options: TeamModel[] }) {
+function Assignments({ team, chatLead, builders = [], text, sendChat, canSendChat, options, close, accepted }: Props & { options: TeamModel[] }) {
   const suggestion = useMemo(() => suggestAssignments(text, options), [text, options]);
-  const [lead, setLead] = useState<Lead>(() => suggestion.build ? "chat" : "review");
+  const [leadChoice, setLead] = useState<Lead>();
+  const lead = leadChoice ?? (suggestion.build && !suggestion.reviewFirst ? "chat" : "review");
+  const [changing, setChanging] = useState(false);
+  const [changeFailed, setChangeFailed] = useState(false);
   const [picked, setPicked] = useState<TeamModel[]>();
   const [permission, setPermission] = useState<string>();
   const [search, setSearch] = useState("");
@@ -79,14 +90,11 @@ function Assignments({ team, chatLead, text, sendChat, canSendChat, options, clo
   const prompt = text.trim();
   const context = preview.prepared.context.trim();
   const share = JSON.stringify([prompt, context, chatLead, reviewers.map(routeKey)]);
-  const expected = suggestion.builder;
-  const mismatch = expected && chatLead && ![chatLead.source, chatLead.modelId].some(value =>
-    value.toLowerCase() === expected || value.toLowerCase().split(/[^a-z0-9]+/u).includes(expected));
   const approved = permission === share;
   const sensitive = containsCredential(prompt, context);
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
   const needsChoice = !picked && (suggestion.overflow || suggestion.unresolved.length > 0);
-  const valid = !sensitive && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
+  const valid = !changing && !sensitive && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
     (lead !== "chat" || (canSendChat && chatLead && approved));
   const filtered = options.filter(option =>
     [option.account, option.label, option.modelId].some(label => label.toLowerCase().includes(search.trim().toLowerCase())));
@@ -95,6 +103,20 @@ function Assignments({ team, chatLead, text, sendChat, canSendChat, options, clo
     setLead(next);
     setPermission(undefined);
     if (typeof next !== "string") setPicked(reviewers.filter(model => routeKey(model) !== routeKey(next)));
+  }
+
+  async function switchBuilder(builder: ChatBuilder) {
+    if (changing || sending) return;
+    setPermission(undefined);
+    setChangeFailed(false);
+    setChanging(true);
+    try {
+      await builder.select();
+    } catch {
+      setChangeFailed(true);
+    } finally {
+      setChanging(false);
+    }
   }
 
   async function launch() {
@@ -114,6 +136,9 @@ function Assignments({ team, chatLead, text, sendChat, canSendChat, options, clo
   }
 
   return <>
+    {suggestion.reviewFirst && lead === "review" && <p className="text-amber-300">
+      Reviews run first. Bring the results to chat to start a build separately. This won’t launch a machine.
+    </p>}
     <label className="flex min-w-0 items-center gap-2">
       <span className="w-14 shrink-0 text-zinc-400">Lead</span>
       {proposal && <ProviderIcon providerId={icon(proposal.harness)} />}
@@ -130,13 +155,19 @@ function Assignments({ team, chatLead, text, sendChat, canSendChat, options, clo
           <option key={routeKey(model)} value={routeKey(model)}>{model.label} · {model.account}</option>)}</optgroup>
       </select>
     </label>
+    {lead === "chat" && <>
+      <ChatBuilderPicker current={chatLead} builders={builders} expected={suggestion.builder}
+        changing={changing} select={builder => void switchBuilder(builder)} />
+      {changeFailed && <span role="alert">Couldn’t switch. Check the selected chat model and account.</span>}
+    </>}
     <div className="flex flex-wrap items-center gap-1.5">
       <span className="mr-1 text-zinc-400">Reviewers</span>
       {reviewers.map(model => <button key={routeKey(model)} type="button" className={button + " bg-white/5"}
-        title={model.account} aria-label={"Remove " + model.label + " · " + model.account}
+        title={model.label + " · " + model.account} aria-label={"Remove " + model.label + " · " + model.account}
         onClick={() => setPicked(reviewers.filter(item => item !== model))}>
         <ProviderIcon providerId={icon(model.harness)} className="!size-4" />
-        <span className="max-w-40 truncate">{model.model}</span><X size={12} /></button>)}
+        <span className="max-w-40 truncate">{model.model}</span>
+        <span className="max-w-24 truncate text-zinc-400">{model.account}</span><X size={12} /></button>)}
       <span className="ml-auto text-zinc-500">{reviewers.length}/4</span>
     </div>
     {needsChoice && <div className="flex flex-wrap items-center gap-2 text-amber-300">
@@ -147,6 +178,7 @@ function Assignments({ team, chatLead, text, sendChat, canSendChat, options, clo
     </div>}
     <details open={!reviewers.length} className="group">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-blue-400">Choose reviewers <ChevronDown size={13} /></summary>
+      <p className="mt-2 text-zinc-400">Mention a model in your message, e.g. <code>@opus:opencode</code>, or choose below.</p>
       <input type="search" placeholder="Search connected models and accounts" aria-label="Filter reviewers" value={search}
         className="my-2 w-full rounded-md bg-white/5 px-2 py-1.5" onChange={event => setSearch(event.target.value)} />
       <div className="grid max-h-36 overflow-y-auto">
@@ -167,12 +199,7 @@ function Assignments({ team, chatLead, text, sendChat, canSendChat, options, clo
     </details>
     <HandoffPreview {...preview} disabled={sending} />
     {lead === "chat" ? <>
-      {chatLead && <div className="flex min-w-0 items-center gap-2">
-        <ProviderIcon providerId={icon(chatLead.source)} />
-        <strong className="min-w-0 break-all font-medium">{chatLead.source} · {chatLead.modelId}</strong>
-      </div>}
-      {mismatch && <p role="alert" className="text-amber-300">You mentioned {expected}. Select it in the chat picker or confirm the current model below.</p>}
-      {!canSendChat || !chatLead ? <p className="text-amber-300">Choose an available chat model before sending.</p> : <>
+      {!canSendChat || !chatLead || changing ? <p className="text-amber-300">Choose an available chat model before sending.</p> : <>
         <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
           <span>Run {chatLead.modelId} once and share the completed reply or saved patch and selected history with these cloud reviewers.</span></label>
         <p className="text-zinc-400">Keep this chat open until reviews begin.</p>
