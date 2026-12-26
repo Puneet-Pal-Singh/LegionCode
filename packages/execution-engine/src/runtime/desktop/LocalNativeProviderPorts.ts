@@ -19,6 +19,19 @@ import { resolveExecutionBudget } from "../engine/NativeProviderStepBudget.js";
 import { planTools } from "../planner/PlanInspection.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
 
+class ChildInspectionProvider extends KernelAgenticProvider {
+  override async generateNext(input: Parameters<KernelAgenticProvider["generateNext"]>[0]) {
+    const step = await super.generateNext(input);
+    // The kernel handles questions before tool authorization. An unsolicited
+    // question must instead reach child policy and settle as a rejected call.
+    if (step.kind === "tool_call" && step.userInput) {
+      const { userInput: _question, ...call } = step;
+      return call;
+    }
+    return step;
+  }
+}
+
 /** Adapts trusted local admission/history to the same provider/context owner used by the native runner. */
 export function createLocalNativeProviderPorts(options: {
   readonly admission: TurnAdmission;
@@ -122,7 +135,8 @@ export function createLocalNativeProviderPorts(options: {
   const maxToolCalls = options.childInspection
     ? Math.min(12, executionBudget.maxToolCalls)
     : executionBudget.maxToolCalls;
-  const provider = new KernelAgenticProvider({
+  const Provider = options.childInspection ? ChildInspectionProvider : KernelAgenticProvider;
+  const provider = new Provider({
     runId: admission.run.id,
     conversationId: admission.run.threadId,
     agentType: input.agentType,
