@@ -1,10 +1,10 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AppServerClient, HostedSessionWorkspaceContext } from "@legioncode/sdk";
 import {
+  type AppServerClient, type HostedSessionWorkspaceContext,
   HarnessSelectionReadRequestSchema,
   type HarnessSelectionResponse,
   type HarnessAdmissionSelection,
-} from "@repo/platform-protocol";
+} from "@legioncode/sdk";
 import type { HarnessSelectionProps } from "@legioncode/client-ui";
 
 type Lead = {

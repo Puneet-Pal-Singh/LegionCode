@@ -1,7 +1,7 @@
-import type { HarnessAdmissionSelection } from "@repo/platform-protocol";
 import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } from "react";
 import {
   createConversationInputCommands,
+  type HarnessAdmissionSelection,
   createChatThreadInputConfiguration,
 } from "@legioncode/sdk";
 import type { ProductMode, RunMode, ReasoningEffort } from "@repo/shared-types";

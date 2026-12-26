@@ -1,4 +1,3 @@
-import type { HarnessSelectionResponse } from "@repo/platform-protocol";
 import { useHostedLead } from "./useHostedLead";
 import type { Message } from "@ai-sdk/react";
 import {
@@ -10,6 +9,7 @@ import {
   interruptAndAwaitTerminal,
   sameConversationScope,
   type SubmissionAttempt,
+  type HarnessSelectionResponse,
   type SubmissionOutcome,
   type PlatformHttpTransportOptions,
 } from "@legioncode/sdk";

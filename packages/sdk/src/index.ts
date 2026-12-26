@@ -475,6 +475,7 @@ export {
 } from "./harness/usage-projection.js";
 
 export {
+  HarnessSelectionReadRequestSchema, type HarnessSelectionResponse, type HarnessAdmissionSelection,
   HarnessUsageObservationSchema, type HarnessUsageObservation,
   HarnessProviderLimitNotificationSchema, type HarnessProviderLimitNotification,
   type HarnessActivityMeasurement, type HarnessAccountQuota, type HarnessBillingRoute,
