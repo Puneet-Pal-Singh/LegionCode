@@ -59,7 +59,7 @@ function Assignments({ team, text, sendChat, canSendChat, options, close, accept
   const suggestion = useMemo(() => suggestAssignments(text, options), [text, options]);
   const [lead, setLead] = useState<Lead>(() => suggestion.build ? "chat" : "review");
   const [picked, setPicked] = useState<TeamModel[]>();
-  const [approved, setApproved] = useState(false);
+  const [permission, setPermission] = useState<string>();
   const [search, setSearch] = useState("");
   const [sending, setSending] = useState(false);
   const reviewers = picked ?? suggestion.reviewers;
@@ -70,6 +70,8 @@ function Assignments({ team, text, sendChat, canSendChat, options, close, accept
   const budget = proposal && reviewers.length ? 15_000 : 31_000;
   const prompt = text.trim();
   const context = preview.prepared.context.trim();
+  const share = JSON.stringify([prompt, context, reviewers.map(routeKey)]);
+  const approved = permission === share;
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
   const valid = !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
     (lead !== "chat" || (canSendChat && approved));
@@ -78,7 +80,7 @@ function Assignments({ team, text, sendChat, canSendChat, options, close, accept
 
   function choose(next: Lead) {
     setLead(next);
-    setApproved(false);
+    setPermission(undefined);
     if (typeof next !== "string") setPicked(reviewers.filter(model => routeKey(model) !== routeKey(next)));
   }
 
@@ -150,7 +152,7 @@ function Assignments({ team, text, sendChat, canSendChat, options, close, accept
     <HandoffPreview {...preview} disabled={sending} />
     {lead === "chat" ? <>
       <p className="text-zinc-400">Check the model in the chat picker first. The current chat runs the prompt once. Keep this conversation open until reviews begin.</p>
-      <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setApproved(event.target.checked)} />
+      <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
         Share the completed reply or saved patch and selected history with these cloud reviewers.</label>
       {!canSendChat && <p className="text-amber-300">Choose an available chat model before sending.</p>}
     </> : <p className="text-zinc-400">{proposal ? "The lead drafts a proposal. Reviewers receive that same proposal." :

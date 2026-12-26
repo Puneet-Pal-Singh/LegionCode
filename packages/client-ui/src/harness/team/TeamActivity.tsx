@@ -65,7 +65,7 @@ function Run({ run, team }: { run: HarnessTeamRun; team: TeamSession }) {
         onClick={() => setExpanded(open => !open)}>
         <span className="flex -space-x-2">{reviewers.map(child =>
           <span key={child.id} className="rounded-full border-2 border-[var(--lc-color-background)] bg-zinc-900">
-            <ProviderIcon providerId={child.target.harness} />
+            <ProviderIcon providerId={child.target.harness === "antigravity" ? "gemini" : child.target.harness} />
           </span>)}</span>
         <span className="grid gap-0.5">
           <strong className="text-xs font-medium">{reviewers.length} {reviewers.length === 1 ? "subagent" : "subagents"}</strong>
@@ -91,12 +91,12 @@ function Child({ child, team, run }: { child: HarnessTeamChild; team: TeamSessio
   }
   return <div className="min-w-0 border-l border-white/10 pl-3">
     <div className="flex flex-wrap items-center gap-1 text-xs">
-      <ProviderIcon providerId={child.target.harness} />
+      <ProviderIcon providerId={child.target.harness === "antigravity" ? "gemini" : child.target.harness} />
       <strong className="min-w-0 break-words font-medium">{child.target.label}</strong>
       <span className="ml-1 text-zinc-400">{child.state}</span>
       {busy && <button type="button" className={action} onClick={() => void team.command({ type: "stop", runId: run.id, childId: child.id })}>
         <Square size={10} /> Stop</button>}
-      {!busy && child.role === "reviewer" && child.state !== "completed" && !isWorking(run) &&
+      {child.role === "reviewer" && child.state === "failed" && !isWorking(run) &&
         <button type="button" className={action} onClick={() => void team.command({
           type: "retry", runId: run.id, childId: child.id, commandId: crypto.randomUUID(),
         })}><RotateCw size={12} /> Retry review</button>}

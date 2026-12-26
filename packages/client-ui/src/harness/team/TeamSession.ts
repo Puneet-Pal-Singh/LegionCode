@@ -1,6 +1,6 @@
 import { createContext } from "react";
 import {
-  captureReviewedSubmission, workspaceIdFromExternalId,
+  AppServerClientError, captureReviewedSubmission, workspaceIdFromExternalId,
   type AppServerClient, type ConversationScope, type HarnessTeamCommand, type HarnessTeamRun,
 } from "@legioncode/sdk";
 import type { HarnessStatusRequest } from "@repo/platform-protocol";
@@ -91,7 +91,7 @@ export class TeamSession {
     const send = this.owner.client.commandHarnessTeam;
     const key = JSON.stringify([command.type, command.runId, "childId" in command ? command.childId : ""]);
     if (!scope || !send || this.sending.has(key)) return false;
-    if (command.type === "start" && (waiting || pending || uncertain || this.state.runs.some(isWorking))) return false;
+    if (command.type !== "stop" && (waiting || pending || uncertain || this.state.runs.some(isWorking))) return false;
     const generation = this.generation;
     this.sending.add(key);
     this.update({ pending: this.sending.size, notice: undefined });
@@ -103,8 +103,14 @@ export class TeamSession {
       ++this.readVersion;
       this.update({ runs, status: "ready" });
       return true;
-    } catch {
+    } catch (error) {
       if (generation !== this.generation) return false;
+      if (error instanceof AppServerClientError && error.code === "server_error" &&
+          ["conflict", "unauthorized", "not_found", "invalid_request"].includes(error.serverCode ?? "")) {
+        this.update({ notice: error.serverCode === "conflict" ? error.message :
+          "The request was declined. Check this workspace and the selected accounts." });
+        return false;
+      }
       this.update({ notice: "Delivery could not be confirmed. Check the saved run before trying again.",
         uncertain: command.type === "start" ? command.runId : undefined });
       return false;

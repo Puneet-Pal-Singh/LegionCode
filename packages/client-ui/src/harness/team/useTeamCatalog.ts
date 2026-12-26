@@ -15,7 +15,9 @@ export function useTeamCatalog(client: AppServerClient, scope: HarnessStatusRequ
     let live = true;
     setCatalog(pending);
     async function discover() {
-      const { instances } = await client.getHarnessStatus(scope);
+      const { instances } = await client.getHarnessStatus({
+        workspaceId: scope.workspaceId, environmentId: scope.environmentId,
+      });
       if (!live || instances.some(item => !matchesScope(scope, item))) throw new Error();
       const options = new Map<string, TeamModel>();
       const failures: string[] = [];
@@ -33,7 +35,7 @@ export function useTeamCatalog(client: AppServerClient, scope: HarnessStatusRequ
             if (result.availability !== "available" || !result.models.length) throw new Error();
             for (const model of result.models) {
               const option = { connectionId, instanceId, modelId: model.id, harness, model: model.label,
-                account: accountLabel, label: (harnessLabels[harness] + " · " + model.label).slice(0, 120) };
+                account: accountLabel, label: (harnessLabels[harness] + " · " + model.label).slice(0, 120).trimEnd() };
               options.set(routeKey(option), option);
             }
           } catch {
