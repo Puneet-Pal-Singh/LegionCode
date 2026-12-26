@@ -142,6 +142,8 @@ export async function launchHostedWriter(client: AppServerClient,
     const parent = parentOf(sessions, link);
     const archived = await client.listArchivedSessions();
     const existing = [...sessions, ...archived];
+    requireWriter(existing.filter(row => row.writer?.parentSessionId === parent.id).length < 8,
+      "This chat has eight writers including archived chats. Start a new conversation for more builds.");
     requireWriter(!existing.some(item =>
       item.id.toLowerCase() === key || item.taskId.toLowerCase() === key),
     "This writer ID is already in use. Check the existing session.");
@@ -153,7 +155,8 @@ export async function launchHostedWriter(client: AppServerClient,
     if (target.harness === "native") await checkProvider(client, parent, target);
     checkOwner();
     const created = await client.createSession({
-      sessionId, workspaceId, repository: parent.repository, mode: "build", title: writer.label, writer,
+      sessionId, workspaceId, repository: parent.repository, mode: "build",
+      title: "Build " + sessionId.slice(0, 6) + " · " + writer.label, writer,
     });
     verifyChild(parent, created, link, writer);
     requireWriter(!existing.some(item => item.taskId === created.taskId),
