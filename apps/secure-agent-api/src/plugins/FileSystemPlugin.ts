@@ -606,7 +606,7 @@ function readWindow(
     // Never expose the suffix of a credential via a caller-selected column.
     // Inspect the whole source line before it loses its key or token prefix.
     const fragmented = column > 0 || bytes.length > MAX_READ_LINE_BYTES;
-    const sensitive = fragmented && /authorization|cookie|password|secret|token|(?:api|access)[_-]?key|bearer|basic\s|gh[pousr]_|github_pat_|sk-|private key/i.test(line);
+    const sensitive = fragmented && /authorization|cookie|credential|password|secret|token|(?:api|access)[_-]?key|bearer|basic\s|gh[pousr]_|github_pat_|sk-|private key|:\/\/[^\s/@]+:[^\s/@]+@/i.test(line);
     const chunk = bytes.subarray(column, column + MAX_READ_LINE_BYTES);
     // Streaming decode leaves a split code point for the next window.
     const text = sensitive ? "[REDACTED]" : new TextDecoder("utf-8", {

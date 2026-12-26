@@ -1,9 +1,8 @@
 import { ItemIdSchema, ToolCallItemContentSchema, type ObservedDelegation, type Run } from "@repo/platform-protocol";
 import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import type { CoreTool } from "ai";
-import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
 import { codingToolRegistry } from "../tools/CodingToolRegistry.js";
-import { childPathWindow, childReadWindow } from "./CloudChildWindow.js";
+import { childPathWindow, childReadWindow, restrictedInspectionPath } from "./CloudChildWindow.js";
 import type { RuntimeToolGateway } from "./RuntimeToolGateway.js";
 
 type Inspection = NonNullable<ObservedDelegation["inspection"]>;
@@ -22,9 +21,7 @@ function safeInspection(name: typeof allowed[number], input: Record<string, unkn
   if (input.offset !== undefined && (!Number.isSafeInteger(input.offset) ||
       Number(input.offset) > Number.MAX_SAFE_INTEGER - 1000)) return false;
   for (const value of [input.path, input.pattern]) {
-    if (typeof value !== "string") continue;
-    if (!value.trim() || value !== value.trim() || isPrivatePlanPath(value) ||
-        /^(?:[a-z]:|\/)|[\\\x00-\x1f\x7f]|(?:^|\/)\.\.(?:\/|$)/i.test(value)) return false;
+    if (typeof value === "string" && restrictedInspectionPath(value)) return false;
   }
   return true;
 }
