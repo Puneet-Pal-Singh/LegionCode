@@ -1,3 +1,4 @@
+import { isAgentTool } from "./ports.js";
 import { NativeUserInput } from "./NativeUserInput.js";
 import { bootstrapDelegatedRecovery } from "./harness/DelegatedRecoveryBootstrap.js";
 import { HarnessSelectionSchema } from "@repo/platform-protocol";
@@ -500,7 +501,11 @@ export class RuntimeKernel {
   private async executeNativePreparedTurn(prepared: PreparedTurn) {
     const { run, turn, runAttemptId, workspace, tools } = prepared;
     if (!tools) throw new RuntimeKernelError("worker_failed", "Native tool ports are unavailable for this strategy");
-    return this.executeLoop(prepared, run, runAttemptId, turn, workspace, tools);
+    try {
+      return await this.executeLoop(prepared, run, runAttemptId, turn, workspace, tools);
+    } finally {
+      await this.requireNativePorts().provider.stopAgents?.();
+    }
   }
 
   private async runHooks(prepared: PreparedTurn): Promise<void> {
@@ -670,8 +675,10 @@ export class RuntimeKernel {
     const dispatched = new Set<string>();
     const toolResults: ToolResult[] = [];
     let previewNumber = 0;
+    // A child may report a dispatched tool in a subsequent iteration.
+    // All callbacks must share one counter rather than a per-iteration binding.
+    let toolCallCount = 0;
     for (
-      let toolCallCount = 0;
       toolCallCount <= this.maxToolCalls;
       toolCallCount += 1
     ) {
@@ -824,7 +831,7 @@ export class RuntimeKernel {
           finalItemId: step.itemId,
         };
       }
-      if (toolCallCount === this.maxToolCalls) {
+      if (toolCallCount >= this.maxToolCalls) {
         throw new RuntimeKernelError(
           "tool_loop_limit_exceeded",
           `Turn ${turn.id} exceeded ${this.maxToolCalls} tool calls`,
@@ -873,7 +880,7 @@ export class RuntimeKernel {
         toolResults.push({ toolCallId, output });
         continue;
       }
-      if (step.content.toolName === "spawn_agents") {
+      if (isAgentTool(step.content.toolName)) {
         const { provider } = this.requireNativePorts();
         if (!provider.spawnAgents) {
           throw new RuntimeKernelError("tool_policy_denied", "Provider delegation is unavailable.");

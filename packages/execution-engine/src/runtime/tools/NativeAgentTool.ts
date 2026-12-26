@@ -8,6 +8,34 @@ const assignment = z.object({
   evidence: z.string().max(8_192).trim().min(1),
 }).strict();
 
+const target = z.object({ target: z.string().trim().min(1).max(160) }).strict();
+const message = target.extend({ message: z.string().trim().min(1).max(2048) });
+
+export const agentControls = {
+  spawn_agent: {
+    description: "Only if explicitly requested, start an independent agent. Include scope, applicable rules and acceptance criteria. Returns immediately.",
+    parameters: assignment.extend({
+      evidence: assignment.shape.evidence.optional(),
+      role: LocalSubagentAssignmentSchema.shape.role.optional(),
+    }),
+  },
+  list_agents: {
+    description: "List this turn's agents, their IDs and states. Does not consume results.",
+    parameters: z.object({}).strict(),
+  },
+  wait_agent: {
+    description: "Wait for the next unread result from selected agents or any agent. A timeout leaves them running.",
+    parameters: z.object({
+      targets: z.array(target.shape.target).min(1).max(3).optional(),
+      timeout_ms: z.number().int().min(1000).max(120000).optional(),
+    }).strict(),
+  },
+  send_message: { description: "Steer a running agent at its next model boundary.", parameters: message },
+  followup_task: { description: "Give an existing agent further work, preserving its context.", parameters: message },
+  interrupt_agent: { description: "Stop the current task of one agent.", parameters: target },
+  close_agent: { description: "Stop an agent and release its private context.", parameters: target },
+};
+
 export type NativeAssignment = z.infer<typeof assignment>;
 
 export const nativeAgentTool = {

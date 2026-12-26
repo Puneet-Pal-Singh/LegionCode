@@ -3,6 +3,7 @@ import type { CoreMessage, CoreTool } from "ai";
 import {
   PLAN_INSPECTION_TOOLS,
   isPlanInspectionTool,
+  isAgentTool,
 } from "@repo/runtime-kernel/ports";
 import type { ProviderPort } from "@repo/runtime-kernel";
 import type { PlanRequestOptions } from "./PlannerService.js";
@@ -64,6 +65,7 @@ export function structuredPlanProvider(
 ): ProviderPort {
   const calls = new Map<string, ToolCallItemContent>();
   return {
+    stopAgents: () => (inspector as ProviderPort).stopAgents?.() ?? Promise.resolve(),
     spawnAgents: inspector.spawnAgents.bind(inspector),
     enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
     hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),
@@ -76,7 +78,7 @@ export function structuredPlanProvider(
       if (step.kind === "tool_call") {
         if (isPlanInspectionTool(step.content.toolName)) {
           calls.set(step.content.toolCallId, step.content);
-        } else if (step.content.toolName !== "spawn_agents") {
+        } else if (!isAgentTool(step.content.toolName)) {
           throw new Error("Tool unavailable in Plan");
         }
         // Child reports inform the inspector but are never checkout evidence.
