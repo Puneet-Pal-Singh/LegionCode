@@ -11,7 +11,7 @@ import { withTurnAdmissionRepository } from "../services/turn-admissions/TurnAdm
 const AdmittedCapture = z.object({
   harnessSelection: HarnessAdmissionSelectionSchema.nullish(),
 });
-/** P11 persists this receipt in the canonical admission transaction for all
+/** The admission repository persists this receipt in the same transaction for all
  * initial/queue/resume paths. A dispatch capture is comparison evidence only.
  * Explicit Native (selection:null) keeps its environment/revision authorization;
  * legacy omitted captures retain the existing Native path. */
