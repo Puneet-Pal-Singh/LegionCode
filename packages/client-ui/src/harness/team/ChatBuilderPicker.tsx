@@ -1,5 +1,5 @@
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
-import { matchesName } from "./assignments.js";
+import { matchesBuilder } from "./assignments.js";
 import type { ChatBuilder, ChatLead } from "./TeamPlanner.js";
 
 function sameRoute(a: ChatLead, b: ChatLead) {
@@ -14,8 +14,7 @@ export function ChatBuilderPicker({ current, builders, expected, changing, selec
   select: (builder: ChatBuilder) => void;
 }) {
   const active = current && builders.find(builder => sameRoute(builder, current));
-  const matches = (route: ChatLead) => !!expected &&
-    [route.source, route.modelId].some(value => matchesName(value, expected));
+  const matches = (route: ChatLead) => !!expected && matchesBuilder(expected, route);
   const suggested = builders.filter(matches);
   const mismatch = expected && (!current || !matches(current));
 
