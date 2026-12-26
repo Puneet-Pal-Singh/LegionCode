@@ -1,6 +1,6 @@
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { childReservations } from "./CloudChildLoop.js";
-import { nativeAgentTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
+import { cloudAgentTool, nativeAgentTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
 import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
@@ -302,11 +302,10 @@ export class KernelAgenticProvider implements ProviderPort {
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
-      ...(!this.options.childResultInference && !this.delegated && this.execution.canRequestModel(this.stepsExecuted + 2)
-        ? { spawn_agents: this.options.cloudChildren ? {
-            ...nativeAgentTool,
-            description: "Only on explicit request, delegate 1-3 distinct named tasks. Each child can independently inspect this checkout. Pass relevant constraints and non-sensitive evidence, or ‘none’ if not needed.",
-          } : nativeAgentTool } : {}),
+      ...(!this.options.childResultInference && !this.delegated &&
+        this.execution.canRequestModel(this.stepsExecuted + (this.options.cloudChildren ? 3 : 2)) &&
+        this.execution.hasToolCapacity(this.options.cloudChildren ? 2 : 1)
+        ? { spawn_agents: this.options.cloudChildren ? cloudAgentTool : nativeAgentTool } : {}),
     };
     if (this.delegated || !this.execution.canRequestModel(this.stepsExecuted + 1)) delete tools.subagent_spawn;
     // Keep equivalent selections byte-stable across discovery order changes.
@@ -392,6 +391,9 @@ export class KernelAgenticProvider implements ProviderPort {
     // Reserve all child steps atomically and leave a response for parent synthesis.
     const workspace = this.options.cloudChildren;
     const steps = Math.min(6, Math.floor((this.options.maxSteps - this.stepsExecuted - 1) / tasks.length));
+    if (workspace && !this.execution.hasToolCapacity(tasks.length)) {
+      return { error: "Insufficient inspection calls for this batch. Synthesize without delegation." };
+    }
     if (steps < (workspace ? 2 : 1)) {
       return { error: "Insufficient model steps for this batch. Synthesize without delegation." };
     }
