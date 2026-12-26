@@ -65,7 +65,7 @@ export function structuredPlanProvider(
 ): ProviderPort {
   const calls = new Map<string, ToolCallItemContent>();
   return {
-    stopAgents: () => (inspector as ProviderPort).stopAgents?.() ?? Promise.resolve(),
+    stopAgents: () => inspector.stopAgents(),
     spawnAgents: inspector.spawnAgents.bind(inspector),
     enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
     hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),

@@ -121,7 +121,7 @@ export async function inspectIndependently(
     let response: LLMTextResponse;
     try {
       signal.throwIfAborted();
-      if (step) controls.countStep();
+      if (step || controls.generation) controls.countStep();
       response = await generate({
         ...request, onTransport: original => controls.reserve.track(task, original),
       });
