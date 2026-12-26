@@ -6,7 +6,7 @@ export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
-    "childTurnId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "cloudTask" | "inspections" | "parentEnded" | "omittedReplies"> & {
+    "childTurnId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "omittedReplies"> & {
     firstObservedAt?: string;
     lastObservedAt?: string;
   };

@@ -53,21 +53,50 @@ function Elapsed({ agent, visible, separator = false }: {
   return <span className="tabular-nums">{separator && " · "}<span className="sr-only">Elapsed </span>{duration}</span>;
 }
 
+function Assignment({ task }: { task: string }) {
+  return <p className="mb-4 rounded-xl bg-white/5 px-3 py-2 whitespace-pre-wrap">{task}</p>;
+}
+
+function Reply({ reply }: { reply: Subagent["report"]["replies"][number] }) {
+  return (
+    <article className="border-b border-[var(--lc-color-border)] py-3 first:pt-0 last:border-0">
+      <MarkdownMessageContent content={reply.text} />
+      {reply.truncated && <p className="mt-2 text-xs text-zinc-400">Reply truncated</p>}
+    </article>
+  );
+}
+
 function Replies({ agent }: { agent: Subagent }) {
   const { report } = agent;
+  const historical = (reply: typeof report.replies[number]) =>
+    Boolean(report.cloudTask && reply.childTurnId && reply.childTurnId !== report.childTurnId);
+  const earlier = report.replies.filter(historical);
+  const current = earlier.length ? report.replies.filter(reply => !historical(reply)) : report.replies;
   const container = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   useLayoutEffect(() => {
     const node = container.current;
     if (node && follow.current) node.scrollTop = node.scrollHeight;
-  }, [report.replies, report.inspections]);
+  }, [report.replies, report.inspections, report.cloudPreview, report.childTurnId]);
   return (
     <div ref={container} tabIndex={0} role="region" aria-label="Subagent replies"
       className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-sm leading-6 [overflow-wrap:anywhere]"
       onScroll={({ currentTarget: node }) => {
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
       }}>
-      {report.cloudTask && <p className="mb-4 rounded-xl bg-white/5 px-3 py-2 whitespace-pre-wrap">{report.cloudTask}</p>}
+      {report.omittedReplies ? <p className="mb-3 text-xs text-zinc-400">
+        Showing the latest {report.replies.length} replies. {report.omittedReplies} earlier {report.omittedReplies === 1 ? "reply" : "replies"} omitted.
+      </p> : null}
+      {earlier.map(reply => (
+        <details key={reply.id} className="mb-3 border-b border-[var(--lc-color-border)] pb-2">
+          <summary className="cursor-pointer truncate text-xs text-zinc-400 hover:text-zinc-200">
+            Previous task · {reply.cloudTask ?? "View reply"}
+          </summary>
+          {reply.cloudTask && <Assignment task={reply.cloudTask} />}
+          <Reply reply={reply} />
+        </details>
+      ))}
+      {report.cloudTask && <Assignment task={report.cloudTask} />}
       {Boolean(report.inspections?.length) && (
         <ol aria-label="Workspace activity" className="mb-3 space-y-1 border-l border-[var(--lc-color-border)] pl-3 text-xs text-zinc-400">
           {report.inspections?.map(item => (
@@ -79,16 +108,13 @@ function Replies({ agent }: { agent: Subagent }) {
           ))}
         </ol>
       )}
-      {report.omittedReplies ? <p className="mb-3 text-xs text-zinc-400">
-        Showing the latest {report.replies.length} replies. {report.omittedReplies} earlier {report.omittedReplies === 1 ? "reply" : "replies"} omitted.
-      </p> : null}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
-      {report.replies.length ? report.replies.map(reply => (
-        <article key={reply.id} className="border-b border-[var(--lc-color-border)] py-3 first:pt-0 last:border-0">
-          <MarkdownMessageContent content={reply.text} />
-          {reply.truncated && <p className="mt-2 text-xs text-zinc-400">Reply truncated</p>}
-        </article>
-      )) : <p className="text-zinc-400">{report.status === "working" ? "Waiting for a reply…" : "No reply reported."}</p>}
+      {current.map(reply => <Reply key={reply.id} reply={reply} />)}
+      {report.cloudPreview ? (
+        <p aria-busy="true" className="whitespace-pre-wrap">{report.cloudPreview}<span aria-hidden className="motion-safe:animate-pulse"> ▍</span></p>
+      ) : !current.length && (
+        <p className="text-zinc-400">{report.status === "working" ? "Waiting for a reply…" : "No reply reported."}</p>
+      )}
     </div>
   );
 }
@@ -119,7 +145,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           <h4 key={group} className="mt-3 px-2 py-1 text-xs font-medium text-zinc-400">{group} · {agents.length}</h4>,
           ...agents.map(agent => {
             const { report } = agent;
-            const preview = report.replies.at(-1)?.text ?? report.cloudTask ??
+            const preview = report.cloudPreview ?? (report.status === "completed" || !report.cloudTask
+              ? report.replies.at(-1)?.text : undefined) ?? report.cloudTask ??
               (report.reportedAgentPath ? report.title : providers[report.provider]);
             return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
               onClick={() => workspace.open(agent.id)}
