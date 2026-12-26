@@ -29,7 +29,7 @@ import {
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from "react";
-import type { HostedSessionPullRequestsResponse, SidebarChatBranch, sidebarChatTree, ThreadSidebarDisplayStatus, ThreadSidebarItem } from "@legioncode/sdk";
+import type { HostedSessionPullRequestsResponse, ThreadSidebarDisplayStatus, ThreadSidebarItem } from "@legioncode/sdk";
 import type { SectionActions } from "./SectionMenu.js";
 import { ThreadActionsMenu } from "./ThreadActionsMenu.js";
 import type { SidebarActivitySection } from "./useThreadSidebarActivity.js";
@@ -51,9 +51,6 @@ export interface ThreadSidebarGroupProps {
   workspaceSelectionId?: WorkspaceSelectionId;
   expanded?: boolean;
   onToggle?: () => void;
-  branches?: ReadonlyMap<string, SidebarChatBranch>;
-  activityHeadings?: ReturnType<typeof sidebarChatTree>["headings"];
-  onToggleChat?: (id: string) => void;
   placement?: "local" | "hosted" | null;
   showWorkspaceLabel?: boolean;
   pinnedGroup?: boolean;
@@ -159,21 +156,6 @@ function StatusIndicator({ status, activity }: { status: RowStatus; activity: bo
 export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactElement {
   const workspaceSelectionId = props.workspaceSelectionId;
   const expanded = props.expanded || !props.onToggle;
-  const headings = (offset: number) => props.activityHeadings?.get(offset)?.map(({ key, title, count, expanded: open }) => (
-    <li key={key}>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => props.onToggleChat?.(key)}
-        className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-left text-[length:var(--lc-text-body)] text-zinc-300 hover:bg-zinc-800/60 focus-visible:outline-2"
-      >
-        <ChevronDown size={15} aria-hidden className={open ? "shrink-0" : "shrink-0 -rotate-90"} />
-        <span className="min-w-0 flex-1 truncate">{title}</span>
-        <span className="shrink-0 text-[length:var(--lc-text-meta)] tabular-nums text-zinc-400">{count}</span>
-      </button>
-    </li>
-  )) ?? [];
-
   return (
     <section role="group" data-sidebar-owner={workspaceSelectionId} className="space-y-0.5" aria-label={props.label}>
       {workspaceSelectionId && props.onToggle && props.project && (
@@ -187,20 +169,17 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
           {expanded ? (
             <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: 0.15 }} className="overflow-hidden">
               <ul role="group" aria-label={`${props.label} threads`} className="space-y-0.5">
-                {props.entries.flatMap(({ item, workspaceLabel }, offset) => {
+                {props.entries.map(({ item, workspaceLabel }, offset) => {
                   const index = props.startIndex + offset;
                   const confirming = props.pendingAction?.selectionId === item.selectionId
                     ? props.pendingAction.action : null;
                   const activityTime = props.activitySection && props.activitySection !== "working"
                     ? item.activityRun?.finishedAt
                     : undefined;
-                  return [
-                    ...headings(offset),
+                  return (
                     <ThreadSidebarRow
                       key={item.selectionId}
                       item={item}
-                      branch={props.branches?.get(item.selectionId)}
-                      onToggleChat={props.onToggleChat}
                       pinnedGroup={props.pinnedGroup}
                       workspaceLabel={workspaceLabel}
                       relativeTime={getRelativeTime(activityTime ?? item.updatedAt)}
@@ -238,10 +217,9 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
                       compactRows={props.compactRows}
                       requestAction={props.requestAction}
                       cancelAction={props.cancelAction}
-                    />,
-                  ];
+                    />
+                  );
                 })}
-                {headings(props.entries.length)}
               </ul>
               {props.hasMore ? (
                 <button
@@ -264,8 +242,6 @@ export function ThreadSidebarGroup(props: ThreadSidebarGroupProps): React.ReactE
 }
 
 interface ThreadSidebarRowProps {
-  branch?: SidebarChatBranch;
-  onToggleChat?: ThreadSidebarGroupProps["onToggleChat"];
   sections?: SectionActions;
   chatLinks?: ThreadSidebarGroupProps["chatLinks"];
   item: ThreadSidebarItem;
@@ -307,8 +283,6 @@ interface ThreadSidebarRowProps {
 }
 
 function ThreadSidebarRow({
-  branch,
-  onToggleChat,
   chatLinks,
   sections,
   item,
@@ -503,12 +477,10 @@ function ThreadSidebarRow({
   const projectRow = !activitySection && !archived;
   const visual = STATUS_VISUALS[status];
   const StatusGlyph = status === "running" ? LoaderCircle : visual?.icon;
-  const childCompletion = branch?.kind === "child" && status === "completed" && item.isUnread && !item.isSelected;
-  const showGlyph = (childCompletion || (projectRow && status !== "completed")) && Boolean(StatusGlyph);
+  const showGlyph = projectRow && status !== "completed" && Boolean(StatusGlyph);
   const layout = projectRow ? "min-h-11 items-center rounded-xl" : compact
     ? "min-h-10 items-center gap-2 rounded-lg py-1.5" : "flex-col gap-1 rounded-lg py-3";
-  const nested = branch?.kind === "child" || branch?.kind === "activity-parent";
-  const indent = nested ? (activitySection ? "pl-9" : "pl-14") : pinnedGroup ? "pl-0" : showWorkspaceLabel ? "pl-2" : projectRow ? "pl-11" : "pl-8";
+  const indent = pinnedGroup ? "pl-0" : showWorkspaceLabel ? "pl-2" : projectRow ? "pl-11" : "pl-8";
   const appearance = item.isSelected
     ? projectRow ? "bg-white/[0.09] text-zinc-50" : "bg-zinc-800/55 text-zinc-100"
     : "text-zinc-300 hover:bg-zinc-800/35 hover:text-zinc-100";
@@ -548,19 +520,6 @@ function ThreadSidebarRow({
         if (!ownsPreviewTarget(event.relatedTarget)) schedulePreviewClose();
       }}
     >
-      {branch?.kind === "parent" && <button
-        type="button"
-        className="absolute left-3 top-1/2 z-10 grid size-7 -translate-y-1/2 place-items-center rounded-md text-zinc-400 hover:bg-white/10 hover:text-zinc-100 focus-visible:outline-2"
-        aria-expanded={branch.expanded}
-        aria-label={`${branch.expanded ? "Hide" : "Show"} ${branch.count} child ${branch.count === 1 ? "chat" : "chats"} under ${item.title}`}
-        onClick={() => onToggleChat?.(item.selectionId)}
-      >
-        <ChevronDown size={15} aria-hidden className={branch.expanded ? undefined : "-rotate-90"} />
-      </button>}
-      {nested && <span aria-hidden className={`pointer-events-none absolute top-0 h-full ${activitySection ? "left-[0.9375rem] w-4" : "left-[1.625rem] w-5"}`}>
-        <span className="absolute -top-0.5 right-0 bottom-1/2 left-0 rounded-bl-md border-b border-l border-white/15" />
-        {!branch.last && <span className="absolute top-1/2 bottom-0 left-0 border-l border-white/15" />}
-      </span>}
       {organizeReasonId ? <span id={organizeReasonId} className="sr-only">{organizeUnavailableReason}</span> : null}
       {mutationReasonId ? <span id={mutationReasonId} className="sr-only">{mutationUnavailableReason}</span> : null}
       <button
@@ -613,15 +572,11 @@ function ThreadSidebarRow({
         {compact && activitySection && placementLabel && (
           <span title={placementTitle}><PlacementIcon size={14} aria-hidden /></span>
         )}
-        {projectRow && branch?.kind === "child" && <span className="mr-2 shrink-0 text-zinc-400" title={placementTitle}>
-          <PlacementIcon size={14} aria-hidden />
-        </span>}
         {pinnedGroup && <span className="grid w-11 shrink-0 place-items-center"><MessageCircle size={17} aria-hidden /></span>}
         <span className={`lc-thread-title truncate text-[length:var(--lc-text-body)] font-normal leading-6 ${compact ? "min-w-0 flex-1" : "w-full"}`}>
           {item.title}
         </span>
         <span id={metadataId} className={compact ? "sr-only" : "flex w-full min-w-0 items-center gap-1.5 text-[length:var(--lc-text-meta)] leading-5 text-zinc-400"}>
-          {branch?.kind === "child" && <span className="sr-only">Child of {branch.parentTitle}</span>}
           {showWorkspaceLabel && <span className="sr-only">{workspaceLabel}</span>}
           {!compact && placementLabel && <PlacementIcon size={14} className="shrink-0" aria-hidden />}
           {environment && <span className="sr-only">Cloud</span>}
@@ -634,7 +589,7 @@ function ThreadSidebarRow({
         {compact && harness && <ActivityHarnessMark harness={harness} />}
         {projectRow ? (
           <span aria-hidden className={confirming ? "w-32 shrink-0" : actionSlots ? "shrink-0 group-hover:min-w-16 group-focus-within:min-w-16" : "shrink-0"}
-            style={confirming ? undefined : { width: (indicatorSlots + Number(showGlyph && !childCompletion)) * 20 }} />
+            style={confirming ? undefined : { width: (indicatorSlots + Number(showGlyph)) * 20 }} />
         ) : compact ? (
           <span
             aria-hidden="true"
@@ -651,7 +606,7 @@ function ThreadSidebarRow({
             {showGlyph && StatusGlyph && <span title={visual?.label} aria-hidden>
               <StatusGlyph ref={status === "running" ? syncRunningGlyph : undefined} size={15} className={status === "running" ? "animate-spin text-zinc-300 motion-reduce:animate-none" : visual?.className} />
             </span>}
-            {unread && !datedFailure && !childCompletion ? (
+            {unread && !datedFailure ? (
               <span className="inline-flex size-4 items-center justify-center" aria-label="Unread activity" title="Unread activity">
                 <span className="size-2 rounded-full bg-sky-400" />
               </span>

@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { ThreadSidebar, useSetupChatIds, type SettingsSection, type ThreadSidebarProps } from "@legioncode/client-ui";
-import { sidebarChatParents, type AppServerClient, type HostedSessionPullRequestsResponse } from "@legioncode/sdk";
+import { type AppServerClient, type HostedSessionPullRequestsResponse } from "@legioncode/sdk";
 import type {
   AgentSession,
   SessionHydrationStatus,
@@ -66,8 +66,6 @@ export function AgentSidebar({
 }: AgentSidebarProps): React.ReactElement {
   const setupChatIds = useSetupChatIds(setupClient, sessions);
   const chatLinks = useMemo(() => new Map(sessions.map(session => [session.id, privateChatLink(session)])), [sessions]);
-  const parents = useMemo(() => sidebarChatParents(sessions.flatMap(session =>
-    session.hostedWorker?.id === session.id ? [session.hostedWorker] : [])), [sessions]);
   const model = useMemo(
     () =>
       projectAgentSessionsForSidebar({
@@ -95,7 +93,6 @@ export function AgentSidebar({
     <ThreadSidebar
       platform="web"
       chatLinks={chatLinks}
-      chatParents={parents}
       model={model}
       visible={visible}
       onActivityReview={onActivityReview}

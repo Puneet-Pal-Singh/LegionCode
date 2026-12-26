@@ -9,7 +9,7 @@ import { AccountMenu } from "../account/AccountMenu.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, FolderPlus, ListFilter, MoreHorizontal, Search, Settings, SquarePen } from "lucide-react";
-import { sidebarChatTree, type HostedSessionPullRequestsResponse, type ThreadSidebarItem, type ThreadSidebarReadModel } from "@legioncode/sdk";
+import { type HostedSessionPullRequestsResponse, type ThreadSidebarItem, type ThreadSidebarReadModel } from "@legioncode/sdk";
 import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
 import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
 import { useThreadSidebarActivity, type SidebarActivitySection } from "./useThreadSidebarActivity.js";
@@ -49,7 +49,6 @@ export interface ThreadSidebarProps {
   platform?: "web" | "desktop";
   chatLinks?: ReadonlyMap<string, string | undefined>;
   model: ThreadSidebarReadModel;
-  chatParents?: ReadonlyMap<string, string>;
   localMachineName?: string;
   /** Review the latest terminal turn for the selected chat. */
   onActivityReview?: (selectionId: string, terminalTurnId: string, settled: boolean) => Promise<void>;
@@ -109,7 +108,6 @@ function SidebarContent({
   platform = "desktop",
   chatLinks,
   model: source,
-  chatParents,
   localMachineName,
   onActivityReview,
   visible = true,
@@ -150,7 +148,7 @@ function SidebarContent({
     initialRows, visibleCounts, setVisibleCounts, scroll,
     statusFilter, setStatusFilter, isPinnedOpen, setIsPinnedOpen,
     isProjectsOpen, setIsProjectsOpen, isArchivedOpen, setIsArchivedOpen,
-    collapsedChats, setCollapsedChats, collapsedWorkspaces, setCollapsedWorkspaces, activityExpansion, setActivityExpansion,
+    collapsedWorkspaces, setCollapsedWorkspaces, activityExpansion, setActivityExpansion,
   } = session;
   const { projectOrder, chatOrder, compactRows, confirmArchive, confirmUnpin } = useDevicePreferences();
   const [pendingAction, setPendingAction] = useState<ThreadSidebarGroupProps["pendingAction"]>(null);
@@ -252,48 +250,25 @@ function SidebarContent({
       (!collapsibleProjects || isProjectsOpen)),
     ...groups.filter(group => group.workspaceSelectionId === recentWorkspaceSelectionId),
   ];
-  // A child selected through search, a chat link or history reveals its family.
-  const selectedParent = model.selectedSelectionId && chatParents?.get(model.selectedSelectionId);
-  useLayoutEffect(() => {
-    if (!selectedParent || !visible) return;
-    setCollapsedChats(current => {
-      if (!current.has(selectedParent)) return current;
-      const next = new Set(current);
-      next.delete(selectedParent);
-      return next;
-    });
-  }, [selectedParent, model.selectedSelectionId, visible, setCollapsedChats]);
-  const toggleChat = (id: string) => setCollapsedChats(current => {
-    const next = new Set(current);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    return next;
-  });
   const visibleGroups = orderedGroups.map((group) => ({
     ...group,
-    ...sidebarChatTree(group.threads, chatParents, collapsedChats,
-      visibleCounts[group.workspaceSelectionId] ?? initialRows,
-      chatOrder === "recent" && !group.threads.some(row => layout.get(chatKey(row))?.position !== undefined)),
+    visibleThreads: visibleItems(group.threads, visibleCounts[group.workspaceSelectionId] ?? initialRows),
   }));
   const visibleArchived = visibleItems(archived, visibleCounts["\0archived"] ?? initialRows);
-  const activityChats = new Map((isActivity
-    ? [...model.pinned, ...model.workspaceGroups.flatMap(group => group.threads)] : [])
-    .map(item => [item.selectionId, item]));
   let nextActivityIndex = 0;
   const activitySections = ACTIVITY_SECTIONS.map((section) => {
     const items = activity.groups[section.value];
     const expanded = activityExpansion[section.value] ?? (items.length > 0 && section.value !== "settled");
     const listKey = `\0activity:${section.value}`;
-    const tree = sidebarChatTree(expanded ? items : [], chatParents, collapsedChats,
-      visibleCounts[listKey] ?? initialRows, true, { section: listKey, chats: activityChats });
-    const visibleEntries = tree.visibleThreads.map(item => ({
+    const rows = expanded ? visibleItems(items, visibleCounts[listKey] ?? initialRows) : [];
+    const visibleEntries = rows.map(item => ({
       item,
       workspaceLabel: item.workspaceSelectionId === recentWorkspaceSelectionId
         ? "No project" : item.workspaceLabel ?? "No project",
     }));
     const startIndex = nextActivityIndex;
     nextActivityIndex += visibleEntries.length;
-    return { ...section, items, expanded, listKey, tree, visibleEntries, startIndex };
+    return { ...section, items, expanded, listKey, visibleEntries, startIndex };
   }).filter((section) => section.value === "settled" || section.items.length > 0);
   const groupSection = (group: (typeof groups)[number]) => group.workspaceSelectionId === recentWorkspaceSelectionId
     ? "recents" : group.projectPinned ? "pinned" : group.section ? "section:" + group.section : "projects";
@@ -522,8 +497,6 @@ function SidebarContent({
         expanded={isExpanded}
         onToggle={isRecent ? undefined : toggleGroup}
         entries={isExpanded ? groupEntries : []}
-        branches={group.branches}
-        onToggleChat={toggleChat}
         startIndex={Math.max(0, startIndex)}
         onPin={onPin}
         onUnpin={onUnpin}
@@ -549,7 +522,7 @@ function SidebarContent({
             : preferences.rename(group.workspaceSelectionId, name),
         } : undefined}
         onRemoveWorkspace={isManageable ? onRemoveWorkspace : undefined}
-        hasMore={group.hasMore}
+        hasMore={group.threads.length > group.visibleThreads.length}
         onShowMore={() => setVisibleCounts((current) => ({
           ...current,
           [group.workspaceSelectionId]: Math.min((current[group.workspaceSelectionId] ?? initialRows) + LOAD_MORE_ROWS, group.threads.length),
@@ -788,9 +761,6 @@ function SidebarContent({
                           {...groupInteractions}
                           label={section.label}
                           entries={section.visibleEntries}
-                          branches={section.tree.branches}
-                          activityHeadings={section.tree.headings}
-                          onToggleChat={toggleChat}
                           startIndex={section.startIndex}
                           activitySection={section.value}
                           activityReviewPendingId={activity.pendingId}
@@ -806,7 +776,7 @@ function SidebarContent({
                             activity.restore(item);
                             activitySectionRefs.current.get(section.value)?.focus();
                           } : undefined}
-                          hasMore={section.tree.hasMore}
+                          hasMore={section.items.length > section.visibleEntries.length}
                           onShowMore={() => setVisibleCounts((current) => ({
                             ...current,
                             [section.listKey]: Math.min((current[section.listKey] ?? initialRows) + LOAD_MORE_ROWS, section.items.length),
