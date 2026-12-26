@@ -41,7 +41,8 @@ const name = /@?[\p{L}\p{N}][\p{L}\p{N}_.:/-]*/gu;
 function roles(value: string) {
   return value
     .replace(/(^|[\s,])(@?[\p{L}\p{N}_.:/-]+)\s+for\s+(?:the\s+)?implementation\b/gu, "$1$2 to implement")
-    .replace(/\bfor\s+(?:a\s+|the\s+)?(?:free|zero[- ]cost|no[- ]cost)\s+review\b/gu, "for review")
+    .replace(/\bfor\s+(?:a\s+|the\s+)?(?:free|zero[- ]cost|no[- ](?:charge|cost))\s+review\b/gu, "for review")
+    .replace(/\(\s*free\s*\)/gu, " ")
     .replace(/(^|[\s,])@?(opencode|codex|claude)\s+((?:deepseek|gpt|opus|sonnet|gemini)[\p{L}\p{N}_.\/-]*)(?=,?\s+(?:(?:free\s+model\s+)?for\s+(?:the\s+)?|to\s+)?review\b)/gu, "$1@$3:$2")
     .replace(/(^|[\s,])(@[\p{L}\p{N}_.:/-]+|codex|opencode|claude|gemini),?\s+(?:free\s+model\s+)?for\s+(?:the\s+)?review\b/gu, "$1ask $2 to review");
 }
@@ -57,7 +58,10 @@ function directReview(value: string, profiles: readonly TeamProfile[]) {
 }
 
 export function suggestsTeam(text: string, profiles: readonly TeamProfile[] = []) {
-  const value = roles(instruction(text));
+  const original = instruction(text);
+  const value = roles(original);
+  if (requiresFreeReview(original) && /\breview(?:er)?\b/u.test(value) &&
+      /\b(?:codex|opencode|claude|gemini|deepseek)\b/u.test(value)) return true;
   return (value.match(name) ?? []).some(raw => raw.startsWith("@") && (
     qualified.test(raw) || /^(?:codex|claude|gemini|opencode|antigravity|opus|sonnet)$/u.test(normalize(raw)) ||
     findProfile(normalize(raw), profiles))) ||
@@ -111,10 +115,15 @@ function builderName(value: string) {
   return after && normalize(after);
 }
 
+function requiresFreeReview(text: string) {
+  return /\b(?:free[- ](?:model|review(?:er)?|tier)|(?:zero|no)[- ](?:cost|charge)|without (?:charge|paying)|for free|free of charge)\b/u.test(text)
+    || /\(\s*free\s*\)|(?:^|\s)\$\s*0(?:\.0+)?(?!\w|\.\d)|-free:(?:opencode|codex|claude|antigravity)\b/u.test(text);
+}
+
 export function suggestAssignments(text: string, models: readonly TeamModel[], profiles: readonly TeamProfile[] = []) {
   const original = instruction(text);
   const value = roles(original);
-  const freeReview = /\b(?:free[- ](?:model|review(?:er)?|tier)|(?:zero|no)[- ]cost|without (?:charge|paying)|(?:review|reviewer)[^\n.!?]{0,48}\bfor free)\b/u.test(original);
+  const freeReview = requiresFreeReview(original);
   // Model IDs and nicknames such as @fix-it are not build instructions.
   const verbs = value.replace(/@[\w.\/:+-]+/gu, " ");
   const build = /\b(?:build|implement|write|edit|fix|apply|refactor)\b/u.test(verbs);
