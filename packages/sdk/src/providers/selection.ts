@@ -31,6 +31,7 @@ export function sameHostedProviderSettings(
     current.credentials.every((key, index) => {
       const other = next.credentials[index];
       return other && key.credentialId === other.credentialId && key.providerId === other.providerId &&
+        key.admissionId === other.admissionId &&
         key.status === other.status && key.label === other.label && key.keyFingerprint === other.keyFingerprint &&
         key.lastValidatedAt === other.lastValidatedAt && key.lastErrorCode === other.lastErrorCode &&
         key.lastErrorMessage === other.lastErrorMessage;

@@ -18,7 +18,7 @@ export function nativeChatBuilders(policy: ProviderProductPolicy, picker: Native
     const models = (picker.providerModels[providerId] ?? [])
       .filter(model => isProviderModelAvailable(model) && visible?.has(model.id) !== false);
 
-    return connected.flatMap(({ credentialId, label, keyFingerprint }, index) => {
+    return connected.flatMap(({ credentialId, admissionId, label, keyFingerprint }, index) => {
       if (!credentialId) return [];
       const suffix = keyFingerprint ? " · " + keyFingerprint.slice(0, 8) : "";
       const account = (label?.trim() || "Account") + (connected.length > 1 ? " #" + (index + 1) : "") + suffix;
@@ -27,6 +27,7 @@ export function nativeChatBuilders(policy: ProviderProductPolicy, picker: Native
         label: [displayName, formatModelDisplayName(model), account].join(" · "),
         source: providerId,
         accountId: credentialId,
+        admissionId,
         modelId: model.id,
         async select() {
           await picker.applySessionSelection({ providerId, credentialId, modelId: model.id });

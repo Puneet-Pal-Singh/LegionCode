@@ -11,7 +11,7 @@ import { scheduledReview } from "./reviewSource.js";
 
 export type WriterJob = {
   prompt: string;
-  target: HarnessTeamTarget | { harness: "native"; providerId: string; credentialId: string; modelId: string; label: string };
+  target: HarnessTeamTarget | { harness: "native"; providerId: string; credentialId: string; admissionId: string; modelId: string; label: string };
 };
 export type WriterTask = { key: string; prompt: string };
 

@@ -15,6 +15,7 @@ export function apiKeyProviders(catalog?: ProviderRegistryEntry[]) {
 /** Metadata only. Native credentials are identified by their actual provider;
  * hosted credentials additionally retain their canonical credential ID. */
 export interface ProviderSettingsCredential {
+  admissionId?: string;
   providerId: string;
   credentialId?: string;
   label?: string;
