@@ -126,11 +126,11 @@ export function createLocalNativeProviderPorts(options: {
   if (options.childResultInference?.schedule) {
     tools.subagent_spawn = {
       description: [
-        "Optional. Only when the user or trusted project instructions explicitly request delegation, consider independent read-only investigations.",
+        "Optional. Only when the user or trusted project instructions explicitly request delegation, consider independent assignments.",
         "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
         "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
-        "Start up to three named workers. Continue independent work and use wait_agent for reports. Only the parent may make changes.",
+        "Start up to three named workers. Continue independent work and use wait_agent for reports. Build workers may request approved exact edits to their owned_paths.",
       ].join(" "),
       parameters: LocalSubagentAssignmentSchema,
     };
