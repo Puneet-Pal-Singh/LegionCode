@@ -11,6 +11,7 @@ import { suggestAssignments, suggestsTeam } from "../harness/team/assignments.js
 import { useTeamProfiles } from "../harness/team/TeamProfiles.js";
 import { TeamHost } from "../harness/team/TeamSession.js";
 import { TeamPlanner, type ChatBuilder, type ChatLead } from "../harness/team/TeamPlanner.js";
+import { ChatContinuation, type ChatContinuationRoute } from "../harness/ChatContinuation.js";
 import { nativeChatBuilders } from "./nativeChatBuilders.js";
 import { ComposerSnapshot, useComposerSnapshot } from "../harness/composerHandoff.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
@@ -94,6 +95,7 @@ export interface ChatInputBarProps extends ComposerSources {
   inputReadOnly?: boolean;
   /** Only collapse the unchanged request produced by an explicit Cloud setup action. */
   setupRequest?: boolean;
+  continuation?: ChatContinuationRoute;
   teamLead?: ChatLead;
   teamBuilders?: readonly ChatBuilder[];
   onChange: (value: string) => void;
@@ -152,6 +154,7 @@ function OwnedImageDraftInputBar(props: ChatInputBarProps) {
 }
 
 function ChatInputBarView({
+  continuation,
   teamLead,
   teamBuilders,
   setupRequest,
@@ -261,7 +264,13 @@ function ChatInputBarView({
     : hasImageAttachments && !attachmentsAvailable
       ? attachmentsUnavailableReason
       : undefined;
-  const submissionAvailable = !imageDraft.isReading && !submissionUnavailableReason &&
+  const [reviewScope, review] = useState<string>();
+  const [sendingScope, sending] = useState<string>();
+  const [failedScope, failed] = useState<string>();
+  const continuationScope = continuation && JSON.stringify([sessionId, continuation.scope, mode, permissionMode]);
+  const reviewing = !!continuationScope && reviewScope === continuationScope;
+  const sendingContinuation = sendingScope === sessionId;
+  const submissionAvailable = !sendingContinuation && !imageDraft.isReading && !submissionUnavailableReason &&
     (attachmentsAvailable || !hasImageAttachments);
   const canSubmit = submissionAvailable && (hasInput || hasReviewComments || hasImageAttachments || hasDraftContent);
   const shouldShowStop = canStop && onStop !== undefined;
@@ -273,8 +282,14 @@ function ChatInputBarView({
   const [declined, decline] = useState<string>();
   // A dismissal applies only while this exact draft is still being edited.
   if (declined !== undefined && declined !== input) decline(undefined);
-  const teamEligible = !!team && !isHidden && viewActive && !inputReadOnly && !setupRequest &&
+  const textOnly = !isHidden && viewActive && !inputReadOnly && !setupRequest &&
     !isComposerActiveRun && !hasImageAttachments && !hasReviewComments && !imageDraft.isReading && !hasDraftContent;
+  const teamEligible = !!team && textOnly && !reviewing && !sendingContinuation;
+  const canContinue = textOnly && layout === "docked" && teamSetup === null && !!continuation &&
+    input.trim() !== "/compact" && !sendingFollowUp;
+  useLayoutEffect(() => {
+    if (!canContinue || !reviewing) review(undefined);
+  }, [canContinue, reviewing]);
   const planning = teamEligible && teamSetup === team;
   const profiles = useTeamProfiles();
   const suggested = teamEligible && declined !== input && suggestsTeam(input, profiles);
@@ -481,6 +496,7 @@ function ChatInputBarView({
   };
 
   const submitComposer = async (delivery?: ComposerDelivery) => {
+    if (reviewing || sendingContinuation) return;
     if (!delivery && (suggested || planning)) {
       showTeam(team);
       return;
@@ -651,6 +667,23 @@ function ChatInputBarView({
 
   return (
     <>
+      {canContinue && reviewing && <ChatContinuation
+        current={teamLead} builders={teamBuilders} input={input} available={canSendMessage}
+        close={() => review(scope => scope === continuationScope ? undefined : scope)}
+        route={{ ...continuation, submit: async text => {
+          sending(sessionId);
+          failed(undefined);
+          let accepted = false;
+          try {
+            accepted = await continuation.submit(text);
+            return accepted;
+          } catch {
+            return false;
+          } finally {
+            if (!accepted) failed(continuationScope);
+            sending(scope => scope === sessionId ? undefined : scope);
+          }
+        } }} />}
       {switchWarningMessage ? (
         <motion.div
           initial={{ opacity: 0, y: -12, scale: 0.98 }}
@@ -1019,6 +1052,14 @@ function ChatInputBarView({
               {visibleUnavailableReason}
             </p>
           ) : null}
+          {!reviewing && canContinue && failedScope === continuationScope && <p role="alert" className="text-xs text-amber-300">
+            Delivery wasn’t confirmed. Check this thread before trying again.
+            <button type="button" className="ml-2 underline" onClick={() => failed(undefined)}>Dismiss</button>
+          </p>}
+          {canContinue && <button type="button" aria-haspopup="dialog"
+            className="mb-1 rounded-md px-2 py-1 text-xs text-zinc-400 hover:bg-white/10 hover:text-white disabled:opacity-50"
+            disabled={sendingContinuation || !hasInput} title={hasInput ? undefined : "Write your next request first"}
+            onClick={() => review(continuationScope)}>Continue with another model</button>}
           <ComposerSnapshot.Provider value={composerSnapshot}>{providerNotice}</ComposerSnapshot.Provider>
           <ChatComposerToolbar
             addControl={<div className="flex items-center">

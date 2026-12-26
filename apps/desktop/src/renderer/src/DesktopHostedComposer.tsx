@@ -126,8 +126,10 @@ export function DesktopHostedComposer({
   const pair = canStartPair ? handoff.pair : undefined;
   const pairBlocked = Boolean(blocked || locked || draft.input || imageDraft.attachments.length ||
     imageDraft.isReading || browserDraft?.entries.length || draft.setupLaunch);
-  const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer", launch?: typeof pair): Promise<boolean> => {
+  const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer", launch?: typeof pair, continuation?: string): Promise<boolean> => {
     const annotations = browserDraft?.entries ?? [];
+    if (continuation && (locked || launch || delivery || attachments || annotations.length || imageDraft.attachments.length ||
+        imageDraft.isReading || (!lead.selected && !selection))) return false;
     if (launch && (pairBlocked || delivery || attachments)) return false;
     if (blocked || submitting.current || (attachments?.imageAttachments.length && !acceptsImages) || (!launch && !draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
       (delivery ? !busy || !onFollowUpSubmit : busy)) return false;
@@ -148,12 +150,18 @@ export function DesktopHostedComposer({
       if (capturedLifetime !== lifetime.current || submitting.current !== token) return false;
       const agent = receipt?.selection;
       if (agent && (delivery || launch || capturedImages.length)) return false;
+      const expected = controls.selection;
       const selection = agent ? null : Object.freeze({ ...await controls.resolveForSubmission(captured.reasoningEffort && captured.reasoningBinding
         ? { key: captured.reasoningBinding, effort: captured.reasoningEffort } : undefined) });
       if (capturedLifetime !== lifetime.current || submitting.current !== token) return false;
+      if (continuation && (agent ? !lead.selected : lead.selected || !selection || !expected ||
+          selection.providerId !== expected.providerId || selection.modelId !== expected.modelId ||
+          selection.credentialId !== expected.credentialId)) {
+        throw new Error("The reviewed model or account changed.");
+      }
       resolved = true;
       const outgoing = captureHostedNativeDraft({
-        id: messageId, prompt: launch?.first ?? desktopDraftPrompt(captured.input, annotations),
+        id: messageId, prompt: continuation ?? launch?.first ?? desktopDraftPrompt(captured.input, annotations),
         ...(capturedImages.length > 0 ? { imageAttachments: capturedImages } : {}),
         configuration: {
           mode: captured.mode, productMode: captured.productMode,
@@ -224,6 +232,12 @@ export function DesktopHostedComposer({
       </div>}
     <ChatInputBar
       setupRequest={setupRequest}
+      continuation={!configurationLocked && leadTarget ? {
+        scope: JSON.stringify([scopeKey, leadTarget.context?.threadId, lead.selected]),
+        hostedAgent: !!lead.selected,
+        confirmed: !lead.blocked && !!(lead.selected || selection),
+        submit: text => submit(undefined, undefined, undefined, text),
+      } : undefined}
       teamBuilders={teamBuilders}
       teamLead={lead.selected ? {
         source: lead.selected.harness, modelId: lead.selected.modelId, accountId: lead.selected.connectionId,

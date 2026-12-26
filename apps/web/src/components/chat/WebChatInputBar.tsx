@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useContext, useState } from "react";
+import { useLayoutEffect, useRef, useEffect, useCallback, useContext, useState } from "react";
 import { McpAccount } from "../mcp/account";
 import { McpDialog } from "../mcp/McpDialog";
 import type { ProviderId } from "@repo/shared-types";
@@ -11,10 +11,12 @@ type WebChatInputBarProps = Omit<
   ChatInputBarProps,
   | "renderModelPicker"
   | "teamBuilders"
+  | "continuation"
   | "providerNotice"
   | "providerQuota"
   | "showContextWindowUsage"
 > & {
+  onContinue?: (text: string) => Promise<boolean>;
   setupLaunch?: SetupLaunch;
   requireProvider?: boolean;
   runId?: string;
@@ -23,6 +25,7 @@ type WebChatInputBarProps = Omit<
 };
 
 export function WebChatInputBar({
+  onContinue,
   setupLaunch,
   requireProvider,
   runId,
@@ -59,7 +62,7 @@ export function WebChatInputBar({
     });
   }, [repoTree, repoTreeError]);
   const preferences = useComposerPreferences();
-  const { openProviderSettings, loadingCloudProviders, readyForSetup, hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
+  const { credentialScopeKey, routeConfirmed, openProviderSettings, loadingCloudProviders, readyForSetup, hasProviderConnection, ...providerControls } = useWebComposerProviderControls({
     runId,
     sessionId: props.sessionId,
     hasMessages,
@@ -76,10 +79,29 @@ export function WebChatInputBar({
     if (lead.blocked || !setupLaunch || (!selected && !readyForSetup) || needsProvider || hasMessages || submissionUnavailableReason) return;
     if (setupLaunch.claim(input)) void onSubmit();
   }, [lead.blocked, selected, setupLaunch, readyForSetup, needsProvider, hasMessages, submissionUnavailableReason, input, onSubmit]);
+  const scope = JSON.stringify([credentialScopeKey, lead.receipt?.threadId, lead.receipt?.revision]);
+  // An acknowledgement only consumes the exact draft that opened the review.
+  const draft = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    draft.current = Symbol();
+    return () => { draft.current = null; };
+  }, [scope, input]);
   const inputBar = (
     <ChatInputBar
       {...props}
       {...providerControls}
+      continuation={onContinue && credentialScopeKey ? {
+        scope,
+        hostedAgent: !!selected,
+        confirmed: !lead.blocked && (!!selected || routeConfirmed),
+        submit: async text => {
+          const owner = draft.current;
+          if (!owner || lead.blocked || (!selected && !routeConfirmed)) return false;
+          const accepted = await onContinue(text);
+          if (accepted && draft.current === owner) props.onChange("");
+          return accepted;
+        },
+      } : undefined}
       teamBuilders={selected || lead.blocked ? undefined : providerControls.teamBuilders}
       teamLead={selected ? {
         source: selected.harness, modelId: selected.modelId, accountId: selected.connectionId,

@@ -30,6 +30,21 @@ export function quoteAgentReply(agent: string, reply: string): string {
   return "Quoted reply from " + label + " for review only\n> " + lines.replaceAll("\n", "\n> ");
 }
 
+// Replayed user turns contain the submitted envelope. Carry the human
+// request once, without recursively quoting older snapshots of the chat.
+function originalRequest(message: HandoffMessage): HandoffMessage {
+  if (message.role !== "user") return message;
+  let text = message.text;
+  while (text.startsWith(heading)) {
+    const end = text.indexOf("\n" + footer, heading.length);
+    if (end < 0) break;
+    const lines = text.slice(heading.length, end).split("\n");
+    if (!lines.every(line => /^(?:user|activity|assistant(?: \([^()]*\))?) "(?:[^"\\]|\\.)*"$/u.test(line))) break;
+    text = text.slice(end + 1 + footer.length);
+  }
+  return text === message.text ? message : { ...message, text };
+}
+
 /** Only history competes for space. Always reserve the full new request, even
  * when it alone exceeds the transport limit. The caller can then offer editing. */
 export function prepareAgentHandoff(
@@ -39,7 +54,7 @@ export function prepareAgentHandoff(
   limit = 32_000,
 ) {
   const seen = new Set<string>();
-  const eligible = messages.filter(message => {
+  const eligible = messages.map(originalRequest).filter(message => {
     if (!message.text.trim() || !message.id || seen.has(message.id) ||
         (message.role === "activity" && !options.activity)) return false;
     seen.add(message.id);

@@ -43,6 +43,7 @@ interface ChatComposerControlsProps {
   };
   input: string;
   onInputChange: (value: string) => void;
+  onContinue?: (text: string) => Promise<boolean>;
   onSubmit: (
     attachments?: ChatSubmitAttachments,
     delivery?: ComposerDelivery,
@@ -133,6 +134,7 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
           isHidden={composerHidden}
           input={props.input}
           onChange={props.onInputChange}
+          onContinue={props.onContinue}
           onSubmit={props.onSubmit}
           onFollowUpSubmit={props.onFollowUpSubmit}
           canResume={props.canResume}
