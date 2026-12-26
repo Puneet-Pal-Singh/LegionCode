@@ -108,7 +108,7 @@ async function runPendingMigrations(client: SqlClient): Promise<void> {
   await runner.runPending(persistenceMigrations);
 }
 
-/** P11 calls the service INSIDE its canonical admission transaction. No new
+/** The admission repository calls this service inside its transaction. No new
  * client/transaction, default lookup, driver or host is created here. Existing
  * NativeProviderCredentialResolver/context wiring above remains unchanged. */
 export function createPostgresHarnessConnectionService(

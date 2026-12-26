@@ -128,7 +128,7 @@ interface SelectionRow extends SqlRow {
   revision: string | number;
   selection_json: unknown;
 }
-/** Configured ownership and future selections only. Host health/models remain P09 facts. */
+/** Store ownership and future selections. The execution host reports health and models. */
 export class PostgresHarnessControlPlaneRepository {
   constructor(private readonly client: SqlClient) {}
   /** Scope-only metadata authorization on the caller's transaction; not execution proof. */

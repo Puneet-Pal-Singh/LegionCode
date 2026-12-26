@@ -11,8 +11,8 @@ import { z } from "zod";
 import { EventStoreError, LocalPersistenceError } from "../errors.js";
 import { createStableEventFingerprint } from "../fingerprint.js";
 
-// Storage envelopes only. selectionJson is produced from the canonical P04
-// selection schema; this layer never defines a second harness protocol.
+// Store selectionJson from the shared harness selection schema. Keep validation
+// of the harness protocol in the shared contract.
 const text = z.string().min(1).max(4096);
 export const StoredHarnessSelectionSchema = z
   .object({

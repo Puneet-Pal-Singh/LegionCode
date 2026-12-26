@@ -12,7 +12,7 @@ import { DomainError } from "../../domain/errors";
 import { withTurnAdmissionRepository } from "../../services/turn-admissions/TurnAdmissionPersistenceFactory";
 import type { Env } from "../../types/ai";
 
-/** Preflight through the already-authorized P12 service. The canonical admission
+/** Check the authorized connection before admission. The admission
  * transaction must still compare the revision and freeze account/policy/runtime
  * binding atomically before starting an external session. No credentials, quota
  * or Native provider preferences are used to infer the selected payer.
@@ -57,7 +57,7 @@ export async function verifyHostedHarnessAdmission(input: {
     throw new DomainError("HARNESS_SELECTION_CHANGED", "Harness selection changed; capture the current selection before submitting", 409, false, correlationId);
   }
   if (selected) {
-    // P12 checks credential ownership, route eligibility, refresh/revocation and
+    // The connection service checks credential ownership, route eligibility, refresh, revocation and
     // the instance's auth-owner generation before exposing a ready status/catalog.
     const status = HarnessStatusResponseSchema.parse(await operations.status(scope));
     const instance = status.instances.find((candidate) => candidate.workspaceId === scope.workspaceId && candidate.environmentId === scope.environmentId &&

@@ -26,8 +26,8 @@ import { ExecutionService } from "../services/ExecutionService";
 import type { HarnessAdmissionPrincipal } from "./CloudHarnessAdmissionPorts";
 import { composeHostedHarnessAdmission } from "../services/harness/HostedHarnessAdmissionComposition";
 
-/** Concrete Worker composition. The account, binding and execution capabilities
- * remain with P12/P13, P11 and P09. This class owns no provider loop or store. */
+/** The Worker coordinates account verification, durable binding and host execution.
+ * The connection service, repository and execution host own those operations. */
 export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort {
   constructor(
     private readonly env: Env,

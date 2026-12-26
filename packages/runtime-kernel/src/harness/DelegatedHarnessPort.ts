@@ -43,7 +43,7 @@ export interface DelegatedHarnessPort {
   }): Promise<HarnessQuiescence>;
 }
 
-/** P11 owns the durable transaction: validate active binding, deduplicate the exact
+/** The persistence layer must validate the active binding, deduplicate the exact
  * ingress identity, append events and ingress atomically, then publish continuation.
  * No ACK is returned on an ambiguous/failed commit. Duplicate payload conflicts reject.
  */

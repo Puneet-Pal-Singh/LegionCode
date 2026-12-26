@@ -35,8 +35,8 @@ export type HarnessAccountFacts = Pick<
   readonly providerId: ProviderId;
   readonly capabilities: HarnessCapabilities;
 };
-/** P12/P13 implement account/selection checks only, using their existing selected
- * revision CAS, owned instance and connection authorities. No checkout/kernel. */
+/** The connection service verifies account access, instance ownership and the
+ * selected revision before the workspace is checked out. */
 export interface HarnessAdmissionAccountPort {
   resolveForAdmission(
     principal: HarnessAdmissionPrincipal,
@@ -46,8 +46,8 @@ export interface HarnessAdmissionAccountPort {
     principal: HarnessAdmissionPrincipal,
     selection: HarnessSelection,
   ): Promise<void>;
-  /** Exactly P12 HarnessConnectionService.resolveForAttempt. Credential material
-   * is opaque here and is parsed by P09 with the canonical credential schema. */
+  /** Resolve the connection for this attempt. Only the execution host parses
+   * the credential material against the shared credential schema. */
   resolveForAttempt(
     binding: HarnessAdmissionPrincipal & {
       readonly connectionId: string;
@@ -56,7 +56,7 @@ export interface HarnessAdmissionAccountPort {
     },
   ): Promise<unknown>;
 }
-/** P11 adapter over the existing binding repository/canonical append transaction.
+/** The binding repository uses the same transaction as the event writer.
  * freezeAndClaim MUST lock/compare the authoritative next-selection revision and
  * account/instance pins, verify the admitted fingerprint and freeze the resolved
  * selection with the execution claim in that SAME transaction. Preflight is not

@@ -40,8 +40,8 @@ type Fact = {
   event_ids_json: string;
   consumed: number;
 };
-/** Local implementation of P04's observation port. Uses LocalPersistence's
- * exclusively locked connection and canonical append callback only. */
+/** Commit observations through the exclusive LocalPersistence connection
+ * and its event append callback. */
 export class LocalHarnessObservationCommitPort {
   private readonly selection: StoredHarnessSelection;
   private readonly repository: LocalHarnessBindingRepository;

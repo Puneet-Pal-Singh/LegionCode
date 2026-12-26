@@ -101,6 +101,12 @@ in the SDK. Keep browser and Electron integrations in their respective apps.
   their existing owners. Check the matching adapter in `packages/harness-codex`,
   `packages/harness-claude`, or `packages/harness-opencode`.
 
+Use Codex app-server for Codex, the official Claude Agent SDK for Claude Code,
+and the native OpenCode v2 API for OpenCode. Share drivers between local and
+cloud execution. Keep credentials and process launch in the execution host.
+ACP is a separate extension. Never silently change transports or accounts
+when a native session fails.
+
 ## Implement a complete change
 
 1. Name the responsibility and its single owner. Identify active producers,
