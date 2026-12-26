@@ -916,12 +916,14 @@ export class RunEngineRequestHandler {
         404,
       );
     }
+    const identity = this.turnRuntimeIdentities.get(payload.turnId);
+    const admission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(payload.turnId));
+    const delegated = !!admission?.harnessSelection?.selection;
+    if (delegated && (!identity || !sameRuntimeAdmission(identity, admission) || identity.runId !== runId))
+      return runEngineErrorResponse(request, this.env, "Approval scope does not match the admitted turn", 409);
     const runtimeState = this.createRuntimeState();
-    const runRepo = new RunRepository(runtimeState);
-    const run = await runRepo.getById(runId);
-    if (!run) {
-      return runEngineErrorResponse(request, this.env, "Run not found", 404);
-    }
+    const run = delegated ? null : await new RunRepository(runtimeState).getById(runId);
+    if (!delegated && !run) return runEngineErrorResponse(request, this.env, "Run not found", 404);
 
     const lifecycleStore = this.lifecycleStore;
     const lifecycleApproval = await findLifecycleApprovalEvents(
@@ -954,12 +956,15 @@ export class RunEngineRequestHandler {
 
     // The durable admission owns the actor. Never accept a client-selected
     // identity or create a reusable grant for legacy turns without an owner.
-    const identity = this.turnRuntimeIdentities.get(payload.turnId);
     const decidedBy = identity?.ownerUserId && identity.runId === runId
       ? userIdFromExternalId(identity.ownerUserId) : null;
     if (payload.decidedBy != null && payload.decidedBy !== decidedBy) {
       return runEngineErrorResponse(request, this.env, "Approval owner changed.", 409);
     }
+    if (delegated && (grantScope || !decidedBy || !lifecycleApproval.requested ||
+        lifecycleApproval.requested.threadId !== identity?.threadId ||
+        lifecycleApproval.requested.runAttemptId !== identity.runAttemptId))
+      return runEngineErrorResponse(request, this.env, "Delegated approvals require a matching one-time request", 409);
     if (grantScope) {
       if (
         !lifecycleApproval.requested ||
@@ -990,9 +995,10 @@ export class RunEngineRequestHandler {
       );
     }
 
-    const approvalStore = new PermissionApprovalStore(runtimeState, runId);
-    const pendingApproval = await approvalStore.getPendingRequest();
-    if (!pendingApproval || pendingApproval.requestId !== payload.approvalId) {
+    // External approvals live in the kernel's typed request/reply stream.
+    const approvalStore = delegated ? null : new PermissionApprovalStore(runtimeState, runId);
+    const pendingApproval = await approvalStore?.getPendingRequest();
+    if (approvalStore && pendingApproval?.requestId !== payload.approvalId) {
       return runEngineErrorResponse(
         request,
         this.env,
@@ -1037,7 +1043,7 @@ export class RunEngineRequestHandler {
     // and woken its active loop; writing it first races the wait port and can
     // settle the turn before the canonical resolver receives the decision.
     try {
-      await approvalStore.resolveDecision(
+      if (approvalStore && run) await approvalStore.resolveDecision(
         {
           kind: mapLifecycleApprovalDecision(payload.decision),
           requestId: payload.approvalId,
