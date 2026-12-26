@@ -1,8 +1,7 @@
 import { requireHostedHarnessRuntime } from "../../services/harness/HostedHarnessConnectionService";
 import { requireAdmittedHarnessSelection, assertHostedChatEnvironment } from "../../services/chat/ChatExecutionStrategy";
 import { composeHostedHarnessOperations } from "./HostedHarnessOperations";
-import { assertHostCapability } from "../../runtime/CloudDelegatedRunPreparation";
-import { SecureHarnessExecutionPort } from "../../runtime/SecureHarnessExecutionPort";
+import { SecureHarnessExecutionPort, assertHostCapability } from "../../runtime/SecureHarnessExecutionPort";
 import {
   HarnessAdmissionSelectionSchema,
   HarnessSelectionResponseSchema,

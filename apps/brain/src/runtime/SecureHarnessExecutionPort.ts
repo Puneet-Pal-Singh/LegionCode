@@ -1,3 +1,4 @@
+import { DomainError } from "../domain/errors";
 import type { WebSocket } from "@cloudflare/workers-types";
 import type { DelegatedHarnessPort } from "@repo/runtime-kernel";
 import type {
@@ -323,4 +324,28 @@ export class SecureHarnessExecutionPort implements DelegatedHarnessPort {
       throw new Error("Harness service authentication unavailable");
     return this.env.INTERNAL_RUNTIME_EVENT_SECRET;
   }
+}
+
+export function assertHostCapability(
+  status: HarnessServiceCapability,
+  mode: ProductMode,
+  correlationId: string,
+) {
+  if (!status.available)
+    throw new DomainError(
+      status.code ?? "cloud_harness_confinement_unavailable",
+      "The cloud harness capability owner reports execution unavailable",
+      503, false, correlationId,
+    );
+  if (
+    !status.productModes?.includes(mode) ||
+    !status.policyId ||
+    !status.policyRevision
+  )
+    throw new DomainError(
+      "cloud_harness_policy_unavailable",
+      "The cloud harness does not advertise an enforcing policy for this mode",
+      503, false, correlationId,
+    );
+  return { policyId: status.policyId, policyRevision: status.policyRevision };
 }

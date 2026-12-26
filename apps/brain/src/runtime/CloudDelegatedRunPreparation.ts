@@ -1,4 +1,4 @@
-import { SecureHarnessExecutionPort } from "./SecureHarnessExecutionPort";
+import { SecureHarnessExecutionPort, assertHostCapability } from "./SecureHarnessExecutionPort";
 import { readRunHarnessAdmission } from "./RunHarnessAdmission";
 import {
   HarnessSelectionSchema,
@@ -87,17 +87,16 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
     );
     const session = await withTranscriptRepository(
       this.env,
-      async (repository) =>
-        (await repository.listSessions(principal.userId)).sessions.find(
-          (value) => value.id === principal.sessionId,
-        ),
+      repository => repository.findSessionScope(principal.userId, { sessionId: principal.sessionId }),
     );
     if (
       !session ||
       session.userId !== principal.userId ||
       session.workspaceId !== principal.workspaceId ||
       session.threadId !== principal.threadId ||
-      !session.repository
+      !session.repository ||
+      session.repository.toLowerCase() !==
+        `${payload.input.repositoryContext.owner}/${payload.input.repositoryContext.repo}`.toLowerCase()
     )
       throw failure(
         "HARNESS_SCOPE_CONFLICT",
@@ -507,28 +506,4 @@ async function digest(text: string): Promise<string> {
   ]
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("");
-}
-
-export function assertHostCapability(
-  status: import("@repo/worker-protocol/private/harness").HarnessServiceCapability,
-  mode: import("@repo/platform-protocol").ProductMode,
-  correlationId: string,
-) {
-  if (!status.available)
-    throw failure(
-      status.code ?? "cloud_harness_confinement_unavailable",
-      "The cloud harness capability owner reports execution unavailable",
-      correlationId,
-    );
-  if (
-    !status.productModes?.includes(mode) ||
-    !status.policyId ||
-    !status.policyRevision
-  )
-    throw failure(
-      "cloud_harness_policy_unavailable",
-      "The cloud harness does not advertise an enforcing policy for this mode",
-      correlationId,
-    );
-  return { policyId: status.policyId, policyRevision: status.policyRevision };
 }

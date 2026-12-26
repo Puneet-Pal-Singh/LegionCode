@@ -169,7 +169,13 @@ export const ExecuteRunPayloadSchema = z.object({
         }),
     })
     .superRefine((input, refinementCtx) => {
-      if (input.harnessMode === "platform_owned" && !input.authMode)
+      const delegated = input.harnessSelection?.selection != null;
+      if (delegated !== (input.harnessMode === "delegated"))
+        refinementCtx.addIssue({ code: "custom", path: ["harnessSelection"], message: "Execution mode must match the selected harness" });
+      if (delegated && (input.authMode || input.providerId || input.modelId || input.runtimeModelId ||
+          input.providerTransport || input.providerEndpoint))
+        refinementCtx.addIssue({ code: "custom", path: ["providerId"], message: "Delegated execution cannot select a Native provider" });
+      if (!delegated && !input.authMode)
         refinementCtx.addIssue({ code: "custom", path: ["authMode"], message: "Native execution requires an auth mode" });
       const hasProviderId = typeof input.providerId === "string";
       const hasModelId = typeof input.modelId === "string";
