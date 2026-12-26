@@ -49,12 +49,14 @@ function BranchGraph() {
             strokeWidth="2"
             fill="none"
           >
-            <path d="M0 120H380" stroke="#71717a" />
+            <path pathLength="1" d="M0 120H380" stroke="#71717a" />
             <path
+              pathLength="1"
               d="M60 120C120 120 100 40 160 40H380"
               stroke={branches[0].color}
             />
             <path
+              pathLength="1"
               d="M160 120C220 120 200 200 260 200H380"
               stroke={branches[2].color}
             />

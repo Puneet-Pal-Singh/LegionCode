@@ -23,10 +23,22 @@
       view-timeline-name: --branches;
     }
 
-    .landing .branch-lines {
+    .landing .branch-lines path {
+      stroke-dasharray: 1;
       animation: draw-branches linear both;
       animation-timeline: --branches;
-      animation-range: cover 5vh cover 45vh;
+      animation-range: cover 4vh cover 34vh;
+    }
+    .landing .branch-lines path:nth-child(2) {
+      animation-range: cover 9vh cover 38vh;
+    }
+    .landing .branch-lines path:last-child {
+      animation-range: cover 17vh cover 41vh;
+    }
+    .landing .branch-lines > g {
+      animation: reveal-commits linear both;
+      animation-timeline: --branches;
+      animation-range: cover 22vh cover 43vh;
     }
 
     .landing #worktrees figcaption {
@@ -69,8 +81,13 @@
 }
 
 @keyframes draw-branches {
-  from { clip-path: inset(-10px 100% -10px -10px); }
-  to { clip-path: inset(-10px); }
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes reveal-commits {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes turn-dial {
