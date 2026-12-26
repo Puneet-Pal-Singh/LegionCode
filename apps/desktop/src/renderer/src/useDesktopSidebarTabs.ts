@@ -48,7 +48,7 @@ export function useDesktopSidebarTabs(showChanges = false) {
       floatingId: tool.kind === "browser" ? null : current.floatingId,
     }));
   }, []);
-  useSubagentTab(openTool);
+  useSubagentTab(openTool, closeTab);
   const reader = useDesktopSavedRead();
   useLayoutEffect(() => {
     if (!reader) return;
