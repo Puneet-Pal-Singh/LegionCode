@@ -2,7 +2,7 @@ import { AppServerOperationError, type AppServerComposition } from "@legioncode/
 import { HarnessTeamResponseSchema, type HarnessTeamCommand, type HarnessTeamScope } from "@repo/platform-protocol";
 import type { Env } from "../../../types/ai";
 import { authorizeTeam } from "./TeamQueue";
-import { stopTeam } from "./TeamStore";
+import { stopTeam, teamReceipt } from "./TeamStore";
 
 export function composeHostedHarnessTeam(
   env: Env, userId: string, expectedEnvironmentId: string | null, signal: AbortSignal,
@@ -25,7 +25,7 @@ export function composeHostedHarnessTeam(
       return HarnessTeamResponseSchema.parse(await response.json());
     }
     const entries = await store.update(command ? items => stopTeam(items, command) : undefined);
-    return { runs: entries.map(entry => entry.run) };
+    return { runs: entries.map(teamReceipt) };
   }
   async function handle(scope: HarnessTeamScope, command?: HarnessTeamCommand) {
     try {
