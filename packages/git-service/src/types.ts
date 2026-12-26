@@ -220,7 +220,15 @@ export interface GitCommitIdentity {
   readonly email: string;
 }
 
+export interface GitStagedSelection {
+  readonly status: string;
+  readonly branchName: string;
+  readonly head: string;
+}
+
 export interface GitCommitInput {
+  /** Captured by the direct Git owner before resolving author identity. */
+  readonly expectedSelection?: GitStagedSelection;
   /** Trusted immutable artifact guard, resolved by the host rather than the client. */
   readonly expectedTerminalTreeId?: string;
   readonly expectedBaselineTreeId?: string;
