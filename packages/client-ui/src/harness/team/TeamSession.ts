@@ -28,6 +28,7 @@ interface TeamState {
   scope?: HarnessStatusRequest & { sessionId: string };
   pending: number;
   launching?: boolean;
+  writersStale?: boolean;
   writerDraft?: { tasks: WriterTask[]; unconfirmed: boolean };
   notice?: string;
   waiting?: { request: TeamRequest };
@@ -149,12 +150,17 @@ export class TeamSession {
       ? ["Task " + (index + 1) + " · " + (result.reason instanceof HostedWriterError
         ? result.reason.message : "Check child chats before starting again.")] : []);
     const retained = draft.tasks.filter((_, i) => results[i]?.status === "rejected");
-    this.update({ launching: false,
+    this.update({ launching: false, writersStale: stale,
       writerDraft: failures.length ? { tasks: retained, unconfirmed: true } : undefined,
-      notice: failures.length
-      ? failures.join(" ")
-      : stale ? "Builds started. Refresh to see your writers." : undefined });
+      notice: failures.length ? failures.join(" ") : undefined });
     return failures;
+  }
+
+  async refreshWriters(reload: () => Promise<void>) {
+    const generation = this.generation;
+    let stale = false;
+    try { await reload(); } catch { stale = true; }
+    if (generation === this.generation) this.update({ writersStale: stale });
   }
 
   command = async (command: HarnessTeamCommand) => {

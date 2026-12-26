@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, useSyncExternalStore } from "react";
 import { ArrowUpLeft, ChevronRight, GitBranch, LoaderCircle, RefreshCw } from "lucide-react";
 import { quoteAgentReply, stopHostedWriter } from "@legioncode/sdk";
 import { containsTeamCredential, type TurnDiffPayload, type TurnId } from "@repo/platform-protocol";
@@ -89,13 +89,11 @@ function status(row: WriterRow) {
 export function WriterActivity({ team }: { team: TeamSession }) {
   const links = useWriterNavigation(team);
   const [expanded, setExpanded] = useState<boolean>();
-  const [stale, setStale] = useState(false);
+  const { writersStale: stale } = useSyncExternalStore(team.subscribe, team.snapshot);
   const panel = useId();
   if (!links) return null;
   const { current, parent, children, open, refresh: reload } = links;
-  async function refresh() {
-    try { await reload(); setStale(false); } catch { setStale(true); }
-  }
+  const refresh = () => team.refreshWriters(reload);
   if (current.writer) return <div className="my-2 flex flex-wrap items-center gap-2 text-xs">
     <WriterIcon target={current.writer.target} />
     <span className="max-w-44 truncate">{current.writer.label}</span>
@@ -104,7 +102,10 @@ export function WriterActivity({ team }: { team: TeamSession }) {
       <ArrowUpLeft size={14} /> Back to parent
     </button> : <span>Parent chat unavailable</span>}
   </div>;
-  if (!children.length) return null;
+  if (!children.length) return stale ? <p className="text-xs text-amber-400" role="status">
+    Couldn’t load writer chats. Check their status before launching again.
+    <button type="button" className={action} onClick={() => void refresh()}>Refresh writers</button>
+  </p> : null;
   const working = children.filter(row => row.status === "running" && !row.waitingForInputTurnId).length;
   const waiting = children.filter(row => row.status === "waiting_for_approval" || row.waitingForInputTurnId).length;
   const visible = expanded ?? (working + waiting > 0);
