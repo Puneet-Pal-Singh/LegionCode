@@ -1,0 +1,114 @@
+import { useId, useState } from "react";
+import { ArrowDownToLine, Check, ChevronRight, CircleAlert, CircleStop, Clock, Copy, LoaderCircle, RotateCw, Square } from "lucide-react";
+import { quoteAgentReply, type HarnessTeamChild, type HarnessTeamRun } from "@legioncode/sdk";
+import { MarkdownMessageContent } from "../../conversation/chat-message/MessageContent.js";
+import { ProviderIcon } from "../../provider/ProviderIcon.js";
+import { isWorking, type TeamSession } from "./TeamSession.js";
+
+const focus = "rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lc-color-focus)]";
+export const action = focus + " inline-flex min-h-8 items-center gap-1.5 px-2 text-xs text-[var(--lc-color-text-secondary)] hover:bg-[var(--lc-color-surface-elevated)] hover:text-[var(--lc-color-text-primary)] disabled:opacity-50";
+type RunProps = { run: HarnessTeamRun; team: TeamSession; blocked: boolean };
+
+function roleLabel(role: string) {
+  switch (role) {
+    case "lead": return "Lead";
+    case "reviewer": return "Reviewer";
+    case "synthesis": return "Synthesis";
+    default: return "Agent";
+  }
+}
+
+function Avatar({ child }: { child: HarnessTeamChild }) {
+  const provider = child.target.harness === "antigravity" ? "gemini" : child.target.harness;
+  return <span title={child.target.label} className="inline-flex shrink-0 rounded-full border-2 border-[var(--lc-color-background)] bg-[var(--lc-color-surface-elevated)]">
+    <ProviderIcon providerId={provider} className="!text-[var(--lc-color-text-primary)]" />
+  </span>;
+}
+
+const icons = {
+  queued: Clock, running: LoaderCircle, completed: Check, failed: CircleAlert,
+  stopped: CircleStop, interrupted: CircleAlert,
+};
+
+function State({ state }: Pick<HarnessTeamChild, "state">) {
+  const Icon = icons[state];
+  return <span className="inline-flex items-center gap-1 capitalize">
+    <Icon aria-hidden size={13} className={state === "running" ? "motion-safe:animate-spin" :
+      state === "completed" ? "text-[var(--lc-color-accent)]" :
+      state === "failed" || state === "interrupted" ? "text-amber-500" : ""} />
+    {state}
+  </span>;
+}
+
+function Summary({ agents }: { agents: HarnessTeamRun["children"] }) {
+  const states = [...new Set(agents.map(child => child.state))];
+  return <span role="status" className="flex flex-wrap gap-x-2 text-xs text-[var(--lc-color-text-secondary)]">
+    {states.map(state => <span key={state} className="inline-flex items-center gap-1">
+      {states.length > 1 && agents.filter(child => child.state === state).length}
+      <State state={state} />
+    </span>)}
+  </span>;
+}
+
+export function TeamRunActivity({ run, team, blocked }: RunProps) {
+  const count = run.children.length;
+  const [expanded, setExpanded] = useState(count === 1);
+  const panel = useId();
+  return <article className="grid min-w-0 gap-2 text-[var(--lc-color-text-primary)]">
+    {!run.sourceTurnId && <div className="min-w-0 max-w-[90%] justify-self-end whitespace-pre-wrap rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 [overflow-wrap:anywhere]">{run.prompt}</div>}
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className={focus + " flex min-w-0 items-center gap-2 p-1 text-left hover:bg-[var(--lc-color-surface)]"}
+        aria-controls={panel} aria-expanded={expanded} onClick={() => setExpanded(open => !open)}>
+        <span className="flex -space-x-2">{run.children.map(child => <Avatar key={child.id} child={child} />)}</span>
+        <span className="grid min-w-0 gap-0.5">
+          <strong className="text-sm font-medium">{count} {count === 1 ? "agent" : "agents"}</strong>
+          <Summary agents={run.children} />
+        </span>
+        <ChevronRight aria-hidden size={14} className={"shrink-0 motion-safe:transition-transform " + (expanded ? "rotate-90" : "")} />
+      </button>
+      {isWorking(run) && <button type="button" className={action} onClick={() => void team.command({ type: "stop", runId: run.id })}>
+        <Square size={10} /> Stop all</button>}
+    </div>
+    <div id={panel} hidden={!expanded} className="min-w-0 space-y-2 border-l border-[var(--lc-color-border-subtle)] pl-3">
+      {run.children.map(child => <Child expanded={expanded} key={child.id} child={child} team={team} run={run} blocked={blocked} />)}
+    </div>
+  </article>;
+}
+
+function Child({ child, team, run, blocked, expanded }: RunProps & { child: HarnessTeamChild; expanded: boolean }) {
+  const [copied, setCopied] = useState("");
+  const busy = child.state === "queued" || child.state === "running";
+  const quote = quoteAgentReply(child.target.label, child.output ?? "");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(quote);
+      setCopied("Copied");
+    } catch { setCopied("Copy unavailable"); }
+  }
+  return <div className="min-w-0 rounded-xl bg-[var(--lc-color-surface)] p-2.5 [overflow-wrap:anywhere]">
+    <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--lc-color-text-secondary)]">
+      <Avatar child={child} />
+      <span className="grid min-w-0 flex-1">
+        <strong className="font-medium text-[var(--lc-color-text-primary)]">{child.target.label}</strong>
+        {roleLabel(child.role)}
+      </span>
+      <State state={child.state} />
+      {busy && <button type="button" className={action} onClick={() => void team.command({ type: "stop", runId: run.id, childId: child.id })}>
+        <Square size={10} /> Stop</button>}
+      {child.role === "reviewer" && child.state === "failed" && !isWorking(run) &&
+        <button type="button" className={action} disabled={blocked} onClick={() => void team.command({
+          type: "retry", runId: run.id, childId: child.id, commandId: crypto.randomUUID(),
+        })}><RotateCw size={12} /> Retry review</button>}
+    </div>
+    {child.error && <p className="mt-2 text-xs">{child.error}</p>}
+    {quote && <>
+      {expanded && child.output && <div className="mt-2 overflow-x-auto"><MarkdownMessageContent content={child.output} /></div>}
+      <div className="mt-1 flex flex-wrap gap-1">
+        <button type="button" className={action} onClick={() => team.insert(quote)}>
+          <ArrowDownToLine size={12} /> Insert in chat</button>
+        <button type="button" className={action} onClick={() => void copy()}>
+          {copied === "Copied" ? <Check size={12} /> : <Copy size={12} />}{copied || "Copy"}</button>
+      </div>
+    </>}
+  </div>;
+}
