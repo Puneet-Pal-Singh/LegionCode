@@ -24,7 +24,7 @@ import {
 
 const DEFAULT_READ_LIMIT = 200;
 const MAX_READ_LIMIT = 1_000;
-const MAX_READ_LINE_LENGTH = 500;
+const MAX_READ_LINE_BYTES = 6_000;
 const MAX_READ_OUTPUT_BYTES = 24_000;
 const MAX_READ_FILE_BYTES = 1_048_576;
 const MAX_WRITE_CONTENT_BYTES = 200_000;
@@ -58,6 +58,7 @@ const FileSystemPayloadSchema = z.discriminatedUnion("action", [
     action: z.literal("read_file"),
     path: z.string().min(1),
     offset: z.number().int().min(0).optional(),
+    byteColumn: z.number().int().min(0).max(4194304).optional(),
     limit: z.number().int().min(1).max(MAX_READ_LIMIT).optional(),
     runId: z.string().optional(),
   }),
@@ -449,69 +450,13 @@ export class FileSystemPlugin implements IPlugin {
       return readFailure(result, "File read failed");
     }
 
-    const returnedLines = countOutputLines(result.stdout);
-    const totalLines = await this.countLines(
-      sandbox,
-      targetPath,
-      toolboxContext,
-      runId,
-    );
-    const windowTruncated =
-      result.stdout.includes("[line truncated]") ||
-      (typeof totalLines === "number" && offset + limit < totalLines);
-    const nextOffset = windowTruncated ? offset + returnedLines : null;
-    const formattedOutput = formatReadFileOutput({
-      path: payload.path,
-      content: result.stdout,
-      offset,
-      limit,
-      totalLines,
-      returnedLines,
-      truncated: windowTruncated,
-      nextOffset,
-    });
-    const capped = capReadOutput(formattedOutput);
-    const truncated = capped.truncated || windowTruncated;
-    return {
-      success: true,
-      output: capped.output,
-      metadata: {
-        path: payload.path,
-        mimeType,
-        totalBytes,
-        offset,
-        limit,
-        totalLines,
-        returnedLines,
-        returnedBytes: capped.output.length,
-        nextOffset,
-        narrowHint: truncated
-          ? `Use read_file with offset=${nextOffset ?? offset + returnedLines} and limit=${limit} to continue, or use grep/glob to narrow the target.`
-          : undefined,
-      },
-      truncated,
-    };
-  }
-
-  private async countLines(
-    sandbox: Sandbox,
-    targetPath: string,
-    toolboxContext: ReturnType<typeof readToolboxCommandContext>,
-    runId: string,
-  ): Promise<number | null> {
-    const result = await runSafeCommand(
-      sandbox,
-      withToolboxCommandContext(
-        { command: "wc", args: ["-l", targetPath], runId },
-        toolboxContext,
-        "filesystem.read_file_line_count",
-      ),
-      ["wc"],
-    );
-    if (result.exitCode !== 0) {
-      return null;
-    }
-    return parseLineCount(result.stdout);
+    // The trailer also detects an incomplete command response. NR includes
+    // an unterminated final record, unlike wc -l.
+    const trailer = /(?:^|\n)total=(\d+)\n?$/.exec(result.stdout);
+    if (!trailer) return invalidWindow();
+    const lines = trailer.index === 0 && !result.stdout.startsWith("\n")
+      ? [] : result.stdout.slice(0, trailer.index).split("\n");
+    return readWindow(payload, lines, Number(trailer[1]), { mimeType, totalBytes });
   }
 
   private async makeDirectory(
@@ -560,15 +505,7 @@ async function cloudFileOperation(
   const limit = input.limit ?? DEFAULT_READ_LIMIT;
   const lines = result.output.split("\n");
   if (lines.at(-1) === "") lines.pop();
-  const page = lines.slice(offset, offset + limit);
-  const more = offset + page.length < lines.length;
-  const formatted = formatReadFileOutput({
-    path, offset, limit, totalLines: lines.length, returnedLines: page.length, truncated: more,
-    nextOffset: more ? offset + page.length : null, content: page.map(line =>
-      line.length > MAX_READ_LINE_LENGTH ? line.slice(0, MAX_READ_LINE_LENGTH) + " [line truncated]" : line).join("\n"),
-  });
-  const capped = capReadOutput(formatted);
-  return { success: true, output: capped.output, truncated: more || capped.truncated };
+  return readWindow(input, lines.slice(offset, offset + limit), lines.length);
 }
 
 const BINARY_MIME_PREFIXES = [
@@ -615,8 +552,10 @@ function buildReadWindowArgs(
     "-v",
     `limit=${limit}`,
     "-v",
-    `max=${MAX_READ_LINE_LENGTH}`,
-    'NR >= start { line=$0; if (length(line) > max) line=substr(line, 1, max) " [line truncated]"; print line; count++; if (count >= limit) exit }',
+    `max=${MAX_READ_FILE_BYTES}`,
+    "-v",
+    `budget=${MAX_READ_OUTPUT_BYTES}`,
+    'NR >= start && count < limit && size < budget { if (length($0) > max) { if (!count) exit 3; count=limit; next } print; size+=length($0)+1; count++ } END { print "total=" NR }',
     targetPath,
   ];
 }
@@ -630,59 +569,64 @@ function capReadOutput(output: string): { output: string; truncated: boolean } {
   return { output: capped.value, truncated: capped.truncated };
 }
 
-function formatReadFileOutput(input: {
-  path: string;
-  content: string;
-  offset: number;
-  limit: number;
-  totalLines: number | null;
-  returnedLines: number;
-  truncated: boolean;
-  nextOffset: number | null;
-}): string {
+function invalidWindow(): PluginResult {
+  return { success: false, failure: { kind: "invalid_input" }, error: "Invalid or incomplete read window." };
+}
+
+function readWindow(
+  input: Extract<FileSystemPayload, { action: "read_file" }>,
+  lines: string[],
+  totalLines: number,
+  metadata: Record<string, unknown> = {},
+): PluginResult {
+  const { path, offset = 0, limit = DEFAULT_READ_LIMIT, byteColumn = 0 } = input;
+  if ((!lines.length && (byteColumn || offset < totalLines)) || /[\r\n]/.test(path)) return invalidWindow();
+  const rows: string[] = [];
+  let nextByteColumn = 0;
+  // Reserve space for the header and continuation before accepting rows.
+  let remaining = MAX_READ_OUTPUT_BYTES - utf8ByteLength(path) - 512;
+  for (const [index, raw] of lines.entries()) {
+    const column = index === 0 ? byteColumn : 0;
+    const line = raw.replace(/\r$/, "");
+    const bytes = new TextEncoder().encode(line);
+    if (column && (column >= bytes.length || (bytes[column]! & 0xc0) === 0x80)) return invalidWindow();
+    // Never expose the suffix of a credential via a caller-selected column.
+    // Inspect the whole source line before it loses its key or token prefix.
+    const fragmented = column > 0 || bytes.length > MAX_READ_LINE_BYTES;
+    const sensitive = fragmented && /authorization|cookie|password|secret|token|(?:api|access)[_-]?key|bearer|basic\s|gh[pousr]_|github_pat_|sk-|private key/i.test(line);
+    const text = sensitive ? "[REDACTED]" : new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes.subarray(column));
+    const part = truncateUtf8(text, MAX_READ_LINE_BYTES, "");
+    const row = `${offset + index + 1}: ${part.value}`;
+    remaining -= utf8ByteLength(row) + 1;
+    if (remaining < 0) break;
+    rows.push(row);
+    if (part.truncated) {
+      nextByteColumn = column + utf8ByteLength(part.value);
+      break;
+    }
+  }
+  if (lines.length && !rows.length) return invalidWindow();
+  const returnedLines = rows.length;
+  const end = offset + returnedLines - Number(nextByteColumn > 0);
+  const truncated = end < totalLines;
+  const nextOffset = truncated ? end : null;
   const header = [
-    `[read_file] path=${input.path}`,
-    `offset=${input.offset}`,
-    `limit=${input.limit}`,
-    `returnedLines=${input.returnedLines}`,
-    `totalLines=${input.totalLines ?? "unknown"}`,
-    `truncated=${input.truncated}`,
-    input.nextOffset === null ? null : `nextOffset=${input.nextOffset}`,
-  ]
-    .filter((field): field is string => Boolean(field))
-    .join(" ");
-  const body = prefixReadLines(input.content, input.offset);
-  const footer =
-    input.truncated && input.nextOffset !== null
-      ? `\n[read_file] Continue with {"path":"${input.path}","offset":${input.nextOffset},"limit":${input.limit}} or use grep/glob to narrow.`
-      : "";
-  return body ? `${header}\n${body}${footer}` : `${header}\n`;
-}
-
-function prefixReadLines(content: string, offset: number): string {
-  if (!content) {
-    return "";
-  }
-  const lines = content.endsWith("\n")
-    ? content.slice(0, -1).split(/\r?\n/)
-    : content.split(/\r?\n/);
-  return lines
-    .map((line, index) => `${offset + index + 1}: ${line}`)
-    .join("\n");
-}
-
-function countOutputLines(output: string): number {
-  if (output.length === 0) {
-    return 0;
-  }
-  return output.endsWith("\n")
-    ? output.split(/\r?\n/).length - 1
-    : output.split(/\r?\n/).length;
-}
-
-function parseLineCount(output: string): number | null {
-  const value = Number(output.trim().split(/\s+/)[0]);
-  return Number.isFinite(value) ? value : null;
+    `[read_file] path=${path} offset=${offset} limit=${limit}`,
+    `returnedLines=${returnedLines} totalLines=${totalLines} truncated=${truncated}`,
+    ...(truncated ? [`nextOffset=${end}`] : []),
+    ...(nextByteColumn ? [`nextByteColumn=${nextByteColumn}`] : []),
+  ].join(" ");
+  const narrowHint = truncated
+    ? `Continue read_file with offset=${end}${nextByteColumn ? ` byteColumn=${nextByteColumn}` : ""} limit=${limit}.`
+    : undefined;
+  const output = [header, ...rows, ...(narrowHint ? ["[read_file] " + narrowHint] : [])].join("\n");
+  const returnedBytes = utf8ByteLength(output);
+  if (returnedBytes > MAX_READ_OUTPUT_BYTES) return invalidWindow();
+  return {
+    success: true, output, truncated,
+    metadata: { ...metadata, path, offset, limit, totalLines, returnedLines, returnedBytes,
+      truncated, nextOffset, nextByteColumn, narrowHint },
+  };
 }
 
 // These direct GNU utilities expose errno through a trailing diagnostic.
