@@ -24,20 +24,14 @@ import {
   encodeCloudHarnessBridgeFrame,
 } from "./CloudHarnessBridgeLimits";
 
-interface LeaseRecord {
-  lease: unknown;
-  token: string;
-}
+import type { HarnessConnection } from "./CloudHarnessLeaseLookup";
+
 interface CloudHarnessServiceEnvironment {
   resolveHarnessSandbox?: (lease: { leaseId: string; sandboxId: string; generation: number }) => Promise<HarnessSandbox>;
   AGENT_RUNTIME: {
     idFromName(name: string): DurableObjectId;
     get(id: DurableObjectId): {
-      getHarnessExecutionSession(lease: {
-        leaseId: string;
-        sandboxId: string;
-        generation: number;
-      }): Promise<LeaseRecord | null>;
+      getHarnessExecutionSession(connection: HarnessConnection, bearer: string): Promise<unknown>;
     };
   };
 }
@@ -138,17 +132,12 @@ export function handleCloudHarnessBridge(
     const stub = env.AGENT_RUNTIME.get(
       env.AGENT_RUNTIME.idFromName(scope.sessionId),
     );
-    const record = await stub.getHarnessExecutionSession(capturedConnection.lease);
-    if (closed || connection !== capturedConnection || !record)
+    const value = await stub.getHarnessExecutionSession(capturedConnection, bearer);
+    if (closed || connection !== capturedConnection || !value)
       throw new Error("Harness checkout lease unavailable");
-    const lease = SessionCreateResponseSchema.shape.lease.parse(record.lease);
-    const a = new TextEncoder().encode(bearer),
-      b = new TextEncoder().encode(record.token);
-    let diff = a.length ^ b.length;
-    for (let i = 0; i < Math.max(a.length, b.length); i++)
-      diff |= (a[i] ?? 0) ^ (b[i] ?? 0);
+    const lease = SessionCreateResponseSchema.shape.lease.parse(value);
     if (
-      diff ||
+      lease.expiresAt <= Date.now() ||
       lease.leaseId !== capturedConnection.lease.leaseId ||
       lease.sandboxId !== capturedConnection.lease.sandboxId ||
       lease.generation !== capturedConnection.lease.generation ||
@@ -161,7 +150,7 @@ export function handleCloudHarnessBridge(
       throw new Error("Harness checkout ownership mismatch");
     // Cleanup remains lease/process scoped even after provider auth revocation.
     // Missing/replaced leases never create/borrow a replacement checkout.
-    return { record, lease, scope };
+    return { lease, scope };
   };
   const dispatch = async (operation: HarnessServiceRequest) => {
     const target = cloudHarnessRequestTarget(operation);
@@ -176,11 +165,9 @@ export function handleCloudHarnessBridge(
     }
     if (target.session.runAttemptId !== scope.runAttemptId)
       throw new Error("Harness cleanup scope mismatch");
-    const { record } = await verify();
     // The trusted Node host binds its cleanup-only grant to this existing
     // checkout bearer plus the exact external session/process generation. No
     // provider credential or new credential authority is introduced here.
-    const cleanupSecret = record.token;
     const { execution: port } = composeCloudHarnessRuntime(
       {
         assertActive: async () => assertCloudHarnessLaunchAvailable(),
@@ -199,7 +186,7 @@ export function handleCloudHarnessBridge(
         },
         cleanupBridgeCredential: async () => {
           await verify();
-          return cleanupSecret;
+          return bearer;
         },
       },
       65_000,
