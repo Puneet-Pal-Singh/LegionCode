@@ -50,6 +50,7 @@ import { reviewedHandoffsMigration } from "./0057-reviewed-handoffs.js";
 import { privatePostgresTablesMigration } from "./0058-private-postgres-tables.js";
 import { privateTriggerFunctionsMigration } from "./0059-private-trigger-functions.js";
 import { privateObjectDefaultsMigration } from "./0060-private-object-defaults.js";
+import { sessionWritersMigration } from "./0061-session-writers.js";
 import { sidebarPreferencesMigration } from "./0056-sidebar-preferences.js";
 import { hostedReviewedPublicationsMigration } from "./0055-hosted-reviewed-publications.js";
 import { workspaceConfigurationVersionMigration } from "./0041-workspace-configuration-version.js";
@@ -154,4 +155,5 @@ export const persistenceMigrations = [
   privatePostgresTablesMigration,
   privateTriggerFunctionsMigration,
   privateObjectDefaultsMigration,
+  sessionWritersMigration,
 ] as const;

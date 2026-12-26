@@ -1,10 +1,11 @@
+import { assertWriterRetry, MAX_SESSION_WRITERS, SessionWriterConflictError, validateWriter } from "./sessionWriter.js";
 import {
   lockOwnedArchivedSession,
   prepareOwnedSessionUnarchive,
 } from "./sessionArchive.js";
 import type { ChatTitleSource, JsonValue } from "@repo/shared-types";
 import { z } from "zod";
-import { ActivityContextSchema, TurnIdSchema } from "@repo/platform-protocol";
+import { ActivityContextSchema, HostedWriterSchema, TurnIdSchema } from "@repo/platform-protocol";
 
 import type { SqlClient, SqlRow, SqlValue } from "../sql.js";
 import type {
@@ -53,6 +54,7 @@ interface TranscriptRow extends SqlRow {
   session_workspace_id?: string | null;
   session_thread_id?: string | null;
   session_task_id?: string;
+  writer?: unknown;
   session_title?: string;
   title_source?: string;
   title_version?: number | string;
@@ -1041,6 +1043,40 @@ async function ensureSessionWithClient(
   input: EnsureTranscriptSessionInput,
   now: Date,
 ): Promise<SessionRecord> {
+  const writer = input.writer === undefined ? undefined : validateWriter(input);
+  if (writer) {
+    // Serialize sibling creation before reading the count in a new statement.
+    const parent = await client.query(`
+      SELECT s.id FROM sessions s
+      JOIN tasks t ON t.id = s.task_id AND t.user_id = s.user_id AND t.workspace_id = s.workspace_id
+      JOIN workspaces w ON w.id = s.workspace_id AND w.user_id = s.user_id
+      JOIN repos r ON r.id = w.repo_id
+      WHERE s.id = $1 AND s.user_id = $2 AND s.workspace_id = $3
+        AND s.repository = $4 AND lower(r.full_name) = lower($4)
+        AND s.archived_at IS NULL AND t.archived_at IS NULL AND t.status = 'active'
+        AND w.status = 'active'
+        AND NOT EXISTS (SELECT FROM session_writers WHERE session_id = s.id)
+      FOR UPDATE OF s, t FOR SHARE OF w, r`,
+      [writer.parentSessionId, input.userId, input.workspaceId!, input.repository!]);
+    if (!parent.rows.length) throw new SessionWriterConflictError();
+    const existing = await client.query<TranscriptRow>(`
+      SELECT ${SESSION_COLUMNS} FROM sessions
+      WHERE id = $1 AND user_id = $2
+        AND EXISTS (SELECT FROM tasks t WHERE t.id = sessions.task_id
+          AND t.user_id = $2 AND t.workspace_id = sessions.workspace_id
+          AND t.archived_at IS NULL AND t.status = 'active')
+      FOR UPDATE`, [input.sessionId, input.userId]);
+    if (existing.rows[0]) {
+      const saved = mapSessionRow(existing.rows[0]);
+      assertWriterRetry(input, writer, saved);
+      return saved;
+    }
+    const count = await client.query<{ total: number }>(
+      "SELECT count(*)::int AS total FROM session_writers WHERE parent_session_id = $1",
+      [writer.parentSessionId],
+    );
+    if (count.rows[0]!.total >= MAX_SESSION_WRITERS) throw new SessionWriterConflictError();
+  }
   const task = await upsertTask(client, input, now);
   const workspaceProvided = input.workspaceId !== undefined;
   const threadIdProvided = input.threadId !== undefined;
@@ -1066,9 +1102,17 @@ async function ensureSessionWithClient(
     taskIdProvided,
     repositoryProvided,
     activeRunIdProvided,
+    !!writer,
   ]);
 
-  return mapSessionRow(readReturnedRow(result.rows[0], "sessions"));
+  if (!result.rows[0]) throw new SessionWriterConflictError();
+  const session = mapSessionRow(result.rows[0]);
+  if (!writer) return session;
+  await client.query(`
+    INSERT INTO session_writers (session_id, parent_session_id, target, label)
+    VALUES ($1, $2, $3::jsonb, $4)`,
+    [session.id, writer.parentSessionId, JSON.stringify(writer.target), writer.label]);
+  return { ...session, writer };
 }
 
 async function upsertTask(
@@ -1086,7 +1130,9 @@ async function upsertTask(
     now,
     workspaceProvided,
     titleProvided,
+    input.writer !== undefined,
   ]);
+  if (!result.rows[0]) throw new SessionWriterConflictError();
 
   return mapTaskRow(readReturnedRow(result.rows[0], "tasks"));
 }
@@ -1294,6 +1340,7 @@ function mapSessionRow(row: TranscriptRow): SessionRecord {
     workspaceId: row.session_workspace_id ?? null,
     threadId: row.session_thread_id ?? null,
     taskId: requireString(row.session_task_id, "session_task_id"),
+    ...(row.writer != null ? { writer: HostedWriterSchema.parse(row.writer) } : {}),
     title: requireString(row.session_title, "session_title"),
     titleSource: mapChatTitleSource(
       requireString(row.title_source, "title_source"),
@@ -1538,7 +1585,14 @@ const JOINED_TASK_COLUMNS = `
   tasks.archived_at AS task_archived_at
 `;
 
+function writerColumn(session: "sessions" | "s"): string {
+  return `(SELECT jsonb_build_object('parentSessionId', link.parent_session_id,
+    'target', link.target, 'label', link.label)
+    FROM session_writers link WHERE link.session_id = ${session}.id) AS writer`;
+}
+
 const SESSION_COLUMNS = `
+  ${writerColumn("sessions")},
   id AS session_id,
   user_id AS session_user_id,
   workspace_id AS session_workspace_id,
@@ -1589,7 +1643,13 @@ const UPSERT_TASK_SQL = `
       ELSE tasks.title
     END,
     updated_at = EXCLUDED.updated_at
-  WHERE tasks.user_id = EXCLUDED.user_id
+  WHERE tasks.user_id = EXCLUDED.user_id AND NOT $8::boolean
+    AND (NOT $6 OR tasks.workspace_id IS NOT DISTINCT FROM EXCLUDED.workspace_id
+      OR NOT EXISTS (
+        SELECT FROM sessions s JOIN session_writers link
+          ON link.session_id = s.id OR link.parent_session_id = s.id
+        WHERE s.task_id = tasks.id
+      ))
   RETURNING ${TASK_COLUMNS}
 `;
 
@@ -1636,7 +1696,15 @@ const UPSERT_SESSION_SQL = `
     mode = EXCLUDED.mode,
     status = EXCLUDED.status,
     updated_at = EXCLUDED.updated_at
-  WHERE sessions.user_id = EXCLUDED.user_id
+  WHERE sessions.user_id = EXCLUDED.user_id AND NOT $18::boolean
+    AND (
+      ((NOT $13 OR sessions.workspace_id IS NOT DISTINCT FROM EXCLUDED.workspace_id)
+        AND (NOT $14 OR sessions.thread_id IS NULL OR sessions.thread_id = EXCLUDED.thread_id)
+        AND (NOT $15 OR sessions.task_id = EXCLUDED.task_id)
+        AND (NOT $16 OR sessions.repository IS NOT DISTINCT FROM EXCLUDED.repository))
+      OR NOT EXISTS (SELECT FROM session_writers link
+        WHERE link.session_id = sessions.id OR link.parent_session_id = sessions.id)
+    )
   RETURNING ${SESSION_COLUMNS}
 `;
 
@@ -1897,6 +1965,7 @@ const listSessionsSql = (byId: boolean) => `
     s.user_id AS session_user_id,
     s.workspace_id AS session_workspace_id,
     s.thread_id AS session_thread_id,
+    ${writerColumn("s")},
     s.task_id AS session_task_id,
     s.title AS session_title,
     s.title_source,
@@ -1984,6 +2053,7 @@ const listArchivedSessionsSql = (byId: boolean) => `
     s.user_id AS session_user_id,
     s.workspace_id AS session_workspace_id,
     s.thread_id AS session_thread_id,
+    ${writerColumn("s")},
     s.task_id AS session_task_id,
     s.title AS session_title,
     s.title_source,

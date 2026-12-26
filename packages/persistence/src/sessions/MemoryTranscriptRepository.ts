@@ -1,3 +1,4 @@
+import { assertWriterRetry, MAX_SESSION_WRITERS, SessionWriterConflictError, validateWriter } from "./sessionWriter.js";
 import { effectiveSessionArchive } from "./sessionArchive.js";
 import type {
   AppendExistingTranscriptMessageInput,
@@ -48,11 +49,48 @@ export class MemoryTranscriptRepository implements TranscriptRepository {
     input: EnsureTranscriptSessionInput,
   ): Promise<SessionRecord> {
     const now = this.clock.now().toISOString();
-    const task = this.upsertTask(input, now);
     const existing = this.sessions.get(input.sessionId);
+    const taskId = input.taskId ?? existing?.taskId ?? input.sessionId;
+    const priorTask = this.tasks.get(taskId);
+    if ((existing && existing.userId !== input.userId) ||
+        (priorTask && priorTask.userId !== input.userId)) {
+      throw new SessionWriterConflictError();
+    }
+    const writer = input.writer === undefined ? existing?.writer : validateWriter(input);
+    if (writer && input.writer !== undefined) {
+      const parent = this.readUserSession(input.userId, writer.parentSessionId);
+      const parentTask = parent && this.tasks.get(parent.taskId);
+      if (!parent || parent.writer || parent.archivedAt || !parentTask ||
+          parentTask.userId !== input.userId || parentTask.archivedAt || parentTask.status !== "active" ||
+          parentTask.workspaceId !== input.workspaceId || parent.workspaceId !== input.workspaceId ||
+          parent.repository !== input.repository) throw new SessionWriterConflictError();
+      if (existing) {
+        assertWriterRetry(input, writer, existing);
+        if (!priorTask || priorTask.archivedAt || priorTask.status !== "active" ||
+            priorTask.workspaceId !== input.workspaceId) throw new SessionWriterConflictError();
+        return existing;
+      }
+      if (priorTask || this.writerCount(parent.id) >= MAX_SESSION_WRITERS) {
+        throw new SessionWriterConflictError();
+      }
+    }
+    if (priorTask && input.workspaceId !== undefined && input.workspaceId !== priorTask.workspaceId &&
+        Array.from(this.sessions.values()).some(session =>
+          session.taskId === taskId && (session.writer || this.writerCount(session.id)))) {
+      throw new SessionWriterConflictError();
+    }
+    if (existing && (existing.writer || this.writerCount(existing.id)) &&
+        (taskId !== existing.taskId ||
+         (input.threadId !== undefined && existing.threadId !== null && input.threadId !== existing.threadId) ||
+         (input.workspaceId !== undefined && input.workspaceId !== existing.workspaceId) ||
+         (input.repository !== undefined && input.repository !== existing.repository))) {
+      throw new SessionWriterConflictError();
+    }
+    const task = this.upsertTask({ ...input, taskId }, now);
     const titleSource =
       existing?.titleSource ?? input.titleSource ?? "preview";
     const session = {
+      ...(writer ? { writer } : {}),
       id: input.sessionId,
       userId: input.userId,
       workspaceId: readNullableInput(
@@ -197,6 +235,12 @@ export class MemoryTranscriptRepository implements TranscriptRepository {
     }
 
     this.sessions.delete(sessionId);
+    for (const child of this.sessions.values()) {
+      if (child.writer?.parentSessionId === sessionId) {
+        const { writer, ...detached } = child;
+        this.sessions.set(child.id, detached);
+      }
+    }
     this.messagesBySessionId.delete(sessionId);
     this.messageIdByDedupeKeyBySessionId.delete(sessionId);
     this.sequenceBySessionId.delete(sessionId);
@@ -391,6 +435,14 @@ export class MemoryTranscriptRepository implements TranscriptRepository {
     );
     replaceMap(this.sequenceBySessionId, snapshot.sequenceBySessionId);
     this.idCounter = snapshot.idCounter;
+  }
+
+  private writerCount(parentId: string): number {
+    let count = 0;
+    for (const session of this.sessions.values()) {
+      if (session.writer?.parentSessionId === parentId) count++;
+    }
+    return count;
   }
 
   private upsertTask(

@@ -1,7 +1,7 @@
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
 import { ReviewedHandoffResponse, SidebarPreferencesSchema } from "@legioncode/app-server/protocol";
 import { withSharedPersistenceClient } from "../../services/sessions/TranscriptPersistenceFactory";
-import { PostgresReviewedHandoffs, PostgresSidebarPreferences, SessionReadReceiptError, type SessionRecord } from "@repo/persistence";
+import { PostgresReviewedHandoffs, PostgresSidebarPreferences, SessionReadReceiptError, SessionWriterConflictError, type SessionRecord } from "@repo/persistence";
 import type { HostedSessionWorkspaceContextRequest } from "@repo/platform-protocol";
 import type { Env } from "../../types/ai";
 import { withTranscriptRepository } from "../../services/sessions/TranscriptPersistenceFactory";
@@ -109,7 +109,10 @@ export function composeHostedSessionMetadata(
     create: (params) => unavailableOnFailure(async () => {
       if (params.workspaceId !== undefined) {
         const authorized = await withWorkspaceRepository(env, async (repository) =>
-          (await repository.listWorkspaces(userId, params.workspaceId)).some(({ workspace }) => workspace.id === params.workspaceId && workspace.status === "active"),
+          (await repository.listWorkspaces(userId, params.workspaceId)).some(({ workspace, repository: project }) =>
+            workspace.id === params.workspaceId && workspace.userId === userId && workspace.status === "active" &&
+            (!params.writer || project.fullName.toLowerCase() === params.repository?.toLowerCase()),
+          ),
         );
         if (!authorized) throw new AppServerOperationError(404, "not_found", "Workspace not found");
       }
@@ -250,6 +253,9 @@ async function unavailableOnFailure<T>(operation: () => Promise<T>): Promise<T> 
   try { return await operation(); }
   catch (error) {
     if (error instanceof AppServerOperationError) throw error;
+    if (error instanceof SessionWriterConflictError) {
+      throw new AppServerOperationError(409, "conflict", error.message);
+    }
     throw new AppServerOperationError(503, "server_unavailable", "Session metadata is unavailable");
   }
 }
