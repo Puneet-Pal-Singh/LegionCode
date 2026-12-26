@@ -105,7 +105,13 @@ export default function LeftSidebar({
                       {t.agent}
                       <span className="mx-0.5 text-zinc-600">·</span>
                       <Icon size={12} className={color} />
-                      {status}
+                      <span
+                        className={
+                          status === "Needs approval" ? "text-amber-300" : ""
+                        }
+                      >
+                        {status}
+                      </span>
                     </span>
                   </span>
                   {t.location === "Cloud" && (

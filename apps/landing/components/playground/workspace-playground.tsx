@@ -9,7 +9,9 @@ import ReviewPanel, { type Panel } from "./review-panel";
 import { tasks, type RunStatus } from "./mock-tasks";
 
 export default function WorkspacePlayground() {
-  const [history, setHistory] = useState([0]);
+  const [history, setHistory] = useState([
+    tasks.findIndex((t) => t.preview === "incidents"),
+  ]);
   const [position, setPosition] = useState(0);
   const active = history[position];
   const [panel, setPanel] = useState<Panel>("Browser");
@@ -18,35 +20,48 @@ export default function WorkspacePlayground() {
   const [left, setLeft] = useState(true);
   const [right, setRight] = useState(true);
   const [mobile, setMobile] = useState("Chat");
-  const [statuses, setStatuses] = useState(() =>
-    tasks.map((t) => t.initialStatus),
+  const workspace = useRef<HTMLElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [runs, setRuns] = useState(() =>
+    tasks.map((t) => ({
+      status: t.initialStatus,
+      step: t.initialStatus === "Ready for review" ? t.output.length - 1 : 0,
+    })),
   );
+  const statuses = runs.map((run) => run.status);
   const status = statuses[active];
   const task = tasks[active];
-  // Once opened, the sample checks finish even if another chat is selected.
-  const timers = useRef(new Map<number, number>());
   useEffect(() => {
-    const running = timers.current;
-    return () => {
-      running.forEach((id) => window.clearTimeout(id));
-      running.clear();
-    };
-  }, []);
-  useEffect(() => {
-    if (status !== "Running" || timers.current.has(active)) return;
-    timers.current.set(
-      active,
-      window.setTimeout(() => {
-        timers.current.delete(active);
-        setStatuses((current) =>
-          current.map((s, i) => (i === active ? "Ready for review" : s)),
-        );
-      }, 4200),
+    const observer = new IntersectionObserver(
+      ([entry]) => setVisible(entry.intersectionRatio >= 0.3),
+      { threshold: 0.3 },
     );
-  }, [active, status]);
+    if (workspace.current) observer.observe(workspace.current);
+    return () => observer.disconnect();
+  }, []);
+
+  // Advance all running chats together, pausing while the demo is offscreen.
+  const running = statuses.includes("Running");
+  useEffect(() => {
+    if (!visible || !running) return;
+    const timer = window.setInterval(() => {
+      setRuns((current) =>
+        current.map((run, i) => {
+          if (run.status !== "Running") return run;
+          if (run.step + 1 === tasks[i].output.length) {
+            return { ...run, status: "Ready for review" };
+          }
+          return { ...run, step: run.step + 1 };
+        }),
+      );
+    }, 2200);
+    return () => window.clearInterval(timer);
+  }, [visible, running]);
 
   function updateStatus(next: RunStatus) {
-    setStatuses((current) => current.map((s, i) => (i === active ? next : s)));
+    setRuns((current) =>
+      current.map((run, i) => (i === active ? { status: next, step: 0 } : run)),
+    );
   }
   function select(index: number) {
     if (index !== active) {
@@ -77,6 +92,7 @@ export default function WorkspacePlayground() {
   }
   return (
     <section
+      ref={workspace}
       id="workspace"
       aria-label="Interactive LegionCode Desktop demo"
       className="mx-auto max-w-[1760px] scroll-mt-20 px-3 sm:px-8 xl:px-12 2xl:px-16"
@@ -92,6 +108,11 @@ export default function WorkspacePlayground() {
               className="rounded-md px-4 py-1.5 text-zinc-400 aria-pressed:bg-white/10 aria-pressed:text-white disabled:opacity-40"
             >
               {name}
+              {name === "Projects" && statuses.includes("Needs approval") && (
+                <span className="ml-1 inline-block size-1.5 rounded-full bg-amber-300">
+                  <span className="sr-only">Approval pending</span>
+                </span>
+              )}
             </button>
           ))}
         </div>
@@ -119,6 +140,7 @@ export default function WorkspacePlayground() {
                 key={active}
                 task={task}
                 status={status}
+                step={runs[active].step}
                 updateStatus={updateStatus}
                 open={open}
                 select={select}
@@ -148,6 +170,7 @@ export default function WorkspacePlayground() {
                 key={active}
                 task={task}
                 status={status}
+                step={runs[active].step}
                 panel={panel}
                 selected={file}
                 collapsed={collapsed}

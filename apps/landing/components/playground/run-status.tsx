@@ -19,10 +19,12 @@ export const statusStyles = {
 export function RunStatusPanel({
   task,
   status,
+  step,
   updateStatus,
 }: {
   task: DemoTask;
   status: RunStatus;
+  step: number;
   updateStatus: (status: RunStatus) => void;
 }) {
   if (status === "Ready for review") return null;
@@ -72,7 +74,7 @@ export function RunStatusPanel({
           Review command again
         </button>
       ) : (
-        <p className="text-zinc-400">{task.output[0]}</p>
+        <p className="text-zinc-400">{task.output[step]}</p>
       )}
     </div>
   );

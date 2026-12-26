@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { DemoTask, RunStatus } from "./mock-tasks";
+import IncidentPreview from "./incident-preview";
 import TrafficPreview from "./traffic-preview";
 
 const tabs = { Browser: Globe, Changes: FileDiff, Terminal };
@@ -42,6 +43,7 @@ function Source({ line }: { line: string }) {
 export default function ReviewPanel({
   task,
   status,
+  step,
   panel,
   open,
   selected,
@@ -50,6 +52,7 @@ export default function ReviewPanel({
 }: {
   task: DemoTask;
   status: RunStatus;
+  step: number;
   panel: Panel;
   open: (tab: Panel) => void;
   selected: string;
@@ -83,30 +86,35 @@ export default function ReviewPanel({
           );
         })}
       </div>
-      {panel === "Browser" && <TrafficPreview />}
+      {panel === "Browser" &&
+        (task.preview === "incidents" ? (
+          <IncidentPreview step={step} />
+        ) : (
+          <TrafficPreview />
+        ))}
       {panel === "Terminal" && (
         <div className="overflow-auto p-5 font-mono text-xs leading-6">
           <p className="text-zinc-400">
             {task.project} / {task.branch}
           </p>
-          {status === "Ready for review" ? (
+          {status === "Ready for review" || status === "Running" ? (
             <>
               <p>
                 <span className="text-emerald-400">❯ </span>
                 {task.command}
               </p>
               <pre className="my-4 whitespace-pre-wrap text-zinc-300">
-                {task.output.join("\n")}
+                {task.output.slice(0, step + 1).join("\n")}
               </pre>
-              <p className="text-zinc-400">Process exited with code 0</p>
+              {status === "Ready for review" && (
+                <p className="text-zinc-400">Process exited with code 0</p>
+              )}
             </>
           ) : (
             <p>
-              {status === "Running"
-                ? "$ " + task.command + " …"
-                : status === "Stopped"
-                  ? "Command declined."
-                  : "Waiting for approval."}
+              {status === "Stopped"
+                ? "Command declined."
+                : "Waiting for approval."}
             </p>
           )}
         </div>

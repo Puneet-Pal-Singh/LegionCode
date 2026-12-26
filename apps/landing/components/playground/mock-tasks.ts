@@ -7,7 +7,7 @@ export type RunStatus =
   | "Stopped";
 
 export interface DemoTask {
-  preview?: boolean;
+  preview?: "traffic" | "incidents";
   agent: "Codex" | "Claude Code" | "LegionCode" | "Antigravity";
   initialStatus: RunStatus;
   project: string;
@@ -24,7 +24,7 @@ export interface DemoTask {
 
 export const tasks: DemoTask[] = [
   {
-    preview: true,
+    preview: "traffic",
     project: "atlas",
     title: "Regional traffic explorer",
     agent: "Codex",
@@ -85,6 +85,7 @@ export const tasks: DemoTask[] = [
   {
     project: "atlas",
     title: "Live incident timeline",
+    preview: "incidents",
     agent: "LegionCode",
     initialStatus: "Running",
     time: "26m 15s",
@@ -96,6 +97,7 @@ export const tasks: DemoTask[] = [
       "The timeline now streams events and resumes from the last ID the browser received. I took one session offline during a replay, then reconnected it. Both sessions ended with the same 412 events in order, with no duplicates.",
     command: "pnpm incidents:replay --disconnect-at 180",
     output: [
+      "Opening the incident stream…",
       "Reader paused at event 180",
       "Resumed from event 181",
       "412 events delivered, 0 missing, 0 duplicates",

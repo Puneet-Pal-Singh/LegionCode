@@ -15,6 +15,7 @@ import { Counts, type Panel } from "./review-panel";
 interface Props {
   task: DemoTask;
   status: RunStatus;
+  step: number;
   updateStatus: (next: RunStatus) => void;
   select: (index: number) => void;
   open: (tab: Panel, file?: string) => void;
@@ -25,6 +26,7 @@ interface Props {
 export default function AgentChatPanel({
   task,
   status,
+  step,
   updateStatus,
   select,
   open,
@@ -70,6 +72,7 @@ export default function AgentChatPanel({
         <RunStatusPanel
           task={task}
           status={status}
+          step={step}
           updateStatus={updateStatus}
         />
         {status === "Ready for review" && (
