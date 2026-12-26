@@ -68,6 +68,15 @@ function denyDispatch(entry: Entry) {
   }
 }
 
+function reviewSource(env: Env, address: Address, entry: Entry) {
+  const { sourceTurnId: turnId, prompt } = entry.run;
+  if (!turnId || !entry.sourceAttempt) return Promise.resolve({
+    status: "unavailable" as const, error: "Missing original turn identity.",
+  });
+  return readTeamReviewSource(env, address.userId, address.scope,
+    { turnId, ...entry.sourceAttempt }, { prompt, context: entry.context });
+}
+
 // Return the next wake delay, or null once this admission has settled.
 export async function advanceTeam(env: Env, address: Address, jobId: string): Promise<number | null> {
   const signal = AbortSignal.timeout(660_000);
@@ -86,11 +95,7 @@ export async function advanceTeam(env: Env, address: Address, jobId: string): Pr
   if (!entry) return null;
   if (entry.lease) return Math.max(1000, entry.lease.expires - Date.now());
   if (entry.run.sourceStatus === "waiting") {
-    const { sourceTurnId: turnId, prompt } = entry.run;
-    const source = turnId && entry.sourceAttempt
-      ? await readTeamReviewSource(env, address.userId, address.scope,
-        { turnId, ...entry.sourceAttempt }, { prompt, context: entry.context })
-      : { status: "unavailable" as const, error: "Missing original turn identity." };
+    const source = await reviewSource(env, address, entry);
     if (source.status === "waiting") return 5000;
     await store.update(items => {
       const current = items.find(item => item.job?.id === jobId);
@@ -107,9 +112,20 @@ export async function advanceTeam(env: Env, address: Address, jobId: string): Pr
   const owner = crypto.randomUUID();
   const claimed = await store.claim(jobId, owner);
   if (claimed) {
-    const reauthorize = async () => {
-      if (await authorizeWake(env, address, signal)) return true;
-      await store.owned(owner, denyDispatch);
+    // Recheck after model lookup, including on retry and synthesis. Share
+    // only concurrent reads of the same evidence, never a previous verdict.
+    let verifying: ReturnType<typeof reviewSource> | undefined;
+    const reauthorize = async (operation: "models" | "generate") => {
+      if (!await authorizeWake(env, address, signal)) {
+        await store.owned(owner, denyDispatch);
+        return false;
+      }
+      if (operation !== "generate" || !claimed.run.sourceTurnId) return true;
+      verifying ??= reviewSource(env, address, claimed).finally(() => { verifying = undefined; });
+      const source = await verifying;
+      if (source.status === "ready" && source.context === claimed.preparedContext) return true;
+      await store.owned(owner, current => unavailable(current,
+        "The saved turn changed or could not be verified again. Start a new review."));
       return false;
     };
     await executeTeamPhase(claimed, store, owner, plane, context, reauthorize);
