@@ -465,3 +465,16 @@ export { loadCompletePickerInventory, loadManageProviderModelInventory, shouldLo
 export {
   createHookDefinitionsClient, HookDefinitionsClientError, type HookDefinitionsClient,
 } from "./platform/hook-definitions.js";
+export {
+  projectHarnessUsage,
+  projectHarnessAccountUsage,
+  projectHarnessAttemptElapsedMs,
+  type HarnessUsageScope,
+  type HarnessUsageSample,
+} from "./harness/usage-projection.js";
+
+export {
+  HarnessUsageObservationSchema, type HarnessUsageObservation,
+  HarnessProviderLimitNotificationSchema, type HarnessProviderLimitNotification,
+  type HarnessActivityMeasurement, type HarnessAccountQuota, type HarnessBillingRoute,
+} from "@repo/platform-protocol";
