@@ -3,6 +3,8 @@ import { ArtifactMetadataSchema, JsonRecordSchema, LeaseIdSchema, TurnWorkspaceS
   type EventId, type HarnessSelection, type LeaseId, type LifecycleEvent, type TurnId } from "@repo/platform-protocol";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
 import type { LocalPersistence } from "@repo/event-store/local";
+import { localAdmissions } from "./LocalHarnessRestart.js";
+import { readLocalTurnArtifactPublication } from "../local-turn-artifact-publication.js";
 import type { LocalWorkspaceService } from "../local-workspace.js";
 
 /** The exclusive SQLite writer admits local work. Its canonical admission is the
@@ -22,12 +24,9 @@ export class LocalWorkspaceLease {
       await this.workspace.requireExecutionGrant(candidate.run.workspaceId);
       const priorRequest = await this.persistence.turnAdmissions.findByRequest(candidate.run.threadId, candidate.clientRequestId);
       if (priorRequest) return this.persistence.turnAdmissions.admit(candidate);
-      const events = await this.persistence.events.listAll();
-      const turns = events.filter((event) => event.type === "turn.started" && event.workspaceId === candidate.run.workspaceId);
-      for (const event of turns) {
-        if (event.type !== "turn.started" || event.payload.turn.id === candidate.turn.id) continue;
-        const prior = await this.persistence.turnAdmissions.getByTurn(event.payload.turn.id);
-        if (prior && prior.run.executionCapability !== "conversation") {
+      for await (const prior of localAdmissions(this.persistence)) {
+        if (prior.run.workspaceId !== candidate.run.workspaceId || prior.turn.id === candidate.turn.id) continue;
+        if (prior.run.executionCapability !== "conversation") {
           // A retirement commit may have succeeded with an unknown return value.
           // Do not bypass the retained runtime owner merely because replay now
           // shows a cleared attachment. That owner still requires reconciliation.
@@ -53,6 +52,25 @@ export class LocalWorkspaceLease {
     }
   }
   async assertSettled(admission: TurnAdmission): Promise<void> {
+    // Native receipts use their own artifact store. A terminal event alone
+    // does not establish closure of the original root or writer.
+    if (admission.run.harnessSelection?.selection == null) {
+      if (admission.run.executionCapability === "folder_read_only") {
+        if (!await this.persistence.turnAdmissions.hasFolderClosure(admission.turn.id))
+          throw new Error("Local folder execution still requires closure");
+        return;
+      }
+      const { userId, workspaceId, threadId, id: runId } = admission.run;
+      const store = this.persistence.turnArtifacts.forAttempt({
+        userId, workspaceId, threadId, runId, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
+      });
+      const saved = await store.getNativeResourceSettlement();
+      const { terminal } = await readLocalTurnArtifactPublication(this.persistence.lifecycleEvents, admission);
+      if (!saved || !terminal || saved.terminal.eventId !== terminal.eventId ||
+          saved.terminal.sequence !== terminal.sequence || saved.terminal.status !== terminal.payload.outcome.status)
+        throw new Error("Local Native execution still requires resource settlement");
+      return;
+    }
     await this.assertArtifactsCommitted(admission);
     const binding = await this.persistence.harnessBindings.read({ userId: admission.run.userId,
       turnId: admission.turn.id, runAttemptId: admission.runAttemptId });

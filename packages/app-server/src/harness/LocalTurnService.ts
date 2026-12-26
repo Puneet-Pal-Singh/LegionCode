@@ -121,7 +121,7 @@ export class LocalTurnService {
     }, async (saved) => {
       if (captured && (captured.environmentId !== this.options.persistence.environmentId ||
           captured.selectionRevision !== saved.revision || JSON.stringify(captured.selection) !== JSON.stringify(saved.selection))) {
-        throw new AppServerOperationError(409, "invalid_request", "Local harness selection changed before admission");
+        throw new AppServerOperationError(409, "conflict", "Local harness selection changed before admission", "local_harness_selection_changed", false);
       }
       if (!saved.selection) throw new AppServerOperationError(503, "server_unavailable", "Select a configured local harness before starting a delegated turn");
       const grant = await this.options.workspace.requireExecutionGrant(thread.workspaceId);
@@ -271,7 +271,7 @@ export class LocalTurnService {
         if (history.events.length === 0) {
           const lifecycle = new RuntimeLifecycleCoordinator({ threadId: execution.admission.run.threadId,
             workspaceId: execution.admission.run.workspaceId, turnId: execution.admission.turn.id,
-            runAttemptId: execution.admission.runAttemptId, producerId: "local-app-server-runtime",
+            runAttemptId: execution.admission.runAttemptId, producerId: execution.admission.run.workerId,
             executionCapability: execution.admission.run.executionCapability,
             sink: this.options.persistence.lifecycleEvents, clock: { now: () => new Date().toISOString() } });
           await lifecycle.start();
@@ -307,10 +307,10 @@ export class LocalTurnService {
         status: "queued", harnessSelection: intent, mode: binding.mode, providerId: binding.providerId, modelId: next.modelId,
         workerId: binding.workerId, permissionProfileId: binding.permissionProfileId, executionCapability: "repository",
         startedAt: null, completedAt: null, createdAt: now, updatedAt: now, lastEventSequence: 1 }),
-      turn: TurnSchema.parse({ id: turnId, threadId: thread.id, runId, parentTurnId: null, status: "queued",
+      turn: TurnSchema.parse({ id: turnId, threadId: thread.id, runId, parentTurnId: thread.lastTerminalTurnId, status: "queued",
         startedAt: null, completedAt: null, createdAt: now, updatedAt: now, lastEventSequence: 1 }),
       userMessage: ThreadItemSchema.parse({ id: ItemIdSchema.parse(`itm_${randomUUID().replaceAll("-", "")}`),
-        threadId: thread.id, runId, turnId, parentItemId: null, branchId: null, role: "user", type: "user_message",
+        threadId: thread.id, runId, turnId, parentItemId: thread.activeLeafItemId, branchId: null, role: "user", type: "user_message",
         status: "completed", createdAt: now, completedAt: now, eventSequence: 1, content: { text: params.prompt, harnessSelection: intent } }),
     });
   }
