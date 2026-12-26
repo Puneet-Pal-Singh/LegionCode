@@ -44,6 +44,7 @@ function failedToolResult(
 }
 
 export class ToolExecutionCoordinator {
+  private readonly childSignals = new Map<string, AbortSignal>();
   constructor(
     private readonly worker: WorkerProtocolPort,
     private readonly authorization: ToolAuthorizationPort,
@@ -143,13 +144,25 @@ export class ToolExecutionCoordinator {
     itemId: ItemId,
     toolCall: ToolCallItemContent,
     signal?: AbortSignal,
+    childSignal?: AbortSignal,
   ): Promise<ToolResult> {
     const authorization = await this.authorization.authorize({
       run,
       itemId,
       toolCall,
     });
-    return this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
+    if (childSignal) {
+      if (authorization.status !== "rejected" && (authorization.toolCall.toolName !== "edit_file" ||
+          authorization.toolCall.toolCallId !== toolCall.toolCallId || authorization.toolCall.input.path !== toolCall.input.path)) {
+        throw new RuntimeKernelError("tool_policy_denied", "Worker edit scope changed during authorization");
+      }
+      this.childSignals.set(toolCall.toolCallId, childSignal);
+    }
+    try {
+      return await this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
+    } finally {
+      if (childSignal) this.childSignals.delete(toolCall.toolCallId);
+    }
   }
 
   private async executeDecision(
@@ -410,6 +423,12 @@ export class ToolExecutionCoordinator {
     signal?: AbortSignal,
   ): Promise<WorkerToolResult> {
     if (signal?.aborted) throw new RuntimeKernelError("turn_cancelled", "Turn stopped before worker dispatch");
+    // A child stop cancels queued edits, including those awaiting approval.
+    // Once dispatched, the parent owns the atomic write and its receipt.
+    if (this.childSignals.get(toolCall.toolCallId)?.aborted) {
+      return { kind: "failed", disposition: "recoverable",
+        failure: toPublicProtocolError({ code: "command_cancelled", retryable: false }) };
+    }
     // A steer can arrive during approval. Pair each outstanding call with
     // a settled result, including worker retries, before asking the model again.
     if (this.lifecycle.hasPendingThreadInputs()) {

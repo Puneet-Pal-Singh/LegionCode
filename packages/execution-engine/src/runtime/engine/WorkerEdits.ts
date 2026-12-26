@@ -15,6 +15,8 @@ export const requestEdit = {
 
 export type WorkerEditor = {
   paths: readonly string[];
+  read: (path: string) => void;
+  reset: () => void;
   submit: (args: unknown, signal: AbortSignal) => Promise<string>;
 };
 
@@ -64,12 +66,16 @@ export class WorkerEdits {
     if (!this.accepts([args], true)) throw new Error("Worker requires exclusive file ownership");
     const paths = LocalSubagentAssignmentSchema.shape.owned_paths.parse(args.owned_paths)!;
     for (const path of paths) this.owners.add(path.toLowerCase());
+    const reads = new Set<string>();
     return {
       paths,
+      reset: () => reads.clear(),
+      read: path => { if (paths.includes(path)) reads.add(path); },
       submit: async (args, signal) => {
         const parsed = requestEdit.parameters.safeParse(args);
         if (this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
             parsed.data.oldText === parsed.data.newText) return denied;
+        if (!reads.delete(parsed.data.path)) return "Read the assigned file successfully before requesting an edit.";
         return new Promise<string>(resolve => {
           const abort = () => entry.settle(denied);
           const entry: Pending = {

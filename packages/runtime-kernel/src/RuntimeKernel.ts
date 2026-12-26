@@ -712,7 +712,7 @@ export class RuntimeKernel {
             toolCallCount++;
             const result = await tools.execute(run, runAttemptId, turn, workspace,
               ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
-              AbortSignal.any([prepared.executionSignal, signal]));
+              prepared.executionSignal, signal);
             return !result.failure;
           } : undefined,
         onIntermediateUsage: async (usage: UsageCostSnapshot) => {

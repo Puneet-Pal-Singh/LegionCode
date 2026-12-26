@@ -71,7 +71,7 @@ export function cloudChildWorkspace(
       return true;
     },
     async inspect(child: ObservedDelegation, id: string, name: string, args: unknown,
-      signal: AbortSignal, observe: Observation) {
+      signal: AbortSignal, observe: Observation, onRead?: (path: string) => void) {
       signal.throwIfAborted();
       if (!isAllowed(name) || !Object.hasOwn(tools, name)) throw new Error("Unavailable inspection");
       const record = (state: Inspection["state"]) =>
@@ -109,6 +109,8 @@ export function cloudChildWorkspace(
               result.result.output?.metadata);
         if (window === undefined)
           return "Inspection failed. Invalid or oversized window. Narrow the request.";
+        if (name === "read_file" && window !== "[BINARY_FILE_DETECTED]" && typeof decision.toolCall.input.path === "string")
+          onRead?.(decision.toolCall.input.path);
         state = "completed";
         return window;
       } finally {

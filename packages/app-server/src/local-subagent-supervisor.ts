@@ -131,6 +131,7 @@ export function createSubagentSupervisor(options: Options) {
       activeRunId: null, activeLeafItemId: null, createdAt: now, updatedAt: now, lastEventSequence: 1,
     });
     const editor = editors.get(callId);
+    editor?.reset();
     const prompt = [
       `You are the ${agent.name}. ${agent.description}. Work independently and return concise findings to the parent.`,
       "Independently inspect eligible workspace sources using list_files, glob and read_file. Use relative paths and narrow searches.",

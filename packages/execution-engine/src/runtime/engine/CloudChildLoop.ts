@@ -1,10 +1,10 @@
-import { requestEdit, type WorkerEditor } from "./WorkerEdits.js";
 import type { ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import type { NativeAssignment } from "../tools/NativeAgentTool.js";
 import { estimateInputUsage, estimateRequest } from "../llm/RequestAccounting.js";
 import { buildAssistantMessage, buildToolResultMessage, type AgenticLoopToolResult } from "./AgenticLoop.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
+import { requestEdit, type WorkerEditor } from "./WorkerEdits.js";
 
 type Usage = LLMTextResponse["usage"];
 
@@ -107,6 +107,7 @@ export async function inspectIndependently(
   signal: AbortSignal, observe: (event: ObservedDelegation) => Promise<void>,
   generate: (request: LLMTextRequest) => Promise<LLMTextResponse>,
 ): Promise<LLMTextResponse> {
+  controls.editor?.reset();
   const messages = controls.history ?? [];
   messages.push({ role: "user", content: JSON.stringify(task) });
   const seen = new Set<string>();
@@ -167,7 +168,7 @@ export async function inspectIndependently(
 
     const results: AgenticLoopToolResult[] = [];
     for (const [index, call] of calls.entries()) {
-      const result = await controls.workspace.inspect(child, ids[index]!, call.toolName, call.args, signal, observe);
+      const result = await controls.workspace.inspect(child, ids[index]!, call.toolName, call.args, signal, observe, controls.editor?.read);
       results.push({ toolId: call.id, toolName: call.toolName, result });
     }
     messages.push(buildAssistantMessage("", calls), buildToolResultMessage(results));

@@ -450,7 +450,7 @@ export class KernelAgenticProvider implements ProviderPort {
       throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
     }
     let target: string | undefined;
-    let editor: WorkerEditor | undefined;
+    let workerArgs: Record<string, unknown> | undefined;
     let tasks;
     if (workspace) {
       if (call.toolName === "spawn_agent") {
@@ -459,7 +459,7 @@ export class KernelAgenticProvider implements ProviderPort {
         if (!this.edits.accepts([args], Boolean(input.executeWorkerEdit && this.options.tools.edit_file)))
           return { error: "Only Build workers can own distinct, explicit source files." };
         if (this.agents?.hasName(name)) return { error: "Choose a unique worker name." };
-        editor = this.edits.assign(args);
+        workerArgs = args;
         tasks = [{ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" }];
       } else {
         if (!this.agents) return { error: "No agents started." };
@@ -533,7 +533,7 @@ export class KernelAgenticProvider implements ProviderPort {
       if (workspace) {
         this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
         output = await this.agents.start({ ...batch, cloud: {
-          workspace, steps, editor, reserve: this.agents.reserve,
+          workspace, steps, editor: workerArgs && this.edits.assign(workerArgs), reserve: this.agents.reserve,
           admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
           countStep: () => {
             if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
@@ -889,6 +889,10 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   recordToolCompleted(toolCall: ToolCallItemContent, result: TaskResult): void {
+    if (toolCall.toolName === "read_file" && typeof toolCall.input.path === "string" &&
+        result.status === "DONE" && result.output?.content) {
+      this.options.childChannel?.editor?.read(toolCall.input.path);
+    }
     if (isMutatingCodingToolId(toolCall.toolName)) {
       this.completedMutatingToolCount += 1;
     } else {
