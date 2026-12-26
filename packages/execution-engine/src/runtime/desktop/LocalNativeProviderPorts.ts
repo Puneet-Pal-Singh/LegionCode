@@ -1,3 +1,4 @@
+import { isLocalChildTool } from "./LocalChildTools.js";
 import { selectLocalCapturedTools } from "./LocalCapturedExecution.js";
 import { commandReadiness } from "./LocalCommandEnvironment.js";
 import type { LocalCapturedExecutionPorts } from "./LocalTurnExecutionCapability.js";
@@ -5,7 +6,7 @@ import { LocalSubagentAssignmentSchema } from "@repo/platform-protocol";
 import { buildProviderContextMessages, summarizeConversationForCompaction } from "../engine/NativeProviderContextMessages.js";
 import type { CoreMessage, CoreTool } from "ai";
 import type { TurnAdmission } from "@repo/platform-protocol/conversation";
-import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
+import { RuntimeKernelError, type RuntimeKernelDependencies } from "@repo/runtime-kernel";
 import type { RunInput } from "../types.js";
 import type { ILLMGateway } from "../llm/types.js";
 import {
@@ -17,6 +18,20 @@ import { createNativeContextPorts } from "../engine/NativeRuntimeContext.js";
 import { resolveExecutionBudget } from "../engine/NativeProviderStepBudget.js";
 import { planTools } from "../planner/PlanInspection.js";
 import { LOCAL_READ_ONLY_TOOL_IDS } from "./LocalReadOnlyExecutionService.js";
+
+class ChildInspectionProvider extends KernelAgenticProvider {
+  override async generateNext(input: Parameters<KernelAgenticProvider["generateNext"]>[0]) {
+    const step = await super.generateNext(input);
+    // Plan recovery only accepts inspection tool starts. Reject unsolicited
+    // operations (including questions) before the kernel opens an item, but
+    // account for the provider response even when it cannot be dispatched.
+    if (step.kind === "tool_call" && (step.userInput || !isLocalChildTool(step.content.toolName))) {
+      if (step.usage) await input.onIntermediateUsage?.(step.usage);
+      throw new RuntimeKernelError("tool_policy_denied", "Tool unavailable for local child inspection");
+    }
+    return step;
+  }
+}
 
 /** Adapts trusted local admission/history to the same provider/context owner used by the native runner. */
 export function createLocalNativeProviderPorts(options: {
@@ -32,7 +47,7 @@ export function createLocalNativeProviderPorts(options: {
   >;
   readonly metadata?: RunInput["metadata"];
   readonly repositoryContext?: RunInput["repositoryContext"];
-  readonly attachedSourcesOnly?: boolean;
+  readonly childInspection?: boolean;
   readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
   readonly maxSteps?: number;
   readonly budget?: KernelAgenticProviderOptions["budget"];
@@ -71,6 +86,10 @@ export function createLocalNativeProviderPorts(options: {
       "Captured tools require the runtime's mutating admission mode",
     );
   }
+  if (options.childInspection && (admission.run.mode !== "plan" || options.execution ||
+      options.childResultInference || options.skillContext)) {
+    throw new Error("Child inspection requires an isolated Plan provider");
+  }
   const tools: Record<string, CoreTool> = options.execution
     ? { ...selectLocalCapturedTools(options.execution) }
     : {};
@@ -83,10 +102,14 @@ export function createLocalNativeProviderPorts(options: {
   }
   const reads = options.execution ? tools : planTools();
   for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
-    if (options.attachedSourcesOnly && id !== "read_file") continue;
+    if (options.childInspection && !isLocalChildTool(id)) continue;
     const tool = reads[id];
     if (!tool && options.execution) continue;
     if (!tool || tool.type === "provider-defined") throw new Error("Registered local read tool is unavailable");
+    if (options.childInspection && id === "read_file") {
+      tools[id] = { ...tool, description: "Read a numbered source window. Continue with nextOffset and any nextByteColumn as byteColumn." };
+      continue;
+    }
     tools[id] = id === "grep"
       ? { ...tool, description: "Search for literal text in workspace files. Optional glob supports *, ? and ** segments." }
       : id === "glob"
@@ -98,19 +121,23 @@ export function createLocalNativeProviderPorts(options: {
     options.metadata,
     options.execution ? "build" : "inspect",
   );
-  if (options.childResultInference?.schedule && !options.attachedSourcesOnly) {
+  if (options.childResultInference?.schedule) {
     tools.subagent_spawn = {
       description: [
         "Optional. Only when the user or trusted project instructions explicitly request delegation, consider independent read-only investigations.",
-        "Handle simple or sequential tasks directly. For code tasks, read relevant sources with read_file first.",
-        "Children see only their assignment and eligible frozen source files already read by you (up to 8 files).",
-        "Choose explore for evidence, review for risks or plan for options. Give each a short task title and self-contained instructions.",
+        "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
+        "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
+        "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
         "Issue up to three calls in one batch. Reports return automatically. Only the parent may make changes.",
       ].join(" "),
       parameters: LocalSubagentAssignmentSchema,
     };
   }
-  const provider = new KernelAgenticProvider({
+  const maxToolCalls = options.childInspection
+    ? Math.min(12, executionBudget.maxToolCalls)
+    : executionBudget.maxToolCalls;
+  const Provider = options.childInspection ? ChildInspectionProvider : KernelAgenticProvider;
+  const provider = new Provider({
     runId: admission.run.id,
     conversationId: admission.run.threadId,
     agentType: input.agentType,
@@ -118,19 +145,25 @@ export function createLocalNativeProviderPorts(options: {
     messages: options.messages,
     settledCallIds: options.settledCallIds,
     tools,
-    ...(tools.run_executable ? { workspaceReadiness: commandReadiness(Boolean(shell)) } : {}),
+    workspaceReadiness: [
+      tools.run_executable && commandReadiness(Boolean(shell)),
+      tools.subagent_spawn && "Local children can also discover and read eligible sources you have never opened. They receive only their assignment and their own tool results.",
+    ].filter(Boolean).join("\n") || undefined,
     llmGateway: options.gateway,
     skillContext: skills,
-    attachedSourcesOnly: options.attachedSourcesOnly,
+    // KernelAgenticProvider uses this flag to suppress implicit questions and delegation.
+    attachedSourcesOnly: options.childInspection,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
     childResultInference: options.childResultInference,
     ...executionBudget,
-    maxSteps: Math.min(options.maxSteps ?? executionBudget.maxSteps, executionBudget.maxSteps),
+    maxToolCalls,
+    maxSteps: Math.min(options.maxSteps ?? executionBudget.maxSteps, executionBudget.maxSteps,
+      options.childInspection ? 8 : Infinity),
   });
   return {
     provider,
-    maxToolCalls: executionBudget.maxToolCalls,
+    maxToolCalls,
     availableToolIds: Object.keys(provider.requestTools),
     toolTracker: provider,
     ...createNativeContextPorts(input, provider, skills),

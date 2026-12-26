@@ -1,4 +1,4 @@
-import { createSubagentSnapshot } from "./local-subagent-snapshot.js";
+import { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 import { createSubagentSupervisor } from "./local-subagent-supervisor.js";
 import { mcpCatalogFailure } from "@legioncode/execution-engine/runtime/desktop/LocalMcpWorker";
 import { contextAction, contextAdmissions } from "./local-context-history.js";
@@ -194,8 +194,8 @@ export function createLocalNativeRuntime(
             : undefined,
           createExecutionPorts(admission, bound, signal, authorization) {
             if ("folderAnchor" in bound) throw new Error("Captured execution requires a repository binding");
-            return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization, snapshot ? {
-              remember: snapshot.remember,
+            return repositoryCapability.createExecutionPorts(admission, bound, signal, authorization, childReader ? {
+              prepare: childReader.prepare,
               execute: async (input) => {
                 if (!supervisor) throw new Error("No delegated task was scheduled for this attempt.");
                 return supervisor.delegate(input);
@@ -243,9 +243,9 @@ export function createLocalNativeRuntime(
         ...(folder ? { observeExecution: folder.observeNativeExecution } : {}),
       });
       const providerRequests = new NativeProviderRequests();
-      const snapshot = subagents && !folder && (configuration.mode === subagents.mode || subagents.build) &&
+      const childReader = subagents && !folder && (configuration.mode === subagents.mode || subagents.build) &&
         preparedAdmission.run.providerId === subagents.providerId && modelSnapshot.capabilities?.supportsTools !== false
-        ? createSubagentSnapshot() : undefined;
+        ? createChildReader() : undefined;
       let supervisor: ReturnType<typeof createSubagentSupervisor> | undefined;
       let hookTarget: LocalBuildHookTarget | null = null;
       let commandHooks: LocalCommandHookTarget | undefined;
@@ -335,22 +335,18 @@ export function createLocalNativeRuntime(
           return binding;
         },
         createReadExecutionService(admission, bound) {
-          return createNativeReadExecutionService({
-            attempt: {
-              workspaceId: admission.run.workspaceId,
-              threadId: admission.run.threadId,
-              runId: admission.run.id,
-              turnId: admission.turn.id,
-              runAttemptId: admission.runAttemptId,
-            },
-            binding: bound,
+          const attempt = {
+            workspaceId: admission.run.workspaceId, threadId: admission.run.threadId,
+            runId: admission.run.id, turnId: admission.turn.id, runAttemptId: admission.runAttemptId,
+          };
+          const reader = {
             readFile: filesystem.readFile.bind(filesystem),
-            readWindow: async input => {
-              const window = await filesystem.readWindow(input);
-              if (!input.signal.aborted) snapshot?.remember(input, window);
-              return window;
-            },
             listDirectory: filesystem.listDirectory.bind(filesystem),
+          };
+          childReader?.prepare({ attempt, binding: bound, reader });
+          return createNativeReadExecutionService({
+            attempt, binding: bound, ...reader,
+            readWindow: filesystem.readWindow.bind(filesystem),
           });
         },
         async createKernelPorts(admission, bound, signal, execution) {
@@ -416,9 +412,9 @@ export function createLocalNativeRuntime(
                 return protectedGateway.generateText(request);
               }),
           };
-          if (snapshot && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
+          if (childReader && manifest && childResults && (!execution || execution.supportsDelegation) && !("folderAnchor" in bound)) {
             supervisor = createSubagentSupervisor({
-              admission, configuration, snapshot, binding: bound, manifest, signal, results: childResults,
+              admission, configuration, childReader, binding: bound, manifest, signal, results: childResults,
               gateway, toolAuthorization, approvals,
             });
           }

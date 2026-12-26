@@ -272,16 +272,16 @@ export function createLocalCapturedExecutionCapability(
           signal: activeSignal,
           assertCurrent: assertActive,
         };
+        delegation?.prepare({ attempt, binding: workerBinding, reader: {
+          readFile: filesystem.readFile.bind(filesystem),
+          listDirectory: filesystem.listDirectory.bind(filesystem),
+        } });
         const reader = new LocalReadOnlyToolWorker(
           createNativeReadExecutionService({
             attempt,
             binding: workerBinding,
             readFile: filesystem.readFile.bind(filesystem),
-            readWindow: async input => {
-              const window = await filesystem.readWindow(input);
-              if (!input.signal.aborted) delegation?.remember(input, window);
-              return window;
-            },
+            readWindow: filesystem.readWindow.bind(filesystem),
             listDirectory: filesystem.listDirectory.bind(filesystem),
           }),
           attempt.threadId, undefined, undefined, delegation?.execute,
