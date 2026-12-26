@@ -9,7 +9,14 @@ import { teamHistory } from "./reviewSource.js";
 import { useTeamCatalog } from "./useTeamCatalog.js";
 import type { HarnessStatusRequest } from "@repo/platform-protocol";
 
+export interface ChatLead {
+  source: string;
+  modelId: string;
+  accountId: string;
+}
+
 interface Props {
+  chatLead?: ChatLead;
   team: TeamSession;
   text: string;
   canSendChat: boolean;
@@ -55,7 +62,7 @@ const button = "inline-flex items-center gap-1 rounded-md border border-white/10
 const icon = (agent: string) => agent === "antigravity" ? "gemini" : agent;
 type Lead = "chat" | "review" | TeamModel;
 
-function Assignments({ team, text, sendChat, canSendChat, options, close, accepted }: Props & { options: TeamModel[] }) {
+function Assignments({ team, chatLead, text, sendChat, canSendChat, options, close, accepted }: Props & { options: TeamModel[] }) {
   const suggestion = useMemo(() => suggestAssignments(text, options), [text, options]);
   const [lead, setLead] = useState<Lead>(() => suggestion.build ? "chat" : "review");
   const [picked, setPicked] = useState<TeamModel[]>();
@@ -70,12 +77,15 @@ function Assignments({ team, text, sendChat, canSendChat, options, close, accept
   const budget = proposal && reviewers.length ? 15_000 : 31_000;
   const prompt = text.trim();
   const context = preview.prepared.context.trim();
-  const share = JSON.stringify([prompt, context, reviewers.map(routeKey)]);
+  const share = JSON.stringify([prompt, context, chatLead, reviewers.map(routeKey)]);
+  const expected = suggestion.builder;
+  const mismatch = expected && chatLead && ![chatLead.source, chatLead.modelId].some(value =>
+    value.toLowerCase() === expected || value.toLowerCase().split(/[^a-z0-9]+/u).includes(expected));
   const approved = permission === share;
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
   const needsChoice = !picked && (suggestion.overflow || suggestion.unresolved.length > 0);
   const valid = !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
-    (lead !== "chat" || (canSendChat && approved));
+    (lead !== "chat" || (canSendChat && chatLead && approved));
   const filtered = options.filter(option =>
     [option.account, option.label, option.modelId].some(label => label.toLowerCase().includes(search.trim().toLowerCase())));
 
@@ -112,7 +122,7 @@ function Assignments({ team, text, sendChat, canSendChat, options, close, accept
           if (option) choose(option);
           else if (key === "review" || key === "chat") choose(key);
         }}>
-        <option value="chat">Current chat model → review saved result</option>
+        <option value="chat">{chatLead?.modelId ?? "Current chat model"} → review saved result</option>
         <option value="review">Review this prompt in parallel</option>
         <optgroup label="Cloud proposal · text only">{options.map(model =>
           <option key={routeKey(model)} value={routeKey(model)}>{model.label} · {model.account}</option>)}</optgroup>
@@ -155,18 +165,21 @@ function Assignments({ team, text, sendChat, canSendChat, options, close, accept
     </details>
     <HandoffPreview {...preview} disabled={sending} />
     {lead === "chat" ? <>
-      <p className="text-zinc-400">{suggestion.builder
-        ? <>Select <strong className="font-medium text-zinc-200">{suggestion.builder}</strong> in the chat picker first. </>
-        : "Check the chat model first. "}
-        The current model runs this request once. Keep the chat open until reviews begin.</p>
-      <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
-        Share the completed reply or saved patch and selected history with these cloud reviewers.</label>
-      {!canSendChat && <p className="text-amber-300">Choose an available chat model before sending.</p>}
+      {chatLead && <div className="flex min-w-0 items-center gap-2">
+        <ProviderIcon providerId={icon(chatLead.source)} />
+        <strong className="min-w-0 break-all font-medium">{chatLead.source} · {chatLead.modelId}</strong>
+      </div>}
+      {mismatch && <p role="alert" className="text-amber-300">You mentioned {expected}. Select it in the chat picker or confirm the current model below.</p>}
+      {!canSendChat || !chatLead ? <p className="text-amber-300">Choose an available chat model before sending.</p> : <>
+        <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
+          <span>Run {chatLead.modelId} once and share the completed reply or saved patch and selected history with these cloud reviewers.</span></label>
+        <p className="text-zinc-400">Keep this chat open until reviews begin.</p>
+      </>}
     </> : <p className="text-zinc-400">{proposal ? "The lead drafts a proposal. Reviewers receive that same proposal." :
       "Each reviewer receives this request and the selected history."} Cloud agents here only return text.</p>}
     {tooLong && <p role="alert">Shorten the request or reduce shared history.</p>}
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <span className="text-zinc-400">{reviewers.length + (proposal ? 1 : 0)} cloud calls · connected accounts may be billed</span>
+      <span className="text-zinc-400">{lead === "chat" ? "One chat turn + " : ""}{reviewers.length + (proposal ? 1 : 0)} cloud calls · connected accounts may be billed</span>
       <button type="button" className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-3 py-2 font-medium text-white hover:bg-blue-500 disabled:opacity-40"
         disabled={!valid || sending} onClick={() => void launch()}>
         {lead === "chat" ? "Send and review" : proposal ? "Run team" : "Start reviews"}<ArrowRight size={14} />
