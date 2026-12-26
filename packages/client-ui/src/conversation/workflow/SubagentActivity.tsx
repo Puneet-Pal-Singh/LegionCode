@@ -30,12 +30,20 @@ const verbs = {
 };
 
 function summaryFor(agents: readonly Subagent[]) {
-  const counts = activityCounts(agents);
-  const names = agents.length <= 2 ? agents.map(agent => agent.name).join(" and ") : agents.length + " subagents";
-  if (counts.completed === agents.length) return names + " finished";
-  if (counts.working === agents.length) return names + " started working";
-  if (agents.length > 2) return counts.summary;
-  return agents.map(({ name, report }) => name + " " + verbs[report.status]).join(", ");
+  if (agents.length > 3) return activityCounts(agents).summary;
+  const groups = new Map<string, string[]>();
+  for (const { name, report } of agents) {
+    const last = report.activity?.at(-1);
+    const verb = report.status === "working" && (last?.kind === "followup" || last?.kind === "message")
+      ? "updated" : verbs[report.status];
+    const names = groups.get(verb) ?? [];
+    names.push(name);
+    groups.set(verb, names);
+  }
+  return [...groups].map(([verb, names]) => {
+    const subject = names.length === 3 ? names[0] + ", " + names[1] + " and " + names[2] : names.join(" and ");
+    return subject + " " + (names.length > 1 && verb === verbs.interrupted ? "were interrupted" : verb);
+  }).join(", ");
 }
 
 type ActivityRow = {
@@ -59,7 +67,7 @@ function timeline(agents: readonly Subagent[]) {
       agent, time: at, key: JSON.stringify([agent.id, sequence ?? index]), sequence,
       message: kind === "message" || kind === "followup", failed: kind === "failed",
       label: kind === "message" ? (count && count > 1 ? "Sent " + count + " messages to " : "Sent message to ") + name
-        : kind === "followup" ? (report.provider === "native" ? "Sent follow-up to " + name : name + " resumed working")
+        : kind === "followup" ? (report.provider === "native" ? "Sent message to " + name : name + " resumed working")
         : name + " " + (kind === "started" ? verbs.working : verbs[kind]),
     }));
   }).sort((a, b) => a.sequence !== undefined && b.sequence !== undefined
@@ -73,14 +81,14 @@ export function SubagentActivity({ agents }: { agents: readonly Subagent[] }) {
   return (
     <div className="min-w-0">
       <button type="button" aria-expanded={open} aria-controls={listId} onClick={() => setOpen(!open)}
-        className="group flex min-h-9 max-w-full items-center gap-2 rounded-lg px-1.5 text-sm text-zinc-400 hover:text-zinc-200 focus-visible:outline-2">
-        <span className="flex shrink-0 -space-x-1">{agents.slice(0, 3).map(agent =>
-          <SubagentMark key={agent.id} name={agent.id} size={17} />)}</span>
+        className="group flex min-h-10 max-w-full items-center gap-2 rounded-lg px-1 text-[length:var(--lc-text-body)] text-zinc-400 hover:text-zinc-200 focus-visible:outline-2">
+        <span className="flex shrink-0 gap-0.5">{agents.slice(0, 3).map(agent =>
+          <SubagentMark key={agent.id} name={agent.id} size={15} />)}</span>
         <span role="status" className="truncate">{summaryFor(agents)}</span>
         <ChevronRight aria-hidden size={14} className={open ? "shrink-0 rotate-90" : "shrink-0 opacity-60 group-hover:opacity-100"} />
       </button>
       <ol id={listId} hidden={!open} aria-label="Subagent activity"
-        className="my-1 ml-3.5 min-w-0 border-l border-[var(--lc-color-border)] pl-3 text-sm">
+        className="my-1 ml-3 min-w-0 border-l border-[var(--lc-color-border)] pl-3 text-sm">
         {open && agents.some(agent => agent.report.activityTruncated) &&
           <li className="px-1.5 text-xs text-zinc-400">Earlier activity omitted</li>}
         {open && timeline(agents).map(({ agent, key, label, time, message, failed }) => (

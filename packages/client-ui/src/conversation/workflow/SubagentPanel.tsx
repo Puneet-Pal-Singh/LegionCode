@@ -1,7 +1,7 @@
 import { SubagentReply } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
-import { ArrowLeft, ChevronRight, LoaderCircle } from "lucide-react";
+import { ArrowLeft, ChevronRight, LoaderCircle, FileSearch } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { activityCounts, outcome } from "./SubagentActivity.js";
 import { SubagentMark } from "./SubagentMark.js";
@@ -28,6 +28,13 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
 }
 
 const operations = { list_files: "List directory", glob: "Find files", read_file: "Read file", grep: "Search files" };
+
+function CurrentActivity({ agent }: { agent: Subagent }) {
+  if (agent.activeRequest) return agent.activeRequest === "approval" ? "Awaiting approval" : "Waiting for input";
+  const operation = agent.report.inspections?.find(item => item.state === "running");
+  if (!operation) return agent.report.cloudPreview ? "Writing reply" : "Working";
+  return <><FileSearch size={14} aria-hidden />{operations[operation.tool]}</>;
+}
 
 function Elapsed({ agent, visible, separator = false }: {
   agent: Subagent;
@@ -146,22 +153,33 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
 
   if (!current) return (
     <div className="h-full overflow-y-auto p-3">
-      <h3 tabIndex={-1} ref={heading} className="px-2 py-3 text-sm font-medium">Subagents</h3>
+      <h3 tabIndex={-1} ref={heading} className="sr-only">Subagents</h3>
       {!workspace?.agents.length && <p className="px-2 text-sm text-zinc-400">No subagents in this thread.</p>}
-      {workspace && (["Working", "Done", "Failed", "Interrupted", "Parent ended", "Status unavailable"] as const).flatMap(group => {
+      {workspace && (["Active", "Done", "Failed", "Interrupted", "Parent ended", "Status unavailable"] as const).flatMap(group => {
         const agents = workspace.agents.filter(agent =>
-          (agent.report.status === "completed" ? "Done" : outcome(agent)) === group);
+          (agent.report.status === "completed" ? "Done" : agent.report.status === "working" ? "Active" : outcome(agent)) === group);
         if (!agents.length) return [];
         // Keep the same keyed button under one parent when its group changes.
         return [
-          <h4 key={group} className="mt-3 px-2 py-1 text-xs font-medium text-zinc-400">{group} · {agents.length}</h4>,
+          <h4 key={group} className="mb-2 mt-2 px-2 py-1 text-xs font-medium text-zinc-400">{group} · {agents.length}</h4>,
           ...agents.map(agent => {
             return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
               onClick={() => workspace.open(agent.id)}
               className="flex w-full items-center gap-3 rounded-lg px-2 py-3 text-left hover:bg-white/5 focus-visible:outline-2">
               <SubagentMark name={agent.id} size={23} />
-              <span className="truncate text-sm font-medium">{agent.name}</span>
-              <LastActivity at={agent.report.lastObservedAt} now={now} />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center justify-between gap-2">
+                  <span className="truncate text-sm font-medium">{agent.name}</span>
+                  {group === "Active" ? (
+                    <span className="shrink-0 text-xs text-zinc-400"><Elapsed agent={agent} visible={visible} /></span>
+                  ) : <LastActivity at={agent.report.lastObservedAt} now={now} />}
+                </span>
+                {group === "Active" && (
+                  <span className="mt-2 flex items-center gap-1.5 text-xs text-zinc-400">
+                    <CurrentActivity agent={agent} />
+                  </span>
+                )}
+              </span>
             </button>;
           }),
         ];
@@ -170,6 +188,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   );
 
   const { report } = current;
+  const effort = report.reportedReasoningEffort?.replace(/^./, char => char.toUpperCase());
+  const model = [report.reportedModel, effort].filter(Boolean).join(" · ");
   return (
     <section className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
       onKeyDown={event => {
@@ -177,7 +197,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
         event.preventDefault();
         workspace?.back();
       }}>
-      <header className="max-h-[45%] overflow-auto border-b border-[var(--lc-color-border)] p-3">
+      <header className="max-h-[45%] overflow-auto border-b border-[var(--lc-color-border)] px-3 py-1.5">
         <div className="flex items-center gap-2">
           <button type="button" aria-label="Back to subagents" onClick={workspace?.back}
             className="grid size-8 shrink-0 place-items-center rounded-lg hover:bg-white/5">
@@ -185,6 +205,7 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           </button>
           <SubagentMark name={current.id} size={22} />
           <h3 ref={heading} tabIndex={-1} className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{current.name}</h3>
+          {model && <span title={model} className="max-w-[42%] truncate text-xs text-zinc-400">{model}</span>}
           <CloudChildStop key={current.id} agent={current} />
           {current.stop && <button type="button" disabled={current.stopping} onClick={current.stop}
             aria-label={"Stop " + current.name}
@@ -192,17 +213,16 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
             {current.stopping ? "Stopping…" : "Stop"}
           </button>}
         </div>
-        <details key={current.id} className="mt-1 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
+      </header>
+      <details key={current.id} className="max-h-[30%] space-y-1 overflow-auto px-4 pt-3 text-xs text-zinc-400 [overflow-wrap:anywhere]">
           <summary className="cursor-pointer hover:text-zinc-200">
             <span role="status"><span className="sr-only">{current.name} </span>{outcome(current)}</span>
             {" · "}{report.cloudTask ? "Cloud" : providers[report.provider]}
             <Elapsed agent={current} visible={visible} separator />
           </summary>
           {report.reportedAgentRole && <p>Role · {report.reportedAgentRole}</p>}
-          <p>Model · {report.reportedModel ?? "Not reported"} {report.reportedReasoningEffort}</p>
           {report.reportedAgentPath && <p>{report.title}</p>}
-        </details>
-      </header>
+      </details>
       {current.detail
         ? visible && <div key={current.id} className="min-h-0 flex-1 overflow-auto px-4 py-3">{current.detail}</div>
         : <Replies key={current.id} agent={current} />}

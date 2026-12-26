@@ -185,6 +185,8 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
     const interactive = live && member.executionEvidence === "started" && !stopping.has(member.scope.turnId);
     return {
       id, name: member.name, attemptId: scope.runAttemptId,
+      activeRequest: interactive && requests?.revision === graph?.revision
+        ? requests?.requests.find(request => request.turnId === member.scope.turnId)?.kind : undefined,
       report: {
         title: member.name, provider: "native", status, replies: [],
         activity: assignmentActivity([...previous, member], messages, scope.runAttemptId),
@@ -210,7 +212,7 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
           send={draft => void message(member, draft)} />
       </>,
     };
-  }), [members, settle, drafts, messages, message, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
+  }), [members, requests, graph?.revision, settle, drafts, messages, message, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
   usePublishSubagents(agents);
 
   return (

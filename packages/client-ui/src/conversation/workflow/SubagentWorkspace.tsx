@@ -10,6 +10,7 @@ export interface Subagent {
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
+  activeRequest?: "approval" | "user_input";
   attemptId?: string;
   turnId?: string;
   delegationId?: string;
