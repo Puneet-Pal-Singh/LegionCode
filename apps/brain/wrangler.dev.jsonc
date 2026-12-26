@@ -51,6 +51,10 @@
         "name": "DESKTOP_GITHUB_PUBLICATION_CUSTODY",
         "class_name": "DesktopGitHubPublicationCustody",
       },
+      {
+        "name": "HARNESS_TEAM_RUNTIME",
+        "class_name": "HarnessTeamRuntime",
+      },
     ],
   },
   "migrations": [
@@ -81,6 +85,10 @@
     {
       "tag": "v7-desktop-github-publication-custody",
       "new_sqlite_classes": ["DesktopGitHubPublicationCustody"],
+    },
+    {
+      "tag": "v8-harness-team-runtime",
+      "new_sqlite_classes": ["HarnessTeamRuntime"],
     },
   ],
   "vars": {

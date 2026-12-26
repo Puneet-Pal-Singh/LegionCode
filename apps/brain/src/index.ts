@@ -25,6 +25,7 @@ import {
   withObservabilityHeaders,
 } from "./core/observability/BrainErrorReporter";
 
+export { HarnessTeamRuntime } from "./runtime/HarnessTeamRuntime";
 export { DesktopGitHubPublicationCustody, RunEngineRuntime, RunAdmissionLimiter };
 
 /**

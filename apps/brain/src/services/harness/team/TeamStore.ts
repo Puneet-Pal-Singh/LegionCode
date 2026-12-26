@@ -1,14 +1,17 @@
 import type { R2Bucket } from "@cloudflare/workers-types";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
-  canSynthesizeTeam, HarnessTeamRunSchema, MAX_HARNESS_TEAM_RUNS,
-  type HarnessTeamChild, type HarnessTeamCommand, type HarnessTeamScope,
+  canSynthesizeTeam, containsTeamCredential, HarnessTeamCommandSchema, HarnessTeamRunSchema, MAX_HARNESS_TEAM_RUNS,
+  RunAttemptIdSchema, ThreadIdSchema, type HarnessTeamChild, type HarnessTeamCommand, type HarnessTeamScope,
 } from "@repo/platform-protocol";
 import { z } from "zod";
 
 const entrySchema = z.object({
   run: HarnessTeamRunSchema,
   context: z.string().max(31_000).optional(),
+  sourceAttempt: z.object({ threadId: ThreadIdSchema, runAttemptId: RunAttemptIdSchema }).strict().optional(),
+  preparedContext: z.string().max(31_000).optional(),
+  job: z.object({ id: z.string(), deadline: z.number() }).strict().optional(),
   attempts: z.array(z.object({ commandId: z.string(), childId: z.string() }).strict()).max(64),
   lease: z.object({ owner: z.string(), expires: z.number() }).strict().optional(),
 }).strict();
@@ -16,40 +19,62 @@ const history = z.array(entrySchema).max(MAX_HARNESS_TEAM_RUNS);
 export type Entry = z.infer<typeof entrySchema>;
 export const active = (child: HarnessTeamChild) => child.state === "running" || child.state === "queued";
 const conflict = (message: string) => new AppServerOperationError(409, "conflict", message, undefined, false);
+export const jobLifetime = 60 * 60_000;
+const sourceWait = 30 * 60_000;
 const lease = (owner: string) => ({ owner, expires: Date.now() + 90_000 });
 
+export function unavailable(entry: Entry, error: string) {
+  entry.run.sourceStatus = "unavailable";
+  for (const child of entry.run.children) {
+    if (active(child)) {
+      child.state = "failed";
+      child.error = error.slice(0, 512);
+    }
+  }
+}
+
 function reconcile(entry: Entry) {
+  const expired = entry.job && entry.job.deadline <= Date.now();
+  if (entry.run.sourceStatus === "waiting" && (expired || Date.parse(entry.run.createdAt) + sourceWait <= Date.now()))
+    unavailable(entry, "Timed out waiting for the original turn. Start a new review.");
+  if (entry.lease && entry.lease.expires <= Date.now()) delete entry.lease;
   const lead = entry.run.children.find(child => child.role === "lead");
   for (const child of entry.run.children) {
     if (!active(child)) continue;
     if (lead && !active(lead) && lead.state !== "completed") {
       child.state = "stopped";
       child.error = "Lead proposal unavailable.";
-    } else if (!entry.lease || entry.lease.expires <= Date.now()) {
+    } else if (expired || (!entry.lease && (child.state === "running" || !entry.job))) {
       child.state = "interrupted";
       child.error = "Execution lost contact. This request will not be repeated.";
     }
   }
-  if (!entry.run.children.some(active)) delete entry.lease;
+  if (!entry.run.children.some(active)) {
+    if (entry.run.sourceStatus === "waiting") delete entry.run.sourceStatus;
+    delete entry.lease;
+    delete entry.job;
+  }
 }
 
-export function admit(entries: Entry[], command: HarnessTeamCommand, owner: string) {
+export function stopTeam(entries: Entry[], command: Extract<HarnessTeamCommand, { type: "stop" }>) {
   const entry = entries.find(item => item.run.id === command.runId);
-  if (command.type === "stop") {
-    const selected = entry?.run.children.filter(child => !command.childId || child.id === command.childId);
-    if (!selected?.length) throw conflict("Team run or child not found.");
-    for (const child of selected) if (active(child)) child.state = "stopped";
-    return;
-  }
+  const selected = entry?.run.children.filter(child => !command.childId || child.id === command.childId);
+  if (!selected?.length) throw conflict("Team run or child not found.");
+  for (const child of selected) if (active(child)) child.state = "stopped";
+}
+
+export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { type: "stop" }>, id: string) {
+  const job = { id, deadline: Date.now() + jobLifetime };
+  const entry = entries.find(item => item.run.id === command.runId);
   if (command.type === "start" && entry) {
     const { run, context } = entry;
-    const original = {
-      type: "start", runId: run.id, prompt: run.prompt, context, sourceTurnId: run.sourceTurnId, replyTo: run.replyTo,
+    const original = HarnessTeamCommandSchema.safeParse({
+      type: "start", runId: run.id, prompt: run.prompt, context, sourceTurnId: run.sourceTurnId, sourceAttempt: entry.sourceAttempt, replyTo: run.replyTo,
       lead: run.children.find(child => child.role === "lead")?.target,
       reviewers: run.children.filter(child => child.role === "reviewer").map(child => child.target),
       synthesis: run.children.find(child => child.role === "synthesis")?.target,
-    };
-    if (JSON.stringify(command) !== JSON.stringify(original)) throw conflict("Team run ID already used.");
+    });
+    if (!original.success || JSON.stringify(command) !== JSON.stringify(original.data)) throw conflict("Team run ID already used.");
     return;
   }
   if (command.type === "retry") {
@@ -60,23 +85,27 @@ export function admit(entries: Entry[], command: HarnessTeamCommand, owner: stri
       return;
     }
   }
-  if (entries.some(item => item.lease)) throw conflict("A team is already running in this conversation.");
+  if (entries.some(item => item.job || item.lease)) throw conflict("A team is already running in this conversation.");
   if (command.type === "retry") {
     const child = entry?.run.children.find(item => item.id === command.childId);
     if (!entry || !child || child.role === "lead" || child.state !== "failed")
       throw conflict("Only a failed reviewer or synthesis can be retried.");
+    if (entry.run.sourceTurnId && (!entry.sourceAttempt || entry.run.sourceStatus !== "ready" || !entry.preparedContext))
+      throw conflict("Original turn unavailable. Start a new review.");
     if (child.role === "synthesis" && !canSynthesizeTeam(entry.run))
       throw conflict("Synthesis requires a complete proposal (if selected) and all reviews.");
     if (entry.attempts.length >= 64) throw conflict("Team retry limit reached.");
     entry.attempts.push({ commandId: command.commandId, childId: child.id });
     child.state = "queued";
     delete child.error;
-    entry.lease = lease(owner);
+    entry.job = job;
     return;
   }
   // Never evict a receipt and accidentally authorize the same spend again.
   if (entries.length >= MAX_HARNESS_TEAM_RUNS) throw conflict("Team history full. Start a new conversation.");
-  const { runId, prompt, sourceTurnId, replyTo, context, lead, reviewers, synthesis } = command;
+  const { runId, prompt, sourceTurnId, sourceAttempt, replyTo, context, lead, reviewers, synthesis } = command;
+  if (containsTeamCredential(prompt, context ?? ""))
+    throw conflict("Possible credentials in shared input. Use safe excerpts.");
   if (replyTo) {
     const parent = entries.find(item => item.run.id === replyTo.runId);
     const source = parent?.run.children.find(child => child.id === replyTo.childId);
@@ -89,8 +118,8 @@ export function admit(entries: Entry[], command: HarnessTeamCommand, owner: stri
     children.push({ id: crypto.randomUUID(), role: "reviewer", target, state: "queued" });
   if (synthesis) children.push({ id: crypto.randomUUID(), role: "synthesis", target: synthesis, state: "queued" });
   entries.unshift({
-    run: { id: runId, prompt, sourceTurnId, replyTo, createdAt: new Date().toISOString(), children },
-    context, attempts: [], lease: lease(owner),
+    run: { id: runId, prompt, sourceTurnId, replyTo, sourceStatus: sourceAttempt ? "waiting" : undefined, createdAt: new Date().toISOString(), children },
+    context, sourceAttempt, attempts: [], job,
   });
 }
 
@@ -117,6 +146,24 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
     throw conflict("Team state changed concurrently. Read the conversation again.");
   }
 
+  // Claim exactly one phase. A competing wake cannot inherit this lease,
+  // even when it carries the same durable job ID.
+  async function claim(jobId: string, owner: string) {
+    const entries = await update(items => {
+      const entry = items.find(item => item.job?.id === jobId);
+      if (!entry || entry.lease || entry.run.sourceStatus === "waiting") return;
+      if (entry.run.sourceTurnId && (!entry.sourceAttempt || entry.run.sourceStatus !== "ready" || !entry.preparedContext))
+        return unavailable(entry, "Missing original review context. Start a new review.");
+      const role = (["lead", "reviewer", "synthesis"] as const).find(role =>
+        entry.run.children.some(child => child.role === role && child.state === "queued"));
+      if (!role) return;
+      entry.lease = lease(owner);
+      for (const child of entry.run.children)
+        if (child.role === role && child.state === "queued") child.state = "running";
+    });
+    return entries.find(entry => entry.lease?.owner === owner);
+  }
+
   async function owned(owner: string, change?: (entry: Entry) => void) {
     const entries = await update(items => {
       const entry = items.find(item => item.lease?.owner === owner);
@@ -139,6 +186,6 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
     renewAt = (entry?.lease?.expires ?? 0) - 45_000;
     return entry;
   }
-  return { update, owned, observe };
+  return { update, claim, owned, observe };
 }
 export type TeamStore = Awaited<ReturnType<typeof openTeamStore>>;
