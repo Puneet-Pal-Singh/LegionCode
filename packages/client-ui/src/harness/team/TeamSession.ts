@@ -5,7 +5,7 @@ import {
   type AppServerClient, type HarnessTeamCommand, type HarnessTeamRun,
 } from "@legioncode/sdk";
 import type { HarnessStatusRequest } from "@repo/platform-protocol";
-
+import { matchesTeamReceipt } from "./teamReceipt.js";
 import { scheduledReview } from "./reviewSource.js";
 
 export type TeamRequest = Extract<HarnessTeamCommand, { type: "start" }>;
@@ -98,7 +98,7 @@ export class TeamSession {
       const { runs } = await client.readHarnessTeam(scope, controller.signal);
       if (generation !== this.generation || version !== this.readVersion) return;
       const uncertain = this.state.uncertain;
-      const found = uncertain?.type === "start" && runs.some(run => run.id === uncertain.runId);
+      const found = uncertain?.type === "start" && runs.some(run => matchesTeamReceipt(uncertain, run));
       this.update({ scope, runs, status: "ready", ...(found ? { uncertain: undefined, notice: undefined } : {}) });
     } catch {
       if (generation !== this.generation || version !== this.readVersion) return;
@@ -120,14 +120,14 @@ export class TeamSession {
     try {
       const { runs } = await send({ ...scope, command });
       if (generation !== this.generation) return false;
-      if (!runs.some(run => run.id === command.runId)) throw new Error();
+      if (!runs.some(run => matchesTeamReceipt(command, run))) throw new Error();
       ++this.readVersion;
       this.update({ runs, status: "ready", ...(command === uncertain ? { uncertain: undefined } : {}) });
       return true;
     } catch (error) {
       if (generation !== this.generation) return false;
       if (error instanceof AppServerClientError && error.code === "server_error" &&
-          ["conflict", "unauthorized", "not_found", "invalid_request"].includes(error.serverCode ?? "")) {
+          ["conflict", "unauthorized", "forbidden", "not_found", "invalid_request"].includes(error.serverCode ?? "")) {
         this.update({ notice: error.serverCode === "conflict" ? error.message :
           "The request was declined. Check this workspace and the selected accounts." });
         return false;
