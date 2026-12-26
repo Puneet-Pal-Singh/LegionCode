@@ -8,7 +8,8 @@ import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { ComposerSuggestions } from "./ComposerSuggestions.js";
 import { useSkillPicker } from "./SkillPicker.js";
 import { useContext, useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
-import { suggestAssignments, suggestsTeam } from "../harness/team/assignments.js";
+import { suggestsTeam } from "../harness/team/assignments.js";
+import { RequestedModels } from "../harness/team/RequestedModels.js";
 import { useTeamProfiles } from "../harness/team/TeamProfiles.js";
 import { TeamHost } from "../harness/team/TeamSession.js";
 import { TeamPlanner, type ChatBuilder, type ChatLead } from "../harness/team/TeamPlanner.js";
@@ -294,8 +295,6 @@ function ChatInputBarView({
   const planning = teamEligible && teamSetup === team;
   const profiles = useTeamProfiles();
   const suggested = teamEligible && declined !== input && suggestsTeam(input, profiles);
-  const mentioned = useMemo(() => suggested && profiles.length && !planning
-    ? suggestAssignments(input, [], profiles).mentioned : [], [input, profiles, suggested, planning]);
   const currentDraft = useRef({ input, team, sessionId, change: onChange });
   useLayoutEffect(() => {
     currentDraft.current = { input, team, sessionId, change: onChange };
@@ -939,17 +938,8 @@ function ChatInputBarView({
                 showTeam(null);
               }} />
           </div>}
-          {suggested && !planning && <button type="button" onClick={() => showTeam(team)}
-            className="mb-2 inline-flex max-w-full flex-wrap items-center gap-1.5 rounded-md bg-blue-500/10 px-2 py-1 text-xs text-blue-300 hover:bg-blue-500/20">
-            {mentioned.slice(0, 4).map(profile => <span key={profile.name}
-              title={profile.harness + " · " + profile.modelId}
-              className="inline-flex min-w-0 items-center gap-1 rounded-md bg-white/10 px-1.5 py-1 text-zinc-100">
-              <ProviderIcon providerId={profile.harness === "antigravity" ? "gemini" : profile.harness} className="!size-4" />
-              <span className="max-w-32 truncate">@{profile.name}</span>
-            </span>)}
-            {mentioned.length > 4 && <span>+{mentioned.length - 4}</span>}
-            {!mentioned.length && <Users size={14} />} Choose agents for this request
-          </button>}
+          {suggested && !planning && <RequestedModels input={input} profiles={profiles} focused={isFocused}
+            open={() => showTeam(team)} />}
           {draftContext}
           <ChatImageAttachmentStrip
             attachments={imageDraft.attachments}
