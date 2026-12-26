@@ -10,8 +10,7 @@ import { isWorking, type TeamSession } from "./TeamSession.js";
 
 const focus = "rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--lc-color-focus)]";
 export const action = focus + " inline-flex min-h-8 items-center gap-1.5 px-2 text-xs text-[var(--lc-color-text-secondary)] hover:bg-[var(--lc-color-surface-elevated)] hover:text-[var(--lc-color-text-primary)] disabled:opacity-50";
-type ActivityRun = HarnessTeamRun & { sourceStatus?: "waiting" | "ready" | "unavailable" };
-type RunProps = { run: ActivityRun; team: TeamSession; blocked: boolean };
+type RunProps = { run: HarnessTeamRun; team: TeamSession; blocked: boolean };
 
 function roleLabel(role: HarnessTeamChild["role"]) {
   switch (role) {
@@ -47,7 +46,7 @@ function State({ state }: Pick<HarnessTeamChild, "state">) {
   </span>;
 }
 
-function phase(run: ActivityRun, reviewers: HarnessTeamChild[]) {
+function phase(run: HarnessTeamRun, reviewers: HarnessTeamChild[]) {
   const active = run.children.find(child => child.state === "running") ??
     run.children.find(child => child.state === "queued");
   if (run.sourceStatus === "unavailable") return "Saved chat unavailable";
@@ -71,7 +70,7 @@ function phase(run: ActivityRun, reviewers: HarnessTeamChild[]) {
   }
 }
 
-function Summary({ run, reviewers }: { run: ActivityRun; reviewers: HarnessTeamChild[] }) {
+function Summary({ run, reviewers }: { run: HarnessTeamRun; reviewers: HarnessTeamChild[] }) {
   const issues = (["failed", "interrupted", "stopped"] as const).filter(state =>
     run.children.some(child => child.state === state));
   return <span aria-live="polite" aria-atomic="true" className="grid min-w-0 gap-0.5">
