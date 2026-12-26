@@ -21,17 +21,17 @@ jobs:
       QUARANTINE_OWNER: "@legioncode/web"
       PROMOTION_CRITERIA: "Promote after the suite is deterministic and a maintainer assigns an owner and required-check status."
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         with:
           version: 9.0.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: "20"
+          node-version: "24.24.0"
           cache: "pnpm"
 
       - name: Install dependencies

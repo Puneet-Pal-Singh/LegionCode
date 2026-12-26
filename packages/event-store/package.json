@@ -23,7 +23,7 @@
   "dependencies": {
     "@repo/platform-protocol": "workspace:*",
     "@repo/worker-protocol": "workspace:*",
-    "better-sqlite3": "12.8.0",
+    "better-sqlite3": "13.2.0",
     "zod": "3.25.1"
   },
   "devDependencies": {
@@ -32,6 +32,6 @@
     "@repo/eslint-config": "workspace:*",
     "@repo/typescript-config": "workspace:*",
     "typescript": "^5.0.0",
-    "vitest": "^1.0.0"
+    "vitest": "4.1.12"
   }
 }
