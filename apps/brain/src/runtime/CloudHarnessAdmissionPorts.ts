@@ -46,15 +46,6 @@ export interface HarnessAdmissionAccountPort {
     principal: HarnessAdmissionPrincipal,
     selection: HarnessSelection,
   ): Promise<void>;
-  /** Resolve the connection for this attempt. Only the execution host parses
-   * the credential material against the shared credential schema. */
-  resolveForAttempt(
-    binding: HarnessAdmissionPrincipal & {
-      readonly connectionId: string;
-      readonly providerId: ProviderId;
-      readonly ownerGeneration: number;
-    },
-  ): Promise<unknown>;
 }
 /** The binding repository uses the same transaction as the event writer.
  * freezeAndClaim MUST lock/compare the authoritative next-selection revision and

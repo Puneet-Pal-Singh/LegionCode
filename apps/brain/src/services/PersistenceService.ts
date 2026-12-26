@@ -235,6 +235,7 @@ export class PersistenceService {
     message: CoreMessage;
     mode: string;
     harnessSelection?: HarnessAdmissionSelection;
+    productMode?: import("@repo/platform-protocol").ProductMode;
     providerId?: string | null;
     modelId?: string | null;
     branch?: string | null;
@@ -246,7 +247,7 @@ export class PersistenceService {
         "CLIENT_MESSAGE_ID_REQUIRED",
       );
     }
-    await this.assertNativeRootAdmissionAllowed(input);
+    if (!input.harnessSelection?.selection) await this.assertNativeRootAdmissionAllowed(input);
     const content = buildPersistenceDedupeContent(input.message);
     const dedupeKey = await this.generateMessageIdempotencyKey(
       input.sessionId,
@@ -268,14 +269,14 @@ export class PersistenceService {
       input.sessionId,
       input.identity.turnId,
       `${clientMessageId}:${input.identity.revisionOfTurnId ?? "root"}:${input.mode}:${input.providerId ?? ""}:${input.modelId ?? ""}:${input.branch ?? ""}`,
-      `${content}:${JSON.stringify(input.message)}${capture ? `:harness:${JSON.stringify(capture)}` : ""}`,
+      `${content}:${JSON.stringify(input.message)}${capture ? `:harness:${JSON.stringify(capture)}` : ""}${capture?.selection ? `:policy:${input.productMode ?? "ask_always"}` : ""}`,
     );
 
     return await withTurnAdmissionRepository(
       this.env,
       async (repository) => {
         const result = await repository.admitWithPrompt({
-          executionRoute: "native",
+          executionRoute: capture?.selection ? "delegated" : "native",
           ...(capture ? { harnessSelection: capture, harnessEnvironmentId: this.env.APP_SERVER_ENVIRONMENT_ID } : {}),
           sessionId: input.sessionId,
           clientMessageId,

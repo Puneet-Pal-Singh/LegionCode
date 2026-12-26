@@ -1,3 +1,4 @@
+import { assertHostedChatEnvironment } from "../../services/chat/ChatExecutionStrategy";
 import {
   ResumeTurnReceiptSchema,
   ThreadInputReceiptSchema,
@@ -49,8 +50,7 @@ export function composeHostedThreadInputOperations(request: Request, env: Env, u
     repository,
     authorize: (identity) => resolveThreadScope(env, userId, identity),
     validateConfiguration: (configuration) => {
-      if (configuration.harnessSelection)
-        throw operationError(409, "conflict", "Queued harness execution is unavailable", "HARNESS_EXECUTION_UNAVAILABLE");
+      assertHostedChatEnvironment(configuration.harnessSelection, env.APP_SERVER_ENVIRONMENT_ID, correlationId);
     },
     prepareMedia: async ({ scope, inputId, clientInputId, mediaRevision, images }) => ({
       references: await persistImages(env, userId, scope.sessionId,
@@ -109,6 +109,8 @@ async function assertSteeringTarget(input: {
     return ThreadInputReceiptSchema.parse({ status: "conflict", code: "target_superseded", message: "The selected turn scope has changed." }) as Extract<import("@repo/platform-protocol").ThreadInputReceipt, { status: "conflict" }>;
   }
   if (hasImages) {
+    if (admission.harnessSelection?.selection)
+      throw operationError(409, "conflict", "Delegated prompts do not support images", "HARNESS_IMAGES_UNAVAILABLE");
     const run = await withRunRepository(env, (owner) => owner.getRun(admission.runId, scope.userId));
     const modelMetadata = await resolveChatModelMetadata({ providerId: run?.providerId ?? undefined,
       modelId: run?.modelId ?? undefined, fetchModels: (providerId, query) => fetchRunProviderModels(env, {

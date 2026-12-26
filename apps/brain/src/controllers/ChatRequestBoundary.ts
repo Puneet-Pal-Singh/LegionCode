@@ -1,6 +1,5 @@
 import { isDelegatedChat } from "../services/chat/ChatExecutionStrategy";
 import { verifyHostedHarnessAdmission } from "../integration/app-server/HostedHarnessAdmission";
-import { composeHostedHarnessOperations } from "../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../types/ai";
 import { DomainError } from "../domain/errors";
 import { parseRequestBody, validateWithSchema } from "../http/validation";
@@ -93,15 +92,11 @@ export async function bindAuthenticatedChatRequest(
   }
 
   if (body.harnessSelection) {
-    await verifyHostedHarnessAdmission({
+    body.harnessSelection = await verifyHostedHarnessAdmission({
       env, ...executionScope, sessionId, runId, identity: body.identity, capture: body.harnessSelection,
-      operations: composeHostedHarnessOperations(req, env, executionScope.userId, env.APP_SERVER_ENVIRONMENT_ID ?? null),
+      request: req, productMode: body.productMode,
       correlationId,
     });
-    // The current hosted submitter only admits Native. Never drop a captured
-    // selection and then fall through to a different model or billing route.
-    if (delegated) throw new DomainError("HARNESS_EXECUTION_UNAVAILABLE",
-      "Hosted harness execution is unavailable for this environment.", 503, false, correlationId);
   }
 
   return {

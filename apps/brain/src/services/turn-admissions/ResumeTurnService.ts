@@ -1,5 +1,8 @@
+import { verifyHostedHarnessAdmission } from "../../integration/app-server/HostedHarnessAdmission";
+import { requireAdmittedHarnessSelection } from "../chat/ChatExecutionStrategy";
 import {
   ResumeWorkspaceSnapshotRefSchema,
+  TurnScopeBootstrapSchema,
   ThreadInputConfigurationSchema,
   userIdFromExternalId,
   workspaceIdFromExternalId,
@@ -16,6 +19,8 @@ import type { Env } from "../../types/ai";
 import { withTurnAdmissionRepository } from "./TurnAdmissionPersistenceFactory";
 
 export interface ResumeTurnInput {
+  readonly request: Request;
+  readonly correlationId: string;
   readonly userId: string;
   readonly sessionId: string;
   readonly threadId: string;
@@ -42,6 +47,7 @@ export interface ResumedTurn {
     readonly branch: string | null;
     readonly reasoningEffort?: ThreadInputConfiguration["reasoningEffort"];
     readonly productMode?: ThreadInputConfiguration["productMode"];
+    readonly harnessSelection?: ThreadInputConfiguration["harnessSelection"];
     readonly harnessId?: ThreadInputConfiguration["harnessId"];
   };
   readonly resumeSnapshot: ResumeWorkspaceSnapshotRef | undefined;
@@ -73,10 +79,6 @@ export class ResumeTurnService {
     } catch {
       throw new ResumeTurnError("The resume configuration is invalid", "resume_configuration_invalid", 400);
     }
-    if (explicitConfiguration.harnessSelection?.selection) {
-      throw new ResumeTurnError("Hosted harness resume is unavailable", "hosted_harness_execution_unavailable", 503);
-    }
-
     const target = await withTurnAdmissionRepository(this.env, (repository) =>
       repository.getInterruptedTarget({
         sessionId: input.sessionId,
@@ -92,10 +94,14 @@ export class ResumeTurnService {
     if (!target) {
       throw new ResumeTurnError("The interrupted turn is no longer the current resumable turn", "resume_target_conflict");
     }
-    const capture = explicitConfiguration.harnessSelection ?? target.admission.harnessSelection;
-    if (capture && (capture.selection || capture.environmentId !== this.env.APP_SERVER_ENVIRONMENT_ID)) {
-      throw new ResumeTurnError("The saved harness cannot resume in this environment", "hosted_harness_execution_unavailable", 503);
-    }
+    const requested = explicitConfiguration.harnessSelection ?? target.admission.harnessSelection;
+    const capture = requested ? await verifyHostedHarnessAdmission({
+      request: input.request, env: this.env, userId: input.userId, sessionId: input.sessionId,
+      workspaceId: input.workspaceId, runId: input.runId, correlationId: input.correlationId,
+      identity: TurnScopeBootstrapSchema.parse({ workspaceId: input.workspaceId, threadId: input.threadId,
+        turnId: input.turnId, runAttemptId: input.runAttemptId }),
+      capture: requested, productMode: explicitConfiguration.productMode,
+    }) : undefined;
     const repository = await resolveSessionRepositoryContext({
       env: this.env, userId: input.userId, sessionId: input.sessionId,
       workspaceId: input.workspaceId, preferredBranch: target.run.branch,
@@ -112,6 +118,11 @@ export class ResumeTurnService {
 
     let resumeSnapshot: ResumeWorkspaceSnapshotRef | undefined;
     let workspacePatch: string | undefined;
+    if (capture?.selection && !repository)
+      throw new ResumeTurnError("Delegated execution requires a saved repository", "HARNESS_REPOSITORY_REQUIRED");
+    if (capture?.selection && target.prompt.parts.some(part =>
+      asRecord(asRecord(part.content).metadata).imageAttachments !== undefined))
+      throw new ResumeTurnError("Delegated prompts do not support images", "HARNESS_IMAGES_UNAVAILABLE");
     if (repository) {
       if (!this.env.EDIT_ARTIFACTS) throw new ResumeTurnError("Workspace resume artifacts are unavailable", "resume_snapshot_unavailable", 503);
     resumeSnapshot = parseResumeSnapshotArtifact(target.snapshotEvent, target.resumeArtifactEvent);
@@ -136,19 +147,12 @@ export class ResumeTurnService {
       throw new ResumeTurnError("The captured workspace snapshot failed ownership or integrity validation", "resume_snapshot_unavailable");
     }
     }
-    const configuration: {
-      mode: string;
-      providerId: string | null;
-      modelId: string | null;
-      branch: string | null;
-      reasoningEffort?: ThreadInputConfiguration["reasoningEffort"];
-      productMode?: ThreadInputConfiguration["productMode"];
-      harnessId?: ThreadInputConfiguration["harnessId"];
-    } = {
+    const configuration: ResumedTurn["configuration"] = {
       ...explicitConfiguration,
+      harnessSelection: capture,
       mode: explicitConfiguration.mode ?? target.run.mode,
-      providerId: explicitConfiguration.providerId ?? target.run.providerId,
-      modelId: explicitConfiguration.modelId ?? target.run.modelId,
+      providerId: capture?.selection ? null : explicitConfiguration.providerId ?? target.run.providerId,
+      modelId: capture?.selection?.modelId ?? explicitConfiguration.modelId ?? target.run.modelId,
       branch: target.run.branch,
     };
     const fingerprint = await buildResumeFingerprint({
@@ -169,7 +173,7 @@ export class ResumeTurnService {
     });
     const resumed = await withTurnAdmissionRepository(this.env, async (repository) =>
       await repository.admitContinuation({
-        executionRoute: "native",
+        executionRoute: capture?.selection ? "delegated" : "native",
         ...(capture ? { harnessSelection: capture, harnessEnvironmentId: this.env.APP_SERVER_ENVIRONMENT_ID } : {}),
         sessionId: input.sessionId,
         clientMessageId: input.clientCommandId,
@@ -191,6 +195,7 @@ export class ResumeTurnService {
         continuationTerminalSequence: input.terminalSequence,
       }),
     );
+    requireAdmittedHarnessSelection(capture, resumed.admission, input.correlationId);
     return {
       admission: resumed.admission,
       run: resumed.run,

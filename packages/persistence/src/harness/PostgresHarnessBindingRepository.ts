@@ -46,7 +46,7 @@ export class PostgresHarnessBindingRepository {
       await lockCanonicalLifecycleTurn(tx, selection.turnId);
       const claim = await new PostgresTurnAdmissionRepository(
         tx,
-      ).claimExecution({ ...selection, claimId: input.claimId });
+      ).claimExecution({ ...selection, claimId: input.claimId, purpose: "delegated_binding" });
       if (claim.status === "conflict")
         throw new HarnessPersistenceError(
           "admission_required",

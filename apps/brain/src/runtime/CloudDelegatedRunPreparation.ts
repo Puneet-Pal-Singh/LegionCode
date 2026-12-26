@@ -1,4 +1,4 @@
-import { SecureHarnessExecutionPort } from "./SecureHarnessExecutionPort";
+import { SecureHarnessExecutionPort, assertHostCapability } from "./SecureHarnessExecutionPort";
 import { readRunHarnessAdmission } from "./RunHarnessAdmission";
 import {
   HarnessSelectionSchema,
@@ -38,6 +38,8 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
   async prepare({
     payload,
     claimId,
+    onClaim,
+    beforeCheckout, assertNotStopped, failureCleanup,
   }: Parameters<DelegatedRunPreparationPort["prepare"]>[0]): ReturnType<
     DelegatedRunPreparationPort["prepare"]
   > {
@@ -85,17 +87,16 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
     );
     const session = await withTranscriptRepository(
       this.env,
-      async (repository) =>
-        (await repository.listSessions(principal.userId)).sessions.find(
-          (value) => value.id === principal.sessionId,
-        ),
+      repository => repository.findSessionScope(principal.userId, { sessionId: principal.sessionId }),
     );
     if (
       !session ||
       session.userId !== principal.userId ||
       session.workspaceId !== principal.workspaceId ||
       session.threadId !== principal.threadId ||
-      !session.repository
+      !session.repository ||
+      session.repository.toLowerCase() !==
+        `${payload.input.repositoryContext.owner}/${payload.input.repositoryContext.repo}`.toLowerCase()
     )
       throw failure(
         "HARNESS_SCOPE_CONFLICT",
@@ -152,6 +153,7 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
       );
     const facts = await accounts.resolveForAdmission(principal, requested);
     if (
+      facts.authOwnerGeneration !== admission.harnessAdmissionReceipt?.authOwnerGeneration ||
       facts.harness !== requested.selection.harness ||
       facts.instanceId !== requested.selection.instanceId ||
       facts.connectionId !== requested.selection.connectionId ||
@@ -168,7 +170,11 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
         "Immutable artifact storage is unavailable",
         payload.correlationId,
       );
+    assertNotStopped();
+    beforeCheckout();
     const issued = await new TaskCheckoutIssuer(this.env).issueAdmitted(payload, {
+      beforeNewCheckout: async () => assertNotStopped,
+      failureCleanup,
       beforeSessionAcquire: async ({ snapshot }) => ({
         version: 1, domain: "delegated_harness",
         scope: {
@@ -189,11 +195,13 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
     );
     let claimOwned = false;
     try {
-      assertHostCapability(
+      const currentPolicy = assertHostCapability(
         await runtime.capability(productMode, requested),
         productMode,
         payload.correlationId,
       );
+      if (currentPolicy.policyId !== policy.policyId || currentPolicy.policyRevision !== policy.policyRevision)
+        throw failure("cloud_harness_policy_changed", "The host policy changed before launch", payload.correlationId);
       const {
         providerId: accountProviderId,
         capabilities,
@@ -227,6 +235,7 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
           payload.correlationId,
         );
       claimOwned = true;
+      await onClaim();
       const active = await checkouts.claimForExecution(
         {
           workspaceId: principal.workspaceId,
@@ -500,28 +509,4 @@ async function digest(text: string): Promise<string> {
   ]
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("");
-}
-
-function assertHostCapability(
-  status: import("@repo/worker-protocol/private/harness").HarnessServiceCapability,
-  mode: import("@repo/platform-protocol").ProductMode,
-  correlationId: string,
-) {
-  if (!status.available)
-    throw failure(
-      status.code ?? "cloud_harness_confinement_unavailable",
-      "The cloud harness capability owner reports execution unavailable",
-      correlationId,
-    );
-  if (
-    !status.productModes?.includes(mode) ||
-    !status.policyId ||
-    !status.policyRevision
-  )
-    throw failure(
-      "cloud_harness_policy_unavailable",
-      "The cloud harness does not advertise an enforcing policy for this mode",
-      correlationId,
-    );
-  return { policyId: status.policyId, policyRevision: status.policyRevision };
 }

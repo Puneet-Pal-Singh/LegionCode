@@ -33,6 +33,7 @@ export interface AdmittedTurnExecution {
   readonly executionContext?: ExecutionContext;
   readonly sessionId: string;
   readonly run: RunRecord;
+  readonly admission: import("@repo/persistence").TurnAdmissionRecord;
   readonly userId: string;
   readonly workspaceId: string;
   readonly correlationId: string;
@@ -41,6 +42,7 @@ export interface AdmittedTurnExecution {
   readonly prompt: string;
   readonly promptMessageId: string;
   readonly configuration: {
+    readonly harnessSelection?: import("@repo/platform-protocol").HarnessAdmissionSelection;
     readonly mode?: string;
     readonly providerId?: string | null;
     readonly modelId?: string | null;
@@ -86,7 +88,7 @@ export async function dispatchAdmittedTurn(
       ReturnType<HandleChatRequest["execute"]>
     >["executionPayload"];
     try {
-      const modelMetadata =
+      const modelMetadata = input.configuration.harnessSelection?.selection ? undefined :
         input.modelMetadata ?? (await prepareAdmittedTurnModel(input));
       const promptMessage = {
         id: input.promptMessageId,
@@ -109,13 +111,14 @@ export async function dispatchAdmittedTurn(
           modelId:
             input.configuration.modelId ?? input.run.modelId ?? undefined,
           harnessId: input.configuration.harnessId,
+          harnessSelection: input.configuration.harnessSelection,
           productMode: input.configuration.productMode,
           reasoningEffort: input.configuration.reasoningEffort,
-          contextWindowTokens: modelMetadata.contextWindow,
-          pricing: modelMetadata.pricing,
-          providerRuntimeRoute: modelMetadata.runtimeRoute,
-          modelCapabilities: modelMetadata.capabilities,
-          modelInputModalities: modelMetadata.inputModalities,
+          contextWindowTokens: modelMetadata?.contextWindow,
+          pricing: modelMetadata?.pricing,
+          providerRuntimeRoute: modelMetadata?.runtimeRoute,
+          modelCapabilities: modelMetadata?.capabilities,
+          modelInputModalities: modelMetadata?.inputModalities,
           repositoryBranch:
             input.run.branch ?? input.repository?.repositoryBranch,
           repositoryOwner: input.repository?.repositoryOwner,
@@ -123,6 +126,7 @@ export async function dispatchAdmittedTurn(
           repositoryBaseUrl: input.repository?.repositoryBaseUrl,
           identity: input.identity,
           preAdmitted: {
+            admission: input.admission,
             run: input.run,
             promptMessageId: input.promptMessageId,
             ...(input.resumeSnapshotRef
@@ -192,7 +196,8 @@ export async function settleUnclaimedStartupFailure(input: {
   readonly env: Env;
   readonly userId: string;
   readonly sessionId: string;
-  readonly run: RunRecord;
+  readonly run: Pick<RunRecord, "id">;
+  readonly interruptReason?: string | null;
   readonly workspaceId: string;
   readonly identity: TurnScopeBootstrap;
   readonly correlationId: string;
@@ -279,7 +284,7 @@ export async function settleUnclaimedStartupFailure(input: {
         withTurnAdmissionRepository(input.env, (repository) =>
           repository.getByTurnId(input.identity.turnId),
         ),
-      interruptReason: null,
+      interruptReason: input.interruptReason ?? null,
       failure,
     });
   } catch (error) {
