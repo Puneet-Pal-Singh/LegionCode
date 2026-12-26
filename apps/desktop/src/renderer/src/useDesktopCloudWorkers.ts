@@ -22,7 +22,9 @@ export function useDesktopWorkerHost(
   const saved = cloud.sessions.selectedSession;
   const source = location === "local" ? thread && { kind: "local" as const, id: thread }
     : saved && { kind: "hosted" as const, id: saved.id };
-  const workspaceId = location === "local" ? workspace && lists.localToCloud.get(workspace) : saved?.workspaceId;
+  const workspaceId = location === "local"
+    ? workspace && workspace === lists.selectedLocal ? lists.launchTargets.get(workspace) : undefined
+    : saved?.workspaceId;
   return enabled && location === current && source &&
     cloud.metadataClient && cloud.accountId ? {
       client: cloud.metadataClient, owner: cloud.accountId, source, workspaceId,

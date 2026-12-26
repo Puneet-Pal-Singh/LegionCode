@@ -21,6 +21,9 @@ export function desktopProjectSidebar(
 ) {
   const localToCloud = new Map<string, string>();
   const cloudToLocal = new Map<string, string>();
+  // A launch from an explicit local grant only needs one Cloud destination.
+  // Never infer a reverse handoff to one of several clones.
+  const launchTargets = new Map<string, string>();
   const repositoryByWorkspace = new Map<string, string>();
   const localRepositories = new Map<string, string[]>();
   for (const [id, repository] of local?.repositories ?? []) {
@@ -68,6 +71,7 @@ export function desktopProjectSidebar(
     displayParent.set(groupId, localId);
     hostedGroup.set(localId, groupId);
     if (location === "cloud") cloudTargets.set(localId, cloudId);
+    for (const id of roots) launchTargets.set(id, cloudId);
     if (roots.length === 1) {
       localToCloud.set(localId, cloudId);
       cloudToLocal.set(cloudId, localId);
@@ -130,7 +134,7 @@ export function desktopProjectSidebar(
   return {
     repositoryByWorkspace,
     model: { ...model, workspaceGroups, pinned: model.pinned.map(inProject), archived: model.archived.map(inProject) },
-    localToCloud, cloudToLocal, cloudSessions, cloudTargets,
+    localToCloud, cloudToLocal, launchTargets, cloudSessions, cloudTargets,
     selectedLocal: local?.selectedWorkspace ?? null,
     selectedCloud: hosted.selectedSession ? hosted.selectedSession.workspaceId : hosted.workspaceSelection?.workspaceId ?? null,
   };
