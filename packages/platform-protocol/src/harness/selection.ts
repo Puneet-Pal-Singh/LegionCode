@@ -31,14 +31,21 @@ export type HarnessAdmissionSelection = z.infer<
   typeof HarnessAdmissionSelectionSchema
 >;
 
+// Only harnesses with a bounded, noninteractive Desktop runner can own a turn.
+export function supportsDeviceChat(harness: string) {
+  return harness === "codex" || harness === "claude" || harness === "opencode";
+}
+
 // A per-send CLI route uses the installed agent's account. It cannot name a
 // provider vault record or change a saved harness binding.
 export function deviceChatSelection(harness: string, modelId: string): HarnessNextSelection {
+  if (!supportsDeviceChat(harness)) throw new Error("No device chat adapter");
   return HarnessNextSelectionSchema.parse({
     harness, modelId, instanceId: "desktop-cli", connectionId: "cli-managed",
   });
 }
 
 export function isDeviceChat(selection?: HarnessNextSelection | null): selection is HarnessNextSelection {
-  return selection?.instanceId === "desktop-cli" && selection.connectionId === "cli-managed";
+  return selection?.instanceId === "desktop-cli" && selection.connectionId === "cli-managed" &&
+    supportsDeviceChat(selection.harness);
 }

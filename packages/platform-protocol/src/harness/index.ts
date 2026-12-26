@@ -1,7 +1,7 @@
 import { HarnessKindSchema } from "./kind.js";
 export { HarnessKindSchema, type HarnessKind } from "./kind.js";
 export {
-  deviceChatSelection, isDeviceChat,
+  deviceChatSelection, isDeviceChat, supportsDeviceChat,
   HarnessNextSelectionSchema,
   HarnessAdmissionSelectionSchema,
   type HarnessNextSelection,
