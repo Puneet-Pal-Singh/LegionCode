@@ -578,7 +578,7 @@ export class CodingAgent extends BaseAgent {
       payload.staged = validatedInput.staged;
     }
 
-    const result = await this.executeGatewayPlugin("git_diff", payload);
+    const result = await this.executeGatewayPlugin("git_diff", { ...payload, compact: true });
     const failure = extractExecutionFailure(result);
     if (failure) {
       return this.buildFailureResult(task.id, failure);
