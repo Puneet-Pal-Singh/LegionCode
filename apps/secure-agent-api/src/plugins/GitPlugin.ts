@@ -506,8 +506,8 @@ export class GitPlugin implements IPlugin {
     const safeFilePath = filePath !== undefined
       ? validateRepoRelativePath(filePath)
       : undefined;
-    // Hosted reads explicitly request JSON. Unformatted pathless tools need a unified patch.
-    const rawPatch = compact ?? (safeFilePath === undefined);
+    // Agent tools default to unified patches. Hosted review explicitly requests JSON.
+    const rawPatch = compact !== false;
     const gitService = this.createGitService(
       sandbox,
       toolboxContext,
