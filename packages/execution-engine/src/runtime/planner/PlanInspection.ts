@@ -138,24 +138,18 @@ export function structuredPlanProvider(
       const findings = [step.output, ...evidence].join("\n\n");
       input.signal?.throwIfAborted();
       const clarifications = collectPlanClarifications(questions, calls, input.toolResults);
-      // PlannerService delivers its measurement synchronously. Start the append
-      // there and join it even if Stop prevents the proposal from returning.
-      let settlement: ReturnType<KernelAgenticProvider["settleUsage"]> | undefined;
-      let answer;
-      try {
-        answer = await complete({ findings, clarifications }, {
-          signal: input.signal,
-          turnId: input.turn.id,
-          onUsage: receipt => {
-            if (settlement) throw new Error("Duplicate Plan synthesis receipt");
-            settlement = inspector.settleUsage(input, receipt);
-          },
-        });
-      } finally {
-        const failure = await settlement;
-        if (failure) throw failure.error;
-      }
-      if (!settlement) throw new Error("Missing Plan synthesis usage");
+      let measuredSynthesis = false;
+      const answer = await complete({ findings, clarifications }, {
+        signal: input.signal,
+        turnId: input.turn.id,
+        onUsage: async receipt => {
+          if (measuredSynthesis) throw new Error("Duplicate Plan synthesis receipt");
+          measuredSynthesis = true;
+          const failure = await inspector.settleUsage(input, receipt);
+          if (failure) throw failure.error;
+        },
+      });
+      if (!measuredSynthesis) throw new Error("Missing Plan synthesis usage");
       input.signal?.throwIfAborted();
       return { kind: "complete", ...answer };
     },

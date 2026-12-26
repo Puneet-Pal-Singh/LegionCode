@@ -15,7 +15,7 @@ export interface IPlannerService {
 export interface PlanRequestOptions {
   signal?: AbortSignal;
   turnId?: string;
-  onUsage?: (usage: LLMUsage) => void;
+  onUsage?: (usage: LLMUsage) => Promise<void>;
 }
 
 export interface PlanContext extends PlanRequestOptions {
@@ -55,8 +55,9 @@ export async function generateProposal(
   const memory = memoryContext?.relevantEvents.length
     ? [memoryContext.summary, ...memoryContext.constraints].filter(Boolean).join("\n")
     : "";
+  let result;
   try {
-    const result = await gateway.generateStructured({
+    result = await gateway.generateStructured({
       context: {
         runId: run.id, sessionId: run.sessionId, turnId,
         agentType: run.agentType, phase: "planning",
@@ -75,11 +76,6 @@ export async function generateProposal(
       timeoutMs,
       signal,
     });
-    signal?.throwIfAborted();
-    const proposal = PlanSchema.safeParse(result.object);
-    if (!proposal.success) throw new PlannerError("Invalid proposal.", "PLAN_SCHEMA_MISMATCH");
-    onUsage?.(result.usage);
-    return proposal.data;
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof PlannerError) throw error;
@@ -91,6 +87,14 @@ export async function generateProposal(
     }
     throw error;
   }
+
+  // A returned response belongs to this attempt even if Stop or validation
+  // discards the proposal. Sink errors must bypass provider error translation.
+  await onUsage?.(result.usage);
+  signal?.throwIfAborted();
+  const proposal = PlanSchema.safeParse(result.object);
+  if (!proposal.success) throw new PlannerError("Invalid proposal.", "PLAN_SCHEMA_MISMATCH");
+  return proposal.data;
 }
 
 export class PlannerError extends Error {
