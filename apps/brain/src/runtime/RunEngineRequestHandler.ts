@@ -1,3 +1,4 @@
+import { settleUnclaimedStartupFailure } from "../services/thread-inputs/AdmittedTurnExecutionService";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
 import { UserInputResponses } from "@legioncode/app-server/server";
@@ -961,10 +962,10 @@ export class RunEngineRequestHandler {
     if (payload.decidedBy != null && payload.decidedBy !== decidedBy) {
       return runEngineErrorResponse(request, this.env, "Approval owner changed.", 409);
     }
-    if (delegated && (grantScope || !decidedBy || !lifecycleApproval.requested ||
+    if (delegated && (!decidedBy || !lifecycleApproval.requested ||
         lifecycleApproval.requested.threadId !== identity?.threadId ||
         lifecycleApproval.requested.runAttemptId !== identity.runAttemptId))
-      return runEngineErrorResponse(request, this.env, "Delegated approvals require a matching one-time request", 409);
+      return runEngineErrorResponse(request, this.env, "Delegated approvals require a matching active request", 409);
     if (grantScope) {
       if (
         !lifecycleApproval.requested ||
@@ -1501,17 +1502,24 @@ export class RunEngineRequestHandler {
         // Non-pending retries share the normal rejection receipt below. Only
         // freezeAndClaim can transfer a delegated attempt to the runtime.
         if (delegated && claimable) {
-          preparationCleanup = undefined;
+          const limiter = new RunAdmissionService(this.env);
+          const lease = limiter.requireAttemptLease(runAttemptId, payload.admissionLease, payload.correlationId);
+          const assertNotStopped = () => {
+            startupInterruptReason ??= this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ??
+              this.interruptRegistry.takePendingRequest(turnId);
+            if (startupInterruptReason) throw new DOMException("Run cancelled before delegated execution", "AbortError");
+          };
           const response = await executeDelegatedRun({
             payload, claimId, preparation: new CloudDelegatedRunPreparation(this.env, this.lifecycleStore),
             lifecycleEvents: this.lifecycleStore, interrupts: this.interruptRegistry,
             approvals: this.approvalResolutionRegistry, threadInputs: this.threadInputRegistry,
+            assertNotStopped,
+            beforeCheckout: () => { preparationCleanup = undefined; },
+            failureCleanup: receipt => { preparationCleanup = receipt; },
             onClaim: async () => {
               executionClaim = { turnId, claimId };
               await transferAttempt(pendingAdmission);
-              startupInterruptReason = this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ??
-                this.interruptRegistry.takePendingRequest(turnId);
-              if (startupInterruptReason) throw new DOMException("Run cancelled before delegated preparation", "AbortError");
+              assertNotStopped();
             },
             beforeStart: async () => {
               await this.mapTurnToRun(turnId, payload.runId, {
@@ -1519,8 +1527,20 @@ export class RunEngineRequestHandler {
               });
               startupPhase = "runtime";
             },
-            onClosed: () => { if (retainedOwnerClaimed) observer?.resourcesSettled("closed"); },
             onRetained: () => observer?.resourcesSettled("retained_for_review"),
+          }).catch(async error => {
+            // Before checkout exposure, only a successful settlement claim can
+            // prove that another request has not already started this attempt.
+            if (!executionClaim && preparationCleanup) {
+              const settled = await settleUnclaimedStartupFailure({
+                env: this.env, userId: pendingAdmission.userId, sessionId: payload.sessionId,
+                workspaceId: workspaceId.data, identity, run: { id: payload.runId },
+                correlationId: payload.correlationId, error,
+                interruptReason: startupInterruptReason ?? this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason,
+              });
+              if (settled) await limiter.release({ lease }, payload.correlationId);
+            }
+            throw error;
           });
           return withRunEngineHeaders(request, this.env, response, {
             "X-Thread-Id": threadId, "X-Turn-Id": turnId, "X-Run-Attempt-Id": runAttemptId,

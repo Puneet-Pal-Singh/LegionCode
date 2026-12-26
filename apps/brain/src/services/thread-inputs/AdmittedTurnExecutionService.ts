@@ -196,7 +196,8 @@ export async function settleUnclaimedStartupFailure(input: {
   readonly env: Env;
   readonly userId: string;
   readonly sessionId: string;
-  readonly run: RunRecord;
+  readonly run: Pick<RunRecord, "id">;
+  readonly interruptReason?: string | null;
   readonly workspaceId: string;
   readonly identity: TurnScopeBootstrap;
   readonly correlationId: string;
@@ -283,7 +284,7 @@ export async function settleUnclaimedStartupFailure(input: {
         withTurnAdmissionRepository(input.env, (repository) =>
           repository.getByTurnId(input.identity.turnId),
         ),
-      interruptReason: null,
+      interruptReason: input.interruptReason ?? null,
       failure,
     });
   } catch (error) {

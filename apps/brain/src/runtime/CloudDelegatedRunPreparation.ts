@@ -39,7 +39,7 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
     payload,
     claimId,
     onClaim,
-    onClosed,
+    beforeCheckout, assertNotStopped, failureCleanup,
   }: Parameters<DelegatedRunPreparationPort["prepare"]>[0]): ReturnType<
     DelegatedRunPreparationPort["prepare"]
   > {
@@ -170,7 +170,11 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
         "Immutable artifact storage is unavailable",
         payload.correlationId,
       );
+    assertNotStopped();
+    beforeCheckout();
     const issued = await new TaskCheckoutIssuer(this.env).issueAdmitted(payload, {
+      beforeNewCheckout: async () => assertNotStopped,
+      failureCleanup,
       beforeSessionAcquire: async ({ snapshot }) => ({
         version: 1, domain: "delegated_harness",
         scope: {
@@ -484,7 +488,6 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
         });
       } finally {
         await lifecycle.release();
-        if (lifecycle.isSettled) onClosed();
       }
       throw error;
     }

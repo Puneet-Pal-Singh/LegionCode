@@ -29,7 +29,9 @@ interface DelegatedPreparationInput {
   readonly payload: ExecuteRunPayload;
   readonly claimId: string;
   readonly onClaim: () => Promise<void>;
-  readonly onClosed: () => void;
+  readonly beforeCheckout: () => void;
+  readonly assertNotStopped: () => void;
+  readonly failureCleanup: (receipt: import("./RetainedNativeAttempt").NativePreparationCleanupReceipt) => void;
 }
 
 export interface DelegatedRunPreparationPort {
@@ -102,7 +104,6 @@ export async function executeDelegatedRun(input: DelegatedPreparationInput & {
       });
     } finally {
       await prepared.checkoutLifecycle.release();
-      if (prepared.checkoutLifecycle.isSettled) input.onClosed();
     }
     throw new DomainError(
       "HARNESS_BINDING_CONFLICT",
@@ -193,7 +194,7 @@ export async function executeDelegatedRun(input: DelegatedPreparationInput & {
     input.threadInputs.unregister(turnId);
     await prepared.checkoutLifecycle.release();
     if (prepared.checkoutLifecycle.retainedForReview) input.onRetained();
-    else if (prepared.checkoutLifecycle.isSettled) input.onClosed();
+    // Session release alone does not prove physical cleanup. Keep uncertain capacity fenced.
   }
 }
 

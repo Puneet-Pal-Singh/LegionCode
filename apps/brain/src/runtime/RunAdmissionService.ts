@@ -100,7 +100,7 @@ export class RunAdmissionService {
     return true;
   }
 
-  private requireAttemptLease(runAttemptId: string, lease: RunAdmissionLease | undefined, correlationId: string): RunAdmissionLease {
+  requireAttemptLease(runAttemptId: string, lease: RunAdmissionLease | undefined, correlationId: string): RunAdmissionLease {
     if (!lease?.generation || lease.leaseId !== runAdmissionLeaseForAttempt(runAttemptId).leaseId) {
       throw new DomainError("RUN_ADMISSION_LEASE_OWNERSHIP_UNKNOWN", "The execution has no matching admission ownership receipt.", 409, false, correlationId);
     }
