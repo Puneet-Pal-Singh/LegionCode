@@ -14,7 +14,7 @@ import { windowZoomFactor, windowZoomPercent } from "../shared/window-zoom";
 import { HOSTED_ACCOUNT_CHANNEL, HostedAccountCommandSchema, HostedAccountSnapshotSchema } from "../shared/hosted-account";
 import {
   CANCEL_HOSTED_DRAFT, CancelHostedDraftSchema, HOSTED_REQUEST_CHANNEL, HOSTED_RESPONSE_CHANNEL, HostedRequestSchema,
-  HostedRequestResultSchema, HostedResponseEventSchema, parseHostedEnvelope, sameHostedScope,
+  assertHostedHarnessScope, HostedRequestResultSchema, HostedResponseEventSchema, parseHostedEnvelope, sameHostedScope,
   type HostedResponseMetadata,
 } from "../shared/hosted-request";
 import { z } from "zod";
@@ -157,7 +157,7 @@ const desktopApi: DesktopApi = {
   },
   hostedRequest: async (value, onResponse) => {
     const input = HostedRequestSchema.parse(value);
-    parseHostedEnvelope(input.serializedEnvelope);
+    assertHostedHarnessScope(parseHostedEnvelope(input.serializedEnvelope), input.scope);
     let observed = false;
     let callbackFailed = false;
     const observe = (metadata: HostedResponseMetadata) => {
