@@ -38,6 +38,8 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
   async prepare({
     payload,
     claimId,
+    onClaim,
+    onClosed,
   }: Parameters<DelegatedRunPreparationPort["prepare"]>[0]): ReturnType<
     DelegatedRunPreparationPort["prepare"]
   > {
@@ -152,6 +154,7 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
       );
     const facts = await accounts.resolveForAdmission(principal, requested);
     if (
+      facts.authOwnerGeneration !== admission.harnessAdmissionReceipt?.authOwnerGeneration ||
       facts.harness !== requested.selection.harness ||
       facts.instanceId !== requested.selection.instanceId ||
       facts.connectionId !== requested.selection.connectionId ||
@@ -189,11 +192,13 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
     );
     let claimOwned = false;
     try {
-      assertHostCapability(
+      const currentPolicy = assertHostCapability(
         await runtime.capability(productMode, requested),
         productMode,
         payload.correlationId,
       );
+      if (currentPolicy.policyId !== policy.policyId || currentPolicy.policyRevision !== policy.policyRevision)
+        throw failure("cloud_harness_policy_changed", "The host policy changed before launch", payload.correlationId);
       const {
         providerId: accountProviderId,
         capabilities,
@@ -227,6 +232,7 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
           payload.correlationId,
         );
       claimOwned = true;
+      await onClaim();
       const active = await checkouts.claimForExecution(
         {
           workspaceId: principal.workspaceId,
@@ -479,6 +485,7 @@ export class CloudDelegatedRunPreparation implements DelegatedRunPreparationPort
         });
       } finally {
         await lifecycle.release();
+        if (lifecycle.isSettled) onClosed();
       }
       throw error;
     }

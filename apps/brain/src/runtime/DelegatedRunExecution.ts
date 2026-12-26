@@ -25,8 +25,15 @@ type DelegatedInput = StartTurnInput & {
 /** Existing admission/credential/lease authorities compose this capability. It
  * resolves the persisted selection/revision and pinned host, never an API-key
  * provider or native agent. Preparation cannot start external work. */
+interface DelegatedPreparationInput {
+  readonly payload: ExecuteRunPayload;
+  readonly claimId: string;
+  readonly onClaim: () => Promise<void>;
+  readonly onClosed: () => void;
+}
+
 export interface DelegatedRunPreparationPort {
-  prepare(input: { readonly payload: ExecuteRunPayload; readonly claimId: string }): Promise<{
+  prepare(input: DelegatedPreparationInput): Promise<{
     readonly start: DelegatedInput;
     readonly dependencies: Pick<
       RuntimeKernelDependencies,
@@ -45,9 +52,9 @@ export interface DelegatedRunPreparationPort {
 
 /** The real Run Engine caller enters the same canonical kernel directly. Native
  * model/context/tool ports are unavailable and cannot resolve a different payer. */
-export async function executeDelegatedRun(input: {
-  readonly payload: ExecuteRunPayload;
-  readonly claimId: string;
+export async function executeDelegatedRun(input: DelegatedPreparationInput & {
+  readonly beforeStart: () => Promise<void>;
+  readonly onRetained: () => void;
   readonly preparation: DelegatedRunPreparationPort;
   readonly lifecycleEvents: LifecycleEventStore;
   readonly interrupts: RunInterruptRegistry;
@@ -69,7 +76,7 @@ export async function executeDelegatedRun(input: {
       false,
       payload.correlationId,
     );
-  const prepared = await input.preparation.prepare({ payload, claimId: input.claimId });
+  const prepared = await input.preparation.prepare(input);
   const { start } = prepared;
   const selected = start.execution.selection;
   if (
@@ -95,6 +102,7 @@ export async function executeDelegatedRun(input: {
       });
     } finally {
       await prepared.checkoutLifecycle.release();
+      if (prepared.checkoutLifecycle.isSettled) input.onClosed();
     }
     throw new DomainError(
       "HARNESS_BINDING_CONFLICT",
@@ -122,11 +130,12 @@ export async function executeDelegatedRun(input: {
       transcriptMessageId: threadInput.transcriptMessageId,
     }),
   );
-  prepared.checkoutLifecycle.beginRuntimeExecution({
-    turnId,
-    runAttemptId: start.runAttemptId,
-  });
   try {
+    await input.beforeStart();
+    prepared.checkoutLifecycle.beginRuntimeExecution({
+      turnId,
+      runAttemptId: start.runAttemptId,
+    });
     await kernel.startTurn(start);
     const events = await readEvents(input.lifecycleEvents, turnId);
     prepared.checkoutLifecycle.observeRuntimeSettlement(events);
@@ -183,6 +192,8 @@ export async function executeDelegatedRun(input: {
     input.approvals.unregister(turnId);
     input.threadInputs.unregister(turnId);
     await prepared.checkoutLifecycle.release();
+    if (prepared.checkoutLifecycle.retainedForReview) input.onRetained();
+    else if (prepared.checkoutLifecycle.isSettled) input.onClosed();
   }
 }
 

@@ -1353,7 +1353,7 @@ export class RunEngineRequestHandler {
       return runEngineErrorResponse(request, this.env, message, 400);
     }
 
-    const nativeObserver = observer; // This continuation is the actual Native execution owner.
+    const nativeObserver = observer;
     const workspaceId = BrainWorkspaceIdSchema.safeParse(payload.workspaceId);
     if (!workspaceId.success) {
       return runEngineErrorResponse(
@@ -1466,21 +1466,13 @@ export class RunEngineRequestHandler {
         const pendingAdmission = await withTurnAdmissionRepository(this.env, repository => repository.getByTurnId(turnId));
         const recordedIdentity = this.turnRuntimeIdentities.get(turnId)!;
         const claimId = recordedIdentity.plannedExecutionClaimId ?? crypto.randomUUID();
-        if (isDelegatedHarnessRoute(payload.input) || pendingAdmission?.harnessSelection?.selection) {
-          // The delegated binding owner atomically freezes selection and claims
-          // execution. Never acquire the Native claim for a delegated request.
+        const delegated = isDelegatedHarnessRoute(payload.input) || !!pendingAdmission?.harnessSelection?.selection;
+        if (payload.input.harnessSelection || pendingAdmission?.harnessSelection || delegated) {
           const frozen = await readRunHarnessAdmission(this.env, payload);
-          if (!frozen?.selection || payload.input.harnessMode !== "delegated" ||
-              pendingAdmission?.executionState !== "pending")
+          if (delegated && (!frozen?.selection || payload.input.harnessMode !== "delegated" ||
+              !sameRuntimeAdmission({ ...identity, runId: payload.runId, sessionId: payload.sessionId,
+                ownerUserId: payload.userId }, pendingAdmission)))
             return runEngineErrorResponse(request, this.env, "Harness admission conflicts with execution", 409, "HARNESS_ADMISSION_CONFLICT");
-          const response = await executeDelegatedRun({
-            payload, claimId, preparation: new CloudDelegatedRunPreparation(this.env, this.lifecycleStore),
-            lifecycleEvents: this.lifecycleStore, interrupts: this.interruptRegistry,
-            approvals: this.approvalResolutionRegistry, threadInputs: this.threadInputRegistry,
-          });
-          return withRunEngineHeaders(request, this.env, response, {
-            "X-Thread-Id": threadId, "X-Turn-Id": turnId, "X-Run-Attempt-Id": runAttemptId,
-          });
         }
         if (sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) && pendingAdmission.executionState === "pending") {
           // Persist intent BEFORE the PG claim. A crash on either side can only
@@ -1491,6 +1483,43 @@ export class RunEngineRequestHandler {
           await this.persistTurnToRunMap();
         }
         const claimable = sameRuntimeAdmission({ ...recordedIdentity, ownerUserId: payload.userId }, pendingAdmission) && pendingAdmission.executionState === "pending";
+        const transferAttempt = async (admission: TurnAdmissionRecord) => {
+          startupPhase = "attempt-lease";
+          await new RunAdmissionService(this.env).claimAttempt(runAttemptId, payload.admissionLease, claimId, payload.correlationId);
+          retainedOwnerClaimed = true;
+          observer?.claimed(Object.freeze({
+            admission, correlationId: payload.correlationId, claimId,
+            admissionLease: payload.admissionLease ? Object.freeze({ ...payload.admissionLease }) : undefined,
+          }));
+        };
+        // Non-pending retries share the normal rejection receipt below. Only
+        // freezeAndClaim can transfer a delegated attempt to the runtime.
+        if (delegated && claimable) {
+          preparationCleanup = undefined;
+          const response = await executeDelegatedRun({
+            payload, claimId, preparation: new CloudDelegatedRunPreparation(this.env, this.lifecycleStore),
+            lifecycleEvents: this.lifecycleStore, interrupts: this.interruptRegistry,
+            approvals: this.approvalResolutionRegistry, threadInputs: this.threadInputRegistry,
+            onClaim: async () => {
+              executionClaim = { turnId, claimId };
+              await transferAttempt(pendingAdmission);
+              startupInterruptReason = this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ??
+                this.interruptRegistry.takePendingRequest(turnId);
+              if (startupInterruptReason) throw new DOMException("Run cancelled before delegated preparation", "AbortError");
+            },
+            beforeStart: async () => {
+              await this.mapTurnToRun(turnId, payload.runId, {
+                ...this.turnRuntimeIdentities.get(turnId)!, preparing: false,
+              });
+              startupPhase = "runtime";
+            },
+            onClosed: () => { if (retainedOwnerClaimed) observer?.resourcesSettled("closed"); },
+            onRetained: () => observer?.resourcesSettled("retained_for_review"),
+          });
+          return withRunEngineHeaders(request, this.env, response, {
+            "X-Thread-Id": threadId, "X-Turn-Id": turnId, "X-Run-Attempt-Id": runAttemptId,
+          });
+        }
         const claimResult = claimable ? await withTurnAdmissionRepository(
           this.env,
           (repository) =>
@@ -1551,13 +1580,7 @@ export class RunEngineRequestHandler {
         });
         const effectivePayload: ExecuteRunPayload = { ...payload,
           input: resolveNativeAdmissionExecutionInput(payload.input, nativeCredentials, payload.correlationId) };
-        startupPhase = "attempt-lease";
-        await new RunAdmissionService(this.env).claimAttempt(runAttemptId, payload.admissionLease, claimId, payload.correlationId);
-        retainedOwnerClaimed = true;
-        nativeObserver?.claimed(Object.freeze({
-          admission: claimedAdmission, correlationId: payload.correlationId, claimId,
-          admissionLease: payload.admissionLease ? Object.freeze({ ...payload.admissionLease }) : undefined,
-        }));
+        await transferAttempt(claimedAdmission);
         startupInterruptReason = this.turnRuntimeIdentities.get(turnId)?.pendingInterruptReason ??
           this.interruptRegistry.takePendingRequest(turnId);
         if (startupInterruptReason) {
