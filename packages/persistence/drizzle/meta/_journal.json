@@ -176,6 +176,13 @@
       "when": 1790985600000,
       "tag": "0032_chat_durability",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798296651959,
+      "tag": "0034_private_postgres_objects",
+      "breakpoints": true
     }
   ]
 }
