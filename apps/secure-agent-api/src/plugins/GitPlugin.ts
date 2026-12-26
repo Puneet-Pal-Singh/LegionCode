@@ -530,12 +530,12 @@ export class GitPlugin implements IPlugin {
       });
       if (untracked) {
         if (!untracked.patch) throw new Error("Missing untracked Git patch");
-        // The no-index read uses --binary. Never send its encoded body to a tool.
+        // Validate before returning raw text or Git’s binary summary to a tool.
         const diff = buildDiffContentFromPatch(untracked.patch, safeFilePath);
         if (!diff || !diff.isNewFile) throw new Error("Invalid untracked Git patch");
         return {
           success: true,
-          output: compact && !diff.isBinary ? untracked.patch : JSON.stringify(diff),
+          output: compact ? untracked.patch : JSON.stringify(diff),
         };
       }
     }

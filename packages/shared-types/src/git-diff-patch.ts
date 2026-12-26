@@ -20,7 +20,9 @@ export function buildDiffContentFromPatch(
   }
   const lines = patch.split("\n");
   if (lines.at(-1) === "") lines.pop();
-  const body = lines.findIndex(line => line.startsWith("@@") || line === "GIT binary patch");
+  // Only retained patches carry encoded binaries. Live Git emits a summary.
+  if (lines.includes("GIT binary patch")) return null;
+  const body = lines.findIndex(line => line.startsWith("@@"));
   const header = body < 0 ? lines : lines.slice(0, body);
   const paths = readPatchPaths(header);
   const declared = readPatchPaths([header[0] ?? ""]);
@@ -42,8 +44,7 @@ export function buildDiffContentFromPatch(
 
   const isNewFile = header.some(line => /^new file mode [0-7]{6}$/u.test(line));
   const isDeleted = header.some(line => /^deleted file mode [0-7]{6}$/u.test(line));
-  const isBinary = lines[body] === "GIT binary patch" ||
-    header.some(line => /^Binary files .+ differ$/u.test(line));
+  const isBinary = header.some(line => /^Binary files .+ differ$/u.test(line));
   if (isNewFile && isDeleted) return null;
 
   const hunks = parseHunks(lines, "live");
