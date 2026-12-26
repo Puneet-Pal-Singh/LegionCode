@@ -49,7 +49,7 @@ import {
   type AgenticLoopToolResult,
   type StopReason,
 } from "./AgenticLoop.js";
-import { shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
+import { invalidChildFinish, shouldRetryNativeFinalOnlyResponse } from "./NativeProviderFinalRecoveryPolicy.js";
 import { buildNativeProviderMessages } from "./NativeProviderFinalRecoveryMessages.js";
 import {
   ExecutionBudgetTracker,
@@ -137,7 +137,7 @@ export interface NativeModelStepProgress {
 export interface LocalChildChannel {
   editor?: WorkerEditor;
   accepting: boolean;
-  inbox: string[];
+  inbox: { text: string; applied: (count: number) => Promise<void> }[];
   history?: readonly CoreMessage[];
 }
 
@@ -226,7 +226,8 @@ export class KernelAgenticProvider implements ProviderPort {
       childResultInference?: {
         gateway: Pick<ProtectedProviderGateway, "generateChildResultText">;
         custody: ProtectedChildProviderCustody;
-        control?: (name: string, target?: string, message?: string) => Promise<ToolResult["output"]>;
+        control?: (name: string, target: string | undefined, message: string | undefined,
+          observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2]) => Promise<ToolResult["output"]>;
         followup?: (target: string, message: string) => Record<string, unknown> | undefined;
         finish?: () => Promise<void>;
         ready?: (all: boolean) => Promise<void>;
@@ -442,7 +443,7 @@ export class KernelAgenticProvider implements ProviderPort {
     if (local?.control && local.custody.runAttemptId === input.runAttemptId && this.localAssignments.length &&
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
       return local.control(call.toolName, typeof call.input.target === "string" ? call.input.target : undefined,
-        typeof call.input.message === "string" ? call.input.message : undefined);
+        typeof call.input.message === "string" ? call.input.message : undefined, observe);
     }
     const workspace = this.options.cloudChildren;
     if (!this.options.maxToolCalls || this.options.attachedSourcesOnly || this.options.childResultInference ||
@@ -578,6 +579,12 @@ export class KernelAgenticProvider implements ProviderPort {
     let toolCalls: AgenticLoopToolCall[];
     let visibleText: string;
     let delegationCorrection = "";
+    // A recovery request retains the same input messages. Carry their
+    // receipts until an answer or tool batch passes admission.
+    const pendingUpdates: Array<{ count: number; applied: (count: number) => Promise<void> }> = [];
+    const acknowledgeUpdates = async () => {
+      for (const batch of pendingUpdates.splice(0)) await batch.applied(batch.count);
+    };
 
     do {
       if (!this.execution.canRequestModel(this.spent)) {
@@ -587,9 +594,11 @@ export class KernelAgenticProvider implements ProviderPort {
       await this.recordModelStepStarted(input);
       const finalRecovery = this.recoveryAttempt > 0;
       const channel = this.options.childChannel;
+      const updates = channel?.inbox.splice(0) ?? [];
+      if (updates.length) pendingUpdates.push({ count: updates.length, applied: updates[0]!.applied });
       if (channel) {
         channel.accepting = !finalRecovery && this.execution.canRequestModel(this.spent + 1);
-        for (const message of channel.inbox.splice(0)) {
+        for (const { text: message } of updates) {
           this.messages.push({ role: "user", content: "Parent task update (same permissions and scope): " + message });
         }
       }
@@ -692,6 +701,11 @@ export class KernelAgenticProvider implements ProviderPort {
           "The model requested tools during tool-free final recovery.",
         );
       }
+      if (channel && invalidChildFinish(finishReason, toolCalls.length)) {
+        this.addUsage(responseUsage);
+        await input.discardPreview?.();
+        throw new RuntimeKernelError("model_final_missing", "The worker returned an unusable response.");
+      }
       // A message accepted during inference must reach the child before it can finish.
       if (channel && !toolCalls.length && channel.inbox.length) {
         await input.discardPreview?.();
@@ -710,6 +724,7 @@ export class KernelAgenticProvider implements ProviderPort {
         const usage = this.recordUsage(input, responseUsage);
         await input.onIntermediateUsage?.(usage);
         await input.discardPreview?.();
+        await acknowledgeUpdates();
         const result = await channel.editor.submit(call.args, input.signal);
         input.signal.throwIfAborted();
         this.messages.push(buildAssistantMessage("", toolCalls),
@@ -823,7 +838,10 @@ export class KernelAgenticProvider implements ProviderPort {
     this.messages.push(buildAssistantMessage(visibleText, toolCalls));
     if (toolCalls.length === 0) {
       const terminal = this.transcript.complete(responseParts);
-      if (this.options.childChannel) this.options.childChannel.history = [...this.messages];
+      if (this.options.childChannel) {
+        await acknowledgeUpdates();
+        this.options.childChannel.history = [...this.messages];
+      }
       this.stopReason = "llm_stop";
       return {
         kind: "complete",
@@ -848,6 +866,7 @@ export class KernelAgenticProvider implements ProviderPort {
         "Repeated tool call identity",
       );
     }
+    if (pendingUpdates.length) await acknowledgeUpdates();
     const commentary = resolveModelCommentary(visibleText);
     if (commentary) {
       await this.options.legacyObserver?.recordMessageEmitted(

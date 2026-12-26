@@ -610,6 +610,8 @@ function SelectedConversation({
         return (
           <LocalSubagentInspector
             key={parent.runAttemptId}
+            messages={saved.localAgentMessages}
+            parentEnded={Boolean(saved.terminal)}
             client={client}
             scope={{
               workspaceId: parent.run.workspaceId, threadId: parent.turn.threadId,

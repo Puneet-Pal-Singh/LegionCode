@@ -13,6 +13,7 @@ import { LLMUnusableResponseError } from "../llm/LLMGateway.js";
 import { estimateInputUsage, estimateRequest } from "../llm/RequestAccounting.js";
 import type { ILLMGateway, LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import type { NativeAssignment } from "../tools/NativeAgentTool.js";
+import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { reachedModelOutputLimit } from "./NativeProviderStepBudget.js";
 import {
   NativeRunCancelledError,
@@ -95,9 +96,7 @@ export async function identify(batch: Batch, name: string, index: number): Promi
 }
 
 function visibleReply(response: LLMTextResponse, id: string) {
-  if (response.toolCalls?.length || response.finishReason === "error" ||
-      response.finishReason === "content-filter" || response.finishReason === "tool-calls" ||
-      response.finishReason === "tool_use") return;
+  if (response.toolCalls?.length || invalidChildFinish(response.finishReason, 0)) return;
   const text = sanitizeChildText(projectVisibleTranscriptText(response.parts));
   if (!text) return;
   const limit = 4096;

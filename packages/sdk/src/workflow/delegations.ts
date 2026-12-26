@@ -1,11 +1,22 @@
 import type { LifecycleEvent, ObservedDelegation } from "@repo/platform-protocol";
 
-export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply" | "inspection">> {
+interface WorkerActivity {
+  readonly kind: "started" | "followup" | "message" | "completed" | "failed" | "interrupted";
+  readonly at: string;
+  readonly sequence?: number;
+  readonly count?: number;
+}
+
+export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply" | "inspection" | "messagesApplied">> {
   readonly runAttemptId: LifecycleEvent["runAttemptId"];
+  readonly firstSequence?: number;
   readonly firstObservedAt: string;
   readonly lastObservedAt: string;
   readonly lastSequence: number;
   readonly replies: readonly (NonNullable<ObservedDelegation["reportedReply"]> & {
+    readonly createdAt?: string;
+    readonly startedAt?: string;
+    readonly inspections?: WorkflowDelegation["inspections"];
     readonly childTurnId?: string;
     readonly cloudTask?: string;
   })[];
@@ -14,9 +25,21 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
   readonly attemptEnded?: boolean;
   readonly parentEnded?: boolean;
   readonly omittedReplies?: number;
+  readonly activity?: readonly WorkerActivity[];
+  readonly activityTruncated?: boolean;
 }
 
 const replyLimit = 16;
+const activityLimit = 64;
+
+function appendActivity(previous: WorkflowDelegation | undefined, event: LifecycleEvent,
+  kind: WorkerActivity["kind"], count?: number) {
+  const activity = previous?.activity ?? [];
+  return {
+    activity: [...activity, { kind, at: event.createdAt, sequence: event.sequence, count }].slice(-activityLimit),
+    activityTruncated: previous?.activityTruncated || activity.length >= activityLimit,
+  };
+}
 
 function unfinished(status: WorkflowDelegation["status"]) {
   return status === "working" || status === "unknown";
@@ -31,7 +54,7 @@ export function observeDelegation(
   reports: readonly WorkflowDelegation[] = [],
   event: Extract<LifecycleEvent, { type: "delegation.observed" }>,
 ): readonly WorkflowDelegation[] {
-  const { reportedReply, inspection, ...data } = event.payload;
+  const { reportedReply, inspection, messagesApplied, ...data } = event.payload;
   const previous = reports.find(report => report.runAttemptId === event.runAttemptId &&
     report.delegationId === data.delegationId);
   if (previous && previous.lastSequence >= event.sequence) return reports;
@@ -59,9 +82,11 @@ export function observeDelegation(
   // Providers can reuse an item ID across turns (native uses the worker ID).
   // Scope only the projected key, keeping the canonical payload intact.
   const reply = reportedReply && childTurnId
-    ? { ...reportedReply, childTurnId, cloudTask: data.cloudTask ?? previous?.cloudTask,
+    ? { ...reportedReply, createdAt: event.createdAt, childTurnId, cloudTask: data.cloudTask ?? previous?.cloudTask,
+        startedAt: previous?.childTurnId === childTurnId ? previous.firstObservedAt : undefined,
+        inspections: data.provider === "native" ? closeInspections(previous?.inspections) : undefined,
         id: JSON.stringify([childTurnId, reportedReply.id]) }
-    : reportedReply;
+    : reportedReply && { ...reportedReply, createdAt: event.createdAt };
   const appendReply = reply && !replies.some(item => item.id === reply.id);
   const history = childTurnStarted ? [] : previous?.inspections ?? [];
   const inspections = !inspection ? history : history.some(item => item.id === inspection.id)
@@ -69,9 +94,21 @@ export function observeDelegation(
     : [...history, inspection].slice(-16);
   const status = previous && data.status === "unknown"
     ? previous.status : data.status;
+  // Record accepted transitions only. Previews, inspection updates and
+  // duplicate provider snapshots must never create another start or finish.
+  let historyUpdate = { activity: previous?.activity, activityTruncated: previous?.activityTruncated };
+  if (messagesApplied) {
+    historyUpdate = appendActivity(previous, event, "message", messagesApplied);
+  } else if (childTurnStarted && (previous?.childTurnId || (previous && !unfinished(previous.status)))) {
+    historyUpdate = appendActivity(previous, event, "followup");
+  } else if (status !== "unknown" && status !== previous?.status) {
+    historyUpdate = appendActivity(previous, event, status === "working" ? "started" : status);
+  }
   const report: WorkflowDelegation = {
+    ...historyUpdate,
     ...data,
     runAttemptId: event.runAttemptId,
+    firstSequence: previous?.firstSequence ?? event.sequence,
     firstObservedAt: childTurnStarted ? event.createdAt : previous?.firstObservedAt ?? event.createdAt,
     lastObservedAt: event.createdAt,
     lastSequence: event.sequence,
@@ -99,7 +136,7 @@ export function endDelegations(
   return reports?.map(report => {
     if (report.attemptEnded || (attemptOnly && report.runAttemptId !== event.runAttemptId)) return report;
     if (!unfinished(report.status)) return { ...report, attemptEnded: true };
-    return { ...report, cloudPreview: undefined, status: "interrupted", parentEnded: true, attemptEnded: true,
+    return { ...report, ...appendActivity(report, event, "interrupted"), cloudPreview: undefined, status: "interrupted", parentEnded: true, attemptEnded: true,
       inspections: closeInspections(report.inspections),
       lastObservedAt: event.createdAt, lastSequence: event.sequence };
   });

@@ -7,7 +7,8 @@ import {
 import { buildLifecycleTerminalViewModel } from "../chat-interface/LifecycleTerminalViewModel.js";
 import { SubagentActivity } from "./SubagentActivity.js";
 import { usePublishSubagents, useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
-import { ChatMessage } from "../ChatMessage.js";
+import { WorkflowRequestsActive } from "./WorkflowRequestRow.js";
+import { ParentUpdates, SubagentReply } from "./SubagentReply.js";
 import { LocalSubagentRequests } from "./LocalSubagentRequests.js";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
 
@@ -33,11 +34,31 @@ function groupAssignments(children: readonly Member[]) {
   });
 }
 
+function assignmentActivity(assignments: readonly Member[], messages: Props["messages"], attempt: string) {
+  const activity: NonNullable<Subagent["report"]["activity"]>[number][] = [];
+  for (const task of assignments) {
+    if (task.startedAt) {
+      activity.push({ kind: (task.worker?.generation ?? 1) > 1 ? "followup" : "started", at: task.startedAt });
+    }
+    for (const receipt of messages ?? []) {
+      if (receipt.attempt === attempt && receipt.worker === task.worker?.id && receipt.turn === task.scope.turnId)
+        activity.push({ kind: "message", at: receipt.at, count: receipt.count });
+    }
+    const kind = task.executionEvidence;
+    if (task.settledAt && (kind === "completed" || kind === "failed" || kind === "interrupted")) {
+      activity.push({ kind, at: task.settledAt });
+    }
+  }
+  return activity;
+}
+
 const button = "inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-zinc-400 hover:bg-white/5 hover:text-zinc-100 disabled:opacity-50";
 
 type Props = {
   client: Client;
   scope: Scope;
+  parentEnded: boolean;
+  messages?: LifecycleProjection["localAgentMessages"];
   renderApproval?: (context: {
     scope: Scope;
     projection: LifecycleProjection;
@@ -46,17 +67,17 @@ type Props = {
   }) => ReactNode;
 };
 
-export function LocalSubagentInspector({ client, scope, renderApproval }: Props) {
+export function LocalSubagentInspector({ client, scope, messages, parentEnded, renderApproval }: Props) {
   const { workspaceId, threadId, runId, turnId, runAttemptId } = scope;
   const stable = useMemo(() => ({ workspaceId, threadId, runId, turnId, runAttemptId }),
     [workspaceId, threadId, runId, turnId, runAttemptId]);
   const [owner] = useState(createLocalSubagentGraphReadOwner);
   const transcriptDrain = useRef<Promise<void> | null>(null);
   return <GraphPage key={JSON.stringify(stable)} client={client} scope={stable}
-    owner={owner} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
+    owner={owner} messages={messages} parentEnded={parentEnded} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
 }
 
-function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Props & {
+function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrain, renderApproval }: Props & {
   owner: ReturnType<typeof createLocalSubagentGraphReadOwner>;
   transcriptDrain: TranscriptDrain;
 }) {
@@ -139,18 +160,36 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
     }
   }, [client, stopping]);
 
+  // A verified terminal page can arrive before the next graph refresh.
+  // Keep its outcome by turn, never by the worker reused for a follow-up.
+  const [settled, setSettled] = useState(new Map<string, Pick<NonNullable<LifecycleProjection["terminal"]>, "state" | "occurredAt">>());
+  const settle = useCallback((turn: string, terminal: NonNullable<LifecycleProjection["terminal"]>) => {
+    const { state, occurredAt } = terminal;
+    setSettled(last => last.has(turn) ? last : new Map(last).set(turn, { state, occurredAt }));
+    following.current?.refresh();
+  }, []);
+
   const graph = page?.status === "available" ? page : null;
-  const live = !!graph && (graph.root.executionEvidence === "started" || graph.root.executionEvidence === "bound") &&
+  const live = !parentEnded && !!graph && (graph.root.executionEvidence === "started" || graph.root.executionEvidence === "bound") &&
     graph.root.seal !== "stopped";
-  const agents = useMemo(() => groupAssignments(graph?.children ?? []).map(({ id, member, previous }): Subagent => {
+  const members = useMemo(() => graph?.children.map((member): Member => {
+    const terminal = settled.get(member.scope.turnId);
+    if (!terminal || member.settledAt) return member;
+    return { ...member, executionEvidence: terminal.state, settledAt: terminal.occurredAt };
+  }) ?? [], [graph, settled]);
+  const agents = useMemo(() => groupAssignments(members).map(({ id, member, previous }): Subagent => {
     const active = member.executionEvidence === "started" || member.executionEvidence === "bound";
     const status = member.executionEvidence === "started" || member.executionEvidence === "bound" || member.executionEvidence === "attempt_terminal"
       ? live ? "working" : "unknown"
       : member.executionEvidence;
+    const interactive = live && member.executionEvidence === "started" && !stopping.has(member.scope.turnId);
     return {
       id, name: member.name, attemptId: scope.runAttemptId,
+      activeRequest: interactive && requests?.revision === graph?.revision
+        ? requests?.requests.find(request => request.turnId === member.scope.turnId)?.kind : undefined,
       report: {
         title: member.name, provider: "native", status, replies: [],
+        activity: assignmentActivity([...previous, member], messages, scope.runAttemptId),
         reportedAgentRole: member.worker ? LOCAL_SUBAGENT_ROLES[member.worker.role].name : undefined,
         firstObservedAt: member.startedAt, lastObservedAt: member.settledAt ?? member.startedAt,
         reportedModel: member.modelId, reportedReasoningEffort: member.reasoningEffort,
@@ -159,28 +198,27 @@ function GraphPage({ client, scope, owner, transcriptDrain, renderApproval }: Pr
       stopping: stopping.has(member.scope.turnId),
       detail: <>
         {previous.map(prior => (
-          <PreviousTask key={prior.delegationId} client={client} root={scope} child={prior} drain={transcriptDrain} />
+          <ChildTranscript key={prior.delegationId} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
         ))}
-        {previous.length > 0 && <p className="mb-2 text-xs text-zinc-400">Current task · {member.worker?.generation}</p>}
         <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
-        drain={transcriptDrain} sequenceHint={member.sequence}
-        renderApproval={live ? (projection) => renderApproval?.({
-          scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
-        }) : undefined} />
-        <ChildComposer key={member.scope.turnId} name={member.name} active={live && member.executionEvidence === "started"}
+          drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active ? settle : undefined}
+          interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
+            scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
+          }) : undefined} />
+        <ChildComposer key={member.scope.turnId} name={member.name} active={interactive}
           draft={drafts.get(member.scope.turnId)}
           change={text => setDrafts(last => new Map(last).set(member.scope.turnId,
             { id: crypto.randomUUID(), text, state: "editing" }))}
           send={draft => void message(member, draft)} />
       </>,
     };
-  }), [graph, drafts, message, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
+  }), [members, requests, graph?.revision, settle, drafts, messages, message, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
   usePublishSubagents(agents);
 
   return (
     <div className="min-w-0">
       {live && requests?.revision === graph?.revision ? (
-        <LocalSubagentRequests page={requests} members={graph?.children ?? []} rootTurnId={scope.turnId}
+        <LocalSubagentRequests page={requests} members={members} rootTurnId={scope.turnId}
           loading={loading} open={(member) => workspace?.open(member.worker?.id ?? member.delegationId)}
           load={(after) => { void following.current?.requests(after); }} />
       ) : null}
@@ -246,20 +284,9 @@ function ChildComposer({ name, active, draft, change, send }: {
   );
 }
 
-function PreviousTask(props: { client: Client; root: Scope; child: Member; drain: TranscriptDrain }) {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <details className="mb-3 border-b border-[var(--lc-color-border)] pb-2"
-      onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-xs text-zinc-400 hover:text-zinc-200">
-        Previous task · {props.child.worker?.generation} · {props.child.executionEvidence}
-      </summary>
-      {expanded && <ChildTranscript {...props} sequenceHint={props.child.sequence} />}
-    </details>
-  );
-}
-
-function ChildTranscript({ client, root, child, drain, sequenceHint, renderApproval }: {
+function ChildTranscript({ client, root, child, drain, sequenceHint, renderApproval, interactive = false, onSettled }: {
+  interactive?: boolean;
+  onSettled?: (turn: string, terminal: NonNullable<LifecycleProjection["terminal"]>) => void;
   client: Client;
   root: Scope;
   child: Member;
@@ -306,7 +333,8 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
                 page.recovery.runAttemptId !== runAttemptId))) {
             throw new Error("Child transcript page does not match its scope");
           }
-          if (page.events.length === 0 && (hint ?? 0) > afterSequence) return;
+          if (page.events.length === 0 && (hint ?? 0) > afterSequence)
+            throw new Error("Child transcript is behind the confirmed graph");
           const next = applyConversationLifecycleRecovery(
             page.events.reduce(applyConversationLifecycleEvent, accepted.current), page.recovery,
           );
@@ -356,12 +384,17 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
     return () => clearTimeout(tick);
   }, [load, projection.lastSequence, sequenceHint, state]);
 
+  useLayoutEffect(() => {
+    if (projection.terminal) onSettled?.(child.scope.turnId, projection.terminal);
+  }, [child.scope.turnId, projection.terminal, onSettled]);
+
+  const current = interactive && state === "ready" && projection.lastSequence === sequenceHint && !projection.terminal;
   const terminal = buildLifecycleTerminalViewModel(projection);
   const assistantText = projection.assistantText || (terminal?.state === "completed" ? terminal.content : "");
   const loading = state === "idle" || state === "loading";
 
   return (
-    <section aria-label={child.name + " transcript"} className="min-w-0 space-y-4 text-zinc-200">
+    <section aria-label={child.name + " transcript"} className="mb-4 min-w-0 space-y-4 text-zinc-200">
       {state === "unavailable" ? (
         <p role="status" className="text-sm text-zinc-400">
           Couldn’t load this conversation. <button type="button" className={button} onClick={() => load(sequenceHint)}>Retry</button>
@@ -369,11 +402,18 @@ function ChildTranscript({ client, root, child, drain, sequenceHint, renderAppro
       ) : !projection.lastSequence ? (
         <p role="status" className="text-sm text-zinc-400">{loading ? "Opening conversation…" : "Waiting for the first update…"}</p>
       ) : null}
-      {projection.pendingApproval && !projection.terminal ? renderApproval?.(projection) : null}
-      {projection.lastSequence > 0 ? <CanonicalWorkflowSurface projection={projection} live={!projection.terminal} /> : null}
-      {assistantText ? (
-        <ChatMessage message={{ id: child.scope.turnId, role: "assistant", content: assistantText }} />
+      {current && projection.pendingApproval ? renderApproval?.(projection) : null}
+      {projection.lastSequence > 0 ? (
+        <WorkflowRequestsActive.Provider value={current}>
+          <CanonicalWorkflowSurface projection={projection} live={current} />
+        </WorkflowRequestsActive.Provider>
       ) : null}
+      {assistantText ? (
+        <SubagentReply text={assistantText} at={child.settledAt} />
+      ) : null}
+      {child.resultState === "consumed" && terminal?.state === "completed" && (
+        <ParentUpdates reports={[{ id: child.delegationId, createdAt: child.settledAt }]} />
+      )}
       {terminal && terminal.state !== "completed" ? (
         <p role="status">{terminal.content || (terminal.state === "failed_runtime" ? "This subagent failed." : "This subagent was stopped.")}</p>
       ) : null}

@@ -1,5 +1,6 @@
+import { invalidChildFinish } from "./NativeProviderFinalRecoveryPolicy.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
-import type { ObservedDelegation } from "@repo/platform-protocol";
+import { projectVisibleTranscriptText, type ObservedDelegation } from "@repo/platform-protocol";
 import type { LLMTextRequest, LLMTextResponse } from "../llm/types.js";
 import type { NativeAssignment } from "../tools/NativeAgentTool.js";
 import { estimateInputUsage, estimateRequest } from "../llm/RequestAccounting.js";
@@ -139,7 +140,8 @@ export async function inspectIndependently(
     : inspectionPrompt;
   for (let step = 0; step < controls.steps; step++) {
     signal.throwIfAborted();
-    for (const text of controls.inbox?.splice(0) ?? []) messages.push({ role: "user", content: text });
+    const updates = controls.inbox?.splice(0) ?? [];
+    for (const text of updates) messages.push({ role: "user", content: text });
     const final = step === controls.steps - 1 || seen.size >= 12;
     controls.sealed = final;
     const request: LLMTextRequest = {
@@ -166,7 +168,14 @@ export async function inspectIndependently(
     }
     signal.throwIfAborted();
     const calls = response.toolCalls;
+    if (invalidChildFinish(response.finishReason, calls?.length ?? 0))
+      throw new Error("Unusable cloud worker response");
+    const acknowledge = async () => {
+      if (updates.length) await observe({ ...child, messagesApplied: updates.length });
+    };
     if (!calls?.length) {
+      if (!projectVisibleTranscriptText(response.parts).trim()) throw new Error("Empty cloud worker response");
+      await acknowledge();
       if (controls.inbox?.length && !final) {
         await observe(child);
         continue;
@@ -174,13 +183,13 @@ export async function inspectIndependently(
       controls.sealed = true;
       return response;
     }
-    if (final || calls.length > 3 || seen.size + calls.length > 12 ||
-        response.finishReason === "error" || response.finishReason === "content-filter")
+    if (final || calls.length > 3 || seen.size + calls.length > 12)
       throw new Error("Invalid cloud inspection batch");
     const first = calls[0]!;
     if (controls.editor && calls.length === 1 && first.toolName === "request_edit") {
       if (!first.id || seen.has(first.id)) throw new Error("Repeated worker edit");
       seen.add(first.id);
+      await acknowledge();
       const result = await controls.editor.submit(first.args, signal);
       messages.push(buildAssistantMessage("", calls), buildToolResultMessage([
         { toolId: first.id, toolName: first.toolName, result },
@@ -195,6 +204,7 @@ export async function inspectIndependently(
     const ids = calls.map((_, i) => `toolcall_${child.delegationId}_${controls.generation ?? 0}_${step}_${i}`);
     if (!controls.admit(ids)) throw new Error("Inspection limit reached");
 
+    await acknowledge();
     const results: AgenticLoopToolResult[] = [];
     for (const [index, call] of calls.entries()) {
       const result = await controls.workspace.inspect(child, ids[index]!, call.toolName, call.args, signal, observe, controls.editor?.read);

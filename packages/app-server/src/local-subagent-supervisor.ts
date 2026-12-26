@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   createThreadId, DelegationIdSchema, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
   ThreadSchema, ToolCallIdSchema, type LocalSubagentAssignment, type ToolCallId, type LocalTurnConfiguration,
-  type JsonRecord, type TurnAdmission, type TurnId,
+  type JsonRecord, type ObservedDelegation, type TurnAdmission, type TurnId,
 } from "@repo/platform-protocol";
 import type { LocalPersistence } from "@repo/event-store/local";
 import type { RuntimeKernelDependencies } from "@repo/runtime-kernel";
@@ -258,7 +258,8 @@ export function createSubagentSupervisor(options: Options) {
         const parsed = LocalSubagentAssignmentSchema.safeParse({ title: worker.name, role: worker.role, task: message, owned_paths: worker.channel.editor?.paths });
         return parsed.success ? parsed.data : undefined;
       },
-      async control(name: string, target?: string, message?: string): Promise<JsonRecord> {
+      async control(name: string, target: string | undefined, message: string | undefined,
+        observe: (event: ObservedDelegation) => Promise<void>): Promise<JsonRecord> {
         assertActive();
         const agents = [...live].map(([agent_id, worker]) => ({
           agent_id, name: worker.name, status: worker.closed ? "closed" : worker.active ? "working" : "settled",
@@ -270,7 +271,14 @@ export function createSubagentSupervisor(options: Options) {
         if (name === "send_message") {
           if (!worker.active || !worker.channel.accepting) return { error: "Collect reports before sending a follow-up." };
           if (!message || worker.channel.inbox.length >= 4) return { error: "Message missing or queue full." };
-          worker.channel.inbox.push(message);
+          const delegationId = DelegationIdSchema.parse(id);
+          worker.channel.inbox.push({
+            text: message,
+            applied: messagesApplied => observe({
+              delegationId, providerChildId: delegationId, childTurnId: worker.turnId,
+              provider: "native", title: worker.name, reportedModel: null, status: "working", messagesApplied,
+            }),
+          });
           return { name: worker.name, queued: true };
         }
         if (name !== "interrupt_agent" && name !== "close_agent") return { error: "Unknown control." };

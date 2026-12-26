@@ -78,7 +78,8 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     }));
   }, [items, activityStart, edits, hideControls]);
   const hasTools = Boolean(terminal) && projection.items.some(isCollapsibleOperation);
-  const collapsible = Boolean(terminal && (hasTools || terminal.state !== "completed"));
+  const hasAgents = Boolean(subagents || projection.nativeSubagentSpawnWorkerId || projection.delegations?.length);
+  const collapsible = Boolean(terminal && (hasTools || hasAgents || terminal.state !== "completed"));
   const showSummary = collapsible && (!turnDisclosure || turnDisclosure.first);
   // Preserve the discussion when work is folded, including the assistant
   // update that led to each steer. Leave the final answer to its own surface.
@@ -88,6 +89,16 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
       item.request?.state === "pending" || (item.kind === "user_input_request" && item.request?.state === "answered")));
   }, [activity, precedingActivity]);
   const segments = !collapsible || expanded ? activity : visible;
+  // Keep the group where delegation began as later parent commentary and
+  // operations arrive. Only the trailing disclosure owns live thinking.
+  const anchor = agents?.[0]?.report.firstSequence ?? (subagents
+    ? items.find(item => item.toolName === "subagent_spawn")?.sequence : undefined);
+  const [before, after] = useMemo(() => {
+    if (anchor === undefined) return [[], segments] as const;
+    const index = segments.findIndex(segment =>
+      (segment.children[0]?.sequence ?? segment.reasoning?.sequence ?? 0) > anchor);
+    return index < 0 ? [segments, []] as const : [segments.slice(0, index), segments.slice(index)] as const;
+  }, [segments, anchor]);
   const attachments = useMemo(() => {
     const links = new Map<string, { label: string; url: string }>();
     if (showSummary) for (const item of projection.items) {
@@ -107,7 +118,7 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
     ? <NativeWorkflowTitle projection={projection} duration={duration} attemptId={projection.runtimeAttempt.runAttemptId} />
     : resolveWorkflowTitle(projection, duration);
 
-  const canExpand = hasTools || activity.length > visible.length;
+  const canExpand = hasTools || hasAgents || activity.length > visible.length;
   if (!showLive && !showSummary && !imageActivity && !segments.length && !subagents && !agents?.length) return null;
 
   return (
@@ -128,18 +139,25 @@ export const CanonicalWorkflowSurface = memo(function CanonicalWorkflowSurface({
       /> : null}
       {attachments.map(attachment => <AttachedPullRequest key={attachment.url} attachment={attachment} />)}
       {imageActivity}
-      {showLive || segments.length > 0 ? (
-        <WorkflowEdits.Provider value={edits}>
+      <WorkflowEdits.Provider value={edits}>
+        {before.length > 0 ? (
+          <WorkflowDisclosure showThinkingState={false} segments={before} onArtifactOpen={onArtifactOpen} />
+        ) : null}
+        {subagents || agents?.length ? (
+          <div hidden={collapsible && !expanded}>
+            {subagents}
+            {agents?.length ? <SubagentActivity agents={agents} /> : null}
+          </div>
+        ) : null}
+        {showLive || after.length > 0 ? (
           <WorkflowDisclosure
             showThinkingState={showLive}
             streamingAnswer={Boolean(projection.assistantText.trim())}
-            segments={segments}
+            segments={after}
             onArtifactOpen={onArtifactOpen}
           />
-        </WorkflowEdits.Provider>
-      ) : null}
-      {subagents}
-      {agents?.length ? <SubagentActivity agents={agents} /> : null}
+        ) : null}
+      </WorkflowEdits.Provider>
     </section>
   );
 });

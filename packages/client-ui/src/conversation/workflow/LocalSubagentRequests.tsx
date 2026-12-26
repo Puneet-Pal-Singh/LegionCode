@@ -13,7 +13,8 @@ export function LocalSubagentRequests({ page, members, rootTurnId, loading, load
   load: (after: Params["after"]) => void;
   open: (member: Member, row: HTMLButtonElement) => void;
 }) {
-  const requests = page?.requests.filter((request) => request.turnId !== rootTurnId) ?? [];
+  const requests = page?.requests.filter(request => request.turnId !== rootTurnId &&
+    !members.some(member => member.scope.turnId === request.turnId && member.settledAt)) ?? [];
   if (!page || (!requests.length && !page.next)) return null;
   return (
     <section aria-label="Subagents needing attention" className="mt-2 space-y-1 text-xs text-amber-200">
