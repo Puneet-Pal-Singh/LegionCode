@@ -1,5 +1,6 @@
+import { MarkdownMessageContent } from "../chat-message/MessageContent.js";
 import { CloudChildStop } from "./CloudChildStop.js";
-import { ArrowLeft, ChevronRight } from "lucide-react";
+import { ArrowLeft, ChevronRight, LoaderCircle } from "lucide-react";
 import { useLayoutEffect, useRef } from "react";
 import { outcome } from "./SubagentActivity.js";
 import { SubagentMark } from "./SubagentMark.js";
@@ -28,6 +29,16 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
   );
 }
 
+const operations = { list_files: "List directory", glob: "Find files", read_file: "Read file", grep: "Search files" };
+
+function elapsed(agent: Subagent) {
+  const { firstObservedAt, lastObservedAt, status } = agent.report;
+  if (!firstObservedAt || !lastObservedAt || status === "working" || status === "unknown") return null;
+  const seconds = Math.round((Date.parse(lastObservedAt) - Date.parse(firstObservedAt)) / 1000);
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  return seconds < 60 ? seconds + "s" : Math.floor(seconds / 60) + "m " + seconds % 60 + "s";
+}
+
 function Replies({ agent }: { agent: Subagent }) {
   const { report } = agent;
   const container = useRef<HTMLDivElement>(null);
@@ -35,20 +46,32 @@ function Replies({ agent }: { agent: Subagent }) {
   useLayoutEffect(() => {
     const node = container.current;
     if (node && follow.current) node.scrollTop = node.scrollHeight;
-  }, [report.replies]);
+  }, [report.replies, report.inspections]);
   return (
     <div ref={container} tabIndex={0} role="region" aria-label="Subagent replies"
       className="min-h-0 flex-1 overflow-y-auto px-4 py-3 text-sm leading-6 [overflow-wrap:anywhere]"
       onScroll={({ currentTarget: node }) => {
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
       }}>
+      {report.cloudTask && <p className="mb-4 rounded-xl bg-white/5 px-3 py-2 whitespace-pre-wrap">{report.cloudTask}</p>}
+      {Boolean(report.inspections?.length) && (
+        <ol aria-label="Workspace activity" className="mb-3 space-y-1 border-l border-[var(--lc-color-border)] pl-3 text-xs text-zinc-400">
+          {report.inspections?.map(item => (
+            <li key={item.id} className="flex items-center gap-2 py-1">
+              {item.state === "running" && <LoaderCircle size={13} aria-hidden className="motion-safe:animate-spin" />}
+              {operations[item.tool]}
+              <span className="ml-auto capitalize">{item.state}</span>
+            </li>
+          ))}
+        </ol>
+      )}
       {report.omittedReplies ? <p className="mb-3 text-xs text-zinc-400">
         Showing the latest {report.replies.length} replies. {report.omittedReplies} earlier {report.omittedReplies === 1 ? "reply" : "replies"} omitted.
       </p> : null}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
       {report.replies.length ? report.replies.map(reply => (
         <article key={reply.id} className="border-b border-[var(--lc-color-border)] py-3 first:pt-0 last:border-0">
-          <p className="whitespace-pre-wrap">{reply.text}</p>
+          <MarkdownMessageContent content={reply.text} />
           {reply.truncated && <p className="mt-2 text-xs text-zinc-400">Reply truncated</p>}
         </article>
       )) : <p className="text-zinc-400">{report.status === "working" ? "Waiting for a reply…" : "No reply reported."}</p>}
@@ -73,18 +96,34 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
     <div className="h-full overflow-y-auto p-3">
       <h3 tabIndex={-1} ref={heading} className="px-2 py-3 text-sm font-medium">Subagents</h3>
       {!workspace?.agents.length && <p className="px-2 text-sm text-zinc-400">No subagents in this thread.</p>}
-      {workspace?.agents.map(agent => (
-        <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
-          onClick={() => workspace.open(agent.id)}
-          className="flex w-full items-center gap-3 rounded-xl px-2 py-3 text-left hover:bg-white/5">
-          <SubagentMark name={agent.id} size={22} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-sm" title={agent.name}>{agent.name}</span>
-            <span className="block truncate text-xs text-zinc-400">{outcome(agent)} · {providers[agent.report.provider]}</span>
-          </span>
-          <ChevronRight size={14} aria-hidden />
-        </button>
-      ))}
+      {workspace && (["Working", "Done", "Other"] as const).map(group => {
+        const agents = workspace.agents.filter(({ report }) =>
+          (report.status === "working" ? "Working" : report.status === "completed" ? "Done" : "Other") === group);
+        if (!agents.length) return null;
+        return <section key={group} className="mb-4">
+          <h4 className="px-2 py-1 text-xs font-medium text-zinc-400">{group} · {agents.length}</h4>
+          {agents.map(agent => {
+            const { report } = agent;
+            const preview = report.replies.at(-1)?.text ?? report.cloudTask ??
+              (report.reportedAgentPath ? report.title : providers[report.provider]);
+            return <button type="button" key={agent.id} ref={previous.current === agent.id ? returning : undefined}
+              onClick={() => workspace.open(agent.id)}
+              className="flex w-full items-start gap-3 rounded-xl px-2 py-3 text-left hover:bg-white/5">
+              <SubagentMark name={agent.id} size={20} />
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2 text-sm">
+                  <span className="truncate font-medium">{agent.name}</span>
+                  <span className="ml-auto shrink-0 text-xs text-zinc-400 tabular-nums">
+                    {group === "Other" ? outcome(agent) : elapsed(agent)}
+                  </span>
+                </span>
+                <span className="mt-1 line-clamp-2 text-xs leading-5 text-zinc-400 [overflow-wrap:anywhere]">{preview}</span>
+              </span>
+              <ChevronRight size={14} className="mt-1 shrink-0 text-zinc-500" aria-hidden />
+            </button>;
+          })}
+        </section>;
+      })}
     </div>
   );
 
@@ -112,7 +151,8 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
           </button>}
         </div>
         <div className="mt-2 space-y-1 px-2 text-xs text-zinc-400 [overflow-wrap:anywhere]">
-          <p role="status">{outcome(current)} · {providers[report.provider]}</p>
+          <p role="status"><span className="sr-only">{current.name} </span>{outcome(current)} · {report.cloudTask ? "Cloud" : providers[report.provider]}
+            {elapsed(current) && " · " + elapsed(current)}</p>
           <p>Model · {report.reportedModel ?? "Not reported"} {report.reportedReasoningEffort}</p>
           {report.reportedAgentPath && <p>{report.title}</p>}
         </div>
