@@ -197,8 +197,36 @@ function count(value: number | undefined): number | undefined {
     : undefined;
 }
 
+type ObservedUsage = Omit<LLMUsage, "promptTokens" | "completionTokens"> & {
+  promptTokens?: number;
+  completionTokens?: number;
+};
+
+/** Failure evidence is optional. Never turn an absent measurement into a
+ * request estimate merely because an inference was attempted. */
+export function reconcileFailureUsage(
+  request: RequestComponents,
+  receipt: LLMUsage | undefined,
+  reported?: Pick<ObservedUsage, "promptTokens" | "completionTokens">,
+): LLMUsage | undefined {
+  if (!receipt) return;
+  const observation: ObservedUsage = reported ? {
+    ...receipt,
+    promptTokens: reported.promptTokens,
+    completionTokens: reported.completionTokens,
+    measurementSource: "provider",
+  } : receipt;
+  if (count(observation.promptTokens) === undefined &&
+      count(observation.completionTokens) === undefined) return;
+  const usage = reconcileUsage(observation, estimateRequest(request));
+  if (usage.measurementSource === "estimate" && !usage.reportedSide &&
+      observation.measurementSource !== "estimate") return;
+  if (usage.cost != null && (!Number.isFinite(usage.cost) || usage.cost < 0)) delete usage.cost;
+  return usage;
+}
+
 /** SDKs can return NaN or empty usage when the upstream did not report counts. */
-export function reconcileUsage(usage: LLMUsage, estimate: Estimate): LLMUsage {
+export function reconcileUsage(usage: ObservedUsage, estimate: Estimate): LLMUsage {
   const input = count(usage.promptTokens);
   const output = count(usage.completionTokens);
   // The hosted stream bridge supplies an all-zero placeholder on missing usage.

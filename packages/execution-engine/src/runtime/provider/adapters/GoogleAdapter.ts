@@ -265,6 +265,7 @@ export class GoogleAdapter implements ProviderAdapter {
       anomalyCode: "EMPTY_CANDIDATE",
       finishReason: payload.finishReason,
       statusCode: payload.statusCode,
+      reportedTokens: payload.reportedTokens,
       usage: this.standardizeUsage(
         {
           promptTokens: payload.promptTokens,
@@ -277,6 +278,7 @@ export class GoogleAdapter implements ProviderAdapter {
 }
 
 interface RecoverableGoogleEmptyResponse {
+  reportedTokens: { promptTokens?: number; completionTokens?: number };
   promptTokens: number;
   completionTokens: number;
   finishReason?: string;
@@ -306,15 +308,28 @@ function parseRecoverableGoogleEmptyResponse(
     return null;
   }
 
+  const input = googleTokenCount(payload.usageMetadata?.promptTokenCount);
+  const total = googleTokenCount(payload.usageMetadata?.totalTokenCount);
+  const output = input !== undefined && total !== undefined && total >= input
+    ? total - input
+    : googleTokenCount(payload.usageMetadata?.candidatesTokenCount);
+
+  // Keep the existing cost inputs separate from evidence of which sides
+  // Google actually supplied. A missing count and a reported zero differ.
   const promptTokens = payload.usageMetadata?.promptTokenCount ?? 0;
   const totalTokens = payload.usageMetadata?.totalTokenCount ?? promptTokens;
 
   return {
+    reportedTokens: { promptTokens: input, completionTokens: output },
     promptTokens,
     completionTokens: Math.max(totalTokens - promptTokens, 0),
     finishReason: normalizeGoogleFinishReason(firstCandidate.finishReason),
     statusCode,
   };
+}
+
+function googleTokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
 function safeParseGoogleResponsePayload(
@@ -338,6 +353,7 @@ interface GoogleResponsePayload {
   }>;
   usageMetadata?: {
     promptTokenCount?: number;
+    candidatesTokenCount?: number;
     totalTokenCount?: number;
   };
 }
@@ -355,7 +371,7 @@ function isGoogleResponsePayload(
 function normalizeGoogleFinishReason(
   finishReason: string | undefined,
 ): string | undefined {
-  if (!finishReason) {
+  if (typeof finishReason !== "string" || !finishReason) {
     return undefined;
   }
 

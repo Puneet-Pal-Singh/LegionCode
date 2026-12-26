@@ -1,7 +1,9 @@
+import { NoObjectGeneratedError } from "ai";
 import type { LLMUsage } from "../cost/types.js";
 import type { Run } from "../run/index.js";
 import { PlanSchema, type Plan } from "./PlanSchema.js";
-import type { ILLMGateway } from "../llm/index.js";
+import { LLMUnusableResponseError, type ILLMGateway, type LLMStructuredRequest } from "../llm/index.js";
+import { reconcileFailureUsage } from "../llm/RequestAccounting.js";
 import type { MemoryContext } from "../memory/index.js";
 
 const STRUCTURED_SCHEMA_MISMATCH_SENTINEL =
@@ -15,7 +17,7 @@ export interface IPlannerService {
 export interface PlanRequestOptions {
   signal?: AbortSignal;
   turnId?: string;
-  onUsage?: (usage: LLMUsage) => void;
+  onUsage?: (usage: LLMUsage) => Promise<void>;
 }
 
 export interface PlanContext extends PlanRequestOptions {
@@ -55,32 +57,35 @@ export async function generateProposal(
   const memory = memoryContext?.relevantEvents.length
     ? [memoryContext.summary, ...memoryContext.constraints].filter(Boolean).join("\n")
     : "";
+  let failureUsage: LLMUsage | undefined;
+  const request: LLMStructuredRequest<Plan> = {
+    onFailureUsage: onUsage ? usage => { failureUsage = usage; } : undefined,
+    context: {
+      runId: run.id, sessionId: run.sessionId, turnId,
+      agentType: run.agentType, phase: "planning",
+    },
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: memory ? `Prior context (background only):\n${memory}\n\n${prompt}` : prompt },
+    ],
+    schema: PlanSchema,
+    model: run.input.modelId,
+    providerId: run.input.providerId,
+    runtimeModelId: run.input.runtimeModelId,
+    providerTransport: run.input.providerTransport,
+    providerEndpoint: run.input.providerEndpoint,
+    temperature: 0.2,
+    timeoutMs,
+    signal,
+  };
+  let result;
   try {
-    const result = await gateway.generateStructured({
-      context: {
-        runId: run.id, sessionId: run.sessionId, turnId,
-        agentType: run.agentType, phase: "planning",
-      },
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: memory ? `Prior context (background only):\n${memory}\n\n${prompt}` : prompt },
-      ],
-      schema: PlanSchema,
-      model: run.input.modelId,
-      providerId: run.input.providerId,
-      runtimeModelId: run.input.runtimeModelId,
-      providerTransport: run.input.providerTransport,
-      providerEndpoint: run.input.providerEndpoint,
-      temperature: 0.2,
-      timeoutMs,
-      signal,
-    });
-    signal?.throwIfAborted();
-    const proposal = PlanSchema.safeParse(result.object);
-    if (!proposal.success) throw new PlannerError("Invalid proposal.", "PLAN_SCHEMA_MISMATCH");
-    onUsage?.(result.usage);
-    return proposal.data;
+    result = await gateway.generateStructured(request);
   } catch (error) {
+    if (onUsage) {
+      const receipt = failureUsage ?? failedProposalUsage(error, request);
+      if (receipt) await onUsage(receipt);
+    }
     signal?.throwIfAborted();
     if (error instanceof PlannerError) throw error;
     if (isPlanningTimeoutError(error)) {
@@ -91,6 +96,30 @@ export async function generateProposal(
     }
     throw error;
   }
+
+  // A returned response belongs to this attempt even if Stop or validation
+  // discards the proposal. Sink errors must bypass provider error translation.
+  await onUsage?.(result.usage);
+  signal?.throwIfAborted();
+  const proposal = PlanSchema.safeParse(result.object);
+  if (!proposal.success) throw new PlannerError("Invalid proposal.", "PLAN_SCHEMA_MISMATCH");
+  return proposal.data;
+}
+
+// The gateway owns charging. Only project measurements the rejection exposes,
+// never infer consumption from a timeout, schema failure or cancellation.
+function failedProposalUsage(error: unknown, request: LLMStructuredRequest<Plan>): LLMUsage | undefined {
+  if (error instanceof LLMUnusableResponseError) {
+    return reconcileFailureUsage(request, error.usage, error.reportedTokens);
+  }
+  if (!NoObjectGeneratedError.isInstance(error) || !error.usage) return;
+  const { promptTokens, completionTokens, totalTokens } = error.usage;
+  return reconcileFailureUsage(request, {
+    provider: request.providerId ?? "",
+    model: request.model ?? "",
+    measurementSource: "provider",
+    promptTokens, completionTokens, totalTokens,
+  });
 }
 
 export class PlannerError extends Error {

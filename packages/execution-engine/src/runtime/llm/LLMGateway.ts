@@ -77,6 +77,8 @@ export class LLMUnusableResponseError extends Error {
   readonly finishReason?: string;
   readonly statusCode?: number;
   readonly usage?: LLMUsage;
+  /** Original counts when the adapter fills missing sides for cost accounting. */
+  readonly reportedTokens?: { promptTokens?: number; completionTokens?: number };
 
   constructor(input: {
     providerId: string;
@@ -85,6 +87,7 @@ export class LLMUnusableResponseError extends Error {
     finishReason?: string;
     statusCode?: number;
     usage?: LLMUsage;
+    reportedTokens?: LLMUnusableResponseError["reportedTokens"];
   }) {
     const {
       providerId,
@@ -104,6 +107,7 @@ export class LLMUnusableResponseError extends Error {
     this.finishReason = finishReason;
     this.statusCode = statusCode;
     this.usage = usage;
+    this.reportedTokens = input.reportedTokens;
   }
 }
 
@@ -278,7 +282,25 @@ export class LLMGateway implements ILLMGateway {
           });
         } catch (error) {
           received();
-          await this.recordFailureReceipt(request, estimate, receipt);
+          const usage = await this.recordFailureReceipt(request, estimate, receipt);
+          // A detached request still owns its ledger write. Only the active
+          // observer can deliver a measurement to this proposal.
+          if (usage && !abortSignal.aborted) {
+            req.onFailureUsage?.({
+              provider: usage.provider,
+              model: usage.model,
+              promptTokens: usage.promptTokens,
+              completionTokens: usage.completionTokens,
+              totalTokens: usage.totalTokens,
+              cachedInputTokens: usage.cachedInputTokens,
+              cacheWriteTokens: usage.cacheWriteTokens,
+              reasoningTokens: usage.reasoningTokens,
+              measurementSource: usage.measurementSource,
+              reportedSide: usage.reportedSide,
+              requestEstimate: usage.requestEstimate,
+              cost: usage.cost,
+            });
+          }
           throw error;
         }
         received();
@@ -427,6 +449,7 @@ export class LLMGateway implements ILLMGateway {
       return null;
     }
 
+    if (error.providerId && error.modelId) return error;
     return new LLMUnusableResponseError({
       providerId: error.providerId || req.providerId || fallbackUsage.provider,
       modelId: error.modelId || req.model || fallbackUsage.model,
@@ -434,6 +457,7 @@ export class LLMGateway implements ILLMGateway {
       finishReason: error.finishReason,
       statusCode: error.statusCode,
       usage: error.usage,
+      reportedTokens: error.reportedTokens,
     });
   }
 
@@ -441,12 +465,12 @@ export class LLMGateway implements ILLMGateway {
     request: LLMTextRequest | LLMStructuredRequest<unknown>,
     estimate: ReturnType<LLMGateway["estimateUsage"]>,
     receipt?: LLMUsage,
-  ): Promise<void> {
+  ): Promise<LLMUsage | undefined> {
     // A timeout or invalid response alone tells us nothing about tokens consumed.
     if (!receipt) return;
     const usage = this.normalizeUsage(receipt, estimate);
     if (usage.measurementSource === "provider" || usage.reportedSide) {
-      await this.persistCostEvent(request, usage);
+      return withResolvedCost(usage, await this.persistCostEvent(request, usage));
     }
   }
 

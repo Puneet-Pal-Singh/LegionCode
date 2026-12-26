@@ -696,10 +696,19 @@ export class RuntimeKernel {
         : undefined;
       let dispatchedContext = queuedContext ?? await refreshContext();
       let previewId: ProviderStepItemId | undefined;
+      let responseUsage: UsageCostSnapshot | undefined;
+      let receiptFailure: { error: unknown } | undefined;
       const providerInput = {
-        onIntermediateUsage: async (usage: UsageCostSnapshot) => {
-          prepared.executionSignal.throwIfAborted();
-          await prepared.lifecycle.updateUsage(usage);
+        onResponseUsage: async (usage: UsageCostSnapshot) => {
+          // Stop fences further work, but the lifecycle queue decides whether
+          // a measurement already received can precede terminal settlement.
+          try {
+            await prepared.lifecycle.updateUsage(usage);
+            responseUsage = usage;
+          } catch (error) {
+            receiptFailure = { error };
+            throw error;
+          }
         },
         onVisibleDelta: (delta: string) => {
           previewId ??= ItemIdSchema.parse(`itm_${turn.id.slice(4)}_preview_${++previewNumber}`);
@@ -738,6 +747,7 @@ export class RuntimeKernel {
         try {
           step = await provider.generateNext(providerInput);
         } catch (error) {
+          if (receiptFailure) throw receiptFailure.error;
           prepared.executionSignal.throwIfAborted();
           if (!this.dependencies.contextCompaction || !isContextOverflow(error)) throw error;
           // Stay within this provider step. Never replay the tool dispatch loop.
@@ -751,6 +761,7 @@ export class RuntimeKernel {
         }
         prepared.executionSignal.throwIfAborted();
       } catch (error) {
+        if (receiptFailure) throw receiptFailure.error;
         if (error instanceof RuntimeKernelError) throw error;
         throw new RuntimeKernelError(
           "provider_failed",
@@ -761,19 +772,12 @@ export class RuntimeKernel {
           { streamed: previewId !== undefined, toolsRan: toolResults.length > 0 },
         );
       }
-      if (step.usage) {
-        const lifecycle = this.lifecycles.get(turn.id);
-        if (!lifecycle) {
-          throw new RuntimeKernelError(
-            "turn_not_active",
-            `Turn ${turn.id} has no lifecycle coordinator`,
-          );
-        }
-        await lifecycle.updateUsage(step.usage);
-        // A manual compaction can replace the projection during inference.
-        // Record usage above, but only update the budget for the input actually sent.
+      const usage = responseUsage ?? step.usage;
+      if (usage) {
+        if (!responseUsage) await prepared.lifecycle.updateUsage(usage);
+        // Reconcile the accepted response only against its sampled projection.
         const providerBudget = this.activeContexts.get(turn.id) === dispatchedContext
-          ? reconcileProviderContextBudget(dispatchedContext.budgetSnapshot, step.usage)
+          ? reconcileProviderContextBudget(dispatchedContext.budgetSnapshot, usage)
           : undefined;
         if (providerBudget) {
           const measuredContext = {
@@ -781,7 +785,7 @@ export class RuntimeKernel {
             budgetSnapshot: providerBudget,
           };
           this.activeContexts.set(turn.id, measuredContext);
-          await lifecycle.updateContextBudget(providerBudget);
+          await prepared.lifecycle.updateContextBudget(providerBudget);
         }
       }
       if (step.kind === "complete") {

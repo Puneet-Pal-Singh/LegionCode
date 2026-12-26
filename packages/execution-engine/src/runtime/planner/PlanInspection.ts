@@ -1,5 +1,5 @@
 import {
-  ItemIdSchema, ToolCallItemContentSchema, UsageCostSnapshotSchema,
+  ItemIdSchema, ToolCallItemContentSchema,
   UserInputRequestSchema, type ToolCallItemContent,
 } from "@repo/platform-protocol";
 import type { CoreMessage, CoreTool } from "ai";
@@ -92,25 +92,34 @@ export function structuredPlanProvider(
         throw new Error("Plan inspection scope changed");
       // Inspector prose is intermediate evidence. A streamed preview would
       // create another assistant item before the canonical Plan answer.
-      const step = await inspector.generateNext({ ...input, onVisibleDelta: undefined });
+      const publish = input.onResponseUsage;
+      if (!publish) throw new Error("Missing Plan usage sink");
+      let measured = false;
+      const step = await inspector.generateNext({
+        ...input,
+        onVisibleDelta: undefined,
+        onResponseUsage: async usage => {
+          await publish(usage);
+          measured = true;
+        },
+      });
       if (step.kind === "tool_call") {
         const itemId = ItemIdSchema.parse(step.itemId);
         const content = ToolCallItemContentSchema.parse(step.content);
         const { toolCallId, toolName, callBatchId } = content;
-        const usage = UsageCostSnapshotSchema.optional().parse(step.usage);
         if (itemIds.has(itemId) || calls.has(toolCallId) ||
             questions.some(question => question.requestId === toolCallId) ||
             (step.callBatchId !== undefined && step.callBatchId !== callBatchId))
           throw new Error("Invalid Plan tool identity");
 
-        // A native batch carries usage on its first call only. Questions
+        // Only the first call in a batch observes its receipt. Questions
         // never enter the workspace allowlist or inspection evidence map.
         let userInput: typeof step.userInput;
         if (toolName === "request_user_input") {
           const expected = parseNativeQuestions(content.input);
           const form = UserInputRequestSchema.parse(step.userInput);
           if (!expected || JSON.stringify(form) !== JSON.stringify(expected) ||
-              !callBatchId || (!usage && !measuredBatches.has(callBatchId)))
+              !callBatchId || (!measured && !measuredBatches.has(callBatchId)))
             throw new Error("Invalid Plan clarification");
           questions.push({ itemId, requestId: toolCallId, form });
           userInput = form;
@@ -120,26 +129,29 @@ export function structuredPlanProvider(
           calls.set(toolCallId, content);
         }
         itemIds.add(itemId);
-        if (usage && callBatchId) measuredBatches.add(callBatchId);
-        return { kind: step.kind, itemId, content, userInput, usage, callBatchId };
+        if (measured && callBatchId) measuredBatches.add(callBatchId);
+        return { kind: step.kind, itemId, content, userInput, callBatchId };
       }
       if (inspector.buildResult().stopReason === "budget_exceeded")
         throw new Error("Plan inspection exceeded its budget");
       const evidence = selectPlanEvidence(input, calls, step.output);
       const findings = [step.output, ...evidence].join("\n\n");
-      // Inspection and proposal generation are separate billed requests.
-      // Keep their measurements distinct even when Stop interrupts synthesis.
-      if (step.usage) await input.onIntermediateUsage?.(step.usage);
       input.signal?.throwIfAborted();
-      let usage = input.onIntermediateUsage ? undefined : step.usage;
       const clarifications = collectPlanClarifications(questions, calls, input.toolResults);
+      let measuredSynthesis = false;
       const answer = await complete({ findings, clarifications }, {
         signal: input.signal,
         turnId: input.turn.id,
-        onUsage: receipt => { usage = inspector.recordUsage(input, receipt); },
+        onUsage: async receipt => {
+          if (measuredSynthesis) throw new Error("Duplicate Plan synthesis receipt");
+          measuredSynthesis = true;
+          const failure = await inspector.settleUsage(input, receipt);
+          if (failure) throw failure.error;
+        },
       });
+      if (!measuredSynthesis) throw new Error("Missing Plan synthesis usage");
       input.signal?.throwIfAborted();
-      return { kind: "complete", ...answer, usage };
+      return { kind: "complete", ...answer };
     },
   };
 }
