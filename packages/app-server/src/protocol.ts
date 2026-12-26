@@ -1106,6 +1106,8 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("harness/setup", AppServerResultSchemas["harness/setup"]),
   success("harness/status", AppServerResultSchemas["harness/status"]),
   success("harness/models", AppServerResultSchemas["harness/models"]),
+  success("harness/team/read", AppServerResultSchemas["harness/team/read"]),
+  success("harness/team/command", AppServerResultSchemas["harness/team/command"]),
   success("harness/generate", AppServerResultSchemas["harness/generate"]),
   success("harness/selection/read", AppServerResultSchemas["harness/selection/read"]),
   success("harness/selection/select", AppServerResultSchemas["harness/selection/select"]),
