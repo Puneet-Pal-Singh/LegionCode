@@ -154,6 +154,8 @@ export interface StartTurnResult {
 }
 
 export interface ProviderCallInput {
+  /** Settles each native response before disposition. Never repeat it on the step. */
+  readonly onResponseUsage?: (usage: UsageCostSnapshot) => Promise<void>;
   /** A distinct inference completed inside this step, before its final call. */
   readonly onIntermediateUsage?: (usage: UsageCostSnapshot) => Promise<void>;
   /** A provider can still choose a tool after sending visible prose. */
