@@ -50,7 +50,7 @@ export function useLocalChats(source: Thread | null, threads?: readonly Thread[]
       chat.activeRunId || activity ? "Working" : "Idle";
     const run = chat.activeRunId;
     const turn = activity && "blocking" in activity ? activity.turnId : undefined;
-    return [{ id: chat.id, title: chat.title, phase, harness: chat.activityContext?.harness,
+    return [{ id: chat.id, title: chat.title, phase, harness: chat.activityContext?.harness, role: chat.activityContext?.role,
       stop: stop && run && turn ? { runId: run, interrupt: () => stop(chat.id, run, turn) } : undefined,
       createdAt: chat.createdAt, open: () => open("local", { kind: "thread", id: chat.id }) }];
   });

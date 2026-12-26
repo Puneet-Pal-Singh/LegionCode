@@ -114,11 +114,13 @@ export function childChatRequest(prompt: string) {
   if ((lines.length !== 3 && lines.length !== 4) || !intent || !localLine || !cloudLine ||
       !/^(?:please )?(?:start|launch|spawn) (?:one|1) local (?:child )?(?:chat|agent) and (?:one|1) cloud (?:child )?(?:chat|agent)[.!]?$/iu.test(intent) ||
       (parent && !/^parent:\s+\S/iu.test(parent))) return;
-  const local = /^local:\s+(.{1,4096})$/iu.exec(localLine)?.[1];
+  const assignment = /^local( \[explore\])?:\s+(.{1,4096})$/iu.exec(localLine);
+  const local = assignment?.[2];
+  const localRole = assignment?.[1] ? "explore" as const : undefined;
   const cloud = /^cloud:\s+(.{1,4096})$/iu.exec(cloudLine)?.[1];
   if (local && cloud && !/-----BEGIN [A-Z ]*PRIVATE KEY|\b(?:password|api[_-]?key|token|secret|authorization)\s*[:=]/iu.test(prompt)) {
     const launchOnly = !parent || /^parent:\s+(?:launch only|report launches only|stop after launch|do not wait)[.!]?$/iu.test(parent);
-    return { local, cloud, launchOnly, parent: launchOnly ? undefined : parent?.slice(7).trim() };
+    return { local, localRole, cloud, launchOnly, parent: launchOnly ? undefined : parent?.slice(7).trim() };
   }
 }
 

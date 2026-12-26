@@ -141,6 +141,7 @@ export const ThreadItemStatusSchema = z.enum([
 export type ThreadItemStatus = z.infer<typeof ThreadItemStatusSchema>;
 
 export const ActivityContextSchema = z.object({
+  role: z.literal("explore").optional(),
   harness: z.union([z.literal("native"), HarnessKindSchema]).optional(),
   environmentName: z.string().trim().min(1).max(80).regex(/^[^\r\n]+$/).optional(),
 }).strict();

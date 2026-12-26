@@ -15,6 +15,7 @@ export interface DesktopLocalPeer extends LocalPeer {
 }
 
 export type LocalLaunch = {
+  localRole?: "explore";
   admission: TurnAdmission; launchOnly: boolean; local: string; cloud: string; owner: string; workspaceId: string; requestId: string;
 };
 
@@ -86,9 +87,14 @@ export function useDesktopLocalPeer(
           const { providerId, modelId, harnessSelection } = launch.admission.run;
           const selection = harnessSelection?.selection ?? null;
           if (selection && !isDeviceChat(selection)) throw new Error("Unsupported local chat route.");
+          const explore = launch.localRole === "explore";
           const request = LocalTurnStartParamsSchema.parse({
-            workspaceId, threadId, clientRequestId: "local-child-" + launch.requestId,
-            prompt: launch.local, mode: "plan", productMode: "ask_always",
+            workspaceId, threadId, clientRequestId: (explore ? "local-child-explore-" : "local-child-") + launch.requestId,
+            prompt: explore ? [
+              launch.local,
+              "Explore the workspace read-only. Trace relevant code paths and report concise findings with file and line references. Distinguish verified facts from gaps. Do not edit files or delegate.",
+            ].join("\n\n") : launch.local,
+            mode: "plan", productMode: "ask_always",
             expectedSelection: { providerId, modelId },
             harnessSelection: { environmentId, selectionRevision: route.revision, selection },
           });

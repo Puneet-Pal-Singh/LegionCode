@@ -16,6 +16,7 @@ export interface SpawnedChat {
   title: string;
   createdAt: string;
   harness?: ActivityContext["harness"];
+  role?: ActivityContext["role"];
   phase: string;
   open: () => void;
   stop?: { runId: string; interrupt: () => Promise<void> };
@@ -109,7 +110,8 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
   const alert = attention.has(phase);
   const Icon = cloud ? Cloud : Laptop;
   const location = cloud ? "Cloud" : "Local";
-  const label = chat.harness === "native" ? "Native" : chat.harness ? activityHarnessName(chat.harness) : location;
+  const harness = chat.harness === "native" ? "Native" : chat.harness && activityHarnessName(chat.harness);
+  const context = [location, harness].filter(Boolean).join(" · ");
   const finished = phase === "Completed" || phase === "Stopped" || phase === "Failed";
   const stop = !finished && phase !== "Stopping" ? chat.stop : undefined;
   useEffect(() => {
@@ -118,10 +120,10 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
   return <>
     <div className="group/chat flex min-w-0 items-center gap-1 rounded-lg pr-1 text-sm hover:bg-white/10 focus-within:bg-white/10">
       <button type="button" className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-left focus-visible:outline-2"
-        onClick={() => { popup?.close(); chat.open(); }} title={[location, chat.title, phase].join(" · ")}>
+        onClick={() => { popup?.close(); chat.open(); }} title={[context, chat.title, phase].join(" · ")}>
         <Icon size={16} className="text-zinc-400" aria-hidden />
-        {chat.harness && <span className="sr-only">{location}</span>}
-        <span className="max-w-[30%] truncate rounded bg-white/[0.07] px-1.5 py-0.5 text-xs text-zinc-300">{label}</span>
+        <span className="sr-only">{context}</span>
+        {chat.role === "explore" && <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 text-xs text-zinc-300">Explore</span>}
         <span dir="auto" className="min-w-0 flex-1 truncate text-zinc-100">{chat.title}</span>
         <span className="sr-only">{phase}</span>
       </button>
