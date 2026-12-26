@@ -86,7 +86,7 @@ function LaunchList({ projection }: { projection: LifecycleProjection }) {
   }
   if (!rows.size) return null;
   return <section aria-label="Chats started by this turn"
-    className="@container my-2 w-full max-w-md overflow-hidden rounded-xl border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface-elevated)]">
+    className="@container my-2 w-full overflow-hidden rounded-xl border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface-elevated)]">
     <div className="max-h-60 divide-y divide-[var(--lc-color-border-subtle)] overflow-y-auto overscroll-contain">
       {Array.from(rows.values(), row => <ChatRow key={row.id} {...row} />)}
     </div>
