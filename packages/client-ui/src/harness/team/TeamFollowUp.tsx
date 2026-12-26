@@ -88,7 +88,7 @@ export function TeamFollowUp({ team, target, context, replyTo, blocked }: Props)
           <summary className="cursor-pointer">Quoted reply · {context.length.toLocaleString()} characters</summary>
           <pre tabIndex={0} className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-sans">{context}</pre>
         </details>
-        <textarea aria-label={"Follow-up question for " + target.label} rows={3} value={prompt} readOnly={sending}
+        <textarea aria-label={recipient ? "Follow-up question for " + recipient.label + " · " + recipient.account : "Follow-up question"} rows={3} value={prompt} readOnly={sending}
           onChange={event => { setPrompt(event.target.value); setError(""); }} placeholder="Ask about this result…"
           className="block w-full resize-y rounded-lg bg-[var(--lc-color-background)] p-2 text-sm text-[var(--lc-color-text-primary)] focus-visible:outline-2" />
         {(problem || error) && <p role="status">{problem || error}</p>}
