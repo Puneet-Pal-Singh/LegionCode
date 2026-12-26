@@ -39,10 +39,9 @@ export const ObservedDelegationSchema = z
     reportedReasoningEffort: z.string().max(48).regex(/^[a-z0-9_-]+$/u).optional(),
   })
   .strict()
-  .refine(({ provider, childTurnId, cloudTask, cloudPreview, status, reportedReply, inspection }) =>
-    cloudPreview === undefined || (provider === "native" && childTurnId && cloudTask && status === "working" &&
-      !reportedReply && !inspection), "Invalid cloud preview")
-  .refine(({ provider, childTurnId, childTurnStarted, status }) =>
+  .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection }) =>
+    (cloudPreview === undefined || (provider === "native" && childTurnId && cloudTask && status === "working" &&
+      !reportedReply && !inspection)) &&
     (provider !== "opencode" || (childTurnId === undefined && childTurnStarted === undefined)) &&
     (!childTurnStarted || (childTurnId !== undefined && status === "working")),
   "Invalid child turn evidence");
