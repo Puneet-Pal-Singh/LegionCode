@@ -34,7 +34,6 @@ export function createLocalNativeProviderPorts(options: {
   readonly metadata?: RunInput["metadata"];
   readonly repositoryContext?: RunInput["repositoryContext"];
   readonly childInspection?: boolean;
-  readonly attachedSourcesOnly?: boolean;
   readonly childResultInference?: KernelAgenticProviderOptions["childResultInference"];
   readonly maxSteps?: number;
   readonly budget?: KernelAgenticProviderOptions["budget"];
@@ -74,7 +73,7 @@ export function createLocalNativeProviderPorts(options: {
     );
   }
   if (options.childInspection && (admission.run.mode !== "plan" || options.execution ||
-      options.childResultInference || options.skillContext || options.attachedSourcesOnly)) {
+      options.childResultInference || options.skillContext)) {
     throw new Error("Child inspection requires an isolated Plan provider");
   }
   const tools: Record<string, CoreTool> = options.execution
@@ -90,10 +89,13 @@ export function createLocalNativeProviderPorts(options: {
   const reads = options.execution ? tools : planTools();
   for (const id of LOCAL_READ_ONLY_TOOL_IDS) {
     if (options.childInspection && !isLocalChildTool(id)) continue;
-    if (options.attachedSourcesOnly && id !== "read_file") continue;
     const tool = reads[id];
     if (!tool && options.execution) continue;
     if (!tool || tool.type === "provider-defined") throw new Error("Registered local read tool is unavailable");
+    if (options.childInspection && id === "read_file") {
+      tools[id] = { ...tool, description: "Read a numbered source window. Continue with nextOffset and any nextByteColumn as byteColumn." };
+      continue;
+    }
     tools[id] = id === "grep"
       ? { ...tool, description: "Search for literal text in workspace files. Optional glob supports *, ? and ** segments." }
       : id === "glob"
@@ -105,13 +107,13 @@ export function createLocalNativeProviderPorts(options: {
     options.metadata,
     options.execution ? "build" : "inspect",
   );
-  if (options.childResultInference?.schedule && !options.attachedSourcesOnly) {
+  if (options.childResultInference?.schedule) {
     tools.subagent_spawn = {
       description: [
         "Optional. Only when the user or trusted project instructions explicitly request delegation, consider independent read-only investigations.",
-        "Handle simple or sequential tasks directly. For code tasks, read relevant sources with read_file first.",
-        "Children see only their assignment and eligible frozen source files already read by you (up to 8 files).",
-        "Choose explore for evidence, review for risks or plan for options. Give each a short task title and self-contained instructions.",
+        "Handle simple or sequential tasks directly. Give children self-contained tasks without secrets.",
+        "Children independently list, glob and read authorized workspace sources. No prior parent read is required.",
+        "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
         "Issue up to three calls in one batch. Reports return automatically. Only the parent may make changes.",
       ].join(" "),
       parameters: LocalSubagentAssignmentSchema,
@@ -128,11 +130,14 @@ export function createLocalNativeProviderPorts(options: {
     messages: options.messages,
     settledCallIds: options.settledCallIds,
     tools,
-    ...(tools.run_executable ? { workspaceReadiness: commandReadiness(Boolean(shell)) } : {}),
+    workspaceReadiness: [
+      tools.run_executable && commandReadiness(Boolean(shell)),
+      tools.subagent_spawn && "Local children can also discover and read eligible sources you have never opened. They receive only their assignment and their own tool results.",
+    ].filter(Boolean).join("\n") || undefined,
     llmGateway: options.gateway,
     skillContext: skills,
     // KernelAgenticProvider uses this flag to suppress implicit questions and delegation.
-    attachedSourcesOnly: options.childInspection || options.attachedSourcesOnly,
+    attachedSourcesOnly: options.childInspection,
     budget: options.budget,
     isRunCancelled: async () => options.signal.aborted,
     childResultInference: options.childResultInference,
