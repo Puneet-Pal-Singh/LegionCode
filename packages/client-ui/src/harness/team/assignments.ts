@@ -2,6 +2,7 @@ import type { HarnessTeamTarget } from "@legioncode/sdk";
 import type { TeamProfile } from "./teamProfileStore.js";
 
 export interface TeamModel extends HarnessTeamTarget {
+  canWrite?: boolean;
   account: string;
   model: string;
 }

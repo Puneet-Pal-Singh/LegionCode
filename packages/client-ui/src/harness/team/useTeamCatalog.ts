@@ -38,6 +38,7 @@ export function useTeamCatalog(client?: AppServerClient, scope?: HarnessStatusRe
             if (result.availability !== "available" || !result.models.length) throw new Error();
             for (const model of result.models) {
               const option = { connectionId, instanceId, modelId: model.id, harness, model: model.label,
+                canWrite: entry.state === "ready" && !!entry.runtimeVersion && !!entry.protocolVersion && entry.capabilities.approvals,
                 account: accountLabel, label: (harnessLabels[harness] + " · " + model.label).slice(0, 120).trimEnd() };
               options.set(routeKey(option), option);
             }
