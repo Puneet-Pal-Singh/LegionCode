@@ -27,7 +27,8 @@ import type {
 } from "../types.js";
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
-import { LLMUnusableResponseError, type ILLMGateway, type LLMTextResponse } from "../llm/index.js";
+import { reconcileFailureUsage } from "../llm/RequestAccounting.js";
+import { LLMUnusableResponseError, type ILLMGateway, type LLMTextRequest, type LLMTextResponse } from "../llm/index.js";
 import {
   BudgetExceededError,
   SessionBudgetExceededError,
@@ -397,33 +398,27 @@ export class KernelAgenticProvider implements ProviderPort {
       );
 
       if (finalRecovery) {
-        const recovered = await this.requestWithProviderRecovery(
+        const response = await this.requestWithProviderRecovery(
           input,
           context,
-          async (attemptContext) => {
-            return generateNativeProviderFinalRecovery(
-              this.options.llmGateway,
-              {
-                context: attemptContext,
-                maxOutputTokens: this.outputBudget.maxOutputTokens,
-                onVisibleDelta,
-                messages,
-                system: buildAgenticLoopSystemPrompt({
-                  finalSynthesisOnly: true,
-                  tools: {},
-                }),
-                model: this.options.input.modelId,
-                providerId: this.options.input.providerId,
-                runtimeModelId: this.options.input.runtimeModelId,
-                providerTransport: this.options.input.providerTransport,
-                providerEndpoint: this.options.input.providerEndpoint,
-                temperature: 0,
-                signal: input.signal,
-              },
-            );
-          },
+          (attemptContext) => ({
+            context: attemptContext,
+            maxOutputTokens: this.outputBudget.maxOutputTokens,
+            onVisibleDelta,
+            messages,
+            system: buildAgenticLoopSystemPrompt({
+              finalSynthesisOnly: true,
+              tools: {},
+            }),
+            model: this.options.input.modelId,
+            providerId: this.options.input.providerId,
+            runtimeModelId: this.options.input.runtimeModelId,
+            providerTransport: this.options.input.providerTransport,
+            providerEndpoint: this.options.input.providerEndpoint,
+            temperature: 0,
+            signal: input.signal,
+          }),
         );
-        const response = recovered;
         finishReason = response.finishReason;
         responseUsage = response.usage;
         responseReasoningSummary = response.reasoningSummary;
@@ -434,30 +429,28 @@ export class KernelAgenticProvider implements ProviderPort {
         const response = await this.requestWithProviderRecovery(
           input,
           context,
-          async (attemptContext) => {
-            return this.options.llmGateway.generateText({
-              context: attemptContext,
-              maxOutputTokens: this.outputBudget.maxOutputTokens,
-              onVisibleDelta,
-              messages,
-              system: this.requestSystem(
-                tools,
-                providerContext.instructions,
-                readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
-              ),
-              tools: Object.keys(tools).length ? tools : undefined,
-              model: this.options.input.modelId,
-              providerId: this.options.input.providerId,
-              runtimeModelId: this.options.input.runtimeModelId,
-              providerTransport: this.options.input.providerTransport,
-              providerEndpoint: this.options.input.providerEndpoint,
-              temperature: 0.2,
-              reasoningEffort: parseReasoningEffort(
-                this.options.input.metadata?.reasoningEffort,
-              ),
-              signal: input.signal,
-            });
-          },
+          (attemptContext) => ({
+            context: attemptContext,
+            maxOutputTokens: this.outputBudget.maxOutputTokens,
+            onVisibleDelta,
+            messages,
+            system: this.requestSystem(
+              tools,
+              providerContext.instructions,
+              readContextRecord(providerContext.metadata, "repositoryContext") ?? undefined,
+            ),
+            tools: Object.keys(tools).length ? tools : undefined,
+            model: this.options.input.modelId,
+            providerId: this.options.input.providerId,
+            runtimeModelId: this.options.input.runtimeModelId,
+            providerTransport: this.options.input.providerTransport,
+            providerEndpoint: this.options.input.providerEndpoint,
+            temperature: 0.2,
+            reasoningEffort: parseReasoningEffort(
+              this.options.input.metadata?.reasoningEffort,
+            ),
+            signal: input.signal,
+          }),
         );
         finishReason = response.finishReason;
         responseUsage = response.usage;
@@ -705,14 +698,18 @@ export class KernelAgenticProvider implements ProviderPort {
 
   private async receiveAttempt(
     input: ProviderCallInput,
-    request: Promise<LLMTextResponse>,
+    request: LLMTextRequest,
   ) {
     let response: LLMTextResponse;
     try {
-      response = await request;
+      response = request.context.phase === "synthesis"
+        ? await generateNativeProviderFinalRecovery(this.options.llmGateway, request)
+        : await this.options.llmGateway.generateText(request);
     } catch (error) {
-      if (error instanceof LLMUnusableResponseError && error.usage) {
-        const failure = await this.settleUsage(input, error.usage);
+      if (error instanceof LLMUnusableResponseError) {
+        const usage = reconcileFailureUsage(request, error.usage, error.reportedTokens);
+        if (!usage) throw error;
+        const failure = await this.settleUsage(input, usage);
         if (failure) return failure;
       }
       throw error;
@@ -724,7 +721,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private async requestWithProviderRecovery(
     input: ProviderCallInput,
     context: NativeProviderCallContext,
-    operation: (context: NativeProviderCallContext) => Promise<LLMTextResponse>,
+    buildRequest: (context: NativeProviderCallContext) => LLMTextRequest,
   ): Promise<LLMTextResponse> {
     let result;
     try {
@@ -739,7 +736,7 @@ export class KernelAgenticProvider implements ProviderPort {
           // Attach exactly one receipt continuation to this keyed request
           // before polling can detach it. Equal measurements remain distinct.
           return runWithNativeCancellationPolling(
-            this.receiveAttempt(input, operation({
+            this.receiveAttempt(input, buildRequest({
               ...context,
               idempotencyKey: buildProviderRecoveryIdempotencyKey(
                 context.idempotencyKey,
