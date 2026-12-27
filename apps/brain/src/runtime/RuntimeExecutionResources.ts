@@ -24,12 +24,28 @@ import { SecureRuntimeGitSnapshotPort, SecureNativeRuntimeGitSnapshotPort } from
 import { BrainApprovalGrantReader } from "../services/lifecycle/BrainApprovalGrantReader";
 import { ProductionHookOrchestrator } from "../services/hooks/ProductionHookOrchestrator";
 import { buildRuntimeDependencies } from "./factories/ExecutionGatewayFactory";
+import { WorkspaceBootstrapService } from "./services/WorkspaceBootstrapService";
+import { z } from "zod";
+import type { SecureExecutionWorkspaceScope } from "./RuntimeWorkspaceScope";
 import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
 import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
 import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckoutExecutionOrchestrator";
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
 import { assertSecureNativeCheckoutPreflight } from "../services/secure-execution/SecureExecutionSessionClient";
+
+function planLeaseSchema(scope: SecureExecutionWorkspaceScope, owner: string) {
+  return z.object({
+    expiresAt: z.number().int().safe().positive(),
+    owner: z.literal(owner),
+    mutationMode: z.literal("serialized"),
+    workspaceScope: z.object({
+      runId: z.literal(scope.runId), workspaceId: z.literal(scope.workspaceId),
+      threadId: z.literal(scope.threadId), turnId: z.literal(scope.turnId),
+      runAttemptId: z.literal(scope.runAttemptId), root: z.literal(scope.root),
+    }),
+  });
+}
 
 interface RuntimeExecutionResources {
   readonly agent: IAgent | undefined;
@@ -241,6 +257,69 @@ async function prepareOwnedRuntimeResources(
       userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
     }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native, onPhase);
     assertCanStartCheckout?.();
+    if (!native && !prepared && payload.input.mode === "plan") {
+      onPhase?.("environment-bootstrap");
+      const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
+      const { issuance, workspaceScope, executionSession } = issued;
+      const expected = claimedCheckout.checkout;
+      const unavailable = () => new DomainError("PLAN_CHECKOUT_UNAVAILABLE",
+        "The private repository checkout could not be verified for planning.", 409, false, payload.correlationId);
+      if (issuance?.kind !== "new" && issuance?.kind !== "existing") throw unavailable();
+      const { snapshot } = issuance;
+      if (!(bootstrapper instanceof WorkspaceBootstrapService) ||
+          (issuance.kind === "new" && (issuance.checkoutId !== expected.checkoutId || issued.checkout.status !== "ready")) ||
+          snapshot.provenance.kind !== "authorized_repository" ||
+          snapshot.provenance.authorizedByUserId !== userIdFromExternalId(userId) ||
+          snapshot.repository.provider !== "github" ||
+          snapshot.repository.owner?.toLowerCase() !== selected.owner.toLowerCase() ||
+          snapshot.repository.name.toLowerCase() !== selected.repo.toLowerCase() ||
+          snapshot.workspaceId !== expected.workspaceId || snapshot.snapshotId !== expected.snapshotId ||
+          snapshot.authorizedTreeId !== expected.startTreeId || snapshot.authorizedCommitId !== issued.authorizedCommitId ||
+          expected.status !== "active" || expected.workingBranch !== `task/${expected.checkoutId}` ||
+          workspaceScope.root !== expected.filesystemRoot || workspaceScope.runId !== runId ||
+          workspaceScope.workspaceId !== expected.workspaceId || workspaceScope.threadId !== expected.threadId ||
+          workspaceScope.turnId !== expected.turnId || workspaceScope.runAttemptId !== expected.runAttemptId)
+        throw unavailable();
+
+      const leaseSchema = planLeaseSchema(workspaceScope, expected.secureSessionId);
+      const assertActive = async () => {
+        assertCanStartCheckout?.();
+        attemptSignal?.throwIfAborted();
+        const original = await executionSession.acquire();
+        const current = await orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
+        assertCanStartCheckout?.();
+        attemptSignal?.throwIfAborted();
+        const lease = original.lease;
+        const binding = leaseSchema.safeParse(lease);
+        const now = Date.now();
+        if (original.nativeSandboxBinding || lease.executionDomainDigest !== undefined ||
+            !Number.isSafeInteger(original.expiresAt) || original.expiresAt <= now ||
+            !binding.success || binding.data.expiresAt <= now ||
+            original.sessionId !== expected.secureSessionId || lease.leaseId !== expected.leaseId ||
+            lease.sandboxId !== expected.sandboxId || lease.generation !== expected.generation ||
+            current.status !== "active" || ![issued.checkout, current].every(row =>
+              row.workspaceId === expected.workspaceId && row.threadId === expected.threadId &&
+              row.turnId === expected.turnId && row.runAttemptId === expected.runAttemptId &&
+              row.checkoutId === expected.checkoutId && row.snapshotId === expected.snapshotId &&
+              row.secureSessionId === expected.secureSessionId && row.leaseId === expected.leaseId &&
+              row.sandboxId === expected.sandboxId && row.generation === expected.generation &&
+              row.filesystemRoot === expected.filesystemRoot && row.gitDir === expected.gitDir &&
+              row.indexFile === expected.indexFile && row.workingBranch === expected.workingBranch &&
+              row.startTreeId === expected.startTreeId)) throw unavailable();
+      };
+      // Derive the clone URL from the authenticated GitHub selection. A client
+      // URL cannot redirect credentials or substitute another repository.
+      const request = { runId, mode: "read_only" as const,
+        repositoryContext: { owner: selected.owner, repo: selected.repo, branch: selected.branch } };
+      const ready = await bootstrapper.preparePlan(request, issuance.kind, assertActive);
+      if (ready.status !== "ready") throw unavailable();
+      if (payload.resumeSnapshotRef) {
+        if (!issued.restoreWorkspaceProgress) throw unavailable();
+        await issued.restoreWorkspaceProgress();
+        const restored = await bootstrapper.preparePlan(request, "existing", assertActive);
+        if (restored.status !== "ready") throw unavailable();
+      }
+    }
     onPhase?.("artifacts");
     const repoOwner = selected.owner.toLowerCase();
     const repoName = selected.repo.toLowerCase();

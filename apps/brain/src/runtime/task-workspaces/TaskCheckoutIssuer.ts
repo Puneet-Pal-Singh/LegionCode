@@ -15,6 +15,7 @@ import {
   type TaskCheckoutIssuanceReservation,
 } from "@repo/persistence";
 import {
+  CloudFilesystemSnapshotSchema,
   TaskCheckoutSchema,
   RunAttemptIdSchema,
   createTaskCheckoutId,
@@ -37,6 +38,7 @@ import {
   type SecureExecutionSessionPort,
 } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { SecureGitArtifactClient } from "../../services/edit-artifacts/SecureGitArtifactClient";
+import { chatSnapshotKey } from "../../services/workspaces/CloudEnvironments";
 import { DomainError } from "../../domain/errors";
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../../services/persistence/BrainPersistenceRepositoryFactory";
@@ -73,7 +75,7 @@ export type SecureExecutionSessionFactory = (input: {
   readonly persistedReference?: PersistedSecureExecutionSessionReference;
   readonly executionDomain?: ServerExecutionDomainBinding;
   readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
-}) => SecureExecutionSessionPort;
+}) => SecureExecutionSessionPort & { borrowOriginal?(): Promise<SecureExecutionSessionHandle> };
 
 export interface BeforeTaskCheckoutSessionAcquireInput {
   readonly checkoutId: TaskCheckout["checkoutId"];
@@ -462,6 +464,7 @@ export class TaskCheckoutIssuer {
               issued.checkout,
               workspaceScope,
               issuedCheckout.executionSession,
+              issuedCheckout.issuance.kind,
             ),
         };
       }
@@ -639,6 +642,7 @@ export class TaskCheckoutIssuer {
     checkout: TaskCheckout,
     workspaceScope: SecureExecutionWorkspaceScope,
     executionSession: SecureExecutionSessionPort,
+    verifyOnly = false,
   ): Promise<void> {
     if (!this.env.EDIT_ARTIFACTS) {
       throw new DomainError(
@@ -674,7 +678,7 @@ export class TaskCheckoutIssuer {
       const restoredTree =
         currentTree.treeSha === ref.terminalTreeSha
           ? currentTree.treeSha
-          : currentTree.treeSha === baseSnapshot.authorizedTreeId
+          : !verifyOnly && currentTree.treeSha === baseSnapshot.authorizedTreeId
             ? await git.restoreWorktreeSnapshot(patch)
             : "";
       if (
@@ -702,7 +706,13 @@ export class TaskCheckoutIssuer {
     checkout: TaskCheckout,
     workspaceScope: SecureExecutionWorkspaceScope,
     executionSession: SecureExecutionSessionPort,
+    issuance: IssuedTaskCheckout["issuance"]["kind"],
   ): Promise<void> {
+    // Plan restores during resource preparation. That owner already settles
+    // and releases on failure. A resumed original can only be inspected.
+    if (payload.input.mode === "plan") {
+      return this.restoreResumeSnapshot(payload, ref, baseSnapshot, checkout, workspaceScope, executionSession, issuance === "existing");
+    }
     try {
       await this.restoreResumeSnapshot(
         payload,
@@ -887,7 +897,23 @@ export class TaskCheckoutIssuer {
     });
     let handle: SecureExecutionSessionHandle;
     try {
-      handle = await executionSession.acquire();
+      // Ordinary resume can replace a lost sandbox. Only a confirmed prepared
+      // environment may retain that recovery path for an unsigned Plan.
+      // Never consult project defaults or create a pin during this lookup.
+      let originalOnly = false;
+      if (mode === "legacy" && payload.input.mode === "plan") {
+        const pin = await this.env.EDIT_ARTIFACTS?.get(chatSnapshotKey(payload.userId!, payload.sessionId));
+        originalOnly = !pin || CloudFilesystemSnapshotSchema.nullable().parse(await pin.json()) === null;
+      }
+      if (originalOnly) {
+        if (!executionSession.borrowOriginal) throw new Error("Original checkout session unavailable");
+        handle = await executionSession.borrowOriginal();
+        if (handle.sessionId !== checkout.secureSessionId || handle.lease.leaseId !== checkout.leaseId ||
+            handle.lease.sandboxId !== checkout.sandboxId || handle.lease.generation !== checkout.generation)
+          throw new Error("Original checkout lease changed");
+      } else {
+        handle = await executionSession.acquire();
+      }
     } catch {
       throw new DomainError(
         "TASK_CHECKOUT_RESUME_UNAVAILABLE",
@@ -954,6 +980,7 @@ export class TaskCheckoutIssuer {
             resumedCheckout,
             workspaceScope,
             issued.executionSession,
+            issued.issuance.kind,
           ),
       };
     }
