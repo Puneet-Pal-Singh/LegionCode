@@ -74,11 +74,7 @@ interface ChatInterfaceProps {
     runId: string;
     input: string;
     handleInputChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => void;
-    handleSubmit: (
-      event?: React.FormEvent,
-      attachments?: ChatSubmitAttachments,
-      delivery?: ComposerDelivery,
-    ) => Promise<boolean>;
+    handleSubmit: import("../../hooks/useChat").UseChatResult["handleSubmit"];
     submitFollowUp: (
       text: string,
       attachments: ChatSubmitAttachments | undefined,
@@ -337,11 +333,11 @@ export function ChatInterface({
   const submitComposer = useCallback(
     async (
       attachments?: ChatSubmitAttachments,
-      delivery?: ComposerDelivery,
+      builder?: Parameters<typeof handleSubmit>[2],
     ): Promise<boolean> => {
       if (!isMutationAllowed()) return false;
       if (input.trim() !== "/compact") {
-        return handleSubmit(undefined, attachments, delivery);
+        return handleSubmit(undefined, attachments, builder);
       }
       const budget = lifecycleProjection?.contextBudget;
       if (
@@ -580,10 +576,10 @@ export function ChatInterface({
         const outcome = await append({ role: "user", content: text }, undefined, undefined, { admissionId });
         return outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission === "accepted");
       }}
-      onSubmit={(attachments, delivery) =>
-        !isMutationAllowed() ? Promise.resolve(false) : selectedReviewComments.length > 0
+      onSubmit={(attachments, delivery, builder) =>
+        !isMutationAllowed() || (builder && selectedReviewComments.length > 0) ? Promise.resolve(false) : selectedReviewComments.length > 0
           ? handleSubmitWithReviewComments(delivery)
-          : submitComposer(attachments, delivery)
+          : submitComposer(attachments, builder)
       }
       onFollowUpSubmit={
         acceptingFollowUps && conversationScope && !mutationUnavailableReason

@@ -105,7 +105,7 @@ export function WebChatInputBar({
       } : undefined}
       teamBuilders={selected || lead.blocked ? undefined : providerControls.teamBuilders}
       teamLead={selected ? {
-        source: selected.harness, modelId: selected.modelId, accountId: selected.connectionId,
+        hostedAgent: true, source: selected.harness, modelId: selected.modelId, accountId: selected.connectionId,
       } : providerControls.teamLead}
       providerNotice={selected ? undefined : providerControls.providerNotice}
       providerQuota={selected ? undefined : providerControls.providerQuota}

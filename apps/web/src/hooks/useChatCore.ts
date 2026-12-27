@@ -56,6 +56,7 @@ import {
   buildChatAppendMessage,
   toRedactedImageMetadata,
   type ChatImageAttachment,
+  type ReviewedBuilder,
   type ChatUserContent,
   type ChatAppendMessage,
 } from "@legioncode/client-ui";
@@ -85,6 +86,7 @@ import {
 
 export { buildChatAppendMessage, type ChatUserContent, type ChatAppendMessage } from "@legioncode/client-ui";
 
+
 type TurnConfig = {
   provider?: ResolvedProviderConfig;
   harnessSelection?: ChatRequestBody["harnessSelection"];
@@ -104,6 +106,7 @@ interface UseChatCoreResult {
   handleSubmit: (
     e?: FormEvent,
     attachments?: ChatSubmitAttachments,
+    builder?: ReviewedBuilder,
   ) => Promise<boolean>;
   submitFollowUp: (
     text: string,
@@ -648,7 +651,7 @@ export function useChatCore(
       message: ChatAppendMessage,
       revisionTarget?: string,
       expectedLead?: HarnessSelectionResponse | null,
-      handoff?: { admissionId?: string },
+      handoff?: { admissionId?: string; builder?: ReviewedBuilder },
     ): Promise<SubmissionOutcome> => {
       if (!isMutationAllowed()) return { status: "unconfirmed", message: CONVERSATION_RECOVERY_REASON };
       const recordTurn = beginReplyTiming("web");
@@ -708,7 +711,7 @@ export function useChatCore(
       const intentFingerprint = JSON.stringify({
         sessionId,
         content: message.content,
-        handoff: handoff && { admissionId: handoff.admissionId, lead: lead.receipt },
+        handoff: handoff && { ...handoff, lead: lead.receipt },
         imageMetadata: message.imageMetadata ?? null,
         revisionTarget: revisionTarget ?? null,
         mode,
@@ -769,7 +772,8 @@ export function useChatCore(
             if (wire) {
               const body = WireBody.parse(JSON.parse(wire).params);
               if (handoff && (body.expectedCredentialId !== handoff.admissionId ||
-                  body.handoffContext !== (handoff.admissionId ? "approved_only" : undefined)))
+                  body.handoffContext !== (handoff.admissionId && !handoff.builder ? "approved_only" : undefined) ||
+                  (handoff.builder && (body.providerId !== handoff.builder.providerId || body.modelId !== handoff.builder.modelId))))
                 throw new Error("The saved request does not match the reviewed handoff.");
               delete body.messages;
               return { retry: ChatRequestBodySchema.parse(body) };
@@ -796,7 +800,7 @@ export function useChatCore(
               throw new Error("Confirm a model and account before sending.");
             const account = credentials.find(key => key.status === "connected" &&
               key.providerId === selectedProviderId && key.credentialId === selectedCredentialId);
-            return { provider: config, harnessSelection, handoff: approvedNativeHandoff(handoff.admissionId, {
+            return { provider: config, harnessSelection, handoff: approvedNativeHandoff(handoff.builder ?? handoff.admissionId, {
               providerId: selectedProviderId, modelId: selectedModelId,
               credentialId: selectedCredentialId, admissionId: account?.admissionId,
             }, config) };
@@ -1201,8 +1205,10 @@ export function useChatCore(
       originalInput: string,
       composerToken: string,
       scopeGeneration: number,
+      builder?: ReviewedBuilder,
     ): Promise<boolean> => {
-      const outcome = await appendWithResolution(message);
+      const outcome = await appendWithResolution(message, undefined, undefined,
+        builder && { admissionId: builder.admissionId, builder });
       if (outcome.status === "accepted") return true;
       if (outcome.status === "cancelled" && outcome.admission === "accepted")
         return true;
@@ -1249,6 +1255,7 @@ export function useChatCore(
     async (
       e?: FormEvent,
       attachments?: ChatSubmitAttachments,
+      builder?: ReviewedBuilder,
     ): Promise<boolean> => {
       e?.preventDefault();
       if (!isMutationAllowed()) {
@@ -1286,6 +1293,7 @@ export function useChatCore(
         originalInput,
         composerToken,
         scopeGeneration,
+        builder,
       );
     },
     [
