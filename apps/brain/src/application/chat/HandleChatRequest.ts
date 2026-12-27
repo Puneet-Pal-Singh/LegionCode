@@ -71,6 +71,7 @@ export interface HandleChatRequestInput {
   modelId?: string;
   expectedCredentialId?: string;
   handoffContext?: "approved_only";
+  reviewAfterBuild?: true;
   harnessId?: RuntimeHarnessId;
   harnessSelection?: HarnessAdmissionSelection;
   orchestratorBackend?: RuntimeOrchestratorBackend;
@@ -243,6 +244,7 @@ export class HandleChatRequest {
           message: lastUserMessage,
           expectedCredentialId: input.expectedCredentialId,
           handoffContext: input.handoffContext,
+          reviewAfterBuild: input.reviewAfterBuild,
           harnessSelection: input.harnessSelection,
           productMode: input.productMode,
           mode,
@@ -304,6 +306,14 @@ export class HandleChatRequest {
         }
       }
 
+      if (input.reviewAfterBuild) {
+        executionMessages.unshift({
+          role: "system",
+          content: "You are the builder. The chat coordinates the requested reviews separately after your turn. " +
+            "Do not delegate those reviews or claim their results. Summarize what changed, the checks you ran and any remaining gaps for the reviewers.",
+        });
+      }
+
       // Build execution payload with repository context
       const executionPayload = {
         runId,
@@ -331,6 +341,7 @@ export class HandleChatRequest {
           harnessMode: runtimeSelections.harnessMode,
           authMode: runtimeSelections.authMode,
           metadata: {
+            ...(input.reviewAfterBuild ? { reviewAfterBuild: true as const } : {}),
             ...(contextWindowTokens ? { contextWindowTokens } : {}),
             ...(!delegated && input.pricing ? { pricing: input.pricing } : {}),
             ...(!delegated && input.modelCapabilities ? { modelCapabilities: input.modelCapabilities } : {}),

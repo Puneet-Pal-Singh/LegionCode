@@ -98,7 +98,7 @@ function observeUntil<T>(signal: AbortSignal, read: () => Promise<T>) {
 }
 
 export function createHostedTeamPort(
-  env: Env, claimed: NativeProviderBindingScope, attemptSignal?: AbortSignal,
+  env: Env, claimed: NativeProviderBindingScope, attemptSignal?: AbortSignal, reviewAfterBuild = false,
 ): RunEngineDependencies["hostedTeam"] {
   const { userId, workspaceId, sessionId, threadId } = claimed;
   const placement = AppServerEnvironmentIdSchema.safeParse(env.APP_SERVER_ENVIRONMENT_ID);
@@ -108,7 +108,8 @@ export function createHostedTeamPort(
   const scope = Object.freeze(parsed.data);
 
   type Port = NonNullable<RunEngineDependencies["hostedTeam"]>;
-  const enabled = Boolean(env.HARNESS_TEAM_RUNTIME && env.SECURE_API);
+  // Existing team status and cancellation stay available during a reviewed build.
+  const enabled = !reviewAfterBuild && Boolean(env.HARNESS_TEAM_RUNTIME && env.SECURE_API);
   let discovered: Awaited<ReturnType<typeof zenCatalog>>;
   let lookups = 0;
   let waits = 0;

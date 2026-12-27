@@ -109,6 +109,7 @@ export const ExecuteRunPayloadSchema = z.object({
       metadata: z
         .object({
           maxOutputTokens: z.number().int().safe().positive().optional(),
+          reviewAfterBuild: z.literal(true).optional(),
           contextWindowTokens: z.number().int().safe().positive().optional(),
           pricing: BYOKModelPricingSchema.optional(),
           modelCapabilities: BYOKModelCapabilitySchema.optional(),
