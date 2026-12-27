@@ -196,7 +196,7 @@ export class RuntimeKernelNativeRunner {
   private readonly planner: PlannerService;
   private readonly workspaceBootstrapper;
   private readonly gitSnapshots?: RuntimeGitSnapshotPort;
-  private readonly prepareMutationCapture?: () => Promise<void>;
+  private readonly prepareMutationCapture?: RunEngineDependencies["prepareMutationCapture"];
 
   constructor(
     ctx: RuntimeDurableObjectState,
@@ -320,7 +320,10 @@ export class RuntimeKernelNativeRunner {
     if (!planMode) {
       const bootstrapResponse = await this.prepareBuildWorkspace(run, input.input);
       if (bootstrapResponse) return bootstrapResponse;
-      await this.prepareMutationCapture?.();
+      if (await this.prepareMutationCapture?.(input.lifecycleEvents) === "interrupted") {
+        this.interruptedTurns.delete(input.turnId);
+        return createStreamResponse("");
+      }
       await this.activateBuildRun(run);
     } else {
       await this.activatePlanRun(run);
