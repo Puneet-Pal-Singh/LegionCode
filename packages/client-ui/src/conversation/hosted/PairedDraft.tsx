@@ -1,0 +1,91 @@
+import { TurnIdSchema, type TurnDiffPayload } from "@repo/platform-protocol";
+import type { CloudHost } from "./cloudDispatch.js";
+
+type Fields = { authorName: string; authorEmail: string; body: string };
+export type DraftReview = {
+  destination: string;
+  title: string;
+  diff: TurnDiffPayload;
+  decide: (fields?: Fields) => void;
+};
+const publications = new WeakMap<object, Promise<string>>();
+
+// Only an explicit paired PR request can mount this review. Neither worker
+// controls the target, commit identity, approval or publication response.
+export async function reviewPairedDraft(
+  host: CloudHost, ticket: object, sessionId: string, turn: string, title: string,
+  present: (review?: DraftReview) => void, active: () => boolean, signal: AbortSignal,
+) {
+  const client = host.client;
+  const existing = publications.get(ticket);
+  if (existing) return existing;
+  const turnId = TurnIdSchema.parse(turn);
+  const { diff } = await client.getTurnDiff({ turnId });
+  if (!diff?.files.length || !diff.patch || diff.turnId !== turnId ||
+    diff.startSnapshot.phase !== "start" || diff.terminalSnapshot.phase !== "terminal")
+    return "No saved patch available for review.";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(diff)));
+  const artifactSha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  const target = await client.getHostedSavedCommitTarget?.({ sessionId, turnId, artifactSha256 });
+  if (target?.state !== "available" || target.turnId !== turnId || target.sessionId !== sessionId ||
+      target.artifactSha256 !== artifactSha256 || !target.commitAvailable || !target.publicationBase ||
+      !client.commitHostedSavedArtifact || !client.publishHostedSavedArtifact)
+    return "The Cloud checkout has no available publication target.";
+  const base = target.publicationBase;
+  if (!active()) throw new Error("Chat changed");
+  const fields = await new Promise<Fields | undefined>(resolve => {
+    const cancel = () => resolve(undefined);
+    signal.addEventListener("abort", cancel, { once: true });
+    present({ destination: base.owner + "/" + base.repository + " · " + base.branch + " @ " + base.sha.slice(0, 12),
+      diff, title, decide: value => {
+        signal.removeEventListener("abort", cancel);
+        resolve(value);
+      } });
+  });
+  if (!active()) throw new Error("Chat changed");
+  present(undefined);
+  if (!fields) return "Draft declined.";
+  const pending = publications.get(ticket);
+  if (pending) return pending;
+  const { body, ...author } = fields;
+  const input = { sessionId, turnId, artifactSha256, artifactId: target.artifactId, message: title, ...author };
+  const task = (async () => {
+    const saved = await client.commitHostedSavedArtifact?.(input);
+    if (saved?.state !== "committed" || saved.branch !== target.branch)
+      return "Cloud commit unconfirmed. Check saved changes before retrying.";
+    if (!active()) return "Committed. Publication cancelled after the chat changed.";
+    const result = await client.publishHostedSavedArtifact?.({
+      ...input, action: "publish", commitSha: saved.commitSha, base, draft: { title, body },
+    });
+    if (result?.state === "published" && result.commitSha === saved.commitSha &&
+        result.pullRequestUrl === "https://github.com/" + base.owner + "/" + base.repository + "/pull/" + result.pullRequestNumber)
+      return "[Draft PR #" + result.pullRequestNumber + "](" + result.pullRequestUrl + ")" +
+        (result.baseChanged ? " · Base changed. Review before merging." : "");
+    return result?.state === "pushed" ? "Branch pushed. Draft unconfirmed." : "Draft publication unconfirmed.";
+  })().catch(() => "Cloud publication unconfirmed. Check the saved commit and GitHub before retrying.");
+  publications.set(ticket, task);
+  return task;
+}
+
+export function PairedDraft({ review }: { review: DraftReview }) {
+  return <form className="space-y-2 rounded-xl border border-zinc-500/30 p-3 text-sm" onSubmit={event => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const field = (name: string) => String(data.get(name) ?? "").trim();
+    if (field("name") && field("email")) review.decide({
+      authorName: field("name"), authorEmail: field("email"), body: field("body"),
+    });
+  }}>
+    <strong>{review.title}</strong>
+    <p className="text-zinc-400">{review.destination}</p>
+    {review.diff.files.map(file => <div key={file.path} className="break-all">{file.path}</div>)}
+    <pre className="max-h-60 overflow-auto text-xs">{review.diff.patch}</pre>
+    <input className="w-full rounded bg-transparent p-1" name="name" required maxLength={100} placeholder="Commit author" aria-label="Commit author"/>
+    <input className="w-full rounded bg-transparent p-1" name="email" type="email" required maxLength={200} placeholder="Commit email" aria-label="Commit email"/>
+    <textarea className="w-full rounded bg-transparent p-1" name="body" maxLength={8192} placeholder="Draft description" aria-label="Draft description"/>
+    <div className="flex justify-end gap-3">
+      <button type="button" onClick={() => review.decide()}>Skip</button>
+      <button className="rounded-lg bg-zinc-500/20 px-3 py-2" type="submit">Commit, push &amp; open draft PR</button>
+    </div>
+  </form>;
+}

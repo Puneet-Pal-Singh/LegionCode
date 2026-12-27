@@ -1,3 +1,4 @@
+import { PairedDraft, type DraftReview } from "./PairedDraft.js";
 import { useEffect, useRef, useState } from "react";
 import type { AppServerClient, LifecycleProjection } from "@legioncode/sdk";
 import type { ItemId, UserInputRequest } from "@repo/platform-protocol";
@@ -16,6 +17,7 @@ export function ChatExchangeRequest(props: {
 }) {
   const latest = useRef(props);
   latest.current = props;
+  const [review, setReview] = useState<DraftReview>();
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
   const reply = useRef<string | undefined>(undefined);
@@ -24,6 +26,7 @@ export function ChatExchangeRequest(props: {
   const identity = JSON.stringify([turnId, runtimeAttempt?.runAttemptId, requestId, itemId]);
   const ready = props.canRespond();
   useEffect(() => {
+    setReview(undefined);
     if (!ready) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -38,7 +41,7 @@ export function ChatExchangeRequest(props: {
       await Promise.resolve();
       if (!active()) return;
       const value = reply.current ?? await (exchange.action === "start_child_chats" || exchange.launchedPair
-        ? startChildChats(current.host, current.peer, projection, requestId, signal, active, exchange.launchedPair ? "wait_for_chat" : "start_child_chats")
+        ? startChildChats(current.host, current.peer, projection, requestId, signal, active, exchange.launchedPair ? "wait_for_chat" : "start_child_chats", setReview)
         : exchangeChat(current.host, current.peer, current.exchange, identity, signal, active,
           JSON.stringify([turnId, runtimeAttempt?.runAttemptId])))
         .catch(() => "Chat operation unconfirmed. Check the destination and permissions. Do not resend automatically.");
@@ -55,6 +58,7 @@ export function ChatExchangeRequest(props: {
     void run().catch(() => { if (active()) setError(true); });
     return () => controller.abort();
   }, [identity, ready, retry, turnId, requestId, itemId, runtimeAttempt?.threadId, runtimeAttempt?.runAttemptId]);
+  if (ready && review) return <PairedDraft review={review} />;
   const label = { start_child_chats: "Starting", read_chat: "Reading", wait_for_chat: "Waiting for", send_message_to_chat: "Messaging" }[exchange.action];
   return <div className="px-3 py-1 text-sm text-zinc-400" role="status">
     {error ? <button type="button" onClick={() => { setError(false); setRetry(n => n + 1); }}>Retry returning the saved result</button>
