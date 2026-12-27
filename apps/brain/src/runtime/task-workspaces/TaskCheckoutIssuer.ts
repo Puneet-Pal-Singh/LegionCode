@@ -657,8 +657,19 @@ export class TaskCheckoutIssuer {
         payload.correlationId,
       );
     }
+    // Only a guard rejection is a Stop. Storage and Git can independently
+    // reject with AbortError while a Stop is pending.
+    let dispatchBlocked = false;
+    const guard = () => {
+      try {
+        assertCanDispatch();
+      } catch (error) {
+        dispatchBlocked = true;
+        throw error;
+      }
+    };
     try {
-      assertCanDispatch();
+      guard();
       const patch = await new ResumeWorkspaceSnapshotStore(
         this.env.EDIT_ARTIFACTS,
       ).read(ref, {
@@ -678,7 +689,7 @@ export class TaskCheckoutIssuer {
         payload.runId,
         workspaceScope,
         executionSession,
-        assertCanDispatch,
+        guard,
       );
       const currentTree = await git.captureWorktreeSnapshot();
       const restoredTree =
@@ -687,15 +698,15 @@ export class TaskCheckoutIssuer {
           : !verifyOnly && currentTree.treeSha === baseSnapshot.authorizedTreeId
             ? await git.restoreWorktreeSnapshot(patch)
             : "";
-      assertCanDispatch();
       if (
         restoredTree !== ref.terminalTreeSha ||
         checkout.startTreeId !== baseSnapshot.authorizedTreeId
       ) {
         throw new Error("Restored workspace tree did not match its provenance");
       }
-    } catch {
-      assertCanDispatch();
+      guard();
+    } catch (error) {
+      if (dispatchBlocked) throw error;
       throw new DomainError(
         "RESUME_WORKSPACE_RESTORE_FAILED",
         "Saved workspace progress could not be verified in the fresh checkout. No model request was started.",

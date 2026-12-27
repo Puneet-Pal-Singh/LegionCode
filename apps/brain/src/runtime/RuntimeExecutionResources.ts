@@ -501,16 +501,27 @@ async function prepareOwnedRuntimeResources(
               await issued.restoreWorkspaceProgress(assertCanDispatch);
               assertCanDispatch();
             } catch (error) {
-              if (!store || !attemptSignal?.aborted || !(error instanceof DOMException) || error.name !== "AbortError")
-                throw error;
-              // The kernel has not started. Confirm the interruption before
-              // handing terminal checkout settlement back to the run owner.
+              if (!store) throw error;
+              const stopped = attemptSignal?.aborted && error instanceof DOMException && error.name === "AbortError";
+              // Before activation only an empty lifecycle can be settled.
+              // The run owner still handles checkout settlement and release.
               const result = await settleEmptyRuntimeLifecycle({
                 store,
                 identity: { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
-                outcome: { type: "interrupted", reason: "Build stopped during workspace restoration." },
+                outcome: stopped
+                  ? { type: "interrupted", reason: "Build stopped during workspace restoration." }
+                  : { type: "failed", failure: {
+                      code: "workspace_prepare_failed",
+                      message: "Saved Build workspace progress could not be restored.",
+                      retryable: false,
+                      correlationId: null,
+                      details: null,
+                    } },
+              }).catch(() => {
+                // An unreadable receipt cannot confirm Stop or replace the restore error.
+                throw error;
               });
-              if (!("terminalEvent" in result)) throw error;
+              if (!stopped || !("terminalEvent" in result)) throw error;
               const terminal = result.terminalEvent;
               if (terminal.type !== "turn.interrupted" || terminal.turnId !== identity.turnId ||
                   terminal.runAttemptId !== identity.runAttemptId || terminal.threadId !== identity.threadId)
