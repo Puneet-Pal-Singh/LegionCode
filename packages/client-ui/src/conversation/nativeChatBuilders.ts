@@ -27,6 +27,7 @@ export function nativeChatBuilders(policy: ProviderProductPolicy, picker: Native
         label: [displayName, formatModelDisplayName(model), account].join(" · "),
         source: providerId,
         accountId: credentialId,
+        account,
         admissionId,
         modelId: model.id,
         async select() {

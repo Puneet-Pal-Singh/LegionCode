@@ -183,7 +183,7 @@ export function TeamRunActivity({ run, team, blocked }: RunProps) {
           title="Prepare an editable request and choose a builder before sending"
           onClick={() => team.prepareBuild(build, reviewers.map(({ target }) => ({
             source: target.harness, name: target.label, detail: target.harness + " · " + target.modelId,
-          })))}>
+          })), run.prompt)}>
           Build from reviews <ChevronRight size={13} />
         </button>}
       {!isWorking(run) && bundle && <button type="button" className={action} disabled={sensitive}

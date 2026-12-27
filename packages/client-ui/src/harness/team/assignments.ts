@@ -18,7 +18,7 @@ export function captureTarget({ harness, instanceId, connectionId, modelId, labe
 // Suggestions never authorize a call. Keep pasted examples and quoted replies inert.
 export function maskExamples(text: string) {
   const blank = (value: string) => " ".repeat(value.length);
-  return text.slice(0, 31_000)
+  return text.slice(0, 100_000)
     .replace(/^ *~~~[\s\S]*?(?:^ *~~~.*$|(?![\s\S]))/gmu, blank)
     // The SDK prepends an unquoted attribution line to copied results.
     // It can include a real nickname, but is never a routing instruction.
@@ -42,6 +42,7 @@ function instruction(text: string) {
 
 const qualified = /^@[\p{L}\p{N}_.\/-]+:(?:codex|claude|opencode|antigravity)$/u;
 const modelAlias = /^(?:codex|claude|gemini|opencode|antigravity|opus|sonnet)$/u;
+const harnessAlias = /^(?:codex|claude|opencode|antigravity)$/u;
 const name = /@?[\p{L}\p{N}][\p{L}\p{N}_.:/-]*/gu;
 
 // Normalize role shorthand for suggestions only. Dispatch keeps the user's text.
@@ -105,7 +106,8 @@ function splitMention(token: string) {
 }
 
 export function matchesBuilder(token: string, route: { source: string; modelId: string }) {
-  const { alias, harness } = splitMention(token);
+  const { alias, harness } = splitMention(normalize(token.toLowerCase()));
+  if (!harness && harnessAlias.test(alias)) return route.source.toLowerCase() === alias;
   return harness ? route.source.toLowerCase() === harness && route.modelId.toLowerCase() === alias
     : matchesName(route.source, alias) || matchesName(route.modelId, alias);
 }
@@ -115,6 +117,7 @@ export function resolveMention(token: string, models: readonly TeamModel[], prof
   const profile = !harness && findProfile(alias, profiles);
   if (profile) return models.filter(model => model.harness === profile.harness && model.modelId === profile.modelId);
   const pool = harness ? models.filter(model => model.harness === harness) : models;
+  if (!harness && harnessAlias.test(alias)) return pool.filter(model => model.harness === alias);
   const byId = pool.filter(model => model.modelId.toLowerCase() === alias);
   if (byId.length) return byId;
   const exact = pool.filter(model => [model.model, model.account, model.account.split(" · ")[0]]

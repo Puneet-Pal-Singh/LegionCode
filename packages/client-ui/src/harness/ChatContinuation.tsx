@@ -7,7 +7,7 @@ import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
 import type { ChatBuilder, ChatLead } from "./team/TeamPlanner.js";
 import type { ReviewSource } from "./team/TeamSession.js";
 import { ModelRoute } from "./team/ModelRoute.js";
-import { requiresFreeReview } from "./team/assignments.js";
+import { matchesBuilder, requiresFreeReview } from "./team/assignments.js";
 
 export interface ChatContinuationRoute {
   scope: string;
@@ -21,6 +21,7 @@ interface Props {
   current?: ChatLead;
   builders?: readonly ChatBuilder[];
   sources?: ReviewSource[];
+  expected?: string;
   input: string;
   available: boolean;
   close: () => void;
@@ -31,7 +32,7 @@ function matches(a: ChatLead, b?: ChatLead) {
     a.admissionId === b.admissionId;
 }
 
-export function ChatContinuation({ route, current, builders, input, available, close, sources }: Props) {
+export function ChatContinuation({ route, current, builders, input, available, close, sources, expected }: Props) {
   const title = useId();
   const read = useContext(HandoffHistory);
   const history = read();
@@ -59,6 +60,7 @@ export function ChatContinuation({ route, current, builders, input, available, c
   const stale = snapshot.input !== input || JSON.stringify(snapshot.history) !== JSON.stringify(history);
   const sensitive = containsTeamCredential(prepared.text);
   const freeOnly = requiresFreeReview(snapshot.input);
+  const different = expected && current && !matchesBuilder(expected, current);
   const ready = available && confirmed && !pending && !stale && !sensitive && !freeOnly &&
     (!!sources || history.length > 0) && !!snapshot.input.trim() && !prepared.overLimit && (preview.mode === "none" || prepared.included > 0);
 
@@ -115,6 +117,10 @@ export function ChatContinuation({ route, current, builders, input, available, c
           { role: sources ? "Builder" : "Next turn", models: confirmed ? display(current) : [] },
         ]} />
         <p className="text-xs text-zinc-400">This conversation stays here. Your model selection takes effect immediately and stays selected if you close this window.</p>
+        {sources && <p className="text-xs text-zinc-400">This build runs in the current workspace. A device named in the request won’t change where it runs.</p>}
+        {different && <p role="status" className="text-xs text-amber-300">
+          You requested {expected}. The selected builder is {current?.modelId} on {current?.source}.
+        </p>}
         {!route.hostedAgent &&
           <label className="grid min-w-0 gap-1">Model and account
             <select className="min-w-0 rounded-lg bg-zinc-800 p-2" value={target?.key ?? ""}
@@ -147,7 +153,8 @@ export function ChatContinuation({ route, current, builders, input, available, c
         {error && <p role="alert">{error}</p>}
         <label className="flex items-center gap-2">
           <input type="checkbox" disabled={!ready} checked={!!ready && consent} onChange={event => approve(event.target.checked)} />
-          Share this message with {target?.label ?? current?.modelId ?? "the selected model"}.
+          {different ? "Use the selected builder instead and share this message with " : "Share this message with "}
+          {target?.label ?? current?.modelId ?? "the selected model"}.
         </label>
         <button type="button" className="justify-self-end rounded-full bg-white px-4 py-2 text-black disabled:opacity-40"
           disabled={!ready || !consent} onClick={() => void send()}>Send in this thread</button>

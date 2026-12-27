@@ -22,6 +22,7 @@ export interface ChatLead {
 }
 
 export interface ChatBuilder extends ChatLead {
+  account?: string;
   key: string;
   label: string;
   select: () => Promise<void>;
@@ -175,22 +176,32 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     } finally { setSending(false); }
   }
 
+  const activeBuilder = chatLead && builders.find(builder => builder.source === chatLead.source &&
+    builder.modelId === chatLead.modelId && builder.accountId === chatLead.accountId);
   function display(model: TeamModel) {
     const nickname = profiles.find(item => item.harness === model.harness && item.modelId === model.modelId);
-    return { source: model.harness, name: nickname?.name ?? model.model,
+    return { source: model.harness, name: nickname?.name ?? model.model, account: model.account,
       detail: [model.label, model.account, model.modelId].join(" · ") };
   }
   return <>
     <ModelRoute steps={[
       { role: proposal ? "Propose" : "Build", models: proposal ? [display(proposal)] :
         lead === "chat" && chatLead ? [{ source: chatLead.source, name: chatLead.modelId,
-          detail: chatLead.source + " · " + chatLead.modelId }] : [] },
+          account: activeBuilder?.account, detail: activeBuilder?.label ?? chatLead.source + " · " + chatLead.modelId }] : [] },
       { role: "Review", models: reviewers.map(display) },
       { role: "Combine", models: synthesis ? [display(synthesis)] : [] },
     ]} />
     {suggestion.reviewFirst && lead === "review" && <p className="text-amber-300">
       Reviews run first. When they finish, choose Build from reviews to confirm a builder in this chat.
     </p>}
+    {suggestion.freeReview && <p role="alert" className="text-amber-300">
+      These connections don’t verify zero-cost reviews. No task will start while the request requires a free model.
+    </p>}
+    <details className="group/assignments min-w-0" open={needsChoice || !reviewers.length || (lead === "chat" && !chatLead)}>
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-blue-300">
+        Edit assignments <ChevronDown size={13} className="group-open/assignments:rotate-180" />
+      </summary>
+      <div className="mt-3 grid min-w-0 grid-cols-1 gap-3">
     <label className="flex min-w-0 items-center gap-2">
       <span className="w-14 shrink-0 text-zinc-400">Lead</span>
       {proposal && <ProviderIcon providerId={icon(proposal.harness)} />}
@@ -242,9 +253,6 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
       {(reviewers.length > 0 || proposal) &&
         <button type="button" className="underline" onClick={() => confirmSelection(selection)}>Use only selected agents</button>}
     </div>}
-    {suggestion.freeReview && <p role="alert" className="text-amber-300">
-      These connections don’t verify zero-cost reviews. No task will start while the request requires a free model.
-    </p>}
     <details open={!reviewers.length} className="group min-w-0">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-blue-400">Choose reviewers <ChevronDown size={13} /></summary>
       <p className="mt-2 text-zinc-400">Mention a model in your message, e.g. <code>@opus:opencode</code>, or choose below.</p>
@@ -278,6 +286,8 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
         </optgroup>
       </select>
     </label>}
+      </div>
+    </details>
     {synthesis && <p className="text-zinc-400">
       {synthesis.label} gets the request, shared context, {lead === "chat" ? "saved result, " : proposal ? "proposal, " : ""}
       and all reviews in one extra cloud call. If they don’t fit, the final answer will fail and reviews stay available.
