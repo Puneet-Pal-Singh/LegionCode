@@ -1,5 +1,4 @@
-import { ArrowRight } from "lucide-react";
-import { StartedChatLabel } from "../conversation/chat-message/StartedChatLabel.js";
+import { Cloud, Laptop } from "lucide-react";
 import { useStartedChats } from "../conversation/hosted/StartedChatDirectory.js";
 import { SubagentMark } from "../conversation/workflow/SubagentMark.js";
 import { useTaskDirectory } from "../conversation/workflow/useTaskDirectory.js";
@@ -8,16 +7,21 @@ import { SectionHeading, summaryActionClass, summaryRowClass } from "./SummaryRo
 export function SummaryChats({ close }: { close: () => void }) {
   const chats = useStartedChats();
   return <>
-    {chats.length > 0 && <section aria-label="Chats" className="@container">
-      <SectionHeading>Chats</SectionHeading>
+    {chats.length > 0 && <section aria-label="Created chats">
+      <SectionHeading>Created chats</SectionHeading>
       <div className="max-h-60 overflow-y-auto overscroll-contain">
-        {chats.map(chat => <button type="button" key={chat.location + chat.id}
-          className={summaryRowClass + " " + summaryActionClass + " group/chat"}
-          title={chat.title} onClick={() => { close(); chat.open(); }}>
-          <StartedChatLabel title={chat.title} location={chat.location} phase={chat.phase} />
-          <ArrowRight aria-hidden size="1em"
-            className="shrink-0 opacity-0 motion-safe:transition-opacity group-hover/chat:opacity-100 group-focus-visible/chat:opacity-100 [@media(hover:none)]:opacity-100" />
-        </button>)}
+        {chats.map(chat => {
+          const Icon = chat.location === "Cloud" ? Cloud : Laptop;
+          return <button type="button" key={chat.location + chat.id}
+            className={summaryRowClass + " " + summaryActionClass}
+            title={chat.title + " · " + chat.location + " · " + chat.phase}
+            onClick={() => { close(); chat.open(); }}>
+            <Icon aria-hidden size={17} className="shrink-0" />
+            <span className="sr-only">{chat.location}</span>
+            <span dir="auto" className="lc-summary-title">{chat.title}</span>
+            <span className="max-w-[48%] shrink-0 truncate text-[var(--lc-color-text-secondary)]">{chat.phase}</span>
+          </button>;
+        })}
       </div>
     </section>}
     <SummarySubagents close={close} />
