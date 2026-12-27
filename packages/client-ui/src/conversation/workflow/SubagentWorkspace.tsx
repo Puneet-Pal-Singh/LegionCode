@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import type { WorkflowDelegation } from "@legioncode/sdk";
+import { StartedChatDirectory } from "../hosted/StartedChatDirectory.js";
 export interface Subagent {
   id: string;
   name: string;
@@ -78,7 +79,9 @@ export function SubagentWorkspace({ scope, show, children }: {
   };
   return (
     <Registrations.Provider value={register}>
-      <Workspace.Provider value={value}>{children}</Workspace.Provider>
+      <Workspace.Provider value={value}>
+        <StartedChatDirectory scope={scope}>{children}</StartedChatDirectory>
+      </Workspace.Provider>
     </Registrations.Provider>
   );
 }

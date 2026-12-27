@@ -1,6 +1,6 @@
 import { createContext, useContext, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, CircleAlert, Cloud, Laptop, LoaderCircle, MessagesSquare, Pause } from "lucide-react";
+import { Cloud, Laptop, LoaderCircle, MessagesSquare } from "lucide-react";
 import type { ActivityContext } from "@repo/platform-protocol";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { useViewportPopoverPosition } from "../../hooks/useViewportPopoverPosition.js";
@@ -24,7 +24,8 @@ export interface SpawnedChat {
 
 export function ChatPopup({ phases, children }: { phases: string[]; children: ReactNode }) {
   const [mode, setMode] = useState<"closed" | "preview" | "open">("closed");
-  const shown = mode !== "closed";
+  const running = phases.filter(phase => active.has(phase)).length;
+  const shown = running > 0 && mode !== "closed";
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -47,10 +48,13 @@ export function ChatPopup({ phases, children }: { phases: string[]; children: Re
       panel.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
     }
   }, [mode, position.visibility]);
-  const count = phases.length + (phases.length === 1 ? " chat" : " chats");
-  const warning = phases.some(phase => attention.has(phase));
-  const running = phases.some(phase => active.has(phase));
-  return <div className="mb-1.5 w-fit">
+  useLayoutEffect(() => {
+    if (!running) {
+      keyboard.current = false;
+      close();
+    }
+  }, [running, close]);
+  return <div hidden={!running} className="mb-1.5 w-fit">
     <button ref={trigger} type="button" aria-expanded={shown} aria-haspopup="dialog" aria-controls={id}
       className="inline-flex min-h-8 items-center gap-2 rounded-lg border border-white/10 bg-[var(--lc-color-surface-elevated)] px-2.5 text-sm text-zinc-200 hover:bg-white/10 focus-visible:outline-2 aria-expanded:bg-white/10"
       onPointerEnter={event => {
@@ -67,10 +71,8 @@ export function ChatPopup({ phases, children }: { phases: string[]; children: Re
         setMode(mode === "open" ? "closed" : "open");
       }}>
       <MessagesSquare size={15} aria-hidden className="text-zinc-400" />
-      {count}
-      {(warning || running) && <span className={"size-1.5 rounded-full " + (warning ? "bg-amber-400" : "bg-sky-400")}>
-        <span className="sr-only">{warning ? "Needs attention" : "Working"}</span>
-      </span>}
+      {running === 1 ? "1 chat" : running + " chats"}
+      <span className="size-1.5 rounded-full bg-sky-400"><span className="sr-only">Working</span></span>
     </button>
     {/* Keep lifecycle observers and unsent drafts alive while the popup is hidden. */}
     {typeof document !== "undefined" && createPortal(
@@ -106,17 +108,16 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
   const [stopping, setStopping] = useState(false);
   const [failed, setFailed] = useState(false);
   const phase = stopping ? "Stopping" : chat.phase;
-  const working = active.has(phase);
-  const alert = attention.has(phase);
   const Icon = cloud ? Cloud : Laptop;
   const location = cloud ? "Cloud" : "Local";
   const harness = chat.harness === "native" ? "Native" : chat.harness && activityHarnessName(chat.harness);
   const context = [location, harness].filter(Boolean).join(" · ");
-  const finished = phase === "Completed" || phase === "Stopped" || phase === "Failed";
-  const stop = !finished && phase !== "Stopping" ? chat.stop : undefined;
+  const working = active.has(chat.phase);
+  const stop = phase !== "Stopping" ? chat.stop : undefined;
   useEffect(() => {
-    if (finished) setFailed(false);
-  }, [finished]);
+    if (!working) setFailed(false);
+  }, [working]);
+  if (!working) return null;
   return <>
     <div className="group/chat flex min-w-0 items-center gap-1 rounded-lg pr-1 text-sm hover:bg-white/10 focus-within:bg-white/10">
       <button type="button" className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-left focus-visible:outline-2"
@@ -130,10 +131,8 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
       <div className="relative flex min-w-14 items-center justify-end px-1 text-xs text-zinc-400">
         <span aria-hidden className={"inline-flex items-center gap-1.5 " + (stop ?
           "group-hover/chat:invisible group-focus-within/chat:invisible [@media(hover:none)]:invisible" : "")} title={phase}>
-          {alert ? <CircleAlert size={14} className="text-amber-300" /> :
-            working ? <><LoaderCircle size={14} className="motion-safe:animate-spin" />{popup?.shown && <ChatAge createdAt={chat.createdAt} />}</> :
-            phase === "Completed" ? <Check size={14} /> : phase === "Paused" ? <Pause size={14} /> :
-            phase}
+          <LoaderCircle size={14} className="motion-safe:animate-spin" />
+          {popup?.shown && <ChatAge createdAt={chat.createdAt} />}
         </span>
         {popup?.shown && stop && <StopChat key={stop.runId} title={chat.title}
           onConfirm={async () => {
@@ -143,7 +142,7 @@ export function ChatRow({ chat, cloud }: { chat: SpawnedChat; cloud?: boolean })
           }} />}
       </div>
     </div>
-    {failed && !finished && <p role="alert" className="px-2 py-1 text-xs text-amber-200">Stop unconfirmed. Open the chat to check its status.</p>}
+    {failed && <p role="alert" className="px-2 py-1 text-xs text-amber-200">Stop unconfirmed. Open the chat to check its status.</p>}
   </>;
 }
 
