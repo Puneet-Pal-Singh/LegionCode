@@ -1224,7 +1224,7 @@ export async function handleExecuteTask(
         400,
       );
     }
-    const auth = await authorizeSessionRequest(request, runtime, sessionId);
+    const auth = await authorizeSessionRequest(request, runtime, sessionId, true);
     if (!auth.ok) {
       console.warn(
         `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${validation.data.taskId} action=${validation.data.action} status=unauthorized elapsedMs=${Date.now() - startedAt}`,
@@ -1232,6 +1232,14 @@ export async function handleExecuteTask(
       return auth.response;
     }
     const borrowedLease = validation.data.borrowedLease;
+    const original = auth.session.originalCheckout;
+    if (original) {
+      const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
+      if (denied) return denied;
+      if (!borrowedLease || original.state !== "ready" || original.activeTask ||
+          original.scope.brainSessionId !== new URL(request.url).searchParams.get("session"))
+        return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
+    }
     if (
       borrowedLease &&
       (auth.session.expiresAt <= Date.now() ||
@@ -1278,7 +1286,7 @@ export async function handleExecuteTask(
         );
       }
     }
-    const executionPort = getRuntimeExecutionPort(runtime, marked);
+    const executionPort = getRuntimeExecutionPort(runtime, marked || !!original);
     if (!executionPort) {
       await recordLog(
         runtime,
@@ -1494,12 +1502,12 @@ export async function handleCancelTask(
   }
 
   const { sessionId, taskId } = validation.data;
-  const auth = await authorizeSessionRequest(request, runtime, sessionId);
+  const auth = await authorizeSessionRequest(request, runtime, sessionId, true);
   if (!auth.ok) {
     return auth.response;
   }
 
-  const executionPort = getRuntimeExecutionPort(runtime);
+  const executionPort = getRuntimeExecutionPort(runtime, !!auth.session.originalCheckout);
   if (!executionPort?.cancelTask) {
     return errorResponse(
       "Runtime task cancellation is not implemented on this deployment",

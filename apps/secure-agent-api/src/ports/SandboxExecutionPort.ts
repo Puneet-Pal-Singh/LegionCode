@@ -40,6 +40,8 @@ export interface TaskExecutionResult {
 }
 
 export interface TaskExecutionHooks {
+  /** Local session owner only. Delivery timeout does not settle this promise. */
+  retainOriginal?: (quiescence: Promise<void>, signal: AbortSignal) => void;
   /** Supplied only by the authenticated session owner, never by task params. */
   reviewedCommit?: (signal: AbortSignal) => Promise<void>;
   onLog?: (entry: {

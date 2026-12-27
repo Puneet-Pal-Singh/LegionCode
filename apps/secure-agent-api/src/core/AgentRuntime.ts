@@ -123,6 +123,7 @@ type NativeArtifactReadBinding = Parameters<typeof nativeArtifactGitAuthorizatio
 type NativeRetainedArtifactReadPurpose = Parameters<typeof nativeRetainedArtifactReadAuthorizationBytes>[3];
 
 interface WorkspaceRuntimeEntry {
+  transport?: { taskId: string; signal: AbortSignal; pending: Promise<boolean>[] };
   readonly lease: SandboxExecutionLease;
   readonly composed: ComposedRuntime;
   readonly sandbox: Sandbox;
@@ -270,7 +271,7 @@ export class AgentRuntime extends DurableObject<Env> {
       ? snapshotNativeSandboxPhysicalBinding(original.nativeSandboxBinding) : undefined;
     // SDK composition types its RPC stub as the concrete Sandbox class. This
     // transport-only adaptation follows exact resolver validation, not proof.
-    const sandbox = nativeSandboxBinding
+    const sandbox = original.originalCheckout ? this.originalExecutionPort(original) : nativeSandboxBinding
       ? await resolveNativeSandbox(this.env.NativeSandbox, lease, nativeSandboxBinding) as unknown as Sandbox
       : this.env.Sandbox.getByName(lease.sandboxId);
     const plugins = this.createPluginRegistry();
@@ -1041,6 +1042,95 @@ export class AgentRuntime extends DurableObject<Env> {
     return this.env.Sandbox.get(id);
   }
 
+  private originalExecutionPort(row: RuntimeSessionRecord): Sandbox {
+    const box = this.originalBox(row);
+    const reservation = row.originalCheckout?.reservationId;
+    if (!reservation) throw new Error("Original reservation unavailable");
+    const deny = async () => { throw new Error("Original checkout requires a bound operation"); };
+    return {
+      exec: deny, readFile: deny, writeFile: deny, destroy: deny,
+      execIfRunning: (argv, options) => {
+        const { lease } = row;
+        const transport = this.workspaceRuntimes.get(workspaceLeaseKey(lease))?.transport;
+        if (!transport) return deny();
+        // Toolbox delivery can finish before the physical RPC. Register it
+        // synchronously and never treat a missing reply as a confirmed exit.
+        let dispatched = false;
+        const operation = this.getExecutionSession(lease.owner).then(current => {
+          if (!current || !this.matchesLease(current.lease, lease) ||
+              current.originalCheckout?.activeTask !== transport.taskId ||
+              current.originalCheckout.reservationId !== reservation || transport.signal.aborted ||
+              lease.expiresAt <= Date.now()) throw new Error("Original dispatch unavailable");
+          dispatched = true;
+          return box.execOriginal(lease.leaseId, reservation, argv, options);
+        });
+        transport.pending.push(operation.then(() => true, () => !dispatched));
+        return operation;
+      },
+    };
+  }
+
+  private async executeOriginal(sessionId: string, input: TaskExecutionInput) {
+    const key = this.getExecutionSessionKey(sessionId);
+    const { taskId, lease } = input;
+    const spent = "checkout:task:" + JSON.stringify([sessionId, taskId]);
+    const entry = await this.underSessionLock(async () => {
+      const row = await this.getExecutionSession(sessionId);
+      const owner = row?.originalCheckout;
+      const action = input.params.action;
+      const allowed = input.action === "filesystem.execute" && (action === "read_file" || action === "list_files") ||
+        input.action === "git.execute" && typeof action === "string" && (
+          ["git_status", "git_diff", "git_worktree_snapshot", "git_snapshot_diff", "git_snapshot_export",
+            "git_patch_capture", "git_patch_apply"].includes(action) ||
+          (action === "git_clone" || action === "git_branch_create" &&
+            input.params.branch === "task/" + owner?.scope.checkoutId) &&
+            typeof input.params.startPoint === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.params.startPoint));
+      if (!row || owner?.state !== "ready" || !owner.reservationId || owner.activeTask ||
+          !allowed || !input.borrowedLease || !/^[A-Za-z0-9_.:-]{1,256}$/.test(taskId) ||
+          lease.owner !== sessionId || !this.matchesLease(row.lease, lease) ||
+          input.params.runId !== row.runId || await this.ctx.storage.get(spent))
+        throw new Error("Original operation unavailable");
+      const physical = await this.originalBox(row).observeOriginal(lease.leaseId);
+      if (physical.generation !== owner.reservationId || physical.root !== row.workspaceScope.root ||
+          physical.leaseId !== lease.leaseId) throw new Error("Original checkout changed");
+      const runtime = await this.ensureWorkspaceRuntime(lease, false);
+      if (!this.matchesLease(runtime.lease, lease) || lease.expiresAt <= Date.now())
+        throw new Error("Original runtime unavailable");
+      // One atomic write fences replay and any new adapter before dispatch.
+      await this.ctx.storage.put({
+        [key]: { ...row, originalCheckout: { ...owner, activeTask: taskId } },
+        [spent]: true,
+      });
+      return runtime;
+    });
+
+    let settlement: Promise<void> | undefined;
+    const result = await entry.composed.executionPort.executeTask(lease.leaseId, input, {
+      retainOriginal: (quiescence, signal) => {
+        const pending: Promise<boolean>[] = [];
+        entry.transport = { taskId, signal, pending };
+        settlement = quiescence.then(async () => {
+          entry.transport = undefined;
+          if (!(await Promise.all(pending)).every(Boolean)) throw new Error("Original transport unconfirmed");
+        }).then(() => this.underSessionLock(async () => {
+          const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+          if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) ||
+              row.originalCheckout?.activeTask !== taskId || !this.matchesLease(row.lease, lease))
+            throw new Error("Original settlement unavailable");
+          const { activeTask: _task, ...owner } = row.originalCheckout;
+          await this.ctx.storage.put(key, { ...row, originalCheckout: owner });
+          if (row.cleanupInProgress) await this.scheduleExecutionSessionAlarm();
+        }));
+        // Keep the original after a client disconnect. Losing this callback
+        // leaves the durable task occupied, including on actor recreation.
+        this.ctx.waitUntil(settlement);
+      },
+    });
+    if (!settlement) throw new Error("Original operation settlement unavailable");
+    if (result.status !== "timeout" && result.status !== "cancelled") await settlement;
+    return result;
+  }
+
   async originalCheckout(value: unknown, bearer: string) {
     this.assertProductPlane();
     const request = OriginalCheckoutRequestSchema.parse(value);
@@ -1162,6 +1252,19 @@ export class AgentRuntime extends DurableObject<Env> {
     }
     const key = this.getExecutionSessionKey(sessionId);
     const before = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+    if (before && !isQualificationRecord(before) && !isRetiredExecutionSession(before) && before.originalCheckout) {
+      try {
+        const result = await this.executeOriginal(sessionId, input);
+        return { ...result, retryable: false };
+      } catch {
+        // An unavailable receipt cannot authorize another dispatch or lease.
+        return {
+          taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
+          status: "failure", retryable: false,
+          error: { code: "ORIGINAL_OPERATION_UNCONFIRMED", message: "Original operation unavailable or unconfirmed." },
+        };
+      }
+    }
     let qualifiedRow: string | undefined;
     if (before && !isQualificationRecord(before) && !isRetiredExecutionSession(before) &&
       before.executionDomain?.domain === "legioncode_native" && !input.borrowedLease && this.matchesLease(before.lease, input.lease)) {
@@ -1318,7 +1421,7 @@ export class AgentRuntime extends DurableObject<Env> {
 
   async releaseLease(leaseId: string): Promise<void> {
     this.assertProductPlane();
-    await this.ctx.blockConcurrencyWhile(() =>
+    await this.underSessionLock(() =>
       this.releaseLeaseInLock(leaseId),
     );
   }
@@ -1332,6 +1435,10 @@ export class AgentRuntime extends DurableObject<Env> {
     // Revoke bearer/capability before any awaited drain. Existing operations
     // may finish their original proof, but no fresh creator can use this row.
     await this.markSandboxCleanupInProgress(owned);
+    if (owned.some(([, row]) => row.originalCheckout?.activeTask)) {
+      await this.scheduleExecutionSessionAlarm();
+      throw new Error("Original operation must settle before release");
+    }
     if (owned.some(([, session]) => hasUnsettledNativeCommand(session))) {
       await this.scheduleExecutionSessionAlarm();
       throw new Error("Native command closure must settle before lease release");
@@ -1389,7 +1496,7 @@ export class AgentRuntime extends DurableObject<Env> {
     expectedLease: SandboxExecutionLease,
   ): Promise<void> {
     this.assertProductPlane();
-    await this.ctx.blockConcurrencyWhile(async () => {
+    await this.underSessionLock(async () => {
       const key = this.getExecutionSessionKey(sessionId);
       const existing = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
       if (!existing || isQualificationRecord(existing) || isRetiredExecutionSession(existing) || !this.matchesLease(existing.lease, expectedLease)) {
@@ -1563,7 +1670,7 @@ export class AgentRuntime extends DurableObject<Env> {
         if (hasLiveReference) continue;
 
         await this.markSandboxCleanupInProgress(cleanupCandidates);
-        if (group.some(([, session]) => hasUnsettledNativeCommand(session))) continue;
+        if (group.some(([, session]) => session.originalCheckout?.activeTask || hasUnsettledNativeCommand(session))) continue;
         await this.cleanupSandbox(sandboxId, cleanupCandidates, now);
         // A Durable Object alarm has a bounded callback lifetime. Keep each
         // callback to one physical destroy; scheduling below immediately
@@ -1647,7 +1754,7 @@ export class AgentRuntime extends DurableObject<Env> {
     }
 
     for (const group of bySandbox.values()) {
-      if (group.some(hasUnsettledNativeCommand)) {
+      if (group.some(row => row.originalCheckout?.activeTask || hasUnsettledNativeCommand(row))) {
         nextAlarm = Math.min(nextAlarm, now + CLEANUP_RETRY_BASE_MS);
         continue;
       }
