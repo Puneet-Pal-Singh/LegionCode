@@ -25,10 +25,14 @@ export const WorkerBudgetSchema = z.object({
   max_delegations: z.number().int().min(0).max(2).optional(),
 }).strict();
 
+export const WorkerShellCommandSchema = z.object({
+  command: z.string().min(1).max(500).regex(/^[^\p{Cc}\p{Cf}]+$/u).refine(value => value.trim().length > 0),
+}).strict();
+
 export const LocalSubagentAssignmentSchema = z.object({
   budget: WorkerBudgetSchema.optional(),
   role: z.enum(["explore", "review", "plan", "worker"]),
-  // The parent selects one fixed root script. A child never supplies shell text.
+  // Hosted verification is limited to the script chosen by the parent.
   verification: z.enum(["npm run build", "npm run lint", "npm run check-types", "npm run typecheck",
     "pnpm run build", "pnpm run lint", "pnpm run check-types", "pnpm run typecheck"]).optional(),
   owned_paths: z.array(z.string().max(500).refine(isSubagentSource)).min(1).max(4).optional(),

@@ -5,6 +5,7 @@ import { DelegationIdSchema, TurnIdSchema } from "./ids.js";
 export const ObservedDelegationSchema = z
   .object({
     delegationId: DelegationIdSchema,
+    parentDelegationId: DelegationIdSchema.optional(),
     provider: z.enum(["native", "codex", "opencode"]),
     providerChildId: z.string().min(1).max(256),
     // A turn belongs to the same worker. Only a start can advance its lifecycle.
@@ -29,7 +30,7 @@ export const ObservedDelegationSchema = z
     workerAction: z.object({
       checkout: z.literal("private").optional(),
       id: z.string().min(1).max(160),
-      tool: z.enum(["request_edit", "request_verification"]),
+      tool: z.enum(["request_edit", "request_verification", "request_shell"]),
       state: z.enum(["running", "completed", "failed", "interrupted"]),
     }).strict().optional(),
     inspection: z.object({
@@ -49,7 +50,8 @@ export const ObservedDelegationSchema = z
   })
   .strict()
   .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection, messagesApplied,
-    providerChildId, delegationId, workerAction }) =>
+    providerChildId, delegationId, parentDelegationId, workerAction }) =>
+    (!parentDelegationId || (provider === "native" && parentDelegationId !== delegationId)) &&
     (!workerAction || (provider === "native" && childTurnId && status === "working" &&
       (cloudTask || (providerChildId === delegationId && TurnIdSchema.safeParse(childTurnId).success)) &&
       !childTurnStarted && !reportedReply && !inspection && !messagesApplied && !cloudPreview)) &&

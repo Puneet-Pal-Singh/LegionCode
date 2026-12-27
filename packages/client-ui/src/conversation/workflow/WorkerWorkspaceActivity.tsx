@@ -3,13 +3,13 @@ import type { Subagent } from "./SubagentWorkspace.js";
 
 const operations = {
   list_files: "List directory", glob: "Find files", read_file: "Read file", grep: "Search files",
-  request_edit: "Edit request", request_verification: "Verification request",
+  request_shell: "Shell command", request_edit: "Edit request", request_verification: "Verification request",
 };
 
 export function CurrentOperation({ tool }: {
   tool: NonNullable<Subagent["report"]["inspections"]>[number]["tool"];
 }) {
-  const Icon = tool === "request_verification" ? Terminal : tool === "request_edit" ? FilePenLine : FileSearch;
+  const Icon = tool === "request_shell" || tool === "request_verification" ? Terminal : tool === "request_edit" ? FilePenLine : FileSearch;
   return <><Icon size={14} aria-hidden />{operations[tool]}</>;
 }
 
@@ -22,7 +22,7 @@ export function WorkspaceActivity({ inspections }: Pick<Subagent["report"], "ins
             <li key={item.id} className="flex items-center gap-2 py-1">
               {item.state === "running" && <LoaderCircle size={13} aria-hidden className="motion-safe:animate-spin" />}
               {"checkout" in item && item.checkout === "private"
-                ? item.tool === "request_edit" ? "Private checkout edit" : "Private checkout verification"
+                ? item.tool === "request_shell" ? "Private checkout command" : item.tool === "request_edit" ? "Private checkout edit" : "Private checkout verification"
                 : operations[item.tool]}
               <span className="ml-auto capitalize">{item.state}</span>
             </li>
