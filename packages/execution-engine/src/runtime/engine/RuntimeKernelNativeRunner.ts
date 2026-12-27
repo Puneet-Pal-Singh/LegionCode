@@ -102,7 +102,7 @@ import {
 import { recordInitialTurnActivity } from "./RunInitialActivityPolicy.js";
 import { capturePlanCompletion, discardCapturedPlan, readCanonicalPlanHistory, type CapturedPlanCompletion } from "./CanonicalPlanCompletion.js";
 import { PermissionApprovalStore } from "./PermissionApprovalStore.js";
-import type { ProductMode } from "@repo/shared-types";
+import { CommitReviewSchema, type ProductMode } from "@repo/shared-types";
 import { NativePermissionPolicyResolver } from "./NativePermissionPolicyResolver.js";
 import { describeWorkspaceBootstrapSummary } from "./RunWorkspaceBootstrapSummaryPolicy.js";
 import {
@@ -1276,7 +1276,23 @@ class NativeApprovalWaitPort implements ApprovalWaitPort {
     runAttemptId: RunAttemptId;
     turnId: Turn["id"];
     request: ApprovalRequestedPayload;
+    signal?: AbortSignal;
   }): Promise<ApprovalResolution> {
+    if (input.request.metadata.toolName === "git_commit") {
+      // Only the live lifecycle resolver can approve. The wait port supplies
+      // expiry and cancellation, never a legacy permission-store decision.
+      const review = CommitReviewSchema.parse(input.request.metadata.commitReview);
+      return new Promise(resolve => {
+        const timer = setTimeout(() => resolve({ decision: "denied", decidedBy: null,
+          timedOut: true, reason: "The staged commit review expired." }), Math.max(0, review.expiresAt - Date.now()));
+        const cancel = () => {
+          clearTimeout(timer);
+          resolve({ decision: "cancelled", decidedBy: null, reason: "Commit review closed." });
+        };
+        if (input.signal?.aborted) cancel();
+        else input.signal?.addEventListener("abort", cancel, { once: true });
+      });
+    }
     const request = this.toSharedApprovalRequest(input);
     await this.options.permissionApprovalStore.setPendingRequest(
       request,

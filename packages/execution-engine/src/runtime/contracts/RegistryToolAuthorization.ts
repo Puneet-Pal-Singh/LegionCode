@@ -150,6 +150,9 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
         if (review.workspaceId !== input.run.workspaceId || review.toolCallId !== resolved.toolCall.toolCallId ||
             review.approvalId !== ask.request.approvalId || review.expiresAt <= Date.now() ||
             revision !== (this.policies.revision?.() ?? 0)) throw new Error("Review changed");
+        const evidence = JSON.stringify(review);
+        if (sanitizeRuntimeEventText(evidence) !== evidence || /-----BEGIN [^-]*PRIVATE KEY-----/.test(evidence))
+          return reject("tool_policy_denied", "Sensitive content cannot be recorded in a commit review.");
         return { ...ask, request: { ...ask.request,
           question: "Commit these exact staged changes once? Review the full before and after text, modes and author.",
           metadata: { ...ask.request.metadata, commitReview: JsonRecordSchema.parse(review) },

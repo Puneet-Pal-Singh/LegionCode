@@ -1,3 +1,4 @@
+import { resolveCommitIdentityForStoredOAuthSession } from "../services/git/GitCommitIdentityService";
 import { reviewedGitClient } from "../services/git/ReviewedGitClient";
 import { prepareCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
@@ -317,7 +318,8 @@ async function prepareOwnedRuntimeResources(
       runEngineDeps: {
         ...dependencies.runEngineDeps,
         reviewedGit: native ? undefined : reviewedGitClient(env, userId, sessionId, claimedCheckout,
-          () => orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId), attemptSignal),
+          () => orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId),
+          () => resolveCommitIdentityForStoredOAuthSession(env, userId), attemptSignal),
         workspaceBootstrapper: !native ? prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper : {
           async bootstrap({ runId: requestedRunId, repositoryContext }) {
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||

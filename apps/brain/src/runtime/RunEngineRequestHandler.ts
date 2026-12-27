@@ -1003,9 +1003,9 @@ export class RunEngineRequestHandler {
       );
     }
 
-    const approvalStore = new PermissionApprovalStore(runtimeState, runId);
-    const pendingApproval = await approvalStore.getPendingRequest();
-    if (!pendingApproval || pendingApproval.requestId !== payload.approvalId) {
+    // Reviewed Git has exactly one pending request in the active kernel.
+    const approvalStore = gitRequest ? null : new PermissionApprovalStore(runtimeState, runId);
+    if (approvalStore && (await approvalStore.getPendingRequest())?.requestId !== payload.approvalId) {
       return runEngineErrorResponse(
         request,
         this.env,
@@ -1050,7 +1050,7 @@ export class RunEngineRequestHandler {
     // and woken its active loop; writing it first races the wait port and can
     // settle the turn before the canonical resolver receives the decision.
     try {
-      await approvalStore.resolveDecision(
+      await approvalStore?.resolveDecision(
         {
           kind: mapLifecycleApprovalDecision(payload.decision),
           requestId: payload.approvalId,

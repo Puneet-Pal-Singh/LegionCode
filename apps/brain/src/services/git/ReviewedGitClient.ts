@@ -3,10 +3,11 @@ import { CommitReviewSchema, ReviewedGitRequestSchema, ReviewedGitReceiptSchema,
   acknowledgeCommitReview, type ReviewedGitPort } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "../../runtime/task-workspaces/TaskCheckoutIssuer";
-import { resolveCommitIdentityForStoredOAuthSession } from "./GitCommitIdentityService";
 
 export function reviewedGitClient(env: Env, owner: string, session: string, issued: IssuedTaskCheckout,
-  active: () => Promise<IssuedTaskCheckout["checkout"]>, attempt?: AbortSignal): ReviewedGitPort {
+  active: () => Promise<IssuedTaskCheckout["checkout"]>,
+  resolveAuthor: () => Promise<{ authorName: string; authorEmail: string } | null>,
+  attempt?: AbortSignal): ReviewedGitPort {
   const { checkout, workspaceScope: scope } = issued;
   const actor = userIdFromExternalId(owner);
 
@@ -42,7 +43,7 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
 
   return {
     async prepare(toolCallId, approvalId, intent) {
-      const identity = await resolveCommitIdentityForStoredOAuthSession(env, owner);
+      const identity = await resolveAuthor();
       const author = identity ? { name: identity.authorName, email: identity.authorEmail } : null;
       const review = CommitReviewSchema.parse(await send(toolCallId, approvalId, intent, { kind: "prepare", author }));
       if (review.checkoutId !== checkout.checkoutId || review.workspaceId !== scope.workspaceId ||
