@@ -80,6 +80,14 @@ function matchesNativeDeployment(
   return fields.every((field) => field === "issuedAt" || field === "expiresAt" || original[field] === current[field]);
 }
 
+// The spent key doubles as the delivery obligation until the signer receives
+// acknowledgement. Acknowledged tasks retain only the permanent replay fence.
+type OriginalDelivery = { identity: string; status?: TaskExecutionResult["status"]; repeatStart?: true };
+
+function originalTaskKey(sessionId: string, taskId: string) {
+  return "checkout:task:" + JSON.stringify([sessionId, taskId]);
+}
+
 interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessionFields {
   originalCheckout?: {
     scope: OriginalCheckoutScope;
@@ -1078,6 +1086,7 @@ export class AgentRuntime extends DurableObject<Env> {
   // A live producer owns the entire plugin, including gaps between commands.
   // A recreated actor can proceed only from the exact sealed physical receipt.
   private readonly originalProducers = new Set<string>();
+  private readonly originalDeliveries = new Set<string>();
 
   private async reconcileOriginal(row: RuntimeSessionRecord) {
     const current = row.originalCheckout;
@@ -1103,23 +1112,51 @@ export class AgentRuntime extends DurableObject<Env> {
       else owner.setup = outcome === "failure" ? "failed" : owner.setup === "cloning" ? "cloned" : "complete";
     }
     const settled = { ...row, originalCheckout: owner };
-    await this.ctx.storage.put(key, settled);
+    const spent = originalTaskKey(row.lease.owner, activeTask);
+    const receipt = await this.ctx.storage.get<OriginalDelivery | true>(spent);
+    if (publishing && receipt && receipt !== true && !receipt.status) {
+      // An interrupted start may already be in the inbox. Repair both keys
+      // only on the exact authorized retry, without starting the plugin.
+      await this.ctx.storage.put({
+        [key]: settled,
+        [spent]: { ...receipt, status: publishing === "cancelled" ? "cancelled" : "failure",
+          repeatStart: true } satisfies OriginalDelivery,
+      });
+    } else await this.ctx.storage.put(key, settled);
     return settled;
   }
 
   async #reserveOriginal(sessionId: string, input: TaskExecutionInput) {
     const key = this.getExecutionSessionKey(sessionId);
     const { taskId, lease } = input;
-    const spent = "checkout:task:" + JSON.stringify([sessionId, taskId]);
+    const spent = originalTaskKey(sessionId, taskId);
     return this.underSessionLock(async () => {
       const stored = await this.getExecutionSession(sessionId);
       if (!stored || !this.matchesLease(stored.lease, lease) || lease.owner !== sessionId ||
           this.originalProducers.has(key)) return null;
       const row = await this.reconcileOriginal(stored);
       const owner = row.originalCheckout;
+      if (owner?.state !== "ready" || !owner.reservationId || !input.borrowedLease ||
+          !/^[A-Za-z0-9_.:-]{1,256}$/.test(taskId) || input.params.runId !== row.runId) return null;
+      const box = this.originalBox(row);
+      // Bind even credential-bearing inputs without persisting them or a
+      // publicly comparable fingerprint. Only an identical request can retry.
+      const bytes = new TextEncoder();
+      const signingKey = await crypto.subtle.importKey("raw", bytes.encode(row.token),
+        { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const mac = await crypto.subtle.sign("HMAC", signingKey,
+        bytes.encode(JSON.stringify([sessionId, owner.scope, owner.objectId, owner.reservationId, input])));
+      const identity = Array.from(new Uint8Array(mac), byte => byte.toString(16).padStart(2, "0")).join("");
+      const previous = await this.ctx.storage.get<OriginalDelivery | true>(spent);
+      if (previous && (previous === true || previous.identity !== identity || !previous.status)) return null;
+      const physical = await box.observeOriginal(lease.leaseId);
+      if (physical.generation !== owner.reservationId || physical.root !== row.workspaceScope.root ||
+          physical.leaseId !== lease.leaseId || lease.expiresAt <= Date.now()) throw new Error("Original checkout changed");
+      if (previous?.status)
+        return { repair: previous.status, repeatStart: previous.repeatStart };
       const action = input.params.action;
-      const repo = owner?.scope.repository;
-      if (!repo || !owner || owner.setup === "failed" || owner.setup === "cloning" || owner.setup === "branching")
+      const repo = owner.scope.repository;
+      if (!repo || owner.setup === "failed" || owner.setup === "cloning" || owner.setup === "branching")
         return null;
       const clone = action === "git_clone" && owner.setup === "fresh" &&
         input.params.url === "https://github.com/" + repo.owner + "/" + repo.name + ".git" &&
@@ -1131,13 +1168,7 @@ export class AgentRuntime extends DurableObject<Env> {
         input.action === "git.execute" && typeof action === "string" && (
           ["git_status", "git_diff", "git_worktree_snapshot", "git_snapshot_diff", "git_snapshot_export",
             "git_patch_capture"].includes(action) || clone || branch);
-      if (owner.state !== "ready" || !owner.reservationId ||
-          !allowed || !input.borrowedLease || !/^[A-Za-z0-9_.:-]{1,256}$/.test(taskId) ||
-          input.params.runId !== row.runId || await this.ctx.storage.get(spent)) return null;
-      const box = this.originalBox(row);
-      const physical = await box.observeOriginal(lease.leaseId);
-      if (physical.generation !== owner.reservationId || physical.root !== row.workspaceScope.root ||
-          physical.leaseId !== lease.leaseId) throw new Error("Original checkout changed");
+      if (!allowed) return null;
       const runtime = await this.ensureWorkspaceRuntime(lease, false);
       if (!this.matchesLease(runtime.lease, lease) || lease.expiresAt <= Date.now())
         throw new Error("Original runtime unavailable");
@@ -1146,23 +1177,51 @@ export class AgentRuntime extends DurableObject<Env> {
       await this.ctx.storage.put({
         [key]: { ...row, originalCheckout: { ...owner, activeTask: taskId, sequence, publishing: "starting",
           setup: clone ? "cloning" : branch ? "branching" : owner.setup } },
-        [spent]: true,
+        [spent]: { identity } satisfies OriginalDelivery,
       });
       this.originalProducers.add(key);
-      return { key, entry: runtime, sequence, box, generation: owner.reservationId };
+      return { key, entry: runtime, sequence, box, generation: owner.reservationId, identity };
     });
   }
 
   // A dedicated RPC keeps older runtimes from silently ignoring admission.
   // The callback belongs to this HTTP request and never comes from tool params.
   async executeOriginalTask(sessionId: string, input: TaskExecutionInput,
-    onAdmitted: () => Promise<void>): Promise<TaskExecutionResult | null> {
+    onAdmitted: () => Promise<void>,
+    onFinished: (status: TaskExecutionResult["status"]) => Promise<void>): Promise<TaskExecutionResult | null> {
     this.assertProductPlane();
-    if (typeof onAdmitted !== "function" || !sessionId.startsWith("sess_oc_")) return null;
+    if (typeof onAdmitted !== "function" || typeof onFinished !== "function" ||
+        !sessionId.startsWith("sess_oc_")) return null;
+    const spent = originalTaskKey(sessionId, input.taskId);
+    if (this.originalDeliveries.has(spent)) return null;
+    this.originalDeliveries.add(spent);
+    try {
+      const result = await this.#runOriginal(sessionId, input, onAdmitted);
+      if (!result) return null;
+      const receipt = await this.ctx.storage.get<OriginalDelivery | true>(spent);
+      if (!receipt || receipt === true || !receipt.status || receipt.status !== result.status)
+        throw new Error("Original terminal evidence unavailable");
+      await onFinished(receipt.status);
+      await this.ctx.storage.put(spent, true);
+      return result;
+    } finally {
+      this.originalDeliveries.delete(spent);
+    }
+  }
+
+  async #runOriginal(sessionId: string, input: TaskExecutionInput,
+    onAdmitted: () => Promise<void>): Promise<TaskExecutionResult | null> {
     const { taskId, lease } = input;
     const admission = await this.#reserveOriginal(sessionId, input);
     if (!admission) return null;
-    const { key, entry, sequence, box, generation } = admission;
+    if (admission.repair) {
+      if (admission.repeatStart) await onAdmitted();
+      return { taskId, leaseId: lease.leaseId, correlationId: lease.correlationId,
+        status: admission.repair, retryable: false };
+    }
+    const { key, entry, sequence, box, generation, identity } = admission;
+    const remember = (status: TaskExecutionResult["status"]) =>
+      this.ctx.storage.put(originalTaskKey(sessionId, taskId), { identity, status } satisfies OriginalDelivery);
 
     let settlement: Promise<void> | undefined;
     const launch = () => {
@@ -1191,6 +1250,12 @@ export class AgentRuntime extends DurableObject<Env> {
           }));
           this.ctx.waitUntil(settlement);
         },
+      }).then(async result => {
+        if (result.taskId !== taskId || result.leaseId !== lease.leaseId ||
+            result.correlationId !== lease.correlationId) throw new Error("Original result mismatch");
+        // Persist before sealing, including early cancellation/timeout delivery.
+        await remember(result.status);
+        return result;
       });
       return { delivery };
     };
@@ -1208,6 +1273,7 @@ export class AgentRuntime extends DurableObject<Env> {
           throw new Error("Original publication ownership changed");
         this.originalBox(row);
         if (owner.publishing === "cancelled") {
+          await remember("cancelled");
           this.originalProducers.delete(key);
           await this.reconcileOriginal(row);
           return null;
