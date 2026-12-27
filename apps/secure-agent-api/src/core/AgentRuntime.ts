@@ -152,6 +152,7 @@ function nativeSnapshotUnavailable(): Error {
   return new Error("NATIVE_CHECKOUT_SNAPSHOT_ORIGINAL_UNAVAILABLE");
 }
 const EXECUTION_LOG_KEY_PREFIX = "execution:logs:";
+const ORIGINAL_CLEANUP_LIMIT = 5;
 const CLEANUP_RETRY_BASE_MS = 15_000;
 const CLEANUP_RETRY_MAX_MS = 5 * 60_000;
 const SANDBOX_DESTROY_TIMEOUT_MS = 15_000;
@@ -1457,10 +1458,6 @@ export class AgentRuntime extends DurableObject<Env> {
     // Revoke bearer/capability before any awaited drain. Existing operations
     // may finish their original proof, but no fresh creator can use this row.
     await this.markSandboxCleanupInProgress(owned);
-    if (owned.some(([, row]) => row.originalCheckout?.activeTask)) {
-      await this.scheduleExecutionSessionAlarm();
-      throw new Error("Original operation must settle before release");
-    }
     if (owned.some(([, session]) => hasUnsettledNativeCommand(session))) {
       await this.scheduleExecutionSessionAlarm();
       throw new Error("Native command closure must settle before lease release");
@@ -1495,7 +1492,8 @@ export class AgentRuntime extends DurableObject<Env> {
 
       await this.markSandboxCleanupInProgress(group);
       try {
-        await this.releaseLoadedLease(leaseId);
+        if (!group.some(([, session]) => session.originalCheckout?.activeTask))
+          await this.releaseLoadedLease(leaseId);
       } catch {
         await this.persistSandboxCleanupRetry(group, now);
         await this.scheduleExecutionSessionAlarm();
@@ -1692,8 +1690,8 @@ export class AgentRuntime extends DurableObject<Env> {
         );
         const due = cleanupCandidates.filter(
           ([, session]) =>
-            session.cleanupRetryAt === undefined ||
-            session.cleanupRetryAt <= now,
+            !(session.originalCheckout && (session.cleanupAttempts ?? 0) >= ORIGINAL_CLEANUP_LIMIT) &&
+            (session.cleanupRetryAt === undefined || session.cleanupRetryAt <= now),
         );
         if (due.length === 0) continue;
 
@@ -1704,7 +1702,7 @@ export class AgentRuntime extends DurableObject<Env> {
         if (hasLiveReference) continue;
 
         await this.markSandboxCleanupInProgress(cleanupCandidates);
-        if (group.some(([, session]) => session.originalCheckout?.activeTask || hasUnsettledNativeCommand(session))) continue;
+        if (group.some(([, session]) => hasUnsettledNativeCommand(session))) continue;
         await this.cleanupSandbox(sandboxId, cleanupCandidates, now);
         // A Durable Object alarm has a bounded callback lifetime. Keep each
         // callback to one physical destroy; scheduling below immediately
@@ -1788,7 +1786,10 @@ export class AgentRuntime extends DurableObject<Env> {
     }
 
     for (const group of bySandbox.values()) {
-      if (group.some(row => row.originalCheckout?.activeTask || hasUnsettledNativeCommand(row))) {
+      // Keep a failed original revoked after bounded retries. Its physical
+      // owner also enforces expiry independently of this actor.
+      if (group.every(row => row.originalCheckout && (row.cleanupAttempts ?? 0) >= ORIGINAL_CLEANUP_LIMIT)) continue;
+      if (group.some(row => hasUnsettledNativeCommand(row))) {
         nextAlarm = Math.min(nextAlarm, now + CLEANUP_RETRY_BASE_MS);
         continue;
       }
@@ -1829,7 +1830,8 @@ export class AgentRuntime extends DurableObject<Env> {
       );
       nextAlarm = Math.min(nextAlarm, earliestExpiry);
     }
-    await this.ctx.storage.setAlarm(nextAlarm);
+    if (Number.isFinite(nextAlarm)) await this.ctx.storage.setAlarm(nextAlarm);
+    else await this.ctx.storage.deleteAlarm();
   }
 
   private async markSandboxCleanupInProgress(
@@ -1897,13 +1899,20 @@ export class AgentRuntime extends DurableObject<Env> {
         : this.env.Sandbox.getByName(sandboxId);
       for (const [, session] of group) {
         if (session.executionDomain?.domain === "legioncode_native" && !this.hasPositiveNativeClosure(session)) throw new Error("Original physical closure remains unknown");
-        await this.releaseLoadedLease(session.lease.leaseId);
+        if (!session.originalCheckout?.activeTask) await this.releaseLoadedLease(session.lease.leaseId);
       }
       if (original.originalCheckout) {
         const id = this.env.Sandbox.idFromName(sandboxId);
         if (group.length !== 1 || id.toString() !== original.originalCheckout.objectId)
           throw new Error("Original cleanup binding unavailable");
-        await this.env.Sandbox.get(id).destroy(original.lease.leaseId);
+        // Revocation already fenced the runtime. A hung plugin cannot attest
+        // closure. Only confirmed termination of this reservation can retire it.
+        const owner = original.originalCheckout;
+        if (owner.activeTask && !owner.reservationId) throw new Error("Original reservation missing");
+        const stopped = await this.env.Sandbox.get(id).terminateOriginal(original.lease.leaseId, owner.reservationId);
+        if (stopped.stopped !== true || stopped.leaseId !== original.lease.leaseId ||
+            (owner.reservationId && stopped.generation !== owner.reservationId))
+          throw new Error("Original termination unconfirmed");
       } else await destroySandboxWithTimeout(sandbox, SANDBOX_DESTROY_TIMEOUT_MS);
       for (const [, session] of group) {
         this.workspaceRuntimes.delete(workspaceLeaseKey(session.lease));
@@ -1933,8 +1942,8 @@ export class AgentRuntime extends DurableObject<Env> {
     if (hasExecutionDomain(session) && (session.executionDomain?.domain !== "legioncode_native" || !this.hasPositiveNativeClosure(session)))
       throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
     // Same original row is permanent deny/reconciliation history; no TTL or sweep.
-    // Only actual physical destruction plus retained original transport settlement
-    // reaches this caller. Unknown rows remain closing and count as active.
+    // Physical termination is required even when a plugin never settled.
+    // Unknown rows remain closing and count as active.
     await this.ctx.storage.put(this.getExecutionSessionKey(sessionId),
       retiredExecutionBinding(session, session.nativeCheckout?.artifactGit?.receipt,
         session.nativeCheckout?.artifactGit?.preRefClosure));

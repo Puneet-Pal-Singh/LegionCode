@@ -48,8 +48,13 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return this.ctx.container;
   }
 
-  // An alarm scheduled by SDK 0.x may still be delivered after the cutover.
-  async alarm(): Promise<void> {}
+  // Independent physical backstop if the session owner loses cleanup delivery.
+  async alarm(): Promise<void> {
+    const owner = this.original;
+    if (!owner) return;
+    if (owner.expiresAt > Date.now()) return this.ctx.storage.setAlarm(owner.expiresAt);
+    await this.terminateOriginal(owner.leaseId, owner.generation);
+  }
 
   private get reservation(): Reservation | undefined {
     return this.ctx.storage.kv.get<Reservation>("sandbox:reservation");
@@ -136,6 +141,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       this.ctx.storage.kv.put("checkout:original", {
         leaseId, expiresAt, root: "/home/sandbox/checkouts/" + checkoutId, phase: "issued",
       } satisfies OriginalCheckout);
+      await this.ctx.storage.setAlarm(expiresAt);
       await this.ctx.storage.sync();
     });
   }
@@ -401,20 +407,43 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     }, { signal: AbortSignal.timeout(180_000) });
   }
 
-  async destroy(originalLeaseId?: string): Promise<void> {
+  async destroy(): Promise<void> {
+    await this.stopContainer();
+  }
+
+  async terminateOriginal(leaseId: string, generation?: string) {
+    if (!leaseId) throw new Error("Original lease required");
+    await this.stopContainer(leaseId, generation);
+    const owner = this.original;
+    if (!owner || owner.phase !== "closed" || this.container.running || this.reservation)
+      throw new Error("Original termination unconfirmed");
+    return { leaseId: owner.leaseId, generation: owner.generation, stopped: true as const };
+  }
+
+  private async stopContainer(originalLeaseId?: string, generation?: string): Promise<void> {
     await this.withLifecycleLock(async () => {
       if (this.originalOnly || originalLeaseId !== undefined) {
         const owner = this.original;
-        if (!owner || owner.leaseId !== originalLeaseId || this.ctx.storage.kv.get("checkout:executing"))
+        if (!owner || owner.leaseId !== originalLeaseId ||
+            (generation !== undefined && owner.generation !== generation) ||
+            (this.reservation && owner.generation && owner.generation !== this.reservation.generation) ||
+            (this.ctx.storage.kv.get("checkout:executing") && !generation))
           throw new Error("Original lease required");
+        // Revoke before stopping. A retry after a lost destroy response can
+        // confirm the stop but cannot reopen the lease or launch a command.
         this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "closed" });
         await this.ctx.storage.sync();
       }
       if (this.container.running) await this.container.destroy();
+      if (originalLeaseId !== undefined) {
+        if (this.container.running) throw new Error("Original termination unconfirmed");
+        this.ctx.storage.kv.delete("checkout:executing");
+      }
       this.ctx.storage.kv.delete("network:variables");
       this.ctx.storage.kv.delete("network:ports");
       this.ctx.storage.kv.delete("network:mode");
       await this.release();
+      if (originalLeaseId !== undefined) await this.ctx.storage.deleteAlarm();
     });
   }
 }
