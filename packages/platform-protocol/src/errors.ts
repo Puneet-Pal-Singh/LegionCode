@@ -232,12 +232,28 @@ export function toPublicProtocolError(
   }
 }
 
+export const approvalOutcomes = {
+  approval_denied: {
+    title: "You declined the request.",
+    detail: "The requested action did not run.",
+    nextStep: "You can leave it there or ask for a preview without making changes.",
+  },
+  approval_timed_out: {
+    title: "The approval request expired.",
+    detail: "No decision was recorded, so the action did not run.",
+    nextStep: "If you still want to proceed, request the action again to review it.",
+  },
+} as const;
+
 function permissionMessage(reason: unknown) {
   switch (reason) {
     case "approval_denied":
-      return "The user declined this action. It did not run. Respect the decision and do not retry or bypass it.";
-    case "approval_timed_out":
-      return "The approval request expired without a decision. The action did not run.";
+      // A tool result addresses the model. Keep the actor explicit.
+      return "The user declined the request. " + approvalOutcomes.approval_denied.detail;
+    case "approval_timed_out": {
+      const { title, detail } = approvalOutcomes.approval_timed_out;
+      return title + " " + detail;
+    }
     case "mcp_selection_stale":
       return "An attached MCP tool changed or access was revoked. Refresh the server and reattach the tool, or remove it before retrying.";
     default:
