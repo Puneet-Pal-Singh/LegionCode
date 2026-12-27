@@ -87,7 +87,7 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
 
 async function observe({ client, scope }: Receipt, cancel: AbortSignal) {
   const activity = new CloudWorkerActivity();
-  const signal = AbortSignal.any([cancel, AbortSignal.timeout(30_000)]);
+  const signal = AbortSignal.any([cancel, AbortSignal.timeout(9 * 60_000)]);
   try {
     const events = createAppServerLifecycleClient(client).followTurnLifecycle({
       turnId: TurnIdSchema.parse(scope.turnId),
@@ -100,8 +100,10 @@ async function observe({ client, scope }: Receipt, cancel: AbortSignal) {
       activity.accept(event);
       if (activity.terminal) {
         const { answer, issue } = activity.snapshot();
-        const text = answer && safeChatText(answer, 2400);
-        return { status: activity.terminal, issue, answer: text && JSON.stringify(text).length <= 3200 ? text : undefined };
+        let text = answer && safeChatText(answer, 2400);
+        // Leave room for both answers and their identities in the 8192-character receipt.
+        while (text && JSON.stringify(text).length > 3200) text = safeChatText(text, Math.floor(text.length * 0.8));
+        return { status: activity.terminal, issue, answer: text };
       }
     }
   } catch {
