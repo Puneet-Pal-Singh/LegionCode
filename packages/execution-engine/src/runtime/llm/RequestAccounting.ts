@@ -216,7 +216,7 @@ export function reconcileFailureUsage(
   return usage;
 }
 
-export function failureReceipt(usage: LLMUsage, cost: number | undefined): Omit<LLMUsage, "raw"> {
+export function pricedReceipt(usage: LLMUsage, cost: number | undefined): Omit<LLMUsage, "raw"> {
   return {
     provider: usage.provider,
     model: usage.model,

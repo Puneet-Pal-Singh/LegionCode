@@ -1,7 +1,7 @@
 import { PricingRegistry, registerRuntimeModelPricing } from "../cost/PricingRegistry.js";
 import { PricingResolver } from "../cost/PricingResolver.js";
 import { LLMUnusableResponseError } from "../llm/LLMGateway.js";
-import { estimateRequest, failureReceipt, reconcileFailureUsage, reconcileUsage } from "../llm/RequestAccounting.js";
+import { estimateRequest, pricedReceipt, reconcileFailureUsage, reconcileUsage } from "../llm/RequestAccounting.js";
 import { builtinProviderRegistry } from "@repo/provider-core";
 import { generateWithVisibleDeltas } from "./streamingGeneration.js";
 import { RunIdSchema, TurnIdSchema } from "@repo/platform-protocol";
@@ -93,7 +93,7 @@ export function createProtectedProviderGateway(
           const usage = reconcileFailureUsage(estimate, error.usage);
           if (usage) {
             const price = pricing.resolve({ ...usage, model: options.modelId });
-            request.onFailureUsage?.(failureReceipt(usage,
+            request.onFailureUsage?.(pricedReceipt(usage,
               price.pricingSource === "unknown" ? undefined : price.calculatedCostUsd));
           }
         }

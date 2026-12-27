@@ -27,6 +27,7 @@ import type {
 } from "../types.js";
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
+import { UsageSettlementError } from "../llm/LLMGateway.js";
 import type { ILLMGateway, LLMTextRequest, LLMTextResponse } from "../llm/index.js";
 import {
   BudgetExceededError,
@@ -135,6 +136,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private pendingToolCallBatchId:
     | import("@repo/platform-protocol").ToolCallBatchId
     | null = null;
+  private readonly settledDispatches = new Set<string>();
   private cumulativeTokens = 0;
   private cumulativeCost: number | null = 0;
   private pendingCommentary: string | null = null;
@@ -710,14 +712,26 @@ export class KernelAgenticProvider implements ProviderPort {
         ? await generateNativeProviderFinalRecovery(this.options.llmGateway, attempt)
         : await this.options.llmGateway.generateText(attempt);
     } catch (error) {
+      if (error instanceof UsageSettlementError) return { error };
       if (receipt) {
-        const failure = await this.settleUsage(input, receipt);
+        const failure = await this.settleDispatch(input, request, receipt);
         if (failure) return failure;
       }
       throw error;
     }
-    const failure = await this.settleUsage(input, response.usage);
+    if (response.duplicateReceipt) return { response };
+    const failure = await this.settleDispatch(input, request, response.usage);
     return failure ?? { response };
+  }
+
+  // Protected local inference has no hosted ledger. Claim the dispatch before
+  // yielding to the sink so concurrent deliveries cannot both increment usage.
+  private settleDispatch(input: ProviderCallInput, request: LLMTextRequest, usage: LLMTextResponse["usage"]) {
+    const key = request.context.idempotencyKey;
+    if (!key) return { error: new Error("Missing native dispatch identity") };
+    if (this.settledDispatches.has(key)) return;
+    this.settledDispatches.add(key);
+    return this.settleUsage(input, usage);
   }
 
   private async requestWithProviderRecovery(

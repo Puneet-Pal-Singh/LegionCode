@@ -69,6 +69,8 @@ export interface LLMStructuredRequest<T> extends FailureUsageObserver {
 }
 
 export interface LLMTextResponse {
+  /** The ledger already owns this dispatch. Do not publish another usage event. */
+  duplicateReceipt?: true;
   parts: TranscriptPart[];
   usage: LLMUsage;
   providerRequestId?: string;

@@ -7,6 +7,7 @@ import type {
 /** One response projection for hosted gateways and protected local inference. */
 export function normalizeProviderTextResponse(input: {
   readonly result: Awaited<ReturnType<LLMRuntimeAIService["generateText"]>>;
+  readonly duplicateReceipt?: true;
   readonly runId: string;
   readonly turnId: string;
   readonly providerId: string;
@@ -26,6 +27,7 @@ export function normalizeProviderTextResponse(input: {
     args: normalizeToolArgs(toolCall.args),
   }));
   return {
+    ...(input.duplicateReceipt ? { duplicateReceipt: true } : {}),
     parts: input.normalizer.normalize({
       runId: input.runId,
       turnId: input.turnId,
@@ -33,7 +35,7 @@ export function normalizeProviderTextResponse(input: {
       providerParts: result.transcriptParts,
       providerText: result.text,
       toolCalls,
-      usage,
+      usage: input.duplicateReceipt ? undefined : usage,
       finishReason: result.finishReason,
       outputIntent: input.outputIntent,
     }),

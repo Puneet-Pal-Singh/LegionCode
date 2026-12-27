@@ -28,7 +28,7 @@ import {
 import { normalizeProviderTextResponse } from "./ProviderTextResponse.js";
 import { describeLLMFailure } from "./LLMFailureDiagnostic.js";
 
-import { estimateInputUsage, estimateRequest, failureReceipt, reconcileFailureUsage, reconcileUsage } from "./RequestAccounting.js";
+import { estimateInputUsage, estimateRequest, pricedReceipt, reconcileFailureUsage, reconcileUsage } from "./RequestAccounting.js";
 
 const DEFAULT_COMPLETION_TOKENS = 500;
 const DEFAULT_TEXT_TIMEOUT_MS = 20_000;
@@ -47,6 +47,14 @@ export interface LLMGatewayDependencies {
   pricingResolver: IPricingResolver;
   providerCapabilityResolver?: ProviderCapabilityResolver;
   transcriptPartNormalizer?: TranscriptPartNormalizer;
+}
+
+/** Settlement failures must bypass transport recovery, including storage timeouts. */
+export class UsageSettlementError extends Error {
+  constructor(cause: unknown) {
+    super("Provider usage settlement failed", { cause });
+    this.name = "UsageSettlementError";
+  }
 }
 
 export class LLMTimeoutError extends Error {
@@ -129,7 +137,7 @@ export class LLMGateway implements ILLMGateway {
         this.createIdempotencyKey(),
     );
 
-    let result: Awaited<ReturnType<LLMRuntimeAIService["generateText"]>>;
+    let result: Awaited<ReturnType<LLMRuntimeAIService["generateText"]>> & { duplicateReceipt?: true };
     const timeoutMs = this.resolveTextTimeoutMs(req);
     const startedAt = Date.now();
     console.log(
@@ -184,8 +192,8 @@ export class LLMGateway implements ILLMGateway {
             throw error;
           }
           received();
-          const usage = await this.recordResponseUsage(requestWithIdempotency, estimatedUsage, response.usage, signal);
-          return { ...response, usage };
+          const receipt = await this.recordResponseUsage(requestWithIdempotency, estimatedUsage, response.usage, signal);
+          return { ...response, usage: receipt.usage, duplicateReceipt: receipt.duplicateReceipt };
         },
       });
     } catch (error) {
@@ -236,6 +244,7 @@ export class LLMGateway implements ILLMGateway {
 
     return normalizeProviderTextResponse({
       result,
+      duplicateReceipt: result.duplicateReceipt,
       runId: req.context.runId,
       turnId: req.context.turnId ?? req.context.runId,
       providerId: req.providerId ?? "unknown",
@@ -283,7 +292,7 @@ export class LLMGateway implements ILLMGateway {
           throw error;
         }
         received();
-        const usage = await this.recordResponseUsage(request, estimate, result.usage, abortSignal);
+        const { usage } = await this.recordResponseUsage(request, estimate, result.usage, abortSignal);
         return { object: result.object, usage };
       },
     });
@@ -434,8 +443,8 @@ export class LLMGateway implements ILLMGateway {
     if (!usage) return;
     const price = await this.persistCostEvent(request, usage);
     // Detached requests still own the ledger write, never a late publication.
-    if (!signal.aborted) {
-      request.onFailureUsage?.(failureReceipt(usage,
+    if (price.appended && !signal.aborted) {
+      request.onFailureUsage?.(pricedReceipt(usage,
         price.pricingSource === "unknown" ? undefined : price.calculatedCostUsd));
     }
   }
@@ -445,16 +454,31 @@ export class LLMGateway implements ILLMGateway {
     estimate: ReturnType<LLMGateway["estimateUsage"]>,
     receipt: LLMUsage,
     signal: AbortSignal,
-  ): Promise<LLMUsage> {
+  ): Promise<{ usage: LLMUsage; duplicateReceipt?: true }> {
     const usage = this.normalizeUsage(receipt, estimate);
     if (usage.measurementSource !== "provider" && !usage.reportedSide) signal.throwIfAborted();
-    return withResolvedCost(usage, await this.persistCostEvent(request, usage));
+    const price = await this.persistCostEvent(request, usage);
+    if (price.appended) return { usage: withResolvedCost(usage, price) };
+
+    // A repeated dispatch can return different counts or hit a new rate.
+    // Keep the first committed receipt authoritative even for direct callers.
+    try {
+      const events = await this.deps.costLedger.getEvents(request.context.runId);
+      const original = events.find(event => event.idempotencyKey === request.context.idempotencyKey);
+      if (!original) throw new Error("Missing original cost receipt");
+      return {
+        duplicateReceipt: true,
+        usage: pricedReceipt(original, original.pricingSource === "unknown" ? undefined : original.calculatedCostUsd),
+      };
+    } catch (error) {
+      throw new UsageSettlementError(error);
+    }
   }
 
   private async persistCostEvent(
     req: LLMTextRequest | LLMStructuredRequest<unknown>,
     usage: LLMUsage,
-  ): Promise<PricingResolution> {
+  ): Promise<PricingResolution & { appended: boolean }> {
     const resolved = this.deps.pricingResolver.resolve(usage, usage.raw);
     const idempotencyKey =
       req.context.idempotencyKey ??
@@ -484,19 +508,21 @@ export class LLMGateway implements ILLMGateway {
       createdAt: new Date().toISOString(),
     };
 
-    const appended = await this.deps.costLedger.append(event);
-    if (appended) {
-      await this.deps.budgetPolicy.postCommit(
-        req.context,
-        resolved.calculatedCostUsd,
-      );
+    let appended: boolean;
+    try {
+      appended = await this.deps.costLedger.append(event);
+      if (appended) {
+        await this.deps.budgetPolicy.postCommit(req.context, resolved.calculatedCostUsd);
+      }
+    } catch (error) {
+      throw new UsageSettlementError(error);
     }
     if (resolved.shouldBlock) {
       console.warn(
         `[llm/gateway] unknown pricing persisted post-call for ${usage.provider}:${usage.model}`,
       );
     }
-    return resolved;
+    return { ...resolved, appended };
   }
 
   private assertPricingAllowed(context: LLMCallContext, usage: LLMUsage): void {
