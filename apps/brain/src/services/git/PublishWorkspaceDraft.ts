@@ -39,12 +39,19 @@ export async function publishWorkspaceDraft(request: Request, env: Env, userId: 
     step = "repository";
     const approved = await readOriginalGitHubPublicationSource(source, request, actor.session, env);
     const { owner, name, repositoryId, accountId } = approved;
+    step = "destination";
     if (String(repositoryId) !== pin.repositoryId || owner !== base.owner || name !== base.repository)
       return reject();
+    step = "author";
     const author = await resolveCommitIdentityForCommit(env, actor, input);
     if (!author || author.authorEmail !== input.authorEmail || author.authorName !== input.authorName) return reject();
+    step = "session";
     const auth = await getGitHubClient(request, env);
-    if (!auth || auth.userId !== userId || auth.session.encryptedToken !== actor.session.encryptedToken) return reject();
+    // Session reads deserialize separate objects, even for an unchanged credential.
+    const original = actor.session.encryptedToken;
+    const current = auth?.session.encryptedToken;
+    if (!auth || auth.userId !== userId || !current || current.ciphertext !== original.ciphertext ||
+        current.iv !== original.iv || current.tag !== original.tag) return reject();
     const { client } = auth;
     step = "patch";
     const files = await reviewedWorkspaceFiles(client, owner, name, base.sha, saved.diff);
