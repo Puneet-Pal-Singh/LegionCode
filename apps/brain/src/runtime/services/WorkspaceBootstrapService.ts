@@ -30,7 +30,7 @@ interface GitExecutionClient {
     plugin: string,
     action: string,
     payload: Record<string, unknown>,
-    options?: { scope?: SecureExecutionWorkspaceScope },
+    options?: { scope?: SecureExecutionWorkspaceScope; assertCanDispatch?: () => void },
   ): Promise<unknown>;
 }
 
@@ -180,18 +180,19 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     request: WorkspaceBootstrapRequest,
     issuance: "new" | "existing",
     assertActive: () => Promise<void>,
+    assertCanDispatch: () => void,
   ): Promise<WorkspaceBootstrapResult> {
     if (!this.pinnedCheckout || request.mode !== "read_only" ||
         request.runId !== this.workspaceScope.runId) return { status: "invalid-context" };
     await assertActive();
-    const result = await this.bootstrapUncoalesced(request, { issuance, assertActive });
+    const result = await this.bootstrapUncoalesced(request, { issuance, assertActive, assertCanDispatch });
     await assertActive();
     return result;
   }
 
   private async bootstrapUncoalesced(
     request: WorkspaceBootstrapRequest,
-    plan?: { issuance: "new" | "existing"; assertActive: () => Promise<void> },
+    plan?: { issuance: "new" | "existing"; assertActive: () => Promise<void>; assertCanDispatch: () => void },
   ): Promise<WorkspaceBootstrapResult> {
     const bootstrapStartedAt = Date.now();
     let bootstrapResult: WorkspaceBootstrapResult | null = null;
@@ -235,7 +236,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       bootstrapMode,
     );
     const statusResult = plan
-      ? await this.executeGit("git_status", {}, request.runId)
+      ? await this.executeGit("git_status", {}, request.runId, plan.assertCanDispatch)
       : await this.executeGitStatusWithRetry(request.runId);
     if (!statusResult.success) {
       const statusError = statusResult.error ?? "Unable to check git status.";
@@ -263,6 +264,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
             : {}),
         },
         request.runId,
+        plan?.assertCanDispatch,
       );
       if (!cloneResult.success) {
         const cloneError =
@@ -285,10 +287,11 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
             startPoint: this.pinnedCheckout.authorizedCommitId,
           },
           request.runId,
+          plan?.assertCanDispatch,
         );
         if (plan && pinnedResult.success) {
           await plan.assertActive();
-          const readback = await this.executeGit("git_status", {}, request.runId);
+          const readback = await this.executeGit("git_status", {}, request.runId, plan.assertCanDispatch);
           return this.verifyPlanStatus(readback, normalized, true);
         }
         bootstrapResult = pinnedResult.success
@@ -551,7 +554,9 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     action: GitAction,
     payload: Record<string, unknown>,
     runId: string,
+    assertCanDispatch?: () => void,
   ): Promise<GitPluginResult> {
+    assertCanDispatch?.();
     const startedAt = Date.now();
     try {
       const result = await this.executionClient.execute(
@@ -560,6 +565,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
         payload,
         {
           scope: this.workspaceScope,
+          ...(assertCanDispatch ? { assertCanDispatch } : {}),
         },
       );
       const parsedResult = toGitPluginResult(result);

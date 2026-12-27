@@ -282,13 +282,18 @@ async function prepareOwnedRuntimeResources(
         throw unavailable();
 
       const leaseSchema = planLeaseSchema(workspaceScope, expected.secureSessionId);
+      // A startup Stop can be pending in the runtime before the attempt
+      // signal is aborted. Check both synchronously at the transport boundary.
+      const assertCanDispatch = () => {
+        assertCanStartCheckout?.();
+        attemptSignal?.throwIfAborted();
+      };
       const assertActive = async () => {
-        assertCanStartCheckout?.();
-        attemptSignal?.throwIfAborted();
+        assertCanDispatch();
         const original = await executionSession.acquire();
+        assertCanDispatch();
         const current = await orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
-        assertCanStartCheckout?.();
-        attemptSignal?.throwIfAborted();
+        assertCanDispatch();
         const lease = original.lease;
         const binding = leaseSchema.safeParse(lease);
         const now = Date.now();
@@ -311,12 +316,14 @@ async function prepareOwnedRuntimeResources(
       // URL cannot redirect credentials or substitute another repository.
       const request = { runId, mode: "read_only" as const,
         repositoryContext: { owner: selected.owner, repo: selected.repo, branch: selected.branch } };
-      const ready = await bootstrapper.preparePlan(request, issuance.kind, assertActive);
+      const ready = await bootstrapper.preparePlan(request, issuance.kind, assertActive, assertCanDispatch);
+      assertCanDispatch();
       if (ready.status !== "ready") throw unavailable();
       if (payload.resumeSnapshotRef) {
         if (!issued.restoreWorkspaceProgress) throw unavailable();
         await issued.restoreWorkspaceProgress();
-        const restored = await bootstrapper.preparePlan(request, "existing", assertActive);
+        const restored = await bootstrapper.preparePlan(request, "existing", assertActive, assertCanDispatch);
+        assertCanDispatch();
         if (restored.status !== "ready") throw unavailable();
       }
     }
