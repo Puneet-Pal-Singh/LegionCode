@@ -187,7 +187,7 @@ export function GitReviewProvider({
     sessionId,
     files: status?.files ?? [],
     stagedFiles,
-    selectedFilePath: fileSelection.selectedFilePath,
+    selectedFilePath: fileSelection.activeSelectedFilePath,
     fetchLiveDiff,
     refetch,
   });
@@ -305,7 +305,7 @@ export function GitReviewProvider({
 
       setCommitMessage("");
       fileSelection.setSelectedFilePath(null);
-      await refetch(true);
+      await refetch("after-mutation");
       return true;
     },
     [

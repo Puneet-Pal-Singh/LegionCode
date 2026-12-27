@@ -1,5 +1,7 @@
 import { useCallback, useState } from "react";
 import type { FileStatus } from "@repo/shared-types";
+import { hasUnstagedChanges } from "./reviewFileMappers";
+import type { UseGitStatusResult } from "../../hooks/useGitStatus";
 import {
   createGitBranch,
   pushGitBranch,
@@ -14,7 +16,7 @@ interface UseReviewStageActionsInput {
   stagedFiles: Set<string>;
   selectedFilePath: string | null;
   fetchLiveDiff: (path: string, staged: boolean) => Promise<void>;
-  refetch: (force?: boolean) => Promise<void>;
+  refetch: UseGitStatusResult["refetch"];
 }
 
 export function useReviewStageActions({
@@ -55,11 +57,12 @@ export function useReviewStageActions({
           unstage: !nextStaged,
         });
 
-        if (selectedFilePath && paths.includes(selectedFilePath)) {
-          await fetchLiveDiff(selectedFilePath, nextStaged);
-        }
-
-        await refetch(true);
+        await Promise.all([
+          refetch("after-mutation"),
+          selectedFilePath && paths.includes(selectedFilePath)
+            ? fetchLiveDiff(selectedFilePath, nextStaged)
+            : undefined,
+        ]);
         return true;
       } catch (error) {
         const message =
@@ -80,11 +83,11 @@ export function useReviewStageActions({
   const stageAll = useCallback(async (): Promise<boolean> => {
     return await updateManyFilesStage(
       files
-        .filter((file) => !stagedFiles.has(file.path))
+        .filter(hasUnstagedChanges)
         .map((file) => file.path),
       true,
     );
-  }, [files, stagedFiles, updateManyFilesStage]);
+  }, [files, updateManyFilesStage]);
   const unstageAll = useCallback(async (): Promise<boolean> => {
     return await updateManyFilesStage(
       files

@@ -18,6 +18,10 @@ export function collectStagedFilePaths(files: FileStatus[]): Set<string> {
   );
 }
 
+export function hasUnstagedChanges(file: FileStatus): boolean {
+  return !file.isStaged || file.isPartiallyStaged === true;
+}
+
 export function generateCommitMessage(files: FileStatus[]): string {
   const scope = "review";
 
