@@ -27,7 +27,8 @@ export async function readTeamNotice(
     const previous = object ? mailbox.parse(await object.json()) : undefined;
     if (previous && previous.order > admissionOrder) return;
     const entries = visibleParentTasks(await store.update(), threadId);
-    if (!entries.length) return;
+    // Even an empty inbox must freeze this admission. Otherwise a retry
+    // can consume a result that belongs to the next turn.
 
     const receipts = new Map(previous?.receipts.map(item => [item.childId, item]));
     const counts = new Map<string, number>();
