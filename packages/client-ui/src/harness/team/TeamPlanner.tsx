@@ -18,10 +18,10 @@ export interface ChatLead {
   source: string;
   modelId: string;
   accountId: string;
+  admissionId?: string;
 }
 
 export interface ChatBuilder extends ChatLead {
-  admissionId?: string;
   key: string;
   label: string;
   select: () => Promise<void>;

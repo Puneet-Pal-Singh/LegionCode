@@ -6,12 +6,13 @@ import { HandoffHistory } from "./handoffHistory.js";
 import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
 import type { ChatBuilder, ChatLead } from "./team/TeamPlanner.js";
 import { ModelRoute } from "./team/ModelRoute.js";
+import { requiresFreeReview } from "./team/assignments.js";
 
 export interface ChatContinuationRoute {
   scope: string;
   hostedAgent: boolean;
   confirmed: boolean;
-  submit: (text: string) => Promise<boolean>;
+  submit: (text: string, admissionId?: string) => Promise<boolean>;
 }
 
 interface Props {
@@ -24,7 +25,8 @@ interface Props {
 }
 
 function matches(a: ChatLead, b?: ChatLead) {
-  return a.source === b?.source && a.modelId === b.modelId && a.accountId === b.accountId;
+  return a.source === b?.source && a.modelId === b.modelId && a.accountId === b.accountId &&
+    a.admissionId === b.admissionId;
 }
 
 export function ChatContinuation({ route, current, builders, input, available, close }: Props) {
@@ -48,18 +50,19 @@ export function ChatContinuation({ route, current, builders, input, available, c
       if (!accounts.has(source)) accounts.set(source, accountId);
       else if (accounts.get(source) !== accountId) accounts.set(source, null);
     }
-    return builders?.filter(item => accounts.get(item.source) === item.accountId) ?? [];
+    return builders?.filter(item => item.admissionId && accounts.get(item.source) === item.accountId) ?? [];
   }, [builders]);
   const target = options.find(item => matches(item, choice));
   const confirmed = route.confirmed && choice && matches(choice, current) && (route.hostedAgent || target);
   const stale = snapshot.input !== input || JSON.stringify(snapshot.history) !== JSON.stringify(history);
   const sensitive = containsTeamCredential(prepared.text);
-  const ready = available && confirmed && !pending && !stale && !sensitive &&
+  const freeOnly = requiresFreeReview(snapshot.input);
+  const ready = available && confirmed && !pending && !stale && !sensitive && !freeOnly &&
     history.length > 0 && !!snapshot.input.trim() && !prepared.overLimit && (preview.mode === "none" || prepared.included > 0);
 
   useLayoutEffect(() => {
-    if (!ready) approve(false);
-  }, [ready]);
+    approve(false);
+  }, [ready, route.scope, route.hostedAgent, target?.admissionId, prepared.text]);
 
   async function select(builder: ChatBuilder) {
     if (busy.current) return;
@@ -85,7 +88,10 @@ export function ChatContinuation({ route, current, builders, input, available, c
     setPending("send");
     approve(false);
     try {
-      if (await route.submit(prepared.text)) return close();
+      const accepted = route.hostedAgent
+        ? await route.submit(prepared.text)
+        : target?.admissionId && await route.submit(prepared.text, target.admissionId);
+      if (accepted) return close();
     } finally {
       busy.current = false;
       setPending(undefined);
@@ -119,13 +125,18 @@ export function ChatContinuation({ route, current, builders, input, available, c
           </label>}
         <p className="text-xs text-zinc-400">{route.hostedAgent
           ? "To change coding agents, close this window and choose a connection under Next turn."
-          : "Only providers with one connected account are listed. Choose hosted agents under Next turn."}</p>
+          : "Only providers with one verified connected account are listed. Choose hosted agents under Next turn."}</p>
         <HandoffPreview {...preview} disabled={!!pending} setMode={mode => { approve(false); preview.setMode(mode); }} />
+        {!route.hostedAgent && <p className="text-xs text-zinc-400">
+          This starts fresh model context in the same chat. Only the conversation text below carries over.
+          Later turns start from this handoff.
+        </p>}
         <strong>Exact message to send</strong>
         <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/30 p-3 text-xs">{prepared.text}</pre>
         {stale ? <p role="alert">The draft or conversation changed. Close and reopen to review it.</p>
           : !snapshot.input.trim() ? <p role="status">Write your next request in the chat first.</p>
           : !history.length ? <p role="status">Wait for the conversation to load.</p>
+          : freeOnly ? <p role="alert">This connection can’t verify a zero-cost handoff.</p>
           : sensitive ? <p role="alert">Remove possible credentials or reduce the shared history.</p>
           : prepared.overLimit ? <p role="alert">Shorten your request to 32,000 characters.</p>
           : pending ? <p role="status">{pending === "select" ? "Checking model…" : "Sending…"}</p>
