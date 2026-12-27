@@ -2,7 +2,7 @@ export const COMMIT_HOOK_FAILURE = "A repository hook rejected the commit or fai
 
 // Installed in the private transaction directory. Run the repository hook
 // first, then check the entire proposed tree against the selected entries.
-export const GUARDED_COMMIT_HOOK = String.raw`#!/usr/bin/env node
+export const guardedCommitHook = (direct: boolean) => String.raw`#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
@@ -23,7 +23,8 @@ try {
 }
 if (executable) {
   // Preserve Git's phase argument and the complete ref update stream on stdin.
-  const result = spawnSync(original, process.argv.slice(2), { stdio: "inherit" });
+  const result = spawnSync(original, process.argv.slice(2), { stdio: "inherit"${direct ? `,
+    env: { ...process.env, GIT_LEGION_PARENT_HOOK: __dirname }` : ""} });
   if (result.error || result.status !== 0) fail("failure");
 }
 // Ref transactions can already hold locks or have advanced HEAD. Index

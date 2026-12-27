@@ -5,8 +5,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const config = JSON.parse(fs.readFileSync(path.join(__dirname, "guard.json"), "utf8"));
+// Repository hooks inherit core.hooksPath. Their nested Git calls must
+// neither claim the outer candidate nor write its failure markers.
+const nested = process.env.GIT_LEGION_PARENT_HOOK === __dirname;
 const fail = kind => {
-  fs.writeFileSync(path.join(__dirname, kind), "reference-transaction", { mode: 0o600 });
+  if (!nested) fs.writeFileSync(path.join(__dirname, kind), "reference-transaction", { mode: 0o600 });
   process.exit(1);
 };
 const prepared = process.argv[2] === "prepared";
@@ -15,11 +18,13 @@ const checkDeadline = () => {
     fail("conflict");
 };
 const input = fs.readFileSync(0);
+const ref = "refs/heads/" + config.branchName;
+const rows = input.toString("utf8").split("\n");
 // Git can remove AUTO_MERGE after publishing HEAD. This separate pseudoref
 // cleanup has no candidate and must still reach the original hook.
 const zero = "0".repeat(config.commitTree.length);
 const cleanup = input.equals(Buffer.from(zero + " " + zero + " AUTO_MERGE\n"));
-if (prepared && !cleanup) checkDeadline();
+if (prepared && !cleanup && !nested) checkDeadline();
 if (config.originalHooks !== "/dev/null") {
   const original = path.join(config.originalHooks, "reference-transaction");
   let executable = true;
@@ -29,15 +34,27 @@ if (config.originalHooks !== "/dev/null") {
     executable = false;
   }
   if (executable) {
-    const result = spawnSync(original, process.argv.slice(2), { input, stdio: ["pipe", "inherit", "inherit"] });
+    const result = spawnSync(original, process.argv.slice(2), {
+      input, stdio: ["pipe", "inherit", "inherit"],
+      env: { ...process.env, GIT_LEGION_PARENT_HOOK: __dirname },
+    });
     if (result.error || result.status !== 0) fail("failure");
   }
 }
 if (!prepared || cleanup) process.exit(0);
-const ref = "refs/heads/" + config.branchName;
+if (rows.pop() !== "" || !rows.length) fail("conflict");
+if (nested) {
+  // A mixed transaction cannot use an independent ref to move HEAD or
+  // the guarded branch. Git supplies fully qualified ref names here.
+  for (const row of rows) {
+    const fields = row.split(" ");
+    if (fields.length !== 3 || !fields[2].startsWith("refs/") || fields[2] === ref)
+      fail("conflict");
+  }
+  process.exit(0);
+}
 const old = config.beforeHead.startsWith("unborn:") ? zero : config.beforeHead;
-const rows = input.toString("utf8").split("\n");
-if (rows.pop() !== "" || rows.length < 1 || rows.length > 2) fail("conflict");
+if (rows.length > 2) fail("conflict");
 const refs = new Set();
 let candidate;
 for (const row of rows) {

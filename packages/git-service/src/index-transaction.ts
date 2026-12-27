@@ -1,4 +1,4 @@
-import { COMMIT_HOOK_FAILURE, GUARDED_COMMIT_HOOK } from "./commit-hook.js";
+import { COMMIT_HOOK_FAILURE, guardedCommitHook } from "./commit-hook.js";
 import { DIRECT_REF_HOOK } from "./direct-ref-hook.js";
 import { GitServiceError } from "./errors.js";
 import { STAGED_SELECTION_ARGS } from "./staged-selection.js";
@@ -377,7 +377,7 @@ if (!input.indexTransaction) {
         fs.writeFileSync(path.join(hooks, "guard.json"), JSON.stringify({ originalHooks, cwd: input.cwd, index: commitIndex, commitTree, beforeHead, branchName, probe, savedIndex, selection${selection ? `,
           identity: args[1].slice("user.name=".length) + " <" + args[3].slice("user.email=".length) + ">",
           message: args[7], lockPath, lockDev: lockIdentity.dev, lockIno: lockIdentity.ino` : ""} }), { mode: 0o600 });
-        const wrapper = ${JSON.stringify(GUARDED_COMMIT_HOOK)};
+        const wrapper = ${JSON.stringify(guardedCommitHook(selection))};
         for (const name of ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "reference-transaction", "post-index-change"]) fs.writeFileSync(path.join(hooks, name), ${selection ? `name === "reference-transaction" ? ${JSON.stringify(DIRECT_REF_HOOK)} : ` : ""}wrapper, { mode: 0o700 });
         commitArgs = ["-c", "core.hooksPath=" + hooks, ...commitArgs];
       }
