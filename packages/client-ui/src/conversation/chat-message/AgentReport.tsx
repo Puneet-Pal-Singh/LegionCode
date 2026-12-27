@@ -28,35 +28,60 @@ const batch = z.array(z.object({
 
 // Decode only the two known delivery envelopes. Sender identity and links
 // always come from the authenticated thread, never from JSON in the body.
-function readableReport(text: string) {
+function readableReport(text: string): { body: string; combined?: boolean } {
   const split = text.indexOf("\n");
-  if (split < 0) return text;
+  if (split < 0) return { body: text };
   const question = text.startsWith("A project chat asks for information.");
   const report = text.startsWith("Report the Cloud workers’ actions,") || text.startsWith("Summarize the Cloud results.");
-  if (!question && !report) return text;
+  if (!question && !report) return { body: text };
   try {
     const body: unknown = JSON.parse(text.slice(split + 1));
-    if (question) return typeof body === "string" ? body : text;
+    if (question) return { body: typeof body === "string" ? body : text };
     const rows = batch.safeParse(body);
-    if (!rows.success) return text;
-    return rows.data.map(row => {
+    if (!rows.success) return { body: text };
+    const combined = rows.data.length > 1;
+    const message = rows.data.map((row, index) => {
       const answer = row.answer?.trim() || row.issue || row.phase;
-      return rows.data.length === 1 ? answer : "Worker " + row.worker + " · " + answer;
+      return combined ? "Cloud chat " + (index + 1) + " · " + answer : answer;
     }).join("\n\n");
+    return { body: message, combined };
   } catch {
-    return text;
+    return { body: text };
   }
 }
 
+// A batch is delivered under the first chat's receipt. Only link its sibling
+// when the saved dispatch records uniquely identify the same launch.
+function secondSource({ host, related, byId }: ReturnType<typeof useChatDirectory>, sender: string) {
+  const first = related.find(session => session.id === sender)?.dispatch;
+  if (!host || !first || first.worker !== 1 || first.source.kind !== host.source.kind ||
+      first.source.id !== host.source.id) return null;
+  const matches = related.filter(({ dispatch }) => dispatch?.worker === 2 &&
+    dispatch.source.kind === first.source.kind && dispatch.source.id === first.source.id &&
+    dispatch.turnId === first.turnId && dispatch.attemptId === first.attemptId &&
+    dispatch.proposalId === first.proposalId &&
+    dispatch.destination.repositoryId === first.destination.repositoryId &&
+    dispatch.destination.branch === first.destination.branch &&
+    dispatch.destination.revision === first.destination.revision &&
+    dispatch.destination.environmentId === first.destination.environmentId &&
+    dispatch.destination.snapshotId === first.destination.snapshotId &&
+    dispatch.destination.authority === first.destination.authority);
+  return matches.length === 1 && matches[0] ? byId(matches[0].id) : null;
+}
+
 export function AgentReport({ sender, text }: { sender: string; text: string }) {
-  const { byId, origin } = useChatDirectory();
-  const link = byId(sender);
+  const directory = useChatDirectory();
+  const { byId, origin } = directory;
+  const { body, combined } = useMemo(() => readableReport(text), [text]);
+  const second = combined ? secondSource(directory, sender) : null;
+  const link = combined && !second ? null : byId(sender);
   const localParent = sender === origin?.id && origin.dispatch?.source.kind === "local";
+  const attribution = combined ? "Sent by LegionCode from 2 Cloud chats"
+    : localParent ? "Sent by LegionCode from a local chat" : "Sent by LegionCode";
   const [expanded, setExpanded] = useState(false);
   const [overflow, setOverflow] = useState(false);
   const preview = useRef<HTMLParagraphElement>(null);
   const id = useId();
-  const body = useMemo(() => readableReport(text), [text]);
 
   useLayoutEffect(() => {
     const node = preview.current;
@@ -73,9 +98,12 @@ export function AgentReport({ sender, text }: { sender: string; text: string }) 
     <div className="flex max-w-full items-center justify-end gap-1.5 text-[length:var(--lc-text-meta)] text-[var(--lc-color-text-secondary)]">
       <LegionCodeMark className="size-4 shrink-0" />
       {link ? <>
-        <span className="shrink-0">Sent by LegionCode from</span>
-        <ChatLink chat={link} icon={null} />
-      </> : <span>{localParent ? "Sent by LegionCode from a local chat" : "Sent by LegionCode"}</span>}
+        <span>Sent by LegionCode from</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <ChatLink chat={link} icon={null} />
+          {second && <><span>and</span><ChatLink chat={second} icon={null} /></>}
+        </span>
+      </> : <span>{attribution}</span>}
     </div>
     <div className="max-w-full rounded-2xl bg-[var(--lc-color-surface-elevated)] px-4 py-2.5 text-left text-[length:var(--lc-text-body)] leading-relaxed text-[var(--lc-color-text-primary)]">
       <p id={id} ref={preview} dir="auto"
