@@ -74,7 +74,7 @@ export function observeDelegation(
   const { childTurnId, childTurnStarted } = data;
   const retired = previous?.retiredChildTurnIds ?? [];
   if (childTurnStarted) {
-    if (!childTurnId || data.status !== "working" || data.provider === "opencode" ||
+    if (!childTurnId || data.status !== "working" ||
         childTurnId === previous?.childTurnId || retired.includes(childTurnId)) return reports;
   } else if (previous) {
     // The first scoped observation can arrive before a start notification.

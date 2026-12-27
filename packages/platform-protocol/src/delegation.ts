@@ -47,7 +47,7 @@ export const ObservedDelegationSchema = z
       !childTurnStarted && !reportedReply && !inspection && !cloudPreview)) &&
     (cloudPreview === undefined || (provider === "native" && childTurnId && cloudTask && status === "working" &&
       !reportedReply && !inspection)) &&
-    (provider !== "opencode" || (childTurnId === undefined && childTurnStarted === undefined)) &&
+    (provider !== "opencode" || childTurnId === undefined || /^[a-f0-9]{64}$/u.test(childTurnId)) &&
     (!childTurnStarted || (childTurnId !== undefined && status === "working")),
   "Invalid child turn evidence");
 export type ObservedDelegation = z.infer<typeof ObservedDelegationSchema>;
