@@ -32,7 +32,7 @@ import type {
   TaskExecutionResult,
 } from "../ports/SandboxExecutionPort";
 import type { RuntimeEventPublisher } from "../services/runtime-events/InternalRuntimeEventClient";
-import type { JsonValue } from "@repo/shared-types";
+import { RuntimeEventIdempotencyKeySchema, type JsonValue } from "@repo/shared-types";
 import {
   snapshotExecutionDomain,
   sameExecutionDomain,
@@ -1303,6 +1303,14 @@ export async function handleExecuteTask(
       );
     }
 
+    // Both signed keys must fit before a plugin can have side effects.
+    if (original || runtimeEventPublisher) {
+      for (const eventType of ["runtime.task.started", "runtime.task.finished"] as const) {
+        const key = buildTaskEventIdempotencyKey({ eventType, session: auth.session, sessionId, request: validation.data });
+        if (!RuntimeEventIdempotencyKeySchema.safeParse(key).success)
+          return errorResponse("Invalid task event identity", "INVALID_REQUEST", 400);
+      }
+    }
     await publishTaskEvent(runtimeEventPublisher, {
       eventType: "runtime.task.started",
       session: auth.session,
