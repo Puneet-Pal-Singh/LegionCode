@@ -230,17 +230,16 @@ export function finishSubmissionAttempt(
   if (outcome.status === "accepted" && !attempt.stopRequested) {
     reviewCaptures.get(attempt.sessionId)?.observe(attempt, outcome.scope);
   }
+  const terminal = isTerminalOutcome(outcome);
+  if (terminal && outcome.status === "cancelled") {
+    reviewCaptures.get(attempt.sessionId)?.cancel(attempt);
+  }
   if (record.retireWhenInactive || (outcome.status === "inactive" && !record.scope && !record.wireBody)) {
     attempt.wireBody = null;
     deleteSubmissionRecord(record.key, record);
     return;
   }
-  const resolvedCancellation =
-    outcome.status === "cancelled" && outcome.admission !== "unconfirmed";
-  if (
-    outcome.status === "accepted" ||
-    resolvedCancellation
-  ) {
+  if (terminal) {
     record.wireBody = null;
     attempt.wireBody = null;
     record.attempt = null;
@@ -251,7 +250,7 @@ export function finishSubmissionAttempt(
   // A new composer or revision intent after a settled outcome gets a fresh ID.
   // Explicit queue IDs remain tombstoned so a keyed remount cannot submit them
   // twice. A known pre-dispatch cancellation can be explicitly submitted again.
-  if (outcome.status === "accepted" || resolvedCancellation) {
+  if (terminal) {
     retryByIntent.delete(retryKeyFor(attempt.sessionId, attempt.intentKey, attempt.intentFingerprint));
   }
   pruneSettledRecords();
@@ -389,6 +388,7 @@ function matchesReview(body: unknown, attempt: SubmissionAttempt, scope: Convers
 const reviewCaptures = new Map<string, {
   prepare?(attempt: SubmissionAttempt, body: unknown): Promise<void>;
   observe(attempt: SubmissionAttempt, scope: ConversationScope): void;
+  cancel(attempt: SubmissionAttempt): void;
 }>();
 
 export function prepareReviewedSubmission(attempt: SubmissionAttempt, body: unknown) {
@@ -400,10 +400,12 @@ export async function captureReviewedSubmission(
   prompt: string,
   submit: () => Promise<boolean | void>,
   persist?: (scope: ConversationScope) => Promise<void>,
+  onCancelled?: () => Promise<void>,
 ): Promise<ConversationScope | null> {
   if (reviewCaptures.has(sessionId) || submitting.has(sessionId)) return null;
   const observed: ConversationScope[] = [];
   let prepared: SubmissionAttempt | undefined;
+  let cancelled = false;
   reviewCaptures.set(sessionId, {
     prepare: persist && (async (attempt, body) => {
       const scope = attempt.scope;
@@ -413,6 +415,9 @@ export async function captureReviewedSubmission(
       prepared = attempt;
       await persist(scope);
     }),
+    cancel(attempt) {
+      if (prepared === attempt) cancelled = true;
+    },
     observe(attempt, scope) {
       if ((persist && prepared !== attempt) || !attempt.wireBody || !attempt.dispatched) return;
       try {
@@ -427,5 +432,7 @@ export async function captureReviewedSubmission(
     return sent !== false && observed.length === 1 ? observed[0] ?? null : null;
   } finally {
     reviewCaptures.delete(sessionId);
+    // A false submit result alone can also mean a lost acknowledgement.
+    if (cancelled) await onCancelled?.();
   }
 }

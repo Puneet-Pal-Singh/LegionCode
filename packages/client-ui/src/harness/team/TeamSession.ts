@@ -392,6 +392,7 @@ export class TeamSession {
     const generation = this.generation;
     const waiting: NonNullable<TeamState["waiting"]> = {};
     this.update({ waiting, notice: undefined });
+    let cleanupFailed = false;
     waiting.receipt = captureReviewedSubmission(this.owner.sessionId, request.prompt, submit, async turn => {
       if (waiting.cancelled) return;
       const saved = await saveReview(this.owner.client, scope, request, turn);
@@ -400,9 +401,25 @@ export class TeamSession {
         waiting.saved = saved;
         if (generation === this.generation) this.review = saved;
       }
+    }, async () => {
+      // A remounted session awaits this receipt before reading the journal.
+      waiting.cancelled = true;
+      if (waiting.saved) {
+        try {
+          await removeReview(waiting.saved);
+        } catch {
+          cleanupFailed = true;
+        }
+      }
     }).catch(() => null);
     const turn = await waiting.receipt;
     if (generation !== this.generation || this.snapshot().waiting !== waiting) return;
+    if (waiting.cancelled) {
+      this.review = undefined;
+      this.update({ waiting: undefined, notice: cleanupFailed
+        ? "Couldn’t clear the saved review. Refresh this chat and cancel reviews." : undefined });
+      return;
+    }
     const command = waiting.saved?.command;
     if (!turn || !command || turn.turnId !== command.sourceTurnId ||
         turn.runAttemptId !== command.sourceAttempt?.runAttemptId || turn.threadId !== command.sourceAttempt.threadId) {
