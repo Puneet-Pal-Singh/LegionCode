@@ -86,6 +86,8 @@ export class RuntimeToolGateway {
   private readonly checkouts = new Map<string, Awaited<ReturnType<NonNullable<RuntimeExecutionService["openWorker"]>>>>();
   private workersSealed = false;
 
+  get supportsWorkerCheckouts() { return Boolean(this.input.executor.openWorker); }
+
   async openWorker(id: string, signal: AbortSignal) {
     signal.throwIfAborted();
     if (this.dispatchSealed || this.workersSealed) throw new Error("Worker checkout dispatch closed");

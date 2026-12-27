@@ -128,6 +128,7 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
   });
   let reply;
   let fatal = false;
+  let openingCheckout = false;
   try {
     const observe = async (event: ObservedDelegation) => {
       try { await batch.observe(event); }
@@ -150,7 +151,11 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
         idempotencyKey: `runtime-kernel-native:child:${receipt}` },
     };
     const cloud = batch.cloud;
-    if (cloud) await cloud.workspace.open(child.delegationId, signal);
+    if (cloud) {
+      openingCheckout = true;
+      await cloud.workspace.open(child.delegationId, signal);
+      openingCheckout = false;
+    }
     const response = cloud
       ? await inspectIndependently(cloud, child, task, request, signal, observe, generate, async (assignment, id) => {
           cloud.countStep();
@@ -183,7 +188,9 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
     if (error instanceof LLMUnusableResponseError && error.usage) await batch.account(error.usage);
     if (parent.aborted || (status === "interrupted" && !controller.signal.aborted) ||
         error instanceof BudgetExceededError || error instanceof SessionBudgetExceededError) throw error;
-    return { ...handle, status };
+    return openingCheckout && status === "failed"
+      ? { ...handle, status, error: "Private worker checkout unavailable. No model request was sent." }
+      : { ...handle, status };
   } finally {
     unregister?.();
   }

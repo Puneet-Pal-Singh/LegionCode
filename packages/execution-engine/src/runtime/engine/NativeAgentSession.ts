@@ -61,8 +61,8 @@ export class NativeAgentSession {
     this.check();
     const task = batch.tasks[0]!;
     let worker = target ? this.lookup(target) : undefined;
-    if (target && (!worker || worker.closed || !worker.result || worker.unread))
-      return { error: "Wait for the current result before following up with an open agent." };
+    if (target && (!worker || worker.closed || worker.result?.status !== "completed" || worker.unread))
+      return { error: "Follow up only after collecting a successful result from an open agent." };
     if (!worker) {
       if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name, up to three agents per turn." };
       const identity = await identify(batch, task.name, 0);
@@ -76,10 +76,11 @@ export class NativeAgentSession {
     }
     if (!worker.budget.available) return { error: "Worker budget exhausted." };
     const current = worker;
-    current.controller = new AbortController();
     current.result = undefined;
     current.generation++;
-    const signal = batch.signal ? AbortSignal.any([batch.signal, this.shutdown.signal]) : this.shutdown.signal;
+    // The checkout shares this worker's controller across successful follow-ups.
+    // Normal session shutdown must drain finished leases without cancelling them.
+    const signal = batch.signal ?? new AbortController().signal;
     const cloud = { ...batch.cloud, budget: current.budget, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
     const job = runChild({ ...batch, cloud }, task, 0, signal, current);
     current.acceptsMessage = () => !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
@@ -90,14 +91,14 @@ export class NativeAgentSession {
       current.inbox.length = 0;
       current.unread = true;
     }, cause => {
-      if (!signal.aborted) this.failure ??= { cause };
+      if (!signal.aborted && !this.shutdown.signal.aborted) this.failure ??= { cause };
     }).finally(() => this.wake());
     return describe(current);
   }
 
   followup(target: string, message: string) {
     const worker = this.lookup(target);
-    return worker && !worker.closed && worker.result && !worker.unread
+    return worker && !worker.closed && worker.result?.status === "completed" && !worker.unread
       ? { name: worker.identity.title, task: message, evidence: "Use your previous work." } : undefined;
   }
 
@@ -133,6 +134,8 @@ export class NativeAgentSession {
     const worker = typeof target === "string" ? this.lookup(target) : undefined;
     if (!worker || worker.closed) return { error: "Unknown or closed agent." };
     if (call.toolName === "send_message" || call.toolName === "followup_task") {
+      if (worker.result && !worker.unread && worker.result.status !== "completed")
+        return { error: "This worker did not complete successfully. Start a new worker if capacity permits." };
       if (worker.result || !worker.acceptsMessage?.())
         return { error: "Read the result with wait_agent, then use followup_task." };
       if (worker.inbox.length >= 4) return { error: "Message queue full." };
@@ -141,7 +144,7 @@ export class NativeAgentSession {
     }
     if (call.toolName !== "close_agent" && call.toolName !== "interrupt_agent")
       return { error: "Unknown agent control." };
-    worker.controller.abort();
+    if (!worker.result) worker.controller.abort();
     await worker.job;
     this.check();
     if (call.toolName === "close_agent") {
@@ -173,6 +176,9 @@ export class NativeAgentSession {
 
   async stop() {
     this.shutdown.abort();
+    for (const worker of this.workers.values()) {
+      if (!worker.result) worker.controller.abort();
+    }
     this.wake();
     await Promise.all([...this.workers.values()].map(worker => worker.job));
     this.workers.clear();
