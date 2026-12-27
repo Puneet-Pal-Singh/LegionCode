@@ -12,7 +12,7 @@ import { isModelFileCollision, requiresFreeReview, suggestAssignments, suggestsT
 import { RequestedModels } from "../harness/team/RequestedModels.js";
 import { useTeamProfiles } from "../harness/team/TeamProfiles.js";
 import { TeamHost, type ReviewSource } from "../harness/team/TeamSession.js";
-import { TeamPlanner, type ChatBuilder, type ChatLead } from "../harness/team/TeamPlanner.js";
+import { TeamPlanner, type ChatBuilder, type ChatLead, type ReviewedBuilder } from "../harness/team/TeamPlanner.js";
 import { ChatContinuation, type ChatContinuationRoute } from "../harness/ChatContinuation.js";
 import { nativeChatBuilders } from "./nativeChatBuilders.js";
 import { ComposerSnapshot, useComposerSnapshot } from "../harness/composerHandoff.js";
@@ -104,6 +104,7 @@ export interface ChatInputBarProps extends ComposerSources {
   onSubmit: (
     attachments?: ChatSubmitAttachments,
     delivery?: ComposerDelivery,
+    builder?: ReviewedBuilder,
   ) => boolean | void | Promise<boolean | void>;
   onFollowUpSubmit?: (
     attachments: ChatSubmitAttachments | undefined,
@@ -946,7 +947,7 @@ function ChatInputBarView({
 
           {planning && team && <div className="max-h-[min(48dvh,460px)] overflow-y-auto">
             <TeamPlanner team={team} chatLead={teamLead} builders={teamBuilders} text={input} canSendChat={canSendMessage}
-              sendChat={async () => onSubmit()}
+              sendChat={async builder => onSubmit(undefined, undefined, builder)}
               close={() => {
                 showTeam(null);
                 decline(input);

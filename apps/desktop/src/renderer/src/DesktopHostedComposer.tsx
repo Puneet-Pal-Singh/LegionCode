@@ -13,6 +13,7 @@ import {
   useComposerPreferences,
   type ChatImageAttachmentDraftBinding,
   type ChatSubmitAttachments,
+  type ReviewedBuilder,
   type HostedNativeDraft, type SetupLaunch,
 } from "@legioncode/client-ui";
 import { PRODUCT_MODES, RunModeSchema, resolveImageInputSupport, type BYOKResolution, type ProductMode, type ReasoningEffort, type RunMode } from "@repo/shared-types";
@@ -129,9 +130,10 @@ export function DesktopHostedComposer({
   const pair = canStartPair ? handoff.pair : undefined;
   const pairBlocked = Boolean(blocked || locked || draft.input || imageDraft.attachments.length ||
     imageDraft.isReading || browserDraft?.entries.length || draft.setupLaunch);
-  const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer", launch?: typeof pair, continuation?: { text: string; admissionId?: string }): Promise<boolean> => {
+  const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer", launch?: typeof pair,
+    continuation?: { text: string; admissionId?: string }, builder?: ReviewedBuilder): Promise<boolean> => {
     const annotations = browserDraft?.entries ?? [];
-    if (continuation && (locked || launch || delivery || attachments || annotations.length || imageDraft.attachments.length ||
+    if ((continuation || builder) && (locked || launch || delivery || attachments || annotations.length || imageDraft.attachments.length ||
         imageDraft.isReading || (!lead.selected && !selection))) return false;
     if (launch && (pairBlocked || delivery || attachments)) return false;
     if (blocked || submitting.current || (attachments?.imageAttachments.length && !acceptsImages) || (!launch && !draft.input.trim() && !attachments?.imageAttachments.length && !annotations.length) ||
@@ -157,12 +159,12 @@ export function DesktopHostedComposer({
       const selection = agent ? null : Object.freeze({ ...await controls.resolveForSubmission(captured.reasoningEffort && captured.reasoningBinding
         ? { key: captured.reasoningBinding, effort: captured.reasoningEffort } : undefined) });
       if (capturedLifetime !== lifetime.current || submitting.current !== token) return false;
-      if (continuation && (agent ? !lead.selected || continuation.admissionId !== undefined
+      if ((continuation || builder) && (agent ? !lead.selected || builder || continuation?.admissionId !== undefined
           : lead.selected || !selection || !expected)) {
         throw new Error("The reviewed agent changed.");
       }
-      const handoff = continuation && selection && expected
-        ? approvedNativeHandoff(continuation.admissionId, { ...expected, admissionId: admissionId ?? undefined }, selection)
+      const handoff = (continuation || builder) && selection && expected
+        ? approvedNativeHandoff(builder ?? continuation?.admissionId, { ...expected, admissionId: admissionId ?? undefined }, selection)
         : undefined;
       resolved = true;
       const outgoing = captureHostedNativeDraft({
@@ -246,7 +248,7 @@ export function DesktopHostedComposer({
       } : undefined}
       teamBuilders={teamBuilders}
       teamLead={lead.selected ? {
-        source: lead.selected.harness, modelId: lead.selected.modelId, accountId: lead.selected.connectionId,
+        hostedAgent: true, source: lead.selected.harness, modelId: lead.selected.modelId, accountId: lead.selected.connectionId,
       } : selection ? {
         source: selection.providerId, modelId: selection.modelId, accountId: selection.credentialId,
         admissionId: admissionId ?? undefined,
@@ -342,7 +344,7 @@ export function DesktopHostedComposer({
           }
         });
       } : undefined}
-      onSubmit={(attachments) => submit(attachments)}
+      onSubmit={(attachments, _, builder) => submit(attachments, undefined, undefined, undefined, builder)}
       onFollowUpSubmit={!lead.selected && !lead.blocked && onFollowUpSubmit ? (attachments, delivery) => submit(attachments, delivery) : undefined}
     />
   </>;

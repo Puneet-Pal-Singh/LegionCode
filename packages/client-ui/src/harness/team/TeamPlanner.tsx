@@ -19,6 +19,7 @@ export interface ChatLead {
   modelId: string;
   accountId: string;
   admissionId?: string;
+  hostedAgent?: true;
 }
 
 export interface ChatBuilder extends ChatLead {
@@ -28,13 +29,15 @@ export interface ChatBuilder extends ChatLead {
   select: () => Promise<void>;
 }
 
+export type ReviewedBuilder = { providerId: string; modelId: string; credentialId: string; admissionId: string };
+
 interface Props {
   builders?: readonly ChatBuilder[];
   chatLead?: ChatLead;
   team: TeamSession;
   text: string;
   canSendChat: boolean;
-  sendChat: () => Promise<boolean | void>;
+  sendChat: (builder?: ReviewedBuilder) => Promise<boolean | void>;
   close: () => void;
   accepted: () => void;
 }
@@ -127,6 +130,10 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const context = preview.prepared.context.trim();
   const share = JSON.stringify([prompt, context, chatLead, targets, synthesis && routeKey(synthesis)]);
   const approved = permission === share;
+  const builder = chatLead?.admissionId && !chatLead.hostedAgent ? {
+    providerId: chatLead.source, modelId: chatLead.modelId, credentialId: chatLead.accountId, admissionId: chatLead.admissionId,
+  } : undefined;
+  const builderReady = chatLead?.hostedAgent || !!builder;
   const sensitive = containsCredential(prompt, context);
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
   const unresolved = suggestion.unresolved.filter(token =>
@@ -135,7 +142,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const selection = JSON.stringify([text, chatLead, reviewers.map(routeKey), proposal ? routeKey(proposal) : lead]);
   const needsChoice = confirmedSelection !== selection && (suggestion.overflow || unresolved.length > 0 || !!differentBuilder);
   const valid = !changing && !sensitive && !suggestion.freeReview && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
-    (lead !== "chat" || (canSendChat && chatLead && approved));
+    (lead !== "chat" || (canSendChat && builderReady && approved));
   const filtered = options.filter(option =>
     [option.account, option.label, option.modelId].some(label => label.toLowerCase().includes(search.trim().toLowerCase())));
 
@@ -169,7 +176,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     try {
       if (lead === "chat") {
         close();
-        await team.afterChat(request, sendChat);
+        await team.afterChat(request, () => sendChat(builder));
       } else if (await team.command(request)) {
         accepted();
       }
@@ -294,7 +301,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     </p>}
     <HandoffPreview {...preview} disabled={sending} />
     {lead === "chat" ? <>
-      {!canSendChat || !chatLead || changing ? <p className="text-amber-300">Choose an available chat model before sending.</p> : <>
+      {!canSendChat || !chatLead || !builderReady || changing ? <p className="text-amber-300">Choose a verified model and account before sending.</p> : <>
         <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
           <span>Run {chatLead.modelId} once and share the completed reply or saved patch and selected history with these cloud reviewers{synthesis ? " and the final answer model" : ""}.</span></label>
         <p className="text-zinc-400">Once the team appears in chat, reviews can continue in the cloud while you’re away.</p>
