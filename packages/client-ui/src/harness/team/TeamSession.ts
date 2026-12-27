@@ -13,7 +13,14 @@ export type WriterJob = {
   prompt: string;
   target: HarnessTeamTarget | { harness: "native"; providerId: string; credentialId: string; admissionId: string; modelId: string; label: string };
 };
-export type WriterTask = { key: string; prompt: string };
+type Assignment = WriterJob & { childSessionId: string; branch?: string; environmentId: string };
+export function matchingAssignment(task: WriterTask) {
+  const saved = task.assignment;
+  return saved && saved.key === task.key && saved.job.prompt === task.prompt.trim() ? saved.job : undefined;
+}
+export type WriterTask = { key: string; prompt: string; assignment?: { key: string; job: Assignment } };
+type WriterDraft = { tasks: WriterTask[]; unconfirmed: boolean };
+type Batch = Promise<{ failures: string[]; tasks: WriterTask[] }>;
 
 export type TeamRequest = Extract<HarnessTeamCommand, { type: "start" }>;
 export type TeamOwner = { client: AppServerClient; workspaceId: HarnessStatusRequest["workspaceId"]; sessionId: string };
@@ -29,16 +36,16 @@ interface TeamState {
   pending: number;
   launching?: boolean;
   writersStale?: boolean;
-  writerDraft?: { tasks: WriterTask[]; unconfirmed: boolean };
+  writerDraft?: WriterDraft;
   notice?: string;
   waiting?: { request: TeamRequest };
   uncertain?: Exclude<HarnessTeamCommand, { type: "stop" }>;
 }
 
 const initial: TeamState = { runs: [], status: "loading", pending: 0 };
-// Opening a child disconnects its parent. Only retain unconfirmed assignments
-// in memory for the same authenticated client, workspace and session.
-const interrupted = new WeakMap<AppServerClient, Map<string, WriterTask[]>>();
+// Navigation can disconnect the parent while a child is awaiting its receipt.
+type Saved = { draft: WriterDraft; batch?: Batch };
+const drafts = new WeakMap<AppServerClient, Map<string, Saved>>();
 
 /** Session-scoped projection of server receipts. No generated text or credentials
  * are copied to browser storage. A transport loss only schedules reads. */
@@ -50,6 +57,7 @@ export class TeamSession {
   private readVersion = 0;
   private failedReads = 0;
   private readController?: AbortController;
+  private batch?: Batch;
   private writerController?: AbortController;
   private readonly sending = new Set<string>();
   private readonly composers = new Set<() => ComposerHandoff | undefined>();
@@ -80,10 +88,11 @@ export class TeamSession {
     const generation = ++this.generation;
     const { client, workspaceId, sessionId } = this.owner;
     const key = JSON.stringify([workspaceId, sessionId]);
-    const saved = interrupted.get(client)?.get(key);
+    const saved = drafts.get(client)?.get(key);
     if (saved) {
-      interrupted.get(client)?.delete(key);
-      this.update({ writerDraft: { tasks: saved, unconfirmed: true } });
+      drafts.get(client)?.delete(key);
+      this.update({ writerDraft: saved.draft, launching: !!saved.batch });
+      if (saved.batch) void this.settleWriters(saved.batch);
     }
     void this.refresh();
     window.addEventListener("focus", this.refresh);
@@ -96,13 +105,13 @@ export class TeamSession {
       clearTimeout(this.timer);
       this.readController?.abort();
       this.sending.clear();
-      const { writerDraft, launching } = this.state;
-      if (writerDraft && (launching || writerDraft.unconfirmed)) {
-        const drafts = interrupted.get(client) ?? new Map<string, WriterTask[]>();
-        drafts.set(key, writerDraft.tasks);
-        if (drafts.size > 16) drafts.delete(drafts.keys().next().value!);
-        interrupted.set(client, drafts);
+      const { writerDraft } = this.state;
+      if (writerDraft) {
+        const saved = drafts.get(client) ?? new Map<string, Saved>();
+        saved.set(key, { draft: writerDraft, batch: this.batch });
+        drafts.set(client, saved);
       }
+      this.batch = undefined;
       this.writerController?.abort();
       this.failedReads = 0;
       this.state = initial;
@@ -147,28 +156,48 @@ export class TeamSession {
     if (!this.state.launching) this.update({ writerDraft: { tasks, unconfirmed: false } });
   }
 
-  async launch(jobs: WriterJob[], refresh: () => Promise<void>) {
-    const { scope, status, launching } = this.state;
-    const draft = this.state.writerDraft;
-    if (!scope || !draft || draft.unconfirmed || launching || status !== "ready" ||
+  async launch(jobs: WriterJob[], refresh: () => Promise<void>, branch?: string) {
+    const { scope, status, launching, writerDraft: draft } = this.state;
+    if (!scope || !draft || launching || status !== "ready" ||
         !jobs.length || jobs.length > 4 || jobs.length !== draft.tasks.length) return;
     const generation = this.generation;
     const controller = this.writerController = new AbortController();
-    this.update({ launching: true, notice: undefined });
-    const results = await Promise.allSettled(jobs.map(async job => launchHostedWriter(this.owner.client, {
-      ...job, childSessionId: crypto.randomUUID(), parentSessionId: this.owner.sessionId,
-      workspaceId: this.owner.workspaceId, environmentId: scope.environmentId,
-    }, controller.signal)));
+    const tasks = jobs.map((job, index) => {
+      const task = draft.tasks[index]!;
+      const assignment = matchingAssignment(task) ?? {
+        ...job, childSessionId: crypto.randomUUID(), environmentId: scope.environmentId, branch,
+      };
+      return { ...task, assignment: { key: task.key, job: assignment } };
+    });
+    if (tasks.some(({ assignment: { job: assignment }, prompt }, i) => assignment.environmentId !== scope.environmentId ||
+        assignment.prompt !== prompt.trim() || JSON.stringify(assignment.target) !== JSON.stringify(jobs[i]!.target))) {
+      this.update({ notice: "The writer assignment changed. Review the remaining tasks." });
+      return;
+    }
+    const batch = Promise.allSettled(tasks.map(({ assignment }) => launchHostedWriter(this.owner.client, {
+      ...assignment.job, parentSessionId: this.owner.sessionId, workspaceId: this.owner.workspaceId,
+    }, controller.signal))).then(results => ({
+      failures: results.flatMap((result, index) => result.status === "rejected"
+        ? ["Task " + (index + 1) + " · " + (result.reason instanceof HostedWriterError
+          ? result.reason.message : "Check child chats before starting again.")] : []),
+      tasks: tasks.filter((_, i) => results[i]?.status === "rejected"),
+    }));
+    this.batch = batch;
+    this.update({ launching: true, writerDraft: { tasks, unconfirmed: true }, notice: undefined });
+    const failures = await this.settleWriters(batch);
     if (generation !== this.generation) return;
-    let stale = false;
-    try { await refresh(); } catch { stale = true; }
-    if (generation !== this.generation) return;
-    const failures = results.flatMap((result, index) => result.status === "rejected"
-      ? ["Task " + (index + 1) + " · " + (result.reason instanceof HostedWriterError
-        ? result.reason.message : "Check child chats before starting again.")] : []);
-    const retained = draft.tasks.filter((_, i) => results[i]?.status === "rejected");
-    this.update({ launching: false, writersStale: stale,
-      writerDraft: failures.length ? { tasks: retained, unconfirmed: true } : undefined,
+    void this.refreshWriters(refresh);
+    return failures;
+  }
+
+  private async settleWriters(batch: Batch) {
+    this.batch = batch;
+    const generation = this.generation;
+    const { tasks, failures } = await batch;
+    if (generation !== this.generation || this.batch !== batch) return;
+    this.batch = undefined;
+    this.update({ launching: false,
+      writerDraft: tasks.length ? { tasks, unconfirmed: true } : undefined,
       notice: failures.length ? failures.join(" ") : undefined });
     return failures;
   }
