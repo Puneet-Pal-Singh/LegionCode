@@ -468,6 +468,14 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       storage.kv.delete("checkout:executing");
       delete operation.scratch;
     }
+    // Exit and scratch cleanup prove quiescence, not the resulting tree.
+    // Fence the destination in the same write turn as the failed receipt.
+    if (operation.restoreState === "started" && !success) {
+      const owner = this.original;
+      if (!owner || owner.phase !== "ready" || owner.leaseId !== leaseId || owner.generation !== generation)
+        throw new Error("Original restoration binding changed");
+      this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "quarantined" });
+    }
     this.ctx.storage.kv.put("checkout:operation", { ...operation,
       outcome: success ? "success" : "failure" } satisfies OriginalOperation);
     await this.ctx.storage.sync();
@@ -478,13 +486,19 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   async reconcileOriginal(leaseId: string, generation: string, taskId: string, sequence: number) {
     const owner = this.original;
     const { storage } = this.ctx;
-    if (!owner || owner.leaseId !== leaseId || owner.phase !== "ready" ||
+    if (!owner || owner.leaseId !== leaseId || (owner.phase !== "ready" && owner.phase !== "quarantined") ||
         owner.generation !== generation || this.reservation?.generation !== generation)
       throw new Error("Original reservation unavailable");
     const operation = storage.kv.get<OriginalOperation>("checkout:operation");
     const pending = storage.kv.get<{ taskId: string; sequence: number }>("checkout:executing");
     if (pending && (pending.taskId !== taskId || pending.sequence !== sequence))
       throw new Error("Original command mismatch");
+    if (owner.phase === "quarantined") {
+      if (!pending && operation?.sequence === sequence && operation.taskId === taskId &&
+          operation.restoreState === "started" && operation.outcome === "failure")
+        return "quarantined" as const;
+      throw new Error("Original reservation unavailable");
+    }
     if (!pending && operation?.sequence === sequence && operation.taskId === taskId &&
         operation.outcome && this.container.running) return operation.outcome;
     if (operation && (operation.sequence > sequence ||

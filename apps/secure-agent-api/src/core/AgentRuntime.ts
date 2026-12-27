@@ -1166,6 +1166,12 @@ export class AgentRuntime extends DurableObject<Env> {
     if (outcome !== "success" && outcome !== "failure") {
       await this.markSandboxCleanupInProgress([[key, row]]);
       await this.scheduleExecutionSessionAlarm();
+      // A sealed post-apply failure can settle even though its checkout can
+      // never be returned to a borrower. Preserve any earlier terminal event.
+      if (outcome === "quarantined") {
+        await this.#resolveExecution(row, "failure");
+        return null;
+      }
       throw new Error("Original operation quarantined");
     }
     if (owner.setup === "cloning" || owner.setup === "branching") {
@@ -1203,6 +1209,7 @@ export class AgentRuntime extends DurableObject<Env> {
       if (!stored || !this.matchesLease(stored.lease, lease) || lease.owner !== sessionId ||
           this.originalProducers.has(key)) return null;
       const row = await this.reconcileOriginal(stored);
+      if (!row) return null;
       const owner = row.originalCheckout;
       if (owner?.state !== "ready" || !owner.reservationId || !input.borrowedLease ||
           !/^[A-Za-z0-9_.:-]{1,256}$/.test(taskId) || input.params.runId !== row.runId) return null;
@@ -1459,6 +1466,7 @@ export class AgentRuntime extends DurableObject<Env> {
           !sameWorkspaceScope(row.workspaceScope, { ...request.workspaceScope, root: row.workspaceScope.root }))
         throw new Error("Original binding changed");
       const settled = await this.reconcileOriginal(row);
+      if (!settled) throw new Error("Original checkout quarantined");
       return { row: settled, owner: settled.originalCheckout!, box: this.originalBox(settled) };
     };
     // Consume before the first RPC. A lost reply can only be reconciled by
