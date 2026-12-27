@@ -95,7 +95,7 @@ export function SettingsDialog({
         provider={provider}
         isProviderVisible={isProviderVisible}
         agentConnections={harnessScope ? <div ref={mountHarnessSettings} /> :
-          <p role="status" className="lc-settings-note">Open a connected cloud project to manage its coding agents.</p>}
+          <p role="status" className="lc-settings-note">Open a connected Cloud project to manage its coding agents.</p>}
         composerSettings={<ComposerSettingsSection />}
         archivedContent={
           <ArchivedChatsSettings
