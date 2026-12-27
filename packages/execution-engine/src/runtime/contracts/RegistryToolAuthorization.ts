@@ -64,6 +64,7 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     private readonly grants?: ApprovalGrantReader,
     private readonly authenticatedOwnerUserId?: string,
     private readonly availableToolIds: ReadonlySet<string> = new Set(),
+    private readonly reviewedGit?: import("@repo/shared-types").ReviewedGitPort,
   ) {}
 
   async authorize(
@@ -118,7 +119,8 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
     if (decision.effect === "deny") {
       return reject("tool_policy_denied", decision.reason);
     }
-    if (internalApproval && decision.effect !== "ask") {
+    const commit = resolved.definition.id === "git_commit";
+    if ((internalApproval || commit) && decision.effect !== "ask") {
       return reject("tool_policy_denied", `${resolved.definition.title} requires explicit approval.`);
     }
     if (decision.effect === "allow") {
@@ -135,6 +137,27 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       resolved.toolCall.input,
     );
     const toolId = resolved.definition.id;
+    if (commit) {
+      if (!this.reviewedGit || !this.availableToolIds.has(toolId) ||
+          input.run.mode !== "auto_edit" || input.run.executionCapability !== "repository" ||
+          !hasAuthenticatedGrantIdentity(input.run, this.authenticatedOwnerUserId))
+        return reject("tool_policy_denied", "Commit review requires an authenticated repository turn.");
+      const ask = mapAskDecision(decision, resolved, input, matcherKey);
+      if (ask.status !== "approval_required") return ask;
+      try {
+        const review = await this.reviewedGit.prepare(resolved.toolCall.toolCallId,
+          ask.request.approvalId, resolved.toolCall.input);
+        if (review.workspaceId !== input.run.workspaceId || review.toolCallId !== resolved.toolCall.toolCallId ||
+            review.approvalId !== ask.request.approvalId || review.expiresAt <= Date.now() ||
+            revision !== (this.policies.revision?.() ?? 0)) throw new Error("Review changed");
+        return { ...ask, request: { ...ask.request,
+          question: "Commit these exact staged changes once? Review the full before and after text, modes and author.",
+          metadata: { ...ask.request.metadata, commitReview: JsonRecordSchema.parse(review) },
+        } };
+      } catch {
+        return reject("tool_policy_denied", "Cannot prepare an exact review. Check the original checkout, identity and fully staged text files.");
+      }
+    }
     const grants = !singleUse && this.grants?.supportsTool?.(toolId) !== false &&
       input.run.mode === "auto_edit" && input.run.executionCapability === "repository" &&
       hasAuthenticatedGrantIdentity(input.run, this.authenticatedOwnerUserId)

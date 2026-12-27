@@ -460,6 +460,7 @@ export class RuntimeKernelNativeRunner {
           ? toProtocolId("usr", this.options.userId)
           : undefined,
         availableToolIds,
+        this.dependencies.reviewedGit,
       ),
       approvals: new NativeApprovalWaitPort({
         env: this.options.env,
@@ -954,6 +955,7 @@ export class RuntimeKernelNativeRunner {
     return new KernelToolWorker({
       runEventRecorder: this.runEventRecorder, tracker: provider, isRunCancelled: this.isRunCancelled.bind(this),
       toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
+        reviewedGit: this.dependencies.reviewedGit,
         pullRequests: buildTools ? this.dependencies.pullRequests : undefined,
         webSearch: buildTools ? searchWithExa : undefined, buildTools,
         scope: new RuntimeWorkspaceScope({ runId: manifest.runId, threadId: turn.threadId, turnId: turn.id,
@@ -1106,7 +1108,7 @@ class KernelToolWorker implements WorkerProtocolPort {
           taskId: input.toolCall.toolCallId,
           toolName,
           approval: input.approval,
-          toolInput: isPullRequestTool(toolName) || toolName === webSearchDefinition.id || toolName === discoveryDefinition.id ? input.toolCall.input : {
+          toolInput: toolName === "git_commit" || isPullRequestTool(toolName) || toolName === webSearchDefinition.id || toolName === discoveryDefinition.id ? input.toolCall.input : {
             description: `Execute ${toolName}`,
             ...input.toolCall.input,
           },

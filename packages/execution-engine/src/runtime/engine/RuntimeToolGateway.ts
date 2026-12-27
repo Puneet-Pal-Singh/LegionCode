@@ -85,6 +85,7 @@ export class RuntimeToolGateway {
   constructor(
     private readonly input: {
       readonly executor: RuntimeExecutionService;
+      readonly reviewedGit?: ReviewedGitPort;
       readonly buildTools?: HostedBuildTools;
       readonly pullRequests?: PullRequestPort;
       readonly webSearch?: WebSearchPort;
@@ -163,6 +164,22 @@ export class RuntimeToolGateway {
       if (this.dispatchSealed) throw new Error("Native tool dispatch is closed");
       const result = await definition.execute(toolInput, {
         execute: async (plugin, action, payload) => {
+          if (action === "git_commit") {
+            const { approval } = input;
+            const review = CommitReviewSchema.safeParse(approval?.requestMetadata.commitReview);
+            if (!this.input.reviewedGit || !approval?.decidedBy || !review.success ||
+                review.data.toolCallId !== input.taskId || review.data.expiresAt <= Date.now() ||
+                approval.reason !== await acknowledgeCommitReview(review.data) ||
+                !await this.claimIntegration(payload, input))
+              throw new Error("A live, single-use approval of the exact staged commit is required.");
+            try {
+              const receipt = await this.input.reviewedGit.publish(review.data, payload, approval.decidedBy,
+                approval.reason, input.signal);
+              return { output: "Committed " + receipt.commitSha, metadata: { success: true, ...receipt } };
+            } catch {
+              throw new Error("Commit unconfirmed. Inspect HEAD and staging before a new review. Do not retry automatically.");
+            }
+          }
           if (plugin === "internal" && action === discoveryDefinition.route.action) {
             input.signal?.throwIfAborted();
             if (!this.input.buildTools) throw new Error("Tool discovery unavailable.");
@@ -256,7 +273,7 @@ export class RuntimeToolGateway {
     const { approval, toolName, taskId } = input;
     const metadata = approval?.requestMetadata;
     if (
-      manifest.networkPolicy.mode === "deny" ||
+      (toolName !== "git_commit" && manifest.networkPolicy.mode === "deny") ||
       manifest.approvalPolicy.mode !== "ask" ||
       approval?.decision !== "approved" ||
       approval.timedOut ||
@@ -347,3 +364,4 @@ function readRuntimeFailure(
   const parsed = ProtocolErrorSchema.safeParse(metadata.runtimeFailure);
   return parsed.success ? parsed.data : null;
 }
+import { CommitReviewSchema, acknowledgeCommitReview, type ReviewedGitPort } from "@repo/shared-types";
