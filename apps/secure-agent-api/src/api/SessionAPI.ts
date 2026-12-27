@@ -116,7 +116,8 @@ interface RuntimeSessionStore {
   deleteExecutionSession: (
     sessionId: string,
     expectedLease: SandboxExecutionLease,
-  ) => Promise<void>;
+    requireRetirement?: boolean,
+  ) => Promise<void | true>;
 }
 
 function generateSessionId(): string {
@@ -1403,7 +1404,13 @@ export async function handleDeleteSession(
       );
     }
 
-    await sessionStore.deleteExecutionSession(sessionId, auth.session.lease);
+    const confirm = request.headers.get("X-Confirm-Native-Retirement") === "1";
+    const retired = await sessionStore.deleteExecutionSession(sessionId, auth.session.lease, confirm);
+    if (confirm) {
+      if (retired !== true) throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
+      const { leaseId, sandboxId, generation, executionDomainDigest } = auth.session.lease;
+      return jsonResponse({ sessionId, leaseId, sandboxId, generation, executionDomainDigest, retired: true }, 200);
+    }
     console.log(
       `[api/delete-session] Session deleted: ${sessionId.substring(0, 8)}...`,
     );
