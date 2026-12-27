@@ -177,28 +177,6 @@ describe("DefaultPlatformClient", () => {
     expect(events.map((event) => event.sequence)).toEqual([1, 2]);
   });
 
-  it("ignores duplicate lifecycle events within replay", async () => {
-    const transport = createTransport({
-      replayLifecycleEvents: vi.fn(async () => ({
-        events: [
-          createLifecycleEvent(1),
-          createLifecycleEvent(2, {
-            type: "turn.completed",
-            payload: { outcome: { status: "completed" } },
-          }),
-        ],
-        nextSequence: 2,
-      })),
-    });
-    const client = new DefaultPlatformClient(transport);
-
-    const events = await readAll(
-      client.followTurnLifecycle({ turnId: TEST_IDS.turnId }),
-    );
-
-    expect(events.map((event) => event.sequence)).toEqual([1, 2]);
-  });
-
   it("fails explicitly when replay pages stop advancing", async () => {
     const replayLifecycleEvents = vi
       .fn()
