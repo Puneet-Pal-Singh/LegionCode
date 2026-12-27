@@ -62,8 +62,9 @@ export function applyFileMention(
   mention: FileMentionMatch,
   filePath: string,
   insertedPath = filePath,
+  forceQuote = false,
 ): { nextValue: string; nextCaret: number } {
-  const insertedMention = `@${formatMentionPath(insertedPath)} `;
+  const insertedMention = `@${formatMentionPath(insertedPath, forceQuote)} `;
   const nextValue =
     input.slice(0, mention.start) + insertedMention + input.slice(mention.end);
 
@@ -220,8 +221,8 @@ export function getPreferredMentionPath(
   return matched ? name : filePath;
 }
 
-function formatMentionPath(filePath: string): string {
-  if (!requiresQuotedMention(filePath)) {
+function formatMentionPath(filePath: string, forceQuote = false): string {
+  if (!forceQuote && !requiresQuotedMention(filePath)) {
     return filePath;
   }
 

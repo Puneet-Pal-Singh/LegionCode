@@ -1,6 +1,8 @@
 import { useId, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
 import { formatModelDisplayName } from "../../provider/modelDisplayName.js";
+import { maskExamples } from "./assignments.js";
+import { EditingMentions, type DraftModel } from "./EditingMentions.js";
 import type { TeamProfile } from "./teamProfileStore.js";
 
 const brands = {
@@ -22,16 +24,6 @@ function identify(token: string, profiles: readonly TeamProfile[]): TeamProfile 
   if (harness === "codex" || harness === "claude" || harness === "opencode" || harness === "antigravity") {
     return { name: formatModelDisplayName({ id: name, name }), modelId: name, harness };
   }
-}
-
-// Mirror the exclusions in assignments.instruction while retaining UTF-16 caret offsets.
-function maskExamples(input: string) {
-  const blank = (value: string) => " ".repeat(value.length);
-  return input
-    .replace(/^ *~~~[\s\S]*?(?:^ *~~~.*$|(?![\s\S]))/gmu, blank)
-    .replace(/^[ \t]*Quoted reply from [^\r\n]* for review only[ \t]*$/gimu, blank)
-    .replace(/^(?:[ \t]*>| {0,3}\t| {4}).*$/gmu, blank)
-    .replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60{2}[^\n]*?\x60{2}|\x60[^\x60]*(?:\x60|$)|"[^"]*(?:"|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|(?:^|[\s,(])'[^']*(?:'|$)/gu, blank);
 }
 
 function MentionChip({ profile }: { profile: TeamProfile }) {
@@ -65,11 +57,13 @@ interface MentionDraftProps {
   profiles: readonly TeamProfile[];
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   enabled: boolean;
+  editing?: boolean;
   children: ReactNode;
 }
 
-export function MentionDraft({ input, profiles, textareaRef, enabled, children }: MentionDraftProps) {
+export function MentionDraft({ input, profiles, textareaRef, enabled, editing, children }: MentionDraftProps) {
   const parts: ReactNode[] = [];
+  const mentions: DraftModel[] = [];
   let start = 0;
   function appendText(end: number) {
     if (end > start) parts.push(<span key={"text" + start} data-offset={start}>{input.slice(start, end)}</span>);
@@ -80,9 +74,15 @@ export function MentionDraft({ input, profiles, textareaRef, enabled, children }
       const token = match[0].slice(1).replace(/[.;]$/u, "");
       const profile = identify(token, profiles);
       if (!profile) continue;
+      const end = match.index + 1 + token.length - Number(token.endsWith(":"));
+      if (editing) {
+        mentions.push({ start: match.index, end, profile });
+        if (mentions.length === 64) break;
+        continue;
+      }
       appendText(match.index);
       parts.push(<MentionChip key={match.index} profile={profile} />);
-      start = match.index + 1 + token.length - Number(token.endsWith(":"));
+      start = end;
     }
   }
   const preview = parts.length > 0;
@@ -100,11 +100,12 @@ export function MentionDraft({ input, profiles, textareaRef, enabled, children }
     field.setSelectionRange(position, position);
   }
 
-  return <div className={preview ? "relative [&>textarea]:absolute [&>textarea]:top-0 [&>textarea]:pointer-events-none [&>textarea]:opacity-0" : undefined}>
+  return <div className={preview ? "relative [&>textarea]:absolute [&>textarea]:top-0 [&>textarea]:pointer-events-none [&>textarea]:opacity-0" : editing ? "relative" : undefined}>
     {preview && <div onClick={edit}
       className="max-h-[200px] cursor-text overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] px-[0.2rem] py-[0.15rem] text-[length:var(--lc-text-body)] leading-relaxed text-white [.lc-composer-welcome-surface_&]:min-h-[3.5rem]">
       {parts}
     </div>}
     {children}
+    {mentions.length > 0 && <EditingMentions field={textareaRef} input={input} mentions={mentions} />}
   </div>;
 }

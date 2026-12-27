@@ -16,14 +16,20 @@ export function captureTarget({ harness, instanceId, connectionId, modelId, labe
 }
 
 // Suggestions never authorize a call. Keep pasted examples and quoted replies inert.
-function instruction(text: string) {
+export function maskExamples(text: string) {
+  const blank = (value: string) => " ".repeat(value.length);
   return text.slice(0, 31_000)
-    .replace(/^ *~~~[\s\S]*?(?:^ *~~~.*$|(?![\s\S]))/gmu, " ")
+    .replace(/^ *~~~[\s\S]*?(?:^ *~~~.*$|(?![\s\S]))/gmu, blank)
     // The SDK prepends an unquoted attribution line to copied results.
     // It can include a real nickname, but is never a routing instruction.
-    .replace(/^[ \t]*Quoted reply from [^\r\n]* for review only[ \t]*$/gimu, " ")
-    .replace(/^(?:[ \t]*>| {0,3}\t| {4}).*$/gmu, " ")
-    .replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60{2}[^\n]*?\x60{2}|\x60[^\x60]*(?:\x60|$)|"[^"]*(?:"|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|(?:^|[\s,(])'[^']*(?:'|$)/gu, " ")
+    .replace(/^[ \t]*Quoted reply from [^\r\n]* for review only[ \t]*$/gimu, blank)
+    .replace(/^(?:[ \t]*>| {0,3}\t| {4}).*$/gmu, blank)
+    .replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60{2}[^\n]*?\x60{2}|\x60[^\x60]*(?:\x60|$)|@?"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|(?:^|[\s,(])'[^']*(?:'|$)/gu, blank);
+}
+
+function instruction(text: string) {
+  return maskExamples(text)
+    .replace(/[ \t]+/gu, " ")
     .toLowerCase()
     // Discard emails, paths and malformed mentions as a whole. A qualified
     // model ID can itself contain dots and slashes.
@@ -35,6 +41,7 @@ function instruction(text: string) {
 }
 
 const qualified = /^@[\p{L}\p{N}_.\/-]+:(?:codex|claude|opencode|antigravity)$/u;
+const modelAlias = /^(?:codex|claude|gemini|opencode|antigravity|opus|sonnet)$/u;
 const name = /@?[\p{L}\p{N}][\p{L}\p{N}_.:/-]*/gu;
 
 // Normalize role shorthand for suggestions only. Dispatch keeps the user's text.
@@ -42,8 +49,9 @@ function roles(value: string) {
   return value
     .replace(/(^|[\s,])(@?[\p{L}\p{N}_.:/-]+)\s+for\s+(?:the\s+)?implementation\b/gu, "$1$2 to implement")
     .replace(/\bfor\s+(?:a\s+|the\s+)?(?:free|zero[- ]cost|no[- ](?:charge|cost))\s+review\b/gu, "for review")
-    .replace(/\(\s*free\s*\)/gu, " ")
-    .replace(/(^|[\s,])@?(opencode|codex|claude)\s+((?:deepseek|gpt|opus|sonnet|gemini)[\p{L}\p{N}_.\/-]*)(?=,?\s+(?:(?:free\s+model\s+)?for\s+(?:the\s+)?|to\s+)?review\b)/gu, "$1@$3:$2")
+    .replace(/\(\s*(?:free(?:[- ]tier)?|\$\s*0(?:\.0+)?)\s*\)|\b(?:for|only if) free\b(?![- ]tier\b)/gu, " ")
+    .replace(/(^|[\s,])@?(opencode|codex|claude)\s+((?:deepseek|gpt|opus|sonnet|gemini)[\p{L}\p{N}_.\/-]*|[\w./-]{1,256}-free)(?=,?\s+(?:(?:free\s+model\s+)?for\s+(?:the\s+)?|to\s+)?review\b)/gu, "$1@$3:$2")
+    .replace(/\b(with|using|by)\s+(opencode|codex|claude)\s+([\w./-]{1,256}-free)\b/gu, "$1 @$3:$2")
     .replace(/(^|[\s,])(@[\p{L}\p{N}_.:/-]+|codex|opencode|claude|gemini),?\s+(?:free\s+model\s+)?for\s+(?:the\s+)?review\b/gu, "$1ask $2 to review");
 }
 
@@ -57,13 +65,18 @@ function directReview(value: string, profiles: readonly TeamProfile[]) {
   return names && findProfile(names.split(/[\s,]/u)[0] ?? "", profiles) ? names : "";
 }
 
+export function isModelFileCollision(path: string, profiles: readonly TeamProfile[]): boolean {
+  const token = path.toLowerCase().replace(/[.;]$/u, "");
+  const alias = normalize(token);
+  return qualified.test("@" + token) || modelAlias.test(alias) || !!findProfile(alias, profiles) || alias.endsWith("-free");
+}
+
 export function suggestsTeam(text: string, profiles: readonly TeamProfile[] = []) {
   const original = instruction(text);
   const value = roles(original);
-  if (requiresFreeReview(original) && /\breview(?:er)?\b/u.test(value) &&
-      /\b(?:codex|opencode|claude|gemini|deepseek)\b/u.test(value)) return true;
+  if (hasFreeRequirement(original) && /\b(?:review(?:ers?)?|audit|critique|verify|check)\b/u.test(value)) return true;
   return (value.match(name) ?? []).some(raw => raw.startsWith("@") && (
-    qualified.test(raw) || /^(?:codex|claude|gemini|opencode|antigravity|opus|sonnet)$/u.test(normalize(raw)) ||
+    qualified.test(raw) || modelAlias.test(normalize(raw)) ||
     findProfile(normalize(raw), profiles))) ||
     !!directReview(value, profiles) ||
     /\b(?:ask|have|get|use|let|delegate to)\s+(?!to\b)\S[^!?\n]{0,179}\s+(?:review|audit|critique|double.check|check|verify)\b/u.test(value) ||
@@ -74,7 +87,7 @@ export function suggestsTeam(text: string, profiles: readonly TeamProfile[] = []
 const ignore = new Set(["and","with","for","then","to","the","on","it","in","a","an","my","by","ask","have","get","use","let","also","please","review","build","code","check","this","that","using","from","run","implement","as","agent","agents","reviewers","of","draft","verify","audit","critique","after"]);
 
 export function isReservedName(token: string) {
-  return ignore.has(token) || /^(?:codex|claude|gemini|opencode|antigravity|opus|sonnet|fix|edit|write|refactor|apply|delegate|double-check)$/u.test(token);
+  return ignore.has(token) || modelAlias.test(token) || /^(?:fix|edit|write|refactor|apply|delegate|double-check)$/u.test(token);
 }
 
 function normalize(token: string) {
@@ -93,7 +106,7 @@ function splitMention(token: string) {
 
 export function matchesBuilder(token: string, route: { source: string; modelId: string }) {
   const { alias, harness } = splitMention(token);
-  return harness ? route.source.toLowerCase() === harness && matchesName(route.modelId, alias)
+  return harness ? route.source.toLowerCase() === harness && route.modelId.toLowerCase() === alias
     : matchesName(route.source, alias) || matchesName(route.modelId, alias);
 }
 
@@ -102,7 +115,9 @@ export function resolveMention(token: string, models: readonly TeamModel[], prof
   const profile = !harness && findProfile(alias, profiles);
   if (profile) return models.filter(model => model.harness === profile.harness && model.modelId === profile.modelId);
   const pool = harness ? models.filter(model => model.harness === harness) : models;
-  const exact = pool.filter(model => [model.modelId, model.model, model.account, model.account.split(" · ")[0]]
+  const byId = pool.filter(model => model.modelId.toLowerCase() === alias);
+  if (byId.length) return byId;
+  const exact = pool.filter(model => [model.model, model.account, model.account.split(" · ")[0]]
     .some(label => label?.toLowerCase() === alias));
   return exact.length ? exact : pool.filter(model =>
     [model.harness, model.model, model.modelId].some(label => matchesName(label, alias)));
@@ -115,15 +130,28 @@ function builderName(value: string) {
   return after && normalize(after);
 }
 
-function requiresFreeReview(text: string) {
-  return /\b(?:free[- ](?:model|review(?:er)?|tier)|(?:zero|no)[- ](?:cost|charge)|without (?:charge|paying)|for free|free of charge)\b/u.test(text)
-    || /\(\s*free\s*\)|(?:^|\s)\$\s*0(?:\.0+)?(?!\w|\.\d)|-free:(?:opencode|codex|claude|antigravity)\b/u.test(text);
+export function requiresFreeReview(text: string): boolean {
+  return hasFreeRequirement(instruction(text));
+}
+
+function hasFreeRequirement(value: string) {
+  if (/\b(?:free[- ](?:models?|reviews?|reviewers?|agents?|requests?|only|version)|(?:zero|no)[- ](?:cost|charge)|without (?:charge|paying)|for free(?![- ]tier)|(?:only if|must be) free|free of charge)\b/u.test(value)
+    || /\(\s*free(?:[- ]tier)?\s*\)|(?:^|[\s(:,=])\$\s*0(?:\.0+)?(?!\w|\.\d)/u.test(value)) return true;
+
+  // Keep descriptions such as "review the free tier signup page" out of routing.
+  if (/\bfree[- ]tier(?=$|[.,;!?)]|\s+(?:to|for|of|only|models?|review)\b)/u.test(value)
+    || /\bfree\s+(?:@|codex\b|opencode\b|claude\b|gemini\b|deepseek\b)/u.test(value)
+    || /(?:@[\w.:/-]{1,270}|\b(?:review|reviewer|model|opencode|codex|claude|gemini|deepseek))\s+free(?=$|[.,;!?)]|\s+(?:for|to|review)\b)/u.test(value)) return true;
+
+  // Match model suffixes without treating "dependency-free code" as a cost constraint.
+  return /(?:^|[\s,(])(?:@|(?:ask|use|using|with|model|opencode|codex|claude)\s+)[\w./-]{0,256}-free(?=:(?:opencode|codex|claude|antigravity)\b|[\s,;)!?]|\.(?:\s|$)|$)/u.test(value)
+    || /-free(?=:(?:opencode|codex|claude|antigravity)\b|\s+(?:(?:to|for) )?(?:review|audit|check|verify)\b)/u.test(value);
 }
 
 export function suggestAssignments(text: string, models: readonly TeamModel[], profiles: readonly TeamProfile[] = []) {
   const original = instruction(text);
   const value = roles(original);
-  const freeReview = requiresFreeReview(original);
+  const freeReview = hasFreeRequirement(original);
   // Model IDs and nicknames such as @fix-it are not build instructions.
   const verbs = value.replace(/@[\w.\/:+-]+/gu, " ");
   const build = /\b(?:build|implement|write|edit|fix|apply|refactor)\b/u.test(verbs);
@@ -143,6 +171,7 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
     const token = normalize(raw);
     if (token === builder || token.length < 2 || ignore.has(token) || seen.has(token)) continue;
     const profile = findProfile(token, profiles);
+    if (freeReview && !profile && /^(?:free|models?|tier|only|version)$/u.test(raw)) continue;
     if (profile && !named && !raw.startsWith("@")) continue;
     if (profile) mentioned.push(profile);
     seen.add(token);
