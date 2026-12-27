@@ -104,10 +104,11 @@ export class GitExecutionService {
     private readonly execution: OwnedGitExecution,
   ) {}
 
-  async status(_params: GitStatusParams): Promise<GitStatusResponse> {
+  async status(params: GitStatusParams): Promise<GitStatusResponse> {
     return await this.run("getStatus", async () => {
       try {
-        return await getCurrentGitStatus(this.env, this.execution);
+        return await getCurrentGitStatus(this.env, this.execution,
+          "liveReview" in params && params.liveReview === true);
       } catch (error) {
         if (error instanceof Error && isNotGitRepositoryMessage(error.message)) {
           return getRecoverableNotGitStatus();
@@ -322,18 +323,22 @@ async function executeGitViaCanonicalApi(
 async function getCurrentGitStatus(
   env: Env,
   execution: OwnedGitExecution,
+  liveReview = false,
 ): Promise<GitStatusResponse> {
-  const payload = await executeGitStatusViaCanonicalApiWithRetry(env, execution);
+  const payload = await executeGitStatusViaCanonicalApiWithRetry(env, execution, liveReview);
   return parseGitPayload<GitStatusResponse>(payload, "status");
 }
 
 async function executeGitStatusViaCanonicalApiWithRetry(
   env: Env,
   execution: OwnedGitExecution,
+  liveReview: boolean,
 ): Promise<PluginPayload> {
   for (let attempt = 1; attempt <= GIT_STATUS_MAX_ATTEMPTS; attempt += 1) {
     try {
-      const payload = await executeGitViaCanonicalApi(env, execution, "status", {}, GIT_STATUS_TIMEOUT_MS);
+      const payload = await executeGitViaCanonicalApi(
+        env, execution, "status", liveReview ? { liveReview } : {}, GIT_STATUS_TIMEOUT_MS,
+      );
       if (attempt < GIT_STATUS_MAX_ATTEMPTS && shouldRetryGitStatusPayload(payload)) {
         logWarnRateLimited(
           `GitExecutionService:status:retry-payload:${execution.runId}`,

@@ -17,7 +17,7 @@ function client() {
 }
 
 export async function getGitStatus(context: GitRequestContext) {
-  return client().getGitStatus(context);
+  return client().getGitStatus({ ...context, liveReview: true });
 }
 
 export async function getGitDiff(context: GitRequestContext & { path: string; staged?: boolean }) {
