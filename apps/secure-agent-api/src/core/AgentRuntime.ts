@@ -87,6 +87,7 @@ interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessi
     state: "issued" | "starting" | "ready";
     reservationId?: string;
     activeTask?: string;
+    sequence: number;
     setup: "fresh" | "cloning" | "cloned" | "branching" | "complete" | "failed";
   };
   nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
@@ -124,7 +125,7 @@ type NativeArtifactReadBinding = Parameters<typeof nativeArtifactGitAuthorizatio
 type NativeRetainedArtifactReadPurpose = Parameters<typeof nativeRetainedArtifactReadAuthorizationBytes>[3];
 
 interface WorkspaceRuntimeEntry {
-  transport?: { taskId: string; signal: AbortSignal; pending: Promise<boolean>[] };
+  transport?: { taskId: string; sequence: number; signal: AbortSignal; pending: Promise<unknown>[]; commands: number };
   readonly lease: SandboxExecutionLease;
   readonly composed: ComposedRuntime;
   readonly sandbox: Sandbox;
@@ -1056,16 +1057,17 @@ export class AgentRuntime extends DurableObject<Env> {
         if (!transport) return deny();
         // Toolbox delivery can finish before the physical RPC. Register it
         // synchronously and never treat a missing reply as a confirmed exit.
-        let dispatched = false;
         const operation = this.getExecutionSession(lease.owner).then(current => {
           if (!current || !this.matchesLease(current.lease, lease) ||
               current.originalCheckout?.activeTask !== transport.taskId ||
               current.originalCheckout.reservationId !== reservation || transport.signal.aborted ||
               lease.expiresAt <= Date.now()) throw new Error("Original dispatch unavailable");
-          dispatched = true;
-          return box.execOriginal(lease.leaseId, reservation, argv, options);
+          if (current.originalCheckout.sequence !== transport.sequence)
+            throw new Error("Original operation changed");
+          return box.execOriginal(lease.leaseId, reservation, transport.taskId, transport.sequence,
+            ++transport.commands, argv, options);
         });
-        transport.pending.push(operation.then(() => true, () => !dispatched));
+        transport.pending.push(operation);
         return operation;
       },
     };
@@ -1075,7 +1077,7 @@ export class AgentRuntime extends DurableObject<Env> {
     const key = this.getExecutionSessionKey(sessionId);
     const { taskId, lease } = input;
     const spent = "checkout:task:" + JSON.stringify([sessionId, taskId]);
-    const entry = await this.underSessionLock(async () => {
+    const { entry, sequence, box, generation } = await this.underSessionLock(async () => {
       const row = await this.getExecutionSession(sessionId);
       const owner = row?.originalCheckout;
       const action = input.params.action;
@@ -1097,29 +1099,33 @@ export class AgentRuntime extends DurableObject<Env> {
           lease.owner !== sessionId || !this.matchesLease(row.lease, lease) ||
           input.params.runId !== row.runId || await this.ctx.storage.get(spent))
         throw new Error("Original operation unavailable");
-      const physical = await this.originalBox(row).observeOriginal(lease.leaseId);
+      const box = this.originalBox(row);
+      const physical = await box.observeOriginal(lease.leaseId);
       if (physical.generation !== owner.reservationId || physical.root !== row.workspaceScope.root ||
           physical.leaseId !== lease.leaseId) throw new Error("Original checkout changed");
       const runtime = await this.ensureWorkspaceRuntime(lease, false);
       if (!this.matchesLease(runtime.lease, lease) || lease.expiresAt <= Date.now())
         throw new Error("Original runtime unavailable");
+      const sequence = owner.sequence + 1;
       // One atomic write fences replay and any new adapter before dispatch.
       await this.ctx.storage.put({
-        [key]: { ...row, originalCheckout: { ...owner, activeTask: taskId,
+        [key]: { ...row, originalCheckout: { ...owner, activeTask: taskId, sequence,
           setup: clone ? "cloning" : branch ? "branching" : owner.setup } },
         [spent]: true,
       });
-      return runtime;
+      return { entry: runtime, sequence, box, generation: owner.reservationId };
     });
 
     let settlement: Promise<void> | undefined;
     const delivery = entry.composed.executionPort.executeTask(lease.leaseId, input, {
       retainOriginal: (quiescence, signal) => {
-        const pending: Promise<boolean>[] = [];
-        entry.transport = { taskId, signal, pending };
+        const transport = { taskId, sequence, signal, pending: [] as Promise<unknown>[], commands: 0 };
+        entry.transport = transport;
         settlement = quiescence.then(async () => {
           entry.transport = undefined;
-          if (!(await Promise.all(pending)).every(Boolean)) throw new Error("Original transport unconfirmed");
+          await Promise.allSettled(transport.pending);
+          const success = (await delivery).status === "success";
+          await box.settleOriginal(lease.leaseId, generation, taskId, sequence, transport.commands, success);
         }).then(() => this.underSessionLock(async () => {
           const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
           if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) ||
@@ -1633,7 +1639,7 @@ export class AgentRuntime extends DurableObject<Env> {
             session.runId !== scope.workspaceScope.runId || incomingPhysical || session.nativeCheckoutIntent ||
             this.env.AGENT_RUNTIME.idFromName(scope.brainSessionId).toString() !== this.ctx.id.toString())
           throw new Error("Original checkout scope mismatch");
-        session.originalCheckout = { scope, state: "issued", setup: "fresh",
+        session.originalCheckout = { scope, state: "issued", setup: "fresh", sequence: 0,
           objectId: this.env.Sandbox.idFromName(lease.sandboxId).toString() };
         await this.originalBox(session).issueOriginal(lease.sandboxId, lease.leaseId, scope.checkoutId,
           Math.min(session.expiresAt, lease.expiresAt));

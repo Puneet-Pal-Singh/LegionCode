@@ -15,6 +15,13 @@ interface Reservation {
   idleMs: number;
 }
 
+interface OriginalOperation {
+  taskId: string;
+  sequence: number;
+  commands: number;
+  outcome?: "success" | "failure";
+}
+
 interface OriginalCheckout {
   leaseId: string;
   root: string;
@@ -233,20 +240,48 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return this.executeRunning(argv, options);
   }
 
-  async execOriginal(leaseId: string, generation: string, argv: string[], options: ToolboxCommandExecutionOptions = {}) {
-    if (!options.borrowedLease || this.observeOriginal(leaseId).generation !== generation)
-      throw new Error("Original lease required");
-    // A disconnected caller cannot establish that a dispatched process exited.
-    // Keep the physical fence on any ambiguous transport or process failure.
-    this.ctx.storage.kv.put("checkout:executing", true);
-    await this.ctx.storage.sync();
-    const result = await this.executeRunning(argv, options);
-    this.ctx.storage.kv.delete("checkout:executing");
-    await this.ctx.storage.sync();
-    return result;
+  private originalOperation(leaseId: string, generation: string, taskId: string, sequence: number) {
+    if (this.observeOriginal(leaseId).generation !== generation || !taskId || !Number.isSafeInteger(sequence))
+      throw new Error("Original operation unavailable");
+    const previous = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
+    if (previous && !previous.outcome) {
+      if (previous.sequence !== sequence || previous.taskId !== taskId)
+        throw new Error("Original operation pending");
+      return previous;
+    }
+    if (sequence !== (previous?.sequence ?? 0) + 1) throw new Error("Stale original operation");
+    return { taskId, sequence, commands: 0 };
   }
 
-  private async executeRunning(argv: string[], options: ToolboxCommandExecutionOptions) {
+  async execOriginal(leaseId: string, generation: string, taskId: string, sequence: number,
+    command: number, argv: string[], options: ToolboxCommandExecutionOptions = {}) {
+    const operation = this.originalOperation(leaseId, generation, taskId, sequence);
+    if (!options.borrowedLease || command !== operation.commands + 1)
+      throw new Error("Original command unavailable");
+    const { storage } = this.ctx;
+    storage.kv.put("checkout:executing", { taskId, sequence, command });
+    await storage.sync();
+    return this.executeRunning(argv, options, async () => {
+      // Process output proves exit even if delivery subsequently times out.
+      storage.kv.put("checkout:operation", { ...operation, commands: command });
+      storage.kv.delete("checkout:executing");
+      await storage.sync();
+    });
+  }
+
+  // Only the plugin owner can attest quiescence. An individual exit, including
+  // the last observed exit before eviction, never seals a multi-command task.
+  async settleOriginal(leaseId: string, generation: string, taskId: string, sequence: number,
+    commands: number, success: boolean) {
+    const operation = this.originalOperation(leaseId, generation, taskId, sequence);
+    if (operation.commands !== commands || (success && !commands))
+      throw new Error("Original command exits unconfirmed");
+    this.ctx.storage.kv.put("checkout:operation", { ...operation,
+      outcome: success ? "success" : "failure" } satisfies OriginalOperation);
+    await this.ctx.storage.sync();
+  }
+
+  private async executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>) {
     const container = this.readyContainer;
     const env: Record<string, string> = { HOME: "/root", LANG: "C.UTF-8" };
     // Never inject user variables into Git credential handling or trusted preparation helpers.
@@ -267,6 +302,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       signal,
     });
     const { exitCode, stdout, stderr } = await process.output();
+    if (onExit) await onExit();
     if (signal?.aborted) throw new Error("Toolbox execution timed out");
     const decoder = new TextDecoder();
     return {
