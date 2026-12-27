@@ -561,7 +561,9 @@ function gitRunnerArgs(wire: unknown, selectionArgs?: readonly string[]): string
   const encoder = new TextEncoder();
   if (encoder.encode(json).byteLength + selectionArgs.length * 8 > maxSelectionBytes ||
       selectionArgs.some(arg => encoder.encode(arg).byteLength > 64 * 1024)) {
-    throw new GitServiceError("invalid_git_input", "Git selection exceeds the command size limit. Select fewer files or shorten the commit details.");
+    throw new GitServiceError("invalid_git_input", "Git selection exceeds the command size limit. Select fewer files or shorten the commit details.", {
+      reason: "git.selection_too_large",
+    });
   }
   // End option parsing before any chunk that might begin with a dash.
   return ["-e", script, "--", ...json.match(selectionChunk)!];
