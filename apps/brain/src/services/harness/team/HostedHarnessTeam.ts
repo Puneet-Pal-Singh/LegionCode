@@ -1,8 +1,35 @@
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
-import { HarnessTeamResponseSchema, type HarnessTeamCommand, type HarnessTeamScope } from "@repo/platform-protocol";
+import type { TurnAdmissionRecord } from "@repo/persistence";
+import { runIdFromTurnId, type InterruptTurnIdentity, type InterruptTurnResponse } from "@repo/platform-protocol";
+import { AppServerEnvironmentIdSchema, HarnessTeamResponseSchema, type TurnScopeBootstrap, type HarnessTeamCommand, type HarnessTeamScope } from "@repo/platform-protocol";
 import type { Env } from "../../../types/ai";
-import { authorizeTeam } from "./TeamQueue";
+import { readTeamNotice } from "./TeamMailbox";
+import { addressSchema, authorizeTeam } from "./TeamQueue";
 import { stopTeam, teamReceipt } from "./TeamStore";
+
+/** A runtime stop applies to descendants of that exact attempt. The queue
+ * also checks persisted cancellation for delayed admissions and lost replies. */
+export async function interruptScheduledReviews(
+  env: Env, userId: string, parent: InterruptTurnIdentity, receipt: InterruptTurnResponse,
+) {
+  const { workspaceId, sessionId, threadId, runId, turnId, runAttemptId } = parent;
+  if (!env.EDIT_ARTIFACTS || !env.APP_SERVER_ENVIRONMENT_ID || receipt.runId !== runId ||
+      runIdFromTurnId(turnId) !== runId) return;
+  const event = receipt.terminalEvent;
+  if (event ? event.type !== "turn.interrupted" || event.turnId !== turnId ||
+      event.runAttemptId !== runAttemptId || event.threadId !== threadId :
+      !receipt.accepted || receipt.status !== "interrupt_requested") return;
+  const environmentId = AppServerEnvironmentIdSchema.parse(env.APP_SERVER_ENVIRONMENT_ID);
+  const address = addressSchema.parse({ userId, scope: { sessionId, workspaceId, environmentId } });
+  const { store } = await authorizeTeam(env, address, AbortSignal.timeout(5000), environmentId);
+  await store.update(entries => {
+    for (const { run, sourceAttempt } of entries) {
+      if (run.sourceTurnId === turnId && sourceAttempt?.threadId === threadId &&
+          sourceAttempt.runAttemptId === runAttemptId)
+        stopTeam(entries, { type: "stop", runId: run.id });
+    }
+  });
+}
 
 export function composeHostedHarnessTeam(
   env: Env, userId: string, expectedEnvironmentId: string | null, signal: AbortSignal,
@@ -40,4 +67,26 @@ export function composeHostedHarnessTeam(
     read: scope => handle(scope),
     command: ({ command, ...scope }) => handle(scope, command),
   };
+}
+
+export async function hostedParentTeamNotice(
+  env: Env, admission: TurnAdmissionRecord,
+  parent: { userId: string; sessionId: string; runId: string; identity: TurnScopeBootstrap },
+) {
+  const { userId, sessionId, runId, identity } = parent;
+  const { admissionOrder } = admission;
+  if (!env.EDIT_ARTIFACTS || !env.APP_SERVER_ENVIRONMENT_ID ||
+      admission.state !== "admitted" || admission.executionState !== "pending" ||
+      admission.harnessSelection?.selection || admission.userId !== userId ||
+      admission.sessionId !== sessionId || admission.workspaceId !== identity.workspaceId ||
+      admission.threadId !== identity.threadId || admission.turnId !== identity.turnId ||
+      admission.runAttemptId !== identity.runAttemptId || admission.runId !== runId ||
+      admissionOrder === null || !Number.isSafeInteger(admissionOrder) || admissionOrder < 1) return;
+  const environmentId = AppServerEnvironmentIdSchema.parse(env.APP_SERVER_ENVIRONMENT_ID);
+  if (admission.harnessSelection && admission.harnessSelection.environmentId !== environmentId) return;
+  const address = addressSchema.parse({
+    userId, scope: { sessionId, workspaceId: identity.workspaceId, environmentId },
+  });
+  const { store } = await authorizeTeam(env, address, AbortSignal.timeout(5000), environmentId);
+  return readTeamNotice(env.EDIT_ARTIFACTS, store, userId, address.scope, admissionOrder);
 }
