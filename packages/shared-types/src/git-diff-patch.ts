@@ -84,10 +84,14 @@ function readTypeChange(deletion: string, creation: string, path: string): DiffC
       path.split("/").some(part => !part || part === "." || part === "..")) return null;
 
   // Match the actual Git tokens, including names containing the separator " b/".
-  const quoted = /^diff --git "a\/((?:[^"\\\x00-\x1f\x7f]|\\(?:[abtnvfr"\\]|[0-3][0-7]{2}))+)" "b\/\1"$/u.exec(header);
+  for (let i = 0; i < header.length; i++) {
+    const byte = header.charCodeAt(i);
+    if (byte < 32 || byte === 127) return null;
+  }
+  const quoted = /^diff --git "a\/((?:[^"\\]|\\(?:[abtnvfr"\\]|[0-3][0-7]{2}))+)" "b\/\1"$/u.exec(header);
   if (quoted?.[1]) {
     if (decodeQuotedGitPath(quoted[1], true) !== path) return null;
-  } else if (/["\\\x00-\x1f\x7f]/u.test(path) || header !== `diff --git a/${path} b/${path}`) {
+  } else if (/["\\]/u.test(path) || header !== `diff --git a/${path} b/${path}`) {
     return null;
   }
   const oldToken = quoted ? `"a/${quoted[1]}"` : `a/${path}`;
