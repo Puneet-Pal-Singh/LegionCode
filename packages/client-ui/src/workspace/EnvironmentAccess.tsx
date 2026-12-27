@@ -4,10 +4,10 @@ import { CloudHostSchema, CloudPortSchema, packageHosts, type CloudAccess } from
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
 import { EnvironmentEntries, type SecretWrites } from "./EnvironmentEntries.js";
 
-const card = "divide-y divide-white/10 rounded-2xl border border-white/10 bg-white/[0.035] px-4";
+const card = "divide-y divide-white/10 rounded-2xl border border-white/10 bg-white/[0.05] px-4";
 const row = "flex min-h-11 w-full items-center justify-between gap-3 py-2.5 text-left";
 const note = "block text-xs leading-5 text-zinc-400";
-type Panel = "ports" | "domains" | "packages" | "variables" | "secrets";
+type Panel = "network" | "credentials" | "ports" | "domains" | "packages" | "variables" | "secrets";
 export const defaultEnvironmentAccess: CloudAccess = { unrestricted: false, packages: true, domains: [], ports: [], ssh: false, secrets: [], variables: [] };
 
 function ListEditor({ ports, items, close, save }: {
@@ -32,7 +32,7 @@ function ListEditor({ ports, items, close, save }: {
     <div className="my-2 flex flex-wrap items-center gap-2 rounded-xl border border-white/15 p-2 focus-within:border-blue-500">
       {list.map(v => <button key={v} type="button" aria-label={"Remove " + v} className="flex max-w-full items-center gap-1 rounded-lg bg-white/10 px-2 py-1"
         onClick={() => set(list.filter(s => s !== v))}><span className="truncate">{v}</span><X size={14}/></button>)}
-      <input className="min-w-28 flex-1 bg-transparent p-1 outline-none" placeholder={ports ? "Add a port" : "Add a domain"} value={input}
+      <input className="min-w-28 flex-1 bg-transparent p-1 focus:!outline-none" placeholder={ports ? "Add a port" : "Add a domain"} value={input}
         onChange={e => { edit(e.target.value); warn(""); }}
         onPaste={e => { e.preventDefault(); const text = e.clipboardData.getData("text"); edit(text); add(text); }}
         onKeyDown={e => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); add(input); } }}/>
@@ -50,26 +50,26 @@ export function EnvironmentAccess({ access = defaultEnvironmentAccess, writes, c
   const update = (patch: Partial<CloudAccess>) => { change({ ...access, ...patch }, writes); close(); };
   const toggle = (key: "unrestricted" | "packages" | "ssh", title: string) =>
     <button role="switch" type="button" aria-checked={access[key]} aria-label={title} disabled={key === "packages" && access.unrestricted}
-      className={"shrink-0 rounded-full p-0.5 transition-colors disabled:opacity-40 " + (access[key] ? "bg-blue-600" : "bg-white/15")}
+      className={"shrink-0 rounded-full p-0.5 transition-colors disabled:opacity-40 " + (access[key] ? "bg-[#008cff]" : "bg-white/15")}
       onClick={() => update({ [key]: !access[key] })}>
       <span className={"block size-4 rounded-full bg-white transition-transform " + (access[key] ? "ml-3" : "mr-3")} />
     </button>;
   return <>
     <section>
       <h3 className="mb-2 flex items-center justify-between font-medium">Network access
-        <span title="Policy for the prepared checkout. Installers run separately with internet access."><Info size={15}/></span>
+        <button type="button" aria-label="About network access" onClick={() => open("network")}><Info size={15}/></button>
       </h3>
       <div className={card}>
         <div className={row}>Allow unrestricted internet access{toggle("unrestricted", "Allow unrestricted internet access")}</div>
-        <div className={row}><span>Allow package manager domains
-          <button type="button" className={note + " hover:underline"} onClick={() => open("packages")}>View included domains ({packageHosts.length})</button></span>
+        <div className={row}><span className="flex flex-1 flex-wrap justify-between gap-x-2">Allow package manager domains
+          <button type="button" className="text-zinc-400 hover:underline" onClick={() => open("packages")}>View included domains ({packageHosts.length})</button></span>
           {toggle("packages", "Allow package manager domains")}</div>
         <button type="button" className={row} onClick={() => open("domains")}>Additional allowed domains
           <span className="ml-auto truncate text-zinc-400">{access.domains.join(", ") || "None"}</span><Pencil size={15} className="shrink-0 text-zinc-400"/></button>
       </div>
     </section>
     <div className={card}>
-      <div className={row}><span>SSH access<small className={note}>Requires an SSH gateway. Existing sessions may continue after disabling access.</small></span>
+      <div className={row}><span>SSH access<small className={note}>Connect through an SSH gateway. Existing sessions may stay connected.</small></span>
         {toggle("ssh", "SSH access")}</div>
       <button type="button" className={row} onClick={() => open("ports")}><span>HTTP Previews
         <small className={note}>{access.ports.join(", ") || "No HTTP ports"}</small></span><Pencil size={15} className="text-zinc-400"/></button>
@@ -78,7 +78,7 @@ export function EnvironmentAccess({ access = defaultEnvironmentAccess, writes, c
       const title = key === "secrets" ? "HTTP secrets" : "Environment variables";
       return <section key={key}>
         <h3 className="mb-2 flex items-center justify-between gap-2 font-medium">{title}
-          {key === "secrets" && <span title="Only exact HTTPS hosts receive secret substitutions."><Info size={14}/></span>}
+          {key === "secrets" && <button type="button" aria-label="About HTTP secrets" onClick={() => open("credentials")}><Info size={14}/></button>}
           <button type="button" aria-label={"Manage " + title} className="ml-auto rounded-xl bg-white/5 px-3 py-1.5 hover:bg-white/10" onClick={() => open(key)}>Manage</button>
         </h3>
         <div className={card}><div className={row + " !justify-start"}><KeyRound size={16} className="shrink-0"/>
@@ -86,6 +86,12 @@ export function EnvironmentAccess({ access = defaultEnvironmentAccess, writes, c
         </div></div>
       </section>;
     })}
+    {panel === "network" && <EnvironmentDialog title="Network access" close={close}>
+      These rules control agent requests. Install scripts run separately with internet access. Allow only the hosts your project needs.
+    </EnvironmentDialog>}
+    {panel === "credentials" && <EnvironmentDialog title="HTTP secrets" close={close}>
+      Use {"{{KEY}}"} in an HTTPS Authorization header. The proxy supplies the value only to listed hosts. Both scopes are private to this account.
+    </EnvironmentDialog>}
     {panel === "packages" && <EnvironmentDialog title="Included package manager domains" close={close}>
       <ul className="grid gap-2 font-mono text-xs sm:grid-cols-2">{packageHosts.map(host => <li key={host}>{host}</li>)}</ul>
     </EnvironmentDialog>}
