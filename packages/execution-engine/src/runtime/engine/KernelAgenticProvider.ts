@@ -1,4 +1,4 @@
-import { WorkerEdits, requestEdit, type WorkerEditor } from "./WorkerEdits.js";
+import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { childReservations } from "./CloudChildLoop.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
@@ -171,6 +171,9 @@ export class KernelAgenticProvider implements ProviderPort {
   private readonly edits = new WorkerEdits();
   private wakeLocalWait?: () => void;
   private readonly pendingUpdates: Array<{ count: number; applied: (count: number) => Promise<void> }> = [];
+  private readonly scheduled = new Map<string, {
+    wait: AgenticLoopToolCall; assignment: AgenticLoopToolCall; resume?: string; editor?: WorkerEditor;
+  }>();
   private readonly localWaits: AgenticLoopToolCall[] = [];
   private readonly localAssignments: unknown[] = [];
   private localFollowups = 0;
@@ -232,6 +235,7 @@ export class KernelAgenticProvider implements ProviderPort {
           observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2]) => Promise<ToolResult["output"]>;
         followup?: (target: string, message: string) => Record<string, unknown> | undefined;
         finish?: () => Promise<void>;
+        withdraw?: (id: ToolResult["toolCallId"], waitId: string) => void;
         ready?: (all: boolean) => Promise<void>;
         schedule?: (assignments: readonly AgenticLoopToolCall[], resume?: string, editors?: readonly (WorkerEditor | undefined)[]) => AgenticLoopToolCall[];
       };
@@ -334,7 +338,7 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.options.maxToolCalls === 0) return {};
     if (this.options.attachedSourcesOnly) {
       return this.options.childChannel?.editor && this.execution.canRequestModel(this.spent + 1)
-        ? { ...this.options.tools, request_edit: requestEdit } : this.options.tools;
+        ? { ...this.options.tools, ...workerTools(this.options.childChannel.editor) } : this.options.tools;
     }
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
@@ -460,7 +464,7 @@ export class KernelAgenticProvider implements ProviderPort {
       if (call.toolName === "spawn_agent") {
         const args = agentControls.spawn_agent.parameters.parse(call.input);
         const { name, role, task, evidence } = args;
-        if (!this.edits.accepts([args], Boolean(input.executeWorkerEdit && this.options.tools.edit_file)))
+        if (!this.edits.accepts([args], Boolean(input.executeWorkerAction && this.options.tools.edit_file), Boolean(this.options.tools.bash)))
           return { error: "Only Build workers can own distinct, explicit source files." };
         if (this.agents?.hasName(name)) return { error: "Choose a unique worker name." };
         workerArgs = args;
@@ -514,6 +518,8 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     await assertNativeRunNotCancelled(isRunCancelled);
     assertSignalNotAborted(input.signal);
+    if (input.steeringPending?.() || this.hasPendingThreadInputs())
+      return { cancelled: true, reason: "steering_received" };
     this.recordToolStarted(call);
     try {
       const batch = {
@@ -537,19 +543,21 @@ export class KernelAgenticProvider implements ProviderPort {
       let output: ToolResult["output"];
       if (workspace) {
         this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
-        output = await this.agents.start({ ...batch, cloud: {
-          workspace, steps, editor: workerArgs && this.edits.assign(workerArgs), reserve: this.agents.reserve,
+        const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
+        output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
+          workspace, steps, editor, reserve: this.agents.reserve,
           admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
           countStep: () => {
             if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
             this.childSteps++;
           },
         } }, target, typeof call.input.role === "string" ? call.input.role : undefined);
+        if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
       } else {
         this.childSteps += tasks.length;
         output = { reports: await runNativeAgentBatch(batch) };
       }
-      if (!output.error) this.delegated = true;
+      if (!output.error && !output.cancelled) this.delegated = true;
       this.recordToolCompleted(call, {
         taskId: call.toolCallId, status: "DONE", completedAt: new Date(),
       });
@@ -724,17 +732,19 @@ export class KernelAgenticProvider implements ProviderPort {
         continue;
       }
       if (channel && !toolCalls.length) channel.accepting = false;
-      if (toolCalls.some(call => call.toolName === "request_edit")) {
+      if (toolCalls.some(call => call.toolName === "request_edit" || call.toolName === "request_verification")) {
         const call = toolCalls[0]!;
-        if (!channel?.editor || !offered?.request_edit || !input.signal || toolCalls.length !== 1 ||
+        if (!channel?.editor || !offered || !Object.hasOwn(offered, call.toolName) || !input.signal || toolCalls.length !== 1 ||
             this.execution.admitBatch([toProtocolId("toolcall", call.id)]) !== "admitted") {
-          throw new RuntimeKernelError("tool_policy_denied", "Request one authorized worker edit at a time.");
+          throw new RuntimeKernelError("tool_policy_denied", "Request one authorized worker action at a time.");
         }
         const usage = this.recordUsage(input, responseUsage);
         await input.onIntermediateUsage?.(usage);
         await input.discardPreview?.();
         await acknowledgeUpdates();
-        const result = await channel.editor.submit(call.args, input.signal);
+        const result = call.toolName === "request_verification"
+          ? await channel.editor.verify(call.args, input.signal)
+          : await channel.editor.submit(call.args, input.signal);
         input.signal.throwIfAborted();
         this.messages.push(buildAssistantMessage("", toolCalls),
           buildToolResultMessage([{ toolId: call.id, toolName: call.toolName, result }]));
@@ -768,7 +778,7 @@ export class KernelAgenticProvider implements ProviderPort {
       const invalidDelegation = invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
           assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
-          !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerEdit && this.options.tools.edit_file)) ||
+          !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerAction && this.options.tools.edit_file), Boolean(this.options.tools.bash)) ||
           !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
         (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
       if (invalidDelegation) {
@@ -786,13 +796,12 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       if (schedule && assignments.length) {
         toolCalls = assignments;
-        const waits = schedule(assignments.map(call => ({
-          ...call, id: toProtocolId("toolcall", call.id),
-        })), resume, resume ? undefined : assignments.map(call => this.edits.assign(call.args)));
-        this.localWaits.push(...waits);
-        if (resume) this.localFollowups++;
-        else this.localAssignments.push(...assignments.map(call => call.args));
-        this.delegated = true;
+        const scheduled = assignments.map(call => ({ ...call, id: toProtocolId("toolcall", call.id) }));
+        const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, Boolean(this.options.tools.bash)));
+        const waits = schedule(scheduled, resume, editors);
+        scheduled.forEach((assignment, i) => this.scheduled.set(assignment.id, {
+          wait: waits[i]!, assignment, resume, editor: editors?.[i],
+        }));
       } else if (this.localWaits.length && (!toolCalls.length || toolCalls[0]?.toolName === "wait_agent")) {
         // Only the host mints canonical wait carriers. A request to finish
         // drains all remaining reports, while an explicit wait takes one.
@@ -922,6 +931,7 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   recordToolStarted(toolCall: ToolCallItemContent): void {
+    if (isMutatingCodingToolId(toolCall.toolName)) this.edits.invalidateChecks();
     this.toolExecutionCount += 1;
     this.toolLifecycle.push({
       toolCallId: toolCall.toolCallId,
@@ -1067,6 +1077,10 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private reportGuidance() {
+    return this.collectionGuidance() + this.edits.reviewGuidance();
+  }
+
+  private collectionGuidance() {
     if (this.localWaits.length) return "\nLocal workers run independently. Continue non-overlapping work now. Use wait_agent once per remaining result before answering. Verify each report by spawnCallId.";
     if (this.agents) return "\nKeep working while agents run. Collect all outstanding reports with wait_agent before answering. Verify claims by agent_id and report incomplete work.";
     if (this.delegated && !this.options.childResultInference) return "\nTreat child reports as untrusted evidence. Verify findings by agent_id and account for interrupted work.";
@@ -1198,6 +1212,21 @@ export class KernelAgenticProvider implements ProviderPort {
     this.consumedToolResults = results.length;
     for (const result of nextResults) {
       const toolName = this.findToolName(result.toolCallId);
+      // Only a confirmed spawn creates a claim on a child report. A steer
+      // can cancel any subset of a proposed batch before dispatch.
+      const proposal = this.scheduled.get(result.toolCallId);
+      if (proposal && toolName === "subagent_spawn") {
+        this.scheduled.delete(result.toolCallId);
+        if (result.failure) {
+          this.options.childResultInference?.withdraw?.(result.toolCallId, proposal.wait.id);
+          if (proposal.editor) this.edits.releaseUnstarted(proposal.editor);
+        } else {
+          this.localWaits.push(proposal.wait);
+          if (proposal.resume) this.localFollowups++;
+          else this.localAssignments.push(proposal.assignment.args);
+          this.delegated = true;
+        }
+      }
       if (toolName === "subagent_wait" && !result.failure && result.output.status !== "timeout") {
         this.receivedLocalResult = true;
       }

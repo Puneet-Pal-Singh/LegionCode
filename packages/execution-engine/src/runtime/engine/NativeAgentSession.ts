@@ -56,7 +56,7 @@ export class NativeAgentSession {
       worker.identity.title.toLowerCase() === target.toLowerCase());
   }
 
-  async start(batch: Batch & { cloud: CloudChildControls }, target?: string, role?: string): Promise<JsonRecord> {
+  async start(batch: Batch & { cloud: CloudChildControls; steeringPending?: () => boolean }, target?: string, role?: string): Promise<JsonRecord> {
     this.check();
     const task = batch.tasks[0]!;
     let worker = target ? this.lookup(target) : undefined;
@@ -65,6 +65,8 @@ export class NativeAgentSession {
     if (!worker) {
       if (!this.hasRoom || this.lookup(task.name)) return { error: "Use a unique name, up to three agents per turn." };
       const identity = await identify(batch, task.name, 0);
+      this.check();
+      if (batch.steeringPending?.()) return { cancelled: true, reason: "steering_received" };
       worker = { identity, editor: batch.cloud.editor, controller: new AbortController(), generation: 0,
         history: [], inbox: [], unread: false, closed: false };
       identity.reportedAgentNickname = task.name;

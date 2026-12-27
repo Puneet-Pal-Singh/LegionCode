@@ -1,7 +1,8 @@
 import { ParentUpdates, SubagentReply } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
-import { ArrowLeft, ChevronRight, LoaderCircle, FileSearch } from "lucide-react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
+import { CurrentOperation, WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { activityCounts, outcome } from "./SubagentActivity.js";
 import { formatTurnDuration } from "./workflowPresentation.js";
@@ -28,14 +29,12 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
   );
 }
 
-const operations = { list_files: "List directory", glob: "Find files", read_file: "Read file", grep: "Search files" };
-
 function CurrentActivity({ agent }: { agent: Subagent }) {
   if (agent.stopping) return "Stopping…";
   if (agent.activeRequest) return agent.activeRequest === "approval" ? "Awaiting approval" : "Waiting for input";
   const operation = agent.report.inspections?.find(item => item.state === "running");
   if (!operation) return agent.report.cloudPreview ? "Writing reply" : "Working";
-  return <><FileSearch size={14} aria-hidden />{operations[operation.tool]}</>;
+  return <CurrentOperation tool={operation.tool} />;
 }
 
 function Elapsed({ agent, visible, separator = false }: {
@@ -71,26 +70,9 @@ function Assignment({ task }: { task: string }) {
   );
 }
 
-function WorkspaceActivity({ inspections }: Pick<Subagent["report"], "inspections">) {
-  return (
-    <>
-      {Boolean(inspections?.length) && (
-        <ol aria-label="Workspace activity" className="mb-3 space-y-1 border-l border-[var(--lc-color-border)] pl-3 text-xs text-zinc-400">
-          {inspections?.map(item => (
-            <li key={item.id} className="flex items-center gap-2 py-1">
-              {item.state === "running" && <LoaderCircle size={13} aria-hidden className="motion-safe:animate-spin" />}
-              {operations[item.tool]}
-              <span className="ml-auto capitalize">{item.state}</span>
-            </li>
-          ))}
-        </ol>
-      )}
-    </>
-  );
-}
-
 function Report({ reply }: { reply: Subagent["report"]["replies"][number] }) {
-  const duration = reply.startedAt && reply.createdAt && formatTurnDuration(reply.startedAt, reply.createdAt, Date.now());
+  const end = reply.settledAt ?? reply.createdAt;
+  const duration = reply.startedAt && end && formatTurnDuration(reply.startedAt, end, Date.now());
   return (
     <div className="mb-5">
       {reply.cloudTask && (
@@ -142,13 +124,14 @@ function Replies({ agent }: { agent: Subagent }) {
             <WorkspaceActivity inspections={task.inspections} />
           </>}
           {replies.map(reply => <Report key={reply.id} reply={reply} />)}
+          {report.provider === "native" && <ParentUpdates reports={replies} />}
         </details>;
       })}
       {!current.length && report.cloudTask && <Assignment key={report.childTurnId} task={report.cloudTask} />}
       {current.length === 0 && <WorkspaceActivity inspections={report.inspections} />}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
       {current.map(reply => <Report key={reply.id} reply={reply} />)}
-      {report.provider === "native" && <ParentUpdates reports={report.replies} />}
+      {report.provider === "native" && <ParentUpdates reports={current} />}
       {report.cloudPreview ? (
         <p aria-busy="true" className="whitespace-pre-wrap">{report.cloudPreview}<span aria-hidden className="motion-safe:animate-pulse"> ▍</span></p>
       ) : !current.length && (

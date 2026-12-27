@@ -7,12 +7,14 @@ import { DelegatedTurnCoordinator, type DelegatedExecutionDependencies } from ".
 import { omitsReadOnlyArtifacts } from "./ReadOnlyArtifactPolicy.js";
 import {
   ItemIdSchema,
+  LocalSubagentAssignmentSchema,
   ObservedDelegationSchema,
   RunAttemptIdSchema,
   RunSchema,
   TurnSchema,
   LifecycleEventSchema,
   LifecycleTransitionError,
+  type ObservedDelegation,
   type ToolCallItemContent,
   type LifecycleEvent,
   type UsageCostSnapshot,
@@ -703,17 +705,50 @@ export class RuntimeKernel {
       let dispatchedContext = queuedContext ?? await refreshContext();
       let previewId: ProviderStepItemId | undefined;
       const providerInput = {
-        executeWorkerEdit: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
-          ? async (call: ToolCallItemContent, signal: AbortSignal) => {
+        steeringPending: () => prepared.lifecycle.hasPendingThreadInputs(),
+        executeWorkerAction: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
+          ? async (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation) => {
             prepared.executionSignal.throwIfAborted();
-            if (signal.aborted || call.toolName !== "edit_file" || dispatched.has(call.toolCallId) ||
+            const verification = call.toolName === "bash" && Object.keys(call.input).length === 1 &&
+              LocalSubagentAssignmentSchema.shape.verification.unwrap().safeParse(call.input.command).success;
+            if (signal.aborted || (call.toolName !== "edit_file" && !verification) || dispatched.has(call.toolCallId) ||
                 toolCallCount + 1 >= this.maxToolCalls) return false;
             dispatched.add(call.toolCallId);
             toolCallCount++;
-            const result = await tools.execute(run, runAttemptId, turn, workspace,
-              ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
-              prepared.executionSignal, signal);
-            return !result.failure;
+            const record = (state: "running" | "completed" | "interrupted" | "failed") =>
+              prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse({
+                ...owner, workerAction: {
+                  id: call.toolCallId, tool: verification ? "request_verification" : "request_edit", state,
+                },
+              }));
+            await record("running");
+            let result: ToolResult;
+            try {
+              result = await tools.execute(run, runAttemptId, turn, workspace,
+                ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
+                prepared.executionSignal, signal);
+            } catch (error) {
+              if (!prepared.executionSignal.aborted && !prepared.lifecycle.isTerminalDecided) {
+                try {
+                  await record(isTurnCancelled(error) ? "interrupted" : "failed");
+                } catch (receiptError) {
+                  // Keep the worker's protocol cause intact. A second failure
+                  // writing the observation must not become a provider error.
+                  if (error instanceof RuntimeKernelError) {
+                    throw new RuntimeKernelError(error.code, error.message, error.causeError,
+                      error.providerProgress, { cause: receiptError });
+                  }
+                  throw new AggregateError([error, receiptError], "Worker action and receipt both failed");
+                }
+              }
+              throw error;
+            }
+            const metadata = result.output.metadata;
+            const unfinished = verification && metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+              "sessionId" in metadata && metadata.status !== "exited";
+            const completed = !result.failure && !unfinished;
+            await record(completed ? "completed" : result.failure?.code === "command_cancelled" ? "interrupted" : "failed");
+            return completed;
           } : undefined,
         onIntermediateUsage: async (usage: UsageCostSnapshot) => {
           prepared.executionSignal.throwIfAborted();
@@ -770,6 +805,9 @@ export class RuntimeKernel {
         prepared.executionSignal.throwIfAborted();
       } catch (error) {
         if (error instanceof RuntimeKernelError) throw error;
+        if (prepared.executionSignal.aborted) {
+          throw new RuntimeKernelError("turn_cancelled", "Turn stopped during provider execution", error);
+        }
         throw new RuntimeKernelError(
           "provider_failed",
           error instanceof Error && error.message.trim()
@@ -894,6 +932,13 @@ export class RuntimeKernel {
         const { provider } = this.requireNativePorts();
         if (!provider.spawnAgents) {
           throw new RuntimeKernelError("tool_policy_denied", "Provider delegation is unavailable.");
+        }
+        if (providerInput.steeringPending() && step.content.toolName !== "list_agents" &&
+            step.content.toolName !== "wait_agent") {
+          toolResults.push({ toolCallId: step.content.toolCallId, output: {
+            cancelled: true, reason: "steering_received",
+          } });
+          continue;
         }
         const output = await provider.spawnAgents(providerInput, step.content, event => {
           const payload = ObservedDelegationSchema.parse(event);

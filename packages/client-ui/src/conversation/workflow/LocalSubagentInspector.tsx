@@ -9,6 +9,7 @@ import { SubagentActivity } from "./SubagentActivity.js";
 import { usePublishSubagents, useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 import { WorkflowRequestsActive } from "./WorkflowRequestRow.js";
 import { ParentUpdates, SubagentReply } from "./SubagentReply.js";
+import { WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
 import { LocalSubagentRequests } from "./LocalSubagentRequests.js";
 import { CanonicalWorkflowSurface } from "./CanonicalWorkflowSurface.js";
 
@@ -60,6 +61,7 @@ type Props = {
   parentEnded: boolean;
   showActivity?: boolean;
   messages?: LifecycleProjection["localAgentMessages"];
+  actions?: LifecycleProjection["localWorkerActions"];
   renderApproval?: (context: {
     scope: Scope;
     projection: LifecycleProjection;
@@ -68,17 +70,17 @@ type Props = {
   }) => ReactNode;
 };
 
-export function LocalSubagentInspector({ client, scope, messages, parentEnded, showActivity, renderApproval }: Props) {
+export function LocalSubagentInspector({ client, scope, messages, actions, parentEnded, showActivity, renderApproval }: Props) {
   const { workspaceId, threadId, runId, turnId, runAttemptId } = scope;
   const stable = useMemo(() => ({ workspaceId, threadId, runId, turnId, runAttemptId }),
     [workspaceId, threadId, runId, turnId, runAttemptId]);
   const [owner] = useState(createLocalSubagentGraphReadOwner);
   const transcriptDrain = useRef<Promise<void> | null>(null);
   return <GraphPage key={JSON.stringify(stable)} client={client} scope={stable}
-    owner={owner} showActivity={showActivity} messages={messages} parentEnded={parentEnded} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
+    owner={owner} showActivity={showActivity} messages={messages} actions={actions} parentEnded={parentEnded} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
 }
 
-function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrain, showActivity = true, renderApproval }: Props & {
+function GraphPage({ client, scope, messages, actions, parentEnded, owner, transcriptDrain, showActivity = true, renderApproval }: Props & {
   owner: ReturnType<typeof createLocalSubagentGraphReadOwner>;
   transcriptDrain: TranscriptDrain;
 }) {
@@ -183,6 +185,11 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
     const status = active && live ? "working" :
       member.executionEvidence === "completed" || member.executionEvidence === "failed" || member.executionEvidence === "interrupted"
         ? member.executionEvidence : "unknown";
+    const history = (task: Member) => actions?.filter(receipt =>
+      receipt.attempt === scope.runAttemptId && receipt.worker === id && receipt.turn === task.scope.turnId
+    ).map(({ action }) => action.state === "running" && (task.settledAt || parentEnded)
+      ? { ...action, state: "interrupted" as const } : action);
+    const inspections = history(member);
     const isStopping = live && active && stopping.has(member.scope.turnId);
     const interactive = live && member.executionEvidence === "started" && !stopping.has(member.scope.turnId);
     return {
@@ -191,6 +198,7 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
         ? requests?.requests.find(request => request.turnId === member.scope.turnId)?.kind : undefined,
       report: {
         title: member.name, provider: "native", status, replies: [],
+        inspections,
         activity: assignmentActivity([...previous, member], messages, scope.runAttemptId),
         reportedAgentRole: member.worker ? LOCAL_SUBAGENT_ROLES[member.worker.role].name : undefined,
         firstObservedAt: member.startedAt, lastObservedAt: member.settledAt ?? member.startedAt,
@@ -201,6 +209,7 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
       detail: <>
         {previous.map(prior => (
           <div key={prior.delegationId}>
+            <WorkspaceActivity inspections={history(prior)} />
             <ChildTranscript sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
             {drafts.get(prior.scope.turnId)?.text && <details className="my-2 text-sm text-zinc-400">
               <summary>Earlier draft · delivery unconfirmed</summary>
@@ -208,6 +217,7 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
             </details>}
           </div>
         ))}
+        <WorkspaceActivity inspections={inspections} />
         <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
           drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
           interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
@@ -222,7 +232,7 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
           send={draft => void message(member, draft)} />
       </>,
     };
-  }), [members, requests, graph?.revision, settle, drafts, messages, message, live, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
+  }), [members, requests, graph?.revision, settle, drafts, messages, actions, parentEnded, message, live, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
   usePublishSubagents(agents);
 
   return (

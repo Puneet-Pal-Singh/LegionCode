@@ -19,6 +19,9 @@ export function isSubagentSource(path: string) {
 
 export const LocalSubagentAssignmentSchema = z.object({
   role: z.enum(["explore", "review", "plan", "worker"]),
+  // The parent selects one fixed root script. A child never supplies shell text.
+  verification: z.enum(["npm run build", "npm run lint", "npm run check-types", "npm run typecheck",
+    "pnpm run build", "pnpm run lint", "pnpm run check-types", "pnpm run typecheck"]).optional(),
   owned_paths: z.array(z.string().max(500).refine(isSubagentSource)).min(1).max(4).optional(),
   title: z.string().trim().min(1).max(64).regex(/^[^\r\n]+$/u),
   task: z.string().trim().min(1).max(2000),

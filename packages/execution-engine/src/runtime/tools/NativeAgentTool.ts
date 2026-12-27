@@ -18,6 +18,7 @@ export const agentControls = {
       evidence: assignment.shape.evidence.optional(),
       role: LocalSubagentAssignmentSchema.shape.role.optional(),
       owned_paths: LocalSubagentAssignmentSchema.shape.owned_paths,
+      verification: LocalSubagentAssignmentSchema.shape.verification,
     }),
   },
   list_agents: {

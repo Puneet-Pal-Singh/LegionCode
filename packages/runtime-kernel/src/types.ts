@@ -6,6 +6,7 @@ import type {
   ContextBudgetSnapshot,
   ItemId,
   JsonRecord,
+  ObservedDelegation,
   ProtocolError,
   Run,
   RunAttemptId,
@@ -154,8 +155,10 @@ export interface StartTurnResult {
 }
 
 export interface ProviderCallInput {
-  /** Only the current Build turn can submit a worker edit through its own tool policy. */
-  readonly executeWorkerEdit?: (call: ToolCallItemContent, signal: AbortSignal) => Promise<boolean>;
+  /** Recheck after asynchronous admission before starting background work. */
+  readonly steeringPending?: () => boolean;
+  /** Build workers may request scoped edits and parent-selected verification through normal tool policy. */
+  readonly executeWorkerAction?: (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation) => Promise<boolean>;
   /** A distinct inference completed inside this step, before its final call. */
   readonly onIntermediateUsage?: (usage: UsageCostSnapshot) => Promise<void>;
   /** A provider can still choose a tool after sending visible prose. */

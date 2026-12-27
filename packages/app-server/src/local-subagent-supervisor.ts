@@ -80,6 +80,7 @@ export function createSubagentSupervisor(options: Options) {
   let failedRelease = false;
   const calls = new Map<ToolCallId, LocalSubagentAssignment>();
   const waits = new Set<ToolCallId>();
+  const proposed = new Map<ToolCallId, ToolCallId>();
 
   function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[], resume?: string,
       assigned?: readonly Worker["channel"]["editor"][]) {
@@ -95,6 +96,7 @@ export function createSubagentSupervisor(options: Options) {
       if (agentId) continuations.set(callId, agentId);
       const assignment = LocalSubagentAssignmentSchema.parse(args);
       const editor = agentId ? live.get(agentId)?.channel.editor : assigned?.[index];
+      if (assignment.verification !== editor?.verification) throw new Error("Worker verification changed");
       if (editor && (assignment.role !== "worker" || admission.run.mode !== "auto_edit" ||
           JSON.stringify(assignment.owned_paths) !== JSON.stringify(editor.paths))) throw new Error("Worker scope changed");
       if (assignment.role === "worker" && !editor) throw new Error("No editor for worker");
@@ -102,6 +104,7 @@ export function createSubagentSupervisor(options: Options) {
       calls.set(callId, assignment);
       const waitId = ToolCallIdSchema.parse(`toolcall_${randomUUID()}`);
       waits.add(waitId);
+      proposed.set(callId, waitId);
       return { id: waitId, toolName: "subagent_wait", args: {} };
     });
   }
@@ -132,7 +135,6 @@ export function createSubagentSupervisor(options: Options) {
       activeRunId: null, activeLeafItemId: null, createdAt: now, updatedAt: now, lastEventSequence: 1,
     });
     const editor = editors.get(callId);
-    editor?.reset();
     const prompt = [
       `You are the ${agent.name}. ${agent.description}. Work independently and return concise findings to the parent.`,
       "Independently inspect eligible workspace sources using list_files, glob and read_file. Use relative paths and narrow searches.",
@@ -154,6 +156,10 @@ export function createSubagentSupervisor(options: Options) {
     });
     const agentId = resume ?? receipt.binding.delegationId;
     if (receipt.status === "registered") {
+      editor?.reset({
+        delegationId: DelegationIdSchema.parse(agentId), providerChildId: agentId, childTurnId: child.turn.id,
+        provider: "native", title, reportedModel: null, status: "working",
+      });
       const worker: Worker = {
         generation,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
@@ -231,8 +237,10 @@ export function createSubagentSupervisor(options: Options) {
       throw new Error("Delegation requires the original parent attempt.");
     const call = calls.get(toolCallId);
     if (call && toolName === "subagent_spawn" && input.toolCall.input.role === call.role &&
+        input.toolCall.input.verification === call.verification &&
         JSON.stringify(input.toolCall.input.owned_paths) === JSON.stringify(call.owned_paths) &&
         input.toolCall.input.task === call.task && input.toolCall.input.title === call.title) {
+      proposed.delete(toolCallId);
       return { kind: "completed", output: await spawn(call, toolCallId) };
     }
     if (toolName !== "subagent_wait" || !waits.has(toolCallId) || jobs.length !== calls.size)
@@ -253,6 +261,15 @@ export function createSubagentSupervisor(options: Options) {
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
       gateway, custody: bindCustody(results, scope), schedule,
+      withdraw(id: ToolCallId, wait: string) {
+        const waitId = proposed.get(id);
+        if (!waitId || waitId !== wait) throw new Error("Cannot withdraw an attached or unknown assignment.");
+        proposed.delete(id);
+        calls.delete(id);
+        editors.delete(id);
+        continuations.delete(id);
+        waits.delete(waitId);
+      },
       async ready(all: boolean) {
         if (all) await drain();
         else if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);
@@ -263,7 +280,7 @@ export function createSubagentSupervisor(options: Options) {
         const id = lookup(target);
         const worker = id && live.get(id);
         if (!worker || worker.closed || worker.active || !worker.channel.history || collected !== calls.size) return;
-        const parsed = LocalSubagentAssignmentSchema.safeParse({ title: worker.name, role: worker.role, task: message, owned_paths: worker.channel.editor?.paths });
+        const parsed = LocalSubagentAssignmentSchema.safeParse({ title: worker.name, role: worker.role, task: message, verification: worker.channel.editor?.verification, owned_paths: worker.channel.editor?.paths });
         return parsed.success ? parsed.data : undefined;
       },
       async control(name: string, target: string | undefined, message: string | undefined,
