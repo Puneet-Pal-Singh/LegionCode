@@ -55,6 +55,9 @@ import {
 } from "./ResumeWorkspaceSnapshotStore";
 
 export interface IssuedTaskCheckout {
+  readonly issuance:
+    | { readonly kind: "new"; readonly checkoutId: TaskCheckout["checkoutId"]; readonly snapshot: WorkspaceSnapshot }
+    | { readonly kind: "existing"; readonly snapshot: WorkspaceSnapshot };
   readonly checkout: TaskCheckout;
   readonly authorizedCommitId: string;
   readonly workspaceScope: SecureExecutionWorkspaceScope;
@@ -438,6 +441,7 @@ export class TaskCheckoutIssuer {
               taskWorkspaces.issueSnapshotCheckout(snapshot, checkout),
           );
       const issuedCheckout: IssuedTaskCheckout = {
+        issuance: { kind: "new", checkoutId, snapshot },
         checkout: issued.checkout,
         authorizedCommitId: snapshot.authorizedCommitId,
         workspaceScope,
@@ -929,6 +933,7 @@ export class TaskCheckoutIssuer {
             this.repositoryOverride,
           ).adopt(checkout, handle);
     const issued: IssuedTaskCheckout = {
+      issuance: { kind: "existing", snapshot },
       checkout: resumedCheckout,
       authorizedCommitId: snapshot.authorizedCommitId,
       workspaceScope,
