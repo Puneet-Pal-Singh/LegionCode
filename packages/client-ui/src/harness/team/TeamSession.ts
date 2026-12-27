@@ -394,13 +394,15 @@ export class TeamSession {
     this.update({ waiting, notice: undefined });
     let cleanupFailed = false;
     waiting.receipt = captureReviewedSubmission(this.owner.sessionId, request.prompt, submit, async turn => {
-      if (waiting.cancelled) return;
+      if (waiting.cancelled) return false;
       const saved = await saveReview(this.owner.client, scope, request, turn);
-      if (waiting.cancelled) await removeReview(saved);
-      else {
-        waiting.saved = saved;
-        if (generation === this.generation) this.review = saved;
+      if (waiting.cancelled) {
+        await removeReview(saved);
+        return false;
       }
+      waiting.saved = saved;
+      if (generation === this.generation) this.review = saved;
+      return true;
     }, async () => {
       // A remounted session awaits this receipt before reading the journal.
       waiting.cancelled = true;
