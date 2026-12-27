@@ -31,6 +31,7 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
 const operations = { list_files: "List directory", glob: "Find files", read_file: "Read file", grep: "Search files" };
 
 function CurrentActivity({ agent }: { agent: Subagent }) {
+  if (agent.stopping) return "Stopping…";
   if (agent.activeRequest) return agent.activeRequest === "approval" ? "Awaiting approval" : "Waiting for input";
   const operation = agent.report.inspections?.find(item => item.state === "running");
   if (!operation) return agent.report.cloudPreview ? "Writing reply" : "Working";

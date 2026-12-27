@@ -24,7 +24,9 @@ function initial(scope: string) {
 // Keep drafts above the panel. A late receipt belongs to the original workspace
 // generation even if the user has left and reopened the same conversation.
 export function useCloudChildCommands(workspace: string, owner?: ChildOwner, agent?: Subagent) {
-  const scope = JSON.stringify([workspace, owner?.scope]);
+  // The workspace includes the account and conversation. Transport ownership
+  // disappears during recovery and only gates access to commands.
+  const scope = workspace;
   const [state, setState] = useState(() => initial(scope));
   if (state.scope !== scope) {
     setState(initial(scope));
@@ -36,7 +38,7 @@ export function useCloudChildCommands(workspace: string, owner?: ChildOwner, age
 
   const { client } = owner;
   const { id, delegationId } = agent;
-  const key = JSON.stringify([id, agent.report.childTurnId]);
+  const key = JSON.stringify([owner.scope.runId, owner.scope.runAttemptId, id, agent.report.childTurnId]);
   const target = {
     childTurnId: agent.report.childTurnId,
     ...owner.scope, workspaceId: workspaceIdFromExternalId(owner.scope.workspaceId), delegationId,
