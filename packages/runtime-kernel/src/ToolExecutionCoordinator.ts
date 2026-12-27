@@ -44,6 +44,9 @@ function failedToolResult(
 }
 
 export class ToolExecutionCoordinator {
+  private readonly publications = new Set<string>();
+  get publicationPending() { return this.publications.size > 0; }
+
   constructor(
     private readonly worker: WorkerProtocolPort,
     private readonly authorization: ToolAuthorizationPort,
@@ -149,7 +152,13 @@ export class ToolExecutionCoordinator {
       itemId,
       toolCall,
     });
-    return this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
+    try {
+      return await this.executeDecision(run, runAttemptId, turn, workspace, itemId, toolCall, authorization, signal);
+    } finally {
+      // A worker reply alone is insufficient. Keep Stop waiting through both
+      // canonical tool and item appends, including a lost publication receipt.
+      this.publications.delete(toolCall.toolCallId);
+    }
   }
 
   private async executeDecision(
@@ -172,8 +181,14 @@ export class ToolExecutionCoordinator {
       await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
       return failedToolResult(toolCall.toolCallId, failure);
     }
+    if (this.lifecycle.hasPendingThreadInputs()) {
+      const failure = steeringCancellation();
+      await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
+      return failedToolResult(toolCall.toolCallId, failure);
+    }
+    let outcome;
     try {
-      return await this.executeAuthorizedTool(
+      outcome = await this.executeAuthorizedTool(
         run,
         runAttemptId,
         turn,
@@ -183,6 +198,9 @@ export class ToolExecutionCoordinator {
         authorization,
         signal,
       );
+      if (outcome.result.kind === "completed") {
+        return await this.settleTool(run, itemId, canonicalToolCall, outcome.result, outcome.liveOutput, signal);
+      }
     } catch (error) {
       if (
         error instanceof RuntimeKernelError &&
@@ -207,6 +225,9 @@ export class ToolExecutionCoordinator {
       }
       throw error;
     }
+    // Terminal failures throw after the typed failure has been appended.
+    // Keep them outside the dispatch catch to avoid settling the call twice.
+    return this.settleTool(run, itemId, canonicalToolCall, outcome.result, outcome.liveOutput, signal);
   }
 
   private async executeAuthorizedTool(
@@ -218,12 +239,7 @@ export class ToolExecutionCoordinator {
     toolCall: ToolCallItemContent,
     authorization: Exclude<ToolAuthorizationResult, { status: "rejected" }>,
     signal?: AbortSignal,
-  ): Promise<ToolResult> {
-    if (this.lifecycle.hasPendingThreadInputs()) {
-      const failure = steeringCancellation();
-      await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
-      return failedToolResult(toolCall.toolCallId, failure);
-    }
+  ) {
     const approval =
       authorization.status === "approval_required"
         ? await this.requestToolApproval(
@@ -236,6 +252,8 @@ export class ToolExecutionCoordinator {
             signal,
           )
         : null;
+    if (authorization.status === "approval_required" && authorization.requiresPublicationSettlement)
+      this.publications.add(toolCall.toolCallId);
     const liveOutput = createLiveToolOutput(this.lifecycle, toolCall.toolCallId, signal);
     let result: Extract<WorkerToolResult, { kind: "completed" | "failed" }>;
     try {
@@ -248,7 +266,7 @@ export class ToolExecutionCoordinator {
       // must drain before either success or error reaches terminal handling.
       await liveOutput.drain();
     }
-    return this.settleTool(run, itemId, toolCall, result, liveOutput, signal);
+    return { result, liveOutput };
   }
 
   private async settleTool(
@@ -261,10 +279,10 @@ export class ToolExecutionCoordinator {
   ): Promise<ToolResult> {
     if (result.kind === "failed") {
       const failure = toPublicProtocolError(result.failure);
+      await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
       if (result.disposition === "terminal") {
         throw this.workerFailure(failure);
       }
-      await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
       // Only the same call's persisted, bounded output can accompany the
       // model result. Never relay untrusted error.details or provider prose.
       const command = toolCall.toolName === "run_executable" || toolCall.toolName === "bash" || toolCall.toolName === "shell_session";

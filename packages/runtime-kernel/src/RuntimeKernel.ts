@@ -536,7 +536,7 @@ export class RuntimeKernel {
     if (execution) {
       try {
         if (this.dependencies.worker?.executionCapability === "guarded_mutation" ||
-            this.dependencies.worker?.publicationPending) {
+            this.preparedTurns.get(turnId)?.tools?.publicationPending) {
           await execution;
         } else {
           await withBoundedCancellationSettlement(execution);

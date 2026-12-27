@@ -1036,8 +1036,6 @@ function describeRuntimeErrorCause(error: unknown): string | null {
 }
 
 class KernelToolWorker implements WorkerProtocolPort {
-  private readonly publications = new Set<string>();
-  get publicationPending() { return this.publications.size > 0; }
   private readonly uncertainCancelledTurns = new Set<Turn["id"]>();
   private readonly activeToolOperations = new Map<Turn["id"], Set<Promise<unknown>>>();
   constructor(
@@ -1082,16 +1080,6 @@ class KernelToolWorker implements WorkerProtocolPort {
     approval: WorkerToolApproval | null;
     signal?: AbortSignal;
   }): Promise<WorkerToolResult> {
-    if (input.toolCall.toolName !== "git_commit") return this.runTool(input);
-    this.publications.add(input.toolCall.toolCallId);
-    try {
-      return await this.runTool(input);
-    } finally {
-      this.publications.delete(input.toolCall.toolCallId);
-    }
-  }
-
-  private async runTool(input: Parameters<KernelToolWorker["executeTool"]>[0]): Promise<WorkerToolResult> {
     const toolName = input.toolCall.toolName;
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (!isCodingToolId(toolName)) {

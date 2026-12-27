@@ -47,6 +47,8 @@ export type ToolAuthorizationResult =
       readonly status: "approval_required";
       readonly toolCall: ToolCallItemContent;
       readonly request: ApprovalRequestedPayload;
+      /** Stop must await canonical settlement after the approved mutation starts. */
+      readonly requiresPublicationSettlement?: true;
     }
   | {
       readonly status: "rejected";
