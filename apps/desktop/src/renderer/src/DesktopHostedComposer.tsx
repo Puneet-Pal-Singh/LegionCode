@@ -3,6 +3,7 @@ import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ChatErrorNotice,
+  cloudRequest,
   ChatInputBar,
   captureHostedNativeDraft,
   startHostedReplyTiming,
@@ -275,6 +276,10 @@ export function DesktopHostedComposer({
       onSubmit={(attachments) => {
         if (workers.review && !locked && !attachments?.imageAttachments.length && !browserDraft?.entries.length) {
           workers.review(draft.mode !== "build");
+          return false;
+        }
+        if (cloudRequest(draft.input)) {
+          setError({ message: "Send Cloud commands in a connected project chat without attachments or browser context.", provider: false });
           return false;
         }
         return submit(attachments);

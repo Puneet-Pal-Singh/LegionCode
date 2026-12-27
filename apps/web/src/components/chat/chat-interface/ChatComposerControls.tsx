@@ -1,7 +1,7 @@
 import { useProviderStore } from "../../../hooks/useProviderStore.js";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
-  ChatErrorNotice, useCloudWorkers,
+  ChatErrorNotice, cloudRequest, useCloudWorkers,
   ConversationContinuationNotice,
   type ChatErrorNoticeProps,
   type ComposerDelivery,
@@ -82,6 +82,7 @@ interface ChatComposerControlsProps {
 
 export function ChatComposerControls(props: ChatComposerControlsProps) {
   const { selectedProviderId, selectedModelId } = useProviderStore(props.runId, props.sessionId);
+  const [cloudBlocked, setCloudBlocked] = useState(false);
   const workers = useCloudWorkers(props.input, props.onInputChange, undefined,
     selectedProviderId && selectedModelId ? { providerId: selectedProviderId, modelId: selectedModelId } : undefined);
   const composerHidden = props.questionVisible || Boolean(props.approval.pending);
@@ -132,6 +133,9 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
       ) : null}
       <div hidden={composerHidden}>
         {props.layout === "docked" ? props.queuePanel : null}
+        {cloudBlocked && cloudRequest(props.input) && <p role="alert" className="mb-2 text-sm text-amber-300">
+          Send Cloud commands in an idle project chat without attachments or review comments.
+        </p>}
         {workers.panel}
         <ChatInputBar
           composerCommands={workers.command ? [workers.command] : []}
@@ -140,8 +144,13 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
           input={props.input}
           onChange={props.onInputChange}
           onSubmit={async (attachments, delivery) => {
+            setCloudBlocked(false);
             if (workers.review && !delivery && !props.isLoading && !props.reviewComments.length && !attachments?.imageAttachments.length) {
               workers.review(props.mode !== "build");
+              return false;
+            }
+            if (cloudRequest(props.input)) {
+              setCloudBlocked(true);
               return false;
             }
             return props.onSubmit(attachments, delivery);
