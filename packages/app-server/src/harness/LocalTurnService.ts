@@ -11,9 +11,7 @@ import { TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol
 import type { LocalPersistence, StoredLocalWorkspaceGrant } from "@repo/event-store/local";
 import { RuntimeKernel, RuntimeKernelError, RuntimeLifecycleCoordinator,
   type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
-import type { CodexDriver } from "@repo/harness-codex/server";
-import type { ClaudeDriverOptions } from "@repo/harness-claude/server";
-import type { OpenCodeV2Driver } from "@repo/harness-opencode/server";
+import type { LocalDriverOptions } from "./LocalHarnessComposition.js";
 import type { HarnessExecutionPort, HarnessInstanceScope, createHarnessHost } from "@repo/harness-core/server";
 import { LocalTurnStartParamsSchema, type LocalTurnStartParams, type LocalTurnInterruptParams } from "@legioncode/app-server/protocol";
 import { z } from "zod";
@@ -27,7 +25,7 @@ import { reconcileLocalHarnessRestart } from "./LocalHarnessRestart.js";
 
 type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspaceRoot">;
 /** Private in-process composition over canonical ports. Never a renderer/HTTP/IPC payload. */
-export interface LocalHarnessRuntimeBinding {
+export interface LocalHarnessRuntimeBinding extends LocalDriverOptions {
   readonly scope: HarnessInstanceScope;
   readonly providerId: Run["providerId"];
   readonly workerId: Run["workerId"];
@@ -35,10 +33,6 @@ export interface LocalHarnessRuntimeBinding {
   readonly mode: Run["mode"];
   readonly policyRevision: HarnessSelection["policyRevision"];
   readonly billingSource: HarnessSelection["billingSource"];
-  readonly codexExecutable?: string;
-  readonly codexOptions?: NonNullable<ConstructorParameters<typeof CodexDriver>[1]>;
-  readonly claudeOptions?: ClaudeDriverOptions;
-  readonly openCodeOptions?: ConstructorParameters<typeof OpenCodeV2Driver>[0];
   readonly configureHost: (command: Parameters<import("@repo/harness-core/server").HarnessInstance["createHost"]>[0]) => Promise<HostConfiguration>;
   /** Uses the already frozen selection/claim and held local lease. Supplies the
    * canonical workspace/custody adapters and enforcing host policy. Local
