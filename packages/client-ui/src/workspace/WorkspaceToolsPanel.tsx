@@ -76,7 +76,7 @@ export function WorkspaceToolsPanel<T extends WorkspaceToolTab>({
       if (!stillCurrent()) return;
       if (data.kind !== "describe") throw new Error("Missing environment snapshot");
       environment.open({
-        setupId: data.environmentId ?? data.setupEnvironmentId, name: data.name,
+        setupChat: Boolean(data.setupEnvironmentId), setupId: data.setupEnvironmentId ?? data.environmentId, name: data.name,
         pin: data.snapshotId ? { sessionId: inspector.sessionId, snapshotId: data.snapshotId } : undefined,
         useProjectDefault: !data.snapshotId && inspector.preview,
       });

@@ -1,3 +1,4 @@
+import { InspectionContext, useDescription } from "./useCloudDescription.js";
 import { EnvironmentList } from "./EnvironmentList.js";
 import { publishEnvironment } from "./publishEnvironment.js";
 import { defaultEnvironmentAccess } from "./EnvironmentAccess.js";
@@ -8,7 +9,7 @@ import { ArrowLeft, Check, ChevronRight, Cloud, Maximize2, Minimize2, Plus, Sett
 import { AppServerClientError, type AppServerClient, type HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudEnvironmentChange, CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { CloudSetupActions, SetupProgress } from "./CloudSetupActions.js";
-import { nextEnvironmentName, resolveSetupTarget, setupHeading, setupRequest, setupSuggestion, type SetupMessage, type SetupChat } from "./cloudEnvironmentSetup.js";
+import { matchSetupChat, nextEnvironmentName, resolveSetupTarget, setupHeading, setupRequest, setupSuggestion, type SetupMessage, type SetupChat } from "./cloudEnvironmentSetup.js";
 import { CloudEnvironmentEditor, primary, repoName, secondary } from "./CloudEnvironmentEditor.js";
 
 export type EnvironmentProject = {
@@ -113,7 +114,7 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
   } : undefined;
   const entry = catalog?.environments.find(item => item.id === editor?.id);
   const [updated, setUpdated] = useState(false);
-  const dirty = editor && (editor.writes?.length || JSON.stringify(editor.initial) !== JSON.stringify(editor.draft));
+  const dirty = Boolean(editor && (editor.writes?.length || JSON.stringify(editor.initial) !== JSON.stringify(editor.draft)));
   const suggestion = entry && !dirty && entry.draft.repositories.some(repo => repo.id === current?.id) ? setupSuggestion(composer?.messages, entry.draft) : undefined;
   const discard = () => !saving && (!dirty || window.confirm("Discard unsaved environment changes?"));
   const guard = tab?.canClose ?? settingsGuard;
@@ -131,9 +132,14 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
   };
   const supports = (definition: CloudEnvironmentDefinition) => definition.repositories[0]?.id === current?.id;
   const sidebar = Boolean(editor && !picking);
-  const firstPrompt = composer?.messages?.find(message => message.role === "user")?.content ?? composer?.input;
-  const setup = catalog?.environments.find(item => supports(item.draft) &&
-    firstPrompt?.startsWith(setupHeading(item.draft.name) + "\n"));
+  const inspection = useContext(InspectionContext);
+  const description = useDescription(composer && !menu ? inspection?.inspect : undefined);
+  const checkout = description?.data;
+  const match = config && checkout && (checkout.setupEnvironmentId || !checkout.name)
+    ? matchSetupChat(config, checkout, environmentTab?.project.sessionTitle ?? "") : undefined;
+  const setup = match?.matches ? match.entry : undefined;
+  const panel = environmentTab?.panel;
+  const editingSetup = Boolean(setup && panel?.id === setup.id && environmentTab?.project.workspaceId === workspaceId);
   const canSave = Boolean(editor?.draft.name.trim() && editor.draft.repositories.length && !saving);
   async function save(change: CloudEnvironmentChange, mode: "publish" | "setup" | "draft" = "publish") {
     if (!config || saving) return;
@@ -146,13 +152,14 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
           setOperation(action);
           setConfig(next);
           const saved = next.catalog!.environments.find(item => item.id === id)!;
-          openEditor(saved.draft, id);
+          if (editor) openEditor(saved.draft, id);
         });
         setConfig(result.config);
-        openEditor(result.item.draft, result.item.id);
+        if (editor) openEditor(result.item.draft, result.item.id);
         setUpdated(true);
         setNotice("Updated " + result.item.published!.name + " for future chats");
         onChanged?.();
+        if (composer && !menu) environmentTab?.refresh();
         return;
       }
       const result = await client.updateHostedWorkspaceConfiguration({
@@ -239,10 +246,28 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
     create={create} edit={item => openEditor(item.draft, item.id)} select={select}
     resume={project.openSetup && !composer?.disabled ? item => void save({ action: "save", id: item.id, draft: item.draft, revision: catalog.revision }, "setup") : undefined}
     remove={item => void save({ action: "delete", id: item.id, revision: catalog.revision })} />;
+  const setupPanel = tab?.initial?.setupChat;
   const compact = Boolean(tab && entry?.published && !tab.initial?.proposal && !tab.initial?.setupChat);
   const saveEditor = (mode: "publish" | "draft") => {
     if (editor && catalog) void save({ action: "save", draft: editor.draft, id: editor.id, secretWrites: editor.writes, revision: catalog.revision }, mode);
   };
+  // A setup chat and its editor share one publish action, including pending edits.
+  const setPanel = environmentTab?.setPanel;
+  const publish = environmentTab?.publish;
+  const panelId = tab && entry?.id;
+  useLayoutEffect(() => {
+    if (!setPanel || !panelId) return;
+    setPanel({ scope: project.scopeKey, id: panelId, dirty, operation });
+    return () => setPanel(undefined);
+  }, [setPanel, panelId, project.scopeKey, dirty, operation]);
+  useLayoutEffect(() => {
+    if (!publish || !panelId) return;
+    publish.current = () => {
+      if (canSave) saveEditor("publish");
+      else if (!saving) setError("Enter an environment name and select at least one repository.");
+    };
+    return () => { publish.current = null; };
+  });
   const menuItem = "ui-popover-item min-h-9 gap-2 disabled:opacity-50";
   const contents = <>
       {!sidebar && status}
@@ -286,9 +311,9 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
             <button type="button" className={primary} disabled={!canSave || Boolean(entry && !dirty)}
               onClick={() => saveEditor("draft")}>Save</button>
           </> : <>
-            <span className="mr-auto min-w-0 flex-1 truncate text-zinc-400">{updated && !dirty ? "No pending edits" :
+            <span className="mr-auto min-w-0 flex-1 truncate text-zinc-400">{setupPanel ? (dirty ? "Unsaved changes" : "All changes saved") : updated && !dirty ? "No pending edits" :
               entry ? "Started from " + editor.initial.name : "Private"}</span>
-            {(!updated || dirty) && <button type="button" className={secondary} disabled={!canSave}
+            {!setupPanel && (!updated || dirty) && <button type="button" className={secondary} disabled={!canSave}
               title="Build, verify and publish for future chats"
               onClick={() => saveEditor("publish")}>
               {entry ? "Update environment" : "Publish environment"}
@@ -300,6 +325,8 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
                 if (pin && window.confirm("Use this verified publication on the next checkout? A running task keeps its current environment."))
                   void save({ action: "apply", id: entry.id, revision: catalog.revision, ...pin });
               }}>Apply to this chat</button>}
+            {setupPanel && <button type="button" className={primary} disabled={!dirty || !canSave}
+              title="Save draft settings without running the installer" onClick={() => saveEditor("draft")}>Save for future chats</button>}
           </>}
         </div>
         </div>
@@ -338,17 +365,29 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
         <button type="button" role="menuitem" disabled={saving} className={menuItem} onClick={() => setManage(true)}><Settings size={16} />Manage environments</button>
         </>}
       </>}
-    </div> : composer && setup ? <CloudSetupActions key={setup.id} entry={setup} messages={composer.messages}
-      disabled={composer.disabled} edit={draft => {
+    </div> : composer && setup ? <>{!modal && status}
+      <CloudSetupActions key={setup.id} entry={setup} messages={composer.messages}
+      operation={operation ?? (editingSetup ? panel?.operation : undefined)}
+      dirty={editingSetup && panel?.dirty} disabled={composer.disabled || saving}
+      publish={() => {
+        if (editingSetup && environmentTab?.publish.current) environmentTab.publish.current();
+        else if (catalog) void save({ action: "save", id: setup.id, draft: setup.draft, revision: catalog.revision });
+      }} edit={draft => {
         if (environmentTab && environmentTab.project.workspaceId === workspaceId && catalog) {
           const fields = draft !== setup.draft && setupSuggestion(composer.messages, setup.draft);
-          environmentTab.open({ setupId: setup.id, useProjectDefault: false,
-            ...(fields && { proposal: { revision: catalog.revision, fields } }) });
-          return;
+          const sessionId = inspection?.sessionId;
+          const pin = sessionId && checkout?.snapshotId ? { sessionId, snapshotId: checkout.snapshotId } : undefined;
+          if (environmentTab.open({ setupChat: true, setupId: setup.id, pin, useProjectDefault: false,
+            ...(fields && { proposal: { revision: catalog.revision, fields } }) })) return;
+          if (editingSetup) return;
         }
         setPicking(false); setNotice(""); setError("");
         setEditor({ id: setup.id, initial: setup.draft, draft });
-      }} /> : composer ? null
+      }} /></> : composer ? <>
+        {status}
+        {description?.failed && <p role="alert" className="text-sm text-rose-300">Couldn’t verify the setup checkout. Open Environment settings to retry.</p>}
+        {match && !match.matches && <p role="alert">The repositories changed. Continue setup from Environments.</p>}
+      </>
       : <div className="mx-auto w-full max-w-3xl">{!modal && status}{!modal && list}</div>}
     {children}
     {modal && createPortal(<dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}

@@ -1,5 +1,5 @@
 import { useContext, useId, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, Cloud, Settings } from "lucide-react";
+import { ChevronDown, Cloud, FolderGit2, Globe, KeyRound, Laptop, Lock, Settings } from "lucide-react";
 import { SectionHeading, summaryIconClass, summaryRowClass, summaryActionClass } from "./SummaryRows.js";
 import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudInspectionResult } from "@repo/platform-protocol";
@@ -38,13 +38,14 @@ export function useEnvironmentTab(openTool: (tab: typeof environmentTab) => void
 }
 
 /** The chat snapshot takes precedence over the project's selection for new chats. */
-export function EnvironmentSummaryRow({ close, sessionId, pinned, pending, failed, hasRun, children }: {
+export function EnvironmentSummaryRow({ close, sessionId, pinned, pending, failed, hasRun, connections, children }: {
   close: () => void;
   sessionId?: string;
   pinned?: Extract<CloudInspectionResult, { kind: "describe" }>;
   pending?: boolean;
   failed?: boolean;
   hasRun?: boolean;
+  connections?: React.ReactNode;
   children?: React.ReactNode;
 }) {
   const controller = useContext(EnvironmentTabContext);
@@ -58,28 +59,44 @@ export function EnvironmentSummaryRow({ close, sessionId, pinned, pending, faile
   const title = controller?.project.sessionTitle;
   const legacy = active?.config && pinned?.repositories.length && !pinned.name && !pinned.setupEnvironmentId && title?.startsWith("Set up ")
     ? matchSetupChat(active.config, pinned, title) : undefined;
-  const setup = legacy?.matches ? legacy.entry : undefined;
+  const setup = pinned?.setupEnvironmentId
+    ? active?.config?.catalog?.environments.find(item => item.id === pinned.setupEnvironmentId)
+    : legacy?.matches ? legacy.entry : undefined;
+  const setupChat = Boolean(setup || pinned?.setupEnvironmentId);
+  const access = setup?.draft.access;
+  const network = access?.unrestricted ? "Unrestricted internet" :
+    [access?.packages && "Package managers", access?.domains.length && "Additional domains"].filter(Boolean).join(" + ") || "Restricted";
+  const details = setup ? [
+    { icon: Laptop, text: setup.draft.name },
+    ...setup.draft.repositories.map(repo => ({ icon: FolderGit2, text: repo.owner + "/" + repo.name })),
+    { icon: KeyRound, text: access?.secrets.length ? "HTTP secrets (" + access.secrets.length + ")" : "No secrets" },
+    { icon: Globe, text: network },
+    { icon: Lock, text: "Private" },
+  ] : [];
   const pinnedName = pinned?.name || setup?.draft.name || (pinned?.repositories.length ? "Saved environment" : undefined);
   const label = pinnedName || (failed ? "Environment unavailable" : hasRun || !controller ? "Default environment" : selected);
   const openSettings = () => {
-    if (controller?.open({ pin: sessionId && pinned?.snapshotId ? { sessionId, snapshotId: pinned.snapshotId } : undefined, name: pinned?.name, setupId: pinned?.environmentId ?? pinned?.setupEnvironmentId ?? setup?.id,
+    if (controller?.open({ setupChat, pin: sessionId && pinned?.snapshotId ? { sessionId, snapshotId: pinned.snapshotId } : undefined, name: pinned?.name, setupId: pinned?.setupEnvironmentId ?? pinned?.environmentId ?? setup?.id,
       useProjectDefault: !pinnedName && !hasRun })) close();
   };
   const collapse = () => {
     setExpanded(false);
     trigger.current?.focus();
   };
+  // Setup starts expanded. The regular chat menu starts with the project picker closed.
+  const showing = setupChat ? !expanded : expanded;
   return <section aria-label="Cloud environment" onKeyDown={event => {
-    if (expanded && event.key === "Escape") {
+    if (showing && event.key === "Escape") {
       event.stopPropagation();
-      collapse();
+      setExpanded(setupChat);
+      trigger.current?.focus();
     }
   }}>
     <SectionHeading>
       {controller ? <>
         <button ref={trigger} type="button" className="flex items-center gap-1 py-1 hover:text-white"
-          aria-expanded={expanded} aria-controls={listId} onClick={() => setExpanded(!expanded)}>
-          Cloud environment <ChevronDown size={13} className={expanded ? "rotate-180" : ""} aria-hidden />
+          aria-expanded={showing} aria-controls={listId} onClick={() => setExpanded(!expanded)}>
+          {setupChat ? "Environment" : "Cloud environment"} <ChevronDown size={13} className={showing ? "rotate-180" : ""} aria-hidden />
         </button>
         <button type="button" aria-label="Environment settings" title="Environment settings"
           disabled={pending || Boolean(pinned?.repositories.length && !pinned.name && !selected)}
@@ -89,16 +106,27 @@ export function EnvironmentSummaryRow({ close, sessionId, pinned, pending, faile
         </button>
       </> : "Cloud environment"}
     </SectionHeading>
-    {controller && <div id={listId} hidden={!expanded}>
-      <CloudEnvironments key={scope} project={controller.project} choicesOnly
-        onLabel={(name, config) => setChoice({ scope, name, config })} onChanged={controller.refresh} menu={collapse} />
+    {controller && <div id={listId} hidden={!showing}>
+      <div hidden={setupChat}>
+        <CloudEnvironments key={scope} project={controller.project} choicesOnly
+          onLabel={(name, config) => setChoice({ scope, name, config })} onChanged={controller.refresh} menu={collapse} />
+      </div>
+      {setupChat && <>
+        <button type="button" className={summaryActionClass + " w-full text-left"} onClick={openSettings}>
+          {setup ? details.map(({ icon: Icon, text }, index) =>
+            <span key={index} className={summaryRowClass}><Icon className={summaryIconClass}/>
+              <span className="truncate" title={text}>{text}</span>
+            </span>) : <span className={summaryRowClass}>{selected ? "Environment unavailable" : "Loading environment…"}</span>}
+        </button>
+        {children}
+      </>}
     </div>}
-    {!expanded && <button type="button" className={summaryRowClass + " " + summaryActionClass}
+    {!setupChat && !expanded && <button type="button" className={summaryRowClass + " " + summaryActionClass}
       disabled={!controller || pending} onClick={openSettings}>
       <Cloud className={summaryIconClass} aria-hidden />
       <span className="truncate" title={label}>{pending ? "Loading environment…" : label || "Loading environment…"}</span>
 
     </button>}
-    {children}
+    {!setupChat && <>{connections}{children}</>}
   </section>;
 }

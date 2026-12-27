@@ -1,13 +1,14 @@
+import { InspectionContext, useDescription, type Controller, type Inspect, type Changes, type Stats } from "./useCloudDescription.js";
+export { InspectionContext, type Inspect } from "./useCloudDescription.js";
 import { cloudInspectionAccess } from "./cloudInspectionAccess.js";
 import { CloudAccessRow } from "./CloudAccessRow.js";
 import type { DesktopStatus } from "./useCloudDesktop.js";
 import { PrivateReview } from "./PrivateReview.js";
 import { CloudConnections } from "./CloudConnections.js";
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { FileDiff, GitBranch, Maximize2, Minimize2, Monitor, X } from "lucide-react";
 import { AppServerClientError, type AppServerClient } from "@legioncode/sdk";
-import type { CloudInspection, CloudInspectionResult } from "@repo/platform-protocol";
 import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, summarySectionsClass } from "./SummaryRows.js";
 import { CloudDesktop } from "./CloudDesktop.js";
 
@@ -20,22 +21,7 @@ export type CheckoutInspector = {
   runId?: string;
   repository: string;
 };
-export type Inspect = (operation: CloudInspection) => Promise<CloudInspectionResult>;
-type Changes = Extract<CloudInspectionResult, { kind: "changes" }>;
 type Panel = { name: string; index: number | null; scope: Inspect; returnFocus?: HTMLElement };
-type Stats = Pick<Changes, "additions" | "deletions" | "branch" | "truncated">;
-type Controller = {
-  sessionId?: string;
-  inspect: Inspect;
-  repository: string;
-  preview: boolean;
-  show: (index: number | null, name: string, returnFocus?: HTMLElement) => void;
-  stats: Record<number, Stats>;
-  desktopStatus?: DesktopStatus | "closed";
-  selected?: number | null;
-};
-export const InspectionContext = createContext<Controller | null>(null);
-
 export function useCloudInspection(target?: CheckoutInspector) {
   const [viewer, updateViewer] = useState<{ scope: Inspect; status: DesktopStatus }>();
   const [current, select] = useState<Panel>();
@@ -86,22 +72,6 @@ export function useCloudInspection(target?: CheckoutInspector) {
   };
 }
 
-type Description = Extract<CloudInspectionResult, { kind: "describe" }>;
-
-function useDescription(inspect?: Inspect) {
-  const [result, setResult] = useState<{ inspect: Inspect; data?: Description; failed: boolean }>();
-  useEffect(() => {
-    if (!inspect) return;
-    let active = true;
-    void inspect({ kind: "describe", details: true }).then(data => {
-      if (data.kind !== "describe") throw new Error();
-      if (active) setResult({ inspect, data, failed: false });
-    }).catch(() => { if (active) setResult({ inspect, failed: true }); });
-    return () => { active = false; };
-  }, [inspect]);
-  return result?.inspect === inspect ? result : undefined;
-}
-
 // Keep repository inspection separate from the immutable, primary turn diff.
 export function useCloudReviewSources(visible: boolean) {
   const controller = useContext(InspectionContext);
@@ -140,7 +110,7 @@ function DesktopEntry({ controller, reason, close, trigger }: {
     connecting: "Connecting to the desktop…",
   };
   return <div title="Browser and terminal access requires control of the full desktop.">
-    <CloudAccessRow icon={Monitor} label={controller.preview ? "View setup desktop" : "View Cloud desktop"}
+    <CloudAccessRow icon={Monitor} label="Desktop"
       reason={reason} open={button => {
         controller.show(null, "Desktop", trigger?.current ?? button);
         close?.();
@@ -162,7 +132,7 @@ export function InspectionMenu({ close, children, branch, trigger }: {
   const repos = data?.repositories.length ? data.repositories : controller.preview ? [] : [controller.repository];
   const row = summaryRowClass + " " + summaryActionClass;
   return <div className={summarySectionsClass}>
-    {repos.length > 0 && <section>
+    {!data?.setupEnvironmentId && repos.length > 0 && <section>
       <SectionHeading>Changes</SectionHeading>
       {repos.map((fullName, index) => {
         const stats = controller.stats[index];
@@ -180,8 +150,8 @@ export function InspectionMenu({ close, children, branch, trigger }: {
     {data && data.repositories.length > 0 && !data.snapshotId &&
       <p className="px-2.5 text-xs text-zinc-400">Limited snapshot details. Update the Desktop host to apply settings to this chat.</p>}
     {children}
-    <EnvironmentSummaryRow sessionId={controller.sessionId} close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}>
-      <CloudConnections key={data?.snapshotId ?? "no-snapshot"} access={access} inspect={controller.inspect} />
+    <EnvironmentSummaryRow sessionId={controller.sessionId} close={close} pinned={data} failed={failed} pending={!data && !failed} hasRun={!controller.preview}
+      connections={<CloudConnections key={data?.snapshotId ?? "no-snapshot"} access={access} inspect={controller.inspect} />}>
       <DesktopEntry controller={controller} reason={access.desktop} close={close} trigger={trigger} />
     </EnvironmentSummaryRow>
   </div>;
