@@ -8,6 +8,7 @@ import {
 } from "@repo/shared-types";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { Env } from "../../types/ai";
+import { sha256Hex } from "../edit-artifacts/EditArtifactStorageBackend";
 import { getProviderEncryptionConfig } from "../providers/stores/ProviderEncryptionConfig";
 
 type Scope = Omit<HostedHarnessOperationContext, "signal">;
@@ -45,10 +46,16 @@ export async function readDraftBinding(
   const route = AgentDraftRouteSchema.parse({ harness: instance.harness, provider: selected.providerId });
   if ("prompt" in params && params.publicFree !== draftPublicFree(route.provider))
     throw unavailable();
-  return {
-    route, userId: scope.userId, connectionId: selected.connectionId,
+  const owner = {
+    userId: scope.userId, connectionId: selected.connectionId,
     ownerGeneration: selected.ownerGeneration, tokenMaterialVersion: selected.tokenMaterialVersion,
   };
+  // Pin the authorized metadata only. The revision never contains key material.
+  const accountRevision = await sha256Hex(JSON.stringify([
+    "hosted-draft-account/v1", owner.userId, scope.workspaceId, scope.environmentId, instance.instanceId,
+    route.harness, route.provider, owner.connectionId, owner.ownerGeneration, owner.tokenMaterialVersion,
+  ]));
+  return { route, owner, accountRevision };
 }
 
 export async function acquireDraftKey(
@@ -58,7 +65,7 @@ export async function acquireDraftKey(
   const credentials = new PostgresCredentialStore(
     tx, scope.userId, scope.workspaceId, encryption.masterKey, encryption.keyVersion, encryption.previousMasterKey,
   );
-  const { route, ...owner } = binding;
+  const { route, owner } = binding;
   const acquired = await credentials.acquireConnection({ ...owner, providerId: route.provider });
   if (!acquired || acquired.record.providerId !== route.provider || acquired.secret.type !== "api_key" || acquired.record.credentialKind !== "api_key" ||
       ((route.provider === "opencode-go" || route.provider === "google") && acquired.record.workspaceId !== scope.workspaceId) ||
