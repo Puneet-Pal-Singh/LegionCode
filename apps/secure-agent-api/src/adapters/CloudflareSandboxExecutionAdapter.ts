@@ -2,6 +2,7 @@ import type { Sandbox } from "../ports/Sandbox";
 import type { IPlugin, PluginExecutionContext, PluginResult } from "../interfaces/types";
 import type {
   LeaseReleaseResult,
+  LeaseReleaseOptions,
   SandboxExecutionPort,
   TaskExecutionHooks,
   TaskExecutionInput,
@@ -213,10 +214,16 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
 
   async releaseLease(
     leaseId: string,
-    options: { destroySandbox?: boolean } = {},
+    options: LeaseReleaseOptions = {},
   ): Promise<LeaseReleaseResult> {
     const registration = this.leases.get(leaseId);
     if (!registration) return { released: false, sandboxReleased: false };
+    // A recreated adapter has no local tasks. Only the durable owner can
+    // authorize detaching this registration, and it owns physical destruction.
+    if (registration.lease.sandboxId.startsWith("oc-") &&
+        (options.destroySandbox !== false || !options.closingOriginal ||
+         !sameSandboxExecutionLease(options.closingOriginal, registration.lease)))
+      return { released: false, sandboxReleased: false };
     if (registration.release) return registration.release;
     // Fence admission and retain this original release before cleanup can
     // yield. Concurrent release cannot destroy or drop the registration twice.

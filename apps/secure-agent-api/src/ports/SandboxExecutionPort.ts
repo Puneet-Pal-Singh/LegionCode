@@ -55,6 +55,12 @@ export interface LeaseReleaseResult {
   sandboxReleased: boolean;
 }
 
+export interface LeaseReleaseOptions {
+  destroySandbox?: boolean;
+  /** Supplied under the session lock from the durable, revoked owner. */
+  closingOriginal?: SandboxExecutionLease;
+}
+
 export interface SandboxExecutionPort {
   getNativeCommandClosure?(sessionId: string, lease: SandboxExecutionLease, taskId: string): Promise<NativeCommandClosure | undefined>;
   acquireLease(
@@ -75,6 +81,6 @@ export interface SandboxExecutionPort {
   cleanup(leaseId: string): Promise<void>;
   releaseLease(
     leaseId: string,
-    options?: { destroySandbox?: boolean },
+    options?: LeaseReleaseOptions,
   ): Promise<LeaseReleaseResult>;
 }

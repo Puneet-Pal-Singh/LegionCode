@@ -1523,10 +1523,22 @@ export class AgentRuntime extends DurableObject<Env> {
 
   private async releaseLoadedLease(leaseId: string): Promise<void> {
     for (const [workspaceKey, runtime] of this.workspaceRuntimes) {
+      let closingOriginal: SandboxExecutionLease | undefined;
+      if (runtime.lease.sandboxId.startsWith("oc-")) {
+        if (runtime.lease.leaseId !== leaseId) continue;
+        const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(
+          this.getExecutionSessionKey(runtime.lease.owner),
+        );
+        if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) ||
+            !row.cleanupInProgress || row.token || !row.originalCheckout || row.originalCheckout.activeTask ||
+            !this.matchesLease(row.lease, runtime.lease)) throw new Error("Original release unavailable");
+        closingOriginal = row.lease;
+      }
       const release = await runtime.composed.executionPort.releaseLease(
         leaseId,
         {
           destroySandbox: false,
+          closingOriginal,
         },
       );
       if (release.sandboxReleased) {
