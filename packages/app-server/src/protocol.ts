@@ -166,6 +166,13 @@ const HostedSavedDraftSchema = z.object({
   title: z.string().min(1).max(256).refine((value) => value === value.trim() && !/[\x00-\x1f\x7f]/u.test(value)),
   body: HostedSavedDraftBodySchema,
 }).strict();
+// Workspace checkouts publish the reviewed diff directly, without a Native Git lease.
+export const HostedWorkspaceDraftRequestSchema = HostedSavedCommitRequestSchema.omit({ artifactId: true }).extend({
+  base: HostedPublicationBaseSchema.extend({ sha: HostedPublicationCommitShaSchema }),
+  draft: HostedSavedDraftSchema,
+  authority: z.literal("workspace"),
+}).strict();
+export type HostedWorkspaceDraftRequest = z.infer<typeof HostedWorkspaceDraftRequestSchema>;
 const HostedSavedPublicationIdentityShape = {
   commitSha: HostedPublicationCommitShaSchema,
   base: HostedPublicationBaseSchema.extend({ sha: HostedPublicationCommitShaSchema }),
@@ -791,6 +798,7 @@ export const AppServerMethodSchema = z.enum([
   "git/hostedSavedCommitTarget",
   "git/commitHostedSavedArtifact",
   "git/lookupHostedSavedCommit",
+  "git/publishHostedWorkspaceDraft",
   "git/publishHostedSavedArtifact",
   "git/recoverHostedSavedCommit",
   "git/publishRecoveredHostedSavedArtifact",
@@ -923,6 +931,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("git/hostedSavedCommitTarget"), params: HostedSavedCommitTargetRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/commitHostedSavedArtifact"), params: HostedSavedCommitRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/lookupHostedSavedCommit"), params: HostedSavedCommitRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("git/publishHostedWorkspaceDraft"), params: HostedWorkspaceDraftRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/publishHostedSavedArtifact"), params: HostedSavedPublicationRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/recoverHostedSavedCommit"), params: HostedSavedCommitRecoveryRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("git/publishRecoveredHostedSavedArtifact"), params: HostedRecoveredSavedPublicationRequestSchema }).strict(),
@@ -1055,6 +1064,7 @@ export const AppServerResultSchemas = {
   "git/hostedSavedCommitTarget": HostedSavedCommitTargetSchema,
   "git/commitHostedSavedArtifact": HostedSavedCommitResultSchema,
   "git/lookupHostedSavedCommit": HostedSavedCommitResultSchema,
+  "git/publishHostedWorkspaceDraft": HostedSavedPublicationResultSchema,
   "git/publishHostedSavedArtifact": HostedSavedPublicationResultSchema,
   "git/recoverHostedSavedCommit": HostedSavedCommitRecoveryResultSchema,
   "git/publishRecoveredHostedSavedArtifact": HostedSavedPublicationResultSchema,
@@ -1177,6 +1187,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("git/hostedSavedCommitTarget", AppServerResultSchemas["git/hostedSavedCommitTarget"]),
   success("git/commitHostedSavedArtifact", AppServerResultSchemas["git/commitHostedSavedArtifact"]),
   success("git/lookupHostedSavedCommit", AppServerResultSchemas["git/lookupHostedSavedCommit"]),
+  success("git/publishHostedWorkspaceDraft", AppServerResultSchemas["git/publishHostedWorkspaceDraft"]),
   success("git/publishHostedSavedArtifact", AppServerResultSchemas["git/publishHostedSavedArtifact"]),
   success("git/recoverHostedSavedCommit", AppServerResultSchemas["git/recoverHostedSavedCommit"]),
   success("git/publishRecoveredHostedSavedArtifact", AppServerResultSchemas["git/publishRecoveredHostedSavedArtifact"]),
