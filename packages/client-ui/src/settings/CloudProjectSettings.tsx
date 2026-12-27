@@ -24,6 +24,7 @@ export function CloudProjectSettings({ project, onAdd }: {
     if (open && dialog.current && !dialog.current.open) dialog.current.showModal();
   }, [open]);
   return <>
+    <CloudEnvironments project={project} />
     <PreferenceGroupView title="Current project">
     <div className="lc-catalog-row">
       <FolderGit2 size={18} aria-hidden />
@@ -70,6 +71,5 @@ export function CloudProjectSettings({ project, onAdd }: {
       }} />}
     </dialog>
   </PreferenceGroupView>
-    <CloudEnvironments project={project} />
   </>;
 }

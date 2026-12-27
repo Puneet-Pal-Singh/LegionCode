@@ -30,7 +30,7 @@ export const sections = {
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
   computer: { title: "Cloud computer", icon: Monitor, terms: "hosted sandbox tools software capabilities connection status server protocol storage linux" },
-  cloud: { title: "Cloud projects", icon: Cloud, terms: "legioncode cloud access environments workspace project name configuration repository starting branch startup agents github package.json scripts project commands" },
+  cloud: { title: "LegionCode Cloud", icon: Cloud, terms: "projects personal vault legioncode cloud access environments workspace project name configuration repository starting branch startup agents github package.json scripts project commands" },
   account: { title: "Account", icon: CircleUserRound, terms: "profile name email avatar link unlink sign-in methods sign in sign out log out logout github google" },
   privacy: { title: "Privacy", icon: ShieldCheck, terms: "telemetry analytics data sharing" },
 };
