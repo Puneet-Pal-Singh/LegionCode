@@ -12,7 +12,7 @@ import {
   parsePlatformOperationErrorCode,
   parseProtocolErrorEnvelope,
 } from "./errors.js";
-import { createAppServerClient, AppServerClientError, type AppServerRequest } from "./app-server-client.js";
+import { createAppServerClient, AppServerClientError, isNativeCredentialRefusal, type AppServerRequest } from "./app-server-client.js";
 import { createAppServerHttpTransport, AppServerTransportError } from "./app-server-http-transport.js";
 import { AppServerErrorSchema, AppServerFailureResponseSchema } from "@legioncode/app-server/protocol";
 import type {
@@ -160,6 +160,9 @@ export function createPlatformHttpTransport(
           operationOptions?.onChatSubmissionResponse,
         );
       } catch (error) {
+        if (isNativeCredentialRefusal(error)) {
+          throw new PlatformClientOperationError("NATIVE_CREDENTIAL_CONFLICT", error.message, false, undefined, 409);
+        }
         throw mapHostedLifecycleError(error, "turn/submit");
       }
     },

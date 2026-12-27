@@ -140,9 +140,9 @@ export function requiresFreeReview(text: string): boolean {
 function hasFreeRequirement(value: string) {
   // Both "free AI models" and "models that are free" constrain routing.
   // Require a routing noun so "review the free tier signup page" stays ordinary text.
-  if (/\bfree[- ](?:ai|llm|language|coding|code[- ]review)[- ](?:models?|agents?|reviewers?)\b/u.test(value)
-    || /\b(?:models?|agents?|reviewers?|llms?)\s+(?:(?:that|which)\s+)?(?:is|are|must be|should be)\s+(?:(?:completely|entirely|strictly|100%)\s+)?free\b/u.test(value)) return true;
-  if (/\b(?:free[- ](?:models?|reviews?|reviewers?|agents?|requests?|only|version)|(?:zero|no)[- ](?:cost|charge)|without (?:charge|paying)|for free(?![- ]tier)|(?:only if|must be) free|free of charge)\b/u.test(value)
+  if (/\bfree[- ](?:(?:ai|llm|language|large|coding|code[- ]review|local|cloud|hosted|open[- ]source)[- ]){0,3}(?:models?|agents?|reviewers?|llms?|providers?|harness(?:es)?)\b/u.test(value)
+    || /\b(?:models?|agents?|reviewers?|llms?|providers?|harness(?:es)?)\s+(?:(?:that|which)\s+)?(?:is|are|must be|should be)\s+(?:(?:completely|entirely|strictly|100%)\s+)?free\b/u.test(value)) return true;
+  if (/\b(?:free[- ](?:reviews?|requests?|only|version)|(?:zero|no)[- ](?:cost|charge)|without (?:charge|paying)|for free(?![- ]tier)|(?:only if|must be) free|free of charge)\b/u.test(value)
     || /\(\s*free(?:[- ]tier)?\s*\)|(?:^|[\s(:,=])\$\s*0(?:\.0+)?(?!\w|\.\d)/u.test(value)) return true;
 
   // Keep descriptions such as "review the free tier signup page" out of routing.
