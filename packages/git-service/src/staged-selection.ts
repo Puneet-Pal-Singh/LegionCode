@@ -21,7 +21,10 @@ export function selectionConflict(): GitServiceError {
   );
 }
 
-export function validateSelection(paths: readonly string[], status: string): GitStagedSelection {
+export function validateSelection(paths: readonly string[], status: string, expiresAt: number): GitStagedSelection {
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+    throw new GitServiceError("git_artifact_conflict", "The staged selection expired. Review it again before committing.");
+  }
   const selected = new Set(paths);
   if (selected.size !== paths.length || !status.endsWith("\0") || status.includes("\0! ") || status.includes("\uFFFD")) {
     throw selectionConflict();
@@ -35,6 +38,7 @@ export function validateSelection(paths: readonly string[], status: string): Git
     throw selectionConflict();
   }
   return {
+    expiresAt,
     status,
     branchName: branch.head,
     head: branch.oid === "(initial)" ? "unborn:refs/heads/" + branch.head : branch.oid,
@@ -44,6 +48,7 @@ export function validateSelection(paths: readonly string[], status: string): Git
 export async function readStagedSelection(
   executor: GitCommandExecutor,
   input: GitStageInput,
+  expiresAt: number,
 ): Promise<GitStagedSelection> {
   const paths = validateExplicitRepoPaths(input.paths);
   const result = await executor.execute({
@@ -53,5 +58,5 @@ export async function readStagedSelection(
     readOnlyProbe: true,
   });
   if (result.exitCode !== 0 || result.indexPublication || result.stderr) throw selectionConflict();
-  return validateSelection(paths, result.stdout);
+  return validateSelection(paths, result.stdout, expiresAt);
 }

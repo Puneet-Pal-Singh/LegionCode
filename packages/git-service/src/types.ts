@@ -223,6 +223,8 @@ export interface GitCommitIdentity {
 }
 
 export interface GitStagedSelection {
+  /** Absolute owner deadline. Revalidation must never renew the selection. */
+  readonly expiresAt: number;
   readonly status: string;
   readonly branchName: string;
   readonly head: string;
