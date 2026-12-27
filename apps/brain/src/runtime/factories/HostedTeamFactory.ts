@@ -107,10 +107,10 @@ export function createHostedTeamPort(
   const execute: Port = async (request, cancellation) => {
     const signal = attemptSignal ? AbortSignal.any([attemptSignal, cancellation]) : cancellation;
     signal.throwIfAborted();
-    const parent = request.type === "task_delegate" ? delegationSchema.parse({
+    const delegation = request.type === "task_delegate" ? delegationSchema.parse({
       turnId: claimed.turnId, threadId, runAttemptId: claimed.runAttemptId,
     }) : undefined;
-    const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal, parent);
+    const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal, { threadId, delegation });
     const runs = ownedRuns(await team.read(scope), threadId);
     signal.throwIfAborted();
     if (request.type === "task_models") {

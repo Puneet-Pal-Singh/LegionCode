@@ -31,6 +31,14 @@ const entrySchema = z.object({
 const history = z.array(entrySchema).max(MAX_HARNESS_TEAM_RUNS);
 export type Entry = z.infer<typeof entrySchema>;
 
+const taskId = z.string().uuid();
+export function visibleParentTasks(entries: Entry[], threadId: string) {
+  return entries.filter(({ run, sourceAttempt, delegation }) =>
+    taskId.safeParse(run.id).success && run.children.every(child => taskId.safeParse(child.id).success) &&
+    (!delegation || delegation.threadId === threadId) &&
+    (run.sourceTurnId ? sourceAttempt?.threadId === threadId : !sourceAttempt));
+}
+
 // Project only the identities required for lost response recovery. Prepared
 // evidence, internal job identifiers and execution leases stay on the server.
 export function teamReceipt({ run, sourceAttempt, attempts }: Entry) {
