@@ -171,7 +171,8 @@ export default {
         if (denied) response = denied;
         else {
           try {
-            response = Response.json(await stub.reviewGit(await request.json(), request.headers.get("Authorization")));
+            response = Response.json(await stub.reviewGit(await request.json(), request.headers.get("Authorization")),
+              { headers: { "Cache-Control": "private, no-store" } });
           } catch {
             response = Response.json({ error: "Reviewed commit unavailable or unconfirmed" }, { status: 409 });
           }

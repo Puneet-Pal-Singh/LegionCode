@@ -1,7 +1,7 @@
 import { resolveScopedWorkspaceRoot } from "../plugins/security/WorkspaceScope";
-import { ReviewedGitRequestSchema } from "@repo/shared-types";
+import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
-import { reviewedCommit } from "./ReviewedCommit";
+import { lookupHostedReceipt, reviewedCommit } from "./ReviewedCommit";
 import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { selectNativeSandboxBinding, resolveNativeSandbox } from "./OriginalSandboxResolver";
 import { CloudflareArtifactStoreAdapter } from "../adapters/CloudflareArtifactStoreAdapter";
@@ -1008,7 +1008,7 @@ export class AgentRuntime extends DurableObject<Env> {
   }
 
   async reviewGit(value: unknown, authorization: string | null) {
-    const request = ReviewedGitRequestSchema.parse(value);
+    const request = ReviewedGitRequestSchema.or(HostedReceiptLookupSchema).parse(value);
     const { sessionId, scope } = request;
     const original = async (tx: DurableObjectTransaction) => {
       const row = await tx.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
@@ -1024,6 +1024,12 @@ export class AgentRuntime extends DurableObject<Env> {
       resolveScopedWorkspaceRoot({ workspaceScope: row.workspaceScope }, row.runId);
       return row;
     };
+    if (!("intent" in request)) {
+      return this.ctx.storage.transaction(async tx => {
+        await original(tx);
+        return lookupHostedReceipt(tx, request);
+      });
+    }
     const { lease } = await this.ctx.storage.transaction(original);
     const runtime = await this.ensureWorkspaceRuntime(lease, false);
     if (!sameSandboxExecutionLease(runtime.lease, lease)) throw new Error("Original checkout unavailable");
