@@ -44,7 +44,7 @@ export class LocalHarnessComposition {
   readonly leases: LocalWorkspaceLease;
   readonly artifacts: LocalTurnArtifacts;
   private runtimeServices: LocalHarnessRuntimeServices | undefined;
-  private readonly configuredScopes: HarnessInstanceScope[] = [];
+  private readonly registrations = new Map<string, HarnessSelection>();
   private readonly registry = new HarnessRegistry();
   private readonly sessions = new HarnessSessionManager(this.registry);
   readonly harnessExecution = new HarnessExecutionPort(this.sessions);
@@ -68,17 +68,31 @@ export class LocalHarnessComposition {
     this.turnService = new LocalTurnService({
       persistence, threads: this.threadService, workspace: this.workspaceService, leases: this.leases,
       harnessOperations: this.harnessOperations,
-      settleExecution: (admission) => settleLocalHarnessAttachment({
-        admission, persistence: this.persistence, leases: this.leases,
-        releaseAfterCanonicalSettlement: (session) => this.harnessExecution.releaseAfterCanonicalSettlement(session),
-      }),
+      settleExecution: async (admission, selection) => {
+        await settleLocalHarnessAttachment({
+          admission, persistence: this.persistence, leases: this.leases,
+          releaseAfterCanonicalSettlement: (session) => this.harnessExecution.releaseAfterCanonicalSettlement(session),
+        });
+        // The exclusive workspace owner is still held here. Never reuse a prior
+        // attempt's host, policy or credential callbacks on the next admission.
+        if (this.registrations.get(selection.instanceId) === selection) {
+          this.registry.unregister(selection.instanceId);
+          this.registrations.delete(selection.instanceId);
+        }
+      },
       readDiff: async (turnId) => {
         return this.artifacts.readDiff(turnId);
       },
       resolveBinding: async (input) => {
         if (!this.runtimeServices) throw new AppServerOperationError(503, "server_unavailable",
           "The selected local harness execution is unavailable", "local_harness_execution_unavailable", false);
-        return this.runtimeServices.resolveBinding(input);
+        const binding = await this.runtimeServices.resolveBinding(input);
+        if (binding.scope.harness === "codex" && (binding.providerId !== "openai" ||
+            !CodexDriver.supportsBinding({ ...binding.scope, billingSource: binding.billingSource },
+              binding.codexExecutable, binding.codexOptions))) {
+          throw new AppServerOperationError(503, "server_unavailable", "The selected Codex account identity is not verifiable for this authentication route", "LOCAL_CODEX_ACCOUNT_UNVERIFIED", false);
+        }
+        return binding;
       },
       recoverExecution: (runtime, input) => this.harnessExecution.reconcilePriorGeneration({
         ...input,
@@ -88,7 +102,8 @@ export class LocalHarnessComposition {
         resolveObservationIntegrity: (origin) => runtime.resolveObservationIntegrity(origin),
       }),
       composeRuntime: (binding, prepared, selection) => {
-        this.ensureSelectedDriver(binding);
+        this.registerSelectedDriver(binding);
+        this.registrations.set(selection.instanceId, selection);
         return this.createRuntime(prepared.dependencies, prepared.execution, selection);
       },
     });
@@ -109,14 +124,7 @@ export class LocalHarnessComposition {
     }));
   }
 
-  private ensureSelectedDriver(binding: LocalHarnessRuntimeBinding): void {
-    const existing = this.configuredScopes.find((scope) => scope.instanceId === binding.scope.instanceId);
-    if (existing) {
-      if (Object.entries(existing).some(([key, value]) => binding.scope[key as keyof HarnessInstanceScope] !== value)) {
-        throw new Error("Configured local instance changed after selection was frozen");
-      }
-      return;
-    }
+  private registerSelectedDriver(binding: LocalHarnessRuntimeBinding): void {
     if (binding.scope.harness === "codex") {
       if (!binding.codexExecutable) throw new Error("Selected Codex installation is unavailable");
       this.registerCodexInstance({ ...binding.scope, harness: "codex" }, binding.codexExecutable, binding.configureHost, {
@@ -126,7 +134,22 @@ export class LocalHarnessComposition {
       this.registerInstance(binding.scope, new ClaudeDriver(), binding.configureHost);
     } else if (binding.scope.harness === "opencode") {
       if (!binding.openCodeOptions) throw new Error("OpenCode requires configured native policy and quiescence authorities");
-      this.registerInstance(binding.scope, new OpenCodeV2Driver(binding.openCodeOptions), binding.configureHost);
+      const options = binding.openCodeOptions;
+      const providerId = binding.providerId;
+      this.registerInstance(binding.scope, new OpenCodeV2Driver({
+        executable: options.executable,
+        protocolVersion: options.protocolVersion,
+        acquireSelectedApiKey: options.acquireSelectedApiKey.bind(options),
+        resolvePolicy: options.resolvePolicy.bind(options),
+        assertEffectivePolicy: options.assertEffectivePolicy.bind(options),
+        proveQuiescence: options.proveQuiescence.bind(options),
+        resolveConfiguration: async (command) => {
+          const configuration = await options.resolveConfiguration(command);
+          if (configuration.model.providerID !== providerId)
+            throw new Error("OpenCode provider does not match the admitted local provider");
+          return configuration;
+        },
+      }), binding.configureHost);
     } else {
       throw new Error("No local driver is configured for this harness");
     }
@@ -165,7 +188,7 @@ export class LocalHarnessComposition {
   }
 
   /** Uses the final driver package unchanged. Its pinned platform/auth gates remain authoritative. */
-  registerCodexInstance(
+  private registerCodexInstance(
     scope: HarnessInstanceScope & { readonly harness: "codex" },
     executable: string,
     configureHost: ConfigureHost,
@@ -179,7 +202,7 @@ export class LocalHarnessComposition {
   }
 
   /** Trusted local setup only. Runtime must durably admit/claim before opening this port. */
-  registerInstance(
+  private registerInstance(
     scope: HarnessInstanceScope,
     driver: HarnessDriver,
     configureHost: ConfigureHost,
@@ -194,12 +217,12 @@ export class LocalHarnessComposition {
       driver,
       createHost: async (command) => {
         const { thread, grant } = await this.assertLocalExecution(command);
+        await this.leases.assertActive(command);
         // Resolve the selected instance's protected environment only after local scope checks.
         const { selection, leaseId } = command;
         return this.createGrantedHost(thread.id, grant, await configureHost(command), { selection, leaseId });
       },
     });
-    this.configuredScopes.push(Object.freeze({ ...scope }));
   }
 
   private readonly reserveOpening: HarnessOpeningAuthority["reserve"] = async ({ command, host }) => {
@@ -251,11 +274,10 @@ export class LocalHarnessComposition {
    * Runtime still owns quiescence, terminal/artifact settlement and lease release.
    */
   fenceConnection(origin: Pick<HarnessInstanceScope, "connectionId" | "authOwnerGeneration">): void {
-    for (let index = this.configuredScopes.length - 1; index >= 0; index -= 1) {
-      const scope = this.configuredScopes[index]!;
-      if (scope.connectionId === origin.connectionId && scope.authOwnerGeneration === origin.authOwnerGeneration) {
-        this.sessions.fenceInstance(scope.instanceId);
-        this.configuredScopes.splice(index, 1);
+    for (const [instanceId, selection] of this.registrations) {
+      if (selection.connectionId === origin.connectionId && selection.authOwnerGeneration === origin.authOwnerGeneration) {
+        this.sessions.fenceInstance(instanceId);
+        this.registrations.delete(instanceId);
       }
     }
   }

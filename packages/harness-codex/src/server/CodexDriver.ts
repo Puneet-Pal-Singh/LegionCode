@@ -111,6 +111,33 @@ export class CodexDriver implements HarnessDriver {
     });
   }
 
+  /** Metadata only. The protected process and selected lease still need live proof at open. */
+  static supportsBinding(
+    selection: Pick<CodexOpen["command"]["selection"],
+      "instanceId" | "connectionId" | "authOwnerGeneration" | "billingSource" |
+      "harness" | "transport" | "runtimeVersion" | "protocolVersion">,
+    executable: string | undefined,
+    options: CodexDriverOptions | undefined,
+  ): selection is typeof selection & { billingSource: "api_key" | "subscription" } {
+    const account = options?.accountBinding;
+    return !!account &&
+      account.instanceId === selection.instanceId &&
+      account.connectionId === selection.connectionId &&
+      account.authOwnerGeneration === selection.authOwnerGeneration &&
+      typeof account.identityFingerprint === "string" &&
+      /^[a-f0-9]{64}$/.test(account.identityFingerprint) &&
+      (options.modelProvider ?? "openai") === "openai" &&
+      typeof executable === "string" && isAbsolute(executable) &&
+      selection.harness === "codex" &&
+      selection.runtimeVersion === codexRuntime.version &&
+      selection.protocolVersion === codexRuntime.schemaSha256 &&
+      selection.transport === "codex_app_server_stdio" &&
+      (selection.billingSource === "subscription" ||
+        (selection.billingSource === "api_key" &&
+          typeof options.apiKeyCustody?.acquire === "function" &&
+          typeof options.apiKeyCustody.assertProtectedServer === "function"));
+  }
+
   async open(input: CodexOpen): Promise<HarnessLiveSession> {
     const { command, host, signal, observe } = input;
     const { selection } = command;
@@ -124,20 +151,11 @@ export class CodexDriver implements HarnessDriver {
     const runtimePin = codexRuntimePin(process.platform, process.arch);
     if (
       !this.options.accountBinding ||
-      this.options.accountBinding.instanceId !== selection.instanceId ||
-      this.options.accountBinding.connectionId !== selection.connectionId ||
-      this.options.accountBinding.authOwnerGeneration !==
-        selection.authOwnerGeneration ||
-      !/^[a-f0-9]{64}$/.test(this.options.accountBinding.identityFingerprint) ||
+      !CodexDriver.supportsBinding(selection, this.executable, this.options) ||
       !this.options.policy ||
       this.options.policy.id !== selection.policyId ||
       this.options.policy.revision !== selection.policyRevision ||
-      !isAbsolute(this.executable) ||
       signal.aborted ||
-      selection.harness !== this.kind ||
-      selection.runtimeVersion !== codexRuntime.version ||
-      selection.protocolVersion !== codexRuntime.schemaSha256 ||
-      selection.transport !== "codex_app_server_stdio" ||
       command.filesystemRoot !== host.workspaceRoot ||
       host.environment.CODEX_HOME !== host.instanceDirectory
     )
@@ -147,20 +165,10 @@ export class CodexDriver implements HarnessDriver {
       command.resumeSession.instanceId !== selection.instanceId
     )
       throw new Error("Codex resume instance mismatch");
-    if (
-      selection.billingSource !== "api_key" &&
-      selection.billingSource !== "subscription"
-    )
-      throw new Error("Codex selected payer route is unsupported");
     const apiKeyCustody =
       selection.billingSource === "api_key" ? this.options.apiKeyCustody : null;
     let keyLease: CodexSelectedApiKeyLease | null = null;
-    if (selection.billingSource === "api_key") {
-      if (
-        typeof apiKeyCustody?.acquire !== "function" ||
-        typeof apiKeyCustody.assertProtectedServer !== "function"
-      )
-        throw new Error("Codex selected API-key authority unavailable");
+    if (apiKeyCustody) {
       try {
         keyLease = await apiKeyCustody.acquire({
           command,

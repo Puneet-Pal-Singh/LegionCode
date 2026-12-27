@@ -82,7 +82,7 @@ export class LocalTurnService {
     readonly workspace: LocalWorkspaceService;
     readonly leases: LocalWorkspaceLease;
     readonly harnessOperations: LocalHarnessOperations;
-    readonly settleExecution: (admission: TurnAdmission) => Promise<void>;
+    readonly settleExecution: (admission: TurnAdmission, selection: HarnessSelection) => Promise<void>;
     readonly resolveBinding: LocalHarnessRuntimeServices["resolveBinding"];
     readonly readDiff: (turnId: TurnId) => Promise<TurnDiffPayload | null>;
     readonly recoverExecution: (runtime: RuntimeKernel, input: Omit<Parameters<HarnessExecutionPort["reconcilePriorGeneration"]>[0], "resolveObservationIntegrity">) => Promise<unknown>;
@@ -131,9 +131,6 @@ export class LocalTurnService {
           scope.environmentId !== this.options.persistence.environmentId || scope.harness !== saved.selection.harness ||
           scope.instanceId !== saved.selection.instanceId || scope.connectionId !== saved.selection.connectionId) {
         throw new AppServerOperationError(403, "unauthorized", "Local runtime binding does not match the selected account and workspace");
-      }
-      if (scope.harness === "codex" && (binding.billingSource === "api_key" || !binding.codexOptions?.accountBinding)) {
-        throw new AppServerOperationError(503, "server_unavailable", "The selected Codex account identity is not verifiable for this authentication route", "LOCAL_CODEX_ACCOUNT_UNVERIFIED", false);
       }
       const admission = this.createAdmission(params, thread, binding, saved.selection, {
         environmentId: this.options.persistence.environmentId, selectionRevision: saved.revision, selection: saved.selection,
@@ -281,7 +278,7 @@ export class LocalTurnService {
       }
       throw error;
     } finally {
-      await this.options.settleExecution(execution.admission); // Unknown retains the live/durable owner.
+      await this.options.settleExecution(execution.admission, selection); // Unknown retains the live/durable owner.
       this.active.delete(execution.admission.turn.id);
     }
   }
