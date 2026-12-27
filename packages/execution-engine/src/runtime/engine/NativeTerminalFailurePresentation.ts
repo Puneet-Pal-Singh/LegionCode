@@ -1,3 +1,4 @@
+import { approvalOutcomes } from "@repo/platform-protocol";
 import { RUN_TERMINAL_STATES } from "@repo/shared-types";
 import { RuntimeKernelError } from "@repo/runtime-kernel";
 
@@ -37,10 +38,11 @@ export function buildNativeKernelTerminalMessage(
   terminalState: RunTerminalState,
 ): string {
   if (
-    error instanceof RuntimeKernelError &&
-    error.code === "approval_timed_out"
+    terminalState === RUN_TERMINAL_STATES.APPROVAL_DENIED ||
+    terminalState === RUN_TERMINAL_STATES.APPROVAL_TIMED_OUT
   ) {
-    return "The approval request expired before a decision was recorded. Retry the action and respond before the approval window closes.";
+    const { title, detail, nextStep } = approvalOutcomes[terminalState];
+    return [title, detail, nextStep].join(" ");
   }
 
   if (terminalState === RUN_TERMINAL_STATES.FAILED_RUNTIME) {
