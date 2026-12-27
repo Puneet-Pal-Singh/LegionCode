@@ -463,6 +463,7 @@ export class ToolExecutionCoordinator {
       }
       return await this.worker.executeTool({
         runId: run.id, runAttemptId, turnId: turn.id, workspace, toolCall, approval, signal,
+        awaitCommandExit: toolCall.toolName === "bash" && this.childSignals.has(toolCall.toolCallId),
         onOutput: (delta) => dispatchOpen
           ? liveOutput.onOutput(delta)
           : rejectedOutput("Tool output arrived after its original dispatch settled"),

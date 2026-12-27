@@ -717,7 +717,11 @@ export class RuntimeKernel {
             const result = await tools.execute(run, runAttemptId, turn, workspace,
               ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
               prepared.executionSignal, signal);
-            return !result.failure;
+            if (result.failure) return false;
+            const metadata = result.output.metadata;
+            if (verification && metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+                "sessionId" in metadata && metadata.status !== "exited") return false;
+            return true;
           } : undefined,
         onIntermediateUsage: async (usage: UsageCostSnapshot) => {
           prepared.executionSignal.throwIfAborted();

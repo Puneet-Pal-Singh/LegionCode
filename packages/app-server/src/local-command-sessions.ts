@@ -97,7 +97,11 @@ export class LocalCommandSessions {
     let onLaunch!: () => void;
     const yielded = new Promise<void>((resolve) => {
       // Never complete an approval item while the worker is still verifying it.
-      onLaunch = () => { timer = setTimeout(resolve, 5_000); };
+      onLaunch = () => {
+        // A worker cannot poll an interactive parent session. Retain the
+        // approval, signal and output sink until the command actually exits.
+        if (!input.awaitCommandExit) timer = setTimeout(resolve, 5_000);
+      };
     });
     const execute = async () => {
       try {
