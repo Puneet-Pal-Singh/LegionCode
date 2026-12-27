@@ -159,7 +159,7 @@ type NativeRetainedArtifactReadPurpose = Parameters<typeof nativeRetainedArtifac
 
 interface WorkspaceRuntimeEntry {
   transport?: { taskId: string; sequence: number; signal: AbortSignal; pending: Promise<unknown>[]; commands: number;
-    restore?: Awaited<ReturnType<typeof verifyOriginalRestore>> };
+    restore?: Awaited<ReturnType<typeof verifyOriginalRestore>>; restoreDeadline?: number };
   readonly lease: SandboxExecutionLease;
   readonly composed: ComposedRuntime;
   readonly sandbox: Sandbox;
@@ -1112,7 +1112,7 @@ export class AgentRuntime extends DurableObject<Env> {
         const restore = !Array.isArray(input) && input.action === "restore";
         if (restore && !transport.restore) return deny();
         return box.execOriginal(lease.leaseId, reservation, transport.taskId, transport.sequence,
-          ++transport.commands, input, options, restore ? confirm : undefined);
+          ++transport.commands, input, options, restore ? confirm : undefined, transport.restoreDeadline);
       });
       transport.pending.push(operation);
       return operation;
@@ -1317,7 +1317,8 @@ export class AgentRuntime extends DurableObject<Env> {
       let success = false;
       const delivery = entry.composed.executionPort.executeTask(lease.leaseId, input, {
         retainOriginal: (quiescence, signal) => {
-          const transport = { taskId, sequence, signal, restore, pending: [] as Promise<unknown>[], commands: 0 };
+          const transport = { taskId, sequence, signal, restore, pending: [] as Promise<unknown>[], commands: 0,
+            restoreDeadline: restore ? Date.now() + (input.timeout ?? 30_000) : undefined };
           entry.transport = transport;
           settlement = quiescence.then(async () => {
             entry.transport = undefined;
@@ -1350,6 +1351,11 @@ export class AgentRuntime extends DurableObject<Env> {
       }).then(async result => {
         if (result.taskId !== taskId || result.leaseId !== lease.leaseId ||
             result.correlationId !== lease.correlationId) throw new Error("Original result mismatch");
+        if (restore && (result.status === "cancelled" || result.status === "timeout")) {
+          const fence = await box.revokeOriginalRestore(lease.leaseId, generation, taskId, sequence)
+            .catch(() => "unknown");
+          if (fence !== "revoked") result = unconfirmedOriginalOperation(input);
+        }
         // Only physical reconciliation can commit success. Preserve early
         // delivery without overwriting an interruption already proven by stop.
         if (result.status !== "success") await this.underSessionLock(async () => {
@@ -1411,7 +1417,8 @@ export class AgentRuntime extends DurableObject<Env> {
         if (!settlement) this.originalProducers.delete(key);
       });
       if (!settlement) throw new Error("Original operation settlement unavailable");
-      if (result.status !== "timeout" && result.status !== "cancelled") await settlement;
+      if (result.status !== "timeout" && result.status !== "cancelled" &&
+          result.error?.code !== "ORIGINAL_OPERATION_UNCONFIRMED") await settlement;
       await publication;
       if (result.status === "success") {
         // Release can revoke access while the signed finish is in flight.
@@ -1680,21 +1687,50 @@ export class AgentRuntime extends DurableObject<Env> {
       ([, session]) => session.lease.leaseId === leaseId,
     );
     const original = owned.find(([, row]) => row.originalCheckout?.activeTask === taskId);
-    if (original && await this.underSessionLock(async () => {
+    // A delayed Stop must not reach the generic adapter after a different
+    // original task has acquired the slot.
+    if (!original && owned.some(([, row]) => row.originalCheckout)) return false;
+    const checkout = original?.[1].originalCheckout;
+    if (original && checkout && (checkout.publishing || checkout.restoreSequence === checkout.sequence)) {
       const [key, previous] = original;
-      const row = await this.getExecutionSession(previous.lease.owner);
-      const owner = row?.originalCheckout;
-      if (!row || !owner?.publishing || owner.activeTask !== taskId ||
-          !this.matchesLease(row.lease, previous.lease)) return false;
-      const pending = ORIGINAL_FINISH_PREFIX + row.lease.owner;
-      const finish = await this.ctx.storage.get<OriginalObligation>(pending);
-      if (!finish?.repeatStart || finish.taskId !== taskId || !this.originalProducers.has(key)) return false;
-      await this.ctx.storage.put({
-        [key]: { ...row, originalCheckout: { ...owner, publishing: "cancelled" } },
-        [pending]: { ...finish, status: "cancelled" },
+      const restoring = checkout.restoreSequence === checkout.sequence;
+      const stopped = await this.underSessionLock(async () => {
+        const row = await this.getExecutionSession(previous.lease.owner);
+        const owner = row?.originalCheckout;
+        if (!row || !owner?.reservationId || owner.reservationId !== checkout.reservationId ||
+            owner.activeTask !== taskId || owner.sequence !== checkout.sequence ||
+            owner.restoreSequence !== checkout.restoreSequence || !this.matchesLease(row.lease, previous.lease)) return false;
+        const pending = ORIGINAL_FINISH_PREFIX + row.lease.owner;
+        const finish = await this.ctx.storage.get<OriginalObligation>(pending);
+        if (!finish || finish.taskId !== taskId || finish.sessionId !== row.lease.owner) return false;
+        if (owner.publishing) {
+          if (!finish.repeatStart || !this.originalProducers.has(key)) return false;
+        } else if (!restoring || finish.status !== "executing" || finish.sequence !== owner.sequence) {
+          return false;
+        }
+        if (restoring) {
+          const fence = await this.originalBox(row)
+            .revokeOriginalRestore(leaseId, owner.reservationId, taskId, owner.sequence)
+            .catch(() => "unknown");
+          if (fence !== "revoked") return false;
+        }
+        if (owner.publishing) {
+          await this.ctx.storage.put({
+            [key]: { ...row, originalCheckout: { ...owner, publishing: "cancelled" } },
+            [pending]: { ...finish, status: "cancelled" },
+          });
+        } else {
+          const runtime = this.workspaceRuntimes.get(workspaceLeaseKey(row.lease));
+          if (!runtime || !this.matchesLease(runtime.lease, row.lease) ||
+              runtime.transport?.taskId !== taskId || runtime.transport.sequence !== owner.sequence) return false;
+          // Delivery observes the same durable fence. Quiescence may still
+          // depend on a callback into this actor, so never wait here.
+          this.ctx.waitUntil(runtime.composed.executionPort.cancelTask(leaseId, taskId));
+        }
+        return true;
       });
-      return true;
-    })) return true;
+      if (stopped || restoring) return stopped;
+    }
     for (const [, session] of owned) {
       if (hasExecutionDomain(session)) {
         const domain = await validExecutionDomain(session);

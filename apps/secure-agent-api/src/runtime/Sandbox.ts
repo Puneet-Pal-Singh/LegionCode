@@ -21,6 +21,7 @@ interface OriginalOperation {
   taskId: string;
   sequence: number;
   commands: number;
+  restoreState?: "pending" | "revoked" | "started";
   outcome?: "success" | "failure";
 }
 
@@ -261,24 +262,70 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return { taskId, sequence, commands: 0 };
   }
 
+  async revokeOriginalRestore(leaseId: string, generation: string, taskId: string, sequence: number) {
+    const { storage } = this.ctx;
+    const owner = this.original;
+    if (!owner || owner.leaseId !== leaseId || !generation || owner.generation !== generation ||
+        !this.readyContainer.running || !taskId || !Number.isSafeInteger(sequence))
+      throw new Error("Original restoration unavailable");
+    // Unlike admission, Stop must also reach a command waiting on sync or RPC.
+    const active = storage.kv.get<OriginalOperation>("checkout:operation");
+    const operation = active && !active.outcome ? active :
+      this.originalOperation(leaseId, generation, taskId, sequence);
+    if (operation.taskId !== taskId || operation.sequence !== sequence ||
+        (operation.commands > 0 && !operation.restoreState))
+      throw new Error("Original restoration changed");
+    if (operation.restoreState === "started") return "started" as const;
+    storage.kv.put("checkout:operation", { ...operation, restoreState: "revoked" });
+    await storage.sync();
+    return "revoked" as const;
+  }
+
   async execOriginal(leaseId: string, generation: string, taskId: string, sequence: number,
     command: number, input: string[] | OriginalSearch | RestoreCommand, options: ToolboxCommandExecutionOptions = {},
-    confirmRestore?: () => Promise<void>) {
+    confirmRestore?: () => Promise<void>, restoreDeadline?: number) {
     const operation = this.originalOperation(leaseId, generation, taskId, sequence);
     if (!options.borrowedLease || command !== operation.commands + 1)
       throw new Error("Original command unavailable");
     const bound = Array.isArray(input) ? undefined : input.action === "restore"
       ? RestoreCommandSchema.parse(input) : OriginalSearchSchema.parse(input);
     const { storage } = this.ctx;
+    if (restoreDeadline !== undefined) {
+      storage.kv.put("checkout:operation", { ...operation, restoreState: operation.restoreState ?? "pending" });
+    } else if (operation.restoreState || bound?.action === "restore") {
+      throw new Error("Missing original restoration deadline");
+    }
     storage.kv.put("checkout:executing", { taskId, sequence, command });
     await storage.sync();
+    const current = () => {
+      if (restoreDeadline === undefined) return operation;
+      const live = storage.kv.get<OriginalOperation>("checkout:operation");
+      const pending = storage.kv.get<{ taskId: string; sequence: number; command: number }>("checkout:executing");
+      if (pending?.taskId !== taskId || pending.sequence !== sequence || pending.command !== command ||
+          !live?.restoreState || live.taskId !== taskId || live.sequence !== sequence ||
+          live.commands !== command - 1 || live.outcome) throw new Error("Original command changed");
+      return live;
+    };
     const onExit = async () => {
       // Process output proves exit even if delivery subsequently times out.
-      storage.kv.put("checkout:operation", { ...operation, commands: command });
+      storage.kv.put("checkout:operation", { ...current(), commands: command });
       storage.kv.delete("checkout:executing");
       await storage.sync();
     };
-    if (Array.isArray(input)) return this.executeRunning(input, options, onExit);
+    const checkRestore = () => {
+      const live = current();
+      if (restoreDeadline === undefined || !Number.isSafeInteger(restoreDeadline) || Date.now() >= restoreDeadline ||
+          live.restoreState === "revoked" || this.original?.leaseId !== leaseId ||
+          this.original.generation !== generation || !this.readyContainer.running)
+        throw new Error("Original restoration revoked");
+      return live;
+    };
+    if (Array.isArray(input)) {
+      if (restoreDeadline !== undefined) {
+        try { checkRestore(); } catch (error) { await onExit(); throw error; }
+      }
+      return this.executeRunning(input, options, onExit);
+    }
 
     const owner = this.original;
     if (!owner || !bound) throw new Error("Original command unavailable");
@@ -287,7 +334,14 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       // patch. Only the live producer can confirm this specific dispatch.
       try {
         if (!confirmRestore) throw new Error("Missing restoration owner");
+        checkRestore();
         await confirmRestore();
+        // No await from this read through container.exec. Stop either owns
+        // the slot already or observes that apply may have started.
+        const live = checkRestore();
+        if (live.restoreState === "started") throw new Error("Original restoration spent");
+        if (bound.phase === "apply")
+          storage.kv.put("checkout:operation", { ...live, restoreState: "started" });
       } catch {
         await onExit();
         throw new Error("Original restoration revoked");
@@ -326,7 +380,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           previous.commands === 0 && previous.outcome === "failure") return;
     }
     const operation = this.originalOperation(leaseId, generation, taskId, sequence);
-    if (operation.commands !== commands || (success && !commands))
+    if (operation.commands !== commands || (success && (!commands || operation.restoreState === "revoked")))
       throw new Error("Original command exits unconfirmed");
     this.ctx.storage.kv.put("checkout:operation", { ...operation,
       outcome: success ? "success" : "failure" } satisfies OriginalOperation);
