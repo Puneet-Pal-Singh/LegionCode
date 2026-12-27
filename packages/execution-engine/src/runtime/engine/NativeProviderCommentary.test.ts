@@ -11,8 +11,4 @@ describe("native provider commentary", () => {
   it("keeps a final response without tools free of fabricated commentary", () => {
     expect(resolveModelCommentary("")).toBeNull();
   });
-
-  it("does not invent progress text when a model emits only tool calls", () => {
-    expect(resolveModelCommentary("")).toBeNull();
-  });
 });
