@@ -5,7 +5,7 @@ import { HarnessKindSchema } from "./kind.js";
 
 const reference = z.string().min(1).max(256).refine(value => value.trim() === value);
 const prompt = z.string().max(31_000).refine(value => !!value.trim());
-export const HarnessReviewFocusSchema = z.enum(["correctness", "security", "performance", "usability"]);
+export const HarnessReviewFocusSchema = z.enum(["architecture", "correctness", "security", "performance", "usability"]);
 export const HarnessTeamTargetSchema = z.object({
   harness: HarnessKindSchema,
   instanceId: reference,
