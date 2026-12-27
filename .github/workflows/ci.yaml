@@ -61,7 +61,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run type checks
-        run: pnpm check-types
+        run: pnpm check-types --concurrency=4
 
   boundaries:
     name: Boundary Checks
