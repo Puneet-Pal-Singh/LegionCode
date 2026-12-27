@@ -1,0 +1,84 @@
+/* Portals mount outside Settings. Derive the same neutral surfaces from the
+   active theme at the root so native dialogs and portaled content agree. */
+:root {
+  --lc-dialog-panel: color-mix(in srgb, var(--lc-color-surface) 68%, var(--lc-color-surface-elevated));
+  --lc-dialog-stroke: color-mix(in srgb, var(--lc-color-border-subtle) 94%, var(--lc-color-text-primary));
+  --lc-dialog-hover: color-mix(in srgb, var(--lc-color-surface-elevated) 94%, var(--lc-color-text-primary));
+}
+
+.ui-overlay, .lc-dialog-backdrop,
+dialog:is(.lc-dialog-surface, .ui-surface-modal)::backdrop {
+  background: rgb(0 0 0 / 60%);
+  backdrop-filter: blur(3px);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .ui-overlay, .lc-dialog-backdrop,
+  dialog:is(.lc-dialog-surface, .ui-surface-modal)::backdrop {
+    background: rgb(0 0 0 / 80%);
+    backdrop-filter: none;
+  }
+}
+
+.lc-dialog-surface, .ui-surface-modal, .lc-dialog-popover, .ui-surface-popover {
+  color-scheme: dark;
+  accent-color: var(--lc-color-text-primary);
+  color: var(--lc-color-text-primary);
+  background: var(--lc-dialog-panel);
+  border: 1px solid var(--lc-dialog-stroke);
+  border-radius: 16px;
+  box-shadow: 0 24px 72px rgb(0 0 0 / 48%), inset 0 1px rgb(255 255 255 / 3%);
+}
+
+.lc-dialog-popover, .ui-surface-popover {
+  border-radius: 12px;
+  box-shadow: 0 10px 32px rgb(0 0 0 / 42%);
+}
+
+.lc-dialog-inset {
+  background: var(--lc-color-surface);
+  border: 1px solid var(--lc-color-border-subtle);
+  border-radius: 10px;
+}
+
+.lc-dialog-muted { color: var(--lc-color-text-secondary); }
+
+.lc-dialog-control, .ui-input {
+  color: var(--lc-color-text-primary);
+  background: var(--lc-color-surface);
+  border: 1px solid var(--lc-dialog-stroke);
+  border-radius: 8px;
+}
+:is(.lc-dialog-control, .ui-input)::placeholder { color: var(--lc-color-text-secondary); }
+
+.lc-dialog-button, .lc-dialog-primary, .lc-dialog-icon {
+  border-radius: 8px;
+  cursor: pointer;
+}
+.lc-dialog-button {
+  color: var(--lc-color-text-primary);
+  background: var(--lc-color-surface-elevated);
+  border: 1px solid var(--lc-dialog-stroke);
+}
+.lc-dialog-icon { color: var(--lc-color-text-secondary); background: transparent; }
+:is(.lc-dialog-button, .lc-dialog-icon):enabled:hover {
+  color: var(--lc-color-text-primary);
+  background: var(--lc-dialog-hover);
+}
+.lc-dialog-primary {
+  background: var(--lc-color-text-primary);
+  color: var(--lc-color-background);
+  font-weight: 550;
+}
+.lc-dialog-primary:enabled:hover { background: var(--lc-color-focus); }
+:is(.lc-dialog-button, .lc-dialog-primary, .lc-dialog-icon, .lc-dialog-control):disabled {
+  opacity: .48;
+  cursor: not-allowed;
+}
+
+:is(.lc-dialog-control, .ui-input, .lc-dialog-button, .lc-dialog-primary, .lc-dialog-icon):focus-visible,
+:where(.lc-dialog-surface, .lc-dialog-popover, .ui-surface-modal, .ui-surface-popover)
+  :is(button, summary, a):focus-visible {
+  outline: 2px solid var(--lc-color-focus);
+  outline-offset: 2px;
+}
