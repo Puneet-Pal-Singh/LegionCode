@@ -11,7 +11,7 @@ import { useContext, useRef, useEffect, useLayoutEffect, useId, useMemo, useStat
 import { isModelFileCollision, requiresFreeReview, suggestsTeam } from "../harness/team/assignments.js";
 import { RequestedModels } from "../harness/team/RequestedModels.js";
 import { useTeamProfiles } from "../harness/team/TeamProfiles.js";
-import { TeamHost } from "../harness/team/TeamSession.js";
+import { TeamHost, type ReviewSource } from "../harness/team/TeamSession.js";
 import { TeamPlanner, type ChatBuilder, type ChatLead } from "../harness/team/TeamPlanner.js";
 import { ChatContinuation, type ChatContinuationRoute } from "../harness/ChatContinuation.js";
 import { nativeChatBuilders } from "./nativeChatBuilders.js";
@@ -266,11 +266,11 @@ function ChatInputBarView({
     : hasImageAttachments && !attachmentsAvailable
       ? attachmentsUnavailableReason
       : undefined;
-  const [reviewScope, review] = useState<string>();
+  const [transfer, review] = useState<{ scope: string; sources?: ReviewSource[] }>();
   const [sendingScope, sending] = useState<string>();
   const [failedScope, failed] = useState<string>();
   const continuationScope = continuation && JSON.stringify([sessionId, continuation.scope, mode, permissionMode]);
-  const reviewing = !!continuationScope && reviewScope === continuationScope;
+  const reviewing = !!continuationScope && transfer?.scope === continuationScope;
   const sendingContinuation = sendingScope === sessionId;
   const submissionAvailable = !sendingContinuation && !imageDraft.isReading && !submissionUnavailableReason &&
     (attachmentsAvailable || !hasImageAttachments);
@@ -319,8 +319,13 @@ function ChatInputBarView({
   } : null);
   const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
   useLayoutEffect(() => {
-    if (teamEligible) return team.attachComposer(composerSnapshot);
-  }, [teamEligible, team, composerSnapshot]);
+    if (!teamEligible) return;
+    return team.attachComposer(() => {
+      const draft = composerSnapshot();
+      if (!draft || !canContinue || !continuationScope || isPlanMode) return draft;
+      return { ...draft, startBuild: (sources: ReviewSource[]) => review({ scope: continuationScope, sources }) };
+    });
+  }, [teamEligible, team, composerSnapshot, canContinue, continuationScope, isPlanMode]);
   const planControlDisabled = !canSwitchToBuild || isComposerActiveRun || isHidden;
   const canSuggest = isFocused && viewActive && !isHidden && !composing && !hasSelection;
   const activeMention = useMemo(
@@ -677,7 +682,8 @@ function ChatInputBarView({
     <>
       {canContinue && reviewing && <ChatContinuation
         current={teamLead} builders={teamBuilders} input={input} available={canSendMessage}
-        close={() => review(scope => scope === continuationScope ? undefined : scope)}
+        sources={transfer?.sources}
+        close={() => review(active => active?.scope === continuationScope ? undefined : active)}
         route={{ ...continuation, submit: async (text, admissionId) => {
           sending(sessionId);
           failed(undefined);
@@ -1068,7 +1074,7 @@ function ChatInputBarView({
           {canContinue && <button type="button" aria-haspopup="dialog"
             className="mb-1 rounded-md px-2 py-1 text-xs text-zinc-400 hover:bg-white/10 hover:text-white disabled:opacity-50"
             disabled={sendingContinuation || !hasInput} title={hasInput ? undefined : "Write your next request first"}
-            onClick={() => review(continuationScope)}>Continue with another model</button>}
+            onClick={() => continuationScope && review({ scope: continuationScope })}>Continue with another model</button>}
           <ComposerSnapshot.Provider value={composerSnapshot}>{providerNotice}</ComposerSnapshot.Provider>
           <ChatComposerToolbar
             addControl={<div className="flex items-center">

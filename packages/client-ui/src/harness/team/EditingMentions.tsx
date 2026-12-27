@@ -39,14 +39,31 @@ export function EditingMentions({ field, input, mentions }: {
         range.setStart(text, start);
         range.setEnd(text, end);
         const rects = range.getClientRects();
-        return rects.length === 1 ? rects[0] : undefined;
+        return Array.from(rects);
       });
       chips.forEach((chip, i) => {
-        const rect = positions[i];
+        const fragments = positions[i]!;
+        const rect = fragments[0];
         const token = mentions[i]!;
         // Editing a token or selecting its text reveals its exact spelling.
         const editing = textarea.selectionStart < token.end && textarea.selectionEnd > token.start;
-        chip.hidden = !rect || editing || rect.width < 32;
+        const wrapped = fragments.length > 1;
+        chip.hidden = !rect || editing || wrapped || rect.width < 32;
+        // A label must never cover adjacent text. Mark both fragments of
+        // a wrapped token while keeping its exact source readable.
+        const lines = chip.nextElementSibling!;
+        lines.replaceChildren();
+        if (wrapped && !editing) {
+          for (const fragment of fragments) {
+            const mark = document.createElement("span");
+            Object.assign(mark.style, {
+              position: "absolute", left: fragment.left - origin.left + "px",
+              top: fragment.top - origin.top + "px", width: fragment.width + "px",
+              height: fragment.height + "px", borderRadius: "3px", background: "rgb(255 255 255 / 12%)",
+            });
+            lines.append(mark);
+          }
+        }
         if (!chip.hidden && rect) {
           chip.style.left = rect.left - origin.left + "px";
           chip.style.top = rect.top - origin.top + rect.height / 2 + "px";
@@ -77,14 +94,14 @@ export function EditingMentions({ field, input, mentions }: {
   return <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden select-none">
     <div ref={layer} className="relative">
       <div ref={mirror} className="invisible box-border">{input}</div>
-      {mentions.map(({ start, profile }) => <span key={start} data-model=""
+      {mentions.map(({ start, profile }) => <span key={start}><span data-model=""
         className="absolute -translate-y-1/2 rounded-md bg-zinc-800 text-zinc-100">
         <span className="flex h-[1.4em] items-center justify-center gap-1 px-0.5 text-sm">
           <ProviderIcon providerId={profile.harness === "antigravity" ? "gemini" : profile.harness === "codex" ? "openai" : profile.harness}
-            className="!size-[1em] !text-zinc-100" />
+            className="!size-[1em] !text-zinc-100 [&>svg]:size-full" />
           <bdi className="min-w-0 truncate font-medium">{profile.name}</bdi>
         </span>
-      </span>)}
+      </span><span /></span>)}
     </div>
   </div>;
 }

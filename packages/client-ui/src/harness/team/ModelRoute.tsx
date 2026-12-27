@@ -12,7 +12,7 @@ export function ModelRoute({ steps }: { steps: Step[] }) {
       <span className="text-zinc-400">{role}</span>
       {models.map(({ source, name, detail }, i) =>
         <span key={i} title={detail} className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md bg-white/[0.07] px-1.5 py-1">
-          <ProviderIcon className="!size-4" providerId={source === "antigravity" ? "gemini" : source} />
+          <ProviderIcon className="!size-4" providerId={source === "antigravity" ? "gemini" : source === "codex" ? "openai" : source} />
           <bdi className="max-w-40 truncate font-medium">{name}</bdi>
           <span className="sr-only">{detail}</span>
         </span>)}
