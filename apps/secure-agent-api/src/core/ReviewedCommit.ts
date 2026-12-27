@@ -58,7 +58,7 @@ export async function prepareCommit(executor: GitCommandExecutor, request: Revie
 
 async function readReviewBlobs(executor: GitCommandExecutor, { scope }: ReviewedGitRequest, ids: Set<string>) {
   const result = await executor.execute({ runId: scope.runId, cwd: scope.root, readOnlyProbe: true,
-    args: ["--no-lazy-fetch", "--no-replace-objects", "cat-file", "--batch"], stdin: [...ids].join("\n") + "\n" });
+    args: ["--no-replace-objects", "cat-file", "--batch"], stdin: [...ids].join("\n") + "\n" });
   if (result.exitCode !== 0 || result.stderr || result.indexPublication || /[\0\uFFFD]/.test(result.stdout))
     throw new Error("Complete UTF-8 review required");
   const bytes = new TextEncoder().encode(result.stdout);

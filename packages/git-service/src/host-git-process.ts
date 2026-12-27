@@ -62,7 +62,12 @@ if request.get("trustedAuthEnvironment"):
 if request.get("indexFile"):
     environment["GIT_INDEX_FILE"] = request["indexFile"]
 if request.get("readOnlyProbe"):
-    environment["GIT_OPTIONAL_LOCKS"] = "0"
+    environment["GIT_OPTIONAL_LOCKS"] = "0"${selection ? `
+    # Direct selection probes must stay local even on Git versions that
+    # ignore GIT_NO_LAZY_FETCH. An empty allowlist denies every transport
+    # in the promisor fetch child, including repository-configured helpers.
+    environment["GIT_ALLOW_PROTOCOL"] = ""
+    environment["GIT_NO_LAZY_FETCH"] = "1"` : ""}
 if request.get("reviewedPack") or request.get("protectedSnapshot"):
     environment["GIT_NO_LAZY_FETCH"] = "1"
     environment["GIT_TERMINAL_PROMPT"] = "0"
