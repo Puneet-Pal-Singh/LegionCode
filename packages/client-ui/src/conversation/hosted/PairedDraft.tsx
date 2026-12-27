@@ -7,6 +7,7 @@ export type DraftReview = {
   destination: string;
   workspace: boolean;
   title: string;
+  retry?: Fields;
   diff: TurnDiffPayload;
   decide: (fields?: Fields) => void;
 };
@@ -40,15 +41,17 @@ export async function reviewPairedDraft(
   if (!base || diff.startSnapshot.headSha !== base.sha || diff.terminalSnapshot.headSha !== base.sha)
     return "The original Cloud base could not be verified.";
   if (!active()) throw new Error("Chat changed");
-  const fields = await new Promise<Fields | undefined>(resolve => {
+  const ask = (retry?: Fields) => new Promise<Fields | undefined>(resolve => {
+    if (signal.aborted || !active()) return resolve(undefined);
     const cancel = () => resolve(undefined);
     signal.addEventListener("abort", cancel, { once: true });
     present({ workspace: !!workspace, destination: base.owner + "/" + base.repository + " · " + base.branch + " @ " + base.sha.slice(0, 12),
-      diff, title, decide: value => {
+      diff, title, retry, decide: value => {
         signal.removeEventListener("abort", cancel);
         resolve(value);
       } });
   });
+  const fields = await ask();
   if (!active()) throw new Error("Chat changed");
   present(undefined);
   if (!fields) return "Draft declined.";
@@ -60,7 +63,20 @@ export async function reviewPairedDraft(
   const task = (async () => {
     let result;
     if (workspace) {
-      result = await client.publishHostedWorkspaceDraft?.({ ...input, base, draft, authority: "workspace" });
+      let confirmed: Fields | undefined = fields;
+      while (confirmed && active() && !signal.aborted) {
+        const { body: description, ...identity } = confirmed;
+        result = await client.publishHostedWorkspaceDraft?.({
+          sessionId, turnId, artifactSha256, message: title, ...identity,
+          base, draft: { title, body: description }, authority: "workspace",
+        });
+        // Only an explicit refusal before the ref write is safe to offer again.
+        if (result?.state !== "unavailable") break;
+        confirmed = await ask(confirmed);
+        if (!active() || signal.aborted) return "Draft review cancelled.";
+        present(undefined);
+        if (!confirmed) return "Draft unavailable. The Cloud patch is saved.";
+      }
     } else {
       if (target?.state !== "available") return "Original checkout unavailable.";
       const native = { ...input, artifactId: target.artifactId };
@@ -96,11 +112,12 @@ export function PairedDraft({ review }: { review: DraftReview }) {
     <strong>{review.title}</strong>
     <p className="text-zinc-400">{review.destination}</p>
     {review.workspace && <p>Use your connected GitHub account to publish the reviewed text edits on a new branch.</p>}
+    {review.retry && <p role="alert">No branch was published. Check repository access and the original base before trying again.</p>}
     {review.diff.files.map(file => <div key={file.path} className="break-all">{file.path}</div>)}
     <pre className="max-h-60 overflow-auto text-xs">{review.diff.patch}</pre>
-    <input className="w-full rounded bg-transparent p-1" name="name" required maxLength={100} placeholder="Commit author" aria-label="Commit author"/>
-    <input className="w-full rounded bg-transparent p-1" name="email" type="email" required maxLength={200} placeholder="Commit email" aria-label="Commit email"/>
-    <textarea className="w-full rounded bg-transparent p-1" name="body" maxLength={8192} placeholder="Draft description" aria-label="Draft description"/>
+    <input className="w-full rounded bg-transparent p-1" name="name" defaultValue={review.retry?.authorName} required maxLength={100} placeholder="Commit author" aria-label="Commit author"/>
+    <input className="w-full rounded bg-transparent p-1" name="email" defaultValue={review.retry?.authorEmail} type="email" required maxLength={200} placeholder="Commit email" aria-label="Commit email"/>
+    <textarea className="w-full rounded bg-transparent p-1" name="body" defaultValue={review.retry?.body} maxLength={8192} placeholder="Draft description" aria-label="Draft description"/>
     <div className="flex justify-end gap-3">
       <button type="button" onClick={() => review.decide()}>Skip</button>
       <button className="rounded-lg bg-zinc-500/20 px-3 py-2" type="submit">Commit, push &amp; open draft PR</button>
