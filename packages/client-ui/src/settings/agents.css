@@ -187,12 +187,9 @@
   height: min(41rem, 88dvh);
   max-width: none;
   padding: var(--gutter) 0 .75rem;
-  border-radius: 1.1rem;
-  color: var(--lc-color-text-primary);
   font: 400 var(--lc-text-body)/1.5 var(--lc-font-sans);
 }
 .lc-provider-dialog[open] { display: flex; flex-direction: column; }
-.lc-provider-dialog::backdrop { background: rgb(0 0 0 / 40%); }
 .lc-provider-dialog > header, .lc-provider-query, .lc-provider-row {
   display: flex;
   align-items: center;
@@ -203,15 +200,14 @@
   padding-inline: var(--gutter) calc(var(--gutter) - .4rem);
 }
 .lc-provider-dialog > header h2 { font-size: var(--lc-text-heading); font-weight: 550; }
-.lc-provider-dialog > header button { color: var(--muted); padding: .4rem; border-radius: .5rem; }
-.lc-provider-dialog > header button:hover { color: inherit; background: var(--hover); }
+.lc-provider-dialog > header button { padding: .4rem; }
 .lc-provider-query {
   margin-top: .45rem;
   padding-inline: var(--gutter);
   border-bottom: 1px solid var(--stroke);
   color: var(--muted);
 }
-.lc-provider-query:focus-within { border-bottom-color: #468bf5; }
+.lc-provider-query:focus-within { border-bottom-color: var(--lc-color-focus); }
 .lc-provider-dialog .lc-provider-query input, .lc-provider-dialog .lc-provider-query input:focus-visible {
   width: 100%;
   min-width: 0;

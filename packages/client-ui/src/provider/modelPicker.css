@@ -1,25 +1,3 @@
-.lc-provider-glass {
-  background: var(--lc-color-surface-elevated);
-  color: var(--lc-color-text-primary);
-  border: 1px solid rgb(255 255 255 / 10%);
-  border-radius: 1rem;
-  box-shadow: 0 16px 52px rgb(0 0 0 / 42%), inset 0 1px rgb(255 255 255 / 3%);
-}
-
-@supports (backdrop-filter: blur(1px)) {
-  .lc-provider-glass {
-    background: color-mix(in srgb, var(--lc-color-surface-elevated) 76%, transparent);
-    backdrop-filter: blur(26px) saturate(135%);
-  }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .lc-provider-glass {
-    background: var(--lc-color-surface-elevated);
-    backdrop-filter: none;
-  }
-}
-
 .lc-model-visibility {
   border-color: rgb(255 255 255 / 20%);
   background: rgb(255 255 255 / 10%);
