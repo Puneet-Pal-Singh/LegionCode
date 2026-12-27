@@ -95,7 +95,7 @@ async function assertExpectedCredential(
   input: AdmitTurnWithPromptInput,
   binding: NativeProviderBinding | null,
 ): Promise<void> {
-  if (input.expectedCredentialId === undefined) return;
+  if (input.expectedCredentialId === undefined && !input.handoffContext) return;
   if (input.executionRoute !== "native" || binding?.kind !== "byok" ||
       input.expectedCredentialId !== await providerAdmissionId(binding.credential.connectionId,
         binding.credential.ownerGeneration, binding.credential.tokenMaterialVersion)) {
@@ -626,6 +626,12 @@ export class PostgresTurnAdmissionRepository implements TurnAdmissionRepository 
         existing.workspaceId !== input.workspaceId
       ) {
         throw new TurnAdmissionConflictError("Turn admission identity does not match", "identity_conflict");
+      }
+      if ((input.revisionOfTurnId ?? null) !== existing.revisionOfTurnId) {
+        throw new TurnAdmissionConflictError("Prompt revision does not match reservation", "identity_conflict");
+      }
+      if (input.handoffContext && (existing.revisionOfTurnId || existing.continuationOfTurnId)) {
+        throw new TurnAdmissionConflictError("Handoff requires a new root prompt", "identity_conflict");
       }
       await this.captureHarnessSelection(tx, input, existing);
       if (existing.state === "admitted") {

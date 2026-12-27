@@ -237,6 +237,7 @@ export class PersistenceService {
     harnessSelection?: HarnessAdmissionSelection;
     productMode?: import("@repo/platform-protocol").ProductMode;
     expectedCredentialId?: string;
+    handoffContext?: "approved_only";
     providerId?: string | null;
     modelId?: string | null;
     branch?: string | null;
@@ -266,11 +267,14 @@ export class PersistenceService {
     const capture = input.harnessSelection
       ? HarnessAdmissionSelectionSchema.parse(input.harnessSelection)
       : undefined;
+    const handoff = input.handoffContext
+      ? `:handoff:${input.handoffContext}:${input.expectedCredentialId}`
+      : "";
     const requestFingerprint = await this.generateIdempotencyKey(
       input.sessionId,
       input.identity.turnId,
       `${clientMessageId}:${input.identity.revisionOfTurnId ?? "root"}:${input.mode}:${input.providerId ?? ""}:${input.modelId ?? ""}:${input.branch ?? ""}`,
-      `${content}:${JSON.stringify(input.message)}${capture ? `:harness:${JSON.stringify(capture)}` : ""}${capture?.selection ? `:policy:${input.productMode ?? "ask_always"}` : ""}`,
+      `${content}:${JSON.stringify(input.message)}${capture ? `:harness:${JSON.stringify(capture)}` : ""}${capture?.selection ? `:policy:${input.productMode ?? "ask_always"}` : ""}${handoff}`,
     );
 
     return await withTurnAdmissionRepository(
@@ -292,6 +296,8 @@ export class PersistenceService {
           providerId: input.providerId,
           modelId: input.modelId,
           expectedCredentialId: input.expectedCredentialId,
+          handoffContext: input.handoffContext,
+          revisionOfTurnId: input.identity.revisionOfTurnId,
           branch: input.branch,
           runStatus: "running",
           promptMessage: {
@@ -302,6 +308,7 @@ export class PersistenceService {
               input.message,
               input.identity,
               imageRefs,
+              input.handoffContext,
             ),
           },
         });
@@ -509,6 +516,7 @@ function coreMessageToTranscriptParts(
   message: CoreMessage,
   identity?: TurnScopeBootstrap,
   imageRefs: ChatImageAttachmentRef[] = [],
+  handoffContext?: "approved_only",
 ): Array<{
   type: "text" | "raw";
   content: JsonValue;
@@ -521,6 +529,7 @@ function coreMessageToTranscriptParts(
           message.content,
           identity,
           imageRefs,
+          handoffContext,
         ),
       },
     ];
@@ -538,6 +547,7 @@ function coreMessageToTranscriptParts(
           buildRedactedMessageText(message),
           identity,
           imageRefs,
+          handoffContext,
         ),
       },
     ];
@@ -550,12 +560,14 @@ function buildTranscriptTextContent(
   text: string,
   identity?: TurnScopeBootstrap,
   imageRefs: ChatImageAttachmentRef[] = [],
+  handoffContext?: "approved_only",
 ): Record<string, JsonValue> {
   return {
     text,
     ...(identity || imageRefs.length > 0
       ? {
           metadata: {
+            ...(handoffContext ? { handoffContext } : {}),
             ...(identity ? { canonicalIdentity: toJsonValue(identity) } : {}),
             ...(imageRefs.length > 0
               ? { imageAttachments: toJsonValue(imageRefs) }

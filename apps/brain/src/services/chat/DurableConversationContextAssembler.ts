@@ -8,7 +8,7 @@ import {
   projectTaskContext,
 } from "@legioncode/execution-engine/runtime/engine";
 import { withContextReaders, type ContextReaders } from "../sessions/TranscriptPersistenceFactory";
-import { projectActiveTranscriptBranch } from "./TranscriptBranchProjection";
+import { projectActiveTranscriptBranch, readCanonicalIdentityField } from "./TranscriptBranchProjection";
 import {
   restoreTranscriptMessage,
   readTranscriptImageAttachments,
@@ -35,6 +35,7 @@ export class DurableConversationContextAssembler {
     sessionId: string;
     userId: string;
     currentTurnId: string;
+    handoffContext?: "approved_only";
     revisionOfTurnId?: string;
     continuationOfTurnId?: string;
     /** Canonical original user-message ID for a continuation turn. */
@@ -44,12 +45,15 @@ export class DurableConversationContextAssembler {
     const { messages: durableTranscript, supersededTurnIds, lifecycleByTurn } =
       await withContextReaders(this.env, this.dependencies, async (readers) => {
         const transcript = await this.readTranscript(readers, input.sessionId, input.userId);
-        const lifecycleByTurn = await this.readLifecycleEvents(readers, transcript.messages, [
+        // Scope the unprojected snapshot first. Revising a handoff must not
+        // erase the boundary or restore old attachments and tool results.
+        const { messages, excluded } = scopeNativeHistory(transcript.messages, input);
+        const lifecycleByTurn = await this.readLifecycleEvents(readers, messages, [
           input.currentTurnId,
           ...(input.continuationOfTurnId ? [input.continuationOfTurnId] : []),
           ...(input.revisionOfTurnId ? [input.revisionOfTurnId] : []),
-        ]);
-        return { ...transcript, lifecycleByTurn };
+        ], excluded);
+        return { ...transcript, messages, lifecycleByTurn };
       });
     const lifecycleEvents = [...lifecycleByTurn.values()].flat();
     const acceptedInputs = readAcceptedInputReceipts(lifecycleEvents);
@@ -292,7 +296,8 @@ export class DurableConversationContextAssembler {
   private async readLifecycleEvents(
     readers: ContextReaders,
     transcript: readonly TranscriptMessageRecord[],
-    additionalTurnIds: readonly string[] = [],
+    additionalTurnIds: readonly string[],
+    excluded: ReadonlySet<string>,
   ): Promise<Map<string, LifecycleEvent[]>> {
     const pendingTurnIds = new Set([
       ...transcript.flatMap(readCanonicalTurnIds),
@@ -301,7 +306,7 @@ export class DurableConversationContextAssembler {
     const byTurn = new Map<string, LifecycleEvent[]>();
     while (pendingTurnIds.size > 0) {
       const turnIds = [...pendingTurnIds].filter(
-        (turnId) => !byTurn.has(turnId),
+        (turnId) => !excluded.has(turnId) && !byTurn.has(turnId),
       );
       pendingTurnIds.clear();
       const pages = new Map<string, LifecycleEvent[]>();
@@ -359,6 +364,41 @@ export class DurableConversationContextAssembler {
     }
     return byTurn;
   }
+}
+
+function scopeNativeHistory(
+  messages: TranscriptMessageRecord[],
+  input: { currentTurnId: string; handoffContext?: "approved_only" },
+) {
+  const excluded = new Set<string>();
+  let start = -1;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const record = messages[index]!;
+    if (record.role === "user" && record.parts.some((part) =>
+      readRecord(readRecord(part.content)?.metadata)?.handoffContext === "approved_only"
+    )) {
+      start = index;
+      break;
+    }
+  }
+  if (input.handoffContext && (start < 0 ||
+      readCanonicalTurnId(messages[start]!) !== input.currentTurnId)) {
+    throw new Error("The admitted handoff prompt is missing its context boundary.");
+  }
+  if (start < 0) return { messages, excluded };
+
+  // Late writes and lifecycle parent edges can still reference older turns.
+  for (const record of messages.slice(0, start)) {
+    const turnId = readCanonicalIdentityField(record, "turnId");
+    if (turnId) excluded.add(turnId);
+  }
+  return {
+    messages: messages.slice(start).filter((record) => {
+      const turnId = readCanonicalIdentityField(record, "turnId");
+      return turnId && !excluded.has(turnId);
+    }),
+    excluded,
+  };
 }
 
 function readAcceptedInputReceipts(

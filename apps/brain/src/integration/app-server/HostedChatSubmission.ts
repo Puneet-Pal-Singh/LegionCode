@@ -158,6 +158,7 @@ export async function submitHostedChat(
         providerId: body.providerId,
         modelId: body.modelId,
         expectedCredentialId: body.expectedCredentialId,
+        handoffContext: body.handoffContext,
         harnessId: body.harnessId,
         harnessSelection: body.harnessSelection,
         orchestratorBackend: body.orchestratorBackend,
