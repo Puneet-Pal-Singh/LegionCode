@@ -1,6 +1,13 @@
 import { sameNativePermissions } from "./OpenCodePermissionPolicy.js";
 import { OpenCodePendingRequests, type OpenCodeNativeRequestWithdrawal } from "./OpenCodePendingRequests.js";
 import { OpenCodeWorkTracker } from "./OpenCodeWorkTracker.js";
+import {
+  OpenCodeSteering,
+  matchesText,
+  textDigest,
+  type Steer,
+} from "./OpenCodeSteering.js";
+import type { HarnessObservationPayload } from "@repo/worker-protocol";
 import { Schema } from "effect";
 import { Session } from "@opencode/schema/session";
 import { SessionMessage } from "@opencode/schema/session-message";
@@ -26,15 +33,18 @@ export class OpenCodeSession {
   private readonly work = new OpenCodeWorkTracker();
   private readonly requests: OpenCodePendingRequests;
   private readonly promptId = SessionMessage.ID.create();
+  private readonly steering = new OpenCodeSteering();
   private promptAttempted = false;
   private promptSent = false;
-  private promptReceipt?: Promise<SessionInboxUser>;
+  private promptReceipt?: Promise<SessionInboxUser | void>;
   private stopping = false;
   private root: SessionInfo | undefined;
 
   private constructor(
     private readonly transport: OpenCodeClient,
-    private readonly rootModel: Readonly<NonNullable<SessionCreateInput["model"]>>,
+    private readonly rootModel: Readonly<
+      NonNullable<SessionCreateInput["model"]>
+    >,
   ) {
     this.requests = new OpenCodePendingRequests(transport);
   }
@@ -45,6 +55,7 @@ export class OpenCodeSession {
     commit: (
       event: OpenCodeEvent,
       withdrawal?: OpenCodeNativeRequestWithdrawal,
+      applied?: readonly HarnessObservationPayload[],
     ) => Promise<void>,
     account: {
       readonly observe: (event: OpenCodeEvent) => void;
@@ -112,14 +123,13 @@ export class OpenCodeSession {
           return transport.invalidate("work before admitted prompt");
         return;
       }
-      if (
-        event.type === "session.inbox.enqueued" &&
-        sessionID === rootID &&
-        event.data.item.type === "user" &&
-        event.data.inboxID !== session.promptId
-      )
-        return transport.invalidate("input outside admitted prompt binding");
-      await session.requests.observe(event, (withdrawal) => commit(event, withdrawal));
+      const applied =
+        sessionID === rootID
+          ? session.steering.observe(event, session.promptId, session.stopping)
+          : [];
+      await session.requests.observe(event, (withdrawal) =>
+        commit(event, withdrawal, applied),
+      );
     });
     const authorizeCreate = await account.beforeCreate();
     session.root = await transport.mutate(
@@ -181,30 +191,71 @@ export class OpenCodeSession {
       throw new OpenCodeTransportError("prompt already attempted", true);
     // Consume before dispatch, including network errors. An ambiguous prompt is never resent.
     this.promptAttempted = true;
+    return this.submit(text, authorizeDispatch);
+  }
+
+  async steer(
+    control: Steer,
+    authorizeDispatch: () => void,
+  ): Promise<SessionInboxUser> {
+    // The initial SSE execution event can precede its HTTP receipt.
+    await this.promptReceipt;
+    if (
+      this.stopping ||
+      !this.promptSent ||
+      control.session.externalSessionId !== this.id ||
+      control.expectedExternalTurnId !== this.promptId
+    )
+      throw new OpenCodeTransportError("steering target", false);
+    return this.submit(control.text, authorizeDispatch, control);
+  }
+
+  private submit(
+    text: string,
+    authorizeDispatch: () => void,
+    control?: Steer,
+  ): Promise<SessionInboxUser> {
+    const id = control ? SessionMessage.ID.create() : this.promptId;
+    const digest = textDigest(text);
+    // A steer may join a running drain, but must never wake an idle session.
     const submission = this.transport.mutate(
       "session.prompt",
       (api, signal) =>
         api.session.prompt(
-          { sessionID: this.id, id: this.promptId, text },
+          { sessionID: this.id, id, text, delivery: "steer", resume: !control },
           { signal },
         ),
       {
-        authorize: authorizeDispatch,
+        authorize: () => {
+          if (this.stopping)
+            throw new OpenCodeTransportError("input fenced", false);
+          if (control) this.steering.assertOpen(control);
+          authorizeDispatch();
+        },
         record: () => {
+          if (control) this.steering.record(id, control, digest);
+          else this.steering.recordPrompt(digest);
           this.promptSent = true;
         },
       },
     );
-    this.promptReceipt = submission.then((receipt) => {
+    const validated = submission.then((receipt) => {
       if (
         !validInboxUser(receipt) ||
         receipt.sessionID !== this.id ||
-        receipt.id !== this.promptId
+        receipt.id !== id ||
+        !matchesText(receipt, digest)
       )
         return this.transport.invalidate("prompt receipt validation");
       return receipt;
     });
-    return this.promptReceipt;
+    // A locally fenced steer has no HTTP effect and must not block Stop.
+    this.promptReceipt = validated.catch((error) => {
+      if (!(error instanceof OpenCodeTransportError) || error.recoveryRequired)
+        throw error;
+    });
+    void this.promptReceipt.catch(() => undefined);
+    return validated;
   }
 
   permissionOrigin(requestID: string): string | undefined {

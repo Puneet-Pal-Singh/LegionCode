@@ -31,6 +31,7 @@ export type ClaudeApiKeyCredential = {
   readonly apiKey: string;
 };
 
+/** Pass only this overlay as HarnessHost.selectedEnvironment. */
 export function selectedClaudeEnvironment(input: {
   readonly inherited: Readonly<Record<string, string | undefined>>;
   readonly configDirectory: string;
@@ -51,14 +52,14 @@ export function selectedClaudeEnvironment(input: {
   ) {
     throw new Error("Claude requires an isolated configuration directory");
   }
-  if (input.credential.kind !== "api-key" || !input.credential.apiKey.trim()) {
+  if (
+    input.credential?.kind !== "api-key" ||
+    typeof input.credential.apiKey !== "string" ||
+    !/^[!-~]{1,4096}$/.test(input.credential.apiKey)
+  ) {
     throw new Error("An explicitly selected Claude API key is required");
   }
   const env: Record<string, string> = {};
-  for (const key of runtimeEnvironmentKeys) {
-    const value = input.inherited[key];
-    if (value !== undefined) env[key] = value;
-  }
   env.CLAUDE_CONFIG_DIR = config;
   env.ANTHROPIC_API_KEY = input.credential.apiKey;
   env.CLAUDE_AGENT_SDK_CLIENT_APP = "legioncode";
@@ -77,9 +78,17 @@ export function selectedClaudeEnvironment(input: {
 export function frozenClaudeLaunchEnvironment(
   selected: Readonly<Record<string, string | undefined>>,
 ): Readonly<Record<string, string>> {
-  return selectedClaudeEnvironment({
-    inherited: selected,
-    configDirectory: selected.CLAUDE_CONFIG_DIR ?? "",
-    credential: { kind: "api-key", apiKey: selected.ANTHROPIC_API_KEY ?? "" },
+  const env: Record<string, string> = {};
+  for (const key of runtimeEnvironmentKeys) {
+    const value = selected[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return Object.freeze({
+    ...env,
+    ...selectedClaudeEnvironment({
+      inherited: selected,
+      configDirectory: selected.CLAUDE_CONFIG_DIR ?? "",
+      credential: { kind: "api-key", apiKey: selected.ANTHROPIC_API_KEY ?? "" },
+    }),
   });
 }

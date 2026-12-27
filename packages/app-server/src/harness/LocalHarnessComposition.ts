@@ -90,6 +90,11 @@ export class LocalHarnessComposition {
         if (!this.runtimeServices) throw new AppServerOperationError(503, "server_unavailable",
           "The selected local harness execution is unavailable", "local_harness_execution_unavailable", false);
         const binding = await this.runtimeServices.resolveBinding(input);
+        if (binding.scope.harness === "claude" && (binding.providerId !== "anthropic" ||
+            binding.billingSource !== "api_key" || !ClaudeDriver.supportsBinding(binding.claudeOptions))) {
+          throw new AppServerOperationError(503, "server_unavailable",
+            "Claude Code requires a verified Anthropic key and protected host", "LOCAL_CLAUDE_ACCOUNT_UNVERIFIED", false);
+        }
         if (binding.scope.harness === "codex" && (binding.providerId !== "openai" ||
             !CodexDriver.supportsBinding({ ...binding.scope, billingSource: binding.billingSource },
               binding.codexExecutable, binding.codexOptions))) {
@@ -134,7 +139,8 @@ export class LocalHarnessComposition {
         ...binding.codexOptions, policy: { id: binding.permissionProfileId, revision: binding.policyRevision },
       });
     } else if (binding.scope.harness === "claude") {
-      this.registerInstance(binding.scope, new ClaudeDriver(), binding.configureHost);
+      if (!binding.claudeOptions) throw new Error("Missing Claude Code launch authority");
+      this.registerInstance(binding.scope, new ClaudeDriver(binding.claudeOptions), binding.configureHost);
     } else if (binding.scope.harness === "opencode") {
       if (!binding.openCodeOptions) throw new Error("OpenCode requires configured native policy and quiescence authorities");
       const options = binding.openCodeOptions;

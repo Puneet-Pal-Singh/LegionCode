@@ -2,6 +2,8 @@ import { captureNativePermissions } from "./OpenCodePermissionPolicy.js";
 import { HarnessSelectionSchema } from "@repo/platform-protocol";
 import { setTimeout as delay } from "node:timers/promises";
 import { questionAnswer } from "./OpenCodeQuestionMapper.js";
+import { Model } from "@opencode/schema/model";
+import { Schema } from "effect";
 import type { ModelRef, SessionCreateInput } from "@opencode/client";
 import type {
   HarnessDriver,
@@ -111,6 +113,16 @@ export class OpenCodeV2Driver implements HarnessDriver {
     const configuration = structuredClone(
       await this.options.resolveConfiguration(command),
     );
+    if (
+      !Schema.is(Schema.toEncoded(Model.Ref))(configuration?.model) ||
+      !configuration.model.id.trim() ||
+      (configuration.model.variant !== undefined &&
+        !configuration.model.variant.trim()) ||
+      (configuration.agent !== undefined &&
+        (typeof configuration.agent !== "string" ||
+          !configuration.agent.trim()))
+    )
+      throw new OpenCodeTransportError("model or agent configuration", false);
     Object.freeze(configuration.model);
     if (
       !Number.isSafeInteger(configuration.priorThreadTokens) ||
@@ -197,6 +209,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
     }
     let mapper: OpenCodeEventMapper | undefined;
     let native: OpenCodeSession | undefined;
+    let steering = Promise.resolve();
     let executing = false;
     let execution: Promise<void> | undefined;
     let quiescenceJob: Promise<HarnessQuiescence> | undefined;
@@ -252,7 +265,7 @@ export class OpenCodeV2Driver implements HarnessDriver {
           agent: configuration.agent,
           location: { directory: host.workspaceRoot },
         },
-        async (event, withdrawal) => {
+        async (event, withdrawal, applied = []) => {
           if (observationIntegritySealed) {
             observationIntegrityLost = true;
             provenQuiescence = undefined;
@@ -263,7 +276,10 @@ export class OpenCodeV2Driver implements HarnessDriver {
           }
           if (!mapper || !native || !executing)
             throw new OpenCodeTransportError("work before execute", true);
-          for (const payload of mapper.map(event, withdrawal)) {
+          for (const payload of [
+            ...mapper.map(event, withdrawal),
+            ...applied,
+          ]) {
             // HarnessSessionManager owns journal-before-send and validates the exact commit ACK.
             await deliver({
               session,
@@ -543,11 +559,22 @@ export class OpenCodeV2Driver implements HarnessDriver {
               : control.session;
           if (!sameSession(session, origin))
             throw new OpenCodeTransportError("control binding", true);
-          if (control.kind === "steer")
-            throw new OpenCodeTransportError(
-              "steer capability unavailable",
-              false,
-            );
+          if (control.kind === "steer") {
+            // Keep canonical order without delaying Stop behind policy checks.
+            const dispatch = steering.then(async () => {
+              if (
+                !executing ||
+                capturedMapper.foregroundEnded ||
+                control.expectedExternalTurnId !== capturedNative.externalTurnId
+              )
+                throw new OpenCodeTransportError("steering binding", false);
+              const authorize = await assertPolicy();
+              await capturedNative.steer(control, authorize);
+            });
+            steering = dispatch.catch(() => undefined);
+            await dispatch;
+            return { accepted: true };
+          }
           if (control.kind === "user_input_reply") {
             const reply = control.reply;
             const form = capturedNative.pendingForm(reply.replyTo.requestId);

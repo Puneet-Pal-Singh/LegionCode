@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import type { ClaudeDriverOptions } from "./ClaudeDriver.js";
 import { randomUUID } from "node:crypto";
 import {
   HarnessHostError,
@@ -10,6 +12,7 @@ import type {
 import {
   HarnessControlCommandSchema,
   HarnessSessionSchema,
+  HarnessQuiescenceSchema,
   HarnessStartCommandSchema,
 } from "@repo/worker-protocol";
 import type {
@@ -29,7 +32,8 @@ import { claudePermissionObservation } from "./ClaudePermissionMapper.js";
 import { claudeProcessAdapter } from "./sdk/ClaudeProcessAdapter.js";
 import { ClaudeQueryRunner } from "./sdk/ClaudeQueryRunner.js";
 
-type Opening = Parameters<HarnessDriver["open"]>[0];
+type Opening = Parameters<HarnessDriver["open"]>[0] &
+  Pick<ClaudeDriverOptions, "proveQuiescence">;
 interface NativePermission {
   readonly reply: ScopedRequestReply<boolean>;
   readonly committed: Promise<void>;
@@ -43,6 +47,8 @@ export class ClaudeSession implements HarnessLiveSession {
   private readonly questions: ClaudeQuestionRequests;
   private interactionTail: Promise<unknown> = Promise.resolve();
   private pendingInteractions = 0;
+  private readonly toolOrigins = new Set<string>();
+  private readonly questionInputs = new Map<string, unknown>();
   private readonly permissions = new Map<string, NativePermission>();
   private readonly fingerprint: string;
   private readonly promptId = randomUUID();
@@ -70,10 +76,20 @@ export class ClaudeSession implements HarnessLiveSession {
     this.questions = new ClaudeQuestionRequests({
       session: this.session,
       authOwnerGeneration: opening.command.selection.authOwnerGeneration,
-      active: () => !this.stopped && !this.finished,
+      active: () => this.active,
       observe: (payload) => this.emit(payload),
     });
     this.fingerprint = JSON.stringify(opening.command);
+  }
+
+  private get active(): boolean {
+    return (
+      !this.stopped &&
+      !this.finished &&
+      !this.deliveryFailed &&
+      !this.opening.signal.aborted &&
+      !this.opening.host.mutationsFenced
+    );
   }
 
   execute(input: Parameters<HarnessLiveSession["execute"]>[0]): Promise<void> {
@@ -81,7 +97,7 @@ export class ClaudeSession implements HarnessLiveSession {
     if (JSON.stringify(command) !== this.fingerprint)
       return Promise.reject(new HarnessHostError("stale_session"));
     if (this.execution) return this.execution;
-    if (input.signal.aborted || this.opening.signal.aborted || this.stopped)
+    if (input.signal.aborted || !this.active)
       return Promise.reject(new HarnessHostError("stale_session"));
     this.execution = this.run(input.signal);
     return this.execution;
@@ -121,10 +137,17 @@ export class ClaudeSession implements HarnessLiveSession {
           // Mandatory policy lives in PreToolUse, including calls the SDK would auto-allow.
           beforeTool: this.beforeTool,
           canUseTool: async (name, input, origin) => {
-            if (name === "AskUserQuestion")
-              return this.interact(origin.signal, () =>
-                this.questions.request(input, origin),
-              );
+            if (
+              name === "AskUserQuestion" &&
+              this.questionInputs.has(origin.toolUseID)
+            ) {
+              const expected = this.questionInputs.get(origin.toolUseID);
+              this.questionInputs.delete(origin.toolUseID);
+              if (isDeepStrictEqual(input, expected))
+                return this.interact(origin.signal, () =>
+                  this.questions.request(input, origin),
+                );
+            }
             return {
               behavior: "deny",
               message: "No canonical grant for this native permission origin",
@@ -132,7 +155,7 @@ export class ClaudeSession implements HarnessLiveSession {
           },
           spawnClaudeCodeProcess: claudeProcessAdapter(async (options) => {
             if (
-              this.stopped ||
+              !this.active ||
               options.signal.aborted ||
               options.cwd !== this.opening.host.workspaceRoot
             )
@@ -142,8 +165,9 @@ export class ClaudeSession implements HarnessLiveSession {
               args: options.args,
             });
             await supervised.ready;
-            if (!supervised.child)
-              throw new HarnessHostError("invalid_launch");
+            if (!this.active || options.signal.aborted)
+              throw new HarnessHostError("stale_session");
+            if (!supervised.child) throw new HarnessHostError("invalid_launch");
             return supervised.child;
           }, this.opening.host.environment),
         });
@@ -180,7 +204,7 @@ export class ClaudeSession implements HarnessLiveSession {
       // Rejection can precede startup completion; attach immediately, never replay input.
       void foreground.catch(() => undefined);
       await this.runner!.initialize();
-      if (this.stopped || signal.aborted)
+      if (!this.active || signal.aborted)
         throw new HarnessHostError("stale_session");
       this.runner!.submit({
         type: "user",
@@ -195,7 +219,15 @@ export class ClaudeSession implements HarnessLiveSession {
       await this.emit(
         this.mapper.terminal(terminalResult, this.stopped, providerCompletedAt),
       );
-      await this.runner!.awaitOwnedWork(this.stoppedSignal.signal);
+      // Stop has its own bounded task drain. An aborted foreground wait is
+      // not itself lost observation evidence when that drain succeeds.
+      if (!this.stopped) {
+        try {
+          await this.runner!.awaitOwnedWork(this.stoppedSignal.signal);
+        } catch (error) {
+          if (!this.stopped) throw error;
+        }
+      }
       if (backgroundFailure) throw new HarnessHostError("stale_session");
       await this.runner!.stop();
       // EOF must drain before OS cleanup. Killing first could discard final native
@@ -263,22 +295,38 @@ export class ClaudeSession implements HarnessLiveSession {
 
   private readonly beforeTool: HookCallback = async (
     input,
-    _toolUseId,
+    toolUseId,
     context,
   ) => {
     if (
       input.hook_event_name !== "PreToolUse" ||
-      this.stopped ||
+      !this.active ||
+      input.session_id !== this.session.externalSessionId ||
+      (toolUseId !== undefined && toolUseId !== input.tool_use_id) ||
+      typeof input.tool_use_id !== "string" ||
+      !input.tool_use_id ||
+      input.tool_use_id.length > 256 ||
+      typeof input.tool_name !== "string" ||
+      !input.tool_name ||
+      this.toolOrigins.has(input.tool_use_id) ||
+      this.toolOrigins.size >= 4096 ||
       context.signal.aborted
     )
       return { continue: false, decision: "block" };
+    this.toolOrigins.add(input.tool_use_id);
     for (const payload of this.mapper.toolStarted(
       input.tool_use_id,
       input.tool_name,
       input.tool_input,
     ))
       await this.emit(payload);
-    if (input.tool_name === "AskUserQuestion")
+    if (!this.active || context.signal.aborted)
+      return { continue: false, decision: "block" };
+    if (input.tool_name === "AskUserQuestion") {
+      this.questionInputs.set(
+        input.tool_use_id,
+        structuredClone(input.tool_input),
+      );
       return {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
@@ -287,6 +335,7 @@ export class ClaudeSession implements HarnessLiveSession {
             "Question answers require the native scoped input callback",
         },
       };
+    }
     const replyTo: HarnessRequestOrigin = {
       session: this.session,
       origin: "claude.PreToolUse",
@@ -299,7 +348,8 @@ export class ClaudeSession implements HarnessLiveSession {
     return {
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
-        permissionDecision: approved ? "allow" : "deny",
+        permissionDecision:
+          approved && this.active && !context.signal.aborted ? "allow" : "deny",
         permissionDecisionReason: "Canonical one-shot approval decision",
       },
     };
@@ -327,7 +377,7 @@ export class ClaudeSession implements HarnessLiveSession {
         async (value) => {
           resolve(value);
         },
-        () => !this.stopped && !this.finished && !signal.aborted,
+        () => this.active && !signal.aborted,
       );
       const cancel = () => {
         reply.fence();
@@ -377,8 +427,7 @@ export class ClaudeSession implements HarnessLiveSession {
     }
     const origin = command.reply.replyTo;
     if (
-      this.stopped ||
-      this.finished ||
+      !this.active ||
       command.reply.grantScope !== undefined ||
       origin.authOwnerGeneration !==
         this.opening.command.selection.authOwnerGeneration
@@ -437,13 +486,40 @@ export class ClaudeSession implements HarnessLiveSession {
         session: this.session,
         reason: "transport_lost",
       };
-    // HarnessHost exposes process-group evidence only. Even a drained SDK query
-    // cannot attest escaped descendants or reconstruct output after process death.
-    // Keep artifact release/resume gated on the canonical full-boundary owner.
-    return { status: "unknown", session: this.session, reason: "unsupported" };
+    const timeoutMs = deadline - Date.now();
+    if (timeoutMs <= 0)
+      return { status: "unknown", session: this.session, reason: "timeout" };
+    try {
+      const evidence = HarnessQuiescenceSchema.parse(
+        await this.withDeadline(
+          this.opening.proveQuiescence({ session: this.session, timeoutMs }),
+          timeoutMs,
+        ),
+      );
+      if (
+        !isDeepStrictEqual(evidence.session, this.session) ||
+        (evidence.status === "quiescent" &&
+          evidence.observationIntegrity !== "complete")
+      ) {
+        this.observationIntegrityLost = true;
+        return {
+          status: "unknown",
+          session: this.session,
+          reason: "observation_integrity_lost",
+        };
+      }
+      return evidence;
+    } catch {
+      return {
+        status: "unknown",
+        session: this.session,
+        reason: Date.now() >= deadline ? "timeout" : "unsupported",
+      };
+    }
   }
 
   private beginStop(): void {
+    if (this.stopped) return;
     this.stopped = true;
     this.stoppedSignal.abort();
     this.opening.host.fence();
@@ -452,6 +528,7 @@ export class ClaudeSession implements HarnessLiveSession {
   }
   private cancelPermissions(): void {
     for (const request of this.permissions.values()) request.cancel();
+    this.questionInputs.clear();
     this.questions.cancel();
   }
 
@@ -459,17 +536,12 @@ export class ClaudeSession implements HarnessLiveSession {
     signal: AbortSignal,
     operation: () => Promise<T>,
   ): Promise<T> {
-    if (
-      this.pendingInteractions >= 32 ||
-      this.stopped ||
-      this.finished ||
-      signal.aborted
-    )
+    if (this.pendingInteractions >= 32 || !this.active || signal.aborted)
       return Promise.reject(new HarnessHostError("request_unavailable"));
     this.pendingInteractions++;
     // Current canonical blocking state admits one user interaction at a time.
     const pending = this.interactionTail.then(() => {
-      if (this.stopped || this.finished || signal.aborted)
+      if (!this.active || signal.aborted)
         throw new HarnessHostError("request_unavailable");
       return operation();
     });
@@ -497,6 +569,7 @@ export class ClaudeSession implements HarnessLiveSession {
       });
     } catch {
       this.deliveryFailed = true;
+      this.beginStop();
       throw new HarnessHostError("journal_corrupt");
     }
   }
