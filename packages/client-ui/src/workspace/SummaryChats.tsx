@@ -2,13 +2,12 @@ import { Cloud, Laptop } from "lucide-react";
 import { useStartedChats } from "../conversation/hosted/StartedChatDirectory.js";
 import { SubagentMark } from "../conversation/workflow/SubagentMark.js";
 import { useTaskDirectory } from "../conversation/workflow/useTaskDirectory.js";
-import { SectionHeading, summaryActionClass, summaryRowClass } from "./SummaryRows.js";
+import { SectionHeading, SummarySection, summaryActionClass, summaryRowClass } from "./SummaryRows.js";
 
 export function SummaryChats({ close }: { close: () => void }) {
   const chats = useStartedChats();
   return <>
-    {chats.length > 0 && <section aria-label="Created chats">
-      <SectionHeading>Created chats</SectionHeading>
+    {chats.length > 0 && <SummarySection label="Created chats" count={chats.length}>
       <div className="max-h-60 overflow-y-auto overscroll-contain">
         {chats.map(chat => {
           const Icon = chat.location === "Cloud" ? Cloud : Laptop;
@@ -23,7 +22,7 @@ export function SummaryChats({ close }: { close: () => void }) {
           </button>;
         })}
       </div>
-    </section>}
+    </SummarySection>}
     <SummarySubagents close={close} />
   </>;
 }

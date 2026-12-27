@@ -14,7 +14,7 @@ import type { EnvironmentSavedSources } from "./EnvironmentSummaryMenu.js";
 import { SummaryChats } from "./SummaryChats.js";
 import { ArtifactRow, useSummaryArtifacts } from "./SummaryArtifacts.js";
 import { useSummaryContent } from "./SummaryContent.js";
-import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, SummaryLoading } from "./SummaryRows.js";
+import { SummarySection, summaryActionClass, summaryIconClass, summaryRowClass, SummaryLoading } from "./SummaryRows.js";
 
 // Older workflow projections omit structured web results entirely.
 const sourceLink = z.object({
@@ -182,8 +182,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
   return (
     <>
       {outputCount ? (
-        <section aria-label="Outputs">
-          <SectionHeading>Outputs</SectionHeading>
+        <SummarySection label="Outputs" count={outputCount}>
           {artifacts.slice(0, allOutputs ? undefined : limit).map(item => (
             <ArtifactRow key={item.id} item={item} close={onClose} />
           ))}
@@ -192,15 +191,12 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
               projection={projection} onClose={onClose} />
           ))}
           {outputCount > limit && <ShowAll expanded={allOutputs} toggle={() => setAllOutputs(!allOutputs)} />}
-        </section>
+        </SummarySection>
       ) : null}
       <SummaryChats close={onClose} />
       {count || loading || error ? (
-        <section aria-label="Sources">
-          <SectionHeading>
-            Sources
-            {loading ? <SummaryLoading label="Loading saved sources" /> : attach && <AddButton label="Attach images" onClick={attach} />}
-          </SectionHeading>
+        <SummarySection label="Sources" count={count}
+          action={loading ? <SummaryLoading label="Loading saved sources" /> : attach && <AddButton label="Attach images" onClick={attach} />}>
           {images.slice(0, allSources ? undefined : limit).map(image => (
             <SourceImage key={image.id}
               image={image.src && failedImages.has(image.src) ? { ...image, src: undefined } : image}
@@ -223,7 +219,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
               <ChatImageViewer images={previews} index={previewIndex} onSelect={setPreview} onClose={() => setPreview(null)} />
             </span>
           )}
-        </section>
+        </SummarySection>
       ) : null}
     </>
   );

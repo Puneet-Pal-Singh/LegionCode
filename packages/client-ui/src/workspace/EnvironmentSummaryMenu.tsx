@@ -3,7 +3,7 @@ import { InspectionContext, InspectionMenu } from "./CloudInspection.js";
 import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
 import { useSummaryContent } from "./SummaryContent.js";
 import { SummaryFiles } from "./SummaryFiles.js";
-import { SectionHeading, SummaryLoading, summaryRowClass, summaryActionClass, summaryIconClass, summarySectionsClass } from "./SummaryRows.js";
+import { SectionHeading, SummarySection, SummaryLoading, summaryRowClass, summaryActionClass, summaryIconClass, summarySectionsClass } from "./SummaryRows.js";
 import {
   useCallback,
   useContext,
@@ -121,7 +121,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     target.appendChild(mount);
     return () => mount.remove();
   }, [visible, target, mount]);
-  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 6, preferredWidth: 288, minWidth: 230, keepTriggerVisible: true });
+  const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 6, preferredWidth: 300, minWidth: 230, keepTriggerVisible: true });
   const branchPanelPosition = useViewportPopoverPosition(
     isBranchOpen, branchTriggerRef, branchPanelRef,
     { placement: "left", sideBoundaryRef: panelRef, gap: 6, keepTriggerVisible: true },
@@ -304,7 +304,7 @@ function EnvironmentPanel({
       tabIndex={inline ? undefined : -1}
       aria-label="Environment summary"
       className={cn(
-        "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain p-[6px]",
+        "ui-surface-popover min-w-0 overflow-y-auto overscroll-contain rounded-[10px] bg-[var(--lc-color-surface-elevated)] p-3",
         inline ? "w-full" : "fixed left-0 top-0 z-[120]",
       )}
       style={panelPosition}
@@ -455,6 +455,11 @@ function PullRequestSection({
   ) {
     return null;
   }
+  if (result?.status === "available") {
+    return <SummarySection label="Pull requests" count={result.pullRequests.length}>
+      <PullRequestRows pullRequests={result.pullRequests} />
+    </SummarySection>;
+  }
   return (
     <section aria-label="Pull requests">
       <SectionHeading>
@@ -479,9 +484,6 @@ function PullRequestSection({
             </button>
           ) : null}
         </div>
-      ) : null}
-      {result?.status === "available" ? (
-        <PullRequestRows pullRequests={result.pullRequests} />
       ) : null}
     </section>
   );
@@ -516,17 +518,19 @@ function PullRequestRows({
         <button
           type="button"
           aria-expanded={showMerged}
-          className={cn(summaryRowClass, summaryActionClass, "text-neutral-400")}
+          className={cn(summaryRowClass, summaryActionClass, "group/merged text-neutral-400")}
           onClick={() => setShowMerged((open) => !open)}
         >
           <GitMerge className={summaryIconClass} aria-hidden="true" />
           Merged PRs
-          <ChevronDown size={15} aria-hidden="true" className={cn("transition-transform", !showMerged && "-rotate-90")} />
+          <ChevronDown size={15} aria-hidden="true" className={showMerged
+            ? "opacity-0 group-hover/merged:opacity-100 group-focus-visible/merged:opacity-100 [@media(hover:none)]:opacity-100"
+            : "-rotate-90"} />
         </button>
       ) : null}
       {showMerged
         ? merged.map((pullRequest) => (
-            <div key={pullRequest.url} className="pl-7">
+            <div key={pullRequest.url} className="pl-6">
               <PullRequestLink pullRequest={pullRequest} />
             </div>
           ))
@@ -562,7 +566,7 @@ function PullRequestLink({
       <span className={cn(summaryIconClass, color)} aria-hidden="true">
         <Icon size={16} />
       </span>
-      <span className="min-w-0 flex-1 truncate">{title}</span>
+      <span className="lc-summary-title" dir="auto">{title}</span>
       <span className="sr-only">#{number} · {label}</span>
     </a>
   );
