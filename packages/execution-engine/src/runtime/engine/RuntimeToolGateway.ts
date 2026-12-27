@@ -84,7 +84,10 @@ export class RuntimeToolGateway {
 
   private dispatchSealed = false;
   private readonly checkouts = new Map<string, Awaited<ReturnType<NonNullable<RuntimeExecutionService["openWorker"]>>>>();
+  private readonly opening = new Map<string, Promise<void>>();
   private workersSealed = false;
+  private closingWorkers?: Promise<void>;
+  private retirementUnknown = false;
 
   get supportsWorkerCheckouts() { return Boolean(this.input.executor.openWorker); }
 
@@ -92,23 +95,47 @@ export class RuntimeToolGateway {
     signal.throwIfAborted();
     if (this.dispatchSealed || this.workersSealed) throw new Error("Worker checkout dispatch closed");
     if (this.checkouts.has(id)) return;
+    if (this.opening.has(id)) throw new Error("Worker checkout already opening");
+    const pending = this.acquireWorker(id, signal);
+    this.opening.set(id, pending);
+    try {
+      await pending;
+    } finally {
+      this.opening.delete(id);
+    }
+  }
+
+  private async acquireWorker(id: string, signal: AbortSignal) {
     if (!this.input.executor.openWorker) throw new Error("Private worker checkout unavailable");
     const lease = await this.input.executor.openWorker(id, signal);
     if (this.dispatchSealed || this.workersSealed || this.checkouts.has(id) || signal.aborted ||
         lease.executor === this.input.executor) {
-      await lease.close();
+      try {
+        await lease.close();
+      } catch (error) {
+        this.retirementUnknown = true;
+        throw error;
+      }
       throw new Error("Invalid or cancelled worker checkout");
     }
     this.checkouts.set(id, lease);
   }
 
-  async closeWorkers() {
+  closeWorkers() {
     this.workersSealed = true;
+    return this.closingWorkers ??= this.drainWorkers();
+  }
+
+  private async drainWorkers() {
+    // Once sealed, late acquisitions retire themselves before rejecting.
+    // The host separately accounts for issuance without a returned handle.
+    await Promise.allSettled(this.opening.values());
     const results = await Promise.allSettled([...this.checkouts].map(async ([id, lease]) => {
       await lease.close();
       this.checkouts.delete(id);
     }));
-    if (results.some(result => result.status === "rejected")) throw new Error("Worker checkout closure unconfirmed");
+    if (this.retirementUnknown || results.some(result => result.status === "rejected"))
+      throw new Error("Worker checkout closure unconfirmed");
   }
   constructor(
     private readonly input: {
@@ -124,7 +151,7 @@ export class RuntimeToolGateway {
   async awaitQuiescence(input: { readonly turnId: string; readonly timeoutMs: number }, uncertainCancellation: boolean): Promise<boolean> {
     if (input.turnId !== this.input.scope.executionScope.turnId) return false;
     this.dispatchSealed = true;
-    if (this.checkouts.size) return false;
+    if (this.retirementUnknown || this.opening.size || this.checkouts.size) return false;
     if (!this.input.executor.awaitQuiescence) return !uncertainCancellation;
     return await this.input.executor.awaitQuiescence(input);
   }
