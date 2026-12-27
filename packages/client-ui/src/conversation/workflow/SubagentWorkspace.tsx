@@ -6,7 +6,7 @@ export interface Subagent {
   id: string;
   name: string;
   report: Pick<WorkflowDelegation, "title" | "provider" | "status" | "reportedModel" |
-    "childTurnId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
+    "childTurnId" | "parentDelegationId" | "reportedAgentRole" | "reportedAgentPath" | "reportedReasoningEffort" | "replies" | "cloudTask" | "cloudPreview" | "inspections" | "parentEnded" | "firstSequence" | "activity" | "activityTruncated" | "omittedReplies" | "unsuccessfulTasks" | "retiredChildTurnIds"> & {
     firstObservedAt?: string;
     lastObservedAt?: string;
   };
@@ -14,6 +14,7 @@ export interface Subagent {
   attemptId?: string;
   turnId?: string;
   delegationId?: string;
+  localTurns?: readonly string[];
   detail?: ReactNode;
   stop?: () => void;
   stopping?: boolean;
