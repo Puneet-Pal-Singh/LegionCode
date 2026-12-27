@@ -1,4 +1,5 @@
 import type { LocalLaunch } from "./useDesktopLocalPeer";
+import { readDevicePreferences } from "@legioncode/client-ui";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   LocalTurnConfigurationSchema,
@@ -77,6 +78,19 @@ export function createDesktopComposerDraft(
   return { input: "", configuration: { ...configuration }, configurationTouched: false };
 }
 
+export function seedLocalDraft(current: DesktopComposerDraftValue,
+  options: LocalTurnConfigurationOptions | null, mode: LocalTurnConfiguration["mode"]) {
+  if (current.configurationTouched) return current;
+  const { newChatAgent, newChatPermissions } = readDevicePreferences();
+  const preferred = newChatPermissions === "default" ? DEFAULT_PRODUCT_MODE : newChatPermissions;
+  const allowed = options?.productModesByMode?.[mode] ?? options?.productModes;
+  const productMode = !allowed || allowed.includes(preferred) ? preferred : PRODUCT_MODES.ASK_ALWAYS;
+  const harnessChoice = current.input ? current.harnessChoice : newChatAgent ?? undefined;
+  if (current.configuration.mode === mode && current.configuration.productMode === productMode &&
+      current.harnessChoice === harnessChoice) return current;
+  return { ...current, harnessChoice, configuration: { ...current.configuration, mode, productMode } };
+}
+
 /** Volatile UI draft only. Canonical Thread creation stays with the SDK caller. */
 export function useDesktopComposerDraft() {
   const [draft, setDraft] = useState(() => ({ id: 0, value: createDesktopComposerDraft() }));
@@ -105,18 +119,23 @@ export function useDesktopComposerDraft() {
   }, []);
 
   const adoptCreatedThread = useCallback((
-    ticket: DesktopComposerDraftTicket,
+    ticket: DesktopComposerDraftTicket | null,
     thread: Pick<Thread, "id" | "workspaceId">,
+    options: LocalTurnConfigurationOptions | null,
   ): boolean => {
-    if (pendingTicket.current !== ticket || ticket.draftId !== currentDraft.current.id) return false;
+    if (ticket && (pendingTicket.current !== ticket || ticket.draftId !== currentDraft.current.id)) return false;
     pendingTicket.current = null;
-    const value = currentDraft.current.value;
-    setTransfer(value.input.length > 0 || value.configurationTouched || value.mcpTools !== undefined ? {
-      id: ticket.id,
+    // Sidebar creation with an existing selection has no welcome draft to move.
+    const base = ticket ? currentDraft.current.value : createDesktopComposerDraft();
+    const value = seedLocalDraft(base, options, desktopDraftMode(options, null));
+    setTransfer(value.input.length > 0 || value.configurationTouched || value.mcpTools !== undefined ||
+      value.harnessChoice || value.configuration.productMode !== DEFAULT_PRODUCT_MODE ? {
+      id: ticket?.id ?? ++nextTicketId.current,
       workspaceId: thread.workspaceId,
       threadId: thread.id,
       value: { ...value, configuration: { ...value.configuration } },
     } : null);
+    if (!ticket) return true;
     const next = { id: currentDraft.current.id + 1, value: createDesktopComposerDraft() };
     currentDraft.current = next;
     setDraft(next);

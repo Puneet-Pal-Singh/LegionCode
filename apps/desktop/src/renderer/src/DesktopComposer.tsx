@@ -14,6 +14,7 @@ import {
   type ChatSubmitAttachments,
   type ComposerDelivery,
   useComposerPreferences,
+  useDevicePreferences,
   type ChatImageAttachmentDraftBinding,
   type ModelPickerHarness,
 } from "@legioncode/client-ui";
@@ -44,6 +45,7 @@ import {
 } from "./DesktopModelPicker";
 import {
   desktopDraftMode,
+  seedLocalDraft,
   type DesktopComposerDraftBinding,
 } from "./useDesktopComposerDraft";
 
@@ -188,12 +190,11 @@ function ThreadComposer({
     for (const id of recoveredPrompt.imageIds) removeImage?.(id);
   }, [recoveredPrompt, updateDraft, browserDraft, removeImage, outstanding]);
   const initialMode = desktopDraftMode(configurationOptions, initialConfiguration);
+  const { newChatAgent, newChatPermissions } = useDevicePreferences();
   useEffect(() => {
     if (draft !== unboundDraft || draft.value.configurationTouched) return;
-    updateDraft((current) => current.configurationTouched || current.configuration.mode === initialMode
-      ? current
-      : { ...current, configuration: { ...current.configuration, mode: initialMode } });
-  }, [initialMode, draft, unboundDraft, updateDraft]);
+    updateDraft(current => seedLocalDraft(current, configurationOptions, initialMode));
+  }, [initialMode, draft, unboundDraft, updateDraft, newChatAgent, newChatPermissions, configurationOptions]);
   // CLI pairs run with a read-only admission even when launched from Build.
   // Keep the draft mode stable during delivery and unchanged retries.
   const configuration = pendingConfiguration && !draft.value.harnessChoice
@@ -622,7 +623,7 @@ function ThreadComposer({
               <LocalAgentButton review={reviewHandoff} agent={selectedAgent} choice={localChoice} disabled={configurationLocked} />
             )}
             <button type="button" className="underline"
-              onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>
+              onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined, configurationTouched: true }))}>
               Use LegionCode
             </button>
           </div>

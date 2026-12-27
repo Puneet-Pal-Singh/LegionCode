@@ -513,7 +513,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       if (scope !== threadScope.current || created.workspaceId !== workspaceId) return;
       place?.(created.id);
       if (request === selectionRequest.current) {
-        if (ticket && !drafts.adoptCreatedThread(ticket, created)) return;
+        if (!drafts.adoptCreatedThread(ticket, created, turnConfigurationOptions)) return;
         if (ticket) {
           const destination = `${created.workspaceId}:${granted.grantedAt}:${created.id}`;
           browserDrafts.move("welcome", destination, unboundReviewDraftScope(granted));
@@ -1459,6 +1459,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       )}
       {settingsTarget !== undefined && <Suspense fallback={null}>
         <DesktopSettingsDialog
+          localModels={pickerHarnesses}
           deviceAgent={settingsTarget === "agents" ? deviceAgent : undefined}
           onChooseRepository={() => navigation.open("cloud", { kind: "picker" })}
           localAgents={active && sdkReady && workspace?.readiness === "ready" ? {

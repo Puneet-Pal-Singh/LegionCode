@@ -61,7 +61,7 @@ export function Preferences({ section, desktop = false, composer }: {
               : failure ?? (Notification.permission === "denied" ? "Notifications are blocked. Enable them in your browser or system settings." : undefined)}
             onChange={(value) => void toggleSystemAlerts(Boolean(value))} />;
           if (!(id in settings)) return null;
-          return <PreferenceControl key={id} field={field} value={settings[id as keyof typeof settings]}
+          return <PreferenceControl key={id} field={field} value={settings[id as keyof typeof settings & typeof id]}
             onChange={(value) => updateDevicePreferences({ [id]: value })} />;
         })}
         {section === "terminal" && (
