@@ -80,7 +80,9 @@ export class LocalCommandSessions {
     if (tool === "bash" && this.bashClosed) return invalid("Bash stopped for this turn.");
     for (const job of this.sessions.values()) {
       if (job.result?.kind === "failed" && job.result.disposition === "terminal") return job.result;
-      if (!job.result && !["shell_session", "read_file", "list_files", "glob", "grep", "web_search", "tool_discover"].includes(tool)) {
+      // Collecting an already attached child result reads the supervisor
+      // journal only. It cannot launch work or change the checkout.
+      if (!job.result && !["shell_session", "subagent_wait", "read_file", "list_files", "glob", "grep", "web_search", "tool_discover"].includes(tool)) {
         return invalid("Use shell_session to finish or stop " + job.id + " before starting more workspace operations.");
       }
     }
