@@ -10,6 +10,7 @@ import {
 import type { StoredHarnessInstance } from "@repo/persistence";
 import type { HostedHarnessOperationContext } from "../../integration/app-server/HostedHarnessOperations";
 import type { HostedHarnessControlPlane, HostedHarnessMetadataTransaction } from "./PostgresHostedHarnessControlPlane";
+import { draftPublicFree, validDraftCatalog } from "./SecureAgentDraft";
 
 type HostedOperations = Required<HarnessOperations>;
 type ContextualOperations = {
@@ -115,14 +116,15 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
     }),
     models: async (context, params) => {
       const result = await controlPlane.draft?.(context, params);
-      if (!result || !("models" in result))
+      if (!result || !("models" in result) || !validDraftCatalog(result.route.provider, result.models))
         throw new AppServerOperationError(503, "server_unavailable", "Cloud agent model discovery is unavailable");
       return HarnessModelsResponseSchema.parse({ ...params, providerId: result.route.provider, models: result.models, availability: "available",
         reason: null, observedAt: new Date().toISOString() });
     },
     generate: async (context, params) => {
       const result = await controlPlane.draft?.(context, params);
-      if (!result || !("output" in result))
+      if (!result || !("output" in result) || result.modelId !== params.modelId ||
+          params.publicFree !== draftPublicFree(result.route.provider))
         throw new AppServerOperationError(503, "server_unavailable", "Cloud agent drafts are unavailable", undefined, false);
       const { workspaceId, environmentId, instanceId, connectionId, modelId } = params;
       return HarnessGenerateResponseSchema.parse({ workspaceId, environmentId, instanceId, connectionId, modelId, output: result.output });

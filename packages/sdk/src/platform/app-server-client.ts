@@ -382,7 +382,14 @@ export function createAppServerClient(
   options: AppServerClientOptions,
 ): AppServerClient {
   const client: AppServerClient = {
-    listHarnessConnections: (params) => request(options, { method: "harness/connections/list", params: HarnessConnectionsListRequestSchema.parse(params) }, AppServerResultSchemas["harness/connections/list"]),
+    listHarnessConnections: async (input) => {
+      const params = HarnessConnectionsListRequestSchema.parse(input);
+      const result = await request(options, { method: "harness/connections/list", params }, AppServerResultSchemas["harness/connections/list"]);
+      if (result.workspaceId !== params.workspaceId || result.environmentId !== params.environmentId ||
+          result.harness !== (params.harness ?? null) || result.providerId !== params.providerId)
+        throw invalidResponse("harness/connections/list", "Harness connection inventory scope changed");
+      return result;
+    },
     checkOpenCodeGoQuota: async (params, signal) => {
       signal?.throwIfAborted();
       const selected = HarnessOpenCodeGoQuotaRequestSchema.parse(params);
@@ -409,13 +416,21 @@ export function createAppServerClient(
       const params = HarnessGenerateRequestSchema.parse(input);
       const result = await request(options, { method: "harness/generate", params }, AppServerResultSchemas["harness/generate"], signal);
       signal?.throwIfAborted();
-      if (result.workspaceId !== params.workspaceId || result.environmentId !== params.environmentId ||
-          result.instanceId !== params.instanceId || result.connectionId !== params.connectionId ||
-          result.modelId !== params.modelId)
-        throw invalidResponse("harness/generate", "Agent response scope changed");
+      if (result.modelId !== params.modelId)
+        throw invalidResponse("harness/generate", "Agent response model changed");
       return result;
     },
-    getHarnessModels: (params) => request(options, { method: "harness/models", params: HarnessModelsRequestSchema.parse(params) }, AppServerResultSchemas["harness/models"]),
+    getHarnessModels: async (input) => {
+      const params = HarnessModelsRequestSchema.parse(input);
+      const result = await request(options, { method: "harness/models", params }, AppServerResultSchemas["harness/models"]);
+      const { models, providerId, availability } = result;
+      const publicFree = providerId === "opencode-zen" ? true : undefined;
+      if ((availability === "available") !== (models.length > 0) ||
+          new Set(models.map(model => model.id)).size !== models.length ||
+          models.some(model => model.publicFree !== publicFree))
+        throw invalidResponse("harness/models", "Inconsistent harness model catalog");
+      return result;
+    },
     readHarnessSelection: (params) => request(options, { method: "harness/selection/read", params: HarnessSelectionReadRequestSchema.parse(params) }, AppServerResultSchemas["harness/selection/read"]),
     selectHarness: (params) => request(options, { method: "harness/selection/select", params: HarnessSelectRequestSchema.parse(params) }, AppServerResultSchemas["harness/selection/select"]),
     workspaceSkills: (params) => request(options, {
@@ -980,6 +995,16 @@ async function request<Schema extends z.ZodTypeAny>(
     ...requestInput,
   });
 
+  // Capture the requested identity before transport. Protocol parsing trims
+  // harness references, so check the original reply for an exact match.
+  const harnessScope = envelope.method === "harness/models" || envelope.method === "harness/generate"
+    ? z.object({ result: z.object({
+        workspaceId: z.literal(envelope.params.workspaceId),
+        environmentId: z.literal(envelope.params.environmentId),
+        instanceId: z.literal(envelope.params.instanceId),
+        connectionId: z.literal(envelope.params.connectionId),
+      }) })
+    : undefined;
   let payload: unknown;
   try {
     payload = signal
@@ -1005,6 +1030,8 @@ async function request<Schema extends z.ZodTypeAny>(
       parsed.data.error,
     );
   }
+  if (harnessScope && !harnessScope.safeParse(payload).success)
+    throw invalidResponse(envelope.method, "Harness response scope changed");
   // The discriminated success envelope has already parsed this exact schema.
   // Only a caller supplying an additional refinement needs another pass.
   if (Object.is(resultSchema, AppServerResultSchemas[parsed.data.method])) {
