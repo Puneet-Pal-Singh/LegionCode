@@ -84,7 +84,7 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
 /** The binding authorizes host capture. Supply the child's additional policy
  * on every generation. A checkout grants neither Git nor command authority. */
 export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding,
-    signal: AbortSignal, policy: Permits): Promise<WorkerCheckout> {
+    signal: AbortSignal, policy: Permits, enableShell = false): Promise<WorkerCheckout> {
   const host = binding.workerCheckout;
   if (!host || !binding.observeNativeExecution || typeof policy !== "function") unavailable();
   const stop = new AbortController();
@@ -135,7 +135,7 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     });
     await capture(binding, source, storage, policy, lifetime);
     await assertCurrent();
-    const shell = await openWorkerShell(storage, assertCurrent, lifetime);
+    const shell = enableShell ? await openWorkerShell(storage, assertCurrent, lifetime) : undefined;
     let currentPolicy = policy;
     let generation = new AbortController();
     await assertCurrent();

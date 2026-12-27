@@ -63,6 +63,9 @@ function quote(path: string) {
 // locations. Only Git gets access to the repository's private object store.
 function profile(input: Request) {
   const { root, scratch, kind, git } = input;
+  const ancestors = [];
+  for (let path = dirname(root); path !== "/"; path = dirname(path))
+    ancestors.push(`(literal ${quote(path)})`);
   const metadata = quote(join(root, ".git"));
   const writable = kind === "git" ? metadata : quote(scratch);
   const binaries = kind === "git" ? [git] : tools;
@@ -70,6 +73,8 @@ function profile(input: Request) {
 (deny default)
 (allow process-info* (target self))
 (allow sysctl-read)
+(allow file-read* (literal "/"))
+(allow file-read-metadata ${ancestors.join(" ")})
 (allow file-read* (subpath "/usr/lib") (subpath "/usr/share/locale")
   (subpath "/System/Library/Frameworks") (subpath "/System/Library/PrivateFrameworks")
   (subpath "/System/Library/dyld") (subpath ${quote(root)}) (subpath ${quote(scratch)}))
@@ -77,13 +82,12 @@ function profile(input: Request) {
 (allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
 ${kind === "git" ? `(allow file-read* (subpath "${dirname(dirname(git))}/lib"))` : ""}
 (allow process-exec file-read* ${binaries.map(path => `(literal "${path}")`).join(" ")})
-(allow file-write* (subpath ${writable}))
+(allow file-write-create file-write-data file-write-unlink file-write-mode (subpath ${writable}))
 (deny file-write-unlink (literal ${writable}))
 (deny file-link)
 (deny file-write-create (require-not (require-any (vnode-type REGULAR-FILE) (vnode-type DIRECTORY))))
 (deny file-write-setugid)
 (deny file-write-owner)
-(deny file-write-security)
 ${kind === "bash" ? `(deny file-read* (subpath ${metadata}))` : ""}`;
 }
 

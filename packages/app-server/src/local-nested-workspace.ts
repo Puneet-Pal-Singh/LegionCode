@@ -54,7 +54,7 @@ export function localNestedWorkspace(input: {
     async open(id, signal) {
       if (registration?.id !== id || lease) throw new Error("Unknown nested worker");
       const bound = AbortSignal.any([signal, lifetime, registration.controller.signal]);
-      const checkout = await openWorkerCheckout(binding, bound, policy.permits);
+      const checkout = await openWorkerCheckout(binding, bound, policy.permits, Boolean(editor?.shell));
       checkouts.add(checkout);
       lease = { checkout, editor, permits: policy.permits };
       bound.throwIfAborted();

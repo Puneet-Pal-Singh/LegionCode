@@ -189,7 +189,7 @@ export function createSubagentSupervisor(options: Options) {
         lifecycleEvents: results.forBinding(receipt.binding),
         bindWorkspace: async (_, preparation) => {
           const lifetime = AbortSignal.any([childLifetime, preparation]);
-          const held = worker.checkout ??= await openWorkerCheckout(binding, lifetime, policy.permits);
+          const held = worker.checkout ??= await openWorkerCheckout(binding, lifetime, policy.permits, Boolean(editor?.shell));
           checkouts.add(held);
           return {
             workspace: { workspaceId: thread.workspaceId }, filesystemRoot: held.filesystemRoot,
