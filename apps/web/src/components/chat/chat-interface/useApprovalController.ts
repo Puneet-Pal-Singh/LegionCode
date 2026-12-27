@@ -6,7 +6,7 @@ import {
   useState,
 } from "react";
 import type { ApprovalDecisionKind, ApprovalRequest } from "@repo/shared-types";
-import { RiskyActionCategorySchema } from "@repo/shared-types";
+import { RiskyActionCategorySchema, CommitReviewSchema } from "@repo/shared-types";
 import { ApprovalIdSchema, projectApprovalPresentation } from "@legioncode/sdk";
 import { createWebPlatformClient } from "../../../services/api/platformClient";
 import type {
@@ -15,10 +15,11 @@ import type {
   PlatformClient,
   SubmitLifecycleApprovalRequest,
 } from "@legioncode/sdk";
-import { getDisplayedApprovalDecisions } from "@legioncode/client-ui";
+import { getDisplayedApprovalDecisions, useCommitReview } from "@legioncode/client-ui";
 import { CONVERSATION_RECOVERY_REASON } from "../../../hooks/chat/useConversationMutationAvailability";
 
 interface ApprovalControllerInput {
+  reviewClient: Pick<import("@legioncode/sdk").AppServerClient, "getCommitReview">;
   lifecycleProjection: LifecycleProjection | null;
   sessionId: string;
   lifecycleClient?: Pick<PlatformClient, "submitLifecycleApproval">;
@@ -41,9 +42,11 @@ export function useApprovalController(input: ApprovalControllerInput) {
     () => buildLifecycleApprovalState(input.lifecycleProjection),
     [input.lifecycleProjection],
   );
+  const review = useCommitReview(input.reviewClient, pending?.turnId, pending?.approval);
   const identity = pending ? JSON.stringify([
     input.sessionId, pending.turnId, pending.attempt?.threadId, pending.attempt?.runAttemptId,
     pending.approval.approvalId, pending.approval.itemId,
+    review?.key,
   ]) : null;
   const current = useRef({ identity, input });
   const submitting = useRef(new Map<string, ApprovalDecisionKind>());
@@ -72,7 +75,7 @@ export function useApprovalController(input: ApprovalControllerInput) {
       setBusyDecision(decision);
       setError(null);
       try {
-        await submitDecision(lifecycleClient, pending, decision, grantScope);
+        await submitDecision(lifecycleClient, pending, decision, grantScope, review?.acknowledgment);
         if (current.current.identity === identity) {
           current.current.identity = null;
           setBusyDecision(null);
@@ -87,13 +90,15 @@ export function useApprovalController(input: ApprovalControllerInput) {
         submitting.current.delete(identity);
       }
     },
-    [identity, lifecycleClient, pending, pendingApproval],
+    [identity, lifecycleClient, pending, pendingApproval, review?.acknowledgment],
   );
   const mutationAllowed = input.isMutationAllowed();
 
   return {
-    pendingApproval,
-    decisions: mutationAllowed ? getDisplayedApprovalDecisions(pendingApproval) : [],
+    reviewingCommit: !!review,
+    pendingApproval: review && pendingApproval ? { ...pendingApproval, command: review.text } : pendingApproval,
+    decisions: mutationAllowed ? getDisplayedApprovalDecisions(pendingApproval)
+      .filter(option => !review || !!review.acknowledgment || option === "deny" || option === "abort") : [],
     grantOptions: pending?.approval.options ?? [],
     busyDecision,
     error: mutationAllowed ? error : CONVERSATION_RECOVERY_REASON,
@@ -109,6 +114,7 @@ function buildLifecycleApprovalState(
     return null;
   }
   const presentation = projectApprovalPresentation(approval);
+  const commit = approval.metadata?.toolName === "git_commit";
   return {
     attempt: projection.runtimeAttempt,
     approval,
@@ -130,7 +136,8 @@ function buildLifecycleApprovalState(
       command: presentation.command,
       ...(presentation.available ? { cwd: presentation.cwd } : {}),
       actionFingerprint: `${projection.turnId}:${projection.runtimeAttempt?.runAttemptId ?? ""}:${approval.approvalId}:${approval.itemId}`,
-      availableDecisions: getCanonicalApprovalDecisions(approval),
+      availableDecisions: getCanonicalApprovalDecisions(approval).filter(option =>
+        !commit || option === "deny" || option === "abort" || (option === "allow_once" && presentation.status === "commit_review")),
       createdAt: approval.requestedAt,
     },
   };
@@ -159,6 +166,7 @@ async function submitDecision(
   { approval, turnId, attempt }: PendingApprovalState,
   decision: ApprovalDecisionKind,
   scope?: SubmitLifecycleApprovalRequest["grantScope"],
+  acknowledgment?: string,
 ): Promise<void> {
   const grantScope = decision === "allow_once" ? "once"
     : decision === "allow_persistent_rule" ? scope : undefined;
@@ -167,18 +175,26 @@ async function submitDecision(
     throw new Error("This request no longer offers the selected permission.");
   }
   const status = mapApprovalDecision(decision);
+  let reason = null;
+  if (status === "approved" && approval.metadata?.toolName === "git_commit") {
+    const review = CommitReviewSchema.parse(approval.metadata.commitReview);
+    if (review.expiresAt <= Date.now() || !acknowledgment || decision !== "allow_once")
+      throw new Error("Commit review changed or expired.");
+    reason = acknowledgment;
+  }
   const receipt = await client.submitLifecycleApproval({
     turnId,
     approvalId: ApprovalIdSchema.parse(approval.approvalId),
     decision: status,
     ...(grantScope ? { grantScope } : {}),
     decidedBy: null,
-    reason: null,
+    reason,
   });
   if (receipt.type !== "approval.decided" || receipt.turnId !== turnId ||
       (attempt && (receipt.threadId !== attempt.threadId || receipt.runAttemptId !== attempt.runAttemptId)) ||
       receipt.approvalId !== approval.approvalId || receipt.itemId !== approval.itemId ||
       receipt.payload.status !== status ||
+      (approval.metadata?.toolName === "git_commit" && receipt.payload.reason !== reason) ||
       receipt.payload.grantScope !== (grantScope === "once" ? undefined : grantScope)) {
     throw new Error("Could not confirm this decision. Check the pending request and retry.");
   }

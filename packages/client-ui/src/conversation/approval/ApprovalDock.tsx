@@ -2,13 +2,14 @@ import type { ApprovalDecisionKind } from "@repo/shared-types";
 import type { ApprovalGrantScope } from "@repo/platform-protocol";
 import type { WorkflowApprovalOption } from "@legioncode/sdk";
 import { FilePenLine, Hand, Square, SquareTerminal } from "lucide-react";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { shouldIgnoreGlobalKeyDown } from "../../hooks/global-keydown.js";
 import { useTurnControls } from "../TurnControls.js";
 import { ApprovalActions } from "./ApprovalActions.js";
 import { ICON_BUTTON, REQUEST_PANEL } from "./approvalStyles.js";
 
 interface ApprovalDockProps {
+  requireExplicitChoice?: boolean;
   question: string;
   categoryLabel: string;
   title?: string;
@@ -23,10 +24,14 @@ interface ApprovalDockProps {
 }
 
 export function ApprovalDock({
+  requireExplicitChoice,
   question, categoryLabel, title, command, grantOptions, decisions,
   busyDecision, error, onResolve, onStop, canStop,
 }: ApprovalDockProps) {
   const panel = useRef<HTMLElement>(null);
+  const [confirmed, setConfirmed] = useState<symbol>();
+  const evidence = useMemo(() => command ? Symbol() : undefined, [command]);
+  const needsConfirmation = requireExplicitChoice && decisions.includes("allow_once");
   const label = useId();
   const Icon = categoryLabel === "Terminal" ? SquareTerminal : categoryLabel === "File change" ? FilePenLine : Hand;
   useEffect(() => {
@@ -44,7 +49,7 @@ export function ApprovalDock({
             event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
             busyDecision || !event.currentTarget.contains(event.target as Node)) return;
         const decision = event.key === "Escape" ? "deny" :
-          event.key === "Enter" && event.currentTarget === event.target ? "allow_once" : null;
+          event.key === "Enter" && !requireExplicitChoice && event.currentTarget === event.target ? "allow_once" : null;
         if (!decision || !decisions.includes(decision)) return;
         event.stopPropagation();
         event.preventDefault();
@@ -69,9 +74,17 @@ export function ApprovalDock({
             <code>{command}</code>
           </pre>
         ) : null}
+        {needsConfirmation && command && <label className="mt-3 flex items-center gap-2">
+          <input type="checkbox" checked={confirmed === evidence} disabled={!!busyDecision}
+            onChange={event => setConfirmed(event.currentTarget.checked ? evidence : undefined)} />
+          I reviewed the complete staged changes and commit identity.
+        </label>}
       </div>
       {error && <p role="alert" className="max-h-16 shrink-0 overflow-y-auto break-words text-[length:var(--lc-text-meta)] text-red-300">{error}</p>}
-      <ApprovalActions decisions={decisions} busyDecision={busyDecision} onResolve={onResolve}
+      <ApprovalActions requireExplicitChoice={requireExplicitChoice}
+        decisions={needsConfirmation && (!command || confirmed !== evidence)
+          ? decisions.filter(option => option === "deny" || option === "abort") : decisions}
+        busyDecision={busyDecision} onResolve={onResolve}
         grantOptions={grantOptions} />
     </section>
   );

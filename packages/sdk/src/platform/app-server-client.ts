@@ -1,3 +1,4 @@
+import type { CommitPage, CommitPageRequest } from "@repo/shared-types";
 import type { LocalWorkspaceGitComparisonRefsResult } from "@legioncode/app-server/protocol";
 import { HarnessConnectionsListRequestSchema, HarnessSetupRequestSchema, HarnessStatusRequestSchema, HarnessModelsRequestSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema,
   type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
@@ -280,6 +281,7 @@ export type AppServerClient = {
   startQueuedThreadInput(params: Extract<ThreadInputCommand, { operation: "thread.input.start" }>): Promise<ThreadInputReceipt>;
   replayLifecycleEvents(params: ReplayLifecycleEventsRequest, options?: { readonly signal?: AbortSignal }): Promise<ReplayLifecycleEventsResponse>;
   getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
+  getCommitReview(params: CommitPageRequest): Promise<CommitPage>;
   submitUserInputResponse(params: SubmitUserInputResponseRequest): Promise<LifecycleEvent>;
   submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
   turnPermissions(params: TurnPermissionsParams): Promise<TurnPermissionsResult>;
@@ -624,6 +626,9 @@ export function createAppServerClient(
         }
       }
     },
+    getCommitReview: async (params) => request(options, {
+      method: "turn/commitReview", params,
+    }, AppServerResultSchemas["turn/commitReview"]),
     getTurnDiff: async (params) => request(options, {
       method: "turn/diff", params,
     }, AppServerResultSchemas["turn/diff"]),

@@ -306,7 +306,7 @@ const explicitGitFiles = z.array(z.string().min(1).max(MAX_TOOL_PATH_LENGTH)
   .refine(path => path !== "." && path !== "*" && !path.startsWith(":"), "Use explicit relative file paths")).min(1);
 export const GIT_STAGE_TOOL_INPUT_SCHEMA = createToolInputSchema({ files: explicitGitFiles });
 
-export const GIT_COMMIT_TOOL_INPUT_SCHEMA = createToolInputSchema({
+export const GIT_COMMIT_TOOL_INPUT_SCHEMA = z.object({
   message: z
     .string()
     .min(1)
@@ -315,9 +315,7 @@ export const GIT_COMMIT_TOOL_INPUT_SCHEMA = createToolInputSchema({
       message: "Commit message must be a single-line subject",
     }),
   files: explicitGitFiles,
-  authorName: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).optional(),
-  authorEmail: z.string().min(1).max(MAX_TOOL_COMMAND_LENGTH).optional(),
-});
+}).strict();
 
 export const GIT_PUSH_TOOL_INPUT_SCHEMA = createToolInputSchema(
   {

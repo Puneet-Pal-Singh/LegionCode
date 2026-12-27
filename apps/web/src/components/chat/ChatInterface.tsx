@@ -388,12 +388,14 @@ export function ChatInterface({
   }, [conversationTurns, debugEvents, mode, modelLabel]);
   const {
     pendingApproval,
+    reviewingCommit,
     grantOptions,
     decisions: displayedApprovalDecisions,
     busyDecision: approvalBusyDecision,
     error: approvalError,
     resolve: resolveApprovalDecision,
   } = useApprovalController({
+    reviewClient: questionClient,
     lifecycleClient: mutationClient,
     lifecycleProjection,
     sessionId,
@@ -570,6 +572,7 @@ export function ChatInterface({
       error={chatErrorNotice}
       continuation={continuationRecovery}
       approval={{
+        reviewingCommit,
         pending: pendingApproval,
         grantOptions,
         decisions: displayedApprovalDecisions,

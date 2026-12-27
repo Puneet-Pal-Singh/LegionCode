@@ -102,7 +102,7 @@ import {
 import { recordInitialTurnActivity } from "./RunInitialActivityPolicy.js";
 import { capturePlanCompletion, discardCapturedPlan, readCanonicalPlanHistory, type CapturedPlanCompletion } from "./CanonicalPlanCompletion.js";
 import { PermissionApprovalStore } from "./PermissionApprovalStore.js";
-import type { ProductMode } from "@repo/shared-types";
+import { CommitReviewSchema, type ProductMode } from "@repo/shared-types";
 import { NativePermissionPolicyResolver } from "./NativePermissionPolicyResolver.js";
 import { describeWorkspaceBootstrapSummary } from "./RunWorkspaceBootstrapSummaryPolicy.js";
 import {
@@ -460,6 +460,7 @@ export class RuntimeKernelNativeRunner {
           ? toProtocolId("usr", this.options.userId)
           : undefined,
         availableToolIds,
+        this.dependencies.reviewedGit,
       ),
       approvals: new NativeApprovalWaitPort({
         env: this.options.env,
@@ -954,6 +955,7 @@ export class RuntimeKernelNativeRunner {
     return new KernelToolWorker({
       runEventRecorder: this.runEventRecorder, tracker: provider, isRunCancelled: this.isRunCancelled.bind(this),
       toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
+        reviewedGit: this.dependencies.reviewedGit,
         pullRequests: buildTools ? this.dependencies.pullRequests : undefined,
         webSearch: buildTools ? searchWithExa : undefined, buildTools,
         scope: new RuntimeWorkspaceScope({ runId: manifest.runId, threadId: turn.threadId, turnId: turn.id,
@@ -1101,12 +1103,13 @@ class KernelToolWorker implements WorkerProtocolPort {
       type: toolName,
     });
     let result: TaskResult;
+    const publishing = toolName === "git_commit";
     try {
       const operation = this.options.toolGateway.execute({
           taskId: input.toolCall.toolCallId,
           toolName,
           approval: input.approval,
-          toolInput: isPullRequestTool(toolName) || toolName === webSearchDefinition.id || toolName === discoveryDefinition.id ? input.toolCall.input : {
+          toolInput: toolName === "git_commit" || isPullRequestTool(toolName) || toolName === webSearchDefinition.id || toolName === discoveryDefinition.id ? input.toolCall.input : {
             description: `Execute ${toolName}`,
             ...input.toolCall.input,
           },
@@ -1126,14 +1129,14 @@ class KernelToolWorker implements WorkerProtocolPort {
           signal: input.signal,
         });
       this.trackToolOperation(input.turnId, operation, input.signal);
-      const gatewayResult = await runWithNativeCancellationPolling(
+      const gatewayResult = publishing ? await operation : await runWithNativeCancellationPolling(
         operation,
         this.options.isRunCancelled,
       );
       if (gatewayResult.kind === "cancelled") {
         return { kind: "cancelled", reason: "Run cancelled by user." };
       }
-      assertSignalNotAborted(input.signal);
+      if (!publishing) assertSignalNotAborted(input.signal);
       if (gatewayResult.kind === "failed") {
         const rejected = classifyToolFailure(gatewayResult);
         const { disposition } = rejected;
@@ -1152,7 +1155,7 @@ class KernelToolWorker implements WorkerProtocolPort {
       }
       result = gatewayResult.result;
     } catch (error) {
-      await assertNativeRunNotCancelled(this.options.isRunCancelled);
+      if (!publishing) await assertNativeRunNotCancelled(this.options.isRunCancelled);
       const message =
         error instanceof Error ? error.message : "Tool execution failed";
       this.options.tracker.recordToolFailed(
@@ -1175,7 +1178,7 @@ class KernelToolWorker implements WorkerProtocolPort {
       );
       return failed("command_failed", message);
     }
-    await assertNativeRunNotCancelled(this.options.isRunCancelled);
+    if (!publishing) await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (result.status === "DONE") {
       this.options.tracker.recordToolCompleted(input.toolCall, result);
       await this.options.runEventRecorder.recordToolCompleted(
@@ -1196,6 +1199,7 @@ class KernelToolWorker implements WorkerProtocolPort {
       );
       return {
         kind: "completed",
+        ...(publishing ? { publicationConfirmed: true as const } : {}),
         output: JsonRecordSchema.parse({
           content: result.output?.content ?? "",
           metadata: result.output?.metadata ?? {},
@@ -1274,7 +1278,23 @@ class NativeApprovalWaitPort implements ApprovalWaitPort {
     runAttemptId: RunAttemptId;
     turnId: Turn["id"];
     request: ApprovalRequestedPayload;
+    signal?: AbortSignal;
   }): Promise<ApprovalResolution> {
+    if (input.request.metadata.toolName === "git_commit") {
+      // Only the live lifecycle resolver can approve. The wait port supplies
+      // expiry and cancellation, never a legacy permission-store decision.
+      const review = CommitReviewSchema.parse(input.request.metadata.commitReview);
+      return new Promise(resolve => {
+        const timer = setTimeout(() => resolve({ decision: "denied", decidedBy: null,
+          timedOut: true, reason: "The staged commit review expired." }), Math.max(0, review.expiresAt - Date.now()));
+        const cancel = () => {
+          clearTimeout(timer);
+          resolve({ decision: "cancelled", decidedBy: null, reason: "Commit review closed." });
+        };
+        if (input.signal?.aborted) cancel();
+        else input.signal?.addEventListener("abort", cancel, { once: true });
+      });
+    }
     const request = this.toSharedApprovalRequest(input);
     await this.options.permissionApprovalStore.setPendingRequest(
       request,

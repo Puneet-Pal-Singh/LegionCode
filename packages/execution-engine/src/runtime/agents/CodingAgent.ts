@@ -258,7 +258,7 @@ export class CodingAgent extends BaseAgent {
       case "git_stage":
         return this.executeGitStageTool(task);
       case "git_commit":
-        return this.executeGitCommitTool(task);
+        throw new Error("Git commit requires a live Native review.");
       case "git_push":
         return this.executeGitPushTool(task);
       case "git_pull":
@@ -431,36 +431,6 @@ export class CodingAgent extends BaseAgent {
     }
 
     const result = await this.executeGatewayPlugin("git_stage", payload);
-    const failure = extractExecutionFailure(result);
-    if (failure) {
-      return this.buildFailureResult(task.id, failure);
-    }
-    return this.buildSuccessResult(task.id, formatExecutionResult(result));
-  }
-
-  private async executeGitCommitTool(task: Task): Promise<TaskResult> {
-    const validatedInput = this.validateCodingToolInput(
-      "git_commit",
-      task.input,
-    );
-    const payload: Record<string, unknown> = {
-      message: validatedInput.message.trim(),
-    };
-    if (validatedInput.files && validatedInput.files.length > 0) {
-      payload.files = validatedInput.files.map((file) => {
-        const normalizedPath = normalizeTaskPath(file);
-        validateSafePath(normalizedPath);
-        return normalizedPath;
-      });
-    }
-    if (validatedInput.authorName) {
-      payload.authorName = validatedInput.authorName.trim();
-    }
-    if (validatedInput.authorEmail) {
-      payload.authorEmail = validatedInput.authorEmail.trim();
-    }
-
-    const result = await this.executeGatewayPlugin("git_commit", payload);
     const failure = extractExecutionFailure(result);
     if (failure) {
       return this.buildFailureResult(task.id, failure);

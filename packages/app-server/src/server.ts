@@ -1,3 +1,4 @@
+import type { CommitPage, CommitPageRequest } from "@repo/shared-types";
 import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
@@ -188,6 +189,7 @@ export type AppServerComposition = {
     readLifecycleEventChunk?(params: ReadLifecycleEventChunkRequest): Promise<ReadLifecycleEventChunkResponse>;
   };
   hostedLifecycleOperationsService?: {
+    getCommitReview(params: CommitPageRequest): Promise<CommitPage>;
     replayLifecycleEvents(params: ReplayLifecycleEventsRequest): Promise<ReplayLifecycleEventsResponse>;
     getTurnDiff(params: GetTurnDiffRequest): Promise<GetTurnDiffResponse>;
     submitLifecycleApproval(params: SubmitLifecycleApprovalRequest): Promise<LifecycleEvent>;
@@ -561,6 +563,10 @@ async function dispatch(
       }
       if (!composition.hostedLifecycleOperationsService) throw new Error("unsupported");
       return composition.hostedLifecycleOperationsService.getTurnDiff(request.params);
+    }
+    case "turn/commitReview": {
+      if (composition.environment === "local" || !composition.hostedLifecycleOperationsService) throw new Error("unsupported");
+      return composition.hostedLifecycleOperationsService.getCommitReview(request.params);
     }
     case "turn/approval": {
       if (composition.environment === "local") {

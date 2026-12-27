@@ -17,7 +17,6 @@ import type {
   GitStatusResponse,
 } from "@repo/shared-types";
 import type { ProtocolError } from "@repo/platform-protocol";
-import { resolveCommitIdentityForStoredOAuthSession } from "./git/GitCommitIdentityService";
 import {
   GIT_MUTATION_TIMEOUT_MS,
   GIT_STATUS_TIMEOUT_MS,
@@ -340,6 +339,8 @@ export class ExecutionService {
     action: string,
     payload: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
+    if (plugin === "git" && (action === "git_commit" || action === "commit"))
+      throw new Error("A live Native commit review is required.");
     const shouldInjectGitHubToken =
       plugin === "git" || plugin === "github" || plugin === "github_cli";
     if (!shouldInjectGitHubToken || !this.userId) {
@@ -371,30 +372,6 @@ export class ExecutionService {
       );
     }
 
-    if (plugin !== "git" || action !== "git_commit") {
-      return nextPayload;
-    }
-
-    delete nextPayload.authorName;
-    delete nextPayload.authorEmail;
-    const commitIdentity = await resolveCommitIdentityForStoredOAuthSession(
-      this.env,
-      this.userId,
-    );
-    if (!commitIdentity) {
-      return nextPayload;
-    }
-
-    nextPayload.authorName = commitIdentity.authorName;
-    nextPayload.authorEmail = commitIdentity.authorEmail;
-    console.log(
-      formatDiagnosticLogLine("execution/git", "commit-identity-resolved", {
-        runId: this.runId,
-        sessionId: this.sessionId,
-        plugin,
-        action,
-      }),
-    );
     return nextPayload;
   }
 

@@ -1,3 +1,4 @@
+import { CommitReviewSchema, type ReviewedGitPort } from "@repo/shared-types";
 import { isPullRequestTool, parsePullRequestCommand, type PullRequestPort } from "../tools/PullRequestTools.js";
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
 import type { WorkerToolApproval, WorkerToolResult } from "@repo/runtime-kernel";
@@ -85,6 +86,7 @@ export class RuntimeToolGateway {
   constructor(
     private readonly input: {
       readonly executor: RuntimeExecutionService;
+      readonly reviewedGit?: ReviewedGitPort;
       readonly buildTools?: HostedBuildTools;
       readonly pullRequests?: PullRequestPort;
       readonly webSearch?: WebSearchPort;
@@ -163,6 +165,24 @@ export class RuntimeToolGateway {
       if (this.dispatchSealed) throw new Error("Native tool dispatch is closed");
       const result = await definition.execute(toolInput, {
         execute: async (plugin, action, payload) => {
+          if (action === "git_commit") {
+            const { approval } = input;
+            const review = CommitReviewSchema.safeParse(approval?.requestMetadata.commitReview);
+            if (!this.input.reviewedGit || !approval?.decidedBy || !review.success ||
+                review.data.toolCallId !== input.taskId || review.data.expiresAt <= Date.now() ||
+                !approval.reason || !this.input.reviewedGit.matches(review.data, approval.reason) ||
+                !await this.claimIntegration(payload, input))
+              throw new Error("A live, single-use approval of the exact staged commit is required.");
+            try {
+              const receipt = await this.input.reviewedGit.publish(review.data, payload, approval.decidedBy,
+                approval.reason, input.signal);
+              return { output: "Committed " + receipt.commitSha, metadata: { success: true, ...receipt } };
+            } catch {
+              return { metadata: { success: false, runtimeFailure: toPublicProtocolError({
+                code: "command_failed", retryable: false, details: { reason: "git_commit_indeterminate" },
+              }) } };
+            }
+          }
           if (plugin === "internal" && action === discoveryDefinition.route.action) {
             input.signal?.throwIfAborted();
             if (!this.input.buildTools) throw new Error("Tool discovery unavailable.");
@@ -191,7 +211,7 @@ export class RuntimeToolGateway {
           });
         },
       });
-      if (await input.isCancelled?.()) {
+      if (input.toolName !== "git_commit" && await input.isCancelled?.()) {
         return {
           kind: "cancelled",
           result: {
@@ -256,7 +276,7 @@ export class RuntimeToolGateway {
     const { approval, toolName, taskId } = input;
     const metadata = approval?.requestMetadata;
     if (
-      manifest.networkPolicy.mode === "deny" ||
+      (toolName !== "git_commit" && manifest.networkPolicy.mode === "deny") ||
       manifest.approvalPolicy.mode !== "ask" ||
       approval?.decision !== "approved" ||
       approval.timedOut ||

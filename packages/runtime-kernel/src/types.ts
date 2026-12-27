@@ -47,10 +47,13 @@ export type ToolAuthorizationResult =
       readonly status: "approval_required";
       readonly toolCall: ToolCallItemContent;
       readonly request: ApprovalRequestedPayload;
+      /** Stop must await canonical settlement after the approved mutation starts. */
+      readonly requiresPublicationSettlement?: true;
     }
   | {
       readonly status: "rejected";
       readonly code: ToolAuthorizationErrorCode;
+      readonly failure?: ProtocolError;
       readonly reason: string;
     };
 
@@ -84,6 +87,7 @@ export type ProviderStep =
 export type WorkerToolResult =
   | {
       readonly kind: "completed";
+      readonly publicationConfirmed?: true;
       readonly output: JsonRecord;
       readonly events?: readonly WorkerToolRuntimeEvent[];
     }

@@ -1,3 +1,4 @@
+import { CommitPageRequestSchema, CommitPageSchema } from "@repo/shared-types";
 import { CloudInspectionSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
 import { LocalSkillsParamsSchema, LocalSkillsResultSchema } from "./skills/contract.js";
 export { LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult } from "./skills/contract.js";
@@ -790,6 +791,7 @@ export const AppServerMethodSchema = z.enum([
   "turn/lifecycleEvents",
   "turn/lifecycleEventChunk",
   "turn/diff",
+  "turn/commitReview",
   "turn/approval",
   "turn/userInput",
   "turn/permissions",
@@ -922,6 +924,7 @@ export const AppServerRequestSchema = z.discriminatedUnion("method", [
   z.object({ ...AppServerRequestShape, method: z.literal("turn/lifecycleEvents"), params: ReplayLifecycleEventsRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/lifecycleEventChunk"), params: ReadLifecycleEventChunkRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/diff"), params: GetTurnDiffRequestSchema }).strict(),
+  z.object({ ...AppServerRequestShape, method: z.literal("turn/commitReview"), params: CommitPageRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/approval"), params: SubmitLifecycleApprovalRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/userInput"), params: SubmitUserInputResponseRequestSchema }).strict(),
   z.object({ ...AppServerRequestShape, method: z.literal("turn/permissions"), params: TurnPermissionsParamsSchema }).strict(),
@@ -1054,6 +1057,7 @@ export const AppServerResultSchemas = {
   "turn/lifecycleEvents": ReplayLifecycleEventsResponseSchema,
   "turn/lifecycleEventChunk": ReadLifecycleEventChunkResponseSchema,
   "turn/diff": GetTurnDiffResponseSchema,
+  "turn/commitReview": CommitPageSchema,
   "turn/approval": ApprovalReceiptSchema,
   "turn/userInput": UserInputReceiptSchema,
   "turn/permissions": TurnPermissionsResultSchema,
@@ -1176,6 +1180,7 @@ export const AppServerSuccessResponseSchema = z.discriminatedUnion("method", [
   success("turn/lifecycleEvents", AppServerResultSchemas["turn/lifecycleEvents"]),
   success("turn/lifecycleEventChunk", AppServerResultSchemas["turn/lifecycleEventChunk"]),
   success("turn/diff", AppServerResultSchemas["turn/diff"]),
+  success("turn/commitReview", AppServerResultSchemas["turn/commitReview"]),
   success("turn/approval", AppServerResultSchemas["turn/approval"]),
   success("turn/userInput", AppServerResultSchemas["turn/userInput"]),
   success("turn/permissions", AppServerResultSchemas["turn/permissions"]),

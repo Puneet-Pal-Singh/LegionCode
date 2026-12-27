@@ -96,7 +96,7 @@ const PublicErrorDetailsSchema = z.object({
 // Never relay arbitrary stderr, host paths or command strings through public
 // errors. Only closed classifications and bounded process facts survive replay.
 const CommandDetails = z.object({
-  reason: z.enum(["github_pr_unconfirmed", "git_output_too_large", "git_read_failed", "executable_missing",
+  reason: z.enum(["github_pr_unconfirmed", "git_commit_indeterminate", "git_review_unavailable", "git_output_too_large", "git_read_failed", "executable_missing",
     "executable_unavailable", "command_setup_failed", "command_cleanup_failed",
     "no_matches", "subprocess_unavailable", "command_exited", "command_signalled",
     "command_deadline"]).optional(),
@@ -110,6 +110,8 @@ const CommandDetails = z.object({
 
 function commandFailureMessage(details: NonNullable<ProtocolError["details"]>): string {
   switch (details.reason) {
+    case "git_review_unavailable": return "Commit review unavailable. Exclude sensitive paths, then verify HEAD, author and fully staged UTF-8 files. Select fewer files if the complete escaped review exceeds 5 MB.";
+    case "git_commit_indeterminate": return "Commit unconfirmed. Inspect HEAD and staging before a new review. Do not retry automatically.";
     case "git_output_too_large": return "Git output exceeded the read limit. Request git_diff for a single changed path or read smaller file ranges.";
     case "github_pr_unconfirmed": return "GitHub did not confirm the pull request action. Check repository access, branch rules and the current PR head before retrying.";
     case "git_read_failed": return "Git could not complete this read. Check the workspace and requested path.";

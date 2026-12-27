@@ -126,7 +126,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     // Capture all caller-owned dispatch data before the queue can yield. The
     // private server capability is deliberately retained by reference, not cloned.
     input = snapshotTaskInput(input);
-    hooks = hooks ? Object.freeze({ onLog: hooks.onLog }) : undefined;
+    hooks = hooks ? Object.freeze({ onLog: hooks.onLog, reviewedCommit: hooks.reviewedCommit }) : undefined;
     if (leaseId !== input.lease.leaseId || !this.isActiveLease(input.lease)) {
       return this.leaseFailure(input);
     }
@@ -507,6 +507,13 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
   ): Promise<unknown> {
     if (mapping.method === "execute") {
       const pluginAction = resolveExecutePayloadAction(input.action, input.params);
+      if (mapping.pluginName === "git" && pluginAction === "git_commit") {
+        if (input.action !== "git_commit" || !hooks?.reviewedCommit || !input.borrowedLease ||
+            input.lease.executionDomainDigest !== undefined || input.lease.mutationMode !== "serialized")
+          throw new Error("Git commit requires the original reviewed operation");
+        await hooks.reviewedCommit(signal);
+        return { success: true };
+      }
       const runId = input.params.runId;
       if (typeof runId !== "string" || runId.length === 0) {
         throw { code: "INVALID_INPUT", message: "runId is required for plugin execution" };

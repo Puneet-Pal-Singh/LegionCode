@@ -12,6 +12,7 @@ import { formatApprovalDecisionLabel } from "./approvalDecisions.js";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "./approvalStyles.js";
 
 interface ApprovalActionsProps {
+  requireExplicitChoice?: boolean;
   decisions: ApprovalDecisionKind[];
   busyDecision: ApprovalDecisionKind | null;
   onResolve: (decision: ApprovalDecisionKind, scope?: ApprovalGrantScope) => Promise<void>;
@@ -21,7 +22,7 @@ interface ApprovalActionsProps {
 const KEY_CAP = "rounded-md bg-current/10 px-1.5 py-0.5 font-sans text-[11px] leading-4";
 
 export function ApprovalActions({
-  decisions, busyDecision, onResolve, grantOptions,
+  decisions, busyDecision, onResolve, grantOptions, requireExplicitChoice,
 }: ApprovalActionsProps) {
   const busy = busyDecision !== null;
   const hasOnce = decisions.includes("allow_once");
@@ -103,8 +104,8 @@ export function ApprovalActions({
           }}>
           <button type="button" disabled={busy} onClick={() => resolve("allow_once")}
             className={cn(PRIMARY_BUTTON, grants.length && "rounded-r-none pr-2")}>
-            Allow once
-            <kbd aria-hidden="true" className={KEY_CAP}><CornerDownLeft size={13} /></kbd>
+            {requireExplicitChoice ? "Commit once" : "Allow once"}
+            {!requireExplicitChoice && <kbd aria-hidden="true" className={KEY_CAP}><CornerDownLeft size={13} /></kbd>}
           </button>
           {grants.length > 0 && (
             <button type="button" ref={trigger} disabled={busy} aria-expanded={open} aria-controls={open ? popupId : undefined}

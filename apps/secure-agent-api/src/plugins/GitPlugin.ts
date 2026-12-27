@@ -1,6 +1,5 @@
 import type { Sandbox } from "../ports/Sandbox";
 import {
-  DEFAULT_GIT_COMMAND_TIMEOUT_MS,
   DefaultGitService,
   GitServiceError,
   type GitFileLineCount,
@@ -56,9 +55,6 @@ const GitPayloadSchema = z.object({
   runId: z.string().optional(),
   url: z.string().optional(),
   token: z.string().optional(),
-  message: z.string().optional(),
-  authorName: z.string().optional(),
-  authorEmail: z.string().optional(),
   branch: z.string().optional(),
   startPoint: z
     .string()
@@ -84,14 +80,8 @@ const GitPayloadSchema = z.object({
 type GitPayload = z.infer<typeof GitPayloadSchema>;
 
 const SAFE_GIT_REF_REGEX = /^[A-Za-z0-9._/-]{1,200}$/;
-const MISSING_GIT_AUTHOR_ERROR =
-  "Git commit author is not configured for this workspace commit request.";
 const PATCH_WORK_DIR = ".legioncode";
 const MAX_PORTABLE_SNAPSHOT_PATCH_BYTES = 5_000_000;
-
-type CommitIdentityResolutionResult =
-  | { success: true; identity: GitCommitIdentity }
-  | { success: false; error: string };
 
 export class GitPlugin implements IPlugin {
   name = "git";
@@ -109,6 +99,7 @@ export class GitPlugin implements IPlugin {
         borrowedLease: context?.borrowedLease,
       };
       const parsed = GitPayloadSchema.parse(payload);
+      if (parsed.action === "git_commit") return { success: false, error: "A live Native commit review is required." };
       const runId = normalizeRunId(parsed.runId ?? toolboxContext.runId);
       const worktree = resolveScopedWorkspaceRoot(context, runId);
 
@@ -185,18 +176,6 @@ export class GitPlugin implements IPlugin {
             sandbox,
             worktree,
             parsed.files,
-            toolboxContext,
-            runId,
-          );
-        case "git_commit":
-          return await this.commit(
-            sandbox,
-            worktree,
-            parsed.message,
-            parsed.files,
-            parsed.authorName,
-            parsed.authorEmail,
-            parsed.token,
             toolboxContext,
             runId,
           );
@@ -912,241 +891,6 @@ export class GitPlugin implements IPlugin {
     return { success: true, output: "Files unstaged" };
   }
 
-  private async commit(
-    sandbox: Sandbox,
-    worktree: string,
-    message: string | undefined,
-    files: string[] | undefined,
-    authorName: string | undefined,
-    authorEmail: string | undefined,
-    token: string | undefined,
-    toolboxContext: ReturnType<typeof readToolboxCommandContext>,
-    runId: string,
-  ): Promise<PluginResult> {
-    if (!message || message.trim().length === 0) {
-      return { success: false, error: "Commit message is required" };
-    }
-    if (/[\0\r\n]/.test(message)) {
-      return {
-        success: false,
-        error: "Commit message contains invalid characters",
-      };
-    }
-    const paths = normalizeExplicitFileList(files);
-    if (paths.some((path, index) => path === "." || path !== files?.[index])) {
-      throw new Error("Use exact repository-relative file paths for git_commit");
-    }
-    const gitService = this.createGitService(
-      sandbox,
-      toolboxContext,
-      "git.commit",
-    );
-    const selection = { workspace: { runId, filesystemRoot: worktree }, paths };
-    // Include selection capture and identity resolution in the publication budget.
-    const expiresAt = Date.now() + DEFAULT_GIT_COMMAND_TIMEOUT_MS;
-    const expectedSelection = await gitService.readStagedSelection(selection, expiresAt);
-
-    const commitIdentityResult = await this.ensureCommitIdentity(
-      sandbox,
-      worktree,
-      authorName,
-      authorEmail,
-      token,
-      toolboxContext,
-      runId,
-    );
-    if (!commitIdentityResult.success) {
-      return {
-        success: false,
-        error: commitIdentityResult.error,
-      };
-    }
-
-    const result = await gitService.commit({
-      ...selection,
-      expectedSelection,
-      message,
-      author: {
-        name: commitIdentityResult.identity.authorName,
-        email: commitIdentityResult.identity.authorEmail,
-      },
-    });
-
-    return {
-      success: true,
-      output: {
-        content: "Changes committed",
-        commitIdentity: {
-          source: commitIdentityResult.identity.source,
-          verified: commitIdentityResult.identity.verified,
-        },
-      },
-      metadata: {
-        commitSha: result.commitSha,
-        branchName: result.branchName,
-        commitIdentity: commitIdentityResult.identity,
-      },
-    };
-  }
-
-  private async ensureCommitIdentity(
-    sandbox: Sandbox,
-    worktree: string,
-    authorName: string | undefined,
-    authorEmail: string | undefined,
-    token: string | undefined,
-    toolboxContext: ReturnType<typeof readToolboxCommandContext>,
-    runId: string,
-  ): Promise<CommitIdentityResolutionResult> {
-    const oauthIdentity = await this.resolveCommitIdentityFromToken(token);
-    const explicitIdentity = normalizeExplicitCommitIdentity(
-      authorName,
-      authorEmail,
-    );
-    const existingAuthorName = await this.readGitConfigValue(
-      sandbox,
-      worktree,
-      "user.name",
-      toolboxContext,
-      runId,
-      "git.commit_author_name.read",
-    );
-    const existingAuthorEmail = await this.readGitConfigValue(
-      sandbox,
-      worktree,
-      "user.email",
-      toolboxContext,
-      runId,
-      "git.commit_author_email.read",
-    );
-    const existingIdentity =
-      existingAuthorName.length > 0 && existingAuthorEmail.length > 0
-        ? {
-            authorName: existingAuthorName,
-            authorEmail: existingAuthorEmail,
-            source: "workspace_git_config" as const,
-            verified: false,
-          }
-        : null;
-    const preferredIdentity =
-      oauthIdentity ?? explicitIdentity ?? existingIdentity;
-
-    if (!preferredIdentity) {
-      return {
-        success: false,
-        error: MISSING_GIT_AUTHOR_ERROR,
-      };
-    }
-
-    return {
-      success: true,
-      identity: preferredIdentity,
-    };
-  }
-
-  private async resolveCommitIdentityFromToken(
-    token: string | undefined,
-  ): Promise<GitCommitIdentity | null> {
-    const accessToken = token?.trim();
-    if (!accessToken) {
-      return null;
-    }
-
-    try {
-      const profile = await this.fetchGitHubJson<Record<string, unknown>>(
-        accessToken,
-        "/user",
-      );
-      const login = readStringValue(profile.login);
-      const id = readNumberValue(profile.id);
-      const authorName = readStringValue(profile.name) ?? login ?? null;
-      const directEmail = readStringValue(profile.email);
-
-      const emailFromList =
-        await this.resolvePrimaryEmailFromToken(accessToken);
-      const authorEmail =
-        directEmail ??
-        emailFromList ??
-        (login && id !== null
-          ? `${id}+${login}@users.noreply.github.com`
-          : null);
-
-      if (!authorName || !authorEmail) {
-        return null;
-      }
-
-      return {
-        authorName,
-        authorEmail,
-        source: "github_profile",
-        verified: Boolean(emailFromList),
-      };
-    } catch (error) {
-      console.warn(
-        "[git/commit-identity] Failed to resolve identity from GitHub token",
-        error instanceof Error ? error.message : String(error),
-      );
-      return null;
-    }
-  }
-
-  private async resolvePrimaryEmailFromToken(
-    token: string,
-  ): Promise<string | null> {
-    try {
-      const emails = await this.fetchGitHubJson<Array<Record<string, unknown>>>(
-        token,
-        "/user/emails",
-      );
-      const selected =
-        emails.find(
-          (entry) =>
-            readBooleanValue(entry.primary) && readBooleanValue(entry.verified),
-        ) ??
-        emails.find((entry) => readBooleanValue(entry.verified)) ??
-        emails.find((entry) => readBooleanValue(entry.primary)) ??
-        null;
-      return selected ? (readStringValue(selected.email) ?? null) : null;
-    } catch (error) {
-      return null;
-    }
-  }
-
-  private async fetchGitHubJson<T>(token: string, path: string): Promise<T> {
-    const response = await fetch(`https://api.github.com${path}`, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/vnd.github+json",
-        "User-Agent": "LegionCode-Git-Plugin/0.1.0",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
-    });
-
-    const text = await response.text();
-    if (!response.ok) {
-      throw new Error(`GitHub API error (${response.status}): ${text}`);
-    }
-
-    return JSON.parse(text) as T;
-  }
-
-  private async readGitConfigValue(
-    sandbox: Sandbox,
-    worktree: string,
-    key: "user.name" | "user.email",
-    toolboxContext: ReturnType<typeof readToolboxCommandContext>,
-    runId: string,
-    toolName: string,
-  ): Promise<string> {
-    const gitService = this.createGitService(sandbox, toolboxContext, toolName);
-    const value = await gitService.readConfigValue({
-      workspace: { runId, filesystemRoot: worktree },
-      key,
-    });
-    return value ?? "";
-  }
-
   private async push(
     sandbox: Sandbox,
     worktree: string,
@@ -1366,23 +1110,6 @@ function normalizeExplicitFileList(files: string[] | undefined): string[] {
   return files.map((file) => validateRepoRelativePath(file));
 }
 
-function normalizeExplicitCommitIdentity(
-  authorName: string | undefined,
-  authorEmail: string | undefined,
-): GitCommitIdentity | null {
-  const normalizedAuthorName = authorName?.trim() ?? "";
-  const normalizedAuthorEmail = authorEmail?.trim() ?? "";
-  if (!normalizedAuthorName || !normalizedAuthorEmail) {
-    return null;
-  }
-  return {
-    authorName: normalizedAuthorName,
-    authorEmail: normalizedAuthorEmail,
-    source: "user_input",
-    verified: false,
-  };
-}
-
 function sanitizeRef(value: string, label: "branch" | "remote"): string {
   const normalized = value.trim();
   if (!SAFE_GIT_REF_REGEX.test(normalized)) {
@@ -1468,18 +1195,4 @@ function getGitServiceErrorMessage(error: unknown): string {
     return error.message;
   }
   return error instanceof Error ? error.message : "Git operation failed";
-}
-
-function readStringValue(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0
-    ? value.trim()
-    : null;
-}
-
-function readNumberValue(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function readBooleanValue(value: unknown): boolean {
-  return value === true;
 }
