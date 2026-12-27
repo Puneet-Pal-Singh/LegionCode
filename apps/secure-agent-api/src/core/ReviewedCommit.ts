@@ -14,9 +14,17 @@ export interface CommitRecord {
   receipt?: Receipt;
 }
 
+function assertReviewablePaths(paths: readonly string[]) {
+  const sensitive = /^(?:\.git|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.git-credentials|credentials(?:\.json)?|\.dev\.vars(?:\..*)?|\.env(?:\..*)?|id_(?:rsa|dsa|ed25519|ecdsa)|.*\.(?:pem|key|p12|pfx))$/is;
+  if (paths.some(path => /(?:^|\/)\.docker\/config\.json$/i.test(path) ||
+      path.split("/").some(part => sensitive.test(part))))
+    throw new Error("Remove sensitive paths from the staged selection before review.");
+}
+
 export async function prepareCommit(executor: GitCommandExecutor, request: ReviewedGitRequest, expiresAt: number) {
   const { action, intent, scope, approvalId, toolCallId, checkoutId } = request;
   if (action.kind !== "prepare") throw new Error("Expected a preparation request");
+  assertReviewablePaths(intent.files);
   const git = new DefaultGitService(executor);
   const workspace = { runId: scope.runId, filesystemRoot: scope.root };
   const selection = await git.readStagedSelection({ workspace, paths: intent.files }, expiresAt);
@@ -90,6 +98,7 @@ async function readReviewBlobs(executor: GitCommandExecutor, { scope }: Reviewed
 export async function reviewedCommit(storage: DurableObjectStorage, executor: GitCommandExecutor,
   request: ReviewedGitRequest, verifySession: (tx: DurableObjectTransaction) => Promise<number>, signal?: AbortSignal) {
   const { action, ...bindingFields } = request;
+  if (action.kind === "publish") assertReviewablePaths(request.intent.files);
   const binding = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",
     new TextEncoder().encode(JSON.stringify(bindingFields))))).join(".");
   const key = "git-review:" + JSON.stringify([request.sessionId, request.scope.runAttemptId, request.toolCallId]);

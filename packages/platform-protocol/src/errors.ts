@@ -110,7 +110,7 @@ const CommandDetails = z.object({
 
 function commandFailureMessage(details: NonNullable<ProtocolError["details"]>): string {
   switch (details.reason) {
-    case "git_review_unavailable": return "Commit review unavailable. Verify HEAD, author and fully staged UTF-8 files. Select fewer files if the complete escaped review exceeds 5 MB.";
+    case "git_review_unavailable": return "Commit review unavailable. Exclude sensitive paths, then verify HEAD, author and fully staged UTF-8 files. Select fewer files if the complete escaped review exceeds 5 MB.";
     case "git_commit_indeterminate": return "Commit unconfirmed. Inspect HEAD and staging before a new review. Do not retry automatically.";
     case "git_output_too_large": return "Git output exceeded the read limit. Request git_diff for a single changed path or read smaller file ranges.";
     case "github_pr_unconfirmed": return "GitHub did not confirm the pull request action. Check repository access, branch rules and the current PR head before retrying.";
