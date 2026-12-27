@@ -2,12 +2,19 @@ import type { R2Bucket } from "@cloudflare/workers-types";
 import { AppServerOperationError } from "@legioncode/app-server/server";
 import {
   canSynthesizeTeam, containsTeamCredential, HarnessTeamCommandSchema, HarnessTeamRunSchema, MAX_HARNESS_TEAM_RUNS,
-  RunAttemptIdSchema, ThreadIdSchema, type HarnessTeamChild, type HarnessTeamCommand, type HarnessTeamScope,
+  RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema, type HarnessTeamChild, type HarnessTeamCommand, type HarnessTeamScope,
 } from "@repo/platform-protocol";
 import { z } from "zod";
 
 const concurrency = 2;
+// Private parent identity for tool-requested work. Unlike sourceAttempt this
+// grants no permission to read a transcript, wait for a patch or attach files.
+export const delegationSchema = z.object({
+  turnId: TurnIdSchema, threadId: ThreadIdSchema, runAttemptId: RunAttemptIdSchema,
+}).strict();
+export type Delegation = z.infer<typeof delegationSchema>;
 const entrySchema = z.object({
+  delegation: delegationSchema.optional(),
   run: HarnessTeamRunSchema,
   context: z.string().max(31_000).optional(),
   sourceAttempt: z.object({ threadId: ThreadIdSchema, runAttemptId: RunAttemptIdSchema }).strict().optional(),
@@ -95,10 +102,20 @@ export function stopTeam(entries: Entry[], command: Extract<HarnessTeamCommand, 
   for (const child of selected) if (active(child)) child.state = "stopped";
 }
 
-export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { type: "stop" }>, id: string) {
+export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { type: "stop" }>, id: string,
+  delegation?: Delegation) {
   const job = { id, deadline: Date.now() + jobLifetime };
   const entry = entries.find(item => item.run.id === command.runId);
+  if (delegation) {
+    if (command.type !== "start" || command.context !== undefined || command.sourceTurnId || command.replyTo ||
+        command.lead || command.synthesis || command.reviewers.length !== 1 || !command.reviewers[0]?.publicFree)
+      throw conflict("Invalid delegated review.");
+    if (entries.some(item => item !== entry && item.delegation?.runAttemptId === delegation.runAttemptId))
+      throw conflict("This attempt already requested a review.");
+  }
   if (command.type === "start" && entry) {
+    if (JSON.stringify(entry.delegation) !== JSON.stringify(delegation))
+      throw conflict("Review parent changed.");
     const { run, context } = entry;
     const original = HarnessTeamCommandSchema.safeParse({
       type: "start", runId: run.id, prompt: run.prompt, context, sourceTurnId: run.sourceTurnId, sourceAttempt: entry.sourceAttempt, replyTo: run.replyTo,
@@ -152,7 +169,7 @@ export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { t
   if (synthesis) children.push({ id: crypto.randomUUID(), role: "synthesis", target: synthesis, state: "queued" });
   entries.unshift({
     run: { id: runId, prompt, sourceTurnId, replyTo, sourceStatus: sourceAttempt ? "waiting" : undefined, createdAt: new Date().toISOString(), children },
-    context, sourceAttempt, attempts: [], job,
+    context, sourceAttempt, delegation, attempts: [], job,
   });
 }
 

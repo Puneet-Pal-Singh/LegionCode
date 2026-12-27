@@ -8,6 +8,7 @@ import { z } from "zod";
 import { createHostedHarnessConnectionService } from "../../services/harness/HostedHarnessConnectionService";
 import { createPostgresHostedHarnessControlPlane } from "../../services/harness/PostgresHostedHarnessControlPlane";
 import { composeHostedHarnessTeam } from "../../services/harness/team/HostedHarnessTeam";
+import { delegationSchema } from "../../services/harness/team/TeamStore";
 import type { Env } from "../../types/ai";
 
 const id = z.string().uuid();
@@ -106,7 +107,10 @@ export function createHostedTeamPort(
   const execute: Port = async (request, cancellation) => {
     const signal = attemptSignal ? AbortSignal.any([attemptSignal, cancellation]) : cancellation;
     signal.throwIfAborted();
-    const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal);
+    const parent = request.type === "task_delegate" ? delegationSchema.parse({
+      turnId: claimed.turnId, threadId, runAttemptId: claimed.runAttemptId,
+    }) : undefined;
+    const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal, parent);
     const runs = ownedRuns(await team.read(scope), threadId);
     signal.throwIfAborted();
     if (request.type === "task_models") {

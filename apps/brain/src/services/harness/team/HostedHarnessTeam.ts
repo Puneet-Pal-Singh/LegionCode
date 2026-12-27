@@ -5,7 +5,7 @@ import { AppServerEnvironmentIdSchema, HarnessTeamResponseSchema, type TurnScope
 import type { Env } from "../../../types/ai";
 import { readTeamNotice } from "./TeamMailbox";
 import { addressSchema, authorizeTeam } from "./TeamQueue";
-import { stopTeam, teamReceipt } from "./TeamStore";
+import { stopTeam, teamReceipt, type Delegation } from "./TeamStore";
 
 /** A runtime stop applies to descendants of that exact attempt. The queue
  * also checks persisted cancellation for delayed admissions and lost replies. */
@@ -23,9 +23,10 @@ export async function interruptScheduledReviews(
   const address = addressSchema.parse({ userId, scope: { sessionId, workspaceId, environmentId } });
   const { store } = await authorizeTeam(env, address, AbortSignal.timeout(5000), environmentId);
   await store.update(entries => {
-    for (const { run, sourceAttempt } of entries) {
-      if (run.sourceTurnId === turnId && sourceAttempt?.threadId === threadId &&
-          sourceAttempt.runAttemptId === runAttemptId)
+    for (const { run, sourceAttempt, delegation } of entries) {
+      const origin = delegation ?? sourceAttempt;
+      if ((delegation?.turnId ?? run.sourceTurnId) === turnId && origin?.threadId === threadId &&
+          origin.runAttemptId === runAttemptId)
         stopTeam(entries, { type: "stop", runId: run.id });
     }
   });
@@ -33,6 +34,7 @@ export async function interruptScheduledReviews(
 
 export function composeHostedHarnessTeam(
   env: Env, userId: string, expectedEnvironmentId: string | null, signal: AbortSignal,
+  delegation?: Delegation,
 ): NonNullable<AppServerComposition["harnessTeam"]> {
   async function apply(scope: HarnessTeamScope, command?: HarnessTeamCommand) {
     const address = { userId, scope };
@@ -43,7 +45,7 @@ export function composeHostedHarnessTeam(
         throw new AppServerOperationError(503, "server_unavailable", "Team runtime unavailable.", undefined, false);
       const stub = queue.get(queue.newUniqueId());
       const response = await stub.fetch("https://team.internal/admit", {
-        method: "POST", body: JSON.stringify({ ...address, command }),
+        method: "POST", body: JSON.stringify({ ...address, command, delegation }),
       });
       if (response.status === 409)
         throw new AppServerOperationError(409, "conflict", await response.text(), undefined, false);
