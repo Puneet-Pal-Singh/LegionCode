@@ -8,7 +8,7 @@ import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { ComposerSuggestions } from "./ComposerSuggestions.js";
 import { useSkillPicker } from "./SkillPicker.js";
 import { useContext, useRef, useEffect, useLayoutEffect, useId, useMemo, useState, useDeferredValue, type ReactNode } from "react";
-import { suggestAssignments, suggestsTeam } from "../harness/team/assignments.js";
+import { isModelFileCollision, requiresFreeReview, suggestsTeam } from "../harness/team/assignments.js";
 import { RequestedModels } from "../harness/team/RequestedModels.js";
 import { useTeamProfiles } from "../harness/team/TeamProfiles.js";
 import { TeamHost } from "../harness/team/TeamSession.js";
@@ -287,15 +287,16 @@ function ChatInputBarView({
   const textOnly = !isHidden && viewActive && !inputReadOnly && !setupRequest &&
     !isComposerActiveRun && !hasImageAttachments && !hasReviewComments && !imageDraft.isReading && !hasDraftContent;
   const teamEligible = !!team && textOnly && !reviewing && !sendingContinuation;
-  const canContinue = textOnly && layout === "docked" && teamSetup === null && !!continuation &&
+  const profiles = useTeamProfiles();
+  const agentRequest = useMemo(() => suggestsTeam(input, profiles), [input, profiles]);
+  const freeReview = agentRequest && requiresFreeReview(input);
+  const canContinue = !freeReview && textOnly && layout === "docked" && teamSetup === null && !!continuation &&
     input.trim() !== "/compact" && !sendingFollowUp;
   useLayoutEffect(() => {
     if (!canContinue || !reviewing) review(undefined);
   }, [canContinue, reviewing]);
   const planning = teamEligible && teamSetup === team;
-  const profiles = useTeamProfiles();
-  const suggested = teamEligible && suggestsTeam(input, profiles) &&
-    (declined !== input || suggestAssignments(input, [], profiles).freeReview);
+  const suggested = teamEligible && agentRequest && (freeReview || declined !== input);
   const currentDraft = useRef({ input, team, sessionId, change: onChange });
   useLayoutEffect(() => {
     currentDraft.current = { input, team, sessionId, change: onChange };
@@ -495,6 +496,7 @@ function ChatInputBarView({
 
   const submitComposer = async (delivery?: ComposerDelivery) => {
     if (reviewing || sendingContinuation) return;
+    if (freeReview && (delivery || !teamEligible)) return;
     if (!delivery && (suggested || planning)) {
       showTeam(team);
       return;
@@ -623,12 +625,12 @@ function ChatInputBarView({
       filePath,
       suggestions?.paths ?? [],
     );
-    insertMention(insertedPath);
+    insertMention(insertedPath, isModelFileCollision(insertedPath, profiles));
   };
 
-  const insertMention = (token: string) => {
+  const insertMention = (token: string, forceQuote = false) => {
     if (!activeMention) return;
-    const { nextValue, nextCaret } = applyFileMention(input, activeMention, token);
+    const { nextValue, nextCaret } = applyFileMention(input, activeMention, token, token, forceQuote);
     // A controlled value replacement discards the browser's undo transaction.
     // Use the native text edit on supporting engines for both models and files.
     const field = textareaRef.current;
@@ -949,6 +951,9 @@ function ChatInputBarView({
           </div>}
           {suggested && !planning && <RequestedModels input={input} profiles={profiles} focused={isFocused}
             open={() => showTeam(team)} />}
+          {freeReview && !teamEligible && !isHidden && <p role="status" className="mb-2 text-xs text-amber-300">
+            This chat can’t verify a zero-cost review. No request was sent.
+          </p>}
           {draftContext}
           <ChatImageAttachmentStrip
             attachments={imageDraft.attachments}
@@ -1131,13 +1136,13 @@ function ChatInputBarView({
                   isActive={isComposerActiveRun}
                   canResume={submissionAvailable && canResume && !canSubmit}
                   onResume={onResume}
-                  canSubmit={canSubmit}
+                  canSubmit={canSubmit && (!freeReview || teamEligible)}
                   sendingFollowUp={sendingFollowUp}
-                  canSendMessage={canSendMessage}
+                  canSendMessage={canSendMessage && (!freeReview || teamEligible)}
                   unavailableReason={hasInput && !showSubmissionUnavailableNotice ? unavailableReason : undefined}
                   canStop={shouldShowStop}
                   followUpAvailable={
-                    submissionAvailable && onFollowUpSubmit !== undefined && !hasReviewComments
+                    !freeReview && submissionAvailable && onFollowUpSubmit !== undefined && !hasReviewComments
                   }
                   preferences={composerPreferences}
                   modifierShortcutLabel={modifierShortcutLabel}

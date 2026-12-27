@@ -29,9 +29,15 @@ export function useModelMentions(team: TeamSession | null, query: string) {
       if (existing) existing.accounts++;
       else grouped.set(key, { token, model, accounts: 1 });
     }
+    function rank(token: string, model: TeamModel) {
+      const value = token.toLowerCase();
+      if (value === needle) return 3;
+      if (value.includes(":") && model.modelId.toLowerCase() === needle) return 2;
+      return Number(value.startsWith(needle));
+    }
     return [...grouped.values()].filter(({ token, model }) =>
       [token, model.label, model.harness, model.modelId].some(value => value.toLowerCase().includes(needle)))
-      .sort((a, b) => Number(b.token.toLowerCase().startsWith(needle)) - Number(a.token.toLowerCase().startsWith(needle)))
+      .sort((a, b) => rank(b.token, b.model) - rank(a.token, a.model))
       .slice(0, 20);
   }, [catalog.options, profiles, query]);
   return { rows, loading: catalog.loading && state?.status !== "offline",

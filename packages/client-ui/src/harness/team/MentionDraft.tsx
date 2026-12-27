@@ -1,6 +1,7 @@
 import { useId, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
 import { formatModelDisplayName } from "../../provider/modelDisplayName.js";
+import { maskExamples } from "./assignments.js";
 import type { TeamProfile } from "./teamProfileStore.js";
 
 const brands = {
@@ -22,16 +23,6 @@ function identify(token: string, profiles: readonly TeamProfile[]): TeamProfile 
   if (harness === "codex" || harness === "claude" || harness === "opencode" || harness === "antigravity") {
     return { name: formatModelDisplayName({ id: name, name }), modelId: name, harness };
   }
-}
-
-// Mirror the exclusions in assignments.instruction while retaining UTF-16 caret offsets.
-function maskExamples(input: string) {
-  const blank = (value: string) => " ".repeat(value.length);
-  return input
-    .replace(/^ *~~~[\s\S]*?(?:^ *~~~.*$|(?![\s\S]))/gmu, blank)
-    .replace(/^[ \t]*Quoted reply from [^\r\n]* for review only[ \t]*$/gimu, blank)
-    .replace(/^(?:[ \t]*>| {0,3}\t| {4}).*$/gmu, blank)
-    .replace(/\x60{3}[\s\S]*?(?:\x60{3}|$)|\x60{2}[^\n]*?\x60{2}|\x60[^\x60]*(?:\x60|$)|"[^"]*(?:"|$)|“[^”]*(?:”|$)|‘[^’]*(?:’|$)|(?:^|[\s,(])'[^']*(?:'|$)/gu, blank);
 }
 
 function MentionChip({ profile }: { profile: TeamProfile }) {
