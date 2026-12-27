@@ -35,6 +35,9 @@ function matches(current: TaskCheckout, issued: TaskCheckout) {
 /** One instance per admitted parent. Retain opening promises through shutdown,
  * including a late secure acquire after Stop. */
 export class HostedWorkerLeases {
+  // Three direct workers, each with at most two terminal children. Keep
+  // completed and failed opens in the attempt limit through final drain.
+  private static readonly maxCheckouts = 3 + 3 * 2;
   private readonly opening = new Map<string, Promise<HostedWorkerLease | undefined>>();
   private readonly shutdown = new AbortController();
   private draining?: Promise<void>;
@@ -52,7 +55,8 @@ export class HostedWorkerLeases {
     const delegation = DelegationIdSchema.parse(id);
     const lifetime = AbortSignal.any([this.attemptSignal, this.shutdown.signal, signal]);
     lifetime.throwIfAborted();
-    if (this.env.NATIVE_CHECKOUT_MODE !== "signed" || this.opening.has(delegation) || this.opening.size >= 3)
+    if (this.env.NATIVE_CHECKOUT_MODE !== "signed" || this.opening.has(delegation) ||
+        this.opening.size >= HostedWorkerLeases.maxCheckouts)
       throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
     const ownership = { uncertain: false };
     const original = this.provision(delegation, lifetime, ownership);
