@@ -1,4 +1,6 @@
-import type { ConversationScope } from "./conversation-scope.js";
+import { z } from "zod";
+import { TurnScopeBootstrapSchema } from "@repo/platform-protocol";
+import { sameConversationScope, type ConversationScope } from "./conversation-scope.js";
 
 export type SubmissionOutcome =
   | { status: "accepted"; scope: ConversationScope }
@@ -363,35 +365,58 @@ function isTerminalOutcome(
   );
 }
 
-// Observe the exact acknowledged send while the host still owns its frozen body.
-// A different turn arriving via replay must never cause an automatic transfer.
+// Bind the durable approval to the same text and reservation both before
+// dispatch and on acceptance. Never persist the wire envelope or credentials.
+const reviewedBody = z.object({
+  sessionId: z.string(), runId: z.string(), clientMessageId: z.string(),
+  identity: TurnScopeBootstrapSchema,
+  messages: z.array(z.object({
+    role: z.literal("user"),
+    content: z.union([z.string(), z.array(z.object({ type: z.literal("text"), text: z.string() }))]),
+  })).length(1),
+});
+
+function matchesReview(body: unknown, attempt: SubmissionAttempt, scope: ConversationScope, prompt: string) {
+  const result = reviewedBody.safeParse(body);
+  if (!result.success) return false;
+  const { identity, clientMessageId, sessionId, runId, messages } = result.data;
+  const content = messages[0]?.content;
+  const text = Array.isArray(content) ? content.map(part => part.text).join("\n") : content;
+  return clientMessageId === attempt.clientMessageId && sessionId === attempt.sessionId &&
+    sameConversationScope(scope, { ...identity, sessionId, runId }) && text?.trim() === prompt.trim();
+}
+
 const reviewCaptures = new Map<string, {
+  prepare?(attempt: SubmissionAttempt, body: unknown): Promise<void>;
   observe(attempt: SubmissionAttempt, scope: ConversationScope): void;
 }>();
+
+export function prepareReviewedSubmission(attempt: SubmissionAttempt, body: unknown) {
+  return reviewCaptures.get(attempt.sessionId)?.prepare?.(attempt, body);
+}
 
 export async function captureReviewedSubmission(
   sessionId: string,
   prompt: string,
   submit: () => Promise<boolean | void>,
+  persist?: (scope: ConversationScope) => Promise<void>,
 ): Promise<ConversationScope | null> {
   if (reviewCaptures.has(sessionId) || submitting.has(sessionId)) return null;
   const observed: ConversationScope[] = [];
+  let prepared: SubmissionAttempt | undefined;
   reviewCaptures.set(sessionId, {
+    prepare: persist && (async (attempt, body) => {
+      const scope = attempt.scope;
+      if (prepared || !scope || !matchesReview(body, attempt, scope, prompt) ||
+          (attempt.wireBody && !matchesReview(JSON.parse(attempt.wireBody)?.params, attempt, scope, prompt)))
+        throw new Error("The reviewed chat request changed.");
+      prepared = attempt;
+      await persist(scope);
+    }),
     observe(attempt, scope) {
-      if (scope.sessionId !== sessionId || !attempt.wireBody || !attempt.dispatched) return;
+      if ((persist && prepared !== attempt) || !attempt.wireBody || !attempt.dispatched) return;
       try {
-        const body = JSON.parse(attempt.wireBody)?.params;
-        const message = body?.messages?.at(-1);
-        if (body?.clientMessageId !== attempt.clientMessageId || body?.identity?.turnId !== scope.turnId ||
-            body?.identity?.runAttemptId !== scope.runAttemptId || message?.role !== "user") return;
-        const text = Array.isArray(message.content)
-          ? message.content.map((part: unknown) => {
-              if (!part || typeof part !== "object" || !("type" in part) || part.type !== "text" ||
-                  !("text" in part) || typeof part.text !== "string") throw new TypeError();
-              return part.text;
-            }).join("\n")
-          : message.content;
-        if (typeof text === "string" && text.trim() === prompt.trim()) observed.push(scope);
+        if (matchesReview(JSON.parse(attempt.wireBody)?.params, attempt, scope, prompt)) observed.push(scope);
       } catch {
         // Unrecognized submissions remain ordinary turns with no automatic review.
       }
