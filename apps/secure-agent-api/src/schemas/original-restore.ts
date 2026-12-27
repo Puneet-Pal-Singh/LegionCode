@@ -33,3 +33,19 @@ export const OriginalRestoreSchema = z.object({
   ].join("/"), "Invalid restoration provenance");
 
 export type OriginalRestore = z.infer<typeof OriginalRestoreSchema>;
+
+const patch = z.string().min(1).max(5_000_000).refine(value =>
+  value.startsWith("diff --git ") && !/[\uD800-\uDFFF]/u.test(value) &&
+  new TextEncoder().encode(value).byteLength <= 5_000_000);
+
+export const RestoreCommandSchema = z.object({
+  action: z.literal("restore"),
+  phase: z.enum(["preview", "apply"]),
+  index: z.string().uuid(),
+  patch,
+}).strict();
+export type RestoreCommand = z.infer<typeof RestoreCommandSchema>;
+
+export function restoreIndex(index: string) {
+  return ".git/index.legioncode-restore-" + index;
+}

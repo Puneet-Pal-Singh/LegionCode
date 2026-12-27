@@ -1,4 +1,5 @@
 import { OriginalSearchSchema, type OriginalSearch } from "../schemas/filesystem";
+import { RestoreCommandSchema, restoreIndex, type RestoreCommand } from "../schemas/original-restore";
 import { CloudFileRequest, CloudFileResult, type CloudFiles } from "../ports/CloudFiles";
 import type { Outbound } from "./EnvironmentOutbound";
 import { type RuntimeAccess, archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
@@ -261,11 +262,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   async execOriginal(leaseId: string, generation: string, taskId: string, sequence: number,
-    command: number, input: string[] | OriginalSearch, options: ToolboxCommandExecutionOptions = {}) {
+    command: number, input: string[] | OriginalSearch | RestoreCommand, options: ToolboxCommandExecutionOptions = {}) {
     const operation = this.originalOperation(leaseId, generation, taskId, sequence);
     if (!options.borrowedLease || command !== operation.commands + 1)
       throw new Error("Original command unavailable");
-    const search = Array.isArray(input) ? undefined : OriginalSearchSchema.parse(input);
+    const bound = Array.isArray(input) ? undefined : input.action === "restore"
+      ? RestoreCommandSchema.parse(input) : OriginalSearchSchema.parse(input);
     const { storage } = this.ctx;
     storage.kv.put("checkout:executing", { taskId, sequence, command });
     await storage.sync();
@@ -280,7 +282,18 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     // The installed helper opens the pinned root and each directory with
     // O_NOFOLLOW, checks .git, then searches from that fd with bounded output.
     const owner = this.original;
-    if (!owner || !search) throw new Error("Original search unavailable");
+    if (!owner || !bound) throw new Error("Original command unavailable");
+    if (bound.action === "restore") {
+      const mode = bound.phase === "preview" ? "--cached" : "--index";
+      const result = await this.executeRunning(
+        ["git", "-c", "core.fsmonitor=false", "apply", mode, "--whitespace=nowarn", "-"],
+        { cwd: owner.root, timeoutMs: 20_000, env: { GIT_INDEX_FILE: restoreIndex(bound.index) } },
+        onExit, new Response(bound.patch).body!,
+      );
+      // Git diagnostics can quote patch content.
+      return { exitCode: result.exitCode, stdout: "", stderr: "" };
+    }
+    const search = bound;
     const request = {
       action: "search", path: search.path, maxResults: search.maxResults,
       ...(search.action === "glob" ? { glob: search.pattern }
