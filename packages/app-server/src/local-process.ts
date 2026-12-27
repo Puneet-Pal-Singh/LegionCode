@@ -102,6 +102,9 @@ export async function createLocalAppServer(config: LocalAppServerStartConfig, op
     const createProbeExecution = options?.createProbeExecution;
     const workspaceService = new LocalWorkspaceService({
       profileAnchor: await readProfileAnchor(config.storageDirectory),
+      workerCheckout: config.nativeFilesystemHelperPath ? {
+        storageDirectory: config.storageDirectory, helperPath: config.nativeFilesystemHelperPath,
+      } : undefined,
       workspaceGrants: persistence.workspaceGrants,
       createMetadataInspector: options?.createMetadataInspector,
       createProbeService: createProbeExecution ? async (authority) => {
