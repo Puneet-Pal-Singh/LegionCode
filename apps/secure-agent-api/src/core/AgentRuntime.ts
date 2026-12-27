@@ -34,7 +34,8 @@ import { StreamHandler } from "./StreamHandler";
 import { StorageService } from "../services/StorageService";
 import { PythonPlugin } from "../plugins/PythonPlugin";
 import { RedisPlugin } from "../plugins/RedisPlugin";
-import { FileSystemPlugin } from "../plugins/FileSystemPlugin";
+import { FileSystemPlugin, type OriginalCheckoutSearch } from "../plugins/FileSystemPlugin";
+import { borrowedFilesystemRead, type OriginalSearch } from "../schemas/filesystem";
 import { GitPlugin } from "../plugins/GitPlugin";
 import { GitHubPlugin } from "../plugins/GitHubPlugin";
 import { GitHubCliPlugin } from "../plugins/GitHubCliPlugin";
@@ -226,11 +227,11 @@ export class AgentRuntime extends DurableObject<Env> {
     return this.qualificationOwner().authorizeNamespaceControl(auth, binding, nonce, token, identity, action, sandboxObjectId);
   }
 
-  private createPluginRegistry(): Map<string, IPlugin> {
+  private createPluginRegistry(search?: OriginalCheckoutSearch): Map<string, IPlugin> {
     const plugins = [
       new PythonPlugin(),
       new RedisPlugin(),
-      new FileSystemPlugin(),
+      new FileSystemPlugin(search),
       new GitPlugin(),
       new GitHubPlugin(),
       new GitHubCliPlugin(),
@@ -302,10 +303,11 @@ export class AgentRuntime extends DurableObject<Env> {
       ? snapshotNativeSandboxPhysicalBinding(original.nativeSandboxBinding) : undefined;
     // SDK composition types its RPC stub as the concrete Sandbox class. This
     // transport-only adaptation follows exact resolver validation, not proof.
-    const sandbox = original.originalCheckout ? this.originalExecutionPort(original) : nativeSandboxBinding
+    const checkout = original.originalCheckout ? this.originalExecutionPort(original) : undefined;
+    const sandbox = checkout?.sandbox ?? (nativeSandboxBinding
       ? await resolveNativeSandbox(this.env.NativeSandbox, lease, nativeSandboxBinding) as unknown as Sandbox
-      : this.env.Sandbox.getByName(lease.sandboxId);
-    const plugins = this.createPluginRegistry();
+      : this.env.Sandbox.getByName(lease.sandboxId));
+    const plugins = this.createPluginRegistry(checkout?.search);
     const composed = composeRuntime({
       durableObjectState: this.ctx as unknown as LegacyDurableObjectState,
       sandbox,
@@ -1073,32 +1075,33 @@ export class AgentRuntime extends DurableObject<Env> {
     return this.env.Sandbox.get(id);
   }
 
-  private originalExecutionPort(row: RuntimeSessionRecord): Sandbox {
+  private originalExecutionPort(row: RuntimeSessionRecord): { sandbox: Sandbox; search: OriginalCheckoutSearch } {
     const box = this.originalBox(row);
     const reservation = row.originalCheckout?.reservationId;
     if (!reservation) throw new Error("Original reservation unavailable");
     const deny = async () => { throw new Error("Original checkout requires a bound operation"); };
+    const dispatch = (input: string[] | OriginalSearch, options: Parameters<Sandbox["execIfRunning"]>[1]) => {
+      const { lease } = row;
+      const transport = this.workspaceRuntimes.get(workspaceLeaseKey(lease))?.transport;
+      if (!transport) return deny();
+      // Toolbox delivery can finish before the physical RPC. Register it
+      // synchronously and never treat a missing reply as a confirmed exit.
+      const operation = this.getExecutionSession(lease.owner).then(current => {
+        if (!current || !this.matchesLease(current.lease, lease) ||
+            current.originalCheckout?.activeTask !== transport.taskId ||
+            current.originalCheckout.reservationId !== reservation || transport.signal.aborted ||
+            lease.expiresAt <= Date.now()) throw new Error("Original dispatch unavailable");
+        if (current.originalCheckout.sequence !== transport.sequence)
+          throw new Error("Original operation changed");
+        return box.execOriginal(lease.leaseId, reservation, transport.taskId, transport.sequence,
+          ++transport.commands, input, options);
+      });
+      transport.pending.push(operation);
+      return operation;
+    };
     return {
-      exec: deny, readFile: deny, writeFile: deny, destroy: deny,
-      execIfRunning: (argv, options) => {
-        const { lease } = row;
-        const transport = this.workspaceRuntimes.get(workspaceLeaseKey(lease))?.transport;
-        if (!transport) return deny();
-        // Toolbox delivery can finish before the physical RPC. Register it
-        // synchronously and never treat a missing reply as a confirmed exit.
-        const operation = this.getExecutionSession(lease.owner).then(current => {
-          if (!current || !this.matchesLease(current.lease, lease) ||
-              current.originalCheckout?.activeTask !== transport.taskId ||
-              current.originalCheckout.reservationId !== reservation || transport.signal.aborted ||
-              lease.expiresAt <= Date.now()) throw new Error("Original dispatch unavailable");
-          if (current.originalCheckout.sequence !== transport.sequence)
-            throw new Error("Original operation changed");
-          return box.execOriginal(lease.leaseId, reservation, transport.taskId, transport.sequence,
-            ++transport.commands, argv, options);
-        });
-        transport.pending.push(operation);
-        return operation;
-      },
+      sandbox: { exec: deny, readFile: deny, writeFile: deny, destroy: deny, execIfRunning: dispatch },
+      search: input => dispatch(input, { borrowedLease: true }),
     };
   }
 
@@ -1183,7 +1186,7 @@ export class AgentRuntime extends DurableObject<Env> {
       const operation = input.action;
       if (operation !== "git.execute" && operation !== "filesystem.execute") return null;
       const allowed = operation === "filesystem.execute"
-        ? action === "read_file" || action === "list_files"
+        ? borrowedFilesystemRead(input.params, owner.scope.version === 2 && owner.setup === "complete")
         : typeof action === "string" && (
           ["git_status", "git_diff", "git_worktree_snapshot", "git_snapshot_diff", "git_snapshot_export",
             "git_patch_capture"].includes(action) || clone || branch);

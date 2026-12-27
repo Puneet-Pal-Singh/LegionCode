@@ -1,7 +1,8 @@
 // apps/secure-agent-api/src/plugins/FileSystemPlugin.ts
 import type { Sandbox } from "../ports/Sandbox";
 import { IPlugin, PluginResult, LogCallback, PluginExecutionContext } from "../interfaces/types";
-import { FileSystemTools } from "../schemas/filesystem";
+import { borrowedFilesystemRead, FileSystemTools, type OriginalSearch } from "../schemas/filesystem";
+import { CloudFileResult } from "../ports/CloudFiles";
 import { z } from "zod";
 import {
   normalizeRunId,
@@ -121,7 +122,15 @@ const FileSystemPayloadSchema = z.discriminatedUnion("action", [
 
 type FileSystemPayload = z.infer<typeof FileSystemPayloadSchema>;
 
+export type OriginalCheckoutSearch = (input: OriginalSearch) => ReturnType<Sandbox["execIfRunning"]>;
+
 export class FileSystemPlugin implements IPlugin {
+  readonly #originalSearch?: OriginalCheckoutSearch;
+
+  constructor(originalSearch?: OriginalCheckoutSearch) {
+    this.#originalSearch = originalSearch;
+  }
+
   name = "filesystem";
   tools = FileSystemTools;
   private readonly ripgrepService = new RipgrepService();
@@ -151,8 +160,22 @@ export class FileSystemPlugin implements IPlugin {
         );
       }
 
-      if (toolboxContext.borrowedLease && parsedPayload.action !== "list_files" && parsedPayload.action !== "read_file") {
-        throw new Error("Borrowed checkouts only permit file listing and reading");
+      if (toolboxContext.borrowedLease) {
+        const read = borrowedFilesystemRead(parsedPayload, !!this.#originalSearch);
+        if (!read) throw new Error("Borrowed checkout operation denied");
+        if (read.action === "glob" || read.action === "grep") {
+          if (!this.#originalSearch || toolboxContext.nativeCommands || toolboxContext.cloudFiles)
+            throw new Error("Original search unavailable");
+          const result = await this.#originalSearch(read);
+          if (result.exitCode !== 0) throw new Error("Original search failed");
+          let response: z.infer<typeof CloudFileResult>;
+          try {
+            response = CloudFileResult.parse(JSON.parse(result.stdout));
+          } catch {
+            throw new Error("Invalid original search result");
+          }
+          return checkoutFileResult(response, read);
+        }
       }
       const files = toolboxContext.cloudFiles;
       if (files && parsedPayload.action !== "edit_file" && parsedPayload.action !== "write_file" && parsedPayload.action !== "multi_edit") {
@@ -551,6 +574,13 @@ async function cloudFileOperation(
     : input.action === "list_files" ? { action: "list", path, limit: input.limit, offset: input.offset }
     : { action: "search", path, maxResults: input.maxResults, glob: input.action === "glob" ? input.pattern : input.glob,
         ...(input.action === "grep" ? { pattern: input.pattern, caseSensitive: input.caseSensitive } : {}) });
+  return checkoutFileResult(result, input);
+}
+
+function checkoutFileResult(
+  result: z.infer<typeof CloudFileResult>,
+  input: Exclude<FileSystemPayload, { action: "write_file" | "edit_file" | "multi_edit" }>,
+): PluginResult {
   if ("error" in result) return result.error === "missing"
     ? { success: false, failure: { kind: "file_not_found" }, error: "The requested path does not exist." }
     : { success: false, failure: { kind: "invalid_input" }, error: "Use a relative path to a regular workspace file or directory." };
@@ -562,7 +592,7 @@ async function cloudFileOperation(
   const page = lines.slice(offset, offset + limit);
   const more = offset + page.length < lines.length;
   const formatted = formatReadFileOutput({
-    path, offset, limit, totalLines: lines.length, returnedLines: page.length, truncated: more,
+    path: input.path, offset, limit, totalLines: lines.length, returnedLines: page.length, truncated: more,
     nextOffset: more ? offset + page.length : null, content: page.map(line =>
       line.length > MAX_READ_LINE_LENGTH ? line.slice(0, MAX_READ_LINE_LENGTH) + " [line truncated]" : line).join("\n"),
   });
