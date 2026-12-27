@@ -62,25 +62,29 @@ export function StartedChats({ projection }: { projection: LifecycleProjection }
 }
 
 function LaunchList({ projection }: { projection: LifecycleProjection }) {
-  const rows = launchRows(projection, useChatDirectory());
+  const rows = launchRows(projection, useChatDirectory(), useStartedChats());
   return <ChatCards rows={rows} label="Chats started by this turn" />;
 }
 
-function launchRows(projection: LifecycleProjection, { host, local, related, byId }: ReturnType<typeof useChatDirectory>) {
+function launchRows(projection: LifecycleProjection, { host, local, related, byId }: ReturnType<typeof useChatDirectory>,
+  chats: ReturnType<typeof useStartedChats>) {
   const rows = new Map<string, Row>();
   for (const { request } of projection.items) {
     for (const { id, local: isLocal } of startedChats(request)) {
-      const chat = byId(id);
-      if (!chat || rows.has(id)) continue;
+      if (rows.has(id)) continue;
       if (isLocal) {
-        if (!local) continue;
-        const target = local.rows.find(r => r.id === id && r.parentThreadId === local.peer.sourceId);
-        if (!target) continue;
-        const live = host?.localChats?.find(r => r.id === id);
-        const phase = live?.phase ?? (target.busy ? "Working" : "Idle");
-        rows.set(id, { ...chat, id, title: live?.title || chat.title, location: "Local", phase,
-          reader: phase === "Completed" || phase === "Idle" ? local.peer : undefined });
+        // The scoped navigation list can load before the execution grant on refresh.
+        // Only a verified peer may read a preview, but navigation needs no tool access.
+        const saved = chats.find(row => row.location === "Local" && row.id === id);
+        const target = local?.rows.find(r => r.id === id && r.parentThreadId === local.peer.sourceId);
+        const chat = saved ?? (target && byId(id));
+        if (!chat) continue;
+        const phase = saved?.phase ?? (target?.busy ? "Working" : "Idle");
+        rows.set(id, { ...chat, id, location: "Local", phase,
+          reader: target && (phase === "Completed" || phase === "Idle") ? local?.peer : undefined });
       } else {
+        const chat = byId(id);
+        if (!chat) continue;
         const session = related.find(s => s.id === id);
         const dispatch = session?.dispatch;
         if (!host || !session || !dispatch || dispatch.source.kind !== host.source.kind ||
@@ -110,7 +114,7 @@ export function ConversationChats({ entries }: { entries: readonly ChatInterface
     if (entry.kind !== "workflow" || !entry.projection.terminal ||
         !entry.projection.items.some(item => item.request?.form?.cloudAssignments ||
           item.request?.form?.chatExchange?.action === "start_child_chats")) continue;
-    for (const id of launchRows(entry.projection, directory).keys()) rows.delete(id);
+    for (const id of launchRows(entry.projection, directory, chats).keys()) rows.delete(id);
     if (!rows.size) return null;
   }
   return <ChatCards rows={rows} label="Chats started in this conversation" />;
