@@ -31,9 +31,9 @@ export function gitCommandEnvironment(
 }
 
 /** Linux kernel subreaper. No session/process-group heuristic is used as exit proof. */
-export const LINUX_GIT_SUPERVISOR = String.raw`
+export const linuxGitSupervisor = (selection: boolean) => String.raw`
 import ctypes, errno, glob, json, os, selectors, signal, subprocess, sys, time
-request = json.loads(sys.argv[1])
+request = json.loads(${selection ? '"".join(sys.argv[1:])' : "sys.argv[1]"})
 if sys.platform != "linux" or not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
     print("Git containment unavailable: Linux subreaper/pidfd required", file=sys.stderr)
     sys.exit(126)

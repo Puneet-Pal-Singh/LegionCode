@@ -268,6 +268,20 @@ export class GitPlugin implements IPlugin {
           return { success: false, error: "Unsupported git action" };
       }
     } catch (error: unknown) {
+      if (context?.borrowedLease && error instanceof GitServiceError &&
+          error.code === "invalid_git_input" && error.context.reason === "git.selection_too_large") {
+        return {
+          success: false,
+          error: error.message,
+          failure: {
+            kind: "pre_execution_rejection",
+            ruleId: error.context.reason,
+            reason: error.message,
+            correctionGuidance: "Select fewer files or shorten the commit details.",
+            executionStarted: false,
+          },
+        };
+      }
       return { success: false, error: getGitServiceErrorMessage(error) };
     }
   }

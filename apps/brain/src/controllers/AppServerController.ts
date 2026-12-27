@@ -6,7 +6,7 @@ import { composeHostedProviderPreferences } from "../integration/app-server/Host
 import { composeHostedProviderCredentials } from "../integration/app-server/HostedProviderCredentials";
 import { composeHostedProviderDiscovery } from "../integration/app-server/HostedProviderDiscovery";
 import { composeHostedWorkspaceSelection } from "../integration/app-server/HostedWorkspaceSelection";
-import { APP_SERVER_PROTOCOL_VERSION, AppServerRequestSchema } from "@legioncode/app-server/protocol";
+import { APP_SERVER_PROTOCOL_VERSION, AppServerRequestSchema, type AppServerFailureResponse } from "@legioncode/app-server/protocol";
 import { getAuthenticatedUserSession, isSessionStoreUnavailableError } from "../services/AuthService";
 import { composeHostedSessionMetadata } from "../integration/app-server/HostedSessionMetadata";
 import { composeHostedConversationHistory } from "../integration/app-server/HostedConversationHistory";
@@ -36,6 +36,7 @@ import { getCorsHeaders } from "../lib/cors";
 import type { Env } from "../types/ai";
 
 const MAX_REQUEST_BYTES = 32 * 1024;
+const MAX_GIT_SELECTION_BYTES = 1024 * 1024;
 // A 64 KiB protocol response plus the App Server envelope and request identity.
 const MAX_USER_INPUT_BYTES = 68 * 1024;
 const MAX_TOTAL_CHAT_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -58,7 +59,8 @@ export const AppServerController = {
     const chatSubmission = methodHint === "turn/submit";
     const userInput = methodHint === "turn/userInput";
     const agentDraft = methodHint === "harness/generate";
-    const authenticatedLargeBody = agentDraft || preferenceUpdate || largeThreadInput || chatSubmission || userInput;
+    const gitSelection = methodHint === "git/stage" || methodHint === "git/commit";
+    const authenticatedLargeBody = gitSelection || agentDraft || preferenceUpdate || largeThreadInput || chatSubmission || userInput;
     let earlyAuth: Awaited<ReturnType<typeof getAuthenticatedUserSession>> | undefined;
     if (authenticatedLargeBody) {
       try {
@@ -91,11 +93,26 @@ export const AppServerController = {
     }
     const body = await readBoundedBody(
       request,
+      gitSelection ? MAX_GIT_SELECTION_BYTES :
       // Allow the bounded 32k character prompt even with JSON escapes.
       agentDraft ? 200 * 1024 : chatSubmission ? MAX_CHAT_SUBMISSION_BYTES :
         userInput ? MAX_USER_INPUT_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
     );
     if (body.oversized) {
+      if (gitSelection) {
+        return json(env, request, 413, {
+          protocolVersion: APP_SERVER_PROTOCOL_VERSION,
+          method: methodHint,
+          ok: false,
+          error: {
+            code: "invalid_request",
+            statusCode: 413,
+            operationCode: "GIT_SELECTION_TOO_LARGE",
+            retryable: false,
+            message: "Git selection request exceeds 1 MiB. Select fewer files or shorten the commit details.",
+          },
+        } satisfies AppServerFailureResponse);
+      }
       return json(env, request, 413, {
         code: "invalid_request",
         message: "App Server request is too large",
