@@ -10,6 +10,10 @@ import type { ProviderTranscriptPart } from "../../llm/TranscriptPartNormalizer.
  * Parameters for generation
  */
 export interface GenerationParams {
+  /** Protected inference strips vendor errors before returning control to the gateway. */
+  onFailureUsage?: (counts: Pick<LLMUsage,
+    "promptTokens" | "completionTokens" | "totalTokens" | "measurementSource" | "reportedSide"
+  >) => void;
   messages: CoreMessage[];
   system?: string;
   tools?: Record<string, CoreTool>;

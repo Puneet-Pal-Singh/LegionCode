@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { generateText, streamText } from "ai";
 import type {
@@ -117,7 +118,9 @@ export class GoogleAdapter implements ProviderAdapter {
     let finishReason: string | undefined;
 
     for await (const chunk of streamResult.fullStream) {
-      if (chunk.type === "error") throw chunk.error;
+      if (chunk.type === "error") {
+        throw this.buildUnusableResponseError(chunk.error, model) ?? chunk.error;
+      }
       const state = this.handleStreamChunk(chunk, model, fullText, finalUsage);
       fullText = state.fullText;
       finalUsage = state.finalUsage;
@@ -265,22 +268,13 @@ export class GoogleAdapter implements ProviderAdapter {
       anomalyCode: "EMPTY_CANDIDATE",
       finishReason: payload.finishReason,
       statusCode: payload.statusCode,
-      reportedTokens: payload.reportedTokens,
-      usage: this.standardizeUsage(
-        {
-          promptTokens: payload.promptTokens,
-          completionTokens: payload.completionTokens,
-        },
-        model,
-      ),
+      usage: payload.usage && { provider: this.provider, model, ...payload.usage },
     });
   }
 }
 
 interface RecoverableGoogleEmptyResponse {
-  reportedTokens: { promptTokens?: number; completionTokens?: number };
-  promptTokens: number;
-  completionTokens: number;
+  usage?: Omit<LLMUsage, "provider" | "model">;
   finishReason?: string;
   statusCode?: number;
 }
@@ -294,78 +288,56 @@ function parseRecoverableGoogleEmptyResponse(
     return null;
   }
 
-  const payload = safeParseGoogleResponsePayload(responseBody);
-  if (!payload) {
+  let body: unknown;
+  try {
+    body = JSON.parse(responseBody);
+  } catch {
     return null;
   }
-
-  const firstCandidate = payload.candidates[0];
-  if (!firstCandidate) {
-    return null;
-  }
-  const parts = firstCandidate.content?.parts;
-  if (Array.isArray(parts) && parts.length > 0) {
-    return null;
-  }
-
-  const input = googleTokenCount(payload.usageMetadata?.promptTokenCount);
-  const total = googleTokenCount(payload.usageMetadata?.totalTokenCount);
-  const output = input !== undefined && total !== undefined && total >= input
-    ? total - input
-    : googleTokenCount(payload.usageMetadata?.candidatesTokenCount);
-
-  // Keep the existing cost inputs separate from evidence of which sides
-  // Google actually supplied. A missing count and a reported zero differ.
-  const promptTokens = payload.usageMetadata?.promptTokenCount ?? 0;
-  const totalTokens = payload.usageMetadata?.totalTokenCount ?? promptTokens;
-
+  const parsed = googleResponseSchema.safeParse(body);
+  if (!parsed.success) return null;
+  const candidate = parsed.data.candidates[0];
+  if (!candidate || candidate.content?.parts?.length) return null;
   return {
-    reportedTokens: { promptTokens: input, completionTokens: output },
-    promptTokens,
-    completionTokens: Math.max(totalTokens - promptTokens, 0),
-    finishReason: normalizeGoogleFinishReason(firstCandidate.finishReason),
+    usage: emptyCandidateUsage(parsed.data.usageMetadata),
+    finishReason: normalizeGoogleFinishReason(candidate.finishReason),
     statusCode,
+  };
+}
+
+const googleResponseSchema = z.object({
+  candidates: z.array(z.object({
+    content: z.object({ parts: z.array(z.unknown()).nullish() }).nullish(),
+    finishReason: z.string().optional(),
+  })),
+  usageMetadata: z.unknown(),
+});
+
+function emptyCandidateUsage(metadata: unknown): RecoverableGoogleEmptyResponse["usage"] {
+  if (!isRecord(metadata)) return;
+  const input = googleTokenCount(metadata.promptTokenCount);
+  const total = googleTokenCount(metadata.totalTokenCount);
+  const candidates = googleTokenCount(metadata.candidatesTokenCount);
+  // Total can include reasoning beyond the candidate tokens. Never assign
+  // a total to one side without a prompt count or subtract contradictory data.
+  const output = input !== undefined && total !== undefined && total >= input &&
+    (candidates === undefined || candidates <= total - input)
+    ? total - input
+    : candidates;
+  if (input === undefined && output === undefined) return;
+  const totalTokens = (input ?? 0) + (output ?? 0);
+  if (!Number.isSafeInteger(totalTokens)) return;
+  return {
+    promptTokens: input ?? 0,
+    completionTokens: output ?? 0,
+    totalTokens,
+    measurementSource: input !== undefined && output !== undefined ? "provider" : "estimate",
+    ...(input === undefined ? { reportedSide: "output" } : output === undefined ? { reportedSide: "input" } : {}),
   };
 }
 
 function googleTokenCount(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
-function safeParseGoogleResponsePayload(
-  responseBody: string,
-): GoogleResponsePayload | null {
-  try {
-    const parsed = JSON.parse(responseBody) as unknown;
-    return isGoogleResponsePayload(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-interface GoogleResponsePayload {
-  candidates: Array<{
-    content?: {
-      role?: string;
-      parts?: unknown[];
-    };
-    finishReason?: string;
-  }>;
-  usageMetadata?: {
-    promptTokenCount?: number;
-    candidatesTokenCount?: number;
-    totalTokenCount?: number;
-  };
-}
-
-function isGoogleResponsePayload(
-  value: unknown,
-): value is GoogleResponsePayload {
-  if (!isRecord(value)) {
-    return false;
-  }
-
-  return Array.isArray(value.candidates);
 }
 
 function normalizeGoogleFinishReason(

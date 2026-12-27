@@ -1,6 +1,6 @@
 import { PricingRegistry, registerRuntimeModelPricing } from "../cost/PricingRegistry.js";
 import { PricingResolver } from "../cost/PricingResolver.js";
-import { estimateRequest, reconcileUsage } from "../llm/RequestAccounting.js";
+import { estimateRequest, pricedReceipt, reconcileFailureUsage, reconcileUsage } from "../llm/RequestAccounting.js";
 import { builtinProviderRegistry } from "@repo/provider-core";
 import { generateWithVisibleDeltas } from "./streamingGeneration.js";
 import { RunIdSchema, TurnIdSchema } from "@repo/platform-protocol";
@@ -87,6 +87,17 @@ export function createProtectedProviderGateway(
         maxOutputTokens: request.maxOutputTokens,
         reasoningEffort: request.reasoningEffort,
         signal: request.signal,
+        onFailureUsage: counts => {
+          const usage = reconcileFailureUsage(estimate, {
+            ...counts,
+            provider: adapter.provider,
+            model: options.modelId,
+          });
+          if (!usage) return;
+          const price = pricing.resolve(usage);
+          request.onFailureUsage?.(pricedReceipt(usage,
+            price.pricingSource === "unknown" ? undefined : price.calculatedCostUsd));
+        },
       }, streaming ? request.onVisibleDelta : undefined);
       const usage = reconcileUsage(result.usage, estimate);
       const price = pricing.resolve({ ...usage, model: options.modelId });

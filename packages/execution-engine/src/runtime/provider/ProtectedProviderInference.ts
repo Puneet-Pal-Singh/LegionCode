@@ -20,6 +20,7 @@ import {
   type GenerationResult,
   type StreamChunk,
 } from "./base/ProviderAdapter.js";
+import { LLMUnusableResponseError } from "../llm/LLMGateway.js";
 import { createProviderInferenceAdapter, preloadProviderTransport } from "./ProviderInferenceFactory.js";
 
 /** Trusted process-only credential resolver. Never expose through public SDK or HTTP. */
@@ -133,28 +134,30 @@ export function createProtectedProviderAdapter(
       modelId === selection.modelId || modelId === runtimeModelId,
     async generate(params): Promise<GenerationResult> {
       const adapter = await resolveAdapter(params);
+      const { onFailureUsage, ...generation } = params;
       try {
         const result = await adapter.generate({
-          ...params,
+          ...generation,
           model: runtimeModelId,
         });
         assertNotAborted(params.signal);
         return result;
       } catch (error) {
-        throw publicFailure(error, params.signal);
+        throw publicFailure(error, params.signal, onFailureUsage);
       }
     },
     async *generateStream(
       params,
     ): AsyncGenerator<StreamChunk, GenerationResult, unknown> {
       const adapter = await resolveAdapter(params);
+      const { onFailureUsage, ...generation } = params;
       try {
         return yield* adapter.generateStream({
-          ...params,
+          ...generation,
           model: runtimeModelId,
         });
       } catch (error) {
-        throw publicFailure(error, params.signal);
+        throw publicFailure(error, params.signal, onFailureUsage);
       }
     },
   };
@@ -188,8 +191,16 @@ function credentialFailure(): ProviderError {
   );
 }
 
-function publicFailure(error: unknown, signal?: AbortSignal): ProviderError {
+function publicFailure(
+  error: unknown,
+  signal: AbortSignal | undefined,
+  onFailureUsage: GenerationParams["onFailureUsage"],
+): ProviderError {
   assertNotAborted(signal);
+  if (error instanceof LLMUnusableResponseError && error.usage) {
+    const { promptTokens, completionTokens, totalTokens, measurementSource, reportedSide } = error.usage;
+    onFailureUsage?.({ promptTokens, completionTokens, totalTokens, measurementSource, reportedSide });
+  }
   const statusCode =
     error instanceof ProviderError ? error.statusCode : undefined;
   const aborted = error instanceof ProviderError && error.code === "ABORTED";

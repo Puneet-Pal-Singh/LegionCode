@@ -27,8 +27,8 @@ import type {
 } from "../types.js";
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
-import { reconcileFailureUsage } from "../llm/RequestAccounting.js";
-import { LLMUnusableResponseError, type ILLMGateway, type LLMTextRequest, type LLMTextResponse } from "../llm/index.js";
+import { UsageSettlementError } from "../llm/LLMGateway.js";
+import type { ILLMGateway, LLMTextRequest, LLMTextResponse } from "../llm/index.js";
 import {
   BudgetExceededError,
   SessionBudgetExceededError,
@@ -136,6 +136,7 @@ export class KernelAgenticProvider implements ProviderPort {
   private pendingToolCallBatchId:
     | import("@repo/platform-protocol").ToolCallBatchId
     | null = null;
+  private readonly settledDispatches = new Set<string>();
   private cumulativeTokens = 0;
   private cumulativeCost: number | null = 0;
   private pendingCommentary: string | null = null;
@@ -151,7 +152,9 @@ export class KernelAgenticProvider implements ProviderPort {
   >();
   private consumedToolResults = 0;
   private stepsExecuted = 0;
-  // A smaller-context retry re-enters generateNext for the same model step.
+  // Context recovery can submit a different request for the same model step.
+  // Allocate once per dispatch, before transport retries derive their own keys.
+  private dispatchSequence = 0;
   private recoveryAttempt = 0;
   private readonly execution: ExecutionBudgetTracker;
   private limit?: RuntimeKernelError;
@@ -382,7 +385,10 @@ export class KernelAgenticProvider implements ProviderPort {
         sessionId: this.options.conversationId,
         agentType: this.options.agentType,
         phase: finalRecovery ? ("synthesis" as const) : ("task" as const),
-        idempotencyKey: `runtime-kernel-native:${this.options.runId}:turn:${input.turn.id}:step:${this.stepsExecuted + 1}:${finalRecovery ? `final-${this.recoveryAttempt}` : "task"}`,
+        idempotencyKey: [
+          "runtime-kernel-native", this.options.runId, "turn", input.turn.id,
+          "attempt", input.runAttemptId, "dispatch", ++this.dispatchSequence,
+        ].join(":"),
       };
       const contextMessages = buildProviderContextMessages({
         messages: this.messages,
@@ -701,21 +707,36 @@ export class KernelAgenticProvider implements ProviderPort {
     request: LLMTextRequest,
   ) {
     let response: LLMTextResponse;
+    let receipt: LLMTextResponse["usage"] | undefined;
+    const attempt: LLMTextRequest = {
+      ...request,
+      onFailureUsage: usage => { receipt = usage; },
+    };
     try {
       response = request.context.phase === "synthesis"
-        ? await generateNativeProviderFinalRecovery(this.options.llmGateway, request)
-        : await this.options.llmGateway.generateText(request);
+        ? await generateNativeProviderFinalRecovery(this.options.llmGateway, attempt)
+        : await this.options.llmGateway.generateText(attempt);
     } catch (error) {
-      if (error instanceof LLMUnusableResponseError) {
-        const usage = reconcileFailureUsage(request, error.usage, error.reportedTokens);
-        if (!usage) throw error;
-        const failure = await this.settleUsage(input, usage);
+      if (error instanceof UsageSettlementError) return { error };
+      if (receipt) {
+        const failure = await this.settleDispatch(input, request, receipt);
         if (failure) return failure;
       }
       throw error;
     }
-    const failure = await this.settleUsage(input, response.usage);
+    if (response.duplicateReceipt) return { response };
+    const failure = await this.settleDispatch(input, request, response.usage);
     return failure ?? { response };
+  }
+
+  // Protected local inference has no hosted ledger. Claim the dispatch before
+  // yielding to the sink so concurrent deliveries cannot both increment usage.
+  private settleDispatch(input: ProviderCallInput, request: LLMTextRequest, usage: LLMTextResponse["usage"]) {
+    const key = request.context.idempotencyKey;
+    if (!key) return { error: new Error("Missing native dispatch identity") };
+    if (this.settledDispatches.has(key)) return;
+    this.settledDispatches.add(key);
+    return this.settleUsage(input, usage);
   }
 
   private async requestWithProviderRecovery(
