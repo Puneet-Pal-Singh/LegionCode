@@ -1,6 +1,5 @@
 import type { RuntimeExecutionService } from "@legioncode/execution-engine/runtime";
 import { DelegationIdSchema, RunAttemptIdSchema, type TaskCheckout } from "@repo/platform-protocol";
-import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import { ExecutionService } from "../../services/ExecutionService";
 import { assertSecureNativeCheckoutPreflight } from "../../services/secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
@@ -112,10 +111,11 @@ export class HostedWorkerLeases {
             workspaceScope.runAttemptId !== runAttemptId || workspaceScope.root === source.filesystemRoot)
           throw new Error("WORKER_BASE_MISMATCH");
         intent = nativeCheckoutBootstrapIntent(snapshot, checkoutId, workspaceScope.root);
-        return snapshotExecutionDomain({ version: 1, domain: "legioncode_native", scope: {
+        // TaskCheckoutIssuer validates and freezes the binding before acquisition.
+        return { version: 1, domain: "legioncode_native", scope: {
           userId, brainSessionId: sessionId, runId, workspaceId: source.workspaceId,
           threadId: source.threadId, turnId: source.turnId, runAttemptId,
-        } });
+        } };
       },
     });
     const { checkout, executionSession, workspaceScope } = issued;
