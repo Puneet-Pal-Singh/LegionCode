@@ -28,6 +28,7 @@ import { WorkspaceBootstrapService } from "./services/WorkspaceBootstrapService"
 import { z } from "zod";
 import type { SecureExecutionWorkspaceScope } from "./RuntimeWorkspaceScope";
 import type { ExecuteRunPayload } from "./parsing/ExecuteRunPayloadSchema";
+import { settleEmptyRuntimeLifecycle } from "./RuntimeLifecycleSettlement";
 import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
 import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckoutExecutionOrchestrator";
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
@@ -261,6 +262,12 @@ async function prepareOwnedRuntimeResources(
       userId, sessionId, runId, correlationId: payload.correlationId, project: { ...selected, owner: selected.owner, repo: selected.repo },
     }, claimedCheckout, dependencies.runEngineDeps.workspaceBootstrapper, native, onPhase);
     assertCanStartCheckout?.();
+    // A startup Stop can be pending in the runtime before the attempt
+    // signal is aborted. Check both synchronously at the transport boundary.
+    const assertCanDispatch = () => {
+      assertCanStartCheckout?.();
+      attemptSignal?.throwIfAborted();
+    };
     if (!native && !prepared && payload.input.mode === "plan") {
       onPhase?.("environment-bootstrap");
       const bootstrapper = dependencies.runEngineDeps.workspaceBootstrapper;
@@ -286,12 +293,6 @@ async function prepareOwnedRuntimeResources(
         throw unavailable();
 
       const leaseSchema = planLeaseSchema(workspaceScope, expected.secureSessionId);
-      // A startup Stop can be pending in the runtime before the attempt
-      // signal is aborted. Check both synchronously at the transport boundary.
-      const assertCanDispatch = () => {
-        assertCanStartCheckout?.();
-        attemptSignal?.throwIfAborted();
-      };
       const assertSession = (session: SecureExecutionSessionHandle, now: number) => {
         const lease = session.lease;
         const binding = leaseSchema.safeParse(lease);
@@ -493,9 +494,29 @@ async function prepareOwnedRuntimeResources(
         ...(artifacts ? {
           runEventListener: (event: Parameters<typeof artifacts.handleEvent>[0]) => artifacts.handleEvent(event),
         } : {}),
-        prepareMutationCapture: async () => {
+        prepareMutationCapture: async (store) => {
           if (artifacts) {
-            await issued.restoreWorkspaceProgress?.();
+            if (!issued.restoreWorkspaceProgress) return;
+            try {
+              await issued.restoreWorkspaceProgress(assertCanDispatch);
+              assertCanDispatch();
+            } catch (error) {
+              if (!store || !attemptSignal?.aborted || !(error instanceof DOMException) || error.name !== "AbortError")
+                throw error;
+              // The kernel has not started. Confirm the interruption before
+              // handing terminal checkout settlement back to the run owner.
+              const result = await settleEmptyRuntimeLifecycle({
+                store,
+                identity: { ...identity, workspaceId: workspaceIdFromExternalId(identity.workspaceId) },
+                outcome: { type: "interrupted", reason: "Build stopped during workspace restoration." },
+              });
+              if (!("terminalEvent" in result)) throw error;
+              const terminal = result.terminalEvent;
+              if (terminal.type !== "turn.interrupted" || terminal.turnId !== identity.turnId ||
+                  terminal.runAttemptId !== identity.runAttemptId || terminal.threadId !== identity.threadId)
+                throw error;
+              return "interrupted" as const;
+            }
             return;
           }
           if (issued.restoreWorkspaceProgress)
