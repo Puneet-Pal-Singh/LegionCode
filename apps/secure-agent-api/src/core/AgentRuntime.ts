@@ -47,10 +47,11 @@ import {
   type ComposedRuntime,
   type ComposeRuntimeInput,
 } from "../factories/RuntimeCompositionFactory";
-import type {
-  TaskExecutionHooks,
-  TaskExecutionInput,
-  TaskExecutionResult,
+import {
+  unconfirmedOriginalOperation,
+  type TaskExecutionHooks,
+  type TaskExecutionInput,
+  type TaskExecutionResult,
 } from "../ports/SandboxExecutionPort";
 import {
   workspaceLeaseKey,
@@ -1377,14 +1378,7 @@ export class AgentRuntime extends DurableObject<Env> {
       }
       return { ...result, retryable: false };
     } catch {
-      return {
-        taskId, leaseId: lease.leaseId, correlationId: lease.correlationId,
-        status: "sandbox_unavailable", retryable: false,
-        error: {
-          code: "ORIGINAL_OPERATION_UNCONFIRMED",
-          message: "The operation may have completed. Do not replay it. Check the signed task history.",
-        },
-      };
+      return unconfirmedOriginalOperation(input);
     }
   }
 

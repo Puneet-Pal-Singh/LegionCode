@@ -26,9 +26,10 @@ import {
   type ExecuteTaskResponse,
   type SessionBorrowRequest,
 } from "../schemas/http-api";
-import type {
-  SandboxExecutionPort,
-  TaskExecutionInput,
+import {
+  unconfirmedOriginalOperation,
+  type SandboxExecutionPort,
+  type TaskExecutionInput,
 } from "../ports/SandboxExecutionPort";
 import type { AgentRuntime } from "../core/AgentRuntime";
 import { buildTaskEventIdempotencyKey, publishTaskEvent, type RuntimeEventPublisher } from "../services/runtime-events/InternalRuntimeEventClient";
@@ -1307,7 +1308,13 @@ export async function handleExecuteTask(
       const direct = runtime as RuntimeStub & OriginalRuntime;
       if (typeof direct.executeOriginalTask !== "function" || !runtimeEventPublisher)
         return errorResponse("Original admission unavailable", "ORIGINAL_OWNER_REQUIRED", 503);
-      runtimeResult = await direct.executeOriginalTask(sessionId, input);
+      try {
+        runtimeResult = await direct.executeOriginalTask(sessionId, input);
+      } catch {
+        // The actor may be gone. Do not call it again to log or infer an outcome.
+        const unavailable = unconfirmedOriginalOperation(input);
+        return jsonResponse(unavailable, getExecutionHttpStatus(unavailable));
+      }
       if (runtimeResult === null)
         return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
     } else {

@@ -39,6 +39,17 @@ export interface TaskExecutionResult {
   };
 }
 
+export function unconfirmedOriginalOperation({ taskId, lease }: Pick<TaskExecutionInput, "taskId" | "lease">) {
+  return {
+    taskId, leaseId: lease.leaseId, correlationId: lease.correlationId,
+    status: "sandbox_unavailable", retryable: false,
+    error: {
+      code: "ORIGINAL_OPERATION_UNCONFIRMED",
+      message: "The operation may have completed. Do not replay it. Check the signed task history.",
+    },
+  } satisfies TaskExecutionResult;
+}
+
 export interface TaskExecutionHooks {
   /** Local session owner only. Delivery timeout does not settle this promise. */
   retainOriginal?: (quiescence: Promise<void>, signal: AbortSignal) => void;
