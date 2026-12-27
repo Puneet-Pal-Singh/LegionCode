@@ -23,7 +23,6 @@ import type { SelectedFile } from "./workspace/useWorkspaceState";
 import { GitReviewProvider } from "../git/GitReviewContext";
 import { GitReviewDialog } from "../git/GitReviewDialog";
 import { WorkspaceFilesTree } from "./workspace/WorkspaceFilesTree";
-import { GitCommitDialog } from "../git/GitCommitDialog";
 import type { SessionStatus } from "../../types/session";
 import type { SessionPersistenceStatus } from "../../lib/session-persistence";
 import { isSessionPersistenceReady } from "../../lib/session-persistence";
@@ -75,7 +74,7 @@ interface WorkspaceProps {
   setIsRightSidebarOpen: (open: boolean) => void;
   isGitReviewOpen?: boolean;
   onGitReviewOpenChange?: (open: boolean) => void;
-  summaryActionRequest?: { id: number; action: "changes" | "commit" | "sources" } | null;
+  summaryActionRequest?: { id: number; action: "changes" | "sources" } | null;
   savedSources?: SavedChatSourcesProjection;
   onOpenRepositoryPicker?: () => void;
 }
@@ -117,12 +116,6 @@ export function Workspace({
   );
   const explorerRef = useRef<FileExplorerHandle>(null);
   const sandboxId = sessionId;
-  const [dismissedCommitRequestId, setDismissedCommitRequestId] = useState<
-    number | null
-  >(null);
-  const isGitCommitOpen =
-    summaryActionRequest?.action === "commit" &&
-    summaryActionRequest.id !== dismissedCommitRequestId;
   const [isConversationSurfaceReady, setIsConversationSurfaceReady] =
     useState(false);
 
@@ -133,7 +126,7 @@ export function Workspace({
   const reviewing = panel.visible && sidebar.activeId === "changes";
 
   useEffect(() => {
-    if (!summaryActionRequest || summaryActionRequest.action === "commit") return;
+    if (!summaryActionRequest) return;
     setIsRightSidebarOpen(true);
     if (summaryActionRequest.action === "sources") openSourcesTab();
     else openChanges();
@@ -680,14 +673,6 @@ export function Workspace({
               )}
             />
           ) : null}
-          <GitCommitDialog
-            isOpen={isGitCommitOpen}
-            onClose={() => {
-              if (summaryActionRequest?.action === "commit") {
-                setDismissedCommitRequestId(summaryActionRequest.id);
-              }
-            }}
-          />
         </div>
       </GitReviewProvider>
     </RunContextProvider>
