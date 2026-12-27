@@ -71,7 +71,8 @@ function Assignment({ task }: { task: string }) {
 }
 
 function Report({ reply }: { reply: Subagent["report"]["replies"][number] }) {
-  const duration = reply.startedAt && reply.createdAt && formatTurnDuration(reply.startedAt, reply.createdAt, Date.now());
+  const end = reply.settledAt ?? reply.createdAt;
+  const duration = reply.startedAt && end && formatTurnDuration(reply.startedAt, end, Date.now());
   return (
     <div className="mb-5">
       {reply.cloudTask && (

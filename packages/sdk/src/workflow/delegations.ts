@@ -16,6 +16,7 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
   readonly replies: readonly (NonNullable<ObservedDelegation["reportedReply"]> & {
     readonly createdAt?: string;
     readonly startedAt?: string;
+    readonly settledAt?: string;
     readonly inspections?: WorkflowDelegation["inspections"];
     readonly childTurnId?: string;
     readonly cloudTask?: string;
@@ -88,8 +89,11 @@ export function observeDelegation(
   const replies = previous?.replies ?? [];
   // Providers can reuse an item ID across turns (native uses the worker ID).
   // Scope only the projected key, keeping the canonical payload intact.
+  const observedAt = previous && !childTurnStarted && !unfinished(previous.status)
+    ? previous.lastObservedAt : event.createdAt;
   const reply = reportedReply && childTurnId
     ? { ...reportedReply, createdAt: event.createdAt, childTurnId, cloudTask: data.cloudTask ?? previous?.cloudTask,
+        settledAt: !unfinished(data.status) ? observedAt : undefined,
         startedAt: previous?.childTurnId === childTurnId ? previous.firstObservedAt : undefined,
         inspections: data.provider === "native" ? closeInspections(previous?.inspections) : undefined,
         id: JSON.stringify([childTurnId, reportedReply.id]) }
@@ -128,8 +132,7 @@ export function observeDelegation(
     firstObservedAt: childTurnStarted ? event.createdAt : previous?.firstObservedAt ?? event.createdAt,
     // A repeated terminal snapshot can carry a late reply, but cannot extend
     // the time spent working on an already settled assignment.
-    lastObservedAt: previous && !childTurnStarted && !unfinished(previous.status)
-      ? previous.lastObservedAt : event.createdAt,
+    lastObservedAt: observedAt,
     lastSequence: event.sequence,
     status,
     retiredChildTurnIds: childTurnStarted && previous?.childTurnId
