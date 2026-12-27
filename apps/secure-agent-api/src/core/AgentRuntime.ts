@@ -1,8 +1,9 @@
 import { createRuntimeEventClient, publishTaskEvent } from "../services/runtime-events/InternalRuntimeEventClient";
 import { resolveScopedWorkspaceRoot } from "../plugins/security/WorkspaceScope";
-import { OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema,
+import { OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema, verifyOriginalRestore,
   type OriginalCheckoutRequest, type OriginalCheckoutScope } from "../schemas/http-api";
-import type { OriginalRestore } from "../schemas/original-restore";
+import type { OriginalRestore, RestoreCommand } from "../schemas/original-restore";
+import type { RestoreOperation } from "../plugins/git/OriginalRestore";
 import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
 import { lookupHostedReceipt, reviewedCommit } from "./ReviewedCommit";
@@ -113,6 +114,7 @@ interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessi
   originalCheckout?: {
     scope: OriginalCheckoutScope;
     restoration?: OriginalRestore;
+    restoreSequence?: number;
     objectId: string;
     state: "issued" | "starting" | "ready";
     reservationId?: string;
@@ -156,7 +158,8 @@ type NativeArtifactReadBinding = Parameters<typeof nativeArtifactGitAuthorizatio
 type NativeRetainedArtifactReadPurpose = Parameters<typeof nativeRetainedArtifactReadAuthorizationBytes>[3];
 
 interface WorkspaceRuntimeEntry {
-  transport?: { taskId: string; sequence: number; signal: AbortSignal; pending: Promise<unknown>[]; commands: number };
+  transport?: { taskId: string; sequence: number; signal: AbortSignal; pending: Promise<unknown>[]; commands: number;
+    restore?: Awaited<ReturnType<typeof verifyOriginalRestore>> };
   readonly lease: SandboxExecutionLease;
   readonly composed: ComposedRuntime;
   readonly sandbox: Sandbox;
@@ -229,12 +232,12 @@ export class AgentRuntime extends DurableObject<Env> {
     return this.qualificationOwner().authorizeNamespaceControl(auth, binding, nonce, token, identity, action, sandboxObjectId);
   }
 
-  private createPluginRegistry(search?: OriginalCheckoutSearch): Map<string, IPlugin> {
+  private createPluginRegistry(search?: OriginalCheckoutSearch, restore?: () => RestoreOperation): Map<string, IPlugin> {
     const plugins = [
       new PythonPlugin(),
       new RedisPlugin(),
       new FileSystemPlugin(search),
-      new GitPlugin(),
+      new GitPlugin(restore),
       new GitHubPlugin(),
       new GitHubCliPlugin(),
       new BashPlugin(),
@@ -309,7 +312,7 @@ export class AgentRuntime extends DurableObject<Env> {
     const sandbox = checkout?.sandbox ?? (nativeSandboxBinding
       ? await resolveNativeSandbox(this.env.NativeSandbox, lease, nativeSandboxBinding) as unknown as Sandbox
       : this.env.Sandbox.getByName(lease.sandboxId));
-    const plugins = this.createPluginRegistry(checkout?.search);
+    const plugins = this.createPluginRegistry(checkout?.search, checkout?.restore);
     const composed = composeRuntime({
       durableObjectState: this.ctx as unknown as LegacyDurableObjectState,
       sandbox,
@@ -1077,26 +1080,39 @@ export class AgentRuntime extends DurableObject<Env> {
     return this.env.Sandbox.get(id);
   }
 
-  private originalExecutionPort(row: RuntimeSessionRecord): { sandbox: Sandbox; search: OriginalCheckoutSearch } {
+  private originalExecutionPort(row: RuntimeSessionRecord): {
+    sandbox: Sandbox; search: OriginalCheckoutSearch; restore: () => RestoreOperation;
+  } {
     const box = this.originalBox(row);
     const reservation = row.originalCheckout?.reservationId;
     if (!reservation) throw new Error("Original reservation unavailable");
     const deny = async () => { throw new Error("Original checkout requires a bound operation"); };
-    const dispatch = (input: string[] | OriginalSearch, options: Parameters<Sandbox["execIfRunning"]>[1]) => {
+    const dispatch = (input: string[] | OriginalSearch | RestoreCommand, options: Parameters<Sandbox["execIfRunning"]>[1]) => {
       const { lease } = row;
       const transport = this.workspaceRuntimes.get(workspaceLeaseKey(lease))?.transport;
       if (!transport) return deny();
       // Toolbox delivery can finish before the physical RPC. Register it
       // synchronously and never treat a missing reply as a confirmed exit.
-      const operation = this.getExecutionSession(lease.owner).then(current => {
+      const confirm = async () => {
+        const current = await this.getExecutionSession(lease.owner);
         if (!current || !this.matchesLease(current.lease, lease) ||
             current.originalCheckout?.activeTask !== transport.taskId ||
             current.originalCheckout.reservationId !== reservation || transport.signal.aborted ||
             lease.expiresAt <= Date.now()) throw new Error("Original dispatch unavailable");
         if (current.originalCheckout.sequence !== transport.sequence)
           throw new Error("Original operation changed");
+        if (transport.restore) {
+          this.originalBox(current);
+          if (current.originalCheckout.restoreSequence !== transport.sequence ||
+              current.originalCheckout.setup !== "complete") throw new Error("Original restoration revoked");
+        }
+      };
+      const operation = confirm().then(() => {
+        if (transport.signal.aborted) return deny();
+        const restore = !Array.isArray(input) && input.action === "restore";
+        if (restore && !transport.restore) return deny();
         return box.execOriginal(lease.leaseId, reservation, transport.taskId, transport.sequence,
-          ++transport.commands, input, options);
+          ++transport.commands, input, options, restore ? confirm : undefined);
       });
       transport.pending.push(operation);
       return operation;
@@ -1104,6 +1120,20 @@ export class AgentRuntime extends DurableObject<Env> {
     return {
       sandbox: { exec: deny, readFile: deny, writeFile: deny, destroy: deny, execIfRunning: dispatch },
       search: input => dispatch(input, { borrowedLease: true }),
+      restore: () => {
+        const transport = this.workspaceRuntimes.get(workspaceLeaseKey(row.lease))?.transport;
+        const claim = transport?.restore;
+        if (!claim) throw new Error("Original restoration unavailable");
+        return {
+          evidence: claim.evidence,
+          dispatch: async (phase, index) => {
+            if (this.workspaceRuntimes.get(workspaceLeaseKey(row.lease))?.transport !== transport)
+              throw new Error("Original restoration changed");
+            const result = await dispatch({ action: "restore", phase, index, patch: claim.patch }, { borrowedLease: true });
+            if (result.exitCode !== 0) throw new Error("Original restoration failed");
+          },
+        };
+      },
     };
   }
 
@@ -1187,11 +1217,16 @@ export class AgentRuntime extends DurableObject<Env> {
         input.params.startPoint === repo.authorizedCommitId;
       const operation = input.action;
       if (operation !== "git.execute" && operation !== "filesystem.execute") return null;
+      const restore = operation === "git.execute" && action === "git_restore_progress" &&
+        owner.setup === "complete" && owner.restoreSequence === undefined && !input.retryable &&
+        (input.timeout ?? 30_000) <= 90_000
+        ? await verifyOriginalRestore(input.params, owner.reservationId, owner.restoration) : null;
+      if (restore && !sameWorkspaceScope(restore.workspaceScope, row.workspaceScope)) return null;
       const allowed = operation === "filesystem.execute"
         ? borrowedFilesystemRead(input.params, owner.scope.version === 2 && owner.setup === "complete")
         : typeof action === "string" && (
           ["git_status", "git_diff", "git_worktree_snapshot", "git_snapshot_diff", "git_snapshot_export",
-            "git_patch_capture"].includes(action) || clone || branch);
+            "git_patch_capture"].includes(action) || clone || branch || !!restore);
       if (!allowed) return null;
       const runtime = await this.ensureWorkspaceRuntime(lease, false);
       if (!this.matchesLease(runtime.lease, lease) || lease.expiresAt <= Date.now())
@@ -1206,11 +1241,14 @@ export class AgentRuntime extends DurableObject<Env> {
       };
       await this.#storeFinish(finish, {
         [key]: { ...row, originalCheckout: { ...owner, activeTask: taskId, sequence, publishing: "starting",
+          // Spend the destination in the same transaction as the task and
+          // signed start obligation. Failure, Stop and eviction never refund it.
+          ...(restore ? { restoration: undefined, restoreSequence: sequence } : {}),
           setup: clone ? "cloning" : branch ? "branching" : owner.setup } },
         [spent]: true,
       });
       this.originalProducers.add(key);
-      return { key, entry: runtime, sequence, box, generation: owner.reservationId, finish };
+      return { key, entry: runtime, sequence, box, generation: owner.reservationId, finish, restore };
     });
   }
 
@@ -1262,7 +1300,8 @@ export class AgentRuntime extends DurableObject<Env> {
     if (!sessionId.startsWith("sess_oc_")) return null;
     const admission = await this.#reserveOriginal(sessionId, input);
     if (!admission) return null;
-    const { key, entry, sequence, box, generation, finish } = admission;
+    const { key, entry, sequence, box, generation, finish, restore } = admission;
+    if (restore) input = { ...input, params: { action: "git_restore_progress", runId: finish.runId } };
     const { taskId, lease } = input;
     const pending = ORIGINAL_FINISH_PREFIX + sessionId;
     let publication: Promise<void> | undefined;
@@ -1278,7 +1317,7 @@ export class AgentRuntime extends DurableObject<Env> {
       let success = false;
       const delivery = entry.composed.executionPort.executeTask(lease.leaseId, input, {
         retainOriginal: (quiescence, signal) => {
-          const transport = { taskId, sequence, signal, pending: [] as Promise<unknown>[], commands: 0 };
+          const transport = { taskId, sequence, signal, restore, pending: [] as Promise<unknown>[], commands: 0 };
           entry.transport = transport;
           settlement = quiescence.then(async () => {
             entry.transport = undefined;

@@ -262,7 +262,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   async execOriginal(leaseId: string, generation: string, taskId: string, sequence: number,
-    command: number, input: string[] | OriginalSearch | RestoreCommand, options: ToolboxCommandExecutionOptions = {}) {
+    command: number, input: string[] | OriginalSearch | RestoreCommand, options: ToolboxCommandExecutionOptions = {},
+    confirmRestore?: () => Promise<void>) {
     const operation = this.originalOperation(leaseId, generation, taskId, sequence);
     if (!options.borrowedLease || command !== operation.commands + 1)
       throw new Error("Original command unavailable");
@@ -279,11 +280,18 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     };
     if (Array.isArray(input)) return this.executeRunning(input, options, onExit);
 
-    // The installed helper opens the pinned root and each directory with
-    // O_NOFOLLOW, checks .git, then searches from that fd with bounded output.
     const owner = this.original;
     if (!owner || !bound) throw new Error("Original command unavailable");
     if (bound.action === "restore") {
+      // Stop or actor loss during the durable command write must fence the
+      // patch. Only the live producer can confirm this specific dispatch.
+      try {
+        if (!confirmRestore) throw new Error("Missing restoration owner");
+        await confirmRestore();
+      } catch {
+        await onExit();
+        throw new Error("Original restoration revoked");
+      }
       const mode = bound.phase === "preview" ? "--cached" : "--index";
       const result = await this.executeRunning(
         ["git", "-c", "core.fsmonitor=false", "apply", mode, "--whitespace=nowarn", "-"],
@@ -293,6 +301,8 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       // Git diagnostics can quote patch content.
       return { exitCode: result.exitCode, stdout: "", stderr: "" };
     }
+    // The installed helper opens the pinned root and each directory with
+    // O_NOFOLLOW, checks .git, then searches from that fd with bounded output.
     const search = bound;
     const request = {
       action: "search", path: search.path, maxResults: search.maxResults,

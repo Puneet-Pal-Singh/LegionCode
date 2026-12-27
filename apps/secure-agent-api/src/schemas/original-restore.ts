@@ -34,7 +34,7 @@ export const OriginalRestoreSchema = z.object({
 
 export type OriginalRestore = z.infer<typeof OriginalRestoreSchema>;
 
-const patch = z.string().min(1).max(5_000_000).refine(value =>
+export const RestorePatchSchema = z.string().min(1).max(5_000_000).refine(value =>
   value.startsWith("diff --git ") && !/[\uD800-\uDFFF]/u.test(value) &&
   new TextEncoder().encode(value).byteLength <= 5_000_000);
 
@@ -42,7 +42,7 @@ export const RestoreCommandSchema = z.object({
   action: z.literal("restore"),
   phase: z.enum(["preview", "apply"]),
   index: z.string().uuid(),
-  patch,
+  patch: RestorePatchSchema,
 }).strict();
 export type RestoreCommand = z.infer<typeof RestoreCommandSchema>;
 

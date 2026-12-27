@@ -1,4 +1,4 @@
-import { OriginalRestoreSchema } from "./original-restore";
+import { OriginalRestoreSchema, RestorePatchSchema, type OriginalRestore } from "./original-restore";
 import { NativeSandboxPhysicalBindingSchema } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitAuthorizationSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
   NativeCheckoutSnapshotOperationSchema, NativeRetainedArtifactReadAuthorizationSchema } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -102,6 +102,30 @@ export const OriginalCheckoutScopeSchema = z.object({
   }).strict(),
 }).strict();
 export type OriginalCheckoutScope = z.infer<typeof OriginalCheckoutScopeSchema>;
+
+const restoreParams = z.object({
+  action: z.literal("git_restore_progress"),
+  runId: z.string().min(1).max(128),
+  workspaceScope: WorkspaceScopeSchema,
+  reservationId: z.string().uuid(),
+  restoration: OriginalRestoreSchema,
+  patch: RestorePatchSchema,
+}).strict();
+
+export async function verifyOriginalRestore(params: unknown, reservationId: string, issued?: OriginalRestore) {
+  if (!issued) return null;
+  const parsed = restoreParams.safeParse(params);
+  if (!parsed.success || parsed.data.reservationId !== reservationId) return null;
+  const { restoration, patch, workspaceScope } = parsed.data;
+  // Compare schema-ordered values, independent of storage or JSON key order.
+  if (JSON.stringify(restoration) !== JSON.stringify(OriginalRestoreSchema.parse(issued))) return null;
+  const bytes = new TextEncoder().encode(patch);
+  if (bytes.length !== restoration.snapshot.byteLength) return null;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  if (Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") !== restoration.snapshot.patchSha256)
+    return null;
+  return { evidence: restoration, patch, workspaceScope };
+}
 
 const originalReference = OriginalCheckoutScopeSchema.extend({
   sessionId: z.string().regex(/^sess_oc_[0-9]+_[a-f0-9]{16}$/),
