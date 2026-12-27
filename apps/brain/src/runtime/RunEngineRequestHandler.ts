@@ -1,3 +1,4 @@
+import { acknowledgeCommitReview, CommitReviewSchema } from "@repo/shared-types";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
 import { UserInputResponses } from "@legioncode/app-server/server";
@@ -955,6 +956,22 @@ export class RunEngineRequestHandler {
       ? userIdFromExternalId(identity.ownerUserId) : null;
     if (payload.decidedBy != null && payload.decidedBy !== decidedBy) {
       return runEngineErrorResponse(request, this.env, "Approval owner changed.", 409);
+    }
+    const requested = lifecycleApproval.requested;
+    const metadata = requested?.payload.metadata;
+    const gitRequest = metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+      "toolName" in metadata && metadata.toolName === "git_commit";
+    if (payload.decision === "approved" && (gitRequest || payload.reason?.startsWith("git_commit:"))) {
+      const review = CommitReviewSchema.safeParse(gitRequest && "commitReview" in metadata ? metadata.commitReview : null);
+      const admission = await withTurnAdmissionRepository(this.env, repo => repo.getByTurnId(payload.turnId));
+      if (!identity || !decidedBy || identity.ownerUserId !== request.headers.get("x-legioncode-approval-owner") ||
+          !sameRuntimeAdmission(identity, admission) || admission.executionState !== "running" ||
+          identity.pendingInterruptReason || grantScope || !review.success ||
+          review.data.approvalId !== payload.approvalId || review.data.expiresAt <= Date.now() ||
+          review.data.workspaceId !== workspaceIdFromExternalId(identity.workspaceId) ||
+          requested?.threadId !== identity.threadId || requested.runAttemptId !== identity.runAttemptId ||
+          payload.reason !== await acknowledgeCommitReview(review.data))
+        return runEngineErrorResponse(request, this.env, "A current owner review is required.", 409);
     }
     if (grantScope) {
       if (

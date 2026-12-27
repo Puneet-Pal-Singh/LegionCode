@@ -1,3 +1,4 @@
+import { reviewedGitClient } from "../services/git/ReviewedGitClient";
 import { prepareCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
@@ -315,6 +316,8 @@ async function prepareOwnedRuntimeResources(
       drainProviderRequests: dependencies.drainProviderRequests,
       runEngineDeps: {
         ...dependencies.runEngineDeps,
+        reviewedGit: native ? undefined : reviewedGitClient(env, userId, sessionId, claimedCheckout,
+          () => orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId), attemptSignal),
         workspaceBootstrapper: !native ? prepared?.bootstrapper ?? dependencies.runEngineDeps.workspaceBootstrapper : {
           async bootstrap({ runId: requestedRunId, repositoryContext }) {
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||

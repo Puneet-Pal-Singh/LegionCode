@@ -183,7 +183,7 @@ async function submitApproval(
       method: "POST",
       path: `/lifecycle-approval?${query.toString()}`,
       body: JSON.stringify(approvalPayload),
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-legioncode-approval-owner": userId },
       signal: request.signal,
     });
     return await readRuntimeResponse(response, LifecycleEventSchema);
