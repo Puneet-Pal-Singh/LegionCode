@@ -12,6 +12,8 @@ import { SessionNativeArtifactCommitRequestSchema, SessionNativeBootstrapRequest
 
 import {
   SessionCreateRequestSchema,
+  OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema, OriginalCheckoutIssuedSchema,
+  type OriginalCheckoutScope,
   SessionResumeRequestSchema,
   SessionBorrowRequestSchema,
   ExecuteTaskRequestSchema,
@@ -24,13 +26,14 @@ import {
   type ExecuteTaskResponse,
   type SessionBorrowRequest,
 } from "../schemas/http-api";
-import type {
-  SandboxExecutionPort,
-  TaskExecutionInput,
-  TaskExecutionResult,
+import {
+  unconfirmedOriginalOperation,
+  type SandboxExecutionPort,
+  type TaskExecutionInput,
 } from "../ports/SandboxExecutionPort";
-import type { RuntimeEventPublisher } from "../services/runtime-events/InternalRuntimeEventClient";
-import type { JsonValue } from "@repo/shared-types";
+import type { AgentRuntime } from "../core/AgentRuntime";
+import { buildTaskEventIdempotencyKey, publishTaskEvent, type RuntimeEventPublisher } from "../services/runtime-events/InternalRuntimeEventClient";
+import { RuntimeEventIdempotencyKeySchema } from "@repo/shared-types";
 import {
   snapshotExecutionDomain,
   sameExecutionDomain,
@@ -43,6 +46,7 @@ import {
 } from "../core/ExecutionSessionDomain";
 import {
   createSandboxLease,
+  sameSandboxExecutionLease,
   type SandboxExecutionLease,
 } from "../ports/SandboxExecutionLease";
 import {
@@ -51,11 +55,15 @@ import {
 } from "../core/security/LogSanitizer";
 
 type RuntimeStub = Record<string, unknown>;
+type OriginalRuntime = Pick<AgentRuntime, "issueOriginalCheckout" | "originalCheckout" | "executeOriginalTask">;
 
 const SESSION_TTL_MS = 3600000;
 const EXECUTION_NOT_IMPLEMENTED_CODE = "EXECUTION_NOT_IMPLEMENTED";
 
 interface SessionRecord {
+  originalCheckout?: { scope: OriginalCheckoutScope; state: "issued" | "starting" | "ready";
+    reservationId?: string; activeTask?: string; objectId: string; sequence: number;
+    setup: "fresh" | "cloning" | "cloned" | "branching" | "complete" | "failed" };
   executionDomain?: ServerExecutionDomainBinding;
   nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
   nativeSandboxBinding?: NativeSandboxPhysicalBinding;
@@ -181,18 +189,8 @@ function getRuntimeSessionStore(
     return null;
   }
 
-  return {
-    storeExecutionSession:
-      storeExecutionSession as RuntimeSessionStore["storeExecutionSession"],
-    getExecutionSession:
-      getExecutionSession as RuntimeSessionStore["getExecutionSession"],
-    appendExecutionLog:
-      appendExecutionLog as RuntimeSessionStore["appendExecutionLog"],
-    getExecutionLogs:
-      getExecutionLogs as RuntimeSessionStore["getExecutionLogs"],
-    deleteExecutionSession:
-      deleteExecutionSession as RuntimeSessionStore["deleteExecutionSession"],
-  };
+  // Preserve the receiver. RPC stubs treat function helpers as remote names.
+  return runtime as RuntimeStub & RuntimeSessionStore;
 }
 
 async function storeSession(
@@ -286,12 +284,13 @@ export async function authorizeSessionRequest(
   request: Request,
   runtime: RuntimeStub,
   sessionId: string,
+  allowOriginal = false,
 ): Promise<
   { ok: true; session: SessionRecord } | { ok: false; response: Response }
 > {
   const sessionStore = getRuntimeSessionStore(runtime);
   const session = await sessionStore?.getExecutionSession(sessionId);
-  if (!session || session.expiresAt <= Date.now()) {
+  if (!session || session.expiresAt <= Date.now() || (session.originalCheckout && !allowOriginal)) {
     return {
       ok: false,
       response: errorResponse(
@@ -360,37 +359,17 @@ function getRuntimeExecutionPort(
       Partial<Pick<SandboxExecutionPort, "cancelTask" | "getNativeCommandClosure">>;
   }
 
-  const execute = candidate.executeTask;
-  if (typeof execute !== "function") {
-    return null;
-  }
-  const executeTask = requireOriginalNative ? execute.bind(runtime) : execute;
-
+  const direct = runtime as RuntimeStub & Pick<AgentRuntime, "executeTask" | "cancelTask" | "getNativeCommandClosure">;
+  if (typeof direct.executeTask !== "function") return null;
   return {
-    getNativeCommandClosure: async (sessionId, lease, taskId) => {
-      const method = candidate.getNativeCommandClosure;
-      if (typeof method !== "function") return undefined;
-      return await (method as NonNullable<SandboxExecutionPort["getNativeCommandClosure"]>)(sessionId, lease, taskId);
-    },
-    executeTask: (sessionId: string, input: TaskExecutionInput) =>
-      (
-        executeTask as (
-          sessionIdArg: string,
-          inputArg: TaskExecutionInput,
-        ) => Promise<TaskExecutionResult>
-      )(sessionId, input),
-    cancelTask: async (leaseId: string, taskId: string) => {
-      const cancelTask = candidate.cancelTask;
-      if (typeof cancelTask !== "function") {
-        return false;
-      }
-      return await (
-        cancelTask as (
-          leaseIdArg: string,
-          taskIdArg: string,
-        ) => Promise<boolean>
-      )(leaseId, taskId);
-    },
+    executeTask: (sessionId, input) => direct.executeTask(sessionId, input),
+    ...(typeof direct.cancelTask === "function" ? {
+      cancelTask: (leaseId: string, taskId: string) => direct.cancelTask(leaseId, taskId),
+    } : {}),
+    ...(typeof direct.getNativeCommandClosure === "function" ? {
+      getNativeCommandClosure: (sessionId: string, lease: SandboxExecutionLease, taskId: string) =>
+        direct.getNativeCommandClosure(sessionId, lease, taskId),
+    } : {}),
   };
 }
 
@@ -542,6 +521,48 @@ function getExecutionLogSource(
   return undefined;
 }
 
+export async function handleOriginalCheckout(request: Request, runtime: RuntimeStub): Promise<Response> {
+  const parsed = OriginalCheckoutRequestSchema.safeParse(await request.json().catch(() => null));
+  const sessions = new URL(request.url).searchParams.getAll("session");
+  if (!parsed.success || sessions.length !== 1 || sessions[0] !== parsed.data.brainSessionId)
+    return errorResponse("Invalid original checkout request", "INVALID_REQUEST", 400);
+  const input = parsed.data;
+  const headers = { "Cache-Control": "private, no-store" };
+  try {
+    const store = getRuntimeSessionStore(runtime);
+    if (!store || typeof runtime.originalCheckout !== "function") throw new Error();
+    if (input.action === "issue") {
+      const { action: _action, ...scope } = input;
+      const sessionId = generateSessionId().replace("sess_", "sess_oc_");
+      const token = generateToken();
+      const createdAt = Date.now();
+      const workspaceScope = { ...scope.workspaceScope, root: "/home/sandbox/checkouts/" + scope.checkoutId };
+      const lease = await createSandboxLease({ workspaceScope, owner: sessionId,
+        correlationId: "secure-api:" + sessionId, now: createdAt });
+      lease.sandboxId = "oc-" + lease.sandboxId.slice(3);
+      const expiresAt = lease.expiresAt;
+      if (typeof runtime.issueOriginalCheckout !== "function") throw new Error();
+      await (runtime as RuntimeStub & OriginalRuntime).issueOriginalCheckout(sessionId, {
+        runId: workspaceScope.runId, taskId: "brain-session-" + scope.brainSessionId, repoPath: ".",
+        workspaceScope, token, lease, createdAt, expiresAt,
+      }, scope);
+      const stored = await store.getExecutionSession(sessionId);
+      if (stored?.originalCheckout?.state !== "issued" || stored.lease.leaseId !== lease.leaseId ||
+          stored.token !== token || stored.lease.sandboxId !== lease.sandboxId) throw new Error();
+      return jsonResponse(OriginalCheckoutIssuedSchema.parse({
+        state: "issued", original: scope, sessionId, token, lease, expiresAt,
+      }), 201, headers);
+    }
+    const auth = await authorizeSessionRequest(request, runtime, input.sessionId, true);
+    if (!auth.ok) return auth.response;
+    if (!auth.session.originalCheckout) throw new Error();
+    const result = await (runtime as RuntimeStub & OriginalRuntime).originalCheckout(input, auth.session.token);
+    return jsonResponse(OriginalCheckoutReadySchema.parse(result), 200, headers);
+  } catch {
+    return errorResponse("Original checkout unavailable", "ORIGINAL_CHECKOUT_UNAVAILABLE", 409);
+  }
+}
+
 export async function handleCreateSession(
   request: Request,
   runtime: RuntimeStub,
@@ -649,6 +670,39 @@ export async function handleBorrowSession(
         "SESSION_BORROW_UNAVAILABLE",
         503,
       );
+    }
+    if (sessionId.startsWith("sess_oc_") !== !!session.originalCheckout)
+      throw new Error("Original checkout binding unavailable");
+    if (session.originalCheckout) {
+      const owner = session.originalCheckout;
+      const sessions = new URL(request.url).searchParams.getAll("session");
+      // Only the runtime can distinguish a live producer from a sealed task
+      // whose final session write was interrupted. Inspect before rejecting it.
+      if (owner.state !== "ready" || !owner.objectId ||
+          !Number.isSafeInteger(owner.sequence) || session.lease.owner !== sessionId ||
+          sessions.length !== 1 || sessions[0] !== owner.scope.brainSessionId ||
+          validation.data.requireNativeBootstrap || validation.data.nativeSandboxBinding ||
+          typeof runtime.originalCheckout !== "function") throw new Error("Original checkout unavailable");
+      const reference = { ...owner.scope, sessionId, ...validation.data.lease };
+      const proof = OriginalCheckoutReadySchema.parse(await (runtime as RuntimeStub & OriginalRuntime).originalCheckout({
+        ...reference, action: "inspect",
+      }, session.token));
+
+      // Inspection can outlive the bearer or race another admission. Do not
+      // yield between the final authoritative read and forming the response.
+      const current = await sessionStore.getExecutionSession(sessionId);
+      const fresh = current?.originalCheckout;
+      if (!isExactBorrowableSession(current, validation.data) || hasExecutionDomain(current) ||
+          current.token !== session.token || current.expiresAt !== session.expiresAt ||
+          !sameSandboxExecutionLease(current.lease, session.lease) ||
+          !fresh || fresh.state !== "ready" || fresh.activeTask || fresh.sequence !== owner.sequence ||
+          fresh.objectId !== owner.objectId || fresh.reservationId !== owner.reservationId ||
+          JSON.stringify(fresh.scope) !== JSON.stringify(owner.scope) ||
+          JSON.stringify(proof) !== JSON.stringify(OriginalCheckoutReadySchema.parse({
+            ...reference, state: fresh.state, setup: fresh.setup, reservationId: fresh.reservationId,
+          }))) throw new Error("Original checkout changed");
+      return jsonResponse({ sessionId, token: current.token, expiresAt: current.expiresAt,
+        lease: current.lease }, 200, { "Cache-Control": "private, no-store" });
     }
     let nativeCheckoutReady: unknown, nativeGitIdentity: unknown;
     if (validation.data.observeNativeGitIdentity) {
@@ -966,6 +1020,8 @@ export async function handleResumeSession(
         409,
       );
     }
+    if (sessionId.startsWith("sess_oc_"))
+      return errorResponse("Original checkout requires borrowing", "SESSION_BORROW_REQUIRED", 409);
     const rawSession =
       await getRuntimeSessionStore(runtime)?.getExecutionSession(sessionId);
     if (
@@ -1167,7 +1223,7 @@ export async function handleExecuteTask(
         400,
       );
     }
-    const auth = await authorizeSessionRequest(request, runtime, sessionId);
+    const auth = await authorizeSessionRequest(request, runtime, sessionId, true);
     if (!auth.ok) {
       console.warn(
         `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${validation.data.taskId} action=${validation.data.action} status=unauthorized elapsedMs=${Date.now() - startedAt}`,
@@ -1175,6 +1231,16 @@ export async function handleExecuteTask(
       return auth.response;
     }
     const borrowedLease = validation.data.borrowedLease;
+    const original = auth.session.originalCheckout;
+    if (sessionId.startsWith("sess_oc_") !== !!original)
+      return errorResponse("Original binding unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
+    if (original) {
+      const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
+      if (denied) return denied;
+      if (!borrowedLease || original.state !== "ready" ||
+          original.scope.brainSessionId !== new URL(request.url).searchParams.get("session"))
+        return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
+    }
     if (
       borrowedLease &&
       (auth.session.expiresAt <= Date.now() ||
@@ -1221,37 +1287,55 @@ export async function handleExecuteTask(
         );
       }
     }
-    const executionPort = getRuntimeExecutionPort(runtime, marked);
-    if (!executionPort) {
-      await recordLog(
-        runtime,
-        sessionId,
-        "warn",
-        "Execution endpoint called but runtime task execution is not implemented",
-        "stderr",
-        validation.data.taskId,
-      );
-      return errorResponse(
-        "Runtime execution is not implemented on this deployment",
-        EXECUTION_NOT_IMPLEMENTED_CODE,
-        501,
-      );
+    // Both signed keys must fit before a plugin can have side effects.
+    if (original || runtimeEventPublisher) {
+      for (const eventType of ["runtime.task.started", "runtime.task.finished"] as const) {
+        const key = buildTaskEventIdempotencyKey({ eventType, session: auth.session, sessionId, request: validation.data });
+        if (!RuntimeEventIdempotencyKeySchema.safeParse(key).success)
+          return errorResponse("Invalid task event identity", "INVALID_REQUEST", 400);
+      }
     }
-
-    await publishTaskEvent(runtimeEventPublisher, {
+    const input = { ...toTaskExecutionInput(validation.data), lease: auth.session.lease };
+    const publishStart = () => publishTaskEvent(runtimeEventPublisher, {
       eventType: "runtime.task.started",
       session: auth.session,
       sessionId,
       request: validation.data,
     });
 
-    const runtimeResult = await executionPort.executeTask(
-      sessionId,
-      {
-        ...toTaskExecutionInput(validation.data),
-        lease: auth.session.lease,
-      },
-      {
+    let runtimeResult: unknown;
+    if (original) {
+      const direct = runtime as RuntimeStub & OriginalRuntime;
+      if (typeof direct.executeOriginalTask !== "function" || !runtimeEventPublisher)
+        return errorResponse("Original admission unavailable", "ORIGINAL_OWNER_REQUIRED", 503);
+      try {
+        runtimeResult = await direct.executeOriginalTask(sessionId, input);
+      } catch {
+        // The actor may be gone. Do not call it again to log or infer an outcome.
+        const unavailable = unconfirmedOriginalOperation(input);
+        return jsonResponse(unavailable, getExecutionHttpStatus(unavailable));
+      }
+      if (runtimeResult === null)
+        return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
+    } else {
+      const executionPort = getRuntimeExecutionPort(runtime, marked);
+      if (!executionPort) {
+        await recordLog(
+          runtime,
+          sessionId,
+          "warn",
+          "Execution endpoint called but runtime task execution is not implemented",
+          "stderr",
+          validation.data.taskId,
+        );
+        return errorResponse(
+          "Runtime execution is not implemented on this deployment",
+          EXECUTION_NOT_IMPLEMENTED_CODE,
+          501,
+        );
+      }
+      await publishStart();
+      runtimeResult = await executionPort.executeTask(sessionId, input, {
         onLog: async (entry) => {
           await recordLog(
             runtime,
@@ -1262,10 +1346,11 @@ export async function handleExecuteTask(
             validation.data.taskId,
           );
         },
-      },
-    );
+      });
+    }
     const executionResult = parseExecutionResponse(runtimeResult);
-    if (!executionResult) {
+    if (!executionResult || (original && (executionResult.taskId !== input.taskId ||
+        executionResult.leaseId !== input.lease.leaseId || executionResult.correlationId !== input.lease.correlationId))) {
       console.error(
         `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${validation.data.taskId} action=${validation.data.action} status=invalid-runtime-response elapsedMs=${Date.now() - startedAt}`,
       );
@@ -1276,7 +1361,7 @@ export async function handleExecuteTask(
       );
     }
 
-    await publishTaskEvent(runtimeEventPublisher, {
+    if (!original) await publishTaskEvent(runtimeEventPublisher, {
       eventType: "runtime.task.finished",
       session: auth.session,
       sessionId,
@@ -1314,67 +1399,6 @@ export async function handleExecuteTask(
   }
 }
 
-interface RuntimeTaskEventInput {
-  eventType: "runtime.task.started" | "runtime.task.finished";
-  session: SessionRecord;
-  sessionId: string;
-  request: ExecuteTaskRequest;
-  result?: ExecuteTaskResponse;
-}
-
-async function publishTaskEvent(
-  publisher: RuntimeEventPublisher | undefined,
-  input: RuntimeTaskEventInput,
-): Promise<void> {
-  if (!publisher) {
-    return;
-  }
-
-  await publisher.publish({
-    source: "secure-agent-api",
-    eventType: input.eventType,
-    idempotencyKey: buildTaskEventIdempotencyKey(input),
-    payloadSchemaVersion: 1,
-    payload: buildTaskEventPayload(input),
-  });
-}
-
-function buildTaskEventIdempotencyKey(input: RuntimeTaskEventInput): string {
-  return [
-    input.session.runId,
-    input.sessionId,
-    input.request.taskId,
-    input.eventType,
-  ].join(":");
-}
-
-function buildTaskEventPayload(input: RuntimeTaskEventInput): JsonValue {
-  const payload: Record<string, JsonValue> = {
-    runId: input.session.runId,
-    sessionId: input.sessionId,
-    taskId: input.request.taskId,
-    action: input.request.action,
-    status: input.result?.status ?? "started",
-    retryable: input.request.retryable ?? false,
-  };
-
-  if (input.result?.metrics) {
-    payload.metrics = {
-      duration: input.result.metrics.duration,
-      memoryUsed: input.result.metrics.memoryUsed ?? null,
-    };
-  }
-
-  if (input.result?.error) {
-    payload.error = {
-      code: input.result.error.code,
-      message: input.result.error.message,
-    };
-  }
-
-  return payload;
-}
-
 export async function handleDeleteSession(
   request: Request,
   runtime: RuntimeStub,
@@ -1389,7 +1413,7 @@ export async function handleDeleteSession(
       return errorResponse("Invalid session ID", "INVALID_REQUEST", 400);
     }
 
-    const auth = await authorizeSessionRequest(request, runtime, sessionId);
+    const auth = await authorizeSessionRequest(request, runtime, sessionId, true);
     if (!auth.ok) {
       return auth.response;
     }
@@ -1437,12 +1461,12 @@ export async function handleCancelTask(
   }
 
   const { sessionId, taskId } = validation.data;
-  const auth = await authorizeSessionRequest(request, runtime, sessionId);
+  const auth = await authorizeSessionRequest(request, runtime, sessionId, true);
   if (!auth.ok) {
     return auth.response;
   }
 
-  const executionPort = getRuntimeExecutionPort(runtime);
+  const executionPort = getRuntimeExecutionPort(runtime, !!auth.session.originalCheckout);
   if (!executionPort?.cancelTask) {
     return errorResponse(
       "Runtime task cancellation is not implemented on this deployment",

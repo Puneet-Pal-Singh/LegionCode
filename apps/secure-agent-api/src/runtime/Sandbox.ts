@@ -15,6 +15,21 @@ interface Reservation {
   idleMs: number;
 }
 
+interface OriginalOperation {
+  taskId: string;
+  sequence: number;
+  commands: number;
+  outcome?: "success" | "failure";
+}
+
+interface OriginalCheckout {
+  leaseId: string;
+  root: string;
+  expiresAt: number;
+  phase: "issued" | "starting" | "ready" | "quarantined" | "closed";
+  generation?: string;
+}
+
 export class Sandbox extends DurableObject<Env> implements SandboxPort {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -33,8 +48,13 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return this.ctx.container;
   }
 
-  // An alarm scheduled by SDK 0.x may still be delivered after the cutover.
-  async alarm(): Promise<void> {}
+  // Independent physical backstop if the session owner loses cleanup delivery.
+  async alarm(): Promise<void> {
+    const owner = this.original;
+    if (!owner) return;
+    if (owner.expiresAt > Date.now()) return this.ctx.storage.setAlarm(owner.expiresAt);
+    await this.terminateOriginal(owner.leaseId, owner.generation);
+  }
 
   private get reservation(): Reservation | undefined {
     return this.ctx.storage.kv.get<Reservation>("sandbox:reservation");
@@ -42,6 +62,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
 
   private get readyContainer(): Container {
     const container = this.container;
+    if (this.originalOnly) {
+      const owner = this.original;
+      if (owner?.phase !== "ready" || owner.expiresAt <= Date.now() ||
+          !owner.generation || owner.generation !== this.reservation?.generation)
+        throw new Error("Original checkout unavailable");
+    }
     if (!container.running || !this.reservation)
       throw new Error("Container is not running.");
     return container;
@@ -94,9 +120,68 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     this.ctx.storage.kv.put("network:ports", policy.ports);
   }
 
+  // A separate name space makes even a never-started checkout ineligible for
+  // ordinary provisioning. Keep its single-use record after capacity release.
+  private get originalOnly() {
+    return this.ctx.id.name?.startsWith("oc-") || !!this.original;
+  }
+
+  private get original() {
+    return this.ctx.storage.kv.get<OriginalCheckout>("checkout:original");
+  }
+
+  async issueOriginal(sandboxId: string, leaseId: string, checkoutId: string, expiresAt: number) {
+    await this.withLifecycleLock(async () => {
+      if (!/^oc-[a-f0-9]{60}$/.test(sandboxId) ||
+          this.env.Sandbox.idFromName(sandboxId).toString() !== this.ctx.id.toString() ||
+          !/^checkout_[a-zA-Z0-9_-]{1,128}$/.test(checkoutId) || !leaseId ||
+          !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now() ||
+          this.original || this.reservation || this.container.running)
+        throw new Error("Original issuance unavailable");
+      this.ctx.storage.kv.put("checkout:original", {
+        leaseId, expiresAt, root: "/home/sandbox/checkouts/" + checkoutId, phase: "issued",
+      } satisfies OriginalCheckout);
+      await this.ctx.storage.setAlarm(expiresAt);
+      await this.ctx.storage.sync();
+    });
+  }
+
+  async startOriginal(leaseId: string) {
+    await this.withLifecycleLock(async () => {
+      const owner = this.original;
+      if (owner?.phase !== "issued" || owner.leaseId !== leaseId || owner.expiresAt <= Date.now() ||
+          this.container.running || this.reservation) throw new Error("Original start unavailable");
+      this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "starting" });
+      await this.ctx.storage.sync();
+      const generation = await this.startContainer("lite", undefined, owner.expiresAt);
+      if (!generation || owner.expiresAt <= Date.now()) throw new Error("Original start unavailable");
+      const process = await this.container.exec(["/bin/mkdir", "-p", "--", owner.root]);
+      if ((await process.output()).exitCode !== 0 || !this.container.running ||
+          owner.expiresAt <= Date.now()) throw new Error("Original workspace unavailable");
+      this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "ready", generation });
+      await this.ctx.storage.sync();
+    });
+    return this.observeOriginal(leaseId);
+  }
+
+  observeOriginal(leaseId: string) {
+    const owner = this.original;
+    if (!owner || owner.leaseId !== leaseId || !owner.generation || !this.readyContainer.running ||
+        this.ctx.storage.kv.get("checkout:executing"))
+      throw new Error("Original checkout unavailable");
+    return { leaseId, generation: owner.generation, root: owner.root };
+  }
+
   protected async ensureRunning(instance: "basic" | "lite" = "lite", unrestricted?: boolean): Promise<void> {
+    if (this.originalOnly) throw new Error("Original checkout requires explicit start");
     if (this.container.running && unrestricted === undefined) return;
     await this.withLifecycleLock(async () => {
+      if (this.originalOnly) throw new Error("Original checkout requires explicit start");
+      await this.startContainer(instance, unrestricted);
+    });
+  }
+
+  private async startContainer(instance: "basic" | "lite", unrestricted?: boolean, deadline?: number) {
       const container = this.container;
       if (container.running) {
         if (unrestricted !== undefined) throw new Error("A new container is required for network isolation");
@@ -121,6 +206,10 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           props: { policy: { unrestricted: false, packages: false, domains: ["github.com"], secrets: [] }, values: [] },
         });
         if (bootstrap) await container.interceptOutboundHttps("*", bootstrap);
+        if (deadline !== undefined) {
+          await this.ctx.storage.sync();
+          if (deadline <= Date.now()) throw new Error("Original checkout expired");
+        }
         container.start({ image, instance, enableInternet: unrestricted ?? true });
         if (bootstrap) {
           // DirectoryBackup needs its own hostname before the HTTP catch-all.
@@ -133,12 +222,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           this.ctx.storage.kv.put("network:mode", unrestricted ? "open" : "restricted");
         }
         await container.setInactivityTimeout(idleMs);
+        return generation;
       } catch (error) {
         if (container.running) await container.destroy();
         await this.release();
         throw error;
       }
-    });
   }
 
   async exec(argv: string[], options?: ToolboxCommandExecutionOptions) {
@@ -153,6 +242,80 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     argv: string[],
     options: ToolboxCommandExecutionOptions = {},
   ) {
+    if (this.originalOnly) throw new Error("Original lease required");
+    return this.executeRunning(argv, options);
+  }
+
+  private originalOperation(leaseId: string, generation: string, taskId: string, sequence: number) {
+    if (this.observeOriginal(leaseId).generation !== generation || !taskId || !Number.isSafeInteger(sequence))
+      throw new Error("Original operation unavailable");
+    const previous = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
+    if (previous && !previous.outcome) {
+      if (previous.sequence !== sequence || previous.taskId !== taskId)
+        throw new Error("Original operation pending");
+      return previous;
+    }
+    if (sequence !== (previous?.sequence ?? 0) + 1) throw new Error("Stale original operation");
+    return { taskId, sequence, commands: 0 };
+  }
+
+  async execOriginal(leaseId: string, generation: string, taskId: string, sequence: number,
+    command: number, argv: string[], options: ToolboxCommandExecutionOptions = {}) {
+    const operation = this.originalOperation(leaseId, generation, taskId, sequence);
+    if (!options.borrowedLease || command !== operation.commands + 1)
+      throw new Error("Original command unavailable");
+    const { storage } = this.ctx;
+    storage.kv.put("checkout:executing", { taskId, sequence, command });
+    await storage.sync();
+    return this.executeRunning(argv, options, async () => {
+      // Process output proves exit even if delivery subsequently times out.
+      storage.kv.put("checkout:operation", { ...operation, commands: command });
+      storage.kv.delete("checkout:executing");
+      await storage.sync();
+    });
+  }
+
+  // Only the plugin owner can attest quiescence. An individual exit, including
+  // the last observed exit before eviction, never seals a multi-command task.
+  async settleOriginal(leaseId: string, generation: string, taskId: string, sequence: number,
+    commands: number, success: boolean) {
+    // A lost acknowledgement can repeat only the exact no-dispatch seal.
+    if (!success && commands === 0 && this.observeOriginal(leaseId).generation === generation) {
+      const previous = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
+      if (previous?.sequence === sequence && previous.taskId === taskId &&
+          previous.commands === 0 && previous.outcome === "failure") return;
+    }
+    const operation = this.originalOperation(leaseId, generation, taskId, sequence);
+    if (operation.commands !== commands || (success && !commands))
+      throw new Error("Original command exits unconfirmed");
+    this.ctx.storage.kv.put("checkout:operation", { ...operation,
+      outcome: success ? "success" : "failure" } satisfies OriginalOperation);
+    await this.ctx.storage.sync();
+  }
+
+  // Called only after the runtime has lost its producer or observed quiescence.
+  // Fence delayed commands before reporting an incomplete operation.
+  async reconcileOriginal(leaseId: string, generation: string, taskId: string, sequence: number) {
+    const owner = this.original;
+    const { storage } = this.ctx;
+    if (!owner || owner.leaseId !== leaseId || owner.phase !== "ready" ||
+        owner.generation !== generation || this.reservation?.generation !== generation)
+      throw new Error("Original reservation unavailable");
+    const operation = storage.kv.get<OriginalOperation>("checkout:operation");
+    const pending = storage.kv.get<{ taskId: string; sequence: number }>("checkout:executing");
+    if (pending && (pending.taskId !== taskId || pending.sequence !== sequence))
+      throw new Error("Original command mismatch");
+    if (!pending && operation?.sequence === sequence && operation.taskId === taskId &&
+        operation.outcome && this.container.running) return operation.outcome;
+    if (operation && (operation.sequence > sequence ||
+        operation.sequence === sequence && operation.taskId !== taskId))
+      throw new Error("Original receipt mismatch");
+    storage.kv.put("checkout:original", { ...owner, phase: "quarantined" });
+    await storage.sync();
+    return pending ? "pending" as const : "incomplete" as const;
+  }
+
+  private async executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>) {
     const container = this.readyContainer;
     const env: Record<string, string> = { HOME: "/root", LANG: "C.UTF-8" };
     // Never inject user variables into Git credential handling or trusted preparation helpers.
@@ -173,6 +336,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
       signal,
     });
     const { exitCode, stdout, stderr } = await process.output();
+    if (onExit) await onExit();
     if (signal?.aborted) throw new Error("Toolbox execution timed out");
     const decoder = new TextDecoder();
     return {
@@ -272,12 +436,53 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   async destroy(): Promise<void> {
+    await this.stopContainer();
+  }
+
+  async terminateOriginal(leaseId: string, generation?: string) {
+    if (!leaseId) throw new Error("Original lease required");
+    await this.stopContainer(leaseId, generation);
+    return this.originalTermination(leaseId, generation);
+  }
+
+  // Closure is permanent. A lost termination reply or independent expiry
+  // must not erase a task seal, or turn an individual command into one.
+  originalTermination(leaseId: string, generation?: string) {
+    const owner = this.original;
+    if (!owner || owner.leaseId !== leaseId || (generation !== undefined && owner.generation !== generation) ||
+        owner.phase !== "closed" || this.container.running || this.reservation)
+      throw new Error("Original termination unconfirmed");
+    const operation = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
+    const sealed = operation?.outcome
+      ? { taskId: operation.taskId, sequence: operation.sequence, outcome: operation.outcome }
+      : undefined;
+    return { leaseId: owner.leaseId, generation: owner.generation, stopped: true as const, sealed };
+  }
+
+  private async stopContainer(originalLeaseId?: string, generation?: string): Promise<void> {
     await this.withLifecycleLock(async () => {
+      if (this.originalOnly || originalLeaseId !== undefined) {
+        const owner = this.original;
+        if (!owner || owner.leaseId !== originalLeaseId ||
+            (generation !== undefined && owner.generation !== generation) ||
+            (this.reservation && owner.generation && owner.generation !== this.reservation.generation) ||
+            (this.ctx.storage.kv.get("checkout:executing") && !generation))
+          throw new Error("Original lease required");
+        // Revoke before stopping. A retry after a lost destroy response can
+        // confirm the stop but cannot reopen the lease or launch a command.
+        this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "closed" });
+        await this.ctx.storage.sync();
+      }
       if (this.container.running) await this.container.destroy();
+      if (originalLeaseId !== undefined) {
+        if (this.container.running) throw new Error("Original termination unconfirmed");
+        this.ctx.storage.kv.delete("checkout:executing");
+      }
       this.ctx.storage.kv.delete("network:variables");
       this.ctx.storage.kv.delete("network:ports");
       this.ctx.storage.kv.delete("network:mode");
       await this.release();
+      if (originalLeaseId !== undefined) await this.ctx.storage.deleteAlarm();
     });
   }
 }

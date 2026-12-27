@@ -16,6 +16,7 @@ import { readNativeCheckoutDeployment } from "./core/NativeContainerDeploymentRe
 import { LaunchRateLimiter } from "./runtime/LaunchRateLimiter";
 import {
   handleCreateSession,
+  handleOriginalCheckout,
   handleNativeCheckoutBootstrap,
   handleNativeCheckoutSnapshot,
   handleNativeArtifactCommit,
@@ -52,7 +53,7 @@ import {
   enforceLaunchSafetyForRoute,
   getEmergencyShutoffMode,
 } from "./services/LaunchSafetyService";
-import { InternalRuntimeEventClient } from "./services/runtime-events/InternalRuntimeEventClient";
+import { createRuntimeEventClient } from "./services/runtime-events/InternalRuntimeEventClient";
 import { StorageService } from "./services/StorageService";
 
 export { Sandbox, SandboxCapacity, NativeSandbox, AgentRuntime, LaunchRateLimiter, composeRuntime };
@@ -205,6 +206,11 @@ export default {
             response = await handleCreateSession(request, stub);
           }
         }
+      } else if (url.pathname === "/api/v1/session/original-checkout" && request.method === "POST") {
+        const denied = enforceInternalServiceBinding(request, env)
+          ?? await enforceLaunchSafetyForRoute(request, env, "session_create")
+          ?? await enforceLaunchSafetyForRoute(request, env, "execute_task");
+        response = denied ?? await handleOriginalCheckout(request, stub);
       } else if (url.pathname === "/api/v1/session/native-bootstrap" && request.method === "POST") {
         const authResponse = enforceInternalServiceBinding(request, env);
         const safetyResponse = authResponse ?? await enforceLaunchSafetyForRoute(request, env, "execute_task");
@@ -419,20 +425,6 @@ async function handleNativeCheckoutPreflight(request: Request, env: Env): Promis
   } catch {
     return new Response(null, { status: 503, headers });
   }
-}
-
-function createRuntimeEventClient(env: Env): InternalRuntimeEventClient {
-  const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
-  if (!env.BRAIN || !secret) {
-    throw new Error(
-      "BRAIN binding and INTERNAL_RUNTIME_EVENT_SECRET are required for runtime event emission",
-    );
-  }
-
-  return new InternalRuntimeEventClient({
-    brain: env.BRAIN,
-    secret,
-  });
 }
 
 /**

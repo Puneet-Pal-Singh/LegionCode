@@ -48,10 +48,8 @@ export function workspaceLeaseKey(
     | Pick<SandboxExecutionLease, "workspaceScope">
     | SandboxExecutionLeaseRequest,
 ): string {
-  return [
-    lease.workspaceScope.workspaceId,
-    lease.workspaceScope.runAttemptId,
-  ].join(":");
+  const { workspaceId, runAttemptId } = lease.workspaceScope;
+  return JSON.stringify([workspaceId, runAttemptId]);
 }
 
 export async function createSandboxLease(

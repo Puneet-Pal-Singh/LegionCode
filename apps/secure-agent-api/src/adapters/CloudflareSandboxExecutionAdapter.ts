@@ -2,6 +2,7 @@ import type { Sandbox } from "../ports/Sandbox";
 import type { IPlugin, PluginExecutionContext, PluginResult } from "../interfaces/types";
 import type {
   LeaseReleaseResult,
+  LeaseReleaseOptions,
   SandboxExecutionPort,
   TaskExecutionHooks,
   TaskExecutionInput,
@@ -126,11 +127,15 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     // Capture all caller-owned dispatch data before the queue can yield. The
     // private server capability is deliberately retained by reference, not cloned.
     input = snapshotTaskInput(input);
-    hooks = hooks ? Object.freeze({ onLog: hooks.onLog, reviewedCommit: hooks.reviewedCommit }) : undefined;
+    hooks = hooks ? Object.freeze({ onLog: hooks.onLog, reviewedCommit: hooks.reviewedCommit,
+      retainOriginal: hooks.retainOriginal }) : undefined;
     if (leaseId !== input.lease.leaseId || !this.isActiveLease(input.lease)) {
       return this.leaseFailure(input);
     }
     const marked = input.lease.executionDomainDigest !== undefined;
+    if (input.lease.sandboxId.startsWith("oc-") && (!hooks?.retainOriginal || !input.borrowedLease || marked)) {
+      return this.failure(input, "ORIGINAL_OWNER_REQUIRED", "Original operation ownership required");
+    }
     if (marked ? input.borrowedLease || !input.nativeCommands : input.nativeCommands !== undefined) {
       return this.failure(input, "EXECUTION_DOMAIN_NOT_READY", "Marked execution requires its actual runtime owner");
     }
@@ -155,6 +160,7 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
     this.activeExecutions.set(key, active);
     let result: TaskExecutionResult;
     try {
+      hooks?.retainOriginal?.(quiescence, active.abortController.signal);
       result = await (input.lease.mutationMode === "serialized"
         ? this.executeSerializedTask(input, active, hooks)
         : this.executeTaskWithLease(input, active, hooks));
@@ -208,10 +214,16 @@ export class CloudflareSandboxExecutionAdapter implements SandboxExecutionPort {
 
   async releaseLease(
     leaseId: string,
-    options: { destroySandbox?: boolean } = {},
+    options: LeaseReleaseOptions = {},
   ): Promise<LeaseReleaseResult> {
     const registration = this.leases.get(leaseId);
     if (!registration) return { released: false, sandboxReleased: false };
+    // A recreated adapter has no local tasks. Only the durable owner can
+    // authorize detaching this registration, and it owns physical destruction.
+    if (registration.lease.sandboxId.startsWith("oc-") &&
+        (options.destroySandbox !== false || !options.closingOriginal ||
+         !sameSandboxExecutionLease(options.closingOriginal, registration.lease)))
+      return { released: false, sandboxReleased: false };
     if (registration.release) return registration.release;
     // Fence admission and retain this original release before cleanup can
     // yield. Concurrent release cannot destroy or drop the registration twice.

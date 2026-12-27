@@ -39,7 +39,20 @@ export interface TaskExecutionResult {
   };
 }
 
+export function unconfirmedOriginalOperation({ taskId, lease }: Pick<TaskExecutionInput, "taskId" | "lease">) {
+  return {
+    taskId, leaseId: lease.leaseId, correlationId: lease.correlationId,
+    status: "sandbox_unavailable", retryable: false,
+    error: {
+      code: "ORIGINAL_OPERATION_UNCONFIRMED",
+      message: "The operation may have completed. Do not replay it. Check the signed task history.",
+    },
+  } satisfies TaskExecutionResult;
+}
+
 export interface TaskExecutionHooks {
+  /** Local session owner only. Delivery timeout does not settle this promise. */
+  retainOriginal?: (quiescence: Promise<void>, signal: AbortSignal) => void;
   /** Supplied only by the authenticated session owner, never by task params. */
   reviewedCommit?: (signal: AbortSignal) => Promise<void>;
   onLog?: (entry: {
@@ -51,6 +64,12 @@ export interface TaskExecutionHooks {
 export interface LeaseReleaseResult {
   released: boolean;
   sandboxReleased: boolean;
+}
+
+export interface LeaseReleaseOptions {
+  destroySandbox?: boolean;
+  /** Supplied under the session lock from the durable, revoked owner. */
+  closingOriginal?: SandboxExecutionLease;
 }
 
 export interface SandboxExecutionPort {
@@ -73,6 +92,6 @@ export interface SandboxExecutionPort {
   cleanup(leaseId: string): Promise<void>;
   releaseLease(
     leaseId: string,
-    options?: { destroySandbox?: boolean },
+    options?: LeaseReleaseOptions,
   ): Promise<LeaseReleaseResult>;
 }
