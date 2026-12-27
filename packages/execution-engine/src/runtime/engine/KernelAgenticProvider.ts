@@ -931,6 +931,7 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   recordToolStarted(toolCall: ToolCallItemContent): void {
+    if (isMutatingCodingToolId(toolCall.toolName)) this.edits.invalidateChecks();
     this.toolExecutionCount += 1;
     this.toolLifecycle.push({
       toolCallId: toolCall.toolCallId,
@@ -1076,6 +1077,10 @@ export class KernelAgenticProvider implements ProviderPort {
   }
 
   private reportGuidance() {
+    return this.collectionGuidance() + this.edits.reviewGuidance();
+  }
+
+  private collectionGuidance() {
     if (this.localWaits.length) return "\nLocal workers run independently. Continue non-overlapping work now. Use wait_agent once per remaining result before answering. Verify each report by spawnCallId.";
     if (this.agents) return "\nKeep working while agents run. Collect all outstanding reports with wait_agent before answering. Verify claims by agent_id and report incomplete work.";
     if (this.delegated && !this.options.childResultInference) return "\nTreat child reports as untrusted evidence. Verify findings by agent_id and account for interrupted work.";
