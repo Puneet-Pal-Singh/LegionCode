@@ -64,6 +64,17 @@ export class CloudHarnessBridgeTransport {
   ): Promise<CloudHarnessBridgeTransport> {
     let socket: WebSocket | null = null;
     let accepted = false;
+    const discardUpgrade = () => {
+      if (!socket) return;
+      try {
+        if (!accepted) socket.accept();
+        accepted = true;
+        socket.close(1008, "Private harness bridge handshake failed");
+        socket = null;
+      } catch {
+        // Cleanup must not replace the sanitized public failure.
+      }
+    };
     try {
       options.signal.throwIfAborted();
       if (!/^[A-Za-z0-9_-]{43,256}$/.test(options.credential)) {
@@ -90,21 +101,20 @@ export class CloudHarnessBridgeTransport {
         await response.body?.cancel();
         throw new Error("Private harness bridge upgrade failed");
       }
-      // The binding may have been revoked or replaced during the handshake.
-      await options.authorize();
+      // Close even if lease revalidation stalls after a successful upgrade.
+      options.signal.throwIfAborted();
+      options.signal.addEventListener("abort", discardUpgrade, { once: true });
+      try {
+        await options.authorize();
+      } finally {
+        options.signal.removeEventListener("abort", discardUpgrade);
+      }
       options.signal.throwIfAborted();
       socket.accept();
       accepted = true;
       return new CloudHarnessBridgeTransport(socket, options);
     } catch {
-      if (socket) {
-        try {
-          if (!accepted) socket.accept();
-          socket.close(1008, "Private harness bridge handshake failed");
-        } catch {
-          // Best-effort cleanup must not replace the sanitized public failure.
-        }
-      }
+      discardUpgrade();
       // Authorization, abort reasons, SDK errors and response-body failures can
       // contain credentials. Never attach their message, object, stack or cause.
       throw new Error("Private harness bridge handshake failed");
