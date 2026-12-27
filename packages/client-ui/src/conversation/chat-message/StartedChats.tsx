@@ -1,6 +1,6 @@
 import { projectConversationHistoryMessages, startedChats, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
 import { useEffect, useRef, useState } from "react";
-import { safeChatText } from "../hosted/chatExchange.js";
+import { chatAnswerPreview } from "../hosted/chatExchange.js";
 import { pausedWorkerLabel, type LocalPeer } from "../hosted/cloudDispatch.js";
 import { useChatDirectory } from "./ChatLink.js";
 import { StartedChatLabel, type StartedChatInfo } from "./StartedChatLabel.js";
@@ -12,6 +12,7 @@ type Row = StartedChatInfo & {
   id: string;
   open: () => void;
   reader?: LocalPeer | AppServerClient;
+  preview?: string;
 };
 
 async function latestAnswer(reader: NonNullable<Row["reader"]>, id: string, signal: AbortSignal) {
@@ -26,7 +27,7 @@ async function latestAnswer(reader: NonNullable<Row["reader"]>, id: string, sign
   return last?.parts.flatMap(part => part.kind === "text" && part.text ? [part.text] : []).join(" ");
 }
 
-function ChatRow({ id, reader, title, location, phase, open }: Row) {
+function ChatRow({ id, reader, title, location, phase, open, preview: savedPreview }: Row) {
   const button = useRef<HTMLButtonElement>(null);
   const [preview, setPreview] = useState<{ reader: Row["reader"]; text: string }>();
   useEffect(() => {
@@ -36,15 +37,14 @@ function ChatRow({ id, reader, title, location, phase, open }: Row) {
       if (!entries.some(entry => entry.isIntersecting)) return;
       observer.disconnect();
       void latestAnswer(reader, id, controller.signal).then(answer => {
-        if (!controller.signal.aborted && answer?.trim()) {
-          setPreview({ reader, text: safeChatText(answer.trim(), 240).replace(/\s+/g, " ") });
-        }
+        const text = chatAnswerPreview(answer);
+        if (!controller.signal.aborted && text) setPreview({ reader, text });
       }).catch(() => { /* Keep the authoritative status if history is unavailable. */ });
     });
     observer.observe(button.current);
     return () => { controller.abort(); observer.disconnect(); };
   }, [id, reader]);
-  const answer = reader && preview?.reader === reader ? preview.text : undefined;
+  const answer = reader && preview?.reader === reader ? preview.text : savedPreview;
   return <button ref={button} type="button" onClick={open} aria-label={"Open chat " + title + " · " + location}
     title={answer || title + " · " + location}
     className={replyRowClass + " group hover:bg-current/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"}>
@@ -81,7 +81,7 @@ function launchRows(projection: LifecycleProjection, { host, local, related, byI
         if (!chat) continue;
         const phase = saved?.phase ?? (target?.busy ? "Working" : "Idle");
         rows.set(id, { ...chat, id, location: "Local", phase,
-          reader: target && (phase === "Completed" || phase === "Idle") ? local?.peer : undefined });
+          reader: target && !target.busy && (phase === "Completed" || phase === "Idle") ? local?.peer : undefined });
       } else {
         const chat = byId(id);
         if (!chat) continue;
@@ -92,8 +92,9 @@ function launchRows(projection: LifecycleProjection, { host, local, related, byI
             dispatch.attemptId !== projection.runtimeAttempt?.runAttemptId || dispatch.proposalId !== request?.requestId) continue;
         const phase = session.status === "paused" ? pausedWorkerLabel(session) :
           session.status[0]?.toUpperCase() + session.status.slice(1).replaceAll("_", " ");
-        rows.set(id, { ...chat, id, location: "Cloud", phase,
-          reader: session.status === "completed" ? host.client : undefined });
+        const preview = chats.find(row => row.location === "Cloud" && row.id === id)?.preview;
+        rows.set(id, { ...chat, id, location: "Cloud", phase, preview,
+          reader: !preview && session.status === "completed" ? host.client : undefined });
       }
     }
   }
@@ -107,8 +108,11 @@ export function ConversationChats({ entries }: { entries: readonly ChatInterface
   const directory = useChatDirectory();
   if (!chats.length) return null;
   const rows = new Map<string, Row>();
-  for (const { id, title, location, phase, open } of chats) {
-    rows.set(id, { id, title, location, phase, open });
+  const { local } = directory;
+  for (const chat of chats) {
+    const canRead = chat.location === "Local" && (chat.phase === "Completed" || chat.phase === "Idle") &&
+      local?.rows.some(row => row.id === chat.id && row.parentThreadId === local.peer.sourceId && !row.busy);
+    rows.set(chat.id, { ...chat, reader: canRead ? local?.peer : undefined });
   }
   for (const entry of entries) {
     if (entry.kind !== "workflow" || !entry.projection.terminal ||

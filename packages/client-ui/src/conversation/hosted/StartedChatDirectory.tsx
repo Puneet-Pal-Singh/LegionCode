@@ -2,9 +2,10 @@ import { createContext, useCallback, useContext, useLayoutEffect, useState, type
 import type { HostedSession } from "@repo/platform-protocol";
 import type { SpawnedChat } from "./ChatPopup.js";
 import { cloudChildren, workerTitle, type CloudHost } from "./cloudDispatch.js";
-import { savedWorkerPhase } from "./useCloudWorkerEvidence.js";
+import { savedWorkerPhase, type WorkerResult } from "./useCloudWorkerEvidence.js";
+import { chatAnswerPreview } from "./chatExchange.js";
 
-type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open"> & { location: "Local" | "Cloud" };
+type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open"> & { location: "Local" | "Cloud"; preview?: string };
 type Register = (entries: Entry[]) => () => void;
 const RegisterChats = createContext<Register | null>(null);
 const Directory = createContext<readonly Entry[]>([]);
@@ -24,17 +25,21 @@ export function StartedChatDirectory({ scope, children }: { scope: string; child
 }
 
 export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost | undefined,
-  sessions?: readonly HostedSession[], phases?: Record<string, string>) {
+  sessions?: readonly HostedSession[], phases?: Record<string, string>, results?: Record<string, WorkerResult | undefined>) {
   const register = useContext(RegisterChats);
   useLayoutEffect(() => {
     if (!register) return;
     const rows: Entry[] = local.map(({ id, title, phase, open }) => ({ id, title, phase, open, location: "Local" }));
     if (host) for (const session of sessions ?? cloudChildren(host)) {
+      const result = results?.[session.id];
+      const answer = session.status === "completed" && result?.outcome === "Completed" &&
+        result.turn === session.lastTerminalTurnId ? result.answer : undefined;
       rows.push({ id: session.id, location: "Cloud", title: workerTitle(session),
+        preview: chatAnswerPreview(answer),
         phase: phases?.[session.id] ?? savedWorkerPhase(session), open: () => host.open(session.id) });
     }
     return register(rows);
-  }, [register, local, host, sessions, phases]);
+  }, [register, local, host, sessions, phases, results]);
 }
 
 // An approval can disable the composer. Retain navigation without running

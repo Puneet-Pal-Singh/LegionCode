@@ -10,8 +10,8 @@ export function ChatTray({ host, sessions, local }: {
   host?: CloudHost; sessions: readonly HostedSession[]; local: readonly SpawnedChat[];
 }) {
   const [phases, setPhases] = useState<Record<string, string>>({});
-  useRegisterChats(local, host, sessions, phases);
   const [results, setResults] = useState<Record<string, WorkerResult | undefined>>({});
+  useRegisterChats(local, host, sessions, phases, results);
   const report = useCallback((worker: string, phase: string, result?: WorkerResult) => {
     setResults(previous => previous[worker] === result ? previous : { ...previous, [worker]: result });
     setPhases(previous => previous[worker] === phase ? previous : { ...previous, [worker]: phase });

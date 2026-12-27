@@ -15,6 +15,11 @@ export function safeChatText(text: string, length: number) {
   return text.length > length ? text.slice(0, length - 1) + "…" : text;
 }
 
+export function chatAnswerPreview(answer?: string) {
+  const text = answer?.trim();
+  return text ? safeChatText(text, 240).replace(/\s+/g, " ") : undefined;
+}
+
 async function hostedMessages(host: CloudHost, id: string, signal: AbortSignal) {
   const { messages } = await readConversationHistory((cursor, snapshot) =>
     host.client.getConversationHistoryPage({ session: id, limit: 100,
