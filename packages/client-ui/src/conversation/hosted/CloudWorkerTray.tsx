@@ -4,7 +4,7 @@ import { isCloudExploreRun, type HostedSession } from "@repo/platform-protocol";
 import { workerTitle, type CloudHost } from "./cloudDispatch.js";
 import { CloudReports } from "./CloudReports.js";
 import { useRegisterChats } from "./StartedChatDirectory.js";
-import { useCloudWorkerEvidence, type WorkerResult } from "./useCloudWorkerEvidence.js";
+import { savedWorkerPhase, useCloudWorkerEvidence, type WorkerResult } from "./useCloudWorkerEvidence.js";
 
 export function ChatTray({ host, sessions, local }: {
   host?: CloudHost; sessions: readonly HostedSession[]; local: readonly SpawnedChat[];
@@ -18,7 +18,7 @@ export function ChatTray({ host, sessions, local }: {
   }, []);
   return <>
     {host && sessions.length > 0 && <CloudReports host={host} sessions={sessions} results={results} />}
-    <ChatPopup phases={[...local.map(chat => chat.phase), ...sessions.map(chat => phases[chat.id] ?? "Preparing")]}>
+    <ChatPopup phases={[...local.map(chat => chat.phase), ...sessions.map(chat => phases[chat.id] ?? savedWorkerPhase(chat))]}>
       {local.map(chat => <ChatRow key={chat.id} chat={chat} />)}
       {host && sessions.map(session => <WorkerCard key={session.id} host={host} session={session} report={report} />)}
     </ChatPopup>

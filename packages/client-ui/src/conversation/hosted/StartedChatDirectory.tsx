@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useState, type ReactNode } from "react";
 import type { HostedSession } from "@repo/platform-protocol";
 import type { SpawnedChat } from "./ChatPopup.js";
-import { workerTitle, type CloudHost } from "./cloudDispatch.js";
+import { cloudChildren, workerTitle, type CloudHost } from "./cloudDispatch.js";
+import { savedWorkerPhase } from "./useCloudWorkerEvidence.js";
 
 type Entry = Pick<SpawnedChat, "id" | "title" | "phase" | "open"> & { location: "Local" | "Cloud" };
 type Register = (entries: Entry[]) => () => void;
@@ -23,15 +24,22 @@ export function StartedChatDirectory({ scope, children }: { scope: string; child
 }
 
 export function useRegisterChats(local: readonly SpawnedChat[], host: CloudHost | undefined,
-  sessions: readonly HostedSession[], phases: Record<string, string>) {
+  sessions?: readonly HostedSession[], phases?: Record<string, string>) {
   const register = useContext(RegisterChats);
   useLayoutEffect(() => {
     if (!register) return;
     const rows: Entry[] = local.map(({ id, title, phase, open }) => ({ id, title, phase, open, location: "Local" }));
-    if (host) for (const session of sessions) {
+    if (host) for (const session of sessions ?? cloudChildren(host)) {
       rows.push({ id: session.id, location: "Cloud", title: workerTitle(session),
-        phase: phases[session.id] ?? "Preparing", open: () => host.open(session.id) });
+        phase: phases?.[session.id] ?? savedWorkerPhase(session), open: () => host.open(session.id) });
     }
     return register(rows);
   }, [register, local, host, sessions, phases]);
+}
+
+// An approval can disable the composer. Retain navigation without running
+// any of the tray's reporting, dispatch or interrupt handlers.
+export function SavedChatDirectory({ host, local }: { host: CloudHost; local: readonly SpawnedChat[] }) {
+  useRegisterChats(local, host);
+  return null;
 }
