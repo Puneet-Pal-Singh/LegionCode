@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { DiffContent } from "@repo/shared-types";
 import { useOptionalRunContext } from "./useRunContext";
 import { getGitDiff } from "../services/api/gitOperations.js";
@@ -25,13 +25,9 @@ export function useGitDiff(
   const [error, setError] = useState<string | null>(null);
   const activeScopeKeyRef = useRef(scopeKey);
   const latestRequestIdRef = useRef(0);
-  const diffRef = useRef<DiffContent | null>(null);
-  const previousDiffRef = useRef<DiffContent | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     activeScopeKeyRef.current = scopeKey;
-    previousDiffRef.current = null;
-    diffRef.current = null;
     setDiff(null);
     setLoading(false);
     setError(null);
@@ -41,6 +37,7 @@ export function useGitDiff(
     async (path: string, staged = false) => {
       const requestId = ++latestRequestIdRef.current;
       const requestScopeKey = scopeKey;
+      setDiff(null);
       if (!runId || !sessionId) {
         const message = !runId
           ? "No run context available"
@@ -60,8 +57,6 @@ export function useGitDiff(
         requestId,
       });
 
-      previousDiffRef.current = diffRef.current;
-      setDiff(null);
       setLoading(true);
       setError(null);
 
@@ -72,7 +67,7 @@ export function useGitDiff(
           path,
           staged,
         };
-        const data = (await getGitDiff(params)) as DiffContent;
+        const data = await getGitDiff(params);
         if (
           requestId !== latestRequestIdRef.current ||
           activeScopeKeyRef.current !== requestScopeKey
@@ -89,7 +84,6 @@ export function useGitDiff(
           });
           return;
         }
-        diffRef.current = data;
         setDiff(data);
         logClientEvent("git/diff", "accepted", {
           runId,
@@ -116,11 +110,7 @@ export function useGitDiff(
           requestId,
           error: message,
         });
-        setError(message);
-        const previous = previousDiffRef.current;
-        previousDiffRef.current = null;
-        diffRef.current = previous;
-        setDiff(previous);
+        setError(message || "Could not load the Git diff.");
       } finally {
         if (
           requestId === latestRequestIdRef.current &&

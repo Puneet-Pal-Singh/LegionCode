@@ -11,6 +11,7 @@ import {
 import { useGitReview } from "./useGitReview";
 import { hasUnstagedChanges } from "./reviewFileMappers";
 import { LiveCommitFiles } from "./LiveCommitFiles";
+import { useCommitDiffReview } from "./useCommitDiffReview";
 import { useAuth } from "../../contexts/AuthContext";
 import { useGitHub } from "../github/GitHubContextProvider";
 import { useRunContext } from "../../hooks/useRunContext";
@@ -69,6 +70,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
   runIdRef.current = runId;
   repoFullNameRef.current = repo?.full_name ?? null;
   const [includeUnstaged, setIncludeUnstaged] = useState(false);
+  const diffReview = useCommitDiffReview();
   const [reviewAfterStage, setReviewAfterStage] = useState(false);
   const [nextStep, setNextStep] = useState<CommitNextStep>("commit");
   const [useCustomAuthor, setUseCustomAuthor] = useState(false);
@@ -161,7 +163,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
   const validSelection = includeUnstaged
     ? unstagedCount > 0
     : stagedCount > 0 && !mixed && hasValidAuthorOverride && hasValidBranchInput && hasValidPullRequestInput;
-  const canContinue = !submittingFlow && (flowSuccess !== null || (ready && validSelection));
+  const canContinue = !submittingFlow && (flowSuccess !== null || (ready && diffReview.ready && validSelection));
 
   const stepOptions = useMemo(
     () => [
@@ -334,7 +336,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
           {ready && !flowSuccess && <>
             {reviewAfterStage && stagedCount > 0 && <p role="status">Review the refreshed staged files before confirming.</p>}
             {mixed && <p>Partially staged files must be fully staged or unstaged before committing.</p>}
-            <LiveCommitFiles files={status.files} />
+            <LiveCommitFiles files={status.files} review={diffReview} />
           </>}
         </div>
       }
