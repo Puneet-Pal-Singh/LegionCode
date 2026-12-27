@@ -76,10 +76,12 @@ export class NativeAgentSession {
     current.result = undefined;
     current.generation++;
     const signal = batch.signal ? AbortSignal.any([batch.signal, this.shutdown.signal]) : this.shutdown.signal;
-    const cloud = { ...batch.cloud, editor: current.editor, generation: current.generation, history: current.history, inbox: current.inbox };
+    const cloud = { ...batch.cloud, editor: current.editor, generation: current.generation, history: [...current.history], inbox: current.inbox };
     const job = runChild({ ...batch, cloud }, task, 0, signal, current);
     current.acceptsMessage = () => !cloud.sealed && !current.controller.signal.aborted && !signal.aborted;
     current.job = job.then(result => {
+      // A failed assignment must never seed a later request with unconfirmed instructions.
+      if (result.status === "completed") current.history = cloud.history;
       current.result = current.inbox.length ? { ...result, undeliveredMessages: current.inbox.length } : result;
       current.inbox.length = 0;
       current.unread = true;
@@ -95,7 +97,8 @@ export class NativeAgentSession {
       ? { name: worker.identity.title, task: message, evidence: "Use your previous work." } : undefined;
   }
 
-  async control(call: ToolCallItemContent, signal: AbortSignal | undefined, cancelled: Batch["isRunCancelled"]): Promise<JsonRecord> {
+  async control(call: ToolCallItemContent, signal: AbortSignal | undefined, cancelled: Batch["isRunCancelled"],
+    steeringPending: () => boolean): Promise<JsonRecord> {
     this.check();
     if (call.toolName === "list_agents") return { agents: [...this.workers.values()].map(describe) };
     if (call.toolName === "wait_agent") {
@@ -108,6 +111,7 @@ export class NativeAgentSession {
       const deadline = performance.now() + (timeout_ms ?? 30000);
       let timedOut = false;
       while (!valid.some(worker => worker.unread) && valid.some(worker => !worker.result)) {
+        if (steeringPending()) return { results: [], agents: valid.map(describe), steered: true, timed_out: false };
         const remaining = deadline - performance.now();
         if (remaining <= 0) {
           timedOut = true;

@@ -473,7 +473,8 @@ export class KernelAgenticProvider implements ProviderPort {
           }
         }
         if (!tasks) {
-          const result = this.agents.control(call, input.signal, this.options.isRunCancelled);
+          const result = this.agents.control(call, input.signal, this.options.isRunCancelled,
+            () => this.threadInputBuffer.hasPending());
           return call.toolName === "wait_agent" ? this.edits.duringWait(result, input, this.execution, 1) : result;
         }
       }

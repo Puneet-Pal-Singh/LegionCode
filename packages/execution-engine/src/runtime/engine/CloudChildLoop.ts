@@ -140,7 +140,7 @@ export async function inspectIndependently(
     : inspectionPrompt;
   for (let step = 0; step < controls.steps; step++) {
     signal.throwIfAborted();
-    const updates = controls.inbox?.splice(0) ?? [];
+    const updates = controls.inbox?.slice() ?? [];
     for (const text of updates) messages.push({ role: "user", content: text });
     const final = step === controls.steps - 1 || seen.size >= 12;
     controls.sealed = final;
@@ -171,7 +171,10 @@ export async function inspectIndependently(
     if (invalidChildFinish(response.finishReason, calls?.length ?? 0))
       throw new Error("Unusable cloud worker response");
     const acknowledge = async () => {
-      if (updates.length) await observe({ ...child, messagesApplied: updates.length });
+      if (!updates.length) return;
+      await observe({ ...child, messagesApplied: updates.length });
+      // Leave later arrivals queued for the next step.
+      controls.inbox?.splice(0, updates.length);
     };
     if (!calls?.length) {
       if (!projectVisibleTranscriptText(response.parts).trim()) throw new Error("Empty cloud worker response");
