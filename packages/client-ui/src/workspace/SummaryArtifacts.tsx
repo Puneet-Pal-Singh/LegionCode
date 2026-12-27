@@ -1,4 +1,4 @@
-import { FileText, Globe } from "lucide-react";
+import { FileSpreadsheet, FileText, Globe } from "lucide-react";
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useState, type ReactNode } from "react";
 import { summaryActionClass, summaryRowClass } from "./SummaryRows.js";
 
@@ -36,10 +36,22 @@ export function useSummaryArtifact(name: string, label: string, href?: string, o
 
 export const useSummaryArtifacts = () => useContext(Artifacts);
 
+export function OutputIcon({ name }: { name: string }) {
+  if (/\.pdf$/iu.test(name)) {
+    return <svg width="17" height="17" viewBox="0 0 18 18" className="shrink-0" aria-hidden="true">
+      <path fill="#fa5757" d="M5 1h5l5 5v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3Z" />
+      <path fill="#ffb3b3" d="M10 1v3a2 2 0 0 0 2 2h3Z" />
+      <text x="8.5" y="14" fill="white" textAnchor="middle" fontSize="5" fontWeight="bold">PDF</text>
+    </svg>;
+  }
+  if (/\.(xlsx?|csv|ods)$/iu.test(name)) return <FileSpreadsheet size={17} aria-hidden className="shrink-0 text-emerald-400" />;
+  const Icon = /\.html?$/iu.test(name) ? Globe : FileText;
+  return <Icon size={17} aria-hidden className="shrink-0 text-sky-400" />;
+}
+
 export function ArtifactRow({ item, close }: { item: Artifact; close: () => void }) {
-  const Icon = /\.html?$/iu.test(item.name) ? Globe : FileText;
   const content = <>
-    <Icon size={17} aria-hidden className={/\.pdf$/iu.test(item.name) ? "shrink-0 text-red-400" : "shrink-0 text-sky-400"} />
+    <OutputIcon name={item.name} />
     <span className="lc-summary-title" dir="auto">{item.label}</span>
   </>;
   const style = summaryRowClass + " " + summaryActionClass;

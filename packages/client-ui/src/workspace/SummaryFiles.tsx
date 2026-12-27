@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { z } from "zod";
-import { File, FileSpreadsheet, Globe, Image, Link2, Plus } from "lucide-react";
+import { Globe, Image, Link2, Plus } from "lucide-react";
 import { FaGithub } from "react-icons/fa";
 import type { LifecycleProjection } from "@legioncode/sdk";
 import { cn } from "../classnames.js";
@@ -12,7 +12,7 @@ import { buildCompletedTurnReview } from "../conversation/chat-interface/useComp
 import type { ChatInterfaceEntry } from "../conversation/chat-interface/chatEntries.js";
 import type { EnvironmentSavedSources } from "./EnvironmentSummaryMenu.js";
 import { SummaryChats } from "./SummaryChats.js";
-import { ArtifactRow, useSummaryArtifacts } from "./SummaryArtifacts.js";
+import { ArtifactRow, OutputIcon, useSummaryArtifacts } from "./SummaryArtifacts.js";
 import { useSummaryContent } from "./SummaryContent.js";
 import { SummarySection, summaryActionClass, summaryIconClass, summaryRowClass, SummaryLoading } from "./SummaryRows.js";
 
@@ -82,8 +82,6 @@ function OutputRow({ path, label, projection, onClose }: {
   path: string; label: string; projection: LifecycleProjection; onClose: () => void;
 }) {
   const { conversation } = useSummaryContent();
-  const sheet = /\.(xlsx?|csv|ods)$/i.test(path);
-  const Icon = sheet ? FileSpreadsheet : /\.html?$/i.test(path) ? Globe : File;
   return (
     <button type="button" title={`Review saved changes · ${path}`}
       className={cn(summaryRowClass, summaryActionClass)}
@@ -95,9 +93,8 @@ function OutputRow({ path, label, projection, onClose }: {
         conversation.onReviewOpen?.();
         onClose();
       }}>
-      <Icon size={16} className={cn(summaryIconClass, sheet && "text-emerald-400")} />
+      <OutputIcon name={path} />
       <span className="lc-summary-title" dir="auto">{label}</span>
-      {sheet && <span className="text-neutral-400">Sheet</span>}
     </button>
   );
 }
