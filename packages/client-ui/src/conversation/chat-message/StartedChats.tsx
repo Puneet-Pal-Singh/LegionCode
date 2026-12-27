@@ -37,7 +37,7 @@ function ChatRow({ id, reader, title, location, phase, open }: Row) {
       observer.disconnect();
       void latestAnswer(reader, id, controller.signal).then(answer => {
         if (!controller.signal.aborted && answer?.trim()) {
-          setPreview({ reader, text: safeChatText(answer.trim(), 240) });
+          setPreview({ reader, text: safeChatText(answer.trim(), 240).replace(/\s+/g, " ") });
         }
       }).catch(() => { /* Keep the authoritative status if history is unavailable. */ });
     });
@@ -48,7 +48,7 @@ function ChatRow({ id, reader, title, location, phase, open }: Row) {
   return <button ref={button} type="button" onClick={open} aria-label={"Open chat " + title + " · " + location}
     title={answer || title + " · " + location}
     className={replyRowClass + " group hover:bg-current/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"}>
-    <StartedChatLabel title={title} location={location} phase={phase} />
+    <StartedChatLabel title={title} location={location} phase={phase} preview={answer} />
     <span className={replyActionsClass + " group-hover:bg-current/5 group-focus-visible:bg-current/5"}>
       <span className={replyOpenClass}>Open</span>
     </span>
@@ -124,10 +124,10 @@ function ChatCards({ rows, label }: { rows: Map<string, Row>; label: string }) {
   if (!rows.size) return null;
   return <section aria-label={label}
     className={replyCardClass + " @container overflow-hidden"}>
-    <div className="max-h-[calc(15rem+4px)] divide-y divide-[var(--lc-color-border-subtle)] overflow-y-auto overscroll-contain">
+    <div className="max-h-[calc(17.5rem+4px)] divide-y divide-[var(--lc-color-border-subtle)] overflow-y-auto overscroll-contain">
       {Array.from(rows.values(), row => <ChatRow key={row.id} {...row} />)}
     </div>
-    {rows.size > 4 && <div className="border-t border-[var(--lc-color-border-subtle)] px-3 py-1.5 text-[var(--lc-color-text-secondary)]">
+    {rows.size > 4 && <div className="border-t border-[var(--lc-color-border-subtle)] px-4 py-1.5 text-[var(--lc-color-text-secondary)]">
       {rows.size} chats
     </div>}
   </section>;
