@@ -21,7 +21,7 @@ function failure(code: string, fallback: string) {
     case "capability_unsupported": return "Required capability unavailable";
     case "tool_unavailable_in_backend": return "Tool unavailable in this environment";
     case "command_timed_out": return "Command timed out";
-    case "policy_denied": return "Action blocked by policy";
+    case "policy_denied": return "Permission denied. Open the chat to review the action.";
     default: return fallback;
   }
 }
@@ -39,6 +39,7 @@ export class CloudWorkerActivity {
   private command: string | null = null;
   private issue: string | null = null;
   private blocked: string | null = null;
+  private approvalFailure: string | null = null;
   terminal: string | null = null;
 
   snapshot() {
@@ -70,8 +71,14 @@ export class CloudWorkerActivity {
     return text;
   }
 
+  private describeFailure(code: string, fallback: string) {
+    if (code === "policy_denied" && this.approvalFailure) return this.approvalFailure;
+    return failure(code, fallback);
+  }
+
   private describe(event: LifecycleEvent): string | null {
     if (event.type === "tool_call.started") {
+      this.approvalFailure = null;
       this.working = true;
       const family = event.payload.display?.family ?? event.payload.toolFamily;
       if (family === "browser") {
@@ -86,7 +93,7 @@ export class CloudWorkerActivity {
       this.working = true;
       const browser = this.browserCalls.delete(event.toolCallId);
       const shell = this.shellCalls.delete(event.toolCallId);
-      if (event.type === "tool_call.failed") this.issue = failure(event.payload.failure.code, "Tool failed");
+      if (event.type === "tool_call.failed") this.issue = this.describeFailure(event.payload.failure.code, "Tool failed");
       if (browser) return this.browserAction(event.type === "tool_call.completed" ? "Browser action completed"
         : event.type === "tool_call.failed" ? "Browser action failed"
         : event.type === "tool_call.declined" ? "Browser action declined" : "Browser action stopped", event.createdAt);
@@ -122,16 +129,19 @@ export class CloudWorkerActivity {
         return "Worker stopped";
       case "turn.failed":
         this.terminal = "Failed";
-        this.issue = failure(event.payload.outcome.failure.code, this.issue ?? "Worker failed");
+        this.issue = this.describeFailure(event.payload.outcome.failure.code, this.issue ?? "Worker failed");
         return this.issue;
       case "tool_call.failed":
         this.working = true;
-        return failure(event.payload.failure.code, "Tool failed");
+        return this.issue;
       case "approval.requested":
+        this.approvalFailure = null;
         this.blocked = "Waiting for approval";
         return this.blocked;
       case "approval.decided":
         this.blocked = null;
+        this.approvalFailure = event.payload.status === "timed_out" ? "Approval expired before a decision was recorded."
+          : event.payload.status === "denied" ? "Approval declined." : null;
         return {
           approved: "Approval granted", denied: "Approval denied",
           timed_out: "Approval timed out", cancelled: "Approval cancelled",
