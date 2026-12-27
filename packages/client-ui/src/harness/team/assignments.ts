@@ -34,6 +34,7 @@ export function maskExamples(text: string) {
 
 function instruction(text: string) {
   return maskExamples(text)
+    .replace(/^[ \t]*(?:(?:for example|e\.g\.)[,: ]|(?:examples?|sample prompt)[ \t]*:).*$/gimu, " ")
     .replace(/[ \t]+/gu, " ")
     .toLowerCase()
     // Discard emails, paths and malformed mentions as a whole. A qualified
@@ -53,22 +54,88 @@ const name = /@?[\p{L}\p{N}][\p{L}\p{N}_.:/-]*/gu;
 // Normalize role shorthand for suggestions only. Dispatch keeps the user's text.
 function roles(value: string) {
   return value
+    // Mask negative role clauses only after retaining the original price constraints.
+    .replace(/(^|[\s,])@?[\w.:/-]{1,270}\s+(?=(?:should not|must not|does not|not)\s+(?:to\s+)?(?:review|verify|check|audit|implement|build)\b)/gu, "$1")
+    .replace(/(^|[\s,;])(?:should not|must not|does not|do not|don['’]t|never|avoid|not(?! only\b)|without|except)\b.*?(?=\bbut\b|[,;!?\n]|\.(?:\s|$)|$)/gu, "$1")
+    .replace(/(^|[\s,])(@?[\w./:-]+)\s+(implements|builds|reviews|checks|audits|verifies)(?=[\s,;.!?]|$)/gu,
+      (_, space: string, actor: string, verb: string) => space + actor + " " + (verb === "verifies" ? "verify" : verb.slice(0, -1)))
+    .replace(/\bfor\s+(?:the\s+)?(architecture|security|performance|correctness|usability|ui|ux)\s+(?:review|verification|audit|check)\b/gu, "to review $1")
     .replace(/(^|[\s,])(@?[\p{L}\p{N}_.:/-]+)\s+for\s+(?:the\s+)?implementation\b/gu, "$1$2 to implement")
+    .replace(/(^|[\s,])@?(claude|anthropic)(?: code)?\s+(opus|sonnet|haiku):?(?=\s+(?:to\s+)?(?:build|implement|fix|edit|write|refactor)\b)/gu, "$1$3:$2")
+    .replace(/\b(with|using|on)\s+(claude|anthropic)(?: code)?\s+(opus|sonnet|haiku)(?![\w-])/gu, "$1 $3:$2")
     .replace(/\bfor\s+(?:a\s+|the\s+)?(?:free|zero[- ]cost|no[- ](?:charge|cost))\s+review\b/gu, "for review")
     .replace(/\(\s*(?:free(?:[- ]tier)?|\$\s*0(?:\.0+)?)\s*\)|\b(?:for|only if) free\b(?![- ]tier\b)/gu, " ")
-    .replace(/(^|[\s,])@?(opencode|codex|claude)\s+((?:deepseek|gpt|opus|sonnet|gemini)[\p{L}\p{N}_.\/-]*|[\w./-]{1,256}-free)(?=,?\s+(?:(?:free\s+model\s+)?for\s+(?:the\s+)?|to\s+)?review\b)/gu, "$1@$3:$2")
+    .replace(/(^|[\s,])@?(opencode|codex|claude)\s+((?:deepseek|gpt|opus|sonnet|gemini)[\p{L}\p{N}_.\/-]*|[\w./-]{1,256}-free)(?=,?\s+(?:(?:free\s+model\s+)?for\s+(?:the\s+)?|to\s+)?(?:review|verify|audit|check|critique)\b)/gu, "$1@$3:$2")
     .replace(/\b(with|using|by)\s+(opencode|codex|claude)\s+([\w./-]{1,256}-free)\b/gu, "$1 @$3:$2")
-    .replace(/(^|[\s,])(@[\p{L}\p{N}_.:/-]+|codex|opencode|claude|gemini),?\s+(?:free\s+model\s+)?for\s+(?:the\s+)?review\b/gu, "$1ask $2 to review");
+    .replace(/(^|[\s,])(@[\p{L}\p{N}_.:/-]+|codex|opencode|claude|gemini|deepseek),?\s+(?:free\s+model\s+)?for\s+(?:the\s+)?review\b/gu, "$1$2 to review");
 }
 
 function findProfile(token: string, profiles: readonly TeamProfile[]) {
   return profiles.find(profile => profile.name.toLowerCase() === token);
 }
 
-function directReview(value: string, profiles: readonly TeamProfile[]) {
-  if (!profiles.length) return "";
-  const names = value.match(/^\s*(?:please\s+)?([\w-]+(?:\s*(?:,|\band\b)\s*[\w-]+)*),?\s+(?:to\s+)?(?:review|audit|critique|check|verify)\b/u)?.[1];
-  return names && findProfile(names.split(/[\s,]/u)[0] ?? "", profiles) ? names : "";
+type ReviewIntent = {
+  token: string;
+  focus?: "architecture" | "correctness" | "usability" | "performance" | "security";
+};
+
+function reviewFocus(subject: string): ReviewIntent["focus"] {
+  if (/\b(?:architecture|architectural|structure|design patterns?)\b/u.test(subject)) return "architecture";
+  if (/\b(?:security|vulnerabilities|permissions|authentication)\b/u.test(subject)) return "security";
+  if (/\b(?:performance|speed|latency|efficiency)\b/u.test(subject)) return "performance";
+  if (/\b(?:ui|ux|usability|interface|layout|accessibility|visuals?)\b/u.test(subject)) return "usability";
+  if (/\b(?:correctness|changes?|diff|patch|implementation|bugs?|regressions?)\b/u.test(subject)) return "correctness";
+}
+
+function isAgent(raw: string, profiles: readonly TeamProfile[]) {
+  const token = normalize(raw);
+  return raw.startsWith("@") || modelAlias.test(token) || token === "deepseek" || !!findProfile(token, profiles);
+}
+
+// Collect only the subject list attached to each review verb. Keep offsets so
+// standalone mentions and mixed bare/qualified groups retain prompt order.
+function reviewRoles(value: string, profiles: readonly TeamProfile[]) {
+  const roles = new Map<number, ReviewIntent["focus"]>();
+  const separator = /^\s*(?:,|,?\s*and)\s*$/u;
+  const words = [...value.matchAll(name)].filter(word => word[0] !== "and");
+  for (const [i, verb] of words.entries()) {
+    if (!/^(?:review|audit|critique|check|verify|double-check)[.:]?$/u.test(verb[0])) continue;
+    const suffix = value.slice(verb.index + verb[0].length, verb.index + 200);
+    const subject = suffix.split(/[,;.!?\n]|\b(?:and|then|with|using|by|review|audit|verify|check)\b/u, 1)[0] ?? "";
+    const focus = reviewFocus(subject);
+    let end = verb.index;
+    const last = words[i - 1]?.[0] === "to" ? i - 2 : i - 1;
+    const group: number[] = [];
+    for (let j = last; j >= 0; j--) {
+      const word = words[j];
+      if (!word || ignore.has(normalize(word[0]))) break;
+      const gap = value.slice(word.index + word[0].length, end);
+      if (j === last ? !/^,?\s+(?:to\s+)?$/u.test(gap) : !separator.test(gap)) break;
+      group.push(word.index);
+      end = word.index;
+      // Explicit lists retain missing nicknames. Otherwise an object from the
+      // preceding clause ("implement this feature, Codex review") isn't a name.
+      const prefix = value.slice(Math.max(0, end - 32), end);
+      if (/\b(?:ask|have|get|let|use|delegate to)\s+$/u.test(prefix)) {
+        for (const index of group) roles.set(index, focus);
+        break;
+      }
+      if (isAgent(word[0], profiles)) roles.set(end, focus);
+    }
+    const after = suffix.match(/^\s+(?:(?:it|this|the [\w-]+)\s+)?(?:with|by|using)\s+/u);
+    if (!after) continue;
+    const start = verb.index + verb[0].length + after[0].length;
+    end = start;
+    for (const word of suffix.slice(after[0].length).matchAll(name)) {
+      if (word[0] === "and") continue;
+      const index = start + word.index;
+      if (ignore.has(normalize(word[0])) || (index !== start &&
+          (!isAgent(word[0], profiles) || !separator.test(value.slice(end, index))))) break;
+      roles.set(index, focus);
+      end = index + word[0].length;
+    }
+  }
+  return roles;
 }
 
 export function isModelFileCollision(path: string, profiles: readonly TeamProfile[]): boolean {
@@ -84,9 +151,7 @@ export function suggestsTeam(text: string, profiles: readonly TeamProfile[] = []
   return (value.match(name) ?? []).some(raw => raw.startsWith("@") && (
     qualified.test(raw) || modelAlias.test(normalize(raw)) ||
     findProfile(normalize(raw), profiles))) ||
-    !!directReview(value, profiles) ||
-    /\b(?:ask|have|get|use|let|delegate to)\s+(?!to\b)\S[^!?\n]{0,179}\s+(?:review|audit|critique|double.check|check|verify)\b/u.test(value) ||
-    /\b(?:review|audit|critique|verify)\s+(?:it\s+)?(?:with|by|using)\s+\S/u.test(value) ||
+    reviewRoles(value, profiles).size > 0 ||
     /(?:^|\s)@[\p{L}\p{N}_-]+\s+(?:to\s+)?(?:review|audit|build|verify)\b/u.test(value);
 }
 
@@ -106,13 +171,16 @@ function matchesName(label: string, token: string) {
 }
 
 function splitMention(token: string) {
-  const qualifier = token.match(/:(codex|claude|opencode|antigravity)$/u);
+  const qualifier = token.match(/:(codex|claude|opencode|antigravity|anthropic)$/u);
   return { alias: qualifier ? token.slice(0, qualifier.index) : token, harness: qualifier?.[1] };
 }
 
 export function matchesBuilder(token: string, route: { source: string; modelId: string }) {
   const { alias, harness } = splitMention(normalize(token.toLowerCase()));
   if (!harness && harnessAlias.test(alias)) return route.source.toLowerCase() === alias;
+  // Family shorthand is scoped to the requested source. Full IDs stay exact.
+  if (harness && /^(?:opus|sonnet|haiku|deepseek|gemini)$/u.test(alias))
+    return route.source.toLowerCase() === harness && matchesName(route.modelId, alias);
   return harness ? route.source.toLowerCase() === harness && route.modelId.toLowerCase() === alias
     : matchesName(route.source, alias) || matchesName(route.modelId, alias);
 }
@@ -144,7 +212,7 @@ export function requiresFreeReview(text: string): boolean {
 // A billable chat turn needs a named builder and an unambiguously separate
 // review price. Never infer permission from an arbitrary word before "build".
 function reviewPriceOnly(value: string, builder: string | undefined) {
-  if (!builder || (!builder.startsWith("@") && !modelAlias.test(normalize(builder))) ||
+  if (!builder || (!builder.startsWith("@") && !modelAlias.test(splitMention(normalize(builder)).alias)) ||
       /\b(?:only|every|all|both|exclusively|entirely|everything)\b/u.test(value)) return false;
   const rest = value
     .replace(/@[\w./-]{1,192}-free:opencode(?=,?\s+(?:(?:free\s+model\s+)?for\s+(?:the\s+)?(?:free\s+)?|to\s+)?review\b)/gu, " ")
@@ -193,34 +261,36 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
   const eligible = freeReview ? models.filter(isPublicFree) : models;
   // Model IDs and nicknames such as @fix-it are not build instructions.
   const verbs = value.replace(/@[\w.\/:+-]+/gu, " ");
-  const build = /\b(?:build|implement|write|edit|fix|apply|refactor)\b/u.test(verbs);
-  const reviewFirst = /\b(?:review|audit|verify)\b[^!?\n]{1,180}\b(?:then|and)\b[^!?\n]{1,80}\b(?:build|implement|fix|edit|refactor)\b/u.test(verbs);
-  const requests = value.matchAll(/\b(?:ask|have|get|let|delegate to|(?:review|audit|critique|verify) (?:it )?(?:with|by|using))\s+([^!?\n]{1,180}?)(?=\s+(?:to )?(?:review|check|verify|audit|critique|build|implement)\b|[!?\n]|$)/gu);
-  const uses = value.matchAll(/\buse\s+([^!?\n]{1,180}?)\s+(?:to )?(?:review|check|verify|audit|critique)\b/gu);
-  const named = [directReview(value, profiles), ...[...requests, ...uses].map(match => match[1])].join(" ").trim();
-  const mentions = (value.match(name) ?? []).filter(raw => raw.startsWith("@"));
-  const tokens = [...((named || (mentions.length ? "" : value)).match(name) ?? []), ...mentions];
+  const firstBuild = verbs.search(/\b(?:build|implement|write|edit|fix|apply|refactor)\b/u);
+  const build = firstBuild >= 0;
+  const reviewFirst = build && /\b(?:review|audit|verify|check|critique)\b[^!?\n]{0,180}(?:\b(?:then|and)\b|,)[^!?\n]{0,80}$/u
+    .test(verbs.slice(0, firstBuild));
+  const reviewIntents: ReviewIntent[] = [];
+  const requests = reviewRoles(value, profiles);
   const reviewers: TeamModel[] = [];
   const mentioned: TeamProfile[] = [];
   const builderProfile = builder ? findProfile(builder, profiles) : undefined;
   const unresolved: string[] = [];
   const seen = new Set<string>();
-  for (const raw of tokens) {
+  for (const word of value.matchAll(name)) {
+    const raw = word[0];
+    if (!raw.startsWith("@") && !requests.has(word.index)) continue;
+    const focus = requests.get(word.index);
     const token = normalize(raw);
     if (token === builder || token.length < 2 || ignore.has(token) || seen.has(token)) continue;
     const profile = findProfile(token, profiles);
     if (freeReview && !profile && !raw.startsWith("@") && /^(?:free|models?|tier|only|version)$/u.test(token)) continue;
-    if (profile && !named && !raw.startsWith("@")) continue;
+    reviewIntents.push(focus ? { token, focus } : { token });
     if (profile) mentioned.push(profile);
     seen.add(token);
     const matches = resolveMention(token, eligible, profiles);
     const candidate = matches[0];
     if (matches.length === 1 && candidate) {
       if (!reviewers.some(other => routeKey(other) === routeKey(candidate))) reviewers.push(candidate);
-    } else if (profile || named || raw.startsWith("@") || matches.length) unresolved.push(token);
+    } else unresolved.push(token);
     if (seen.size >= 12) break;
   }
   const expected = builderProfile ? builderProfile.modelId.toLowerCase() + ":" + builderProfile.harness : builder;
   return { build, builder: expected, builderProfile, reviewFirst, freeReview, freeBuilder, mentioned, reviewers: reviewers.slice(0, 4),
-    unresolved, overflow: reviewers.length > 4 || seen.size >= 12 };
+    reviewIntents, unresolved, overflow: reviewers.length > 4 || seen.size >= 12 };
 }
