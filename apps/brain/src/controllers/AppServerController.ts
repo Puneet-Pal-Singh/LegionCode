@@ -36,6 +36,7 @@ import { getCorsHeaders } from "../lib/cors";
 import type { Env } from "../types/ai";
 
 const MAX_REQUEST_BYTES = 32 * 1024;
+const MAX_GIT_SELECTION_BYTES = 1024 * 1024;
 // A 64 KiB protocol response plus the App Server envelope and request identity.
 const MAX_USER_INPUT_BYTES = 68 * 1024;
 const MAX_TOTAL_CHAT_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -58,7 +59,8 @@ export const AppServerController = {
     const chatSubmission = methodHint === "turn/submit";
     const userInput = methodHint === "turn/userInput";
     const agentDraft = methodHint === "harness/generate";
-    const authenticatedLargeBody = agentDraft || preferenceUpdate || largeThreadInput || chatSubmission || userInput;
+    const gitSelection = methodHint === "git/stage" || methodHint === "git/commit";
+    const authenticatedLargeBody = gitSelection || agentDraft || preferenceUpdate || largeThreadInput || chatSubmission || userInput;
     let earlyAuth: Awaited<ReturnType<typeof getAuthenticatedUserSession>> | undefined;
     if (authenticatedLargeBody) {
       try {
@@ -91,6 +93,7 @@ export const AppServerController = {
     }
     const body = await readBoundedBody(
       request,
+      gitSelection ? MAX_GIT_SELECTION_BYTES :
       // Allow the bounded 32k character prompt even with JSON escapes.
       agentDraft ? 200 * 1024 : chatSubmission ? MAX_CHAT_SUBMISSION_BYTES :
         userInput ? MAX_USER_INPUT_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
@@ -98,7 +101,7 @@ export const AppServerController = {
     if (body.oversized) {
       return json(env, request, 413, {
         code: "invalid_request",
-        message: "App Server request is too large",
+        message: gitSelection ? "Git selection request exceeds 1 MiB. Select fewer files or shorten the commit details." : "App Server request is too large",
       });
     }
     // Initialize remains a public handshake. Resource services are composed only
