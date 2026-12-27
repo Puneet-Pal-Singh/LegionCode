@@ -433,7 +433,10 @@ export class DefaultGitService {
       if (direct) throw selectionConflict();
       throw new GitServiceError("git_artifact_conflict", "Selected files no longer match the immutable artifact or its baseline");
     }
-    if (result.exitCode !== 0 && result.stderr === COMMIT_HOOK_FAILURE) {
+    if (direct && result.exitCode !== 0 && result.commitRefusal === "hook") {
+      throw new GitServiceError("git_commit_hook_rejected", COMMIT_HOOK_FAILURE, { exitCode: result.exitCode });
+    }
+    if (!direct && result.exitCode !== 0 && result.stderr === COMMIT_HOOK_FAILURE) {
       throw new GitServiceError("git_command_failed", COMMIT_HOOK_FAILURE, { exitCode: result.exitCode });
     }
     if (result.exitCode !== 0) {

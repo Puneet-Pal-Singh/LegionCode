@@ -1,4 +1,4 @@
-import type { CommitPage, CommitPageRequest } from "@repo/shared-types";
+import type { CommitPage, CommitPageRequest, HostedCommitResult } from "@repo/shared-types";
 import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
@@ -219,7 +219,7 @@ export type AppServerComposition = {
     status(params: Extract<Extract<AppServerRequest, { method: "git/status" }>['params'], { runId: string }>): Promise<GitStatusResponse>;
     diff(params: Extract<Extract<AppServerRequest, { method: "git/diff" }>['params'], { runId: string }>): Promise<DiffContent>;
     stage(params: Extract<AppServerRequest, { method: "git/stage" }>['params']): Promise<{ success: true }>;
-    commit(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<{ success: true }>;
+    commit(params: Extract<AppServerRequest, { method: "git/commit" }>['params']): Promise<HostedCommitResult>;
     branch(params: Extract<AppServerRequest, { method: "git/branch" }>['params']): Promise<GitBranchMutationResult>;
     push(params: Extract<AppServerRequest, { method: "git/push" }>['params']): Promise<GitPushMutationResult>;
     pullRequest(params: Extract<AppServerRequest, { method: "git/pullRequest" }>['params']): Promise<GitPullRequestMutationResult>;

@@ -1,4 +1,4 @@
-import { CommitPageRequestSchema, CommitPageSchema } from "@repo/shared-types";
+import { CommitPageRequestSchema, CommitPageSchema, HostedCommitPayloadSchema, HostedCommitResultSchema } from "@repo/shared-types";
 import { CloudInspectionSchema, CloudInspectionResultSchema } from "@repo/platform-protocol";
 import { LocalSkillsParamsSchema, LocalSkillsResultSchema } from "./skills/contract.js";
 export { LocalSkillsParamsSchema, type LocalSkillsParams, type LocalSkillsResult } from "./skills/contract.js";
@@ -259,6 +259,7 @@ const GitStatusResponseSchema = z.union([
     branch: z.string(), comparisonBase: z.string().optional(), comparisonSnapshot: z.string().uuid().optional(), comparisonTruncated: z.boolean().optional(),
     lineCountsPartial: z.literal(true).optional(), repoIdentity: z.string().nullable().optional(),
     headSha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).nullable().optional(),
+    canReviewCommit: z.literal(true).optional(),
     commitIdentity: GitCommitIdentitySchema.nullable().optional(),
     hasStaged: z.boolean(), hasUnstaged: z.boolean(), gitAvailable: z.literal(true),
   }).strict(),
@@ -312,14 +313,6 @@ const GitPullRequestResultSchema = z.object({ success: z.literal(true), pullRequ
   draft: z.boolean().optional(),
   number: z.number(), title: z.string(), url: z.string(), state: z.enum(["open", "closed"]), head: z.string(), base: z.string(),
 }).strict() }).strict();
-const GitCommitRequestSchema = z.object({
-  message: z.string().min(1), files: z.array(z.string().min(1)).min(1),
-  authorName: z.string().min(1).optional(), authorEmail: z.string().email().optional(),
-}).strict().superRefine((value, context) => {
-  if ((value.authorName === undefined) !== (value.authorEmail === undefined)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "authorName and authorEmail must be provided together" });
-  }
-});
 
 export { APP_SERVER_PROTOCOL_VERSION, AppServerErrorSchema };
 
@@ -732,7 +725,8 @@ const GitStageParamsSchema = GitRequestContextSchema.extend({
   unstage: z.boolean().optional(),
 }).strict();
 const GitCommitParamsSchema = GitRequestContextSchema.extend({
-  payload: GitCommitRequestSchema,
+  sessionId: z.string().min(1),
+  payload: HostedCommitPayloadSchema,
 }).strict();
 const GitBranchParamsSchema = GitRequestContextSchema.extend({
   payload: z.object({ branch: z.string().min(1) }).strict(),
@@ -1072,7 +1066,7 @@ export const AppServerResultSchemas = {
   "git/comparisonRefs": LocalWorkspaceGitComparisonRefsResultSchema,
   "git/diff": GitDiffResponseSchema,
   "git/stage": GitMutationSuccessSchema,
-  "git/commit": GitMutationSuccessSchema,
+  "git/commit": HostedCommitResultSchema,
   "git/commitTurnArtifact": CommitTurnArtifactResponseSchema,
   "git/readTurnArtifactCommit": ReadTurnArtifactCommitResponseSchema,
   "git/hostedSavedCommitTarget": HostedSavedCommitTargetSchema,

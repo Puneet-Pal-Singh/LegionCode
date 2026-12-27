@@ -19,7 +19,8 @@ import {
   GIT_MUTATION_TIMEOUT_MS,
   GIT_STATUS_TIMEOUT_MS,
 } from "../gitExecutionTimeouts";
-import { CommitIdentityError } from "./GitCommitIdentityService";
+import { CommitIdentityError, resolveCommitIdentityForCommit } from "./GitCommitIdentityService";
+import { hostedStagedCommit } from "./HostedStagedCommit";
 import {
   getAuthenticatedUserSession,
   getGitHubClient,
@@ -105,8 +106,12 @@ export class GitExecutionService {
   async status(params: GitStatusParams): Promise<GitStatusResponse> {
     return await this.run("getStatus", async () => {
       try {
-        return await getCurrentGitStatus(this.env, this.execution,
-          "liveReview" in params && params.liveReview === true);
+        const live = "liveReview" in params && params.liveReview === true;
+        const status = await getCurrentGitStatus(this.env, this.execution, live);
+        if (!status.gitAvailable) return status;
+        const { canReviewCommit: _ignored, ...result } = status;
+        return live && this.execution.liveCheckout && "sessionId" in params && params.sessionId === this.execution.brainSessionId
+          ? { ...result, canReviewCommit: true as const } : result;
       } catch (error) {
         if (error instanceof Error && isNotGitRepositoryMessage(error.message)) {
           return getRecoverableNotGitStatus();
@@ -150,8 +155,23 @@ export class GitExecutionService {
     });
   }
 
-  async commit(_request: Request, _params: GitCommitParams): Promise<{ success: true }> {
-    throw new GitExecutionError(409, "REVIEW_REQUIRED", "Commit from a live Native staged review.", false);
+  async commit(request: Request, { runId, sessionId, payload }: GitCommitParams) {
+    const actor = await getAuthenticatedUserSession(request, this.env);
+    if (!actor?.cloudAccess || actor.userId !== this.execution.liveCheckout?.owner ||
+        runId !== this.execution.runId || sessionId !== this.execution.brainSessionId)
+      throw new GitExecutionError(403, "COMMIT_REVIEW_UNAVAILABLE", "An owned live checkout is required.", false);
+    try {
+      const explicit = payload.kind === "prepare" ? payload.author : undefined;
+      const identity = payload.kind === "prepare" ? await resolveCommitIdentityForCommit(this.env, actor,
+        explicit && { authorName: explicit.name, authorEmail: explicit.email }) : null;
+      request.signal.throwIfAborted();
+      return await hostedStagedCommit(this.env, this.execution, actor.userId, payload,
+        identity && { name: identity.authorName, email: identity.authorEmail });
+    } catch (error) {
+      if (error instanceof CommitIdentityError) throw mapGitExecutionError(error, "commit");
+      throw new GitExecutionError(409, "COMMIT_REVIEW_UNAVAILABLE",
+        "Complete review unavailable. Check the original checkout and select fully staged, non-sensitive text files.", false);
+    }
   }
 
   async branch(params: GitBranchParams): Promise<GitBranchMutationResult> {

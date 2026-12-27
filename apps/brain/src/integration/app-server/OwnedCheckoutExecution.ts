@@ -18,6 +18,7 @@ export interface OwnedCheckoutExecution {
   readonly brainSessionId: string;
   readonly workspaceScope: SecureExecutionWorkspaceScope;
   readonly session: SecureExecutionSessionHandle;
+  readonly liveCheckout?: { id: string; owner: string };
   readonly nativeGitIdentity?: Awaited<ReturnType<SecureExecutionSessionClient["borrowQualifiedNativeGitOriginal"]>>["identity"];
   readonly publishSavedArtifact?: (
     plan: Parameters<SecureExecutionSessionClient["publishNativeCheckoutArtifact"]>[1],
@@ -232,12 +233,19 @@ export async function resolveOwnedCheckoutExecution(
       { ...expectedOriginal, ...(persistedDomain ? { executionDomainDigest: persistedDomain.digest } : {}) },
       executionDomain,
     );
+    const session = await sessionClient.borrowOriginal();
+    const live = checkout.status === "active" && domainState.kind === "legacy" &&
+      env.NATIVE_CHECKOUT_MODE === undefined && !!env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() &&
+      session.lease.executionDomainDigest === undefined && !session.nativeSandboxBinding &&
+      "mutationMode" in session.lease && session.lease.mutationMode === "serialized" &&
+      "owner" in session.lease && session.lease.owner === session.sessionId && session.expiresAt > Date.now();
     return {
+      ...(live ? { liveCheckout: { id: checkout.checkoutId, owner: userId } } : {}),
       startTree: checkout.startTreeId,
       runId,
       brainSessionId: run.sessionId,
       workspaceScope,
-      session: await sessionClient.borrowOriginal(),
+      session,
     };
   } catch {
     throw checkoutUnavailable("The original task checkout is unavailable for checkout access.");

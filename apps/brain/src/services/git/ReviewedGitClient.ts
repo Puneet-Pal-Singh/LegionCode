@@ -3,6 +3,20 @@ import { CommitDetailSchema, ReviewedGitRequestSchema, ReviewedGitReceiptSchema,
   displayCommitReview, acknowledgeCommitReview, type ReviewedGitPort, type CommitReview } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "../../runtime/task-workspaces/TaskCheckoutIssuer";
+import type { HostedReceiptLookup, ReviewedGitRequest } from "@repo/shared-types";
+
+export function postReviewedGit(env: Env, session: string, token: string,
+  payload: ReviewedGitRequest | HostedReceiptLookup) {
+  const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
+  if (!secret || env.NATIVE_CHECKOUT_MODE !== undefined) throw new Error("Review unavailable");
+  return env.SECURE_API.fetch(
+    "http://internal/api/v1/session/reviewed-git?session=" + encodeURIComponent(session), {
+      method: "POST", redirect: "manual",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + token,
+        "X-Internal-Runtime-Secret": secret },
+      body: JSON.stringify(payload),
+    });
+}
 
 export function reviewedGitClient(env: Env, owner: string, session: string, issued: IssuedTaskCheckout,
   active: () => Promise<IssuedTaskCheckout["checkout"]>,
@@ -38,13 +52,7 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
       throw new Error("Original checkout changed");
     const body = ReviewedGitRequestSchema.parse({ sessionId: original.sessionId, leaseId, sandboxId,
       generation, checkoutId: checkout.checkoutId, owner, actor, scope, approvalId, toolCallId, intent, action });
-    const post = (payload: typeof body) => env.SECURE_API.fetch(
-      "http://internal/api/v1/session/reviewed-git?session=" + encodeURIComponent(session), {
-        method: "POST", redirect: "manual",
-        headers: { "Content-Type": "application/json", Authorization: "Bearer " + original.token,
-          "X-Internal-Runtime-Secret": secret },
-        body: JSON.stringify(payload),
-      });
+    const post = (payload: typeof body) => postReviewedGit(env, session, original.token, payload);
     const decision = body.action;
     // A Stop competes with the durable claim on the original session. It
     // cannot abort receipt delivery or retract a transaction that already won.

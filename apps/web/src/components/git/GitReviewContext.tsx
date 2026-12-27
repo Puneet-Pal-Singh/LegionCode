@@ -14,10 +14,8 @@ import {
 import { buildReviewDiffSourceKey } from "./reviewDiffKeys";
 import {
   collectStagedFilePaths,
-  generateCommitMessage,
   mapArtifactFilesToStatus,
   matchesReviewedSelection,
-  type ReviewedSelection,
 } from "./reviewFileMappers";
 import { useReviewCommentsState } from "./useReviewCommentsState";
 import { useReviewDiffLoader } from "./useReviewDiffLoader";
@@ -59,7 +57,7 @@ export function GitReviewProvider({
     fetch: fetchLiveDiff,
   } = useGitDiff(runId ?? undefined, sessionId ?? undefined);
   const {
-    committing,
+    pendingReceipt,
     error: commitError,
     errorState: commitErrorState,
     commit,
@@ -277,50 +275,25 @@ export function GitReviewProvider({
   const closeReview = useCallback((): void => {
     onReviewOpenChange(false);
   }, [onReviewOpenChange]);
-  const submitCommit = useCallback(
-    async (selection: ReviewedSelection, identityOverride?: {
-      authorName?: string;
-      authorEmail?: string;
-    }): Promise<boolean> => {
-      if (reviewSource.kind !== "live_git") {
-        stageActions.setStageError("Canonical turn review is read-only.");
-        return false;
-      }
-      if (statusLoading || statusError || !matchesReviewedSelection(selection, status, stagedFiles)) {
+  const submitCommit: GitReviewContextValue["submitCommit"] = async action => {
+    if (reviewSource.kind !== "live_git") return null;
+    if (action.kind !== "lookup") {
+      const selection = action.kind === "prepare" ? action.selection : action.prepared.selection;
+      if (!status?.gitAvailable || !status.canReviewCommit || statusLoading || statusError ||
+          !matchesReviewedSelection(selection, status, stagedFiles)) {
         stageActions.setStageError("Review the current staged files before committing.");
-        return false;
+        return null;
       }
-
-      stageActions.setStageError(null);
-      const files = Array.from(selection.paths);
-      const message = commitMessage.trim() ||
-        generateCommitMessage(status?.files.filter(file => selection.paths.has(file.path)) ?? []);
-      const committed = await commit({ ...identityOverride, message, files });
-      if (!committed) {
-        // A guard rejection may mean the staged selection is now mixed.
-        await refetch("after-mutation");
-        return false;
-      }
-
-      setCommitMessage("");
+    }
+    stageActions.setStageError(null);
+    const result = await commit(action);
+    if (result === "committed") {
+      setCommitMessage(current => current === commitMessage ? "" : current);
       fileSelection.setSelectedFilePath(null);
-      await refetch("after-mutation");
-      return true;
-    },
-    [
-      commit,
-      commitMessage,
-      fileSelection,
-      refetch,
-      reviewSource.kind,
-      setCommitMessage,
-      stagedFiles,
-      stageActions,
-      status,
-      statusError,
-      statusLoading,
-    ],
-  );
+    }
+    if (!result || result === "committed") await refetch("after-mutation");
+    return result;
+  };
   const forceRefetch = useCallback(async (): Promise<void> => {
     await refetch(true);
   }, [refetch]);
@@ -338,7 +311,7 @@ export function GitReviewProvider({
     commitErrorCode: commitErrorState?.code ?? null,
     commitErrorMetadata: commitErrorState?.metadata ?? null,
     diffLoading,
-    committing,
+    pendingReceipt,
     isReviewOpen,
     selectedFile: fileSelection.selectedFile,
     reviewFiles,

@@ -338,7 +338,7 @@ function AppContent() {
   const [summaryActionRequest, setSummaryActionRequest] = useState<{
     sessionId: string;
     id: number;
-    action: "changes" | "commit" | "sources";
+    action: "changes" | "sources";
   } | null>(null);
   if (summaryActionRequest && summaryActionRequest.sessionId !== activeSessionId) {
     setSummaryActionRequest(null);

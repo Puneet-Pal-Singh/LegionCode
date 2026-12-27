@@ -129,7 +129,7 @@ export function createAppServerHttpTransport(
         const result = await readBoundedJson(
           response,
           options.maxResponseBytes === undefined ? APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES : options.maxResponseBytes,
-          options.responsePreviewLimit ?? 120,
+          envelope.method === "git/commit" ? 0 : options.responsePreviewLimit ?? 120,
         );
         if (result === undefined) {
           throw new AppServerTransportError(
@@ -140,7 +140,7 @@ export function createAppServerHttpTransport(
         }
         const { payload, preview } = result;
         const isJson = response.headers.get("content-type")?.toLowerCase().includes("application/json") ?? false;
-        if (!isJson && (isHostedLifecycleMethod(envelope.method) || isThreadInputMethod(envelope.method))) {
+        if (!isJson && (envelope.method === "git/commit" || isHostedLifecycleMethod(envelope.method) || isThreadInputMethod(envelope.method))) {
           throw new AppServerTransportError(
             "invalid_response",
             response.ok ? "Expected JSON response" : "Unexpected non-JSON error response",

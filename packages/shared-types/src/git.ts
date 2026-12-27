@@ -89,6 +89,8 @@ export type GitCommitIdentityState =
   | GitCommitIdentityRequiresInputState;
 
 export type GitMutationErrorCode =
+  | "COMMIT_REVIEW_UNAVAILABLE"
+  | "GIT_SELECTION_TOO_LARGE"
   | "COMMIT_IDENTITY_REQUIRED"
   | "COMMIT_IDENTITY_INCOMPLETE"
   | "COMMIT_IDENTITY_WRITE_FAILED"
@@ -104,13 +106,6 @@ export interface GitMutationErrorResponse {
   error: string;
   code: GitMutationErrorCode;
   metadata?: GitMutationErrorMetadata;
-}
-
-export interface CommitPayload {
-  message: string;
-  files: string[];
-  authorName?: string;
-  authorEmail?: string;
 }
 
 export interface CreateBranchPayload {
@@ -167,6 +162,7 @@ export interface GitPullRequestMutationResult {
 }
 
 export interface GitStatusReady {
+  canReviewCommit?: true;
   headSha?: string | null;
   files: FileStatus[];
   comparisonBase?: string;
