@@ -11,6 +11,7 @@ import {
   updateComposerPreferences,
   useComposerPreferences,
   type SettingsSection,
+  type ModelPickerHarness,
 } from "@legioncode/client-ui";
 import type { AppServerClient } from "@legioncode/sdk";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -23,6 +24,7 @@ import { useDesktopProviderSettings } from "./useDesktopProviderSettings";
 
 
 interface Props {
+  localModels?: readonly ModelPickerHarness[];
   deviceAgent?: DesktopAgentSettingsProps["deviceAgent"];
   localAgents?: DesktopAgentSettingsProps["localAgents"];
   open: boolean;
@@ -42,6 +44,7 @@ interface Props {
 }
 
 export function DesktopSettingsDialog({
+  localModels,
   open,
   deviceAgent,
   localAgents,
@@ -110,6 +113,7 @@ export function DesktopSettingsDialog({
         harnessContainer,
       )}
       <SharedSettingsDialog
+        localModels={localModels}
         isOpen={open}
         onClose={requestClose}
         initialSection={initialSection}

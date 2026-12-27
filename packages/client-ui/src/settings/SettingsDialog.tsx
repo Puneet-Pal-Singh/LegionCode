@@ -10,6 +10,8 @@ import { LocalExecutionDetails } from "../environment/LocalExecutionDetails.js";
 import { SettingsFrame } from "./SettingsFrame.js";
 import { ProviderSettings } from "./ProviderSettings.js";
 import { ModelSettings } from "./ModelSettings.js";
+import type { ModelPickerHarness } from "../provider/ModelPickerPopover.js";
+import { NewChatSettings } from "./NewChatSettings.js";
 import { Preferences, Shortcuts, SettingsGeneralPanel } from "./PreferencePanels.js";
 import type { SettingsSection } from "./settingsCatalog.js";
 
@@ -21,6 +23,7 @@ export interface SharedSettingsDialogProps {
   initialSection?: SettingsSection;
   onClose: () => void;
   provider: ProviderSettingsPort;
+  localModels?: readonly ModelPickerHarness[];
   isProviderVisible?: (providerId: string) => boolean;
   generalContent?: ReactNode;
   environment?: SettingsEnvironment;
@@ -50,6 +53,7 @@ function OpenSettings({
   initialSection = "general",
   onClose,
   provider,
+  localModels,
   isProviderVisible = () => true,
   generalContent,
   environment,
@@ -121,6 +125,9 @@ function OpenSettings({
         </details>}
       {section === "storage" && storageContent}
       {section === "browser" && browserContent}
+      {section === "chat" && <NewChatSettings key={provider.credentialScopeKey} provider={provider}
+        localModels={localModels} isVisible={isProviderVisible} onConnect={() => handleSectionSelect("connect")}
+        onModels={() => handleSectionSelect("models")} />}
       {section === "shortcuts" && <Shortcuts skills={available("skills")} openChat={() => handleSectionSelect("chat")} />}
       {(section === "chat" || section === "handoffs" || section === "files" || section === "git" || section === "terminal" ||
         section === "appearance" || section === "notifications") &&

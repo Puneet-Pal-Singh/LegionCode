@@ -17,9 +17,11 @@ export interface LocalPeer {
     owner: string;
     workspaceId: string;
     cloud: string;
+    draftTitle?: string;
     cloudRole?: "explore";
     launchOnly: boolean;
     ticket: object;
+    observeOnly?: boolean;
     startLocal: (signal: AbortSignal) => ReturnType<LocalPeer["send"]>;
     refreshLocal: () => void;
   };
@@ -36,7 +38,6 @@ export interface CloudHost {
   selection?: CloudModel;
   reportIds?: ReadonlyMap<string, string>;
   localPeer?: LocalPeer;
-  localChats?: readonly { id: string; title: string; phase: string }[];
   client: AppServerClient;
   owner: string;
   source: CloudSource;

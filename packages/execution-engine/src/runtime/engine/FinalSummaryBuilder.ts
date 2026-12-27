@@ -1,3 +1,4 @@
+import { approvalOutcomes } from "@repo/platform-protocol";
 import { RUN_TERMINAL_STATES, type RunTerminalState } from "@repo/shared-types";
 
 const DEFAULT_DETAIL_FALLBACK =
@@ -36,8 +37,10 @@ export function isFinalSummaryContractEnabled(
 
 export function buildFinalSummaryFrame(input: FinalSummaryFrameInput): string {
   const outcome = resolveOutcomeLine(input.terminalState);
-  const happened =
-    normalizeSummaryLine(input.detail) || DEFAULT_DETAIL_FALLBACK;
+  const approval = input.terminalState === RUN_TERMINAL_STATES.APPROVAL_DENIED ||
+    input.terminalState === RUN_TERMINAL_STATES.APPROVAL_TIMED_OUT
+    ? approvalOutcomes[input.terminalState] : undefined;
+  const happened = normalizeSummaryLine(input.detail) || approval?.detail || DEFAULT_DETAIL_FALLBACK;
   const next =
     normalizeSummaryLine(input.nextStep) ||
     resolveDefaultNextStep(input.terminalState);
@@ -101,9 +104,8 @@ function resolveOutcomeLine(terminalState: RunTerminalState): string {
     case RUN_TERMINAL_STATES.APPROVAL_RESOLVED:
       return "Your approval decision was recorded.";
     case RUN_TERMINAL_STATES.APPROVAL_DENIED:
-      return "I could not continue because approval was denied.";
     case RUN_TERMINAL_STATES.APPROVAL_TIMED_OUT:
-      return "I could not continue because the approval request expired.";
+      return approvalOutcomes[terminalState].title;
     case RUN_TERMINAL_STATES.FAILED_TOOL:
       return "I could not finish because a required tool step failed.";
     case RUN_TERMINAL_STATES.FAILED_VALIDATION:
@@ -130,9 +132,8 @@ function resolveDefaultNextStep(terminalState: RunTerminalState): string {
     case RUN_TERMINAL_STATES.APPROVAL_RESOLVED:
       return "Send your next instruction and I will continue with that decision applied.";
     case RUN_TERMINAL_STATES.APPROVAL_DENIED:
-      return "If you want to proceed, allow the action in a new approval decision.";
     case RUN_TERMINAL_STATES.APPROVAL_TIMED_OUT:
-      return "Retry the action and respond before the approval window closes.";
+      return approvalOutcomes[terminalState].nextStep;
     case RUN_TERMINAL_STATES.FAILED_TOOL:
       return "Retry the failed step. If it keeps failing, I can pivot to an alternative approach.";
     case RUN_TERMINAL_STATES.FAILED_VALIDATION:

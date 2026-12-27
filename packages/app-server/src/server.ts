@@ -3,7 +3,7 @@ import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
 export { UserInputResponses } from "./user-input-responses.js";
 import type { LocalProviderPreferenceScope } from "./protocol.js";
-import type { HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationRequest, HostedSavedPublicationResult } from "./protocol.js";
+import type { HostedWorkspaceDraftRequest, HostedSavedCommitRequest, HostedSavedCommitResult, HostedSavedCommitTarget, HostedSavedCommitTargetRequest, HostedSavedPublicationRequest, HostedSavedPublicationResult } from "./protocol.js";
 import type { HostedRecoveredSavedPublicationRequest, HostedSavedCommitRecoveryRequest, HostedSavedCommitRecoveryResult } from "./protocol.js";
 import { APP_SERVER_DEFAULT_MAX_RESPONSE_BYTES, appServerJsonByteLength } from "@repo/platform-protocol";
 import type { LocalWorkspaceListFilesParams, LocalWorkspaceListFilesResult, LocalWorkspaceReadFileParams } from "./protocol.js";
@@ -226,6 +226,7 @@ export type AppServerComposition = {
     target(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
     commit(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
     lookup(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+    publishWorkspaceDraft?(params: HostedWorkspaceDraftRequest): Promise<HostedSavedPublicationResult>;
     publish(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
     recover?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
     publishRecovered?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
@@ -663,11 +664,16 @@ async function dispatch(
     case "git/hostedSavedCommitTarget":
     case "git/commitHostedSavedArtifact":
     case "git/lookupHostedSavedCommit":
+    case "git/publishHostedWorkspaceDraft":
     case "git/publishHostedSavedArtifact": {
       const service = composition.environment === "hosted" ? composition.hostedSavedCommitService : undefined;
       if (!service) throw new AppServerOperationError(503, "server_unavailable", "Cloud saved commit is unavailable.", undefined, false);
       if (request.method === "git/hostedSavedCommitTarget") return service.target(request.params);
       if (request.method === "git/commitHostedSavedArtifact") return service.commit(request.params);
+      if (request.method === "git/publishHostedWorkspaceDraft") {
+        if (!service.publishWorkspaceDraft) throw new Error("unsupported");
+        return service.publishWorkspaceDraft(request.params);
+      }
       if (request.method === "git/publishHostedSavedArtifact") return service.publish(request.params);
       return service.lookup(request.params);
     }

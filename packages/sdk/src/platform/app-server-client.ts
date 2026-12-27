@@ -35,12 +35,14 @@ import {
   type LocalThreadHistoryResult,
   HostedSavedCommitRequestSchema,
   HostedSavedCommitTargetRequestSchema,
+  HostedWorkspaceDraftRequestSchema,
   HostedSavedPublicationRequestSchema,
   HostedSavedCommitRecoveryRequestSchema,
   HostedRecoveredSavedPublicationRequestSchema,
   type HostedSavedCommitRecoveryRequest,
   type HostedSavedCommitRecoveryResult,
   type HostedRecoveredSavedPublicationRequest,
+  type HostedWorkspaceDraftRequest,
   type HostedSavedPublicationRequest,
   type HostedSavedPublicationResult,
   type HostedSavedCommitRequest,
@@ -299,6 +301,7 @@ export type AppServerClient = {
   getHostedSavedCommitTarget?(params: HostedSavedCommitTargetRequest): Promise<HostedSavedCommitTarget>;
   commitHostedSavedArtifact?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
   lookupHostedSavedCommit?(params: HostedSavedCommitRequest): Promise<HostedSavedCommitResult>;
+  publishHostedWorkspaceDraft?(params: HostedWorkspaceDraftRequest): Promise<HostedSavedPublicationResult>;
   publishHostedSavedArtifact?(params: HostedSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
   recoverHostedSavedCommit?(params: HostedSavedCommitRecoveryRequest): Promise<HostedSavedCommitRecoveryResult>;
   publishRecoveredHostedSavedArtifact?(params: HostedRecoveredSavedPublicationRequest): Promise<HostedSavedPublicationResult>;
@@ -703,6 +706,9 @@ export function createAppServerClient(
     lookupHostedSavedCommit: (params) => request(options, {
       method: "git/lookupHostedSavedCommit", params: HostedSavedCommitRequestSchema.parse(params),
     }, AppServerResultSchemas["git/lookupHostedSavedCommit"]),
+    publishHostedWorkspaceDraft: (params) => request(options, {
+      method: "git/publishHostedWorkspaceDraft", params: HostedWorkspaceDraftRequestSchema.parse(params),
+    }, AppServerResultSchemas["git/publishHostedWorkspaceDraft"]),
     publishHostedSavedArtifact: (params) => request(options, {
       method: "git/publishHostedSavedArtifact", params: HostedSavedPublicationRequestSchema.parse(params),
     }, AppServerResultSchemas["git/publishHostedSavedArtifact"]),

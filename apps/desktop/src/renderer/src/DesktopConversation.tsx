@@ -41,7 +41,7 @@ import {
 import { useDesktopHarnessSelection } from "./useDesktopHarnessSelection";
 import { useDesktopConversation } from "./useDesktopConversation";
 import type { DesktopSavedReviewTurn } from "./useDesktopSavedReviewSelection";
-import { useDesktopThreadComposerDraft, type DesktopComposerDraftHandoff } from "./useDesktopComposerDraft";
+import { DesktopThreadDraftContext, useDesktopThreadComposerDraft, type DesktopComposerDraftHandoff } from "./useDesktopComposerDraft";
 
 export type DesktopExecutionAvailability =
   | { available: true }
@@ -196,7 +196,10 @@ function SelectedConversation({
   // The current local history owner is composed with turn execution. Do not issue
   // unsupported history requests or fabricate an empty saved transcript.
   const cloud = useDesktopWorkerHost("local", thread.workspaceId, thread.id, active);
+  const scope = useContext(DesktopThreadDraftContext);
+  const session = scope?.threadId === thread.id && scope.workspaceId === thread.workspaceId ? scope : null;
   const [launch, setLaunch] = useState<LocalLaunch>();
+  const pending = session?.launches.get(session.key);
   const conversation = useDesktopConversation(
     client,
     thread,
@@ -212,9 +215,15 @@ function SelectedConversation({
           cloud?.workspaceId && !selectedHarness && !sideMove) {
         const { owner, workspaceId } = cloud;
         const requestId = crypto.randomUUID();
-        setLaunch(old => old?.admission.turn.id === receipt.turn.id ? old :
-          { admission: receipt, ...tasks, owner, workspaceId, requestId });
-      } else setLaunch(undefined);
+        const previous = session?.launches.get(session.key);
+        const ticket = previous?.admission.turn.id === receipt.turn.id ? previous :
+          { admission: receipt, ...tasks, owner, workspaceId, requestId };
+        session?.launches.set(session.key, ticket);
+        setLaunch(ticket);
+      } else {
+        session?.launches.delete(session.key);
+        setLaunch(undefined);
+      }
       onAdmissionConfirmed?.(receipt);
     },
     agent.refresh,
@@ -246,12 +255,19 @@ function SelectedConversation({
   const isApprovalVisible = Boolean(
     active && execution.available && admission && projection && pendingApproval,
   );
+  // A remount may observe the same in-memory pair, never authorize another launch.
+  const resumed = !launch && pending && pending.owner === cloud?.owner && pending.workspaceId === cloud.workspaceId
+    ? pending : undefined;
+  const terminal = pending && conversation.projections[pending.admission.turn.id]?.terminal;
+  useEffect(() => {
+    if (terminal && session && session.launches.get(session.key) === pending) session.launches.delete(session.key);
+  }, [terminal, session, pending]);
   const localPeer = useDesktopLocalPeer(client, thread, workspaceGrantAt, environmentId,
-    active && showAgentSelection && providerReady && !sideMove, launch, onThreadsChanged);
+    active && showAgentSelection && providerReady && !sideMove, launch ?? resumed, onThreadsChanged, !!resumed);
   const localChats = useLocalChats(active ? thread : null, threads, execution.available ? localPeer?.stopChat : undefined);
   const reportIds = useMemo(() => new Map(conversation.admissions.map(item =>
     [item.userMessage.id, item.clientRequestId])), [conversation.admissions]);
-  const workerHost = cloud && { ...cloud, reportIds, localPeer, localChats };
+  const workerHost = cloud && { ...cloud, reportIds, localPeer };
   const questionVisible = active && execution.available && !conversation.loading &&
     !conversation.hasNewerPages && hasPendingQuestion(projection);
   const composerHidden = isApprovalVisible || (questionVisible && !hasPendingChatExchange(projection));
@@ -516,11 +532,11 @@ function SelectedConversation({
               submissionUnavailableReason={unavailableReason}
               onCloudReport={active && !sideMove && !composerHidden && !conversation.interrupting && preview?.phase !== "ready" &&
                 !conversation.deliveryError && !unavailableReason && agent.state === "ready" && !agent.selection.selection
-                ? async (text, requestId, provider) => {
+                ? async (text, requestId, provider, device) => {
                   const confirmed = await conversation.submit(text, { mode: "plan", productMode: "ask_always" }, provider, {
                     environmentId: agent.selection.environmentId,
                     selectionRevision: agent.selection.revision,
-                    selection: null,
+                    selection: device ?? null,
                   }, undefined, undefined, [], requestId);
                   if (!confirmed) throw new Error("Waiting for the local chat to accept the Cloud report.");
                 } : undefined}

@@ -17,13 +17,14 @@ export interface DesktopLocalPeer extends LocalPeer {
 export type LocalLaunch = {
   localRole?: "explore";
   cloudRole?: "explore";
+  draftTitle?: string;
   admission: TurnAdmission; launchOnly: boolean; local: string; cloud: string; owner: string; workspaceId: string; requestId: string;
 };
 
 /** Peers use the active grant, never the sidebar's cross-project metadata. */
 export function useDesktopLocalPeer(
   client: AppServerClient, thread: Thread, grantedAt: string, environmentId: string | null, enabled: boolean,
-  launch?: LocalLaunch, onThreadsChanged?: () => void,
+  launch?: LocalLaunch, onThreadsChanged?: () => void, observeOnly = false,
 ): DesktopLocalPeer | undefined {
   const { open, location } = useProjectNavigation();
   const refresh = useRef(onThreadsChanged);
@@ -69,7 +70,8 @@ export function useDesktopLocalPeer(
       sourceId, lifecycle: client,
       children: launch ? {
         turnId: launch.admission.turn.id, attemptId: launch.admission.runAttemptId,
-        owner: launch.owner, workspaceId: launch.workspaceId, cloud: launch.cloud, cloudRole: launch.cloudRole, ticket: launch, launchOnly: launch.launchOnly,
+        owner: launch.owner, workspaceId: launch.workspaceId, cloud: launch.cloud, cloudRole: launch.cloudRole,
+        draftTitle: launch.draftTitle, ticket: launch, observeOnly, launchOnly: launch.launchOnly,
         refreshLocal: () => refresh.current?.(),
         async startLocal(cancel) {
           const delivery = AbortSignal.any([signal(), cancel]);
@@ -150,21 +152,29 @@ export function useDesktopLocalPeer(
         }
         const target = await peer(id);
         const threadId = target.id;
-        const [history, route, provider] = await Promise.all([
+        const [history, route] = await Promise.all([
           client.getThreadHistoryPage({ workspaceId, threadId, latest: true, limit: 1, messageLimit: 1 }, delivery),
           client.readHarnessSelection({ environmentId, workspaceId, threadId, sessionId: threadId }),
-          client.getProviderSelection(),
         ]);
         const latest = history.admissions.at(-1);
         if (!latest) throw new Error("Choose a chat with saved messages.");
         assertDesktopAdmissionScope(latest, target);
-        if (!provider || route.environmentId !== environmentId || route.workspaceId !== workspaceId ||
+        if (route.environmentId !== environmentId || route.workspaceId !== workspaceId ||
             route.threadId !== threadId || route.sessionId !== threadId || route.selection !== null) {
-          throw new Error("Select a local Native chat and connect a model.");
+          throw new Error("The receiving chat route changed.");
         }
+        // CLI choices are per-send. Only reuse the recipient's last admitted route
+        // while the same environment and selection revision still own the chat.
+        const { harnessSelection, providerId, modelId } = latest.run;
+        const selection = harnessSelection?.selection ?? null;
+        if (selection && (!isDeviceChat(selection) || harnessSelection?.environmentId !== environmentId ||
+            harnessSelection.selectionRevision !== route.revision || selection.harness !== providerId ||
+            selection.modelId !== modelId)) throw new Error("Reopen the receiving chat and confirm its local agent.");
+        const provider = selection ? { providerId, modelId } : await client.getProviderSelection();
+        if (!provider) throw new Error("Connect a model for the receiving Native chat.");
         const request = LocalTurnStartParamsSchema.parse({
           workspaceId, threadId, clientRequestId: requestId, prompt: text, mode: "plan", productMode: "ask_always",
-          expectedSelection: provider, harnessSelection: { environmentId, selectionRevision: route.revision, selection: null },
+          expectedSelection: provider, harnessSelection: { environmentId, selectionRevision: route.revision, selection },
         });
         const fresh = await peer(id);
         if (latest.clientRequestId !== requestId && (busy(fresh) || fresh.lastTerminalTurnId !== latest.turn.id)) {
@@ -176,5 +186,5 @@ export function useDesktopLocalPeer(
         return { client, scope: { threadId, turnId: receipt.turn.id, runAttemptId: receipt.runAttemptId } };
       },
     } satisfies DesktopLocalPeer;
-  }, [available, owner, client, sourceId, userId, workspaceId, grantedAt, environmentId, launch]);
+  }, [available, owner, client, sourceId, userId, workspaceId, grantedAt, environmentId, launch, observeOnly]);
 }

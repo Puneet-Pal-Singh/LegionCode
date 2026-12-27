@@ -260,6 +260,7 @@ export {
   type TurnStatus,
 } from "./conversation.js";
 export {
+  approvalOutcomes,
   isExecutionLimitCode,
   ProtocolErrorCodeSchema,
   ProtocolErrorSchema,

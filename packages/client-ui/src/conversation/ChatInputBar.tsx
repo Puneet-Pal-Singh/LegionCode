@@ -1,5 +1,4 @@
 import { LivePermissionControl, useTurnControls } from "./TurnControls.js";
-import { createPortal } from "react-dom";
 import { useSummaryComposer } from "../workspace/SummaryContent.js";
 import type { ComposerCommand, ComposerSources } from "./composerCompletions.js";
 import { ComposerSuggestions } from "./ComposerSuggestions.js";
@@ -252,7 +251,7 @@ function ChatInputBarView({
     (attachmentsAvailable || !hasImageAttachments);
   const canSubmit = submissionAvailable && (hasInput || hasReviewComments || hasImageAttachments || hasDraftContent);
   const shouldShowStop = canStop && onStop !== undefined;
-  const controls = useTurnControls();
+  const owner = useTurnControls();
   const isComposerActiveRun = isLoading || canStop || shouldShowStop;
   const canSendMessage = canSubmit && !isComposerActiveRun;
   const modifierShortcutLabel =
@@ -605,17 +604,15 @@ function ChatInputBarView({
     setCursorPosition(field?.selectionStart ?? input.length);
   };
 
-  const livePermission = controls?.owner && (
-    <LivePermissionControl key={JSON.stringify(controls.owner.scope)}
-      owner={controls.owner} availableModes={availablePermissionModes} />
+  const livePermission = owner && (
+    <LivePermissionControl key={JSON.stringify(owner.scope)}
+      owner={owner} availableModes={availablePermissionModes} />
   );
-  const modelPicker = renderModelPicker && (!isHidden || controls?.dock) && (
+  const modelPicker = renderModelPicker && !isHidden && (
     <ComposerSnapshot.Provider value={composerSnapshot}>
-      <div className={controls?.dock ? "order-last flex min-w-0 items-center gap-1.5" : "contents"}>
-        {renderModelPicker(() => {
-          if (!isComposerActiveRun) showSwitchWarning(IDLE_SWITCH_WARNING);
-        })}
-      </div>
+      {renderModelPicker(() => {
+        if (!isComposerActiveRun) showSwitchWarning(IDLE_SWITCH_WARNING);
+      })}
     </ComposerSnapshot.Provider>
   );
 
@@ -969,10 +966,8 @@ function ChatInputBarView({
                 <Paperclip size={16} aria-hidden="true" />
               </button>
             }
-            modelPicker={controls?.dock && modelPicker ? createPortal(modelPicker, controls.dock) : modelPicker}
-            permissionControl={livePermission ? (
-              controls?.dock ? createPortal(livePermission, controls.dock) : livePermission
-            ) : (
+            modelPicker={modelPicker}
+            permissionControl={livePermission ?? (
               <ChatComposerPermissionControl
                 key={sessionId}
                 value={permissionMode}

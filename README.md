@@ -102,6 +102,8 @@ In a local Desktop chat linked to one Cloud project, select a local CLI model or
 
 Use `Local [Explore]:` or `Cloud [Explore]:` for a read-only search with source references. Keep `Local:` or `Cloud:` for general assignments. Both open as regular chats. The popup labels only the specialist role. To launch just one read-only Cloud chat, type `/cloud explore` followed by the question in Desktop or Web.
 
+For a draft pull request, use `Cloud [PR]: fix(scope): title | assignment` with a fourth `Parent:` line. The Cloud chat prepares edits on its private branch. Review the saved patch and confirm publication in the initiating chat. On workspace-only development checkouts, this uses your connected GitHub account and supports up to ten modified regular text files. The branch must still point to the original base and the resulting tree must match the saved snapshot. Signed Native checkouts use their original Git lease. Only a confirmed GitHub receipt supplies the draft link. Keep the initiating chat open while it waits.
+
 Send the following three lines to finish the original turn after launch confirmation. Add a fourth line such as `Parent: Identify the package manager.` to give the original chat its own work. The parent can finish while a longer task is still running. Open a task from the chat list above the composer. To stop just that task, hover over its row or focus it with the keyboard, then select **Stop** and confirm **Stop?** within 3.5 seconds. If Cloud reports a GitHub access problem, open **Settings → Git & worktrees → Choose repository → Manage GitHub access**. Check which chats started before sending again.
 
 ```text
@@ -111,6 +113,8 @@ Cloud: Check the supported Node version in the repository.
 ```
 
 The final answer links to chats that confirmed their launch. Open a row to follow its progress. When reviewing a proposed Cloud launch, select **Send results back to this chat** to start a follow-up here when the work finishes. Leave it off to finish after launch. Direct Cloud commands keep their existing follow-up behavior.
+
+Messages from other chats appear in a bubble with the sending chat’s name above it. Select the name to open that chat. For messages longer than two lines, select **Show more** to read the full message or **Show less** to collapse it.
 
 Final replies group HTML previews, Markdown reports and linked HTTPS documents below the answer. Use **Open** to view an item or its arrow for copy and download options where available. HTML source downloads as text.
 

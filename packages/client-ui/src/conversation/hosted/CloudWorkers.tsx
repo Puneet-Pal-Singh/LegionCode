@@ -8,6 +8,7 @@ import { rememberCloudBatch } from "./cloudSupervision.js";
 import { cloudChildren, launchWorker, planWorkers, type CloudHost, type CloudJob, type Proposal } from "./cloudDispatch.js";
 import type { SpawnedChat } from "./ChatPopup.js";
 import { ChatTray } from "./CloudWorkerTray.js";
+import { SavedChatDirectory } from "./StartedChatDirectory.js";
 
 export const CloudWorkerHost = createContext<CloudHost | null>(null);
 type Review = { cloudRole?: "explore"; key: string; original: string; count: 1 | 2; assignments?: string[]; proposal?: Proposal };
@@ -42,8 +43,10 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
   const [direct, setDirect] = useState<Direct>();
   const active = useRef<Direct | undefined>(undefined);
   useLayoutEffect(() => () => { active.current = undefined; }, [key, host?.client]);
+  const parent = host ?? context;
+  if (parent?.sessions.some(s => parent.source.kind === "hosted" && s.id === parent.source.id && s.dispatch)) return {};
+  if (!host && parent) return { panel: <SavedChatDirectory host={parent} local={local} /> };
   if (!host) return { panel: local.length ? <ChatTray local={local} sessions={[]} /> : null };
-  if (host.sessions.some(s => host.source.kind === "hosted" && s.id === host.source.id && s.dispatch)) return {};
   const children = cloudChildren(host);
   const current = review?.key === key ? review : undefined;
   const pending = direct?.key === key ? active.current || direct.error ? direct :

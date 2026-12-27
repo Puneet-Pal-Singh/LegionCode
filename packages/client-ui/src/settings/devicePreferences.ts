@@ -6,6 +6,12 @@ import { preferenceStore } from "./preferenceStore.js";
 
 // Decode fields independently so a removed option doesn't discard other choices.
 const schema = z.object({
+  newChatAgent: z.object({
+    harnessId: z.enum(["codex", "opencode", "claude", "antigravity"]),
+    modelId: z.string().trim().min(1).max(256),
+    effort: z.string().trim().min(1).max(40).optional(),
+  }).nullable().catch(null),
+  newChatPermissions: z.enum(["default", "ask_always", "auto_for_safe"]).catch("default"),
   claudeLocalEnabled: z.boolean().catch(true),
   antigravityLocalEnabled: z.boolean().catch(true),
   claudeLocalModel: z.string().trim().max(256).catch(""),

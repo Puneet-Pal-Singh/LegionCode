@@ -1,22 +1,24 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { attention, ChatPopup, ChatRow, type SpawnedChat } from "./ChatPopup.js";
+import { ChatPopup, ChatRow, type SpawnedChat } from "./ChatPopup.js";
 import { isCloudExploreRun, type HostedSession } from "@repo/platform-protocol";
 import { workerTitle, type CloudHost } from "./cloudDispatch.js";
 import { CloudReports } from "./CloudReports.js";
-import { useCloudWorkerEvidence, type WorkerResult } from "./useCloudWorkerEvidence.js";
+import { useRegisterChats } from "./StartedChatDirectory.js";
+import { savedWorkerPhase, useCloudWorkerEvidence, type WorkerResult } from "./useCloudWorkerEvidence.js";
 
 export function ChatTray({ host, sessions, local }: {
   host?: CloudHost; sessions: readonly HostedSession[]; local: readonly SpawnedChat[];
 }) {
   const [phases, setPhases] = useState<Record<string, string>>({});
   const [results, setResults] = useState<Record<string, WorkerResult | undefined>>({});
+  useRegisterChats(local, host, sessions, phases, results);
   const report = useCallback((worker: string, phase: string, result?: WorkerResult) => {
     setResults(previous => previous[worker] === result ? previous : { ...previous, [worker]: result });
     setPhases(previous => previous[worker] === phase ? previous : { ...previous, [worker]: phase });
   }, []);
   return <>
     {host && sessions.length > 0 && <CloudReports host={host} sessions={sessions} results={results} />}
-    <ChatPopup phases={[...local.map(chat => chat.phase), ...sessions.map(chat => phases[chat.id] ?? "Preparing")]}>
+    <ChatPopup phases={[...local.map(chat => chat.phase), ...sessions.map(chat => phases[chat.id] ?? savedWorkerPhase(chat))]}>
       {local.map(chat => <ChatRow key={chat.id} chat={chat} />)}
       {host && sessions.map(session => <WorkerCard key={session.id} host={host} session={session} report={report} />)}
     </ChatPopup>
@@ -28,8 +30,8 @@ function WorkerCard({ host, session, report }: {
 }) {
   const evidence = useCloudWorkerEvidence(host.client, session);
   const phase = evidence.phase;
-  const needsReview = evidence.error || (phase !== "Stopping" && evidence.issue);
-  const display = !attention.has(phase) && needsReview ? "Needs review" : phase;
+  // A failed tool call does not end the run or remove its Stop action.
+  const display = phase === "Completed" && (evidence.error || evidence.issue) ? "Needs review" : phase;
   useLayoutEffect(() => report(session.id, display, evidence.result), [session.id, display, report, evidence.result]);
   const refreshed = useRef<string | undefined>(undefined);
   const terminal = evidence.result?.turn;

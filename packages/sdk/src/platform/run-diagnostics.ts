@@ -11,6 +11,10 @@ const tools = new Set([
 export function runDiagnostic(event: LifecycleEvent) {
   const base = { at: event.createdAt, sequence: event.sequence, type: event.type };
   switch (event.type) {
+    case "approval.requested":
+      return base;
+    case "approval.decided":
+      return { ...base, code: event.payload.status };
     case "tool_call.started":
     case "tool_call.completed":
     case "tool_call.failed":

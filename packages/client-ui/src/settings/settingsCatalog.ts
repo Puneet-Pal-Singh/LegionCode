@@ -9,7 +9,7 @@ import type { SidebarView } from "../navigation/sidebarViewPreference.js";
 export const sections = {
   general: { title: "General", icon: Settings2, terms: "sidebar projects order confirmations" },
   appearance: { title: "Appearance", icon: Palette, terms: "theme typography display accessibility" },
-  chat: { title: "Chat", icon: MessageSquareText, terms: "conversation message input composer" },
+  chat: { title: "Chat", icon: MessageSquareText, terms: "conversation message input composer new threads default model reasoning permissions" },
   notifications: { title: "Notifications", icon: Bell, terms: "alerts toast" },
   shortcuts: { title: "Shortcuts", icon: Keyboard, terms: "keyboard keybindings hotkeys" },
   storage: { title: "Storage", icon: HardDrive, terms: "disk home folders cache cleanup worktrees exports artifacts visualizations" },
@@ -42,7 +42,7 @@ export const navigation: { title: string; items: SettingsSection[] }[] = [
   { title: "Connections", items: ["connect", "models", "agents", "handoffs", "mcp", "skills", "hooks"] },
 ];
 
-export type PreferenceValues = DevicePreferences & ComposerPreferences & { sidebarView: SidebarView };
+export type PreferenceValues = Omit<DevicePreferences, "newChatAgent"> & ComposerPreferences & { sidebarView: SidebarView };
 export type PreferenceId = keyof PreferenceValues;
 type Field<K extends PreferenceId> = {
   id: K;

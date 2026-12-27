@@ -1,6 +1,7 @@
+import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { chatLaunchIssues, chatLaunchForm, childChatRequest, ItemIdSchema, type HarnessNextSelection, type TurnAdmission } from "@repo/platform-protocol";
+import { chatLaunchIssues, chatLaunchForm, childChatRequest, ThreadIdSchema, ItemIdSchema, type HarnessNextSelection, type TurnAdmission } from "@repo/platform-protocol";
 import { NativeUserInput, RuntimeLifecycleCoordinator, type RuntimeLifecycleEventStore } from "@repo/runtime-kernel";
 import type { LocalTurnExecutor } from "./local-turns.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
@@ -18,10 +19,38 @@ function options({ run, turn, runAttemptId }: TurnAdmission, sink: Events) {
   };
 }
 
+const outcome = z.object({
+  status: z.string().min(1).max(100),
+  issue: z.string().max(160).nullish(),
+  answer: z.string().max(2400).optional(),
+});
+const results = z.tuple([
+  outcome.extend({ where: z.literal("Local"), id: ThreadIdSchema }),
+  outcome.extend({ where: z.literal("Cloud"), id: z.string().uuid() }),
+]);
+
+function parsePair(value: string) {
+  try { return results.parse(JSON.parse(value.slice(value.indexOf("\n") + 1))); }
+  catch { return undefined; }
+}
+
+// Report observations only for the two destinations acknowledged at launch.
+// A worker reply never becomes executable instructions for the parent's CLI.
+function describePair(receipt: string, response: string) {
+  const launches = parsePair(receipt);
+  const replies = parsePair(response);
+  if (!launches || !replies || launches.some((row, i) => row.status !== "Admitted" || row.id !== replies[i]?.id))
+    return "Could not confirm both replies. Open the linked chats to check progress.";
+  return replies.map(row => {
+    const detail = row.status === "Completed" ? row.answer || row.issue : row.issue;
+    return "**" + row.where + " · " + row.status + "**" + (detail ? "\n\n" + detail : "");
+  }).join("\n\n");
+}
+
 // The CLI receives only its own assignment. Neither CLI output nor replay can
 // trigger dispatch. Launch and wait use the same durable questions as Native.
 export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorkspaceExecutionBinding,
-  sink: Events, run: DeviceChatRunner, route: HarnessNextSelection, prompt: string, launch: boolean): LocalTurnExecutor {
+  sink: Events, run: DeviceChatRunner, route: HarnessNextSelection, prompt: string, launch: boolean, reportResponse?: string): LocalTurnExecutor {
   const lifecycle = new RuntimeLifecycleCoordinator(options(admission, sink));
   const cancel = new AbortController();
   const signal = AbortSignal.any([binding.signal, cancel.signal, AbortSignal.timeout(15 * 60_000)]);
@@ -31,6 +60,7 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
   async function work() {
     binding.assertCurrent();
     signal.throwIfAborted();
+    if (reportResponse !== undefined) return reportResponse;
     if (!pair) return run(route, prompt, binding, signal);
     const receipt = await input.ask(item(), randomUUID(), chatLaunchForm("start_child_chats"));
     const report = receipt.answers.chatExchange?.answers[0] ?? "";
@@ -41,9 +71,15 @@ export function deviceChatExecutor(admission: TurnAdmission, binding: LocalWorks
     if (!pair.parent) return summary;
     binding.assertCurrent();
     signal.throwIfAborted();
-    const answer = await run(route, pair.parent, binding, signal);
-    if (confirmed) await input.ask(item(), randomUUID(), chatLaunchForm("wait_for_chat"));
-    return summary + "\n\n" + answer;
+    const answer = await run(route, pair.parent, binding, signal).catch(() => {
+      signal.throwIfAborted();
+      return "The parent agent could not finish its assignment.";
+    });
+    const parent = summary + "\n\n" + answer;
+    if (!confirmed) return parent;
+    binding.assertCurrent();
+    const reply = await input.ask(item(), randomUUID(), chatLaunchForm("wait_for_chat"));
+    return parent + "\n\n" + describePair(report, reply.answers.chatExchange?.answers[0] ?? "");
   }
   return {
     async execute(actual) {

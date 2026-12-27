@@ -134,6 +134,7 @@ export const ChatMessage = memo(function ChatMessage({
             <MessageContent content={visibleContent} isUser={isUser} final={!streaming && !isUser} onArtifactOpen={onArtifactOpen} />
           </>
         )}
+        {!isUser && chatLinks}
         {!isUser && (
           <MessageArtifacts message={message} onArtifactOpen={onArtifactOpen} loadArtifactContent={loadArtifactContent} />
         )}
@@ -147,7 +148,6 @@ export const ChatMessage = memo(function ChatMessage({
               onReviewOpen={changedFilesSummary.onReviewOpen ?? onReviewOpen}
             />
           )}
-        {!isUser && chatLinks}
         <MessageActions
           content={visibleContent}
           metadata={metadata}

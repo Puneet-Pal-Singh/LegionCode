@@ -1,5 +1,6 @@
 import { Maximize2, FileCode } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSummaryArtifact } from "../workspace/SummaryArtifacts.js";
 import { SyntaxHighlighter, vscDarkPlus } from "../syntaxHighlighting.js";
 import { StoredOutput } from "./StoredOutput.js";
 import { cn } from "../classnames.js";
@@ -7,7 +8,7 @@ import { cn } from "../classnames.js";
 interface ArtifactPreviewProps {
   title: string;
   content: string | { type: 'r2_ref'; key: string };
-  onOpen: (path: string, content: string) => void;
+  onOpen?: (path: string, content: string) => void;
   status: 'submitted' | 'call' | 'result' | 'partial-call';
   loadContent?: (key: string, signal?: AbortSignal) => Promise<string>;
 }
@@ -68,11 +69,11 @@ export function ArtifactPreview({ title, content: initialContent, onOpen, status
     return () => controller.abort();
   }, [identity, referenceKey, loadContent, retryCount]);
 
-  const open = () => {
-    if (currentState.status === "ready" && !isRunning) {
-      onOpen(title, currentState.content);
-    }
-  };
+  const ready = currentState.status === "ready" && !isRunning;
+  const open = useCallback(() => {
+    if (ready) onOpen?.(title, content);
+  }, [ready, onOpen, title, content]);
+  useSummaryArtifact(title, title, undefined, ready && onOpen && status === "result" ? open : undefined);
 
   return (
     <div className={cn(
@@ -87,7 +88,7 @@ export function ArtifactPreview({ title, content: initialContent, onOpen, status
         </div>
         {!isRunning && currentState.status === "ready" &&
           <StoredOutput kind="artifact" name={title} content={currentState.content} />}
-        {!isRunning && currentState.status === "ready" && (
+        {ready && onOpen && (
           <button
             onClick={open}
             className="p-1.5 hover:bg-zinc-800 rounded-md text-zinc-400 hover:text-zinc-200 transition-colors"
@@ -135,7 +136,7 @@ export function ArtifactPreview({ title, content: initialContent, onOpen, status
             </SyntaxHighlighter>
             
             {/* Fade overlay for long code */}
-            {!isRunning && preview.overflow && (
+            {ready && onOpen && preview.overflow && (
               <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-zinc-950/80 to-transparent flex items-end justify-center pb-2">
                 <button
                   onClick={open}

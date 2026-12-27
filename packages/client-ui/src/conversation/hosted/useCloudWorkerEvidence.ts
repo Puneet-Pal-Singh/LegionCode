@@ -160,6 +160,18 @@ function monitor(client: AppServerClient, worker: WorkerBinding, settled: boolea
   return dispose;
 }
 
+export function savedWorkerPhase(session: HostedSession) {
+  if (session.waitingForInputTurnId) return "Waiting for input";
+  switch (session.status) {
+    case "completed": return "Completed";
+    case "failed": return "Failed";
+    case "waiting_for_approval": return "Waiting for approval";
+    case "paused": return pausedWorkerLabel(session);
+    case "running": return "Working";
+    case "idle": return !session.threadId && !session.lastTerminalTurnId ? "Awaiting assignment" : "Idle";
+  }
+}
+
 export function useCloudWorkerEvidence(client: AppServerClient, session: HostedSession): Evidence & { refresh: () => void } {
   const { id, userId, workspaceId, threadId, activeRunId, latestRunId, status, archivedAt } = session;
   const settled = status === "completed" || status === "failed" || !activeRunId;
@@ -179,16 +191,14 @@ export function useCloudWorkerEvidence(client: AppServerClient, session: HostedS
     return monitor(owner.client, owner.worker, owner.settled, value => setResult({ owner, value }), refresh);
   }, [owner, ready, refresh]);
 
-  const unassigned = status === "idle" && !threadId && !session.lastTerminalTurnId;
-  const fallback = unassigned ? "Awaiting assignment" : status === "completed" ? "Completed" : status === "failed" ? "Failed"
-    : status === "waiting_for_approval" ? "Waiting for approval" : status === "paused" ? pausedWorkerLabel(session) : "Preparing";
+  const fallback = savedWorkerPhase(session);
   const value = result?.owner === owner ? result.value : null;
   const useSessionPhase = !value || (settled && value.error && value.phase !== "Recovery required") ||
     (value.phase === "Queued" && !value.history.length && (status === "paused" || status === "waiting_for_approval"));
   return {
     result: value?.result,
     phase: useSessionPhase ? fallback : value.phase,
-    latest: value?.latest ?? (unassigned ? "Open the chat to verify delivery or recover the assignment." : "Waiting for worker activity"),
+    latest: value?.latest ?? (fallback === "Awaiting assignment" ? "Open the chat to verify delivery or recover the assignment." : "Waiting for worker activity"),
     history: value?.history ?? [],
     browser: value?.browser ?? [],
     command: value?.command ?? null,

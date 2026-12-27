@@ -1,9 +1,11 @@
 import { ChevronDown, FileText, Globe, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { useSummaryArtifact } from "../../workspace/SummaryArtifacts.js";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { HtmlPreview } from "../../files/HtmlPreview.js";
 import { useStoredOutput } from "../StoredOutput.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
+import { replyActionsClass, replyCardClass, replyOpenClass, replyRowClass } from "./replyCardStyles.js";
 
 export type ReplyDocument = {
   name: string;
@@ -20,7 +22,7 @@ export function download(name: string, content: string) {
 }
 
 export function DocumentCards({ documents, open }: { documents: ReplyDocument[]; open?: ArtifactOpenHandler }) {
-  return <section aria-label="Documents" className="my-4 divide-y divide-[var(--lc-color-border-subtle)] rounded-[20px] border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface-elevated)]">
+  return <section aria-label="Documents" className={replyCardClass + " divide-y divide-[var(--lc-color-border-subtle)]"}>
     {documents.map((doc, index) => <DocumentRow key={index + doc.name} doc={doc} open={open} />)}
   </section>;
 }
@@ -36,25 +38,27 @@ function DocumentRow({ doc, open }: { doc: ReplyDocument; open?: ArtifactOpenHan
   const dialog = useRef<HTMLDialogElement>(null);
   const saved = useStoredOutput({ kind: "artifact", name, content: source ?? "" });
   useOutsideDismiss(actions, expanded, () => setExpanded(false), { escapeFocusRef: trigger });
-  const button = "px-3 py-2 hover:bg-current/5";
+  const button = "px-2.5 py-1 hover:bg-current/5";
+  const openButton = replyOpenClass + " rounded-l-lg hover:bg-current/5";
   const label = doc.title || name;
-  function view() {
+  const view = useCallback(() => {
     setExpanded(false);
     if (source === undefined) return;
     if (open) open(name, source);
     else dialog.current?.showModal();
-  }
-  return <div className="flex min-h-20 items-center gap-4 px-5 py-3 sm:gap-7 sm:pl-9">
-    {html ? <Globe size={26} aria-hidden className="shrink-0 text-sky-400" /> :
-      <FileText size={26} aria-hidden className={pdf ? "shrink-0 text-red-500" : "shrink-0 text-blue-500"} />}
-    <span className="min-w-0 flex-1 truncate text-[15px] font-medium" title={label}>{label}</span>
-    <div ref={actions} className="relative flex shrink-0 items-center rounded-xl border border-[var(--lc-color-border-subtle)] bg-current/5 text-sm">
-      {href ? <a className={button} data-conversation-link="" title={href} aria-label={"Open " + name}
+  }, [name, open, source]);
+  useSummaryArtifact(name, label, href, view);
+  return <div className={replyRowClass}>
+    {html ? <Globe size="1.1em" aria-hidden className="shrink-0 text-sky-400" /> :
+      <FileText size="1.1em" aria-hidden className={pdf ? "shrink-0 text-red-400" : "shrink-0 text-blue-400"} />}
+    <span className="min-w-0 flex-1 truncate" title={label}>{label}</span>
+    <div ref={actions} className={replyActionsClass + " relative"}>
+      {href ? <a className={openButton} data-conversation-link="" title={href} aria-label={"Open " + name}
         target="_blank" rel="noreferrer noopener" href={href}>Open</a> :
-        <button type="button" className={button} aria-label={"Open " + name} onClick={view}>Open</button>}
-      <button type="button" className="rounded-r-xl p-2 hover:bg-current/5" ref={trigger}
+        <button type="button" className={openButton} aria-label={"Open " + name} onClick={view}>Open</button>}
+      <button type="button" className="grid size-8 place-items-center rounded-r-lg hover:bg-current/5" ref={trigger}
         aria-expanded={expanded} aria-label={"More actions for " + name} onClick={() => { setCopy(""); setExpanded(!expanded); }}>
-        <ChevronDown size={16} aria-hidden />
+        <ChevronDown size="1em" aria-hidden />
       </button>
       {expanded && <div className="absolute bottom-full right-0 z-10 mb-1 grid w-max max-w-52 gap-1 rounded-xl border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface-elevated)] p-1 shadow-lg">
         <button type="button" className={button} onClick={async () => {

@@ -14,6 +14,7 @@ import {
   type ChatSubmitAttachments,
   type ComposerDelivery,
   useComposerPreferences,
+  useDevicePreferences,
   type ChatImageAttachmentDraftBinding,
   type ModelPickerHarness,
 } from "@legioncode/client-ui";
@@ -44,6 +45,7 @@ import {
 } from "./DesktopModelPicker";
 import {
   desktopDraftMode,
+  seedLocalDraft,
   type DesktopComposerDraftBinding,
 } from "./useDesktopComposerDraft";
 
@@ -70,7 +72,9 @@ export interface DesktopComposerProps {
   recoveredPrompt?: { clientRequestId: string; prompt: string; imageIds: readonly string[] } | null;
   viewActive?: boolean;
   submissionUnavailableReason?: string;
-  onCloudReport?: (text: string, requestId: string, provider: NonNullable<DesktopComposerProps["pendingSelection"]>) => Promise<void>;
+  onCloudReport?: (
+    text: string, requestId: string, provider: NonNullable<DesktopComposerProps["pendingSelection"]>, device?: HarnessNextSelection,
+  ) => Promise<void>;
   onSubmit?: (
     prompt: string,
     configuration: LocalTurnConfiguration,
@@ -99,6 +103,11 @@ export interface DesktopComposerProps {
   > | null;
   contextBudget?: ContextBudgetSnapshot | null;
   usage?: UsageCostSnapshot | null;
+}
+
+function deviceRoute(choice: { harnessId: string; modelId: string }) {
+  const device = deviceChatSelection(choice.harnessId, choice.modelId);
+  return { device, provider: { providerId: ProviderIdSchema.parse(device.harness), modelId: device.modelId } };
 }
 
 /** Draft and delivery state only. The provider route is read from the App Server. */
@@ -181,12 +190,11 @@ function ThreadComposer({
     for (const id of recoveredPrompt.imageIds) removeImage?.(id);
   }, [recoveredPrompt, updateDraft, browserDraft, removeImage, outstanding]);
   const initialMode = desktopDraftMode(configurationOptions, initialConfiguration);
+  const { newChatAgent, newChatPermissions } = useDevicePreferences();
   useEffect(() => {
     if (draft !== unboundDraft || draft.value.configurationTouched) return;
-    updateDraft((current) => current.configurationTouched || current.configuration.mode === initialMode
-      ? current
-      : { ...current, configuration: { ...current.configuration, mode: initialMode } });
-  }, [initialMode, draft, unboundDraft, updateDraft]);
+    updateDraft(current => seedLocalDraft(current, configurationOptions, initialMode));
+  }, [initialMode, draft, unboundDraft, updateDraft, newChatAgent, newChatPermissions, configurationOptions]);
   // CLI pairs run with a read-only admission even when launched from Build.
   // Keep the draft mode stable during delivery and unchanged retries.
   const configuration = pendingConfiguration && !draft.value.harnessChoice
@@ -306,13 +314,20 @@ function ThreadComposer({
   const handoff = useDesktopHandoff("local", workspaceId, threadId ?? inputDomId,
     viewActive && !isHidden && !localChoice && !configurationLocked && !submitting && !deliveryPending,
     layout === "hero", input, changeInput);
-  const canReport = onCloudReport && scopeReady && showNativeRoute && selectedRoute &&
-    !modelPicker.unavailableReason && !configurationLocked && !submitting && !deliveryPending &&
+  const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
+  const deviceChoice = localChoice && selectedAgent?.openTerminal && supportsDeviceChat(localChoice.harnessId)
+    ? localChoice : undefined;
+  const canReport = onCloudReport && scopeReady && showNativeRoute &&
+    !configurationLocked && !submitting && !deliveryPending &&
     !submissionUnavailableReason && configurationOptions?.modes.includes("plan") &&
     (configurationOptions.productModesByMode?.plan ?? configurationOptions.productModes).includes("ask_always");
+  const reportLocal = !canReport ? undefined : deviceChoice ? (text: string, requestId: string) => {
+    const { provider, device } = deviceRoute(deviceChoice);
+    return onCloudReport(text, requestId, provider, device);
+  } : !localChoice && selectedRoute && !modelPicker.unavailableReason
+    ? (text: string, requestId: string) => onCloudReport(text, requestId, selectedRoute) : undefined;
   const workers = useDesktopCloudWorkers("local", workspaceId, threadId,
-    viewActive && !isHidden && !!threadId, input, changeInput,
-    !localChoice && canReport ? (text, requestId) => onCloudReport(text, requestId, selectedRoute) : undefined,
+    viewActive && !isHidden && !!threadId, input, changeInput, reportLocal,
     !localChoice && showNativeRoute && selectedRoute ? selectedRoute : undefined, localChats);
   const cloudReview = !configurationLocked && !submitting && !deliveryPending && !imageDraft?.isReading &&
     !imageDraft?.attachments.length && !browserDraft?.entries.length && !attached?.length && !contextAction
@@ -343,11 +358,10 @@ function ThreadComposer({
   );
   const reasoningNeedsConfirmation = !localChoice && !pendingConfiguration && !modelPicker.unavailableReason &&
     Boolean(requestedReasoning && selectedEffort === undefined);
-  const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
   const pair = localChoice && childChatRequest(input);
-  const devicePair = pair && configuration.mode === "build" && threadId && !pairUnavailable && showNativeRoute && selectedAgent?.openTerminal &&
-    supportsDeviceChat(localChoice.harnessId) && !attached?.length &&
-    !imageDraft?.attachments.length && !browserDraft?.entries.length && !contextAction && !goal ? localChoice : undefined;
+  const devicePair = pair && configuration.mode === "build" && threadId && !pairUnavailable && showNativeRoute &&
+    !attached?.length && !imageDraft?.attachments.length && !browserDraft?.entries.length && !contextAction && !goal
+    ? deviceChoice : undefined;
   const canReviewHandoff = Boolean(!pair && localChoice && selectedAgent?.openTerminal && !configurationLocked &&
     workspaceId && grantedAt && viewActive && !isHidden && !submitting);
   const localExecutionNotice = pair
@@ -404,9 +418,8 @@ function ThreadComposer({
     setSubmitting(true);
     setError(null);
     try {
-      const device = devicePair ? deviceChatSelection(devicePair.harnessId, devicePair.modelId) : undefined;
-      const expectedSelection = device ? { providerId: ProviderIdSchema.parse(device.harness), modelId: device.modelId }
-        : pendingSelection ?? modelPicker.selection;
+      const { device, provider: expectedSelection } = devicePair ? deviceRoute(devicePair)
+        : { device: undefined, provider: selectedRoute };
       if (!expectedSelection)
         throw new Error("Select a provider and model before sending.");
       if (delivery && (attached || contextAction)) {
@@ -434,6 +447,7 @@ function ThreadComposer({
       );
       if (accepted) {
         if (outstanding) outstanding.current = null;
+        draft.settleAfterNavigation?.();
         updateDraft(current => ({
           ...current,
           input: editVersion.current === version && current.input === prompt ? "" : current.input,
@@ -609,7 +623,7 @@ function ThreadComposer({
               <LocalAgentButton review={reviewHandoff} agent={selectedAgent} choice={localChoice} disabled={configurationLocked} />
             )}
             <button type="button" className="underline"
-              onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined }))}>
+              onClick={() => updateDraft(current => ({ ...current, harnessChoice: undefined, configurationTouched: true }))}>
               Use LegionCode
             </button>
           </div>
