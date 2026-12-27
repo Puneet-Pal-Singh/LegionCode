@@ -460,7 +460,7 @@ export class KernelAgenticProvider implements ProviderPort {
       if (call.toolName === "spawn_agent") {
         const args = agentControls.spawn_agent.parameters.parse(call.input);
         const { name, role, task, evidence } = args;
-        if (!this.edits.accepts([args], Boolean(input.executeWorkerAction && this.options.tools.edit_file)))
+        if (!this.edits.accepts([args], Boolean(input.executeWorkerAction && this.options.tools.edit_file), Boolean(this.options.tools.bash)))
           return { error: "Only Build workers can own distinct, explicit source files." };
         if (this.agents?.hasName(name)) return { error: "Choose a unique worker name." };
         workerArgs = args;
@@ -538,7 +538,7 @@ export class KernelAgenticProvider implements ProviderPort {
       if (workspace) {
         this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
         output = await this.agents.start({ ...batch, cloud: {
-          workspace, steps, editor: workerArgs && this.edits.assign(workerArgs), reserve: this.agents.reserve,
+          workspace, steps, editor: workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash)), reserve: this.agents.reserve,
           admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
           countStep: () => {
             if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
@@ -768,7 +768,7 @@ export class KernelAgenticProvider implements ProviderPort {
       const invalidDelegation = invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
           assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
-          !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerAction && this.options.tools.edit_file)) ||
+          !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerAction && this.options.tools.edit_file), Boolean(this.options.tools.bash)) ||
           !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
         (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
       if (invalidDelegation) {
@@ -788,7 +788,7 @@ export class KernelAgenticProvider implements ProviderPort {
         toolCalls = assignments;
         const waits = schedule(assignments.map(call => ({
           ...call, id: toProtocolId("toolcall", call.id),
-        })), resume, resume ? undefined : assignments.map(call => this.edits.assign(call.args)));
+        })), resume, resume ? undefined : assignments.map(call => this.edits.assign(call.args, Boolean(this.options.tools.bash))));
         this.localWaits.push(...waits);
         if (resume) this.localFollowups++;
         else this.localAssignments.push(...assignments.map(call => call.args));

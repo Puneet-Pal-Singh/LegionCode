@@ -13,7 +13,22 @@ export const requestEdit = {
   }).strict(),
 };
 
+const verification = LocalSubagentAssignmentSchema.shape.verification;
+const noArguments = z.object({}).strict();
+
+export function workerTools(editor: WorkerEditor) {
+  return {
+    request_edit: requestEdit,
+    ...(editor.verification ? { request_verification: {
+      description: "Request the assigned root script once through parent permissions: " + editor.verification,
+      parameters: noArguments,
+    } } : {}),
+  };
+}
+
 export type WorkerEditor = {
+  verification?: z.infer<typeof verification>;
+  verify: (args: unknown, signal: AbortSignal) => Promise<string>;
   paths: readonly string[];
   read: (path: string) => void;
   reset: () => void;
@@ -21,11 +36,13 @@ export type WorkerEditor = {
 };
 
 type Pending = {
-  input: z.infer<typeof requestEdit.parameters>;
+  action: { toolName: "edit_file"; input: z.infer<typeof requestEdit.parameters> }
+    | { toolName: "bash"; input: { command: NonNullable<z.infer<typeof verification>> } };
   signal: AbortSignal;
   settle: (value: string) => void;
 };
 
+const unverified = "Verification failed, unavailable or declined. Do not retry. Ask the parent to inspect the command result.";
 const denied = "Edit unavailable or declined. Do not retry. Report the limitation.";
 
 /** Per-parent ownership. Only the parent wait loop may run a queued edit.
@@ -39,17 +56,18 @@ export class WorkerEdits {
 
   close() {
     this.closed = true;
-    for (const entry of this.pending) entry.settle(denied);
+    for (const entry of this.pending) entry.settle(entry.action.toolName === "bash" ? unverified : denied);
     this.wake?.();
   }
 
-  accepts(batch: readonly Record<string, unknown>[], enabled: boolean) {
+  accepts(batch: readonly Record<string, unknown>[], enabled: boolean, canVerify: boolean) {
     const taken = new Set(this.owners);
     for (const args of batch) {
       if (args.role !== "worker") {
-        if (args.owned_paths !== undefined) return false;
+        if (args.owned_paths !== undefined || args.verification !== undefined) return false;
         continue;
       }
+      if (args.verification !== undefined && (!canVerify || !verification.safeParse(args.verification).success)) return false;
       const paths = LocalSubagentAssignmentSchema.shape.owned_paths.safeParse(args.owned_paths);
       if (!enabled || !paths.success || !paths.data) return false;
       for (const path of paths.data) {
@@ -61,14 +79,21 @@ export class WorkerEdits {
     return true;
   }
 
-  assign(args: Record<string, unknown>): WorkerEditor | undefined {
+  assign(args: Record<string, unknown>, canVerify: boolean): WorkerEditor | undefined {
     if (args.role !== "worker") return;
-    if (!this.accepts([args], true)) throw new Error("Worker requires exclusive file ownership");
+    if (!this.accepts([args], true, canVerify)) throw new Error("Worker requires exclusive file ownership");
     const paths = LocalSubagentAssignmentSchema.shape.owned_paths.parse(args.owned_paths)!;
     for (const path of paths) this.owners.add(path.toLowerCase());
     const reads = new Set<string>();
+    const command = verification.parse(args.verification);
+    let used = false;
     return {
-      paths,
+      paths, verification: command,
+      verify: async (args, signal) => {
+        if (!command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
+        used = true;
+        return this.enqueue({ toolName: "bash", input: { command } }, signal);
+      },
       reset: () => reads.clear(),
       read: path => { if (paths.includes(path)) reads.add(path); },
       submit: async (args, signal) => {
@@ -76,22 +101,26 @@ export class WorkerEdits {
         if (this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
             parsed.data.oldText === parsed.data.newText) return denied;
         if (!reads.delete(parsed.data.path)) return "Read the assigned file successfully before requesting an edit.";
-        return new Promise<string>(resolve => {
-          const abort = () => entry.settle(denied);
-          const entry: Pending = {
-            signal, input: parsed.data,
-            settle: value => {
-              this.pending.delete(entry);
-              signal.removeEventListener("abort", abort);
-              resolve(value);
-            },
-          };
-          this.pending.add(entry);
-          signal.addEventListener("abort", abort, { once: true });
-          this.wake?.();
-        });
+        return this.enqueue({ toolName: "edit_file", input: parsed.data }, signal);
       },
     };
+  }
+
+  private enqueue(action: Pending["action"], signal: AbortSignal) {
+    return new Promise<string>(resolve => {
+      const abort = () => entry.settle(action.toolName === "bash" ? unverified : denied);
+      const entry: Pending = {
+        signal, action,
+        settle: value => {
+          this.pending.delete(entry);
+          signal.removeEventListener("abort", abort);
+          resolve(value);
+        },
+      };
+      this.pending.add(entry);
+      signal.addEventListener("abort", abort, { once: true });
+      this.wake?.();
+    });
   }
 
   async duringWait<T>(ready: Promise<T>, input: ProviderCallInput, budget: ExecutionBudgetTracker, reserved: number): Promise<T> {
@@ -109,8 +138,9 @@ export class WorkerEdits {
         }
         this.pending.delete(entry);
         const call = ToolCallItemContentSchema.parse({
-          toolCallId: "toolcall_" + crypto.randomUUID(), toolName: "edit_file",
-          input: { ...entry.input, expectedReplacements: 1, replaceAll: false },
+          toolCallId: "toolcall_" + crypto.randomUUID(), toolName: entry.action.toolName,
+          input: entry.action.toolName === "bash" ? entry.action.input :
+            { ...entry.action.input, expectedReplacements: 1, replaceAll: false },
         });
         let applied = false;
         try {
@@ -119,7 +149,9 @@ export class WorkerEdits {
             applied = await input.executeWorkerAction(call, entry.signal);
           }
         } finally {
-          entry.settle(applied ? "Replacement applied. Verify the file." : denied);
+          if (entry.action.toolName === "bash")
+            entry.settle(applied ? "Assigned verification succeeded." : unverified);
+          else entry.settle(applied ? "Replacement applied. Verify the file." : denied);
         }
       }
       return await ready;
