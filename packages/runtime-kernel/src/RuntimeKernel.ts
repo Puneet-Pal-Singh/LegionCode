@@ -729,7 +729,17 @@ export class RuntimeKernel {
                 prepared.executionSignal, signal);
             } catch (error) {
               if (!prepared.executionSignal.aborted && !prepared.lifecycle.isTerminalDecided) {
-                await record(isTurnCancelled(error) || signal.aborted ? "interrupted" : "failed");
+                try {
+                  await record(isTurnCancelled(error) ? "interrupted" : "failed");
+                } catch (receiptError) {
+                  // Keep the worker's protocol cause intact. A second failure
+                  // writing the observation must not become a provider error.
+                  if (error instanceof RuntimeKernelError) {
+                    throw new RuntimeKernelError(error.code, error.message, error.causeError,
+                      error.providerProgress, { cause: receiptError });
+                  }
+                  throw new AggregateError([error, receiptError], "Worker action and receipt both failed");
+                }
               }
               throw error;
             }
@@ -737,7 +747,7 @@ export class RuntimeKernel {
             const unfinished = verification && metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
               "sessionId" in metadata && metadata.status !== "exited";
             const completed = !result.failure && !unfinished;
-            await record(completed ? "completed" : signal.aborted ? "interrupted" : "failed");
+            await record(completed ? "completed" : result.failure?.code === "command_cancelled" ? "interrupted" : "failed");
             return completed;
           } : undefined,
         onIntermediateUsage: async (usage: UsageCostSnapshot) => {
@@ -795,6 +805,9 @@ export class RuntimeKernel {
         prepared.executionSignal.throwIfAborted();
       } catch (error) {
         if (error instanceof RuntimeKernelError) throw error;
+        if (prepared.executionSignal.aborted) {
+          throw new RuntimeKernelError("turn_cancelled", "Turn stopped during provider execution", error);
+        }
         throw new RuntimeKernelError(
           "provider_failed",
           error instanceof Error && error.message.trim()
