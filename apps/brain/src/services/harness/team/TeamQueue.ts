@@ -7,7 +7,7 @@ import { withTranscriptRepository } from "../../sessions/TranscriptPersistenceFa
 import { createPostgresHostedHarnessControlPlane } from "../PostgresHostedHarnessControlPlane";
 import { executeTeamPhase } from "./TeamExecution";
 import { readTeamReviewSource } from "./TeamReviewSource";
-import { active, type Entry, openTeamStore, unavailable } from "./TeamStore";
+import { active, type Entry, openTeamStore, stopTeam, unavailable } from "./TeamStore";
 
 export const addressSchema = z.object({
   userId: z.string().min(1),
@@ -100,6 +100,7 @@ export async function advanceTeam(env: Env, address: Address, jobId: string): Pr
     await store.update(items => {
       const current = items.find(item => item.job?.id === jobId);
       if (current?.run.sourceStatus !== "waiting") return;
+      if (source.status === "stopped") return stopTeam(items, { type: "stop", runId: current.run.id });
       if (source.status === "unavailable") return unavailable(current, source.error);
       if (!source.context.trim() || source.context.length > 31_000 || containsTeamCredential(source.context))
         return unavailable(current, "Original turn cannot be shared safely. Start a new review.");
@@ -130,6 +131,10 @@ export async function advanceTeam(env: Env, address: Address, jobId: string): Pr
       if (operation !== "generate" || !claimed.run.sourceTurnId) return true;
       verifying ??= reviewSource(env, address, claimed).finally(() => { verifying = undefined; });
       const source = await verifying;
+      if (source.status === "stopped") {
+        await reject(current => stopTeam([current], { type: "stop", runId: current.run.id }));
+        return false;
+      }
       // Replay can span multiple pages and artifact reads. Its initial
       // authorization cannot authorize a later call after access is revoked.
       if (source.status === "ready" && source.context === claimed.preparedContext) return checkAccess();

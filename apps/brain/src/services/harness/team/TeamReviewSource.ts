@@ -10,7 +10,7 @@ import { withTurnAdmissionRepository } from "../../turn-admissions/TurnAdmission
 import { withWorkspaceRepository } from "../../workspaces/WorkspacePersistenceFactory";
 import { readCompletedEvidence } from "./TeamReviewEvidence";
 
-type ReviewSource = { status: "waiting" } | { status: "ready"; context: string } |
+type ReviewSource = { status: "waiting" } | { status: "stopped" } | { status: "ready"; context: string } |
   { status: "unavailable"; error: string };
 
 const unavailable = { status: "unavailable",
@@ -59,7 +59,7 @@ export async function readTeamReviewSource(
 
     const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
     if (!run || run.id !== runId || run.userId !== userId || run.sessionId !== sessionId ||
-        run.workspaceId !== workspaceId || run.status === "failed" || run.status === "cancelled") return unavailable;
+        run.workspaceId !== workspaceId || run.status === "failed") return unavailable;
 
     // A later admission can reuse the run, and an edit can supersede a turn across runs.
     const executionState = admission.executionState;
@@ -77,6 +77,7 @@ export async function readTeamReviewSource(
       return transcript.sessionFound && !transcript.supersededTurnIds.includes(turnId);
     }
     if (!await current()) return unavailable;
+    if (run.status === "cancelled") return { status: "stopped" };
     if (admission.executionState === "pending" || admission.executionState === "running")
       return { status: "waiting" };
     if (admission.executionState !== "settled" || run.status !== "completed") return unavailable;

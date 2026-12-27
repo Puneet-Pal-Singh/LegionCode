@@ -10,6 +10,7 @@ import {
 import { fetchRunRuntimeRoute } from "../../controllers/chat-runtime-helpers";
 import { isSessionStoreUnavailableError } from "../../services/AuthService";
 import { withRunRepository } from "../../services/runs/RunPersistenceFactory";
+import { interruptScheduledReviews } from "../../services/harness/team/HostedHarnessTeam";
 import type { Env } from "../../types/ai";
 
 type HostedTurnCommandsService = NonNullable<
@@ -73,7 +74,7 @@ async function interruptTurn(
 
     const responsePayload: unknown = await response.json();
     const parsed = InterruptTurnResponseSchema.safeParse(responsePayload);
-    if (!parsed.success) {
+    if (!parsed.success || parsed.data.runId !== params.runId) {
       throw new AppServerOperationError(
         502,
         "server_unavailable",
@@ -81,6 +82,13 @@ async function interruptTurn(
         "INVALID_RESPONSE_CONTRACT",
         false,
       );
+    }
+    try {
+      await interruptScheduledReviews(env, userId, params, parsed.data);
+    } catch {
+      // Keep the parent's confirmed receipt. The durable wake independently
+      // reconciles this attempt before any review can reach a model.
+      console.warn("Scheduled review cancellation pending reconciliation");
     }
     return parsed.data;
   } catch (error) {
