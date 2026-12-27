@@ -59,6 +59,11 @@ type RuntimeStub = Record<string, unknown> & Partial<Pick<AgentRuntime,
   | "getNativeCheckoutReadyEvidence"
   | "bootstrapNativeCheckout"
   | "executeNativeCheckoutSnapshot"
+  | "publishNativeCheckoutArtifact"
+  | "lookupNativeArtifactGitResult"
+  | "readNativeReviewedPack"
+  | "lookupNativeRetainedArtifactReceipt"
+  | "readNativeRetainedArtifactPack"
 >>;
 type OriginalRuntime = Pick<AgentRuntime, "issueOriginalCheckout" | "originalCheckout" | "executeOriginalTask">;
 
@@ -860,8 +865,8 @@ export async function handleNativeArtifactCommit(request: Request, runtime: Runt
       typeof runtime.publishNativeCheckoutArtifact !== "function")
     return errorResponse("Original Native checkout unavailable", "NATIVE_ARTIFACT_GIT_ORIGINAL_UNAVAILABLE", 409);
   try {
-    const receipt = NativeArtifactGitReceiptSchema.parse(await runtime.publishNativeCheckoutArtifact.call(
-      runtime, sessionId, auth.session.lease, authorization,
+    const receipt = NativeArtifactGitReceiptSchema.parse(await runtime.publishNativeCheckoutArtifact(
+      sessionId, auth.session.lease, authorization,
     ));
     return jsonResponse({ receipt: nativeArtifactCommitReceiptForClient(receipt) }, 200);
   } catch {
@@ -880,8 +885,8 @@ export async function handleNativeArtifactCommitLookup(request: Request, runtime
   if (!scope || typeof runtime.lookupNativeArtifactGitResult !== "function")
     return jsonResponse({ state: "unavailable" }, 200, headers);
   try {
-    const result = NativeArtifactGitLookupResultSchema.parse(await runtime.lookupNativeArtifactGitResult.call(
-      runtime, sessionId, scope, authorization,
+    const result = NativeArtifactGitLookupResultSchema.parse(await runtime.lookupNativeArtifactGitResult(
+      sessionId, scope, authorization,
     ));
     return jsonResponse(result.state === "settled"
       ? { state: "settled", receipt: nativeArtifactCommitReceiptForClient(result.receipt) }
@@ -898,7 +903,7 @@ export async function handleNativeReviewedPack(request: Request, runtime: Runtim
   const scope = nativeArtifactReadScope(request, original);
   if (!scope || typeof runtime.readNativeReviewedPack !== "function") return nativeReviewedPackUnavailable();
   try {
-    const result: unknown = await runtime.readNativeReviewedPack.call(runtime, sessionId, scope, authorization, commitSha);
+    const result: unknown = await runtime.readNativeReviewedPack(sessionId, scope, authorization, commitSha);
     return nativeReviewedPackResponse(request, result, commitSha);
   } catch {
     return nativeReviewedPackUnavailable();
@@ -914,8 +919,8 @@ export async function handleNativeRetainedArtifactReceipt(request: Request, runt
   const unavailable = () => jsonResponse({ state: "unavailable" }, 200, headers);
   if (!scope || typeof runtime.lookupNativeRetainedArtifactReceipt !== "function") return unavailable();
   try {
-    const result = NativeRetainedArtifactLookupResultSchema.parse(await runtime.lookupNativeRetainedArtifactReceipt.call(
-      runtime, sessionId, scope, authorization,
+    const result = NativeRetainedArtifactLookupResultSchema.parse(await runtime.lookupNativeRetainedArtifactReceipt(
+      sessionId, scope, authorization,
     ));
     if (result.state !== "settled" || request.signal.aborted) return unavailable();
     return jsonResponse({ state: "settled", receipt: nativeArtifactCommitReceiptForClient(result.receipt) }, 200, headers);
@@ -931,8 +936,8 @@ export async function handleNativeRetainedArtifactPack(request: Request, runtime
   const scope = nativeArtifactReadScope(request, original);
   if (!scope || typeof runtime.readNativeRetainedArtifactPack !== "function") return nativeReviewedPackUnavailable();
   try {
-    const result: unknown = await runtime.readNativeRetainedArtifactPack.call(
-      runtime, sessionId, scope, authorization, operationId, commitSha,
+    const result: unknown = await runtime.readNativeRetainedArtifactPack(
+      sessionId, scope, authorization, operationId, commitSha,
     );
     return nativeReviewedPackResponse(request, result, commitSha, operationId);
   } catch {
