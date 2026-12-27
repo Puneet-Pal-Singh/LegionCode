@@ -129,7 +129,7 @@ export async function inspectIndependently(
   signal: AbortSignal, observe: (event: ObservedDelegation) => Promise<void>,
   generate: (request: LLMTextRequest) => Promise<LLMTextResponse>,
 ): Promise<LLMTextResponse> {
-  controls.editor?.reset();
+  controls.editor?.reset(child);
   const messages = controls.history ?? [];
   messages.push({ role: "user", content: JSON.stringify(task) });
   const seen = new Set<string>();

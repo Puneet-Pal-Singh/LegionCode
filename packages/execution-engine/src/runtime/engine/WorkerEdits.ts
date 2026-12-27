@@ -1,4 +1,4 @@
-import { LocalSubagentAssignmentSchema, ToolCallItemContentSchema } from "@repo/platform-protocol";
+import { type ObservedDelegation, LocalSubagentAssignmentSchema, ToolCallItemContentSchema } from "@repo/platform-protocol";
 import type { ProviderCallInput } from "@repo/runtime-kernel";
 import { z } from "zod";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
@@ -31,11 +31,13 @@ export type WorkerEditor = {
   verify: (args: unknown, signal: AbortSignal) => Promise<string>;
   paths: readonly string[];
   read: (path: string) => void;
-  reset: () => void;
+  reset: (owner: ObservedDelegation) => void;
   submit: (args: unknown, signal: AbortSignal) => Promise<string>;
 };
 
 type Pending = {
+  owner: ObservedDelegation;
+  claim: () => void;
   action: { toolName: "edit_file"; input: z.infer<typeof requestEdit.parameters> }
     | { toolName: "bash"; input: { command: NonNullable<z.infer<typeof verification>> } };
   signal: AbortSignal;
@@ -90,31 +92,35 @@ export class WorkerEdits {
     for (const path of paths) this.owners.add(path.toLowerCase());
     const reads = new Set<string>();
     const command = verification.parse(args.verification);
+    let owner: ObservedDelegation | undefined;
     let used = false;
     return {
       paths, verification: command,
       verify: async (args, signal) => {
-        if (!command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
+        if (!owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
         used = true;
-        return this.enqueue({ toolName: "bash", input: { command } }, signal);
+        return this.enqueue(owner, { toolName: "bash", input: { command } }, signal);
       },
-      reset: () => reads.clear(),
+      reset: assignment => { owner = assignment; reads.clear(); },
       read: path => { if (paths.includes(path)) reads.add(path); },
       submit: async (args, signal) => {
         const parsed = requestEdit.parameters.safeParse(args);
-        if (this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
+        if (!owner || this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
             parsed.data.oldText === parsed.data.newText) return denied;
         if (!reads.delete(parsed.data.path)) return "Read the assigned file successfully before requesting an edit.";
-        return this.enqueue({ toolName: "edit_file", input: parsed.data }, signal);
+        return this.enqueue(owner, { toolName: "edit_file", input: parsed.data }, signal);
       },
     };
   }
 
-  private enqueue(action: Pending["action"], signal: AbortSignal) {
+  private enqueue(owner: ObservedDelegation, action: Pending["action"], signal: AbortSignal) {
     return new Promise<string>(resolve => {
       const abort = () => entry.settle(action.toolName === "bash" ? unverified : denied);
       const entry: Pending = {
-        signal, action,
+        owner, signal, action,
+        // Once claimed, the kernel withdraws pending approvals and settles
+        // in-flight writes before the worker can publish its final report.
+        claim: () => signal.removeEventListener("abort", abort),
         settle: value => {
           this.pending.delete(entry);
           signal.removeEventListener("abort", abort);
@@ -141,6 +147,7 @@ export class WorkerEdits {
           continue;
         }
         this.pending.delete(entry);
+        entry.claim();
         const call = ToolCallItemContentSchema.parse({
           toolCallId: "toolcall_" + crypto.randomUUID(), toolName: entry.action.toolName,
           input: entry.action.toolName === "bash" ? entry.action.input :
@@ -150,7 +157,7 @@ export class WorkerEdits {
         try {
           if (input.executeWorkerAction && !entry.signal.aborted && budget.hasToolCapacity(reserved + 1) &&
               budget.admitBatch([call.toolCallId]) === "admitted") {
-            applied = await input.executeWorkerAction(call, entry.signal);
+            applied = await input.executeWorkerAction(call, entry.signal, entry.owner);
           }
         } finally {
           if (entry.action.toolName === "bash")

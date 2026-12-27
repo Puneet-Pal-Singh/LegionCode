@@ -706,7 +706,7 @@ export class RuntimeKernel {
       const providerInput = {
         steeringPending: () => prepared.lifecycle.hasPendingThreadInputs(),
         executeWorkerAction: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
-          ? async (call: ToolCallItemContent, signal: AbortSignal) => {
+          ? async (call: ToolCallItemContent, signal: AbortSignal, owner: import("@repo/platform-protocol").ObservedDelegation) => {
             prepared.executionSignal.throwIfAborted();
             const verification = call.toolName === "bash" && Object.keys(call.input).length === 1 &&
               LocalSubagentAssignmentSchema.shape.verification.unwrap().safeParse(call.input.command).success;
@@ -714,14 +714,22 @@ export class RuntimeKernel {
                 toolCallCount + 1 >= this.maxToolCalls) return false;
             dispatched.add(call.toolCallId);
             toolCallCount++;
+            const record = (state: "running" | "completed" | "interrupted" | "failed") =>
+              prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse({
+                ...owner, workerAction: {
+                  id: call.toolCallId, tool: verification ? "request_verification" : "request_edit", state,
+                },
+              }));
+            await record("running");
             const result = await tools.execute(run, runAttemptId, turn, workspace,
               ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
               prepared.executionSignal, signal);
-            if (result.failure) return false;
             const metadata = result.output.metadata;
-            if (verification && metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
-                "sessionId" in metadata && metadata.status !== "exited") return false;
-            return true;
+            const unfinished = verification && metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+              "sessionId" in metadata && metadata.status !== "exited";
+            const completed = !result.failure && !unfinished;
+            await record(completed ? "completed" : signal.aborted ? "interrupted" : "failed");
+            return completed;
           } : undefined,
         onIntermediateUsage: async (usage: UsageCostSnapshot) => {
           prepared.executionSignal.throwIfAborted();

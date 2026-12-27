@@ -135,7 +135,6 @@ export function createSubagentSupervisor(options: Options) {
       activeRunId: null, activeLeafItemId: null, createdAt: now, updatedAt: now, lastEventSequence: 1,
     });
     const editor = editors.get(callId);
-    editor?.reset();
     const prompt = [
       `You are the ${agent.name}. ${agent.description}. Work independently and return concise findings to the parent.`,
       "Independently inspect eligible workspace sources using list_files, glob and read_file. Use relative paths and narrow searches.",
@@ -157,6 +156,10 @@ export function createSubagentSupervisor(options: Options) {
     });
     const agentId = resume ?? receipt.binding.delegationId;
     if (receipt.status === "registered") {
+      editor?.reset({
+        delegationId: DelegationIdSchema.parse(agentId), providerChildId: agentId, childTurnId: child.turn.id,
+        provider: "native", title, reportedModel: null, status: "working",
+      });
       const worker: Worker = {
         generation,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
