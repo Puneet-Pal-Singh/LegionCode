@@ -142,17 +142,8 @@ function ShowAll({ expanded, toggle }: { expanded?: boolean; toggle: () => void 
   );
 }
 
-export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
-  savedSources?: EnvironmentSavedSources;
-  onOpenSources?: () => void;
-  onClose: () => void;
-}) {
-  const { conversation, composer } = useSummaryContent();
-  const [allSources, setAllSources] = useState(false);
-  const [allOutputs, setAllOutputs] = useState(false);
-  const artifacts = useSummaryArtifacts();
-  const [preview, setPreview] = useState<string | null>(null);
-  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
+export function useSummaryItems(savedSources?: EnvironmentSavedSources) {
+  const { conversation } = useSummaryContent();
   const entries = conversation?.chatEntries;
   const resolve = conversation?.resolveHydratedImageSource;
   const { links, outputs, names } = useMemo(() => collectActivity(entries ?? []), [entries]);
@@ -168,17 +159,32 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
     }
     return [...collected.values()];
   }, [savedSources, entries, resolve]);
+  const loading = savedSources?.status === "loading";
+  const error = savedSources?.error || (savedSources?.status === "partial" ? "Some sources are unavailable."
+    : savedSources?.status === "recovery-required" ? "Saved chat history needs recovery."
+    : savedSources?.status === "failed" ? "Sources unavailable." : null);
+  return { images, links, outputs, names, loading, error };
+}
+
+export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
+  savedSources?: EnvironmentSavedSources;
+  onOpenSources?: () => void;
+  onClose: () => void;
+}) {
+  const { composer, sourcesTarget } = useSummaryContent();
+  const [allSources, setAllSources] = useState(false);
+  const [allOutputs, setAllOutputs] = useState(false);
+  const artifacts = useSummaryArtifacts();
+  const [preview, setPreview] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
+  const { links, outputs, names, images, loading, error } = useSummaryItems(savedSources);
   const previews = images.filter(image => image.src && !failedImages.has(image.src) && isChatImageMimeType(image.mediaType));
   const firstPreview = previews[0];
   const previewIndex = previews.findIndex(image => image.id === preview);
   const count = images.length + links.length;
   const outputCount = artifacts.length + outputs.length;
-  const loading = savedSources?.status === "loading";
-  const error = savedSources?.error || (savedSources?.status === "partial" ? "Some sources are unavailable."
-    : savedSources?.status === "recovery-required" ? "Saved chat history needs recovery."
-    : savedSources?.status === "failed" ? "Sources unavailable." : null);
   const attach = composer?.addSource ? () => { composer.addSource?.(); onClose(); } : undefined;
-  const openAll = images.length && !links.length ? onOpenSources : undefined;
+  const openAll = onOpenSources ?? (sourcesTarget?.current ? () => { sourcesTarget.current?.(); onClose(); } : undefined);
   return (
     <>
       {outputCount ? (
@@ -211,7 +217,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
             <SourceLink key={url} url={url} title={title} />
           ))}
           {error && <p role="status" className="px-2.5 py-1 text-[length:var(--lc-text-meta)] text-zinc-400">{error}</p>}
-          {openAll ? <ShowAll toggle={openAll} /> : count > limit ? (
+          {count > 0 && openAll ? <ShowAll toggle={openAll} /> : count > limit ? (
             <ShowAll expanded={allSources} toggle={() => setAllSources(!allSources)} />
           ) : firstPreview && previews.length === count ? (
             <ShowAll toggle={() => setPreview(firstPreview.id)} />

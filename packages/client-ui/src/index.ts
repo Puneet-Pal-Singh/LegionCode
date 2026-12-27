@@ -1,3 +1,5 @@
+export { SourcesPanel } from "./workspace/SourcesPanel.js";
+export { useSourcesTab } from "./workspace/SummaryContent.js";
 export { useSetupChatIds } from "./workspace/useSetupChatIds.js";
 export { environmentTab, useEnvironmentTab } from "./workspace/EnvironmentTab.js";
 export { CloudEnvironments, type EnvironmentProject } from "./workspace/CloudEnvironments.js";

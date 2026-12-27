@@ -3,9 +3,9 @@ import { EnvironmentTabContext } from "./EnvironmentTabContext.js";
 import { InspectionContext } from "./CloudInspection.js";
 import { Resizer } from "./Resizer.js";
 import { WorkspaceLauncher, useLauncherShortcuts, type LauncherActions, type LauncherBrowser } from "./WorkspaceLauncher.js";
-import { Users, Settings, FileDiff, FileText, FolderOpen, Images, Layers, Globe2, Maximize2, Minimize2, PanelRight, Plus, SquareTerminal, X } from "lucide-react";
+import { Users, Settings, FileDiff, FileText, FolderOpen, Link2, Layers, Globe2, Maximize2, Minimize2, PanelRight, Plus, SquareTerminal, X } from "lucide-react";
 import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-const tabIcons = { subagents: Users, environment: Settings, file: FileText, diff: FileDiff, context: Layers, sources: Images, new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff, browser: Globe2 };
+const tabIcons = { subagents: Users, environment: Settings, file: FileText, diff: FileDiff, context: Layers, sources: Link2, new: Plus, terminal: SquareTerminal, files: FolderOpen, changes: FileDiff, browser: Globe2 };
 
 export type WorkspaceToolTab = { id: string; title: string; kind: keyof typeof tabIcons };
 
