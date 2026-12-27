@@ -28,6 +28,7 @@ import { readRetainedNativeReviewedGitPack } from "./NativeReviewedGitPack";
 // debugging state with no Postgres equivalent.
 import { DurableObject } from "cloudflare:workers";
 import type { Sandbox } from "../ports/Sandbox";
+import type { Sandbox as PhysicalSandbox } from "../runtime/Sandbox";
 import { IPlugin, Message } from "../interfaces/types";
 import { StreamHandler } from "./StreamHandler";
 import { StorageService } from "../services/StorageService";
@@ -95,6 +96,11 @@ type OriginalFinish = {
   retryAt: number;
   delay: number;
 };
+
+type OriginalObligation = OriginalFinish | (Omit<OriginalFinish, "status"> & {
+  status: "executing";
+  sequence: number;
+});
 
 function originalTaskKey(sessionId: string, taskId: string) {
   return "checkout:task:" + JSON.stringify([sessionId, taskId]);
@@ -1124,8 +1130,25 @@ export class AgentRuntime extends DurableObject<Env> {
       else owner.setup = outcome === "failure" ? "failed" : owner.setup === "cloning" ? "cloned" : "complete";
     }
     const settled = { ...row, originalCheckout: owner };
-    await this.ctx.storage.put(key, settled);
+    await this.#resolveExecution(row, outcome, { [key]: settled });
     return settled;
+  }
+
+  // Called under the session lock with a physical receipt or confirmed stop.
+  // An early timeout/cancellation already owns its terminal key, even if the
+  // underlying plugin only now reached quiescence.
+  async #resolveExecution(row: RuntimeSessionRecord, outcome: "success" | "failure",
+    records?: Record<string, unknown>) {
+    const pending = await this.ctx.storage.get<OriginalObligation>(ORIGINAL_FINISH_PREFIX + row.lease.owner);
+    if (pending?.status !== "executing") {
+      if (records) await this.ctx.storage.put(records);
+      return;
+    }
+    const { sequence, ...event } = pending;
+    if (row.originalCheckout?.activeTask !== event.taskId || row.originalCheckout.sequence !== sequence ||
+        event.sessionId !== row.lease.owner || event.runId !== row.runId)
+      throw new Error("Original task evidence mismatch");
+    await this.#storeFinish({ ...event, status: outcome, retryAt: Date.now() }, records);
   }
 
   async #reserveOriginal(sessionId: string, input: TaskExecutionInput) {
@@ -1185,7 +1208,7 @@ export class AgentRuntime extends DurableObject<Env> {
     });
   }
 
-  async #storeFinish(finish: OriginalFinish, records: Record<string, unknown> = {}) {
+  async #storeFinish(finish: OriginalObligation, records: Record<string, unknown> = {}) {
     await this.ctx.storage.transaction(async tx => {
       await tx.put({ ...records, [ORIGINAL_FINISH_PREFIX + finish.sessionId]: finish });
       const alarm = await tx.getAlarm();
@@ -1246,6 +1269,7 @@ export class AgentRuntime extends DurableObject<Env> {
 
     let settlement: Promise<void> | undefined;
     const launch = () => {
+      let success = false;
       const delivery = entry.composed.executionPort.executeTask(lease.leaseId, input, {
         retainOriginal: (quiescence, signal) => {
           const transport = { taskId, sequence, signal, pending: [] as Promise<unknown>[], commands: 0 };
@@ -1253,7 +1277,7 @@ export class AgentRuntime extends DurableObject<Env> {
           settlement = quiescence.then(async () => {
             entry.transport = undefined;
             await Promise.allSettled(transport.pending);
-            const success = (await delivery).status === "success";
+            success = (await delivery).status === "success";
             // A lost seal reply is reconciled from durable state, never by resending.
             try {
               await box.settleOriginal(lease.leaseId, generation, taskId, sequence, transport.commands, success);
@@ -1268,14 +1292,27 @@ export class AgentRuntime extends DurableObject<Env> {
                 row.originalCheckout.sequence !== sequence || !this.matchesLease(row.lease, lease))
               throw new Error("Original settlement unavailable");
             await this.reconcileOriginal(row);
+            if (success) {
+              const confirmed = await this.ctx.storage.get<OriginalObligation>(pending);
+              if (confirmed?.taskId !== taskId || confirmed.status !== "success")
+                throw new Error("Original success unconfirmed");
+              publication = this.#sendPending(confirmed);
+              this.ctx.waitUntil(publication);
+            }
           }));
           this.ctx.waitUntil(settlement);
         },
       }).then(async result => {
         if (result.taskId !== taskId || result.leaseId !== lease.leaseId ||
             result.correlationId !== lease.correlationId) throw new Error("Original result mismatch");
-        // Persist before sealing, including early cancellation/timeout delivery.
-        await remember(result.status);
+        // Only physical reconciliation can commit success. Preserve early
+        // delivery without overwriting an interruption already proven by stop.
+        if (result.status !== "success") await this.underSessionLock(async () => {
+          const current = await this.ctx.storage.get<OriginalObligation>(pending);
+          if (current?.status !== "executing" || current.taskId !== taskId || current.sequence !== sequence)
+            throw new Error("Original delivery superseded");
+          await remember(result.status);
+        });
         return result;
       });
       return { delivery };
@@ -1302,9 +1339,8 @@ export class AgentRuntime extends DurableObject<Env> {
           return null;
         }
         const { publishing: _publishing, ...dispatch } = owner;
-        await this.ctx.storage.transaction(async tx => {
-          await tx.put(key, { ...row, originalCheckout: dispatch });
-          await tx.delete(pending);
+        await this.#storeFinish({ ...finish, repeatStart: false, status: "executing", sequence }, {
+          [key]: { ...row, originalCheckout: dispatch },
         });
         // Register with the adapter before unlocking, without awaiting its work.
         return launch();
@@ -1603,7 +1639,7 @@ export class AgentRuntime extends DurableObject<Env> {
       if (!row || !owner?.publishing || owner.activeTask !== taskId ||
           !this.matchesLease(row.lease, previous.lease)) return false;
       const pending = ORIGINAL_FINISH_PREFIX + row.lease.owner;
-      const finish = await this.ctx.storage.get<OriginalFinish>(pending);
+      const finish = await this.ctx.storage.get<OriginalObligation>(pending);
       if (!finish?.repeatStart || finish.taskId !== taskId || !this.originalProducers.has(key)) return false;
       await this.ctx.storage.put({
         [key]: { ...row, originalCheckout: { ...owner, publishing: "cancelled" } },
@@ -1866,22 +1902,69 @@ export class AgentRuntime extends DurableObject<Env> {
     });
   }
 
+  async #resolveStopped(row: RuntimeSessionRecord, stopped: ReturnType<PhysicalSandbox["originalTermination"]>) {
+    const owner = row.originalCheckout;
+    if (!owner || stopped.stopped !== true || stopped.leaseId !== row.lease.leaseId ||
+        (owner.reservationId && stopped.generation !== owner.reservationId))
+      throw new Error("Original termination unconfirmed");
+    if (!owner.activeTask) return;
+    const seal = stopped.sealed;
+    const success = seal?.taskId === owner.activeTask && seal.sequence === owner.sequence && seal.outcome === "success";
+    await this.#resolveExecution(row, success ? "success" : "failure");
+  }
+
+  async #recoverExecution(pending: OriginalObligation & { status: "executing" }) {
+    const key = this.getExecutionSessionKey(pending.sessionId);
+    const row = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+    if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) ||
+        row.originalCheckout?.activeTask !== pending.taskId || row.originalCheckout.sequence !== pending.sequence ||
+        row.lease.owner !== pending.sessionId || row.runId !== pending.runId)
+      throw new Error("Original execution binding unavailable");
+    if (row.cleanupInProgress) {
+      if ((row.cleanupAttempts ?? 0) < ORIGINAL_CLEANUP_LIMIT) return;
+      // Never restart destructive retries. The sandbox has its own expiry
+      // alarm and can attest permanent closure after a lost cleanup reply.
+      const id = this.env.Sandbox.idFromName(row.lease.sandboxId);
+      if (id.toString() !== row.originalCheckout.objectId || !row.originalCheckout.reservationId)
+        throw new Error("Original cleanup binding unavailable");
+      const stopped = await this.env.Sandbox.get(id).originalTermination(row.lease.leaseId, row.originalCheckout.reservationId);
+      await this.#resolveStopped(row, stopped);
+      return;
+    }
+    if (this.originalProducers.has(key) || row.lease.expiresAt <= Date.now()) return;
+    try {
+      await this.reconcileOriginal(row);
+    } catch {
+      // No usable readback. Fence the session before attempting termination.
+      await this.markSandboxCleanupInProgress([[key, row]]);
+    }
+  }
+
   async alarm(): Promise<void> {
     if (isQualificationEnvironment(this.env)) return; // No qualification wake/start/recreate path.
     let publication: Promise<void> | undefined;
     await this.ctx.blockConcurrencyWhile(async () => {
-      const records = await this.listExecutionSessions();
       const now = Date.now();
-      const pending = await this.ctx.storage.list<OriginalFinish>({ prefix: ORIGINAL_FINISH_PREFIX });
+      const pending = await this.ctx.storage.list<OriginalObligation>({ prefix: ORIGINAL_FINISH_PREFIX });
       for (const finish of pending.values()) {
         if (finish.retryAt > now) continue;
         // Reserve a future wake before any network I/O, including actor loss.
         const retry = { ...finish, retryAt: now + finish.delay };
         await this.#storeFinish(retry);
-        if (!finish.repeatStart || !this.originalProducers.has(this.getExecutionSessionKey(finish.sessionId)))
+        const key = this.getExecutionSessionKey(finish.sessionId);
+        if (retry.status === "executing") {
+          try {
+            await this.#recoverExecution(retry);
+          } catch {
+            console.warn("[runtime-event] Original physical settlement pending");
+            await this.#storeFinish({ ...retry, delay: Math.min(retry.delay * 2, CLEANUP_RETRY_MAX_MS) });
+          }
+        } else if (!finish.repeatStart || !this.originalProducers.has(key)) {
           publication = this.#sendPending(retry);
+        }
         break;
       }
+      const records = await this.listExecutionSessions();
       const bySandbox = new Map<
         string,
         Array<[string, RuntimeSessionRecord]>
@@ -1986,7 +2069,7 @@ export class AgentRuntime extends DurableObject<Env> {
     const sessions = await this.listExecutionSessions();
     const now = Date.now();
     let nextAlarm = Number.POSITIVE_INFINITY;
-    const pending = await this.ctx.storage.list<OriginalFinish>({ prefix: ORIGINAL_FINISH_PREFIX });
+    const pending = await this.ctx.storage.list<OriginalObligation>({ prefix: ORIGINAL_FINISH_PREFIX });
     for (const finish of pending.values())
       nextAlarm = Math.min(nextAlarm, Math.max(finish.retryAt, now + 1));
     const bySandbox = new Map<string, RuntimeSessionRecord[]>();
@@ -2121,9 +2204,7 @@ export class AgentRuntime extends DurableObject<Env> {
         const owner = original.originalCheckout;
         if (owner.activeTask && !owner.reservationId) throw new Error("Original reservation missing");
         const stopped = await this.env.Sandbox.get(id).terminateOriginal(original.lease.leaseId, owner.reservationId);
-        if (stopped.stopped !== true || stopped.leaseId !== original.lease.leaseId ||
-            (owner.reservationId && stopped.generation !== owner.reservationId))
-          throw new Error("Original termination unconfirmed");
+        await this.#resolveStopped(original, stopped);
       } else await destroySandboxWithTimeout(sandbox, SANDBOX_DESTROY_TIMEOUT_MS);
       for (const [, session] of group) {
         this.workspaceRuntimes.delete(workspaceLeaseKey(session.lease));
