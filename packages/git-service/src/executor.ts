@@ -12,6 +12,7 @@ export interface GitCommandExecutionInput {
   readonly readOnlyProbe?: true;
   readonly indexTransaction?: {
     readonly paths: readonly string[];
+    readonly expectedStagedDiff?: string;
     readonly expectedTerminalTreeId?: string;
     readonly expectedBaselineTreeId?: string;
     readonly expectedHeadSha?: string;

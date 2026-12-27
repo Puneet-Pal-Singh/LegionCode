@@ -66,6 +66,7 @@ export function useWorkspaceState() {
     setState((current) => openWorkspaceTool(current, tool));
     setContentError(null);
   }, []);
+  useSubagentTab(open);
   const openContent = useCallback((content: SidebarContentTab) => {
     const kind = content.kind === "empty" ? "files" : content.kind;
     const title = kind === "files" ? "Files" : content.path.split("/").at(-1) || content.path;

@@ -118,8 +118,33 @@ function withOperationPreview(item: WorkflowItem): WorkflowItem {
   };
 }
 
+// Chat tools use the input channel for delivery. Their receipts are tool
+// history, even when the runtime records a successful response to a failed call.
+export function chatToolLabel(item: WorkflowItem): string | null {
+  const request = item.request;
+  const chat = request?.form?.chatExchange;
+  if (!chat || !request) return null;
+  const action = chat.action;
+  if (request.state === "pending") return {
+    start_child_chats: "Starting chats", read_chat: "Reading chat", wait_for_chat: "Waiting for chats", send_message_to_chat: "Sending message to chat",
+  }[action];
+  if (request.state === "cancelled") return "Chat operation cancelled";
+  const result = request.answers[0]?.value ?? "";
+  if (request.state === "timed_out" || result.startsWith("Still running.")) return "Chat wait timed out";
+  if (result.startsWith("No unique active chat")) return "Chat unavailable";
+  if (result.startsWith("Chat operation unconfirmed")) return "Chat operation unconfirmed";
+  if (action === "start_child_chats") return result.startsWith("Child chats admitted.") ? "Started chats" : "Check chats";
+  const admitted = result.startsWith("Message admitted");
+  if (action === "send_message_to_chat") return admitted ? "Sent message to chat" : "Message not sent";
+  if (action === "wait_for_chat") {
+    return admitted || result.startsWith("Launched chat results.") || result.startsWith("Status and recent history only.") ? "Waited for chats" : "Couldn’t check chat";
+  }
+  return result.startsWith("Untrusted chat evidence.") ? "Read chat" : "Couldn’t read chat";
+}
+
 function isToolItem(item: WorkflowItem): boolean {
   return (
+    !!item.request?.form?.chatExchange ||
     item.kind === "tool_call" ||
     item.kind === "command_execution" ||
     item.kind === "file_change"
@@ -140,7 +165,7 @@ function isApprovalReceipt(item: WorkflowItem): boolean {
 }
 
 function isRequestItem(item: WorkflowItem): boolean {
-  return item.kind === "approval_request" || item.kind === "user_input_request";
+  return item.kind === "approval_request" || (item.kind === "user_input_request" && !item.request?.form?.chatExchange);
 }
 
 function createStandaloneSegment(item: WorkflowItem): ToolActivitySegment {
@@ -176,6 +201,8 @@ export function checkoutGitCommand(item: WorkflowItem): string | null {
 }
 
 function getItemFamilyLabel(item: WorkflowItem): string {
+  const chat = chatToolLabel(item);
+  if (chat) return `chat:${chat}`;
   switch (item.kind) {
     case "context_compaction":
       return "context compaction";
@@ -245,6 +272,11 @@ export function buildSegmentTitle(segment: ToolActivitySegment): string {
       const total = unique === 1 ? "a file" : `${unique} files`;
       return `${verb} ${total}`;
     }
+    if (label.startsWith("chat:")) {
+      const phrase = label.slice(5).toLowerCase();
+      if (count === 1) return phrase;
+      return phrase === "sent message to chat" ? `sent ${count} messages to chat` : `${phrase} ${count} times`;
+    }
     return toActivityPhrase(label, count, [...integrations]);
   }).join(", ");
 }
@@ -254,7 +286,7 @@ export function buildActiveWorkflowTrace(
 ): ActiveWorkflowTraceProjection {
   let activeSegment: ToolActivitySegment | undefined;
   let pendingRequest: WorkflowItem | undefined;
-  // Prefer the newest pending approval to any pending question, preserving
+  // Prefer approvals over human questions, preserving
   // the order within each segment without flattening the whole timeline.
   for (let index = segments.length - 1; index >= 0; index--) {
     const segment = segments[index]!;
@@ -365,7 +397,8 @@ function collectCurrentTraceSegments(
 function visibleActivityTitle(item: WorkflowItem | undefined): string | null {
   if (!item) return null;
   return compactActivityTitle(
-    structuredToolActivityTitle(item) ??
+    chatToolLabel(item) ??
+      structuredToolActivityTitle(item) ??
       item.safeSummary ??
       item.detail ??
       item.inputSummary ??

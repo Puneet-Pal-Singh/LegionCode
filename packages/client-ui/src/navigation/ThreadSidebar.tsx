@@ -9,7 +9,7 @@ import { AccountMenu } from "../account/AccountMenu.js";
 import type { SettingsSection } from "../settings/settingsCatalog.js";
 import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, FolderPlus, ListFilter, MoreHorizontal, Search, Settings, SquarePen } from "lucide-react";
-import type { HostedSessionPullRequestsResponse, ThreadSidebarItem, ThreadSidebarReadModel } from "@legioncode/sdk";
+import { type HostedSessionPullRequestsResponse, type ThreadSidebarItem, type ThreadSidebarReadModel } from "@legioncode/sdk";
 import { ThreadSidebarSectionHeader } from "./ThreadSidebarSectionHeader.js";
 import { ThreadSidebarGroup, type ThreadSidebarEntry, type ThreadSidebarGroupProps } from "./ThreadSidebarGroup.js";
 import { useThreadSidebarActivity, type SidebarActivitySection } from "./useThreadSidebarActivity.js";
@@ -260,14 +260,12 @@ function SidebarContent({
     const items = activity.groups[section.value];
     const expanded = activityExpansion[section.value] ?? (items.length > 0 && section.value !== "settled");
     const listKey = `\0activity:${section.value}`;
-    const visibleEntries = expanded
-      ? visibleItems(items, visibleCounts[listKey] ?? initialRows)
-          .map((item) => ({
-            item,
-            workspaceLabel: item.workspaceSelectionId === recentWorkspaceSelectionId
-              ? "No project" : item.workspaceLabel ?? "No project",
-          }))
-      : [];
+    const rows = expanded ? visibleItems(items, visibleCounts[listKey] ?? initialRows) : [];
+    const visibleEntries = rows.map(item => ({
+      item,
+      workspaceLabel: item.workspaceSelectionId === recentWorkspaceSelectionId
+        ? "No project" : item.workspaceLabel ?? "No project",
+    }));
     const startIndex = nextActivityIndex;
     nextActivityIndex += visibleEntries.length;
     return { ...section, items, expanded, listKey, visibleEntries, startIndex };
@@ -524,7 +522,7 @@ function SidebarContent({
             : preferences.rename(group.workspaceSelectionId, name),
         } : undefined}
         onRemoveWorkspace={isManageable ? onRemoveWorkspace : undefined}
-        hasMore={group.visibleThreads.length < group.threads.length}
+        hasMore={group.threads.length > group.visibleThreads.length}
         onShowMore={() => setVisibleCounts((current) => ({
           ...current,
           [group.workspaceSelectionId]: Math.min((current[group.workspaceSelectionId] ?? initialRows) + LOAD_MORE_ROWS, group.threads.length),
@@ -757,7 +755,7 @@ function SidebarContent({
                     )}
                   </div>
                   <div id={contentId} hidden={!section.expanded}>
-                    {section.expanded && section.visibleEntries.length > 0 ? (
+                    {section.expanded && section.items.length > 0 ? (
                       <div role="listbox" aria-labelledby={headerId} aria-activedescendant={containsFocus ? activeDescendant : undefined}>
                         <ThreadSidebarGroup
                           {...groupInteractions}
@@ -778,7 +776,7 @@ function SidebarContent({
                             activity.restore(item);
                             activitySectionRefs.current.get(section.value)?.focus();
                           } : undefined}
-                          hasMore={section.visibleEntries.length < section.items.length}
+                          hasMore={section.items.length > section.visibleEntries.length}
                           onShowMore={() => setVisibleCounts((current) => ({
                             ...current,
                             [section.listKey]: Math.min((current[section.listKey] ?? initialRows) + LOAD_MORE_ROWS, section.items.length),

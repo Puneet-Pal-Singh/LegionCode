@@ -29,7 +29,7 @@ export function EnvironmentStatus({
       {unavailableCount > 0 ? (
         <small>{unavailableCount} capability slices unavailable</small>
       ) : null}
-      {onRetry && (snapshot.status === "offline" || snapshot.status === "degraded") ? (
+      {onRetry && (snapshot.status === "offline" || snapshot.status === "degraded" || snapshot.status === "stopped") ? (
         <button type="button" onClick={onRetry}>
           Restart
         </button>

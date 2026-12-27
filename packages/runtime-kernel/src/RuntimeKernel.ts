@@ -894,6 +894,14 @@ export class RuntimeKernel {
       if (dispatched.has(step.content.toolCallId)) {
         throw new RuntimeKernelError("invalid_tool_input", "Repeated tool call identity");
       }
+      const proposesCloud = step.content.toolName === "propose_cloud_work";
+      const exchange = ["read_chat", "send_message_to_chat", "wait_for_chat", "start_child_chats"].includes(step.content.toolName);
+      if ((step.content.toolName === "request_user_input" || proposesCloud || exchange) !== (step.userInput !== undefined) ||
+          exchange !== Boolean(step.userInput?.chatExchange) ||
+          (exchange && step.userInput?.chatExchange?.action !== step.content.toolName) ||
+          proposesCloud !== Boolean(step.userInput?.cloudAssignments)) {
+        throw new RuntimeKernelError("invalid_tool_input", "Question tool and form must match");
+      }
       dispatched.add(step.content.toolCallId);
       if (!step.commentary) await prepared.lifecycle.discardPreview();
       if (step.commentary) {
@@ -927,7 +935,7 @@ export class RuntimeKernel {
           step.reasoning.displaySafe,
         );
       }
-      if (step.userInput) {
+      if (step.userInput !== undefined) {
         // A conversation request is never sent to a workspace executor.
         const toolCallId = step.content.toolCallId;
         const output = await prepared.questions.ask(step.itemId, toolCallId, step.userInput);

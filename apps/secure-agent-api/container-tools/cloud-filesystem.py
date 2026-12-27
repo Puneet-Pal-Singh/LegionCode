@@ -135,6 +135,16 @@ def restore(root):
 if __name__ == "__main__":
     if sys.argv[1] == "prepare":
         prepare(sys.argv[2:])
+    elif sys.argv[1] == "restore-native":
+        # The privileged Git reader only receives real directories from the
+        # admitted archive. Never walk a checkout-controlled symlink.
+        root = Path(sys.argv[2])
+        repositories = json.load(sys.stdin)
+        restore(root)
+        for repo in repositories:
+            metadata = Path(repo) / ".git"
+            require(metadata.is_relative_to(root / EXTRA) and metadata.is_dir()
+                    and metadata.resolve(strict=True) == metadata)
     elif sys.argv[1] == "restore":
         restore(Path(sys.argv[2]))
     else:

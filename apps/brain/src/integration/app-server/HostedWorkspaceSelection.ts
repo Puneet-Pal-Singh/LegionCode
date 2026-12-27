@@ -1,3 +1,5 @@
+import { resolveSecureCloudAuthority } from "../../services/secure-execution/SecureExecutionSessionClient";
+import { pinCloudDestination } from "../../services/workspaces/CloudDestination";
 import { RepositoryIdentityConflictError } from "@repo/persistence";
 import {
   HostedWorkspaceConfigurationReadRequestSchema,
@@ -125,16 +127,19 @@ async function readConfiguration(
   input: HostedWorkspaceConfigurationReadRequest,
 ) {
   const params = HostedWorkspaceConfigurationReadRequestSchema.parse(input);
-  return withWorkspaceRepository(env, async (repository) => {
+  const view = await withWorkspaceRepository(env, async (repository) => {
     const configuration = await new WorkspaceSelectionService(
       repository,
     ).getConfiguration(userId, params.workspaceId);
     if (!configuration) throw workspaceNotFound();
-    const view = toConfigurationView(configuration);
-    return params.includeEnvironments
-      ? { ...view, catalog: await readCloudEnvironments(env, userId) }
-      : view;
+    return toConfigurationView(configuration);
   });
+  if (!params.includeEnvironments) return view;
+  const [catalog, checkoutAuthority] = await Promise.all([
+    readCloudEnvironments(env, userId),
+    resolveSecureCloudAuthority(env).catch(() => null),
+  ]);
+  return { ...view, catalog, checkoutAuthority };
 }
 
 async function updateConfiguration(
@@ -144,6 +149,15 @@ async function updateConfiguration(
   input: HostedWorkspaceConfigurationUpdateRequest,
 ) {
   const params = HostedWorkspaceConfigurationUpdateRequestSchema.parse(input);
+  const pin = params.patch.pin;
+  if (pin) {
+    const current = await readConfiguration(env, userId, { workspaceId: params.workspaceId });
+    if (params.expectedVersion !== current.version) {
+      throw new AppServerOperationError(409, "conflict", "Cloud project changed. Reload before starting this chat.");
+    }
+    await pinCloudDestination(env, userId, { ...pin, workspaceId: current.workspaceId, repository: current.repository.fullName }, true);
+    return current;
+  }
   return withWorkspaceRepository(env, async (repository) => {
     const service = new WorkspaceSelectionService(repository);
     const current = await service.getConfiguration(userId, params.workspaceId);
@@ -209,7 +223,8 @@ async function updateConfiguration(
       }
       try {
         const catalog = await changeCloudEnvironment(env, userId, auth.client, params.patch.environmentChange, savedProviderRepoId, toConfigurationView(current).selectedBranch);
-        return { ...toConfigurationView(current), catalog };
+        const checkoutAuthority = await resolveSecureCloudAuthority(env).catch(() => null);
+        return { ...toConfigurationView(current), catalog, checkoutAuthority };
       } catch (error) {
         if (error instanceof GitHubAPIError) throw mapWorkspaceGitHubValidationError(error);
         throw error;

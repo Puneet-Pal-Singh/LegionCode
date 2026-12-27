@@ -24,7 +24,9 @@ https://github.com/user-attachments/assets/63b74e6a-b3c3-48ca-aae9-7ad1ac99cce8
 
 ### Sign in
 
-Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. On macOS, choose **Continue with saved session** to use a previous sign-in. macOS may ask for Keychain access at that point. Desktop can reopen your local profile offline when your operating system supports protected storage.
+Choose **Continue with GitHub** or **Continue with Google**. Desktop opens your default browser through `app.legioncode.dev/login`. Check the account shown and choose **Continue on desktop** to sign in on this device or **Continue to Web Agents** to stay in your browser. Sign in online the first time. On macOS, choose **Continue with saved session** to use a previous sign-in. Desktop can reopen a saved local profile offline while its session is valid.
+
+On macOS, development and packaged builds use the same default profile in `~/Library/Application Support/@legioncode/desktop`. Desktop saves provider keys, agent secrets, MCP settings and remembered sign-ins in the app profile. Each encryption key is stored in a private file. The development CLI keeps its own session in `~/Library/Application Support/dev.legioncode.cli.development/auth.json`. These files are restricted to your user account. Other programs running as you can read them. After upgrading from an older storage format, sign in again and reconnect providers and servers once. Earlier encrypted files remain on disk and are not imported.
 
 Local work is free. If Desktop finds an older profile, you can associate it with your account or choose **Later** and sign out. Your projects and history stay on this computer.
 
@@ -96,6 +98,22 @@ In a local Desktop chat, send **move this task to cloud** on its own. Review the
 
 Send **use more cloud agents** in a local chat to review two assignments. The second defaults to a read-only review. Edit either request, then choose **Review two Cloud chats**. Check the Cloud settings and choose **Start two Cloud chats**. The second chat starts after the first submission is confirmed. Switching projects before confirmation interrupts the launch. Both use the selected provider and can incur usage charges.
 
+In a local Desktop chat linked to one Cloud project, select a local CLI model or use Native in Build mode. For example, select **Codex** and a model available to your signed-in CLI. Desktop runs the local assignment and any parent work in read-only mode using that CLI’s file-based sign-in. You don’t need to enter a LegionCode Native provider key for Codex. Only the Cloud assignment goes to LegionCode Cloud, which uses its own hosted model and GitHub access.
+
+Use `Local [Explore]:` or `Cloud [Explore]:` for a read-only search with source references. Keep `Local:` or `Cloud:` for general assignments. Both open as regular chats. The popup labels only the specialist role. To launch just one read-only Cloud chat, type `/cloud explore` followed by the question in Desktop or Web.
+
+Send the following three lines to finish the original turn after launch confirmation. Add a fourth line such as `Parent: Identify the package manager.` to give the original chat its own work. The parent can finish while a longer task is still running. Open a task from the chat list above the composer. To stop just that task, hover over its row or focus it with the keyboard, then select **Stop** and confirm **Stop?** within 3.5 seconds. If Cloud reports a GitHub access problem, open **Settings → Git & worktrees → Choose repository → Manage GitHub access**. Check which chats started before sending again.
+
+```text
+Start one local chat and one Cloud chat.
+Local [Explore]: Identify the local build command.
+Cloud: Check the supported Node version in the repository.
+```
+
+The final answer links to chats that confirmed their launch. Open a row to follow its progress. When reviewing a proposed Cloud launch, select **Send results back to this chat** to start a follow-up here when the work finishes. Leave it off to finish after launch. Direct Cloud commands keep their existing follow-up behavior.
+
+Final replies group HTML previews, Markdown reports and linked HTTPS documents below the answer. Use **Open** to view an item or its arrow for copy and download options where available. HTML source downloads as text.
+
 On Desktop, select **Handoff** or type `/handoff`. Review the history, choose **Continue in Cloud** or **Continue on this computer**, then insert it into an empty draft in the linked project. Add your next request and send when ready.
 
 To continue from Web, open **Share a read-only copy on Web** in the Desktop handoff. Check the selected text for private information, then choose **Save read-only copy**. Only the displayed user and assistant text is shared with your account in that project. On Web, open **Handoff** in the same project to read a copy, remove it, or choose **Continue in Cloud** to prepare a new draft. Each project supports up to ten copies. Removing a copy leaves the original chat and any new drafts intact.
@@ -107,6 +125,8 @@ When you open the model picker, connected providers appear under **LegionCode** 
 On Web and Desktop, choose **+** in the model picker to open **Settings → Providers**. Select a provider, check where the key will be stored, enter the key and choose **Save**.
 
 To reuse a device key, open the intended Cloud project on Desktop. In **Settings → Providers → Saved on this device**, choose **Use in Cloud** for that provider. This saves an encrypted copy for Cloud agents and keeps the original on your device. Open the same project on Web and reopen the model picker to check the connection. Desktop and Web share Cloud provider connections, model visibility and workspace defaults. Opening an older chat does not change the default model for new chats.
+
+New chats start in **Build** when the workspace supports it. Use `/plan` followed by your request to plan without editing files. Press **Shift+Tab** in the idle composer to switch modes, or select **Plan** to return to Build. In Plan, choose `/implement` in an empty composer to switch to Build and review a draft implementation request before sending. Read-only folders stay in Plan.
 
 New LegionCode Native chats start with **Approve for me**. Previously selected modes stay in effect. **Approve for me** accepts small, exact replacements in selected source and documentation files. Path, size and text rules can miss unsafe code. Commands, whole-file writes and edits outside these rules still prompt. **Ask for approval** prompts before edits and commands. **Full access** can allow both automatically, including commands with access outside the project on your Mac. Plan mode remains read-only.
 

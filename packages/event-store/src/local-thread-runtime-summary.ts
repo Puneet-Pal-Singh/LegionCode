@@ -60,7 +60,10 @@ function projectActivityEvent(event: LifecycleEvent): ThreadActivity | undefined
 }
 
 function admissionContext(admission: TurnAdmission): NonNullable<Thread["activityContext"]> {
-  return { harness: admission.run.harnessSelection?.selection?.harness ?? "native" };
+  // Project the admitted assignment, never infer a role from a generated title.
+  const explore = admission.run.mode === "plan" && admission.clientRequestId.startsWith("local-child-explore-");
+  return { harness: admission.run.harnessSelection?.selection?.harness ?? "native",
+    ...(explore && { role: "explore" as const }) };
 }
 
 /** The sidebar reads only the latest admission's last activity transition. */

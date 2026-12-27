@@ -1,7 +1,7 @@
 import type { Message } from "@ai-sdk/react";
 import type { ArtifactOpenHandler } from "./artifactOpen.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
-import { memo, useState } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { cn } from "../classnames.js";
 import { OutputMessage, StoredOutput } from "./StoredOutput.js";
 import { MessageContent } from "./chat-message/MessageContent.js";
@@ -21,6 +21,7 @@ import {
 export interface ChatMessageProps {
   message: Message;
   streaming?: boolean;
+  chatLinks?: ReactNode;
   metadata?: ChatMessageMetadata;
   onArtifactOpen?: ArtifactOpenHandler;
   onReviewOpen?: () => void;
@@ -35,6 +36,7 @@ export interface ChatMessageProps {
 export const ChatMessage = memo(function ChatMessage({
   message,
   streaming,
+  chatLinks,
   metadata,
   onArtifactOpen,
   onReviewOpen,
@@ -129,7 +131,7 @@ export const ChatMessage = memo(function ChatMessage({
             {imagePreviews.map(image => image.src?.startsWith("data:image/") &&
               <StoredOutput key={image.id} name={image.name} content={image.src}
                 kind={isUser ? "attachment" : "visualization"} automatic={!isUser} />)}
-            <MessageContent content={visibleContent} isUser={isUser} onArtifactOpen={onArtifactOpen} />
+            <MessageContent content={visibleContent} isUser={isUser} final={!streaming && !isUser} onArtifactOpen={onArtifactOpen} />
           </>
         )}
         {!isUser && (
@@ -145,6 +147,7 @@ export const ChatMessage = memo(function ChatMessage({
               onReviewOpen={changedFilesSummary.onReviewOpen ?? onReviewOpen}
             />
           )}
+        {!isUser && chatLinks}
         <MessageActions
           content={visibleContent}
           metadata={metadata}

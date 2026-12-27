@@ -2,7 +2,8 @@ import { EnvironmentAccess } from "./EnvironmentAccess.js";
 import type { SecretWrites } from "./EnvironmentEntries.js";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
 import { EnvironmentScript } from "./EnvironmentScript.js";
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useCloudRepositories } from "./useCloudRepositories.js";
 import { Cloud, Github, Lock, Pencil, Search, Trash2 } from "lucide-react";
 import type { AppServerClient } from "@legioncode/sdk";
 import type { CloudEnvironmentDefinition } from "@repo/platform-protocol";
@@ -28,20 +29,10 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
   const [query, setQuery] = useState("");
   const [owner, setOwner] = useState("");
   const [selectedOnly, filter] = useState(false);
-  const [repos, setRepos] = useState<Repository[]>([]);
-  const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState("loading");
-  useEffect(() => {
-    if (!picking || !listRepositories) return;
-    let active = true;
-    setState("loading");
-    void listRepositories({ type: "all", sort: "updated", perPage: 100 }).then(({ repositories }) => {
-      if (!active) return;
-      setRepos(repositories.map(repo => ({ id: String(repo.id), owner: repo.owner.login, name: repo.name })));
-      setState("ready");
-    }, () => { if (active) setState("error"); });
-    return () => { active = false; };
-  }, [picking, listRepositories, attempt]);
+  const { repos: loaded, state, hasMore, loadMore, retry } = useCloudRepositories(
+    current.id, picking ? listRepositories : undefined, { type: "all", sort: "updated" },
+  );
+  const repos = loaded.map(repo => ({ id: String(repo.id), owner: repo.owner.login, name: repo.name }));
   const choices = Array.from(new Map([current, ...draft.repositories, ...repos].map(repo => [repo.id, repo])).values());
   const matches = choices.filter(repo => (!selectedOnly || draft.repositories.some(r => r.id === repo.id)) && (!owner || owner === repo.owner) &&
     repoName(repo).toLowerCase().includes(query.trim().toLowerCase()));
@@ -85,9 +76,11 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
           </label>;
         })}
         {listRepositories && state === "loading" && <p role="status">Loading GitHub repositories…</p>}
-        {state === "error" && <p role="alert">Couldn’t load GitHub repositories. <button type="button" className="underline" onClick={() => setAttempt(n => n + 1)}>Retry</button></p>}
-        {state === "ready" && !matches.length && <p>No matches in the most recent 100 repositories.</p>}
+        {state === "error" && <p role="alert">Couldn’t load GitHub repositories. <button type="button" className="underline" onClick={() => void retry()}>Retry</button></p>}
+        {state === "denied" && <p role="alert">Manage GitHub access in Settings → Git, then <button type="button" className="underline" onClick={() => void retry()}>retry</button>.</p>}
+        {state === "ready" && !matches.length && <p>No matching repositories{hasMore ? " in the loaded list" : ""}.</p>}
       </div>
+      {hasMore && !selectedOnly && <button type="button" className={secondary + " mt-2"} onClick={() => void loadMore()}>Load more repositories</button>}
     </div>
   </div>;
   const identity = <>

@@ -99,7 +99,7 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       ...(reply ? { reportedReply: reply } : {}) });
     children.set(providerChildId, { evidence, seenTurns: child?.seenTurns ?? new Set(),
       lastWaitReply: !incoming.childTurnId && reply ? reply : lastWaitReply,
-      replyIds: reply ? [...replyIds.slice(-15), reply.id] : replyIds });
+      replyIds: reply ? [...replyIds.slice(-255), reply.id] : replyIds });
   }
 
   return {
@@ -135,7 +135,7 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
     },
     async identify(event: ObservedDelegation) {
       const id = event.providerChildId;
-      if (!children.has(id) && children.size >= 4096) return;
+      if (!children.has(id) && children.size >= 4096) throw new Error("Codex child limit exceeded");
       const early = pending.get(id);
       // Only explicit lifecycle frames supersede the spawn snapshot. An
       // early message supplies a turn identity but says nothing about status.

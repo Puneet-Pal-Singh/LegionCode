@@ -6,7 +6,8 @@ import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
 import { agentControls, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, runChild, runNativeAgentBatch } from "./NativeAgentBatch.js";
-import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
+import { chatAccess, chatForm } from "../tools/ChatExchange.js";
+import { cloudProposalTool, parseCloudProposal, nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
   toPublicProtocolError,
@@ -213,10 +214,12 @@ export class KernelAgenticProvider implements ProviderPort {
   private stopReason: StopReason = "llm_stop";
   private readonly toolLifecycle: AgenticLoopToolLifecycleEvent[] = [];
   private readonly transcript = new RuntimeKernelProviderTranscript();
+  private readonly chat: ReturnType<typeof chatAccess>;
   private readonly requiresMutation: boolean;
 
   constructor(
     private readonly options: {
+      localChildren?: boolean;
       runId: string;
       conversationId: string;
       agentType: string;
@@ -290,6 +293,7 @@ export class KernelAgenticProvider implements ProviderPort {
     this.outputBudget = resolveNativeOutputBudget(options.input, options.maxToolCalls > 0);
     this.messages = [...taskContext.messages];
     this.activeTaskStartIndex = taskContext.activeTaskStartIndex;
+    this.chat = chatAccess(taskContext.activeTask, options.input.mode === "build", options.localChildren);
     this.requiresMutation = false;
   }
 
@@ -350,6 +354,15 @@ export class KernelAgenticProvider implements ProviderPort {
     );
   }
 
+  chatRequest(name: string, args: unknown) {
+    if (this.options.maxToolCalls === 0) return;
+    return chatForm(this.chat, name, args);
+  }
+
+  private get launchOnly() {
+    return !this.options.attachedSourcesOnly && !!this.chat.tools.start_child_chats && !this.chat.tools.wait_for_chat;
+  }
+
   get requestTools(): Readonly<Record<string, CoreTool>> {
     if (this.options.maxToolCalls === 0) return {};
     if (this.options.attachedSourcesOnly) {
@@ -366,10 +379,19 @@ export class KernelAgenticProvider implements ProviderPort {
           } : {}),
       };
     }
+    // A dispatch-only parent has no workspace assignment. Once launch has
+    // been attempted (including uncertain delivery), only synthesis remains.
+    if (this.launchOnly) return this.lastToolArgsByName.has("start_child_chats") ? {} : this.chat.tools;
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
+      ...this.chat.tools,
+      ...(!this.chat.tools.start_child_chats && this.options.input.mode === "build" ? { propose_cloud_work: cloudProposalTool } : {}),
     };
+    if (this.chat.tools.start_child_chats) {
+      delete tools.subagent_spawn;
+      return tools;
+    }
     if (this.edits.hasProposals) tools.review_worker_edit = agentControls.review_worker_edit;
     if (this.options.cloudChildren) {
       if (this.agents) Object.assign(tools, agentControls);
@@ -409,6 +431,10 @@ export class KernelAgenticProvider implements ProviderPort {
     prompt: string,
     repositoryContext = this.options.input.repositoryContext,
   ): string {
+    if (this.launchOnly && this.lastToolArgsByName.has("start_child_chats")) {
+      return buildAgenticLoopSystemPrompt({ finalSynthesisOnly: true, tools: {} }) +
+        "\nReport confirmed and unconfirmed launches briefly. The app attaches chat links automatically.";
+    }
     const workspace = buildAgenticLoopWorkspaceContext({
       repositoryContext,
       prompt,
@@ -465,6 +491,7 @@ export class KernelAgenticProvider implements ProviderPort {
       runtimeModelId: input.runtimeModelId,
       providerTransport: input.providerTransport,
       providerEndpoint: input.providerEndpoint,
+      requestReasoningSummary: this.outputBudget.requestReasoningSummary,
       reasoningEffort: parseReasoningEffort(input.metadata?.reasoningEffort),
     };
   }
@@ -758,6 +785,7 @@ export class KernelAgenticProvider implements ProviderPort {
           providerTransport: this.options.input.providerTransport,
           providerEndpoint: this.options.input.providerEndpoint,
           temperature: 0.2,
+          requestReasoningSummary: this.outputBudget.requestReasoningSummary,
           reasoningEffort: parseReasoningEffort(
             this.options.input.metadata?.reasoningEffort,
           ),
@@ -768,6 +796,11 @@ export class KernelAgenticProvider implements ProviderPort {
         responseReasoningSummary = response.reasoningSummary;
         toolCalls = this.repairToolCalls(response.toolCalls ?? []);
         responseParts = response.parts ?? [];
+      }
+      if (this.launchOnly && (toolCalls.length > 1 ||
+          toolCalls.some(call => call.toolName !== "start_child_chats" || !offered?.start_child_chats))) {
+        await this.accountIntermediateUsage(input, responseUsage);
+        throw new RuntimeKernelError("invalid_tool_input", "Only one launch is permitted for this request.");
       }
       // A request promise can reject during credential resolution, before dispatch.
       // Publish once, outside provider recovery, only after a successful response.
@@ -1351,7 +1384,11 @@ export class KernelAgenticProvider implements ProviderPort {
       kind: "tool_call",
       ...(toolCall.toolName === "request_user_input" && this.options.maxToolCalls > 0
         ? { userInput: parseNativeQuestions(toolCall.args) }
-        : {}),
+        : toolCall.toolName === "propose_cloud_work" && this.options.input.mode === "build" && this.options.maxToolCalls > 0
+          ? { userInput: parseCloudProposal(toolCall.args) }
+          : Object.hasOwn(this.chat.tools, toolCall.toolName)
+            ? { userInput: this.chatRequest(toolCall.toolName, toolCall.args) }
+            : {}),
       itemId: ItemIdSchema.parse(toProtocolId("itm", toolCall.id)),
       content: ToolCallItemContentSchema.parse({
         toolCallId: protocolToolCallId,
@@ -1363,6 +1400,11 @@ export class KernelAgenticProvider implements ProviderPort {
       ...(reasoning ? { reasoning } : {}),
       ...(usage ? { usage } : {}),
     };
+  }
+
+  private async accountIntermediateUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): Promise<void> {
+    const snapshot = this.recordUsage(input, usage);
+    await input.onIntermediateUsage?.(snapshot);
   }
 
   recordUsage(input: ProviderCallInput, usage: LLMTextResponse["usage"]): UsageCostSnapshot {

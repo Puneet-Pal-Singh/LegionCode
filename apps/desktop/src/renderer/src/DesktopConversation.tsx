@@ -1,10 +1,14 @@
+import { useDesktopWorkerHost, useLocalChats } from "./useDesktopCloudWorkers";
+import { useDesktopLocalPeer, type LocalLaunch } from "./useDesktopLocalPeer";
 import { PreviewComparison, PreviewComparisonResult, PreviewComparisonStatus } from "./DesktopPreviewComparison";
 import { TurnControls } from "@legioncode/client-ui";
 import { useDesktopSavedRead } from "./DesktopSavedRead";
 import type { BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
   ChatErrorNotice,
+  CloudWorkerHost,
   QuestionDock,
+  hasPendingChatExchange,
   hasPendingQuestion,
   ConversationContinuationNotice,
   ChatInterfaceView,
@@ -25,7 +29,7 @@ import {
   projectConversationHistoryMessages,
 } from "@legioncode/sdk";
 import { harnessLabels } from "@legioncode/client-ui";
-import type { Thread, TurnAdmission } from "@repo/platform-protocol";
+import { childChatRequest, isDeviceChat, type Thread, type TurnAdmission } from "@repo/platform-protocol";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { DesktopApproval } from "./DesktopApproval";
 import { DesktopComposer, type DesktopComposerProps } from "./DesktopComposer";
@@ -46,6 +50,7 @@ export type DesktopExecutionAvailability =
 
 interface Props {
   active?: boolean;
+  threads?: readonly Thread[];
   onThreadsChanged?: () => void;
   openSideChat?: OpenSideChat;
   sideMove?: { source: NonNullable<LocalTurnStartParams["queuedSource"]>; setMoving: (value: boolean) => void };
@@ -167,6 +172,8 @@ function SelectedConversation({
   onReviewTurn,
   onLatestReviewTurn,
   onAdmissionConfirmed,
+  threads,
+  onThreadsChanged,
   projectName,
   localMachine,
   projectChoices,
@@ -189,11 +196,28 @@ function SelectedConversation({
       : "The saved agent selection is unavailable.";
   // The current local history owner is composed with turn execution. Do not issue
   // unsupported history requests or fabricate an empty saved transcript.
+  const cloud = useDesktopWorkerHost("local", thread.workspaceId, thread.id, active);
+  const [launch, setLaunch] = useState<LocalLaunch>();
   const conversation = useDesktopConversation(
     client,
     thread,
     execution.available,
-    onAdmissionConfirmed,
+    receipt => {
+      // Arm only a fresh human send in this view. Opening a saved question
+      // or switching the signed-in Cloud account must never start work.
+      const { text, images } = receipt.userMessage.type === "user_message" ? receipt.userMessage.content : {};
+      const tasks = typeof text === "string" &&
+        (images == null || (Array.isArray(images) && images.length === 0)) &&
+        !receipt.clientRequestId.startsWith("agent-report-") && childChatRequest(text);
+      if (tasks && !thread.parentThreadId && receipt.turn.threadId === thread.id && (receipt.run.mode === "auto_edit" || isDeviceChat(receipt.run.harnessSelection?.selection)) &&
+          cloud?.workspaceId && !selectedHarness && !sideMove) {
+        const { owner, workspaceId } = cloud;
+        const requestId = crypto.randomUUID();
+        setLaunch(old => old?.admission.turn.id === receipt.turn.id ? old :
+          { admission: receipt, ...tasks, owner, workspaceId, requestId });
+      } else setLaunch(undefined);
+      onAdmissionConfirmed?.(receipt);
+    },
     agent.refresh,
   );
   const latestReviewTurn = useMemo(() => {
@@ -223,9 +247,15 @@ function SelectedConversation({
   const isApprovalVisible = Boolean(
     active && execution.available && admission && projection && pendingApproval,
   );
+  const localPeer = useDesktopLocalPeer(client, thread, workspaceGrantAt, environmentId,
+    active && showAgentSelection && providerReady && !sideMove, launch, onThreadsChanged);
+  const localChats = useLocalChats(active ? thread : null, threads, execution.available ? localPeer?.stopChat : undefined);
+  const reportIds = useMemo(() => new Map(conversation.admissions.map(item =>
+    [item.userMessage.id, item.clientRequestId])), [conversation.admissions]);
+  const workerHost = cloud && { ...cloud, reportIds, localPeer, localChats };
   const questionVisible = active && execution.available && !conversation.loading &&
     !conversation.hasNewerPages && hasPendingQuestion(projection);
-  const composerHidden = isApprovalVisible || questionVisible;
+  const composerHidden = isApprovalVisible || (questionVisible && !hasPendingChatExchange(projection));
   const comparison = useContext(PreviewComparison);
   const preview = browserDraft && comparison?.item;
   const unavailableReason =
@@ -245,13 +275,18 @@ function SelectedConversation({
       !conversation.pendingConfiguration && !conversation.activeProjection?.recovery,
   });
 
+  // Internal read-only execution is not a user choice of Plan mode.
+  const lastInput = conversation.admissions.filter(item =>
+    !item.clientRequestId.startsWith("agent-report-") &&
+    !item.clientRequestId.startsWith("local-child-") &&
+    !isDeviceChat(item.run.harnessSelection?.selection)).at(-1);
   const admittedConfiguration =
-    admission?.userMessage.type === "user_message" &&
-    admission.userMessage.content &&
-    typeof admission.userMessage.content === "object" &&
-    !Array.isArray(admission.userMessage.content)
+    lastInput?.userMessage.type === "user_message" &&
+    lastInput.userMessage.content &&
+    typeof lastInput.userMessage.content === "object" &&
+    !Array.isArray(lastInput.userMessage.content)
       ? LocalTurnConfigurationSchema.safeParse(
-          admission.userMessage.content.configuration,
+          lastInput.userMessage.content.configuration,
         )
       : null;
   const initialConfiguration = admittedConfiguration?.success
@@ -334,7 +369,9 @@ function SelectedConversation({
     throw new Error("This environment does not provide this saved artifact.");
   };
   return (
-    <ChatInterfaceView
+    <CloudWorkerHost.Provider value={workerHost}><ChatInterfaceView
+      localReportIds={reportIds}
+      localReportPeer={localPeer}
       sidebarChatId={thread.id}
       renderTurnSupplement={preview && "turnId" in preview
         ? projection => projection.turnId === preview.turnId && <PreviewComparisonResult projection={projection} draft={imageDraft} />
@@ -412,7 +449,7 @@ function SelectedConversation({
             />
           ) : null}
           {questionVisible &&
-            <QuestionDock client={client} projection={projection}
+            <QuestionDock workerHost={workerHost} localPeer={localPeer} client={client} projection={projection}
               onStop={conversation.canStop ? conversation.stop : undefined}
               canRespond={() => active && !conversation.interrupting && !conversation.hasNewerPages} />}
           <div hidden={composerHidden}>
@@ -441,6 +478,7 @@ function SelectedConversation({
               canStart={active && !conversation.executionActive && !unavailableReason && !conversation.deliveryError} />}
             {inputs.panel}
             <DesktopComposer
+              localChats={localChats}
               machineName={localMachine?.name}
               canFollowUp={inputs.canFollowUp}
               workspaceBar={layout === "hero" ? (
@@ -460,6 +498,9 @@ function SelectedConversation({
               layout={layout}
               isHidden={!active || composerHidden}
               viewActive={active}
+              pairUnavailable={thread.parentThreadId || sideMove ? "Start chats from an independent project chat."
+                : !localPeer ? "Reconnect the local workspace to start chats."
+                : !cloud?.workspaceId ? "Link this project to a single Cloud workspace to start chats." : undefined}
               showNativeRoute={agent.state === "ready" && !selectedHarness}
               deliveryPending={conversation.deliveryPending}
               recoveredPrompt={conversation.recoveredPrompt}
@@ -474,15 +515,27 @@ function SelectedConversation({
               providerReady={providerReady}
               busy={execution.available && conversation.executionActive}
               submissionUnavailableReason={unavailableReason}
-              onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds) => {
+              onCloudReport={active && !sideMove && !composerHidden && !conversation.interrupting && preview?.phase !== "ready" &&
+                !conversation.deliveryError && !unavailableReason && agent.state === "ready" && !agent.selection.selection
+                ? async (text, requestId, provider) => {
+                  const confirmed = await conversation.submit(text, { mode: "plan", productMode: "ask_always" }, provider, {
+                    environmentId: agent.selection.environmentId,
+                    selectionRevision: agent.selection.revision,
+                    selection: null,
+                  }, undefined, undefined, [], requestId);
+                  if (!confirmed) throw new Error("Waiting for the local chat to accept the Cloud report.");
+                } : undefined}
+              onSubmit={(prompt, configuration, provider, images, delivery, draftImageIds, device) => {
                 if (unavailableReason || agent.state !== "ready") return Promise.resolve(false);
+                if (device && (!cloud?.workspaceId || thread.parentThreadId || sideMove || delivery ||
+                    agent.selection.selection || !localPeer || !childChatRequest(prompt))) return Promise.resolve(false);
                 if (delivery) return inputs.submit(delivery, prompt, configuration, provider, images);
                 setSendError(null);
                 sideMove?.setMoving(true);
                 return conversation.submit(prompt, configuration, provider, {
                   environmentId: agent.selection.environmentId,
                   selectionRevision: agent.selection.revision,
-                  selection: agent.selection.selection,
+                  selection: device ?? agent.selection.selection,
                 }, images, sideMove?.source, draftImageIds).catch((error: unknown) => {
                   // The welcome composer unmounts on send. Keep a rejection with its thread.
                   setSendError(error instanceof Error ? error.message : "Could not send the message.");
@@ -636,6 +689,6 @@ function SelectedConversation({
         );
       }}
       pendingWorkflow={conversation.awaitingActiveReplay}
-    />
+    /></CloudWorkerHost.Provider>
   );
 }

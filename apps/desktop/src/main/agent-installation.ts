@@ -1,32 +1,15 @@
 import { executableIdentity } from "./agent-key-access";
 import { execFile } from "node:child_process";
-import { accessSync, constants, realpathSync, statSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { realpathSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { shell } from "electron";
 import { z } from "zod";
-import { agentCommands, type CatalogKind, type ProfileSnapshot, type CatalogResult } from "../shared/local-provider-profile";
+import { type CatalogKind, type ProfileSnapshot, type CatalogResult } from "../shared/local-provider-profile";
 
 const run = promisify(execFile);
 
-export function agentBinary(kind: CatalogKind, home: string, override: string) {
-  if (override) return override;
-  const dirs = [
-    join(home, ".local/bin"), join(home, ".opencode/bin"), join(home, ".npm-global/bin"),
-    join(home, ".bun/bin"), join(home, ".local/share/pnpm"), join(home, "Library/pnpm"),
-    "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin", "/usr/bin", "/bin",
-    ...(process.env.PATH ?? "").split(delimiter).filter(isAbsolute),
-  ];
-  for (const dir of new Set(dirs)) {
-    const path = join(dir, agentCommands[kind]);
-    try {
-      if (!statSync(path).isFile()) continue;
-      accessSync(path, constants.X_OK);
-      return path;
-    } catch { continue; }
-  }
-  return undefined;
-}
+export { agentBinary } from "./device-profile";
 
 export function configuration(kind: Exclude<CatalogKind, "codex">, home: string, reveal: boolean): NonNullable<ProfileSnapshot["config"]> {
   const candidates = {

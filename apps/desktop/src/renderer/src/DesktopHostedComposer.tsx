@@ -1,3 +1,4 @@
+import { useDesktopCloudWorkers } from "./useDesktopCloudWorkers";
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
 import { useDesktopHandoff } from "./useDesktopHandoff";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
@@ -97,6 +98,8 @@ export function DesktopHostedComposer({
   const changeInput = (input: string) => { if (!hidden) { draft.setupLaunch?.cancel(); onDraftChange({ input }); setError(null); } };
   const handoff = useDesktopHandoff("cloud", workspaceId, scopeKey, !locked && !hidden,
     layout === "hero", draft.input, changeInput);
+  const workers = useDesktopCloudWorkers("cloud", workspaceId, null,
+    !hidden && layout !== "hero", draft.input, changeInput, undefined, controls.selection ?? undefined);
   const selection = controls.selection;
   const selectedModel = selection && controls.picker.pages[selection.providerId]?.models
     .find((model) => model.id === selection.modelId);
@@ -178,6 +181,7 @@ export function DesktopHostedComposer({
       remediation={error.provider ? "Reconnect or select a hosted provider and model, then try again."
         : "Check the task status before retrying. Your existing draft has been kept."}
       actionLabel="Provider setup" onOpen={error.provider ? onConnectProvider : undefined} /> : null}
+    {workers.panel}
     {handoff.panel}
     {pair && <section aria-label="Review two Cloud chats" className="composer-surface mb-2 space-y-2 text-sm">
       <p>Two separate chats will use the project, branch and model below. Each uses your Cloud provider.</p>
@@ -204,7 +208,7 @@ export function DesktopHostedComposer({
       </div>}
     <ChatInputBar
       setupRequest={setupRequest}
-      composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked ? [
+      composerCommands={[...(workers.command ? [workers.command] : []), ...(handoff.command ? [handoff.command] : []), ...(!locked ? [
         { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
       ] : [])]}
       imageDraft={imageDraft}
@@ -295,7 +299,13 @@ export function DesktopHostedComposer({
           }
         });
       } : undefined}
-      onSubmit={(attachments) => submit(attachments)}
+      onSubmit={(attachments) => {
+        if (workers.review && !locked && !attachments?.imageAttachments.length && !browserDraft?.entries.length) {
+          workers.review(draft.mode !== "build");
+          return false;
+        }
+        return submit(attachments);
+      }}
       onFollowUpSubmit={onFollowUpSubmit ? (attachments, delivery) => submit(attachments, delivery) : undefined}
     />
   </>;

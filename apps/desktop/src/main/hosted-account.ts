@@ -1,5 +1,5 @@
 import { deleteHostedAccount } from "@legioncode/sdk";
-import { forgetOfflineAccount, hasSavedSession, offlineAccount, rememberOfflineAccount } from "./account-profile";
+import { forgetOfflineAccount, hasSavedSession, localAccount, offlineAccount, rememberOfflineAccount, restoreSignIn } from "./account-profile";
 import { signInThroughBrowser } from "./hosted-browser-sign-in";
 import { type BrowserWindow, session, type Session } from "electron";
 import { readHostedSession } from "./hosted-session";
@@ -8,13 +8,15 @@ import { HostedRequestScopeSchema, type HostedRequestScope } from "../shared/hos
 import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
 const { brainOrigin: BRAIN, partition, target } = DESKTOP_HOSTED_TARGET;
+const sessionOnlyByDefault = process.platform === "darwin" && target === "development";
 type DeleteCommand = Extract<HostedAccountCommand, { operation: "delete-account" }>;
 
-/** The Web cookie-session owner authenticates this isolated, persistent jar. */
+/** Session-only sign-in must never open or modify the saved account's jar or offline file. */
 export class DesktopHostedAccount {
   private hostedSession?: Session;
+  private temporary = false;
   private generation = 0;
-  private snapshot: HostedAccountSnapshot = { target, state: "signed_out", generation: 0 };
+  private snapshot: HostedAccountSnapshot = { target, sessionOnlyByDefault, state: "signed_out", generation: 0 };
   private connection: Promise<HostedAccountSnapshot> | null = null;
   private statusRead: { generation: number; promise: Promise<HostedAccountSnapshot> } | null = null;
   private disconnection: Promise<HostedAccountSnapshot> | null = null;
@@ -33,10 +35,12 @@ export class DesktopHostedAccount {
     if (process.platform === "darwin" && hasSavedSession()) this.publish("saved");
   }
 
-  // Opening a persistent Chromium cookie jar can itself ask macOS for Keychain access.
+  // Persistent macOS sign-ins restore one cookie into an in-memory partition.
   private get session(): Session {
     if (this.hostedSession) return this.hostedSession;
-    const hosted = session.fromPartition(partition);
+    const hosted = this.temporary || process.platform === "darwin"
+      ? session.fromPartition(`temporary-${crypto.randomUUID()}`, { cache: false })
+      : session.fromPartition(partition);
     hosted.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     hosted.setPermissionCheckHandler(() => false);
     hosted.on("will-download", (event) => event.preventDefault());
@@ -45,7 +49,7 @@ export class DesktopHostedAccount {
   }
 
   private publish(state: HostedAccountSnapshot["state"], account?: HostedAccountSnapshot["account"]): HostedAccountSnapshot {
-    this.snapshot = { target, state, generation: this.generation, ...(account ? { account } : {}) };
+    this.snapshot = { target, sessionOnlyByDefault, state, generation: this.generation, ...(account ? { account } : {}) };
     return this.snapshot;
   }
 
@@ -87,17 +91,21 @@ export class DesktopHostedAccount {
     }));
   }
 
-  private async readSession(generation: number): Promise<HostedAccountSnapshot> {
+  private async readSession(generation: number, resume = false): Promise<HostedAccountSnapshot> {
     return this.track((async () => {
+      if (resume && !this.temporary && !this.snapshot.account) await restoreSignIn(this.session);
+      if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
       const parsed = await readHostedSession(this.session, AbortSignal.timeout(15_000));
       if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
-      if (parsed.authenticated) {
-        try { rememberOfflineAccount(parsed.user); }
+      if (parsed.authenticated && !this.temporary) {
+        try { await rememberOfflineAccount(parsed.user, this.session, () => !this.closing && generation === this.generation); }
         catch {
+          if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
           forgetOfflineAccount();
           console.warn("Offline access could not be saved on this device");
         }
-      } else forgetOfflineAccount();
+      } else if (!parsed.authenticated && !this.temporary) forgetOfflineAccount();
+      if (this.closing || generation !== this.generation) throw new Error("Hosted account changed");
       return parsed.authenticated
         ? this.publish("signed_in", parsed.user)
         : this.publish("signed_out");
@@ -113,15 +121,19 @@ export class DesktopHostedAccount {
     if (this.statusRead?.generation === generation) return this.statusRead.promise;
 
     // Mount, focus, timers and connectivity changes are passive. Only a user
-    // choosing to resume or sign in should unlock a saved Mac account.
+    // choosing to resume or sign in should load a saved Mac account.
     if (process.platform === "darwin" && operation === "status" && !this.snapshot.account) {
       return this.snapshot;
     }
 
-    // A late response to a concurrent status read could invalidate a verified session.
-    const promise = this.readSession(generation).catch(() => {
+    if (operation === "resume" && !this.snapshot.account && this.temporary) {
+      this.hostedSession = undefined;
+      this.temporary = false;
+    }
+    const promise = this.readSession(generation, operation === "resume").catch(() => {
       if (generation !== this.generation || this.closing) return this.snapshot;
-      const account = offlineAccount();
+      const account = this.snapshot.account ? localAccount(this.snapshot.account)
+        : !this.temporary && (operation === "resume" || process.platform !== "darwin") ? offlineAccount() : undefined;
       return account ? this.publish("offline", account) : this.publish("unavailable");
     }).finally(() => {
       if (this.statusRead?.promise === promise) this.statusRead = null;
@@ -135,6 +147,14 @@ export class DesktopHostedAccount {
     if (this.disconnection) return Promise.reject(new Error("Hosted sign-out is pending"));
     if (this.snapshot.state === "sign_out_failed") return Promise.reject(new Error("Retry hosted sign-out first"));
     if (this.connection) return this.connection;
+    if (operationName.startsWith("temporary-") || operationName === "connect" || operationName === "google") {
+      const temporary = operationName.startsWith("temporary-");
+      if (this.snapshot.account || (temporary && !sessionOnlyByDefault)) {
+        return Promise.reject(new Error("Sign out before changing sign-in mode"));
+      }
+      this.hostedSession = undefined;
+      this.temporary = temporary;
+    }
     const generation = ++this.generation;
     const owner = this.snapshot.account?.id;
     this.publish("connecting");
@@ -163,11 +183,18 @@ export class DesktopHostedAccount {
           signal: this.browser.signal, onReady: reopen => { this.reopen = reopen; },
         });
         this.browser = undefined;
-        if (!completed && intent === "login") return this.publish("signed_out");
+        if (!completed && intent === "login") {
+          return this.publish(process.platform === "darwin" && hasSavedSession() ? "saved" : "signed_out");
+        }
       }
       return await this.readSession(generation);
     } catch {
       if (generation !== this.generation || this.closing) return this.snapshot;
+      if (this.temporary && intent === "login") {
+        this.hostedSession = undefined;
+        this.publish(hasSavedSession() ? "saved" : "signed_out");
+        throw new Error("Temporary sign-in failed. Sign in again.");
+      }
       const result = await this.readSession(generation).catch(() => this.publish("unavailable"));
       if (result.state === "signed_in") throw new Error("Account update failed");
       return result;
@@ -198,7 +225,7 @@ export class DesktopHostedAccount {
     const generation = ++this.generation;
     const account = this.snapshot.account;
     const offline = this.snapshot.state === "offline";
-    forgetOfflineAccount();
+    if (!this.temporary) forgetOfflineAccount();
     this.publish("unavailable");
     await this.connection;
     await Promise.allSettled([...this.pending]);

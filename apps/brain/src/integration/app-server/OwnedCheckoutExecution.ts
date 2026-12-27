@@ -8,6 +8,7 @@ import { withTurnAdmissionRepository } from "../../services/turn-admissions/Turn
 import { withBrainPersistenceRepository } from "../../services/persistence/BrainPersistenceRepositoryFactory";
 import { SecureExecutionSessionClient, validateNativeOriginalSessionReference, type SecureExecutionSessionHandle } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { SecureTaskCheckoutRootCapability } from "../../runtime/task-workspaces/TaskCheckoutExecutionOrchestrator";
+import { readCloudCheckoutPin } from "../../runtime/task-workspaces/CloudCheckout";
 import { nativeCheckoutBootstrapIntent } from "../../runtime/task-workspaces/NativeCheckoutBootstrap";
 import { toSecureExecutionWorkspaceScope, type SecureExecutionWorkspaceScope } from "../../runtime/RuntimeWorkspaceScope";
 import type { Env } from "../../types/ai";
@@ -163,6 +164,7 @@ export async function resolveOwnedCheckoutExecution(
       sandboxId: checkout.sandboxId, generation: checkout.generation };
     if (executionDomain?.domain === "legioncode_native") {
       if (!persistedDomain) throw checkoutUnavailable("The original checkout execution binding is unavailable.");
+      const pin = lookupOnly ? undefined : await readCloudCheckoutPin(env, userId, run.sessionId);
       const { originalReference, intent } = await withBrainPersistenceRepository(
         env,
         env.AUTH_TASK_WORKSPACE_REPOSITORY,
@@ -183,7 +185,7 @@ export async function resolveOwnedCheckoutExecution(
               snapshot.provenance.kind !== "authorized_repository" ||
               snapshot.provenance.authorizedByUserId !== userIdFromExternalId(userId))
             throw checkoutUnavailable("The original checkout snapshot is unavailable.");
-          const intent = nativeCheckoutBootstrapIntent(snapshot, checkout.checkoutId, checkout.filesystemRoot);
+          const intent = nativeCheckoutBootstrapIntent(snapshot, checkout.checkoutId, checkout.filesystemRoot, pin?.snapshot);
           if (intent.workingBranch !== checkout.workingBranch)
             throw checkoutUnavailable("The original checkout branch is unavailable.");
           return { originalReference, intent };

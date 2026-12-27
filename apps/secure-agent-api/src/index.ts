@@ -8,6 +8,7 @@ import { SandboxCapacity } from "./runtime/SandboxCapacity";
 import { AGENT_DRAFT_PATH } from "@repo/shared-types";
 import { handleAgentDraft } from "./api/AgentDraft";
 import {
+  CLOUD_AUTHORITY_QUERY, WORKSPACE_ONLY_PREFLIGHT_VERSION,
   NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_PATH, NATIVE_CHECKOUT_PREFLIGHT_VERSION,
   NATIVE_CHECKOUT_SNAPSHOT_PATH,
 } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -400,6 +401,16 @@ async function handleNativeCheckoutPreflight(request: Request, env: Env): Promis
   if (unauthorized) return unauthorized;
   const headers = new Headers({ "Cache-Control": "no-store" });
   if (getEmergencyShutoffMode(env) !== "off") return new Response(null, { status: 503, headers });
+  // Only a development deployment with no native release configuration may
+  // advertise the workspace-only lane. Broken or expired qualification is
+  // always unavailable, never a reason to downgrade an execution.
+  if (new URL(request.url).searchParams.get(CLOUD_AUTHORITY_QUERY) === "1" &&
+      env.ENVIRONMENT === "development" && env.Sandbox && env.ARTIFACTS &&
+      [env.NATIVE_PLACEMENT_ACCOUNT_ID, env.NATIVE_PLACEMENT_APPLICATION_ID,
+        env.NATIVE_PLACEMENT_READ_TOKEN, env.NATIVE_DEPLOYMENT_RECEIPT_PUBLIC_KEY].every(value => value === undefined)) {
+    headers.set(NATIVE_CHECKOUT_PREFLIGHT_HEADER, WORKSPACE_ONLY_PREFLIGHT_VERSION);
+    return new Response(null, { status: 204, headers });
+  }
   try {
     await readNativeCheckoutDeployment(env);
     headers.set(NATIVE_CHECKOUT_PREFLIGHT_HEADER, NATIVE_CHECKOUT_PREFLIGHT_VERSION);
