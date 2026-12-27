@@ -1,6 +1,6 @@
 import { userIdFromExternalId } from "@repo/platform-protocol";
-import { CommitReviewSchema, ReviewedGitRequestSchema, ReviewedGitReceiptSchema,
-  acknowledgeCommitReview, type ReviewedGitPort } from "@repo/shared-types";
+import { CommitDetailSchema, ReviewedGitRequestSchema, ReviewedGitReceiptSchema, REVIEW_PAGE_SIZE,
+  displayCommitReview, acknowledgeCommitReview, type ReviewedGitPort, type CommitReview } from "@repo/shared-types";
 import type { Env } from "../../types/ai";
 import type { IssuedTaskCheckout } from "../../runtime/task-workspaces/TaskCheckoutIssuer";
 
@@ -10,6 +10,16 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
   attempt?: AbortSignal): ReviewedGitPort {
   const { checkout, workspaceScope: scope } = issued;
   const actor = userIdFromExternalId(owner);
+  const pending = new Map<string, { review: CommitReview; text: string; acknowledgment: string;
+    delivered: number; timer: ReturnType<typeof setTimeout> }>();
+  function discard(approvalId: string) {
+    const entry = pending.get(approvalId);
+    if (entry) clearTimeout(entry.timer);
+    pending.delete(approvalId);
+  }
+  attempt?.addEventListener("abort", () => {
+    for (const id of pending.keys()) discard(id);
+  }, { once: true });
 
   async function send(toolCallId: string, approvalId: string, intent: unknown, action: unknown, signal?: AbortSignal) {
     const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
@@ -28,33 +38,70 @@ export function reviewedGitClient(env: Env, owner: string, session: string, issu
       throw new Error("Original checkout changed");
     const body = ReviewedGitRequestSchema.parse({ sessionId: original.sessionId, leaseId, sandboxId,
       generation, checkoutId: checkout.checkoutId, owner, actor, scope, approvalId, toolCallId, intent, action });
-    attempt?.throwIfAborted();
-    signal?.throwIfAborted();
-    const response = await env.SECURE_API.fetch(
+    const post = (payload: typeof body) => env.SECURE_API.fetch(
       "http://internal/api/v1/session/reviewed-git?session=" + encodeURIComponent(session), {
         method: "POST", redirect: "manual",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + original.token,
           "X-Internal-Runtime-Secret": secret },
-        body: JSON.stringify(body),
+        body: JSON.stringify(payload),
       });
-    if (response.status !== 200 || response.redirected) throw new Error("Commit review unconfirmed");
-    return response.json();
+    const decision = body.action;
+    // A Stop competes with the durable claim on the original session. It
+    // cannot abort receipt delivery or retract a transaction that already won.
+    const stop = AbortSignal.any([...(attempt ? [attempt] : []), ...(signal ? [signal] : [])]);
+    if (decision.kind !== "receipt") stop.throwIfAborted();
+    let cancellation: Promise<unknown> | undefined;
+    const cancel = () => {
+      if (decision.kind !== "publish") return;
+      cancellation = post({ ...body, action: { ...decision, kind: "cancel" } })
+        .then(response => response.body?.cancel()).catch(() => undefined);
+    };
+    if (decision.kind === "publish") stop.addEventListener("abort", cancel, { once: true });
+    try {
+      const response = await post(body);
+      if (response.status !== 200 || response.redirected) throw new Error("Commit review unconfirmed");
+      return await response.json();
+    } finally {
+      stop.removeEventListener("abort", cancel);
+      await cancellation;
+    }
   }
 
   return {
     async prepare(toolCallId, approvalId, intent) {
       const identity = await resolveAuthor();
       const author = identity ? { name: identity.authorName, email: identity.authorEmail } : null;
-      const review = CommitReviewSchema.parse(await send(toolCallId, approvalId, intent, { kind: "prepare", author }));
+      const detail = CommitDetailSchema.parse(await send(toolCallId, approvalId, intent, { kind: "prepare", author }));
+      const { review } = detail;
       if (review.checkoutId !== checkout.checkoutId || review.workspaceId !== scope.workspaceId ||
           review.approvalId !== approvalId || review.toolCallId !== toolCallId)
         throw new Error("Mismatched commit review");
-      await acknowledgeCommitReview(review);
+      const text = displayCommitReview(detail);
+      const acknowledgment = await acknowledgeCommitReview(review, text);
+      attempt?.throwIfAborted();
+      if (pending.has(approvalId) || review.expiresAt <= Date.now()) throw new Error("Review unavailable");
+      const timer = setTimeout(() => discard(approvalId), review.expiresAt - Date.now());
+      pending.set(approvalId, { review, text, acknowledgment, delivered: 0, timer });
       return review;
     },
+    readPage(request) {
+      const entry = pending.get(request.approvalId);
+      if (!entry || attempt?.aborted || request.turnId !== scope.turnId || entry.review.nonce !== request.nonce ||
+          entry.review.expiresAt <= Date.now() || request.offset > entry.delivered || request.offset >= entry.text.length)
+        throw new Error("Commit review is no longer active");
+      const text = entry.text.slice(request.offset, request.offset + REVIEW_PAGE_SIZE);
+      entry.delivered = Math.max(entry.delivered, request.offset + text.length);
+      return { ...request, text, length: entry.text.length };
+    },
+    matches(review, acknowledgment) {
+      const entry = pending.get(review.approvalId);
+      return !!entry && JSON.stringify(entry.review) === JSON.stringify(review) &&
+        entry.review.expiresAt > Date.now() && entry.delivered === entry.text.length && entry.acknowledgment === acknowledgment;
+    },
+    discard,
     async publish(review, intent, decidedBy, acknowledgment, signal) {
-      if (decidedBy !== actor || review.expiresAt <= Date.now() ||
-          acknowledgment !== await acknowledgeCommitReview(review)) throw new Error("Invalid approval");
+      if (decidedBy !== actor || !this.matches(review, acknowledgment)) throw new Error("Invalid approval");
+      discard(review.approvalId);
       const request = (kind: "publish" | "receipt") =>
         send(review.toolCallId, review.approvalId, intent, { kind, decidedBy, acknowledgment }, signal);
       try {

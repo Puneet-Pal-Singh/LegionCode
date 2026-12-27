@@ -1,3 +1,4 @@
+import { CommitPageSchema } from "@repo/shared-types";
 import {
   AppServerOperationError,
   type AppServerComposition,
@@ -47,6 +48,17 @@ export function composeHostedLifecycleOperations(
   return {
     replayLifecycleEvents: (params) => replay(request, env, userId, params),
     getTurnDiff: (params) => getDiff(request, env, userId, params),
+    async getCommitReview(params) {
+      const runId = runIdFromTurnId(params.turnId);
+      if (!(await verifyRunOwnership(env, runId, userId))) throw notFound("Run not found");
+      const response = await fetchRunRuntimeRoute(env, runId, "execution-engine-v1", {
+        method: "POST", path: "/commit-review", body: JSON.stringify(params),
+        headers: { "Content-Type": "application/json", "x-legioncode-approval-owner": userId },
+        signal: request.signal,
+      });
+      if (!response.ok) throw notFound("Review expired or no longer pending. Request a new review.");
+      return CommitPageSchema.parse(await response.json());
+    },
     submitLifecycleApproval: (params) => submitApproval(request, env, userId, params),
     submitUserInputResponse: (params) => submitUserInputResponse(request, env, userId, params),
     async turnPermissions(params) {

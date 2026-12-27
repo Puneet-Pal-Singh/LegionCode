@@ -181,6 +181,9 @@ export class RunEngineRuntime extends DurableObject {
       return requestHandler.handleApprovalRequest(request);
     }
 
+    if (url.pathname === "/commit-review" && request.method === "POST") {
+      return requestHandler.handleCommitReview(request);
+    }
     if (url.pathname === "/lifecycle-approval" && request.method === "POST") {
       return requestHandler.handleLifecycleApprovalRequest(request);
     }

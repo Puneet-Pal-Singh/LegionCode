@@ -1,4 +1,4 @@
-import { acknowledgeCommitReview, CommitReviewSchema } from "@repo/shared-types";
+import { CommitPageRequestSchema, CommitReviewSchema, type ReviewedGitPort } from "@repo/shared-types";
 import type { DurableObjectState as LegacyDurableObjectState } from "@cloudflare/workers-types";
 import type { CoreMessage } from "ai";
 import { UserInputResponses } from "@legioncode/app-server/server";
@@ -233,6 +233,7 @@ export class RunEngineRequestHandler {
   private readonly approvalResolutionRegistry: RunApprovalResolutionRegistry;
   private readonly userInputResponses = new UserInputResponses();
   private readonly permissionOwners = new Map<TurnId, RuntimeKernelNativeRunner>();
+  private readonly commitReviews = new Map<TurnId, ReviewedGitPort>();
   private readonly contextCompactionRegistry: RunContextCompactionRegistry;
   private readonly threadInputRegistry: RunThreadInputRegistry;
   private turnToRunMapLoaded = false;
@@ -884,6 +885,25 @@ export class RunEngineRequestHandler {
     } satisfies ProtocolError, result.status);
   }
 
+  async handleCommitReview(request: Request): Promise<Response> {
+    try {
+      const page = CommitPageRequestSchema.parse(await request.json());
+      const identity = this.turnRuntimeIdentities.get(page.turnId);
+      const port = this.commitReviews.get(page.turnId);
+      if (!port || !identity?.ownerUserId || identity.pendingInterruptReason ||
+          identity.ownerUserId !== request.headers.get("x-legioncode-approval-owner")) throw new Error();
+      const admission = await withTurnAdmissionRepository(this.env, repo => repo.getByTurnId(page.turnId));
+      const { requested, decided } = await findLifecycleApprovalEvents(this.lifecycleStore, page.turnId, page.approvalId);
+      if (!sameRuntimeAdmission(identity, admission) || admission.executionState !== "running" ||
+          !requested || decided || requested.runAttemptId !== identity.runAttemptId ||
+          requested.threadId !== identity.threadId || this.commitReviews.get(page.turnId) !== port ||
+          !this.approvalResolutionRegistry.has(page.turnId)) throw new Error();
+      return Response.json(port.readPage(page), { headers: { "Cache-Control": "no-store" } });
+    } catch {
+      return new Response(null, { status: 404 });
+    }
+  }
+
   async handleLifecycleApprovalRequest(request: Request): Promise<Response> {
     let payload: z.infer<typeof LifecycleApprovalDecisionRequestSchema>;
     try {
@@ -927,8 +947,14 @@ export class RunEngineRequestHandler {
       payload.approvalId,
     );
     const grantScope = payload.grantScope === "once" ? undefined : payload.grantScope;
+    const requested = lifecycleApproval.requested;
+    const metadata = requested?.payload.metadata;
+    const gitRequest = metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+      "toolName" in metadata && metadata.toolName === "git_commit";
     if (lifecycleApproval.decided) {
       if (
+        (gitRequest && (lifecycleApproval.decided.payload.reason !== (payload.reason ?? null) ||
+          (payload.decision === "approved" && !payload.reason?.startsWith("git_commit:")))) ||
         !isMatchingLifecycleApprovalDecision(
           lifecycleApproval.decided,
           payload.decision,
@@ -957,10 +983,8 @@ export class RunEngineRequestHandler {
     if (payload.decidedBy != null && payload.decidedBy !== decidedBy) {
       return runEngineErrorResponse(request, this.env, "Approval owner changed.", 409);
     }
-    const requested = lifecycleApproval.requested;
-    const metadata = requested?.payload.metadata;
-    const gitRequest = metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
-      "toolName" in metadata && metadata.toolName === "git_commit";
+    if (gitRequest && payload.decision !== "approved" && payload.reason != null)
+      return runEngineErrorResponse(request, this.env, "A decline cannot carry review data.", 400);
     if (payload.decision === "approved" && (gitRequest || payload.reason?.startsWith("git_commit:"))) {
       const review = CommitReviewSchema.safeParse(gitRequest && "commitReview" in metadata ? metadata.commitReview : null);
       const admission = await withTurnAdmissionRepository(this.env, repo => repo.getByTurnId(payload.turnId));
@@ -970,7 +994,7 @@ export class RunEngineRequestHandler {
           review.data.approvalId !== payload.approvalId || review.data.expiresAt <= Date.now() ||
           review.data.workspaceId !== workspaceIdFromExternalId(identity.workspaceId) ||
           requested?.threadId !== identity.threadId || requested.runAttemptId !== identity.runAttemptId ||
-          payload.reason !== await acknowledgeCommitReview(review.data))
+          !payload.reason || !this.commitReviews.get(payload.turnId)?.matches(review.data, payload.reason))
         return runEngineErrorResponse(request, this.env, "A current owner review is required.", 409);
     }
     if (grantScope) {
@@ -1045,6 +1069,7 @@ export class RunEngineRequestHandler {
       );
     }
 
+    if (gitRequest && payload.decision !== "approved") this.commitReviews.get(payload.turnId)?.discard(payload.approvalId);
     // RuntimeKernel owns canonical approval settlement. Persist the legacy
     // permission allowance only after the kernel has appended approval.decided
     // and woken its active loop; writing it first races the wait port and can
@@ -1626,6 +1651,7 @@ export class RunEngineRequestHandler {
             },
           );
           this.permissionOwners.set(turnId, runtimeRunner);
+          if (resources.runEngineDeps.reviewedGit) this.commitReviews.set(turnId, resources.runEngineDeps.reviewedGit);
           this.contextCompactionRegistry.register(turnId, async () => {
             await runtimeRunner.compact(turnId);
           });
@@ -1808,6 +1834,7 @@ export class RunEngineRequestHandler {
             this.approvalResolutionRegistry.unregister(turnId);
             this.userInputResponses.unregister(turnId);
             this.permissionOwners.delete(turnId);
+            this.commitReviews.delete(turnId);
             this.contextCompactionRegistry.unregister(turnId);
             this.threadInputRegistry.unregister(turnId);
           }
