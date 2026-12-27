@@ -1368,12 +1368,22 @@ export class AgentRuntime extends DurableObject<Env> {
       if (!settlement) throw new Error("Original operation settlement unavailable");
       if (result.status !== "timeout" && result.status !== "cancelled") await settlement;
       await publication;
+      if (result.status === "success") {
+        // Release can revoke access while the signed finish is in flight.
+        const current = await this.getExecutionSession(sessionId);
+        if (current?.originalCheckout?.reservationId !== generation || !this.matchesLease(current.lease, lease))
+          throw new Error("Original delivery revoked");
+        this.originalBox(current);
+      }
       return { ...result, retryable: false };
     } catch {
       return {
         taskId, leaseId: lease.leaseId, correlationId: lease.correlationId,
-        status: "failure", retryable: false,
-        error: { code: "ORIGINAL_OPERATION_UNCONFIRMED", message: "Original operation unavailable or unconfirmed." },
+        status: "sandbox_unavailable", retryable: false,
+        error: {
+          code: "ORIGINAL_OPERATION_UNCONFIRMED",
+          message: "The operation may have completed. Do not replay it. Check the signed task history.",
+        },
       };
     }
   }
