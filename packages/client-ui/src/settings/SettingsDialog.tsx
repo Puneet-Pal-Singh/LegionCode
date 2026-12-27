@@ -14,7 +14,7 @@ import { ModelSettings } from "./ModelSettings.js";
 import type { ModelPickerHarness } from "../provider/ModelPickerPopover.js";
 import { NewChatSettings } from "./NewChatSettings.js";
 import { Preferences, Shortcuts, SettingsGeneralPanel } from "./PreferencePanels.js";
-import type { SettingsSection } from "./settingsCatalog.js";
+import { sections, type SettingsSection } from "./settingsCatalog.js";
 
 export { SettingsGeneralPanel };
 export type { SettingsSection };
@@ -49,6 +49,13 @@ export function SharedSettingsDialog(props: SharedSettingsDialogProps) {
     ? <OpenSettings key={props.initialSection ?? "general"} {...props} />
     : null;
 }
+
+const scopeHelp: Partial<Record<SettingsSection, string>> = {
+  storage: "Open Settings → Storage in LegionCode Desktop to manage local caches, snapshots and exports.",
+  browser: "Search, zoom and viewport preferences apply to the embedded browser in LegionCode Desktop.",
+  terminal: "Open Settings → Terminal in LegionCode Desktop to configure terminal panes and local command access.",
+  skills: "Open a local project in LegionCode Desktop to manage its installed skills, commands and plugins.",
+};
 
 function OpenSettings({
   initialSection = "general",
@@ -113,12 +120,16 @@ function OpenSettings({
     }
   };
   const chooseRepository = environment?.kind === "cloud" ? environment.chooseProject : environment?.chooseRepository;
-  const section = available(activeSection) ? activeSection : "general";
+  const section = activeSection;
 
   const project = environment?.kind === "cloud" ? environment.project : undefined;
   return createPortal(
     <SettingsFrame active={section} available={available} view={selected ?? section}
       onSelect={handleSectionSelect} onClose={() => leaveCloud(onClose)} onRestoreBrowser={onRestoreBrowser}>
+      {!available(section) ? <section className="lc-preference-group" role="status">
+        <h3>{sections[section].title}</h3>
+        <p className="lc-settings-note">{scopeHelp[section] ?? "Connect your account or open a project to manage these settings."}</p>
+      </section> : <>
       {section === "general" && <>{generalContent}<SettingsGeneralPanel desktop={Boolean(browserContent)} /></>}
       {account && ["account", "privacy", "git"].includes(section) && <AccountPanel section={section}
         onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
@@ -172,6 +183,7 @@ function OpenSettings({
       {section === "mcp" && mcpContent}
       {section === "skills" && skillsContent}
       {section === "hooks" && hooksContent}
+      </>}
     </SettingsFrame>,
     document.body,
   );
