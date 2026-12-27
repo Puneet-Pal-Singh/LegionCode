@@ -49,7 +49,7 @@ async function hold(path: string, assertParent: () => Promise<void>) {
     }
     await assertCurrent();
     return {
-      path, assertCurrent,
+      path, fd: handle.fd, assertCurrent,
       async dispose() {
         try {
           await assertCurrent();

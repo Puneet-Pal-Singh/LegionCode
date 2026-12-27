@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants, lstatSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { accessSync, constants, fstatSync, lstatSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { redactCommandText } from "./CommandOutput.js";
 
 const launcher = "/usr/bin/sandbox-exec";
@@ -29,10 +29,30 @@ export function workerToolsAvailable(git: string): boolean {
 
 type Request = {
   root: string;
+  rootFd: number;
+  scratchFd: number;
+  gitFd: number;
   scratch: string;
   git: string;
   signal: AbortSignal;
 } & ({ kind: "bash"; command: string } | { kind: "git"; args: readonly string[] });
+
+// Borrowed descriptors stay with the host. Recheck all three immediately
+// before launching, including the private writable directory for this mode.
+function verifyDirectories(input: Request) {
+  const { root, scratch } = input;
+  if (dirname(root) !== dirname(scratch) || !/^worker-[a-zA-Z0-9]{6}$/u.test(basename(root)) ||
+      !/^worker-tmp-[a-zA-Z0-9]{6}$/u.test(basename(scratch))) throw failure();
+  for (const [path, fd] of [[root, input.rootFd], [scratch, input.scratchFd],
+    [join(root, ".git"), input.gitFd]] as const) {
+    if (!Number.isSafeInteger(fd) || fd < 3) throw failure();
+    const held = fstatSync(fd, { bigint: true });
+    const current = lstatSync(path, { bigint: true });
+    if (!held.isDirectory() || held.dev !== current.dev || held.ino !== current.ino ||
+        held.birthtimeNs !== current.birthtimeNs || held.uid !== BigInt(process.geteuid!()) ||
+        (held.mode & 0o077n) !== 0n) throw failure();
+  }
+}
 
 function quote(path: string) {
   if (!isAbsolute(path) || /[\x00-\x1f\x7f"\\]/u.test(path) || realpathSync(path) !== path) throw failure();
@@ -53,7 +73,9 @@ function profile(input: Request) {
 (allow file-read* (subpath "/usr/lib") (subpath "/usr/share/locale")
   (subpath "/System/Library/Frameworks") (subpath "/System/Library/PrivateFrameworks")
   (subpath "/System/Library/dyld") (subpath ${quote(root)}) (subpath ${quote(scratch)}))
-(allow file-read* file-write-data (literal "/dev/null") (literal "/dev/random") (literal "/dev/urandom"))
+(allow file-read* file-write-data (literal "/dev/null"))
+(allow file-read* (literal "/dev/random") (literal "/dev/urandom"))
+${kind === "git" ? `(allow file-read* (subpath "${dirname(dirname(git))}/lib"))` : ""}
 (allow process-exec file-read* ${binaries.map(path => `(literal "${path}")`).join(" ")})
 (allow file-write* (subpath ${writable}))
 (deny file-write-unlink (literal ${writable}))
@@ -92,7 +114,11 @@ export async function runPrivateWorkerProcess(input: Request) {
     : [git, "--no-pager", "--literal-pathspecs", "-c", "core.hooksPath=/dev/null",
       "-c", "core.fsmonitor=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0",
       "-c", "commit.gpgSign=false", "-c", "protocol.allow=never", ...input.args];
-  const child = spawn(launcher, ["-p", profile(input), ...args], {
+  // Node automatically propagates coverage paths even with a custom env.
+  if (process.env.NODE_V8_COVERAGE) throw failure();
+  const policy = profile(input);
+  verifyDirectories(input);
+  const child = spawn(launcher, ["-p", policy, ...args], {
     cwd: root, env: environment(input), shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"],
   });
   const stdout: Buffer[] = [], stderr: Buffer[] = [];
@@ -127,6 +153,7 @@ export async function runPrivateWorkerProcess(input: Request) {
     });
     signal.throwIfAborted();
     if (failed || exitCode === null || !child.stdout.readableEnded || !child.stderr.readableEnded) throw failure();
+    verifyDirectories(input);
     return { exitCode, stdout: display(stdout, input), stderr: display(stderr, input) };
   } finally {
     clearTimeout(timer);

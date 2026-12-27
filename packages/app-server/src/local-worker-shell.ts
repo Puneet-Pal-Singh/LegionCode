@@ -33,7 +33,10 @@ export async function openWorkerShell(storage: Storage, assertCurrent: () => Pro
       }
       return operation(async request => {
         await verify();
-        const result = await runPrivateWorkerProcess({ ...request, git, root, scratch: scratch.path, signal: active });
+        const result = await runPrivateWorkerProcess({
+          ...request, git, root, scratch: scratch.path, signal: active,
+          rootFd: storage.pin.rootDirectory.fd, scratchFd: scratch.fd, gitFd: repository.directory.fd,
+        });
         await verify();
         return result;
       }, scratch.path);
