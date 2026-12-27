@@ -67,6 +67,11 @@ export async function bindAuthenticatedChatRequest(
   }
 
   const delegated = isDelegatedChat(body, correlationId);
+  if (body.reviewAfterBuild && (delegated || body.mode !== "build" || body.handoffContext ||
+      !body.expectedCredentialId || body.identity.revisionOfTurnId || body.identity.continuationOfTurnId)) {
+    throw new DomainError("INVALID_REVIEWED_BUILD",
+      "A reviewed build requires a new Native build with a confirmed account.", 409, false, correlationId);
+  }
   if (body.handoffContext && (!body.expectedCredentialId ||
       body.identity.revisionOfTurnId || body.identity.continuationOfTurnId)) {
     throw new DomainError(
