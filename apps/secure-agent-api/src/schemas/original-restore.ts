@@ -38,14 +38,19 @@ export const RestorePatchSchema = z.string().min(1).max(5_000_000).refine(value 
   value.startsWith("diff --git ") && !/[\uD800-\uDFFF]/u.test(value) &&
   new TextEncoder().encode(value).byteLength <= 5_000_000);
 
-export const RestoreCommandSchema = z.object({
-  action: z.literal("restore"),
-  phase: z.enum(["preview", "apply"]),
-  index: z.string().uuid(),
-  patch: RestorePatchSchema,
-}).strict();
+export const RestoreIndexId = z.string().regex(/^[A-Za-z0-9]{24}$/);
+
+export const RestoreCommandSchema = z.discriminatedUnion("phase", [
+  z.object({ action: z.literal("restore"), phase: z.literal("reserve") }).strict(),
+  z.object({
+    action: z.literal("restore"),
+    phase: z.enum(["preview", "apply"]),
+    index: RestoreIndexId,
+    patch: RestorePatchSchema,
+  }).strict(),
+]);
 export type RestoreCommand = z.infer<typeof RestoreCommandSchema>;
 
 export function restoreIndex(index: string) {
-  return ".git/index.legioncode-restore-" + index;
+  return ".git/index.legioncode-restore-" + RestoreIndexId.parse(index);
 }

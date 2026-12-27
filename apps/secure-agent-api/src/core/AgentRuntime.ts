@@ -2,7 +2,7 @@ import { createRuntimeEventClient, publishTaskEvent } from "../services/runtime-
 import { resolveScopedWorkspaceRoot } from "../plugins/security/WorkspaceScope";
 import { OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema, verifyOriginalRestore,
   type OriginalCheckoutRequest, type OriginalCheckoutScope } from "../schemas/http-api";
-import type { OriginalRestore, RestoreCommand } from "../schemas/original-restore";
+import { RestoreIndexId, type OriginalRestore, type RestoreCommand } from "../schemas/original-restore";
 import type { RestoreOperation } from "../plugins/git/OriginalRestore";
 import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
@@ -1126,6 +1126,13 @@ export class AgentRuntime extends DurableObject<Env> {
         if (!claim) throw new Error("Original restoration unavailable");
         return {
           evidence: claim.evidence,
+          reserveIndex: async () => {
+            if (this.workspaceRuntimes.get(workspaceLeaseKey(row.lease))?.transport !== transport)
+              throw new Error("Original restoration changed");
+            const result = await dispatch({ action: "restore", phase: "reserve" }, { borrowedLease: true });
+            if (result.exitCode !== 0) throw new Error("Original index reservation failed");
+            return RestoreIndexId.parse(result.stdout);
+          },
           dispatch: async (phase, index) => {
             if (this.workspaceRuntimes.get(workspaceLeaseKey(row.lease))?.transport !== transport)
               throw new Error("Original restoration changed");

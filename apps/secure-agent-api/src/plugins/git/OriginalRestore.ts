@@ -1,9 +1,10 @@
 import { captureGitWorkspaceSnapshot, type GitCommandExecutor } from "@repo/git-service";
-import { restoreIndex, type OriginalRestore, type RestoreCommand } from "../../schemas/original-restore";
+import { restoreIndex, type OriginalRestore } from "../../schemas/original-restore";
 
 export interface RestoreOperation {
   evidence: OriginalRestore;
-  dispatch(phase: RestoreCommand["phase"], index: string): Promise<void>;
+  reserveIndex(): Promise<string>;
+  dispatch(phase: "preview" | "apply", index: string): Promise<void>;
 }
 
 export async function restoreOriginalProgress(
@@ -13,7 +14,6 @@ export async function restoreOriginalProgress(
 ) {
   const { snapshot, baseTreeSha, checkoutId } = operation.evidence;
   const { baseCommitSha, terminalTreeSha } = snapshot;
-  const index = crypto.randomUUID();
   const cwd = workspace.filesystemRoot;
   const run = async (args: string[], isolated = false) => {
     const result = await git.execute({
@@ -42,6 +42,7 @@ export async function restoreOriginalProgress(
   };
   const original = await pinnedIndex();
   await clean();
+  const index = await operation.reserveIndex();
   // Preview against the authorized tree. Neither phase opens the user's
   // index for writing, even when the patch adds or removes files.
   await run(["read-tree", baseTreeSha], true);
