@@ -1,4 +1,5 @@
 import { decryptToken, PullRequestStateError } from "@legioncode/github-bridge";
+import { z } from "zod";
 import type { AppServerRequest } from "@legioncode/app-server/protocol";
 import type {
   DiffContent,
@@ -287,6 +288,7 @@ async function executeGitViaCanonicalApi(
   payload: Record<string, unknown>,
   timeoutMs: number,
 ): Promise<PluginPayload> {
+  const taskId = createGitTaskId(action);
   const response = await fetchSecureApiWithTimeout(
     env.SECURE_API,
     buildSecureApiUrl(execution.brainSessionId, "/api/v1/execute"),
@@ -298,7 +300,7 @@ async function executeGitViaCanonicalApi(
       },
       body: JSON.stringify({
         sessionId: execution.session.sessionId,
-        taskId: createGitTaskId(action),
+        taskId,
         action: "git.execute",
         borrowedLease: {
           leaseId: execution.session.lease.leaseId,
@@ -316,7 +318,7 @@ async function executeGitViaCanonicalApi(
     },
     timeoutMs,
   );
-  await assertSecureApiResponseOk(response, action);
+  await assertSecureApiResponseOk(response, action, taskId, execution.session.lease.leaseId);
   return normalizeCanonicalGitResponse(parseCanonicalExecutionResponse(await response.json()));
 }
 
@@ -506,25 +508,45 @@ function assertPluginResultSuccess(
   throw new Error(`Git ${operation} failed: ${readPluginErrorMessage(candidate)}`);
 }
 
-async function assertSecureApiResponseOk(response: SecureApiResponse, operation: GitAction): Promise<void> {
+const selectionSizeRejection = z.object({
+  taskId: z.string(),
+  leaseId: z.string(),
+  status: z.literal("failure"),
+  retryable: z.literal(false),
+  error: z.object({
+    code: z.literal("TOOL_INPUT_INVALID"),
+    details: z.object({
+      kind: z.literal("pre_execution_rejection"),
+      ruleId: z.literal("git.selection_too_large"),
+      executionStarted: z.literal(false),
+    }),
+  }),
+});
+
+async function assertSecureApiResponseOk(
+  response: SecureApiResponse, operation: GitAction, taskId: string, leaseId: string,
+): Promise<void> {
   if (response.ok) return;
   const payload = await readSecureErrorPayload(response);
   if (payload?.code === "SESSION_BORROW_UNAVAILABLE" || payload?.code === "SESSION_NOT_FOUND" || payload?.code === "SANDBOX_RECOVERY_EXHAUSTED" || payload?.status === "sandbox_unavailable") {
     throw new GitCheckoutUnavailableError();
   }
+  // Only the matching task can confirm that the Git mutation never started.
+  if (response.status === 422 && (operation === "stage" || operation === "unstage" || operation === "commit")) {
+    const denied = selectionSizeRejection.safeParse(payload);
+    if (denied.success && denied.data.taskId === taskId && denied.data.leaseId === leaseId) {
+      throw new GitExecutionError(413, "GIT_SELECTION_TOO_LARGE",
+        "Git selection exceeds the command size limit. Select fewer files or shorten the commit details.", false);
+    }
+  }
   const details = await readErrorPreview(response);
   throw new Error(`Git ${operation} failed with HTTP ${response.status}${details ? `: ${details}` : ""}`);
 }
 
-async function readSecureErrorPayload(response: SecureApiResponse): Promise<{ code?: string; status?: string } | null> {
+async function readSecureErrorPayload(response: SecureApiResponse): Promise<Record<string, unknown> | null> {
   try {
-    const value: unknown = await response.clone().json();
-    if (!value || typeof value !== "object") return null;
-    const candidate = value as { code?: unknown; status?: unknown };
-    return {
-      ...(typeof candidate.code === "string" ? { code: candidate.code } : {}),
-      ...(typeof candidate.status === "string" ? { status: candidate.status } : {}),
-    };
+    const payload = z.record(z.unknown()).safeParse(await response.clone().json());
+    return payload.success ? payload.data : null;
   } catch { return null; }
 }
 

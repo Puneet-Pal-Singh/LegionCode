@@ -297,7 +297,7 @@ function mapOwnedGitError(error: unknown, operation: string): AppServerOperation
   if (error instanceof GitExecutionError) {
     return new AppServerOperationError(
       error.status,
-      appServerCategory(error.status),
+      error.code === "GIT_SELECTION_TOO_LARGE" ? "invalid_request" : appServerCategory(error.status),
       error.message,
       error.code,
       error.retryable,
