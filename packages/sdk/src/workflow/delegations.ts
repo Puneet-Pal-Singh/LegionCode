@@ -7,7 +7,7 @@ interface WorkerActivity {
   readonly count?: number;
 }
 
-export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply" | "inspection" | "messagesApplied">> {
+export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "reportedReply" | "inspection" | "messagesApplied" | "workerAction">> {
   readonly runAttemptId: LifecycleEvent["runAttemptId"];
   readonly firstSequence?: number;
   readonly firstObservedAt: string;
@@ -20,7 +20,7 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
     readonly childTurnId?: string;
     readonly cloudTask?: string;
   })[];
-  readonly inspections?: readonly NonNullable<ObservedDelegation["inspection"]>[];
+  readonly inspections?: readonly NonNullable<ObservedDelegation["inspection" | "workerAction"]>[];
   readonly unsuccessfulTasks?: readonly {
     readonly childTurnId: string;
     readonly task: string;
@@ -60,7 +60,8 @@ export function observeDelegation(
   reports: readonly WorkflowDelegation[] = [],
   event: Extract<LifecycleEvent, { type: "delegation.observed" }>,
 ): readonly WorkflowDelegation[] {
-  const { reportedReply, inspection, messagesApplied, ...data } = event.payload;
+  const { reportedReply, inspection: read, workerAction, messagesApplied, ...data } = event.payload;
+  const inspection = workerAction ?? read;
   const previous = reports.find(report => report.runAttemptId === event.runAttemptId &&
     report.delegationId === data.delegationId);
   if (previous && previous.lastSequence >= event.sequence) return reports;

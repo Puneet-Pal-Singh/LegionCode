@@ -24,6 +24,13 @@ export const ObservedDelegationSchema = z
     cloudTask: z.string().trim().min(1).max(512).optional(),
     messagesApplied: z.number().int().min(1).max(4).optional(),
     cloudPreview: z.string().min(1).max(4096).optional(),
+    // Links a parent-authorized action to its requester without duplicating
+    // the command, source text, output or permission decision.
+    workerAction: z.object({
+      id: z.string().min(1).max(160),
+      tool: z.enum(["request_edit", "request_verification"]),
+      state: z.enum(["running", "completed", "failed", "interrupted"]),
+    }).strict().optional(),
     inspection: z.object({
       id: z.string().min(1).max(160),
       tool: z.enum(["read_file", "list_files", "glob", "grep"]),
@@ -41,7 +48,10 @@ export const ObservedDelegationSchema = z
   })
   .strict()
   .refine(({ provider, childTurnId, childTurnStarted, cloudTask, cloudPreview, status, reportedReply, inspection, messagesApplied,
-    providerChildId, delegationId }) =>
+    providerChildId, delegationId, workerAction }) =>
+    (!workerAction || (provider === "native" && childTurnId && status === "working" &&
+      (cloudTask || (providerChildId === delegationId && TurnIdSchema.safeParse(childTurnId).success)) &&
+      !childTurnStarted && !reportedReply && !inspection && !messagesApplied && !cloudPreview)) &&
     (messagesApplied === undefined || (provider === "native" && childTurnId && status === "working" &&
       (cloudTask || (providerChildId === delegationId && TurnIdSchema.safeParse(childTurnId).success)) &&
       !childTurnStarted && !reportedReply && !inspection && !cloudPreview)) &&

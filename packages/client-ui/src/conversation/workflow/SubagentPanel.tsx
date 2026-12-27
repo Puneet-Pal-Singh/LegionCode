@@ -28,7 +28,10 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
   );
 }
 
-const operations = { list_files: "List directory", glob: "Find files", read_file: "Read file", grep: "Search files" };
+const operations = {
+  list_files: "List directory", glob: "Find files", read_file: "Read file", grep: "Search files",
+  request_edit: "Edit request", request_verification: "Verification request",
+};
 
 function CurrentActivity({ agent }: { agent: Subagent }) {
   if (agent.stopping) return "Stopping…";

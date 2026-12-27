@@ -16,6 +16,7 @@ import type {
   ContextBudgetSnapshot,
   ItemId,
   LifecycleEvent,
+  ObservedDelegation,
   Run,
   TurnDiffPayload,
   TurnId,
@@ -166,6 +167,12 @@ export interface WorkflowTerminal {
 
 export interface TurnWorkflowProjection {
   readonly nativeSubagentSpawnWorkerId?: string;
+  readonly localWorkerActions?: readonly {
+    readonly attempt: string;
+    readonly worker: string;
+    readonly turn: string;
+    readonly action: NonNullable<ObservedDelegation["workerAction"]>;
+  }[];
   readonly localAgentMessages?: readonly {
     readonly attempt: string;
     readonly worker: string;
@@ -362,6 +369,19 @@ function applyKnownEvent(
       if (projection.terminal) return projection;
       // A delivery receipt cannot create a second directory entry. Only the
       // authorized local graph may attach it to an admitted generation.
+      if (event.payload.workerAction && !event.payload.cloudTask) {
+        if (event.producer.kind !== "runtime_kernel" || event.producer.id !== projection.nativeSubagentSpawnWorkerId ||
+            !event.payload.childTurnId || event.sequence <= projection.lastSequence) return projection;
+        const action = event.payload.workerAction;
+        const receipt = { attempt: event.runAttemptId, worker: event.payload.delegationId,
+          turn: event.payload.childTurnId, action };
+        const history = projection.localWorkerActions ?? [];
+        const previous = history.find(item => item.action.id === action.id && item.attempt === receipt.attempt);
+        if (previous && (previous.turn !== receipt.turn || previous.worker !== receipt.worker ||
+            previous.action.tool !== action.tool || previous.action.state !== "running")) return projection;
+        return { ...projection, localWorkerActions: previous
+          ? history.map(item => item === previous ? receipt : item) : [...history, receipt].slice(-64) };
+      }
       if (event.payload.messagesApplied && !event.payload.cloudTask) {
         if (event.producer.kind !== "runtime_kernel" || event.producer.id !== projection.nativeSubagentSpawnWorkerId ||
             !event.payload.childTurnId || event.sequence <= projection.lastSequence) return projection;
