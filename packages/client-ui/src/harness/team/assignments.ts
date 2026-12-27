@@ -8,11 +8,12 @@ export interface TeamModel extends HarnessTeamTarget {
 }
 
 export function routeKey(target: HarnessTeamTarget) {
-  return JSON.stringify([target.harness, target.instanceId, target.connectionId, target.modelId]);
+  const route = [target.harness, target.instanceId, target.connectionId, target.modelId];
+  return JSON.stringify(target.publicFree ? [...route, "publicFree"] : route);
 }
 
-export function captureTarget({ harness, instanceId, connectionId, modelId, label }: TeamModel): HarnessTeamTarget {
-  return { harness, instanceId, connectionId, modelId, label };
+export function captureTarget({ harness, instanceId, connectionId, modelId, label, publicFree }: TeamModel): HarnessTeamTarget {
+  return { harness, instanceId, connectionId, modelId, label, ...(publicFree && { publicFree }) };
 }
 
 // Suggestions never authorize a call. Keep pasted examples and quoted replies inert.
@@ -159,6 +160,7 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
   const original = instruction(text);
   const value = roles(original);
   const freeReview = hasFreeRequirement(original);
+  const eligible = freeReview ? models.filter(model => model.publicFree) : models;
   // Model IDs and nicknames such as @fix-it are not build instructions.
   const verbs = value.replace(/@[\w.\/:+-]+/gu, " ");
   const build = /\b(?:build|implement|write|edit|fix|apply|refactor)\b/u.test(verbs);
@@ -182,7 +184,7 @@ export function suggestAssignments(text: string, models: readonly TeamModel[], p
     if (profile && !named && !raw.startsWith("@")) continue;
     if (profile) mentioned.push(profile);
     seen.add(token);
-    const matches = resolveMention(token, models, profiles);
+    const matches = resolveMention(token, eligible, profiles);
     const candidate = matches[0];
     if (matches.length === 1 && candidate) {
       if (!reviewers.some(other => routeKey(other) === routeKey(candidate))) reviewers.push(candidate);

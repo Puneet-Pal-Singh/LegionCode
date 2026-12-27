@@ -7,6 +7,7 @@ import type {
 import { DraftRepositoryFile, type RepositoryReader } from "./DraftRepositoryFile.js";
 import { useCloudAgentPreferences } from "../settings/cloudAgentPreferences.js";
 import { useDevicePreference } from "../settings/devicePreferences.js";
+import { requiresFreeReview } from "./team/assignments.js";
 
 export interface DraftTarget {
   kind: HarnessKind;
@@ -48,7 +49,8 @@ export function CloudAgentDraft({ dialog = false, target, generate, repositoryCl
   const model = target.models.find(({ id }) => id === selection);
   const busy = draft.state === "pending";
   const locked = busy || draft.state === "complete";
-  const valid = model && prompt.trim() && prompt.length <= 32_000;
+  const priceBlocked = requiresFreeReview(prompt) && !model?.publicFree;
+  const valid = model && !priceBlocked && prompt.trim() && prompt.length <= 32_000;
 
   useEffect(() => () => {
     pending.current?.abort();
@@ -81,7 +83,8 @@ export function CloudAgentDraft({ dialog = false, target, generate, repositoryCl
     onBusy?.(true);
     setDraft({ state: "pending" });
     try {
-      const result = await generate({ ...target.scope, modelId: model.id, prompt: preview.prepared.text }, controller.signal);
+      const result = await generate({ ...target.scope, modelId: model.id, publicFree: model.publicFree,
+        prompt: preview.prepared.text }, controller.signal);
       if (controller.signal.aborted) return;
       const id = crypto.randomUUID();
       setDraft({ state: "complete", output: result.output, history: [
@@ -127,6 +130,7 @@ export function CloudAgentDraft({ dialog = false, target, generate, repositoryCl
           onChange={(event) => setPrompt(event.target.value)} />
       </label>
       {prompt.length > 32_000 && <p role="alert">Shorten your draft to 32,000 characters before sending.</p>}
+      {priceBlocked && <p role="alert">Select a public free model for this request.</p>}
       {!locked && !reviewing && showFiles && listRepositories && getRepositoryContents && (
         <DraftRepositoryFile dialog={dialog} workspaceId={target.scope.workspaceId}
           reader={{ listRepositories, getRepositoryContents, readHostedWorkspaceConfiguration }} disabled={busy}
