@@ -160,7 +160,7 @@ export class RunEngine implements IRunEngine {
   private permissionApprovalStore: PermissionApprovalStore;
   private finalizationService: RunEngineFinalizationService;
   private hasGitHubAuthChecker?: GitHubAuthAvailabilityChecker;
-  private prepareMutationCapture?: () => Promise<void>;
+  private prepareMutationCapture?: RunEngineDependencies["prepareMutationCapture"];
   constructor(
     ctx: RuntimeDurableObjectState,
     private options: RunEngineOptions,
@@ -487,7 +487,9 @@ export class RunEngine implements IRunEngine {
       }
 
       if (runMode === "build") {
-        await this.prepareMutationCapture?.();
+        if (await this.prepareMutationCapture?.() === "interrupted") {
+          throw new DOMException("Build interrupted during workspace preparation", "AbortError");
+        }
         return await this.executeAgenticLoopPath(
           run,
           effectiveInput,

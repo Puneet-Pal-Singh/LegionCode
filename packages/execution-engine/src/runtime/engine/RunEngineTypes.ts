@@ -19,6 +19,7 @@ import type {
 } from "../memory/index.js";
 import type {
   RuntimeGitSnapshotPort,
+  RuntimeLifecycleEventStore,
   RuntimeTurnArtifactPort,
 } from "@repo/runtime-kernel";
 import type { ApprovalGrantReader } from "../contracts/RegistryToolAuthorization.js";
@@ -91,6 +92,7 @@ export interface RunEngineDependencies {
     readonly runAttemptId: RunAttemptId;
   }) => RuntimeTurnArtifactPort;
   approvalGrants?: ApprovalGrantReader;
-  prepareMutationCapture?: () => Promise<void>;
+  /** Only a durably interrupted turn may stop here without entering the kernel. */
+  prepareMutationCapture?: (store?: RuntimeLifecycleEventStore) => Promise<void | "interrupted">;
   runEventListener?: (event: RunEvent) => Promise<void> | void;
 }
