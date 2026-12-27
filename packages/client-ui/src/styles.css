@@ -551,6 +551,24 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
 }
 .composer-surface textarea::placeholder { color: var(--lc-color-text-secondary); }
 .lc-composer-welcome-surface textarea { min-height: 3.5rem; }
+/* Fade only the transcript. At scroll origin even the first line stays fully visible. */
+@property --lc-transcript-edge {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@supports (animation-timeline: scroll(self)) {
+  @keyframes lc-transcript-edge {
+    to { --lc-transcript-edge: 2rem; }
+  }
+  [data-thread-surface] > [data-transcript] {
+    scroll-padding-top: 2rem;
+    mask-image: linear-gradient(to bottom, transparent, black var(--lc-transcript-edge, 0px));
+    animation: lc-transcript-edge linear both;
+    animation-timeline: scroll(self);
+    animation-range: 0px 2rem;
+  }
+}
 .lc-composer-toolbar { container: lc-composer-toolbar / inline-size; margin-top: 1rem; }
 .lc-composer-toolbar button { font-size: var(--lc-text-body); }
 .lc-composer-toolbar button:focus-visible { outline: 1px solid var(--lc-color-focus); outline-offset: -2px; }

@@ -189,6 +189,7 @@ export const ChatInterfaceView = forwardRef<
       ) : null}
       <div
         ref={scrollRef}
+        data-transcript={!props.showHeroComposer || undefined}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto px-3 py-3 sm:px-6 sm:py-4"
       >
         {props.showHeroComposer ? (
