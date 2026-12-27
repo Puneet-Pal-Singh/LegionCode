@@ -1,3 +1,4 @@
+import { GitHubAPIError } from "@legioncode/github-bridge";
 import type { HostedSavedPublicationResult, HostedWorkspaceDraftRequest } from "@legioncode/app-server/protocol";
 import { readCloudCheckoutPin } from "../../runtime/task-workspaces/CloudCheckout";
 import type { Env } from "../../types/ai";
@@ -91,8 +92,13 @@ export async function publishWorkspaceDraft(request: Request, env: Env, userId: 
       console.warn("[workspace-draft] verified receipt storage unavailable");
     return { state: "published", commitSha, branch, pullRequestNumber: pr.number,
       pullRequestUrl: pr.html_url, baseChanged: pr.base.sha !== base.sha };
-  } catch {
-    console.warn("[workspace-draft] unconfirmed", stage ?? step);
+  } catch (error) {
+    // GitHub error messages can contain repository data. Only log the failure category.
+    const reason = error instanceof GitHubAPIError ? "github_" + error.status :
+      error instanceof Error && error.name === "TimeoutError" ? "timeout" :
+      error instanceof Error && error.name === "AbortError" ? "aborted" :
+      error instanceof TypeError ? "transport" : "verification";
+    console.warn("[workspace-draft] unconfirmed", stage ?? step, reason);
     return pushed ?? (stage ? { state: "indeterminate", stage } : unavailable);
   }
 }
