@@ -705,7 +705,10 @@ static inline void lc_host_qualification_tick(int state, lc_host_approval *appro
   }
   if (job->phase == LC_QUAL_CODEX) {
     if (scope->record.phase == LC_HOST_RUNNING && !scope->timed_out && !scope->truncated) return;
+    /* The acknowledged digest covers the first line. Check again after drain
+     * so later bytes cannot qualify alongside that response. */
     if (scope->record.phase != LC_HOST_IDLE || !job->codex_eof_requested || scope->codex_input_fd >= 0 ||
+        !scope->stdout_size || memchr(scope->stdout_bytes, '\n', scope->stdout_size) != scope->stdout_bytes + scope->stdout_size - 1 ||
         !scope->launch_closed || !scope->reaped || !WIFEXITED(scope->wait_status) || WEXITSTATUS(scope->wait_status) ||
         !scope->stdout_closed || !scope->stderr_closed || scope->codex_probe_forced || scope->timed_out || scope->truncated) {
       job->cancel_requested = true;
