@@ -327,6 +327,7 @@ export class RuntimeKernelNativeRunner {
       ? selectHostedBuildTools(
           input.input.metadata, requested, this.dependencies.ownsNativeCommands === true,
           Boolean(this.dependencies.pullRequests), Boolean(this.dependencies.hostedTeam),
+          Boolean(this.dependencies.hostedTeam?.allowsReview),
         )
       : undefined;
     const runtimeTools = repositoryPlan ? planTools() : buildTools?.tools ?? {};
@@ -457,6 +458,7 @@ export class RuntimeKernelNativeRunner {
           ? toProtocolId("usr", this.options.userId)
           : undefined,
         availableToolIds,
+        this.dependencies.hostedTeam?.allowsReview,
       ),
       approvals: new NativeApprovalWaitPort({
         env: this.options.env,

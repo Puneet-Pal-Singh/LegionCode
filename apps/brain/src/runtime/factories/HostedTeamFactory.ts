@@ -1,9 +1,12 @@
 import type { RunEngineDependencies } from "@legioncode/execution-engine/runtime";
 import type { NativeProviderBindingScope } from "@repo/persistence";
 import {
+  HarnessModelsRequestSchema, HarnessModelsResponseSchema, HarnessTeamCommandSchema, type HarnessTeamScope,
   AppServerEnvironmentIdSchema, containsTeamCredential, HarnessTeamResponseSchema, HarnessTeamScopeSchema,
 } from "@repo/platform-protocol";
 import { z } from "zod";
+import { createHostedHarnessConnectionService } from "../../services/harness/HostedHarnessConnectionService";
+import { createPostgresHostedHarnessControlPlane } from "../../services/harness/PostgresHostedHarnessControlPlane";
 import { composeHostedHarnessTeam } from "../../services/harness/team/HostedHarnessTeam";
 import type { Env } from "../../types/ai";
 
@@ -30,6 +33,58 @@ function unsafeReport(value: string) {
     /\b(?:Bearer|Basic)\s+\S+|:\/\/[^/\s:@]+:[^/\s@]+@|\bAKIA[A-Z0-9]{16}\b/iu.test(value);
 }
 
+async function fingerprint(parts: readonly unknown[]) {
+  const bytes = new TextEncoder().encode(JSON.stringify(parts));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Scope the public handle to this admission. Never return account IDs or labels.
+async function zenCatalog(
+  env: Env, scope: HarnessTeamScope, claimed: NativeProviderBindingScope, signal: AbortSignal,
+) {
+  const { workspaceId, environmentId } = scope;
+  const owner = { userId: claimed.userId, workspaceId, environmentId };
+  const context = { ...owner, signal };
+  const plane = createPostgresHostedHarnessControlPlane(env, environmentId);
+  const selected = await plane.within(context, async ports => {
+    const saved = await ports.listOpenCodeApiKeyConnections?.("opencode-zen");
+    if (!saved?.length) return;
+    const instances = (await ports.repository.listInstances(owner)).filter(instance =>
+      instance.harness === "opencode" && instance.userId === owner.userId &&
+      instance.workspaceId === workspaceId && instance.environmentId === environmentId &&
+      saved.some(item => item.connectionId === instance.connectionId));
+    const [instance] = instances;
+    if (instances.length !== 1 || !instance ||
+        saved.filter(item => item.connectionId === instance.connectionId).length !== 1) return;
+    const { instanceId, connectionId, authOwnerGeneration } = instance;
+    const binding = await ports.connection(connectionId, "opencode");
+    if (binding?.providerId !== "opencode-zen" || binding.credentialKind !== "api_key" ||
+        binding.connectionId !== connectionId || binding.ownerGeneration !== authOwnerGeneration ||
+        !Number.isSafeInteger(authOwnerGeneration) || authOwnerGeneration < 1 ||
+        !Number.isSafeInteger(binding.tokenMaterialVersion) || binding.tokenMaterialVersion < 1) return;
+    const params = HarnessModelsRequestSchema.parse({ workspaceId, environmentId, instanceId, connectionId });
+    if (params.instanceId !== instanceId || params.connectionId !== connectionId) return;
+    return { params, authOwnerGeneration, version: binding.tokenMaterialVersion };
+  });
+  if (!selected) return;
+  signal.throwIfAborted();
+  // The secure OpenCode catalog checks current public prices and all CLI
+  // tiers in an empty profile, both here and again on actual generation.
+  const { params } = selected;
+  const service = createHostedHarnessConnectionService(plane);
+  const catalog = HarnessModelsResponseSchema.parse(await service.models(context, params));
+  if (catalog.providerId !== "opencode-zen" || catalog.availability !== "available" ||
+      catalog.workspaceId !== workspaceId || catalog.environmentId !== environmentId ||
+      catalog.instanceId !== params.instanceId || catalog.connectionId !== params.connectionId ||
+      catalog.models.some(model => model.publicFree !== true || unsafeReport(model.id))) return;
+  const models = catalog.models.map(model => model.id);
+  if (!models.length || models.length > 64 || new Set(models).size !== models.length) return;
+  const route = await fingerprint(["zen-review/v1", owner, scope.sessionId, claimed.threadId,
+    claimed.runId, claimed.turnId, claimed.runAttemptId, selected]);
+  return { route, models, params };
+}
+
 export function createHostedTeamPort(
   env: Env, claimed: NativeProviderBindingScope, attemptSignal?: AbortSignal,
 ): RunEngineDependencies["hostedTeam"] {
@@ -40,12 +95,55 @@ export function createHostedTeamPort(
   if (!parsed.success) return;
   const scope = Object.freeze(parsed.data);
 
-  return async (request, cancellation) => {
+  type Port = NonNullable<RunEngineDependencies["hostedTeam"]>;
+  const enabled = Boolean(env.HARNESS_TEAM_RUNTIME && env.SECURE_API);
+  let discovered: Awaited<ReturnType<typeof zenCatalog>>;
+  let lookups = 0;
+  let submitted = false;
+  const allowsReview = (route: string, modelId: string) =>
+    !submitted && discovered?.route === route && discovered.models.some(id => id === modelId);
+
+  const execute: Port = async (request, cancellation) => {
     const signal = attemptSignal ? AbortSignal.any([attemptSignal, cancellation]) : cancellation;
     signal.throwIfAborted();
     const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal);
     const runs = ownedRuns(await team.read(scope), threadId);
     signal.throwIfAborted();
+    if (request.type === "task_models") {
+      if (!enabled || ++lookups > 2) throw new Error("Review discovery unavailable");
+      discovered = await zenCatalog(env, scope, claimed, signal);
+      signal.throwIfAborted();
+      return JSON.stringify(discovered ? { route: discovered.route, models: discovered.models } : { models: [] });
+    }
+    if (request.type === "task_delegate") {
+      const { route, modelId, prompt, toolCallId } = request;
+      if (!enabled || !allowsReview(route, modelId) || unsafeReport(prompt))
+        throw new Error("Review selection unavailable");
+      submitted = true;
+      const fresh = await zenCatalog(env, scope, claimed, signal);
+      if (!fresh || fresh.route !== route || !fresh.models.includes(modelId))
+        throw new Error("Review route changed");
+      const { instanceId, connectionId } = fresh.params;
+      const target = { harness: "opencode", instanceId, connectionId, modelId, publicFree: true,
+        label: "Public free · OpenCode Zen" } as const;
+      // UUIDv8 from the claimed attempt and kernel-approved call, never provider arguments.
+      const key = await fingerprint(["team-call/v1", userId, scope, threadId, claimed.runId,
+        claimed.turnId, claimed.runAttemptId, toolCallId]);
+      const runId = `${key.slice(0, 8)}-${key.slice(8, 12)}-8${key.slice(13, 16)}-a${key.slice(17, 20)}-${key.slice(20, 32)}`;
+      const command = HarnessTeamCommandSchema.parse({ type: "start", runId, prompt, reviewers: [target] });
+      signal.throwIfAborted();
+      const receipt = await team.command({ ...scope, command });
+      signal.throwIfAborted();
+      const run = ownedRuns(receipt, threadId).find(item => item.id === runId);
+      const child = run?.children[0];
+      if (!run || run.prompt !== prompt || run.sourceTurnId || run.replyTo || run.sourceStatus ||
+          run.children.length !== 1 || child?.role !== "reviewer" || child.target.focus ||
+          child.target.harness !== target.harness || child.target.publicFree !== true ||
+          child.target.instanceId !== instanceId || child.target.connectionId !== connectionId ||
+          child.target.modelId !== modelId || child.target.label !== target.label)
+        throw new Error("Review admission unconfirmed");
+      return JSON.stringify({ runId, childId: child.id, state: child.state });
+    }
     if (request.type === "task_status") {
       return JSON.stringify({ runs: runs.filter(run => !request.runId || run.id === request.runId)
         .map(run => ({
@@ -72,4 +170,5 @@ export function createHostedTeamPort(
       throw new Error("Team stop unconfirmed");
     return JSON.stringify({ ...selection, state: "stopped" });
   };
+  return enabled ? Object.assign(execute, { allowsReview }) : execute;
 }

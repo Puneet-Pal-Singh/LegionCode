@@ -7,7 +7,7 @@ import { webSearchDefinition } from "./WebSearchTool.js";
 
 // Per-turn only. Keep the provider and authorization views in sync while the
 // capability manifest retains the fixed upper bound for this Build.
-export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[], ownsNativeCommands = false, supportsPullRequests = false, supportsTeam = false) {
+export function selectHostedBuildTools(metadata?: Record<string, unknown>, requested?: readonly string[], ownsNativeCommands = false, supportsPullRequests = false, supportsTeam = false, supportsReviews = false) {
   const capabilities = [
     ...(supportsTeam ? teamCapabilities : []),
     ...(supportsPullRequests ? pullRequestCapabilities : []),
@@ -19,6 +19,8 @@ export function selectHostedBuildTools(metadata?: Record<string, unknown>, reque
   const deferred = new Map<string, CoreTool>();
   for (const [id, tool] of Object.entries(eligible)) {
     const definition = getCodingToolDefinition(id);
+    if ((id === "task_delegate" || id === "task_models") &&
+        (!supportsReviews || (requested?.length && !requested.includes("task_delegate")))) continue;
     if (!definition || definition.permission.mode === "deny") continue;
     if (definition.sandboxClass === "shell" && !ownsNativeCommands) continue;
     // Signed task dispatch requires a closure receipt for this exact command.
