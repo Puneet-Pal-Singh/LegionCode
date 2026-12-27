@@ -34,6 +34,7 @@ interface ChatComposerControlsProps {
     onRetry: () => void;
   } | null;
   approval: {
+    reviewingCommit: boolean;
     pending: ApprovalRequest | null;
     grantOptions: readonly WorkflowApprovalOption[];
     decisions: ApprovalDecisionKind[];
@@ -111,7 +112,7 @@ export function ChatComposerControls(props: ChatComposerControlsProps) {
       {props.approval.pending ? (
         <div className="max-h-[min(50dvh,28rem)] overflow-y-auto overscroll-contain">
           <ApprovalDock
-            requireExplicitChoice={props.approval.pending.category === "git_mutation"}
+            requireExplicitChoice={props.approval.reviewingCommit}
             key={props.approval.pending.actionFingerprint}
             question={props.approval.pending.reason}
             categoryLabel={buildApprovalCategoryLabel(props.approval.pending)}
