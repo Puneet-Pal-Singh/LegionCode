@@ -15,6 +15,7 @@ import {
   type HarnessSession,
   type HarnessStartCommand,
 } from "@repo/worker-protocol";
+import { assertCompatibleResume } from "./HarnessTransition.js";
 import type { HarnessLiveSession } from "./HarnessDriver.js";
 import type { ProcessGroupSettlement } from "./ProcessSupervisor.js";
 import type { HarnessHost } from "./HarnessHost.js";
@@ -143,6 +144,12 @@ export class HarnessSessionManager {
           await this.cancelOpeningBeforeDispatch(attachment);
           throw new HarnessHostError("stale_session");
         }
+        if (command.resumeSession) {
+          const prior = opening.authorizedResume;
+          if (!prior) throw new HarnessHostError("stale_session");
+          assertSession(command.resumeSession, prior.session);
+          assertCompatibleResume(command, prior.selection, host.processGeneration);
+        }
         await opening.beginDispatch();
         if (attachment.stopping) throw new HarnessHostError("stale_session");
         const live = await instance.driver.open({
@@ -155,6 +162,8 @@ export class HarnessSessionManager {
         if (
           session.runAttemptId !== key ||
           session.instanceId !== command.selection.instanceId ||
+          (command.resumeSession &&
+            session.externalSessionId !== command.resumeSession.externalSessionId) ||
           !Object.is(session.processGeneration, host.processGeneration)
         ) {
           throw new HarnessHostError("stale_session");
@@ -232,6 +241,7 @@ export class HarnessSessionManager {
     if (
       !session ||
       session.instanceId !== command.selection.instanceId ||
+      session.runAttemptId !== command.selection.runAttemptId ||
       Object.is(session.processGeneration, input.host.processGeneration)
     )
       throw new HarnessHostError("stale_session");
@@ -246,6 +256,8 @@ export class HarnessSessionManager {
     if (journalOwner && journalOwner !== old)
       throw new HarnessHostError("session_busy");
     if (old) {
+      if (JSON.stringify(old.command.selection) !== JSON.stringify(command.selection))
+        throw new HarnessHostError("stale_session");
       if (old.session) assertSession(session, old.session);
       if (
         old.host &&

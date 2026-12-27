@@ -1,5 +1,7 @@
 import type { LocalSkillsParams, LocalSkillsResult } from "./skills/contract.js";
 import type { HarnessTeamScope, HarnessTeamRequest, HarnessTeamResponse } from "@repo/platform-protocol";
+import { decideHarnessTransition } from "@repo/harness-core/client";
+import { HarnessSelectionResponseSchema, type HarnessSelectRequest } from "@repo/platform-protocol";
 import type { HarnessOperations } from "./harness/HarnessOperations.js";
 export type { HarnessOperations } from "./harness/HarnessOperations.js";
 export { UserInputResponses } from "./user-input-responses.js";
@@ -405,6 +407,39 @@ export function validateAppServerHttpBoundary(
   return null;
 }
 
+async function selectHarness(
+  operations: HarnessOperations,
+  request: HarnessSelectRequest,
+  placement: AppServerComposition["environment"],
+) {
+  const { selection, expectedRevision, clientCommandId, ...scope } = request;
+  const validate = (value: unknown) => {
+    const result = HarnessSelectionResponseSchema.safeParse(value);
+    if (!result.success || result.data.environmentId !== scope.environmentId ||
+        result.data.workspaceId !== scope.workspaceId || result.data.sessionId !== scope.sessionId ||
+        result.data.threadId !== scope.threadId)
+      throw new AppServerOperationError(503, "server_unavailable", "Harness selection scope could not be verified");
+    return result.data;
+  };
+  if (decideHarnessTransition(null, selection, placement) === "reject")
+    throw new AppServerOperationError(503, "server_unavailable", "Antigravity account selection requires a hosted workspace");
+  const current = validate(await operations.readSelection(scope));
+  // An older revision can be an exact retry. Only the writer may resolve its
+  // command receipt or reject a stale CAS. Never compare it to a later binding.
+  const previous = current.revision === expectedRevision ? current.selection : null;
+  const transition = decideHarnessTransition(previous, selection, placement);
+  if (transition === "reject")
+    throw new AppServerOperationError(409, "invalid_request", "Unsupported harness selection transition");
+  // Handoff is configuration only. The command carries no history, approval,
+  // external session or credential. Even reuse must obtain a durable receipt.
+  const receipt = validate(await operations.select({ ...scope, clientCommandId, expectedRevision,
+    selection: transition === "reuse" ? previous : selection }));
+  if (receipt.revision !== expectedRevision + 1 ||
+      decideHarnessTransition(receipt.selection, selection, placement) !== "reuse")
+    throw new AppServerOperationError(503, "server_unavailable", "Harness selection receipt does not match the command");
+  return receipt;
+}
+
 async function dispatch(
   request: AppServerRequest,
   composition: AppServerComposition,
@@ -456,10 +491,8 @@ async function dispatch(
       return composition.harnessOperations.readSelection(request.params);
     }
     case "harness/selection/select": {
-      if (request.params.selection?.harness === "antigravity" && composition.environment !== "hosted")
-        throw new AppServerOperationError(503, "server_unavailable", "Antigravity account selection requires a hosted workspace");
       if (!composition.harnessOperations) throw new AppServerOperationError(503, "server_unavailable", "Harness metadata operations are unavailable", undefined, false);
-      return composition.harnessOperations.select(request.params);
+      return selectHarness(composition.harnessOperations, request.params, composition.environment);
     }
     case "repository/list": {
       if (!composition.hostedRepositoryReadService) throw new Error("unsupported");

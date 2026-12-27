@@ -1,6 +1,7 @@
 import {
   HarnessStartCommandSchema,
   type HarnessStartCommand,
+  type HarnessSession,
 } from "@repo/worker-protocol";
 import { HarnessHostError } from "./errors.js";
 import type { HarnessDriver } from "./HarnessDriver.js";
@@ -24,10 +25,16 @@ export type HarnessInstanceScope = Pick<
 
 export interface HarnessOpeningAuthority {
   reserve(input: { command: HarnessStartCommand; host: HarnessHost }): Promise<{
+    /** Only the canonical opening owner can certify a settled predecessor,
+     * approved continuity and driver support for this exact reservation. */
+    readonly authorizedResume?: {
+      readonly selection: Selection;
+      readonly session: HarnessSession;
+    };
     beginDispatch(): Promise<void>;
     cancelBeforeDispatch(): Promise<void>;
     acknowledge(
-      session: import("@repo/worker-protocol").HarnessSession,
+      session: HarnessSession,
     ): Promise<void>;
   }>;
 }
