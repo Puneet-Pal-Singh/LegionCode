@@ -261,6 +261,7 @@ async function prepareOwnedRuntimeResources(
     const repoName = selected.repo.toLowerCase();
     type Bootstrapper = NonNullable<RunEngineDependencies["workspaceBootstrapper"]>;
     let verifyNewBuild: Bootstrapper["bootstrap"] | undefined;
+    let assertBuildCanDispatch: (() => void) | undefined;
     const plan = payload.input.mode === "plan";
     // Re-entry can include approved advances. Only a newly issued Build
     // must still be at the exact authorized starting point.
@@ -347,6 +348,7 @@ async function prepareOwnedRuntimeResources(
         // Setup authority ends here. A missing checkout at the runner is a
         // failure, even if the same request just initialized it successfully.
         verifyNewBuild = () => verify("existing");
+        assertBuildCanDispatch = assertCanDispatch;
       } else if (payload.resumeSnapshotRef) {
         if (!issued.restoreWorkspaceProgress) throw unavailable();
         await issued.restoreWorkspaceProgress(assertCanDispatch);
@@ -499,7 +501,9 @@ async function prepareOwnedRuntimeResources(
         } : {}),
         prepareMutationCapture: async () => {
           if (artifacts) {
-            await issued.restoreWorkspaceProgress?.();
+            assertBuildCanDispatch?.();
+            await issued.restoreWorkspaceProgress?.(assertBuildCanDispatch);
+            assertBuildCanDispatch?.();
             return;
           }
           if (issued.restoreWorkspaceProgress)

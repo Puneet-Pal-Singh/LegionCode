@@ -730,6 +730,8 @@ export class TaskCheckoutIssuer {
         checkout,
         workspaceScope,
         executionSession,
+        false,
+        assertCanDispatch,
       );
     } catch (error) {
       await withBrainPersistenceRepository(
