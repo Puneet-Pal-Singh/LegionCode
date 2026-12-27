@@ -1,3 +1,4 @@
+import type { LocalLaunch } from "./useDesktopLocalPeer";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   LocalTurnConfigurationSchema,
@@ -26,6 +27,7 @@ type SavedDraft = Pick<DesktopComposerDraftValue, "input" | "harnessChoice"> & {
 };
 type DraftScope = {
   drafts: Map<string, SavedDraft>;
+  launches: Map<string, LocalLaunch>;
   key: string;
   threadId: ThreadId;
   workspaceId: WorkspaceId;
@@ -33,11 +35,11 @@ type DraftScope = {
 export const DesktopThreadDraftContext = createContext<DraftScope | null>(null);
 
 export function useDesktopDraftScope(owner: string, grant: string | undefined, thread: Thread | null) {
-  const session = useMemo(() => ({ owner, drafts: new Map<string, SavedDraft>() }), [owner]);
+  const session = useMemo(() => ({ owner, drafts: new Map<string, SavedDraft>(), launches: new Map<string, LocalLaunch>() }), [owner]);
   const threadId = thread?.id;
   const workspaceId = thread?.workspaceId;
   const scope = useMemo<DraftScope | null>(() => grant && workspaceId && threadId
-    ? { drafts: session.drafts, key: JSON.stringify([workspaceId, grant, threadId]), threadId, workspaceId }
+    ? { drafts: session.drafts, launches: session.launches, key: JSON.stringify([workspaceId, grant, threadId]), threadId, workspaceId }
     : null, [session, grant, workspaceId, threadId]);
   return { owner: session.owner, scope };
 }

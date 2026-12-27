@@ -24,7 +24,7 @@ export type LocalLaunch = {
 /** Peers use the active grant, never the sidebar's cross-project metadata. */
 export function useDesktopLocalPeer(
   client: AppServerClient, thread: Thread, grantedAt: string, environmentId: string | null, enabled: boolean,
-  launch?: LocalLaunch, onThreadsChanged?: () => void,
+  launch?: LocalLaunch, onThreadsChanged?: () => void, observeOnly = false,
 ): DesktopLocalPeer | undefined {
   const { open, location } = useProjectNavigation();
   const refresh = useRef(onThreadsChanged);
@@ -71,7 +71,7 @@ export function useDesktopLocalPeer(
       children: launch ? {
         turnId: launch.admission.turn.id, attemptId: launch.admission.runAttemptId,
         owner: launch.owner, workspaceId: launch.workspaceId, cloud: launch.cloud, cloudRole: launch.cloudRole,
-        draftTitle: launch.draftTitle, ticket: launch, launchOnly: launch.launchOnly,
+        draftTitle: launch.draftTitle, ticket: launch, observeOnly, launchOnly: launch.launchOnly,
         refreshLocal: () => refresh.current?.(),
         async startLocal(cancel) {
           const delivery = AbortSignal.any([signal(), cancel]);
@@ -186,5 +186,5 @@ export function useDesktopLocalPeer(
         return { client, scope: { threadId, turnId: receipt.turn.id, runAttemptId: receipt.runAttemptId } };
       },
     } satisfies DesktopLocalPeer;
-  }, [available, owner, client, sourceId, userId, workspaceId, grantedAt, environmentId, launch]);
+  }, [available, owner, client, sourceId, userId, workspaceId, grantedAt, environmentId, launch, observeOnly]);
 }

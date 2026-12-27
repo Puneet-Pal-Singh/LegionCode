@@ -21,6 +21,7 @@ export interface LocalPeer {
     cloudRole?: "explore";
     launchOnly: boolean;
     ticket: object;
+    observeOnly?: boolean;
     startLocal: (signal: AbortSignal) => ReturnType<LocalPeer["send"]>;
     refreshLocal: () => void;
   };

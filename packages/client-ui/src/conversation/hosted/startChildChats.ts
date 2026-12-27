@@ -24,7 +24,7 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
   const wait = action === "wait_for_chat";
   if (wait && launch.launchOnly) return "Launch only. Report the original receipt and finish.";
   let pair = launches.get(launch.ticket);
-  if (!pair && wait) return "Original launch unavailable. Check the project. Do not relaunch.";
+  if (!pair && (wait || launch.observeOnly)) return "Original launch unavailable. Check the project. Do not relaunch.";
   const startCloud = async () => {
     let issue: typeof chatLaunchIssues[number] = "Cloud project lookup failed.";
     try {
