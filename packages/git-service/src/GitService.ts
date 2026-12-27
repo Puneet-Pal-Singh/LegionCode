@@ -128,8 +128,12 @@ export class DefaultGitService {
   async getStatus(input: GitReadStatusInput): Promise<GitStatusResult> {
     const runId = readRunId(input.runId);
     const workspaceRoot = validateWorkspaceRoot(input.workspaceRoot);
-    const args = input.path === undefined ? GIT_STATUS_PORCELAIN_V2_ARGS
-      : ["--literal-pathspecs", ...GIT_STATUS_PORCELAIN_V2_ARGS, "--", validateRepoRelativePath(input.path)];
+    // Mirror the exact paths checked by staged selection, including both sides of a move.
+    const statusArgs = input.liveReview
+      ? [...GIT_STATUS_PORCELAIN_V2_ARGS, "--no-renames"]
+      : GIT_STATUS_PORCELAIN_V2_ARGS;
+    const args = input.path === undefined ? statusArgs
+      : ["--literal-pathspecs", ...statusArgs, "--", validateRepoRelativePath(input.path)];
     const result = await this.executor.execute({
       runId,
       cwd: workspaceRoot,
@@ -213,12 +217,13 @@ export class DefaultGitService {
     const workspaceRoot = validateWorkspaceRoot(input.workspace.filesystemRoot);
     const paths = validateExplicitRepoPaths(input.paths);
     const counts = new Map<string, Omit<GitFileLineCount, "path">>();
+    const diffArgs = input.liveReview ? [...LIVE_DIFF_ARGS, "--no-renames"] : LIVE_DIFF_ARGS;
     await this.mergeNumstat(workspaceRoot, runId, counts, [
-      ...LIVE_DIFF_ARGS,
+      ...diffArgs,
       "--numstat",
     ]);
     await this.mergeNumstat(workspaceRoot, runId, counts, [
-      ...LIVE_DIFF_ARGS,
+      ...diffArgs,
       "--cached",
       "--numstat",
     ]);

@@ -13,6 +13,7 @@ export interface GitReadFilesystemContext {
 }
 
 export interface GitReadStatusInput {
+  readonly liveReview?: boolean;
   readonly runId?: string;
   readonly workspaceRoot: string;
   readonly path?: string;
@@ -64,6 +65,7 @@ export interface GitFileLineCount {
 }
 
 export interface GitFileLineCountsInput {
+  readonly liveReview?: boolean;
   readonly workspace: GitReadFilesystemContext;
   readonly paths: readonly string[];
 }
