@@ -140,6 +140,7 @@ export function createLocalNativeProviderPorts(options: {
     : executionBudget.maxToolCalls;
   const Provider = options.childInspection ? ChildInspectionProvider : KernelAgenticProvider;
   const provider = new Provider({
+    localChildren: !options.childInspection,
     runId: admission.run.id,
     conversationId: admission.run.threadId,
     agentType: input.agentType,

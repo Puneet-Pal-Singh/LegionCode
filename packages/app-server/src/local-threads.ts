@@ -3,7 +3,7 @@ import { buildThreadTitlePreview, projectThreadEvents } from "@repo/persistence/
 import { LocalThreadPinService } from "./local-thread-pins.js";
 import { LocalThreadActivityConflictError } from "./local-thread-activity-error.js";
 import { LocalThreadGeneratedTitleMetadata } from "./local-thread-generated-titles.js";
-import { ThreadCreateParamsSchema, ThreadRenameParamsSchema } from "./protocol.js";
+import { localChildThreadId, ThreadCreateParamsSchema, ThreadRenameParamsSchema } from "./protocol.js";
 import {
   EVENT_SCHEMA_VERSION,
   ThreadIdSchema,
@@ -109,13 +109,48 @@ export class LocalThreadService {
       request.expectedWorkspace.workspaceId !== workspace.workspaceId ||
       request.expectedWorkspace.grantedAt !== workspace.grantedAt
     )) throw new Error("The local workspace grant changed before Thread creation");
+    const { title, child } = request;
+    if (!child) return this.appendCreation(workspace, createThreadId(), title);
+
+    // Serialize against parent archive and concurrent sends. Parentage comes
+    // only from creation, never from a peer message or a generated title.
+    const { parentThreadId } = child;
+    return this.serializeMetadataMutation(parentThreadId, async parentWorkspace => {
+      if (parentWorkspace.workspaceId !== workspace.workspaceId) throw new LocalThreadNotFoundError();
+      const parent = await this.readAuthorizedThread(parentThreadId, workspace);
+      if (parent.status !== "active" || parent.archivedAt || parent.parentThreadId) {
+        throw new Error("Only an active top-level chat can start a local child.");
+      }
+      const id = localChildThreadId(child);
+      const { events: [created] } = await this.eventStore.replay({
+        scope: { scopeType: "thread", scopeId: id }, afterCursor: null, limit: 1,
+      });
+      if (!created) return this.appendCreation(workspace, id, title, parentThreadId);
+      // Compare the original request even when the child has since been renamed.
+      if (created.type !== "thread.created" || created.sequence !== 1 || created.threadId !== id ||
+          created.workspaceId !== workspace.workspaceId || created.payload.thread.id !== id ||
+          created.payload.thread.userId !== parent.userId || created.payload.thread.parentThreadId !== parentThreadId ||
+          created.payload.thread.titleSource !== (title ? "user" : "none") ||
+          created.payload.thread.title !== (title ?? "New local thread")) {
+        throw new Error("Local child request conflicts with an existing chat.");
+      }
+      const saved = await this.readAuthorizedThread(id, workspace);
+      if (saved.status !== "active" || saved.archivedAt) throw new LocalThreadNotFoundError();
+      return saved;
+    });
+  }
+
+  private async appendCreation(
+    workspace: LocalWorkspaceGrant, id: ThreadId, title?: string, parentThreadId?: ThreadId,
+  ): Promise<Thread> {
     const now = new Date().toISOString();
     const thread = ThreadSchema.parse({
-      id: createThreadId(),
+      id,
+      ...(parentThreadId ? { parentThreadId } : {}),
       userId: LOCAL_USER_ID,
       workspaceId: workspace.workspaceId,
-      title: request.title ?? "New local thread",
-      titleSource: request.title ? "user" : "none",
+      title: title ?? "New local thread",
+      titleSource: title ? "user" : "none",
       titleVersion: 1,
       titleStatus: "ready",
       lastTerminalTurnId: null,

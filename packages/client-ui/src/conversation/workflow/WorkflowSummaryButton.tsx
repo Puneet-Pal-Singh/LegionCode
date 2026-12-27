@@ -7,7 +7,7 @@ import {
 
 interface WorkflowSummaryButtonProps {
   expanded: boolean;
-  phase: TurnWorkflowProjection["phase"];
+  projection: TurnWorkflowProjection;
   title: ReactNode;
   collapsible: boolean;
   onToggle: () => void;
@@ -15,7 +15,7 @@ interface WorkflowSummaryButtonProps {
 
 export function WorkflowSummaryButton({
   expanded,
-  phase,
+  projection,
   title,
   collapsible,
   onToggle,
@@ -23,7 +23,7 @@ export function WorkflowSummaryButton({
   const content = (
     <>
       <span className="truncate">{title}</span>
-      <span className="sr-only">{workflowPhaseLabel(phase)}</span>
+      <span className="sr-only">{workflowPhaseLabel(projection.phase, projection.items)}</span>
     </>
   );
 

@@ -1,12 +1,12 @@
 import { app, dialog, session, shell, type BrowserWindow, type Session } from "electron";
 import { createHash, randomBytes } from "node:crypto";
 import { listenForHostedAuth } from "./hosted-auth-loopback";
+import { SESSION_COOKIE } from "./account-profile";
 import { readHostedSession } from "./hosted-session";
 import { DESKTOP_HOSTED_TARGET } from "./hosted-target";
 
 const SIGN_IN_TIMEOUT = 5 * 60_000;
 const SESSION_CONFIRMATION_TIMEOUT = 20_000;
-const SESSION_COOKIE = "legioncode_session";
 
 export type HostedSignInIntent = "login" | "reauthorize" | "link";
 

@@ -1,6 +1,7 @@
 import { createContext, useContext, useState } from "react";
 import { ChevronRight, Hand, MessageCircle } from "lucide-react";
 import type { WorkflowItem, WorkflowRequest } from "@legioncode/sdk";
+import { ChatToolRow, CreatedChats } from "./ChatToolRow.js";
 import { cn } from "../../classnames.js";
 
 // A local parent may settle before its child's final replay page arrives.
@@ -29,6 +30,8 @@ export function WorkflowRequestRow({
   const Icon = approval ? Hand : MessageCircle;
   const request = item.request;
   const count = request?.questions.length;
+  if (request?.form?.chatExchange) return <ChatToolRow item={item} className={className} />;
+  if (request?.form?.cloudAssignments) return <CreatedChats request={request} className={className} />;
   const label = approval
     ? request && request.state !== "pending" ? REQUEST_STATE_LABELS[request.state] + " permission request" : "Requested permission"
     : count

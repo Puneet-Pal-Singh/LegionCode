@@ -14,8 +14,8 @@ export function AuthorizedRepositoryPicker(props: AuthorizedRepositoryPickerProp
   const { user } = useAuth();
   const accountId = user?.id ?? null;
   const readPort = useMemo<AuthorizedRepositoryReadPort>(() => ({
-    listRepositories: async ({ type, sort }) => ({
-      repositories: await GitHubService.listRepositories(type, sort),
+    listRepositories: async ({ type, sort, perPage, page }) => ({
+      repositories: await GitHubService.listRepositories(type, sort, perPage, page),
     }),
     listRepositoryBranches: async ({ owner, repo }) => ({
       branches: await GitHubService.listBranches(owner, repo, accountId),

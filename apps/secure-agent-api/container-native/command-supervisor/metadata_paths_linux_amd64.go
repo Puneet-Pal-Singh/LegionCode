@@ -20,13 +20,14 @@ import (
 // known representations and physical associations, never interprets a generic
 // gitfile path or manufactures authority from the Git CLI's pathname strings.
 type metadataPaths struct {
-	Version            int     `json:"version"`
-	WorkspaceRoot      string  `json:"workspaceRoot"`
-	GitEntry           string  `json:"gitEntry"`
-	GitDirectory       string  `json:"gitDirectory"`
-	CommonDirectory    string  `json:"commonDirectory"`
-	BacklinkPath       *string `json:"backlinkPath"`
-	BacklinkRecordPath *string `json:"backlinkRecordPath"`
+	SecondaryEntries   []string `json:"secondaryEntries,omitempty"`
+	Version            int      `json:"version"`
+	WorkspaceRoot      string   `json:"workspaceRoot"`
+	GitEntry           string   `json:"gitEntry"`
+	GitDirectory       string   `json:"gitDirectory"`
+	CommonDirectory    string   `json:"commonDirectory"`
+	BacklinkPath       *string  `json:"backlinkPath"`
+	BacklinkRecordPath *string  `json:"backlinkRecordPath"`
 }
 
 func resolveMetadataPaths(paths metadataPaths, root *os.File) (metadataProtection, error) {
@@ -39,6 +40,19 @@ func resolveMetadataPaths(paths metadataPaths, root *os.File) (metadataProtectio
 	}
 	if paths.BacklinkRecordPath != nil {
 		names = append(names, *paths.BacklinkRecordPath)
+	}
+	// Secondary repositories are complete clones restored by the authenticated
+	// setup owner. Pin their Git directories with the same read-only mounts.
+	if len(paths.SecondaryEntries) > 7 {
+		return metadataProtection{}, errors.New("secondary_metadata_limit")
+	}
+	for _, name := range paths.SecondaryEntries {
+		relative, err := filepath.Rel(paths.WorkspaceRoot, name)
+		parts := strings.Split(relative, "/")
+		if err != nil || len(parts) != 4 || parts[0] != "cloud-repos" || parts[3] != ".git" || filepath.Clean(name) != name {
+			return metadataProtection{}, errors.New("secondary_metadata_path_invalid")
+		}
+		names = append(names, name)
 	}
 	protection := metadataProtection{Paths: paths}
 	seen := map[string]bool{}
@@ -116,6 +130,12 @@ func verifyMetadataGraph(value metadataProtection, files []*os.File, root *os.Fi
 	held := map[string]*os.File{}
 	for index, entry := range value.Entries {
 		held[entry.Path] = files[index]
+	}
+	for _, name := range paths.SecondaryEntries {
+		var info syscall.Stat_t
+		if held[name] == nil || syscall.Fstat(int(held[name].Fd()), &info) != nil || info.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+			return errors.New("secondary_metadata_unavailable")
+		}
 	}
 	entry, directory, common := held[paths.GitEntry], held[paths.GitDirectory], held[paths.CommonDirectory]
 	if entry == nil || directory == nil || common == nil {

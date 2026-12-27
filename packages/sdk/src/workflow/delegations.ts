@@ -31,6 +31,7 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
   readonly retiredChildTurnIds?: readonly string[];
   readonly attemptEnded?: boolean;
   readonly parentEnded?: boolean;
+  readonly recentReplyIds?: readonly string[];
   readonly omittedReplies?: number;
   readonly activity?: readonly WorkerActivity[];
   readonly activityTruncated?: boolean;
@@ -98,7 +99,8 @@ export function observeDelegation(
         inspections: data.provider === "native" ? closeInspections(previous?.inspections) : undefined,
         id: JSON.stringify([childTurnId, reportedReply.id]) }
     : reportedReply && { ...reportedReply, createdAt: event.createdAt };
-  const appendReply = reply && !replies.some(item => item.id === reply.id);
+  const recent = previous?.recentReplyIds ?? replies.map(item => item.id);
+  const appendReply = reply && !recent.includes(reply.id);
   const history = childTurnStarted ? [] : previous?.inspections ?? [];
   const inspections = !inspection ? history : history.some(item => item.id === inspection.id)
     ? history.map(item => item.id === inspection.id && item.state === "running" ? inspection : item)
@@ -144,6 +146,7 @@ export function observeDelegation(
     reportedModel: data.reportedModel ?? previous?.reportedModel ?? null,
     reportedAgentPath: data.reportedAgentPath ?? previous?.reportedAgentPath,
     reportedReasoningEffort: data.reportedReasoningEffort ?? previous?.reportedReasoningEffort,
+    recentReplyIds: appendReply ? [...recent, reply.id].slice(-256) : recent,
     omittedReplies: (previous?.omittedReplies ?? 0) + (appendReply && replies.length === replyLimit ? 1 : 0),
     replies: appendReply ? [...replies, reply].slice(-replyLimit) : replies,
   };

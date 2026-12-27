@@ -1,33 +1,85 @@
 import { AppServerOperationError } from "@legioncode/app-server/server";
-import { decryptToken, GitHubAPIClient } from "@legioncode/github-bridge";
+import { decryptToken, GitHubAPIClient, GitHubAPIError } from "@legioncode/github-bridge";
 import { CloudFilesystemSnapshotSchema, type CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { filesystemOperation } from "../secure-execution/SecureExecutionSessionClient";
 import type { Env } from "../../types/ai";
 import { getUserSessionByUserId } from "../AuthService";
 
-export async function authorizeSnapshotRepositories(env: Env, owner: string, repos: CloudEnvironmentDefinition["repositories"]) {
-  const session = await getUserSessionByUserId(env, owner);
-  if (!session?.encryptedToken) throw new AppServerOperationError(401, "unauthorized", "Reconnect GitHub.");
-  const token = await decryptToken(session.encryptedToken, env.GITHUB_TOKEN_ENCRYPTION_KEY);
-  const client = new GitHubAPIClient(token);
-  const verified = await Promise.all(repos.map(async repo => {
+function reconnect() {
+  return new AppServerOperationError(403, "forbidden", "Reconnect GitHub in Settings → Git → Manage GitHub access.",
+    "GITHUB_AUTHENTICATION_REQUIRED", false);
+}
+
+// Only wrap read operations. An account may have reconnected GitHub while a
+// worker was running. Never reuse its old client or replay a mutating operation.
+export async function withCloudGitHubAccess<T>(env: Env, owner: string,
+  operation: (client: GitHubAPIClient, token: string) => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const session = await getUserSessionByUserId(env, owner);
+      if (session?.userId !== owner || !session.encryptedToken) throw reconnect();
+      const token = await decryptToken(session.encryptedToken, env.GITHUB_TOKEN_ENCRYPTION_KEY)
+        .catch(() => { throw reconnect(); });
+      return await operation(new GitHubAPIClient(token), token);
+    } catch (error) {
+      const canRefresh = error instanceof GitHubAPIError && !error.rateLimited && [401, 403, 404].includes(error.status)
+        || error instanceof AppServerOperationError && error.operationCode === "GITHUB_AUTHENTICATION_REQUIRED";
+      if (attempt || !canRefresh) throw error;
+    }
+  }
+}
+
+type Repositories = CloudEnvironmentDefinition["repositories"];
+type Target = Repositories[number];
+
+class RepositoryError extends GitHubAPIError {
+  constructor(readonly target: Target, error: GitHubAPIError) {
+    super(error.status, "GitHub repository validation failed", error.rateLimited);
+  }
+}
+
+async function inspectRepository(client: GitHubAPIClient, repo: Target, ref?: string) {
+  try {
     const found = await client.getRepository(repo.owner, repo.name);
     if (String(found.id) !== repo.id || found.owner.login !== repo.owner || found.name !== repo.name)
-      throw new AppServerOperationError(409, "conflict", "Repository identity changed. Select it again.");
-    return found;
-  }));
-  return { client, token, verified };
+      throw new AppServerOperationError(409, "conflict", `Repository identity changed for ${repo.owner}/${repo.name}. Select it again.`);
+    if (ref === undefined) return { found };
+    const sha = await client.getBranchSha(repo.owner, repo.name, ref || found.default_branch);
+    const commit = await client.getCommit(repo.owner, repo.name, sha);
+    if (commit.sha !== sha || !/^[0-9a-f]{40}$/.test(sha) || !/^[0-9a-f]{40}$/.test(commit.tree.sha))
+      throw new AppServerOperationError(409, "conflict", "GitHub commit changed during setup.");
+    return { found, checkout: { id: repo.id, owner: repo.owner, name: repo.name, commit: sha, tree: commit.tree.sha } };
+  } catch (error) {
+    if (error instanceof GitHubAPIError) throw new RepositoryError(repo, error);
+    throw error;
+  }
+}
+
+export async function authorizeSnapshotRepositories(env: Env, owner: string, repos: Repositories, branch?: string) {
+  try {
+    return await withCloudGitHubAccess(env, owner, async (client, token) => {
+      const results = await Promise.all(repos.map((repo, index) =>
+        inspectRepository(client, repo, index === 0 || branch === undefined ? branch : "")));
+      return { client, token, verified: results.map(result => result.found),
+        repositories: results.flatMap(result => result.checkout ? [result.checkout] : []) };
+    });
+  } catch (error) {
+    if (error instanceof RepositoryError) {
+      const name = `${error.target.owner}/${error.target.name}`;
+      if (error.rateLimited || error.status === 429)
+        throw new AppServerOperationError(429, "server_unavailable", `GitHub rate limit reached for ${name}. Retry later.`, "GITHUB_RATE_LIMITED", true);
+      if ([401, 403, 404].includes(error.status))
+        throw new AppServerOperationError(403, "forbidden",
+          `Cannot read ${name}. Confirm the branch and grant repository access in Settings → Git → Manage GitHub access.`,
+          "GITHUB_ACCESS_DENIED", false);
+      throw new AppServerOperationError(503, "server_unavailable", `Could not verify ${name} with GitHub. Retry later.`, "GITHUB_UNAVAILABLE", true);
+    }
+    throw error;
+  }
 }
 
 export async function buildEnvironment(env: Env, owner: string, draft: CloudEnvironmentDefinition, branch: string) {
-  const { client, token, verified } = await authorizeSnapshotRepositories(env, owner, draft.repositories);
-  const repositories = await Promise.all(draft.repositories.map(async (repo, index) => {
-    const ref = index === 0 ? branch : verified[index]!.default_branch;
-    const sha = await client.getBranchSha(repo.owner, repo.name, ref);
-    const commit = await client.getCommit(repo.owner, repo.name, sha);
-    if (commit.sha !== sha) throw new AppServerOperationError(409, "conflict", "GitHub commit changed during setup.");
-    return { ...repo, commit: sha, tree: commit.tree.sha };
-  }));
+  const { token, repositories } = await authorizeSnapshotRepositories(env, owner, draft.repositories, branch);
   const result = await filesystemOperation(env, {
     action: "build", owner, gitToken: token, installScript: draft.installScript, repositories, variables: draft.access?.variables,
   });

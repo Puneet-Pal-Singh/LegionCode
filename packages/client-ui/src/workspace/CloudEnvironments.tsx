@@ -206,7 +206,8 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
         }
       }
       const server = reason instanceof AppServerClientError ? reason.serverError : undefined;
-      setError(server?.code === "conflict" ? server.message :
+      setError(server && (server.code === "conflict" || server.code === "forbidden" ||
+          ("operationCode" in server && server.operationCode?.startsWith("GITHUB_"))) ? server.message :
         reason instanceof AppServerClientError && reason.code === "transport" && change.action === "save" && change.draft.access
           ? "Couldn’t confirm access settings. Check your connection and Desktop version, then reload to verify before retrying."
           : "Couldn’t confirm the change. Check repository access and reload to review the saved version.");
@@ -246,13 +247,14 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
       <input className={field + " max-w-44"} type="search" value={query} placeholder="Search" aria-label="Search environments" onChange={e => setQuery(e.target.value)} />
       <button type="button" className={primary + " flex items-center gap-1"} disabled={!current || saving} onClick={create}><Plus size={16} />Create environment</button>
     </div>
+    <p className="text-xs text-zinc-400">Cloud checks repository access and the selected branch when you start a chat.</p>
     <div className={inSettings ? "lc-preference-rows divide-y divide-white/10" : "divide-y divide-white/10"}>
       <div className="flex justify-between pb-2 pr-10 text-xs text-zinc-400"><span>Environment</span><span>Sharing</span></div>
       {filtered?.map(item => {
         const repos = item.draft.repositories;
         const summary = item.prepared ? "Ready to publish" : !item.published ? "Draft" : !item.snapshot ? "Rebuild required"
           : JSON.stringify(item.draft) !== JSON.stringify(item.published) ? "Unpublished edits"
-          : selected === item.id ? "Selected" : "Ready";
+          : selected === item.id ? "Published · Selected for new chats" : "Published";
         return <button type="button" key={item.id} className="flex w-full items-center gap-4 py-3 text-left hover:bg-white/5"
           aria-label={"Edit " + item.draft.name} onClick={() => openEditor(item.draft, item.id)}>
           <span className="min-w-0 flex-1">

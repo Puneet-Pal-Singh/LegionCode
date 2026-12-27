@@ -290,8 +290,8 @@ export function createProtectedProviderGateway(
 }
 
 function generationParams(request: LLMTextRequest) {
-  const { messages, system, tools, model, temperature, maxOutputTokens, reasoningEffort, signal } = request;
-  return { messages, system, tools, model, temperature, maxOutputTokens, reasoningEffort, signal };
+  const { messages, system, tools, model, temperature, maxOutputTokens, reasoningEffort, requestReasoningSummary, signal } = request;
+  return { messages, system, tools, model, temperature, maxOutputTokens, reasoningEffort, requestReasoningSummary, signal };
 }
 
 function readChildResultContext(messages: LLMTextRequest["messages"]): ReadonlySet<string> {

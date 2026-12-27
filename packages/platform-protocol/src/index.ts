@@ -150,6 +150,8 @@ export {
   ReplayLifecycleEventsRequestSchema,
   ReplayLifecycleEventsResponseSchema,
   NativeExecutionRecoveryProjectionSchema,
+  RuntimeDiagnosticSchema,
+  type RuntimeDiagnostic,
   SubmitLifecycleApprovalRequestSchema,
   type FollowLifecycleRequest,
   type GetTurnDiffRequest,
@@ -647,6 +649,8 @@ export {
   HostedSessionWorkspaceContextSchema,
   HostedSessionPullRequestSchema,
   HostedSessionPullRequestsResponseSchema,
+  cloudReportSender, createCloudWorkerRunId, isCloudExploreRun,
+  CloudDispatchSchema,
   HostedSessionCreateRequestSchema,
   HostedSessionRenameRequestSchema,
   HostedSessionReadReceiptRequestSchema,
@@ -726,6 +730,7 @@ export {
 } from "./approval-presentation.js";
 
 export {
+  childChatRequest, chatLaunchForm, chatLaunchIssues,
   UserInputQuestionSchema,
   UserInputRequestSchema,
   UserInputResponseSchema,
