@@ -238,6 +238,7 @@ export class PersistenceService {
     productMode?: import("@repo/platform-protocol").ProductMode;
     expectedCredentialId?: string;
     handoffContext?: "approved_only";
+    reviewAfterBuild?: true;
     providerId?: string | null;
     modelId?: string | null;
     branch?: string | null;
@@ -269,7 +270,7 @@ export class PersistenceService {
       : undefined;
     const handoff = input.handoffContext
       ? `:handoff:${input.handoffContext}:${input.expectedCredentialId}`
-      : "";
+      : input.reviewAfterBuild ? `:reviewAfterBuild:${input.expectedCredentialId}` : "";
     const requestFingerprint = await this.generateIdempotencyKey(
       input.sessionId,
       input.identity.turnId,

@@ -35,6 +35,8 @@ export const ChatRequestBodySchema = z.object({
   expectedCredentialId: z.string().uuid().optional(),
   /** Start Native model history at this approved prompt. Requires expectedCredentialId. */
   handoffContext: z.literal("approved_only").optional(),
+  /** The composer already reserved reviews for this Native build. Grants no permissions. */
+  reviewAfterBuild: z.literal(true).optional(),
   harnessId: z.enum(["cloudflare-sandbox", "local-sandbox"]).optional(),
   orchestratorBackend: z
     .enum(["execution-engine-v1", "cloudflare_agents"])

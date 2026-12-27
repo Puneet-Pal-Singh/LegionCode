@@ -386,7 +386,7 @@ function matchesReview(body: unknown, attempt: SubmissionAttempt, scope: Convers
 }
 
 const reviewCaptures = new Map<string, {
-  prepare?(attempt: SubmissionAttempt, body: unknown): Promise<void>;
+  prepare?(attempt: SubmissionAttempt, body: unknown): Promise<boolean>;
   observe(attempt: SubmissionAttempt, scope: ConversationScope): void;
   cancel(attempt: SubmissionAttempt): void;
 }>();
@@ -399,7 +399,7 @@ export async function captureReviewedSubmission(
   sessionId: string,
   prompt: string,
   submit: () => Promise<boolean | void>,
-  persist?: (scope: ConversationScope) => Promise<void>,
+  persist?: (scope: ConversationScope) => Promise<boolean | void>,
   onCancelled?: () => Promise<void>,
 ): Promise<ConversationScope | null> {
   if (reviewCaptures.has(sessionId) || submitting.has(sessionId)) return null;
@@ -413,7 +413,7 @@ export async function captureReviewedSubmission(
           (attempt.wireBody && !matchesReview(JSON.parse(attempt.wireBody)?.params, attempt, scope, prompt)))
         throw new Error("The reviewed chat request changed.");
       prepared = attempt;
-      await persist(scope);
+      return (await persist(scope)) !== false && !cancelled;
     }),
     cancel(attempt) {
       if (prepared === attempt) cancelled = true;

@@ -53,17 +53,24 @@ export async function dispatchHostedConversationSubmission(
   const controller = new AbortController();
   attempt.transportAbortController = controller;
   try {
+    if (input.request.reviewAfterBuild && !attempt.wireBody)
+      throw new Error("Only a confirmed review can schedule a new reviewed build.");
     const preparation = prepareReviewedSubmission(attempt, input.request);
+    const scheduled = preparation && await preparation;
     if (preparation) {
-      await preparation;
       controller.signal.throwIfAborted();
       if (!attempt.active || attempt.stopRequested) throw new Error("Reviewed submission cancelled.");
     }
-    return await input.client.submitHostedChat(input.request, {
+    // Only a newly journaled review can reserve review scheduling. A retry
+    // reuses the original envelope, even if the composer was reloaded.
+    const request = scheduled && !attempt.wireBody && input.request.mode === "build" &&
+      input.request.expectedCredentialId && !input.request.handoffContext && !input.request.harnessSelection?.selection
+      ? { ...input.request, reviewAfterBuild: true as const } : input.request;
+    return await input.client.submitHostedChat(request, {
       signal: controller.signal,
       beforeSendHostedChatEnvelope: (serializedEnvelope) => {
         // Never retain a stripped or mismatched approval as the next retry.
-        assertReservedSubmissionEnvelope(attempt, attempt.wireBody ?? serializedEnvelope, input.request);
+        assertReservedSubmissionEnvelope(attempt, attempt.wireBody ?? serializedEnvelope, request);
         const frozenEnvelope = freezeSubmissionWireBody(attempt, serializedEnvelope);
         attempt.dispatched = true;
         return frozenEnvelope;
@@ -109,6 +116,7 @@ function assertReservedSubmissionEnvelope(
   if (
     !scope ||
     body.handoffContext !== request.handoffContext ||
+    body.reviewAfterBuild !== request.reviewAfterBuild ||
     body.expectedCredentialId !== request.expectedCredentialId ||
     (request.handoffContext && !request.expectedCredentialId) ||
     (request.expectedCredentialId && (request.harnessSelection?.selection || (body.harnessSelection as ChatRequestBody["harnessSelection"])?.selection ||
