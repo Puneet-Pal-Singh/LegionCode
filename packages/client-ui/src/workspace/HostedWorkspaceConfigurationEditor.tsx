@@ -40,21 +40,21 @@ export function HostedWorkspaceConfigurationForm({ editor, onClose }: {
       <section className="flex min-h-0 flex-col overflow-y-auto px-5 py-6 sm:px-7">
         <div className="shrink-0 pr-10">
           <h1 id={titleId} className="text-2xl font-medium tracking-tight sm:text-[28px] sm:leading-[34px]">Project settings</h1>
-          <p className="mt-2 text-sm text-[#969daa]">Name and starting branch for future tasks.</p>
+          <p className="mt-2 text-sm lc-dialog-muted">Name and starting branch for future tasks.</p>
         </div>
         {editor.status === "loading" ? (
-          <p role="status" className="flex min-h-32 items-center gap-2 text-sm text-[#969daa]">
+          <p role="status" className="flex min-h-32 items-center gap-2 text-sm lc-dialog-muted">
             Loading project settings…
           </p>
         ) : null}
         {visible ? (
           <form className="mt-7 min-w-0 space-y-5" onSubmit={(event) => { event.preventDefault(); void editor.save(); }}>
-            <p className="truncate text-sm text-[#969daa]">{editor.configuration?.repository.fullName}</p>
+            <p className="truncate text-sm lc-dialog-muted">{editor.configuration?.repository.fullName}</p>
             <div>
-              <label htmlFor={nameId} className="mb-1.5 block font-mono text-[10px] uppercase tracking-[0.12em] text-[#969daa]">Project name</label>
+              <label htmlFor={nameId} className="mb-1.5 block text-sm lc-dialog-muted">Project name</label>
               <input id={nameId} value={editor.name} onChange={(event) => editor.changeName(event.target.value)}
                 required maxLength={200} disabled={locked}
-                className="h-10 w-full rounded-md border border-[#343943] bg-[#111318] px-3 text-sm text-white focus:border-[#65b8ff] focus:outline-none disabled:opacity-40" />
+                className="lc-dialog-control h-10 w-full px-3 text-sm disabled:opacity-40" />
             </div>
             <WorkspaceBranchField state={editor.branchState} value={editor.branch} branches={editor.branches}
               defaultBranch={editor.configuration?.repository.defaultBranch ?? ""} disabled={locked}
@@ -62,14 +62,14 @@ export function HostedWorkspaceConfigurationForm({ editor, onClose }: {
             {defaultBranch && editor.branchState === "ready" &&
               editor.branch !== defaultBranch &&
               editor.branches.some(branch => branch.name === defaultBranch) &&
-              <button type="button" className="text-sm text-zinc-300 hover:underline" disabled={locked}
+              <button type="button" className="lc-dialog-muted text-sm hover:underline" disabled={locked}
                 onClick={() => editor.changeBranch(defaultBranch)}>
                 Use repository default ({defaultBranch})
               </button>}
-            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-800 pt-4">
-              <button type="button" onClick={close} disabled={editor.status === "saving"} className="rounded-md px-3 py-2 text-sm text-zinc-300 hover:bg-zinc-800">{editor.notice ? "Done" : "Cancel"}</button>
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--lc-color-border-subtle)] pt-4">
+              <button type="button" onClick={close} disabled={editor.status === "saving"} className="lc-dialog-button px-3 py-2 text-sm">{editor.notice ? "Done" : "Cancel"}</button>
               <button type="submit" disabled={!editor.canSave}
-                className="flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[#f2f4f7] px-5 text-sm font-semibold text-[#090a0c] hover:bg-white disabled:cursor-not-allowed disabled:opacity-40">
+                className="lc-dialog-primary flex min-h-11 items-center justify-center gap-2 px-5 text-sm font-semibold disabled:cursor-not-allowed">
                 {editor.status === "saving" ? "Saving…" : "Save changes"}
               </button>
             </div>
@@ -77,13 +77,13 @@ export function HostedWorkspaceConfigurationForm({ editor, onClose }: {
         ) : null}
         {editor.error ? (
           <div className="mt-4 space-y-2">
-            <p role="alert" className="text-xs text-[#f06a6a]">{editor.error.message}</p>
+            <p role="alert" className="text-xs text-red-300">{editor.error.message}</p>
             {editor.error.recovery === "reload" ? (
-              <button type="button" onClick={() => void editor.reload()} className="min-h-10 text-sm text-[#65b8ff] hover:text-white">Reload saved settings</button>
+              <button type="button" onClick={() => void editor.reload()} className="lc-dialog-button min-h-10 px-3 text-sm">Reload saved settings</button>
             ) : null}
           </div>
         ) : null}
-        {editor.notice ? <p role="status" className="mt-4 text-xs text-[#969daa]">{editor.notice}</p> : null}
+        {editor.notice ? <p role="status" className="mt-4 text-xs lc-dialog-muted">{editor.notice}</p> : null}
       </section>
     </WorkspaceDialogFrame>
   );

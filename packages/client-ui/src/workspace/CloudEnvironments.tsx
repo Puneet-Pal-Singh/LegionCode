@@ -7,7 +7,7 @@ import { AppServerClientError, type AppServerClient, type HostedWorkspaceConfigu
 import type { CloudEnvironmentChange, CloudEnvironmentDefinition } from "@repo/platform-protocol";
 import { CloudSetupActions, SetupProgress } from "./CloudSetupActions.js";
 import { nextEnvironmentName, resolveSetupTarget, setupHeading, setupRequest, setupSuggestion, type SetupMessage, type SetupChat } from "./cloudEnvironmentSetup.js";
-import { CloudEnvironmentEditor, field, primary, repoName, secondary } from "./CloudEnvironmentEditor.js";
+import { CloudEnvironmentEditor, field, primary as inlinePrimary, repoName, secondary as inlineSecondary } from "./CloudEnvironmentEditor.js";
 
 export type EnvironmentProject = {
   client: Pick<AppServerClient, "readHostedWorkspaceConfiguration" | "updateHostedWorkspaceConfiguration"> &
@@ -240,11 +240,13 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
     {!catalog && !error && <p role="status" className="p-3 text-zinc-400">Loading environments…</p>}
   </>;
   const inSettings = !tab && !menu && !composer;
+  const primary = modal ? "lc-dialog-primary px-4 py-2 text-sm font-medium" : inlinePrimary;
+  const secondary = modal ? "lc-dialog-button px-3 py-2 text-sm disabled:opacity-40" : inlineSecondary;
   const list = <section className={inSettings ? "space-y-3 lc-settings-environments" : "space-y-4 text-sm text-zinc-100"}>
     <div className="flex flex-wrap items-center gap-2">
       <h3 className="mr-auto font-medium">Environments</h3>
-      <input className={field + " max-w-44"} type="search" value={query} placeholder="Search" aria-label="Search environments" onChange={e => setQuery(e.target.value)} />
-      <button type="button" className={primary + " flex items-center gap-1"} disabled={!current || saving} onClick={create}><Plus size={16} />Create environment</button>
+      <input className={(menu ? "lc-dialog-control w-full px-3 py-2 text-sm" : field) + " max-w-44"} type="search" value={query} placeholder="Search" aria-label="Search environments" onChange={e => setQuery(e.target.value)} />
+      <button type="button" className={(menu ? primary : inlinePrimary) + " flex items-center gap-1"} disabled={!current || saving} onClick={create}><Plus size={16} />Create environment</button>
     </div>
     <div className={inSettings ? "lc-preference-rows divide-y divide-white/10" : "divide-y divide-white/10"}>
       <div className="flex justify-between pb-2 pr-10 text-xs text-zinc-400"><span>Environment</span><span>Sharing</span></div>
@@ -294,7 +296,7 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
           {picking && !entry && !project.openSetup && <p role="alert">Open a connected Cloud project to start setup.</p>}
           <CloudEnvironmentEditor embedded={Boolean(tab)} draft={editor.draft} current={current} picking={picking} listRepositories={client.listRepositories}
             writes={editor.writes} change={(draft, writes = editor.writes) => { setEditor({ ...editor, draft, writes }); setNotice(""); }} />
-          {!picking && snapshot && <div className="rounded-xl bg-white/5 p-3 text-xs text-zinc-300">
+          {!picking && snapshot && <div className={tab ? "rounded-xl bg-white/5 p-3 text-xs text-zinc-300" : "lc-dialog-inset lc-dialog-muted p-3 text-xs"}>
             {entry?.prepared ? "Verified draft" : "Published snapshot"} · {snapshot.size.toLocaleString()} bytes · SHA-256 {snapshot.sha256.slice(0, 12)}
             {snapshot.repositories.map(repo => <p key={repo.id}>{repoName(repo)} · {repo.commit.slice(0, 9)}</p>)}
           </div>}
@@ -302,12 +304,14 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
           {tab && !picking && lifecycle}
         </fieldset>
         </div>
-        <div className={sidebar || tab ? "max-h-[40%] shrink-0 overflow-y-auto border-t border-white/10 p-3" : "mt-5"}>
+        <div className={sidebar || tab
+          ? "max-h-[40%] shrink-0 overflow-y-auto border-t p-3 " + (tab ? "border-white/10" : "border-[var(--lc-color-border-subtle)]")
+          : "mt-5"}>
         {(sidebar || tab) && status}
         <div className="flex flex-wrap items-center justify-end gap-2">
           {saving && <SetupProgress key={operation} operation={operation} />}
           {picking ? <>
-            <span className="mr-auto text-zinc-400">{editor.draft.repositories.length || "None"} selected</span>
+            <span className={tab ? "mr-auto text-zinc-400" : "mr-auto lc-dialog-muted"}>{editor.draft.repositories.length || "None"} selected</span>
             <button type="button" className={secondary} disabled={saving} onClick={dismiss}>Cancel</button>
             <button type="button" className={secondary} disabled={saving || !editor.draft.repositories.length} onClick={() => {
               const name = nextEnvironmentName(editor.draft.repositories[0]!.name, catalog);
@@ -375,14 +379,14 @@ function Catalog({ project, composer, menu, tab, choicesOnly, onChanged, onLabel
       : <div>{!modal && status}{list}</div>}
     {modal && createPortal(<dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
       aria-label="Cloud environments" className={sidebar
-        ? "fixed inset-y-0 left-auto right-0 m-0 flex h-full max-h-full max-w-full flex-col border-l border-white/10 bg-zinc-950 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/25"
-        : "fixed inset-0 m-auto max-h-[90dvh] w-[min(36rem,94vw)] overflow-auto rounded-3xl border border-white/10 bg-zinc-900 p-6 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/60"}
+        ? "lc-dialog-surface fixed inset-y-0 left-auto right-0 m-0 flex h-full max-h-full max-w-full flex-col rounded-none! border-y-0! border-r-0! text-sm"
+        : "lc-dialog-surface fixed inset-0 m-auto max-h-[90dvh] w-[min(36rem,94vw)] overflow-auto p-6 text-sm"}
       style={sidebar ? { width: expanded ? "100%" : "min(38rem,100%)" } : undefined}>
-      <div className={sidebar ? "flex items-center gap-2 border-b border-white/10 px-5 py-3" : "mb-3 flex items-center justify-between"}>
+      <div className={sidebar ? "flex items-center gap-2 border-b border-[var(--lc-color-border-subtle)] px-5 py-3" : "mb-3 flex items-center justify-between"}>
         <h2 className="mr-auto text-lg font-medium">{sidebar ? "Cloud environment" : picking && editor ? "" : "Cloud environments"}</h2>
-        {sidebar && <button type="button" className="rounded-lg p-1.5 hover:bg-white/10" aria-label={expanded ? "Collapse environment" : "Expand environment"}
+        {sidebar && <button type="button" className="lc-dialog-icon p-1.5" aria-label={expanded ? "Collapse environment" : "Expand environment"}
           onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>}
-        <button type="button" className="rounded-lg p-1.5 hover:bg-white/10" disabled={saving} aria-label="Close environments" onClick={dismiss}><X size={18} /></button>
+        <button type="button" className="lc-dialog-icon p-1.5" disabled={saving} aria-label="Close environments" onClick={dismiss}><X size={18} /></button>
       </div>
       {contents}
     </dialog>, document.body)}
