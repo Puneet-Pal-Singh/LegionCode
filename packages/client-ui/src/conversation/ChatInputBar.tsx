@@ -264,7 +264,17 @@ function ChatInputBarView({
   const canSwitchMode = Boolean(onModeChange) && !isComposerActiveRun && !inputReadOnly &&
     !isHidden && viewActive && (!availableModes || availableModes.includes(nextMode));
   useSummaryComposer(viewActive && !isHidden && (!isComposerActiveRun || onFollowUpSubmit) ? {
-    addSource: attachmentsAvailable ? () => imageInputRef.current?.click() : undefined,
+    addOutput: !inputReadOnly && !setupRequest ? () => {
+      const next = (input ? input + "\n\n" : "") + "Create an output file for ";
+      onChange(next);
+      const field = textareaRef.current;
+      requestAnimationFrame(() => {
+        if (!field?.isConnected || field.value !== next) return;
+        field.focus();
+        field.setSelectionRange(next.length, next.length);
+      });
+    } : undefined,
+    addSource: !inputReadOnly && attachmentsAvailable ? () => imageInputRef.current?.click() : undefined,
   } : null);
   const composerSnapshot = useComposerSnapshot(sessionId, input, viewActive && !isHidden && !isComposerActiveRun, onChange);
   const canSuggest = isFocused && viewActive && !isHidden && !composing && !hasSelection;

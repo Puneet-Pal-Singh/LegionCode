@@ -8,8 +8,7 @@ import {
   ChatErrorNotice,
   SubagentWorkspace,
   WorkspaceFrame,
-  layoutViewport,
-  getInitialRightSidebarWidth as getInitialSharedRightSidebarWidth,
+  useRightSidebarWidth,
   type AppServerEnvironmentSnapshot, createSetupLaunch, type SetupChat,
 } from "@legioncode/client-ui";
 import { SessionSubmissionContext } from "./hooks/chat/SessionSubmissionContext";
@@ -90,10 +89,6 @@ const HOSTED_ENVIRONMENT: AppServerEnvironmentSnapshot = {
   unavailableCapabilities: [],
   reason: "Checking hosted App Server",
 };
-
-function getInitialRightSidebarWidth(): number {
-  return getInitialSharedRightSidebarWidth(layoutViewport().width);
-}
 
 /**
  * Main App Component
@@ -468,9 +463,7 @@ function AppContent() {
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState(() => {
     return localStorage.getItem("legioncode_right_sidebar_open") === "true";
   });
-  const [rightSidebarWidth, setRightSidebarWidth] = useState(
-    getInitialRightSidebarWidth,
-  );
+  const [rightSidebarWidth, setRightSidebarWidth] = useRightSidebarWidth();
   const [initialPromptSubmissions, setInitialPromptSubmissions] = useState<
     Record<string, InitialPromptSubmission>
   >({});
@@ -831,9 +824,7 @@ function AppContent() {
         onOpenChanges: activeSession.lastTerminalTurnId || activeSummaryContext?.hasConversationActivity
           ? () => handleOpenReviewSidebar() : undefined,
         onOpenSources:
-          isSessionPersistenceReady(activeSession.persistenceStatus) &&
-          (activeSavedSources.images.length > 0 ||
-            activeSavedSources.status !== "ready")
+          isSessionPersistenceReady(activeSession.persistenceStatus)
             ? () =>
                 setSummaryActionRequest({
                   sessionId: activeSession.id,

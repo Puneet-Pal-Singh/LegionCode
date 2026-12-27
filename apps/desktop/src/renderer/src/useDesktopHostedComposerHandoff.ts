@@ -28,8 +28,6 @@ interface Options {
   readonly createSession: (input: HostedSessionCreationInput) => Promise<HostedSession>;
   readonly retrySessionCreation: () => Promise<HostedSession>;
   readonly onAccepted: (capture: HostedComposerCapture) => void;
-  readonly canStartCompanion: (session: HostedSession, draft: HostedNativeDraft) => boolean;
-  readonly onCompanionSkipped: (prompt: string) => void;
   readonly onSessionReady?: (session: HostedSession) => void;
 }
 type Outcome = Awaited<ReturnType<DesktopHostedConversationController["submit"]>>;
@@ -43,7 +41,6 @@ interface Capture {
   readonly retryCreator: Options["retrySessionCreation"];
   readonly creationInput: Readonly<HostedSessionCreationInput>;
   readonly navigation: number;
-  companion?: Capture;
   placeInSection?: (id: string) => void;
   session: HostedSession | null;
   runId: string | null;
@@ -132,29 +129,11 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     try { latest.current.onAccepted(view(capture)); }
     catch { /* A draft-view failure cannot turn confirmed admission into a retry. */ }
   };
-  const skipCompanion = (capture: Capture) => {
-    const next = capture.companion;
-    capture.companion = undefined;
-    if (next) latest.current.onCompanionSkipped(next.draft.prompt);
-  };
   const releaseAccepted = (capture: Capture) => {
     if (!isCurrent() || !capture.accepted || capture.original || capture.creation) return;
     if (capture.session && owner.sessions.get(capture.session.id) === capture) owner.sessions.delete(capture.session.id);
     if (owner.welcome !== capture) return;
     owner.welcome = null;
-    const next = capture.companion;
-    if (!next) return;
-    // Serialize admission, not execution. Only a confirmed first turn can
-    // release the second request, once and in the original account and view.
-    capture.companion = undefined;
-    if (!capture.session || capture.navigation !== owner.navigation ||
-        !latest.current.canStartCompanion(capture.session, next.draft)) {
-      latest.current.onCompanionSkipped(next.draft.prompt);
-      return;
-    }
-    owner.welcome = next;
-    void create(next);
-    publish();
   };
   const sameTask = (capture: Capture, session: HostedSession) => Boolean(capture.session &&
     capture.session.id === session.id && capture.session.userId === session.userId &&
@@ -185,7 +164,6 @@ export function useDesktopHostedComposerHandoff(options: Options) {
     capture.original = original;
     const operation = original.then((outcome) => {
       if (!isCurrent()) return false;
-      if (outcome.status === "cancelled") skipCompanion(capture);
       if (outcome.scope && scopeMatches(capture, outcome.scope)) capture.expectedScope = outcome.scope;
       if (outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission === "accepted")) {
         accept(capture);
@@ -266,11 +244,11 @@ export function useDesktopHostedComposerHandoff(options: Options) {
         (!capture.session?.threadId || capture.session.threadId === saved.threadId));
     },
     submitWelcome: (draft: HostedNativeDraft, selection: BYOKResolution, project: HostedWorkspaceSelection | null,
-      companion?: string, placeInSection?: (id: string) => void, destination?: HostedSessionCreationInput["destination"]): Promise<boolean> => {
+      placeInSection?: (id: string) => void, destination?: HostedSessionCreationInput["destination"]): Promise<boolean> => {
       requireCurrent();
       const workspaceId = project?.workspaceId ?? null;
       if (project && project.repoId !== project.repository.id) return Promise.reject(new Error("Confirm the selected repository before sending."));
-      if (!project && (companion || destination)) return Promise.reject(new Error("Choose a project to run repository work."));
+      if (!project && destination) return Promise.reject(new Error("Choose a project to run repository work."));
       const outgoing = { ...draft, firstTurnRepository: project ? {
         workspaceId: project.workspaceId, repositoryId: project.repoId,
         providerRepoId: project.repository.providerRepoId, branch: project.selectedBranch,
@@ -284,10 +262,6 @@ export function useDesktopHostedComposerHandoff(options: Options) {
       }
       const capture = makeCapture(outgoing, selection, workspaceId, project, destination);
       capture.placeInSection = placeInSection;
-      if (companion) {
-        const second = { ...outgoing, id: crypto.randomUUID(), prompt: companion, imageAttachments: [] };
-        capture.companion = makeCapture(second, selection, workspaceId, project, destination);
-      }
       owner.welcome = capture;
       publish();
       return create(capture);
@@ -335,7 +309,6 @@ export function useDesktopHostedComposerHandoff(options: Options) {
       capture.automatic = false;
       capture.phase = "cancelled";
       capture.error = "Stopped before sending. Your draft has been kept.";
-      skipCompanion(capture);
       publish();
     },
     retryUnchanged: (controller: DesktopHostedConversationController, session: HostedSession): Promise<boolean> => {

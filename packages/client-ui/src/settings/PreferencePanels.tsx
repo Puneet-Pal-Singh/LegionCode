@@ -120,12 +120,13 @@ export function Shortcuts({ openChat, skills }: { openChat: () => void; skills: 
   </PreferenceGroupView>;
 }
 
-export function SettingsGeneralPanel({ composerSettings, scopeDescription }: {
+export function SettingsGeneralPanel({ composerSettings, scopeDescription, desktop }: {
+  desktop?: boolean;
   composerSettings?: ReactNode;
   scopeDescription?: string;
 }) {
   return <>
-    <Preferences section="general" />
+    <Preferences section="general" desktop={desktop} />
     {scopeDescription && <p className="lc-settings-note">{scopeDescription}</p>}
     {composerSettings}
   </>;

@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { CloudEnvironments, type EnvironmentGuard } from "../workspace/CloudEnvironments.js";
+import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
@@ -77,10 +78,19 @@ function OpenSettings({
   const [selected, setSelected] = useState<string>();
   const [modelSource, setModelSource] = useState<string>();
 
+  const cloudGuard: EnvironmentGuard = useRef(null);
+  function leaveCloud(proceed: () => void) {
+    if (cloudGuard.current) cloudGuard.current(proceed);
+    else proceed();
+  }
   function handleSectionSelect(next: SettingsSection, source?: string) {
-    setSelected(undefined);
-    setModelSource(source);
-    setActiveSection(next);
+    const select = () => {
+      setSelected(undefined);
+      setModelSource(source);
+      setActiveSection(next);
+    };
+    if (next !== activeSection) leaveCloud(select);
+    else select();
   }
 
   const available = (section: SettingsSection): boolean => {
@@ -95,7 +105,7 @@ function OpenSettings({
       case "mcp": return Boolean(mcpContent);
       case "skills": return Boolean(skillsContent);
       case "hooks": return Boolean(hooksContent);
-      case "git": return Boolean(gitAvailable || account);
+      case "git": return Boolean(gitAvailable || account || environment?.kind === "cloud");
       case "terminal": return Boolean(terminalAvailable);
       case "storage": return Boolean(storageContent);
       case "browser": return Boolean(browserContent);
@@ -105,19 +115,21 @@ function OpenSettings({
   const chooseRepository = environment?.kind === "cloud" ? environment.chooseProject : environment?.chooseRepository;
   const section = available(activeSection) ? activeSection : "general";
 
+  const project = environment?.kind === "cloud" ? environment.project : undefined;
   return createPortal(
     <SettingsFrame active={section} available={available} view={selected ?? section}
-      onSelect={handleSectionSelect} onClose={onClose} onRestoreBrowser={onRestoreBrowser}>
-      {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
-      {account && ["account", "privacy", "cloud", "git"].includes(section) && <AccountPanel section={section}
+      onSelect={handleSectionSelect} onClose={() => leaveCloud(onClose)} onRestoreBrowser={onRestoreBrowser}>
+      {section === "general" && <>{generalContent}<SettingsGeneralPanel desktop={Boolean(browserContent)} /></>}
+      {account && ["account", "privacy", "git"].includes(section) && <AccountPanel section={section}
         onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
       {section === "computer" && <CloudComputerSettings environment={environment}
         onProjects={() => handleSectionSelect("cloud")} />}
-      {section === "cloud" && <>
-        {environment && <EnvironmentSettings environment={environment}
-          onSelect={handleSectionSelect} onClose={onClose} />}
-        <Preferences section="cloud" desktop={Boolean(browserContent)} />
-      </>}
+      {section === "cloud" && (project
+        ? <CloudEnvironments project={project} settingsGuard={cloudGuard} />
+        : environment ? <EnvironmentSettings environment={environment} onClose={onClose} />
+          : <AccountPanel section="cloud" />)}
+      {section === "git" && environment?.kind === "cloud" && project &&
+        <EnvironmentSettings environment={environment} onClose={onClose} />}
       {section === "terminal" && environment?.kind === "local" && environment.commandExecution &&
         <details className="lc-preference-group">
           <summary className="cursor-pointer text-sm font-medium text-zinc-200">Local command access</summary>

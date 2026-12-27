@@ -4,7 +4,7 @@ import {
   WorkerAdmission, AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
   ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   SubagentWorkspace, WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
-  clampRightSidebarWidth, getInitialRightSidebarWidth,
+  clampRightSidebarWidth, useRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
 import { DesktopProjectSidebar } from "./DesktopProjectNavigation";
@@ -85,16 +85,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     });
     submittedDrafts.current.delete(outgoing.id);
   };
-  const [skipped, setSkipped] = useState<{ owner: string | null; prompt: string }>();
   const handoff = useDesktopHostedComposerHandoff({
-    canStartCompanion: (first, next) => {
-      const selection = sessions.workspaceSelection;
-      const repo = next.firstTurnRepository;
-      return Boolean(active && sessions.selectedSession?.id === first.id && selection && repo &&
-        selection.workspaceId === repo.workspaceId && selection.repoId === repo.repositoryId &&
-        selection.repository.providerRepoId === repo.providerRepoId && selection.selectedBranch === repo.branch);
-    },
-    onCompanionSkipped: prompt => setSkipped({ owner: accountKey, prompt }),
     accountKey,
     accountId,
     sessions: sessions.sessions,
@@ -170,7 +161,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     enabled: Boolean(binding && providerWorkspaceId), viewActive: active, initialSelection });
   const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia("(max-width: 1023px)").matches);
   const [rightOpen, setRightOpen] = useState(false);
-  const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
+  const [rightWidth, setRightWidth] = useRightSidebarWidth();
   const [settings, setSettings] = useState<SettingsSection | null>(null);
   const [review, setReview] = useState<{ view: object; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
@@ -397,11 +388,6 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
         <WorkspaceSummaryLayout allowInline={false}>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="mx-auto max-h-[40%] w-full max-w-4xl shrink-0 space-y-2 overflow-y-auto px-3 pt-3 empty:hidden sm:px-6">
-              {skipped && skipped.owner === accountKey && <details className="m-2 rounded-xl border border-white/10 p-3 text-sm">
-                <summary>Second chat paused. Review the unsent request.</summary>
-                <pre className="max-h-40 overflow-auto whitespace-pre-wrap">{skipped.prompt}</pre>
-                <button type="button" onClick={() => setSkipped(undefined)}>Dismiss</button>
-              </details>}
               {cloudError ? <ChatErrorNotice message={cloudError}
                 remediation="Your saved cloud tasks remain on the hosted service."
                 actionLabel="Reload cloud tasks" onOpen={() => { setActionError(null); void sessions.reload(); }} /> : null}
@@ -488,12 +474,11 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
                     : !providerWorkspaceId ? "Connect a Cloud workspace to authorize your model."
                     : project && !confirmedDestination ? "Confirm the branch and environment in the Cloud menu."
                       : sessions.pendingCreation ? "Confirm the pending cloud task before sending again." : undefined}
-                  canStartPair={!session && Boolean(project)}
-                  onSubmit={(outgoing, selection, annotationIds, companion) => {
+                  onSubmit={(outgoing, selection, annotationIds) => {
                     if (session || (project && !confirmedDestination) || !current.current.active || current.current.welcomeComposerKey !== welcomeComposerKey ||
                       welcomeNavigation.current !== renderedWelcomeNavigation) throw new Error("The Cloud project changed before submission.");
                     rememberDraft(outgoing, annotationIds);
-                    return handoff.submitWelcome(outgoing, selection, project, companion, sectionDraft.current,
+                    return handoff.submitWelcome(outgoing, selection, project, sectionDraft.current,
                       confirmedDestination ? cloudDestination(confirmedDestination) : undefined);
                   }} />
               </ConversationHero>

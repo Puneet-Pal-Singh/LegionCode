@@ -1,5 +1,5 @@
 import { useDesktopSavedRead, type SavedRead } from "./DesktopSavedRead";
-import { useSubagentTab, type SubagentTab, changesTab, createLauncherTab, openWorkspaceTool, closeWorkspaceTool } from "@legioncode/client-ui";
+import { useSourcesTab, useSubagentTab, type SubagentTab, changesTab, createLauncherTab, openWorkspaceTool, closeWorkspaceTool } from "@legioncode/client-ui";
 import type { TerminalOpen, TerminalModel } from "../../shared/desktop-terminal";
 import type { HarnessKind } from "@repo/platform-protocol";
 import { useCallback, useLayoutEffect, useState } from "react";
@@ -7,7 +7,7 @@ import { BROWSER_TAB_LIMIT } from "../../shared/desktop-browser";
 
 export type LocalAgentTab = { kind: HarnessKind; setup?: TerminalOpen["setup"]; model?: TerminalModel; draft?: string; append?: (proposal: string) => boolean };
 
-export type DesktopSidebarTabKind = "new" | "files" | "changes" | "environment" | "terminal";
+export type DesktopSidebarTabKind = "new" | "sources" | "files" | "changes" | "environment" | "terminal";
 export type DesktopSidebarTab = { id: string; title: string } & (
   | { kind: Exclude<DesktopSidebarTabKind, "terminal"> }
   | { kind: "terminal"; agent?: LocalAgentTab }
@@ -16,7 +16,7 @@ export type DesktopSidebarTab = { id: string; title: string } & (
   | { kind: "browser"; initialUrl?: string }
 );
 
-export function useDesktopSidebarTabs(showChanges = false) {
+export function useDesktopSidebarTabs(showPanel: () => void, showChanges = false) {
   const [state, setState] = useState<{ tabs: DesktopSidebarTab[]; activeId: string; floatingId: string | null }>(() => {
     const tab = showChanges ? changesTab : createLauncherTab();
     return { tabs: [tab], activeId: tab.id, floatingId: null };
@@ -49,6 +49,10 @@ export function useDesktopSidebarTabs(showChanges = false) {
     }));
   }, []);
   useSubagentTab(openTool);
+  useSourcesTab(() => {
+    openTool({ id: "sources", kind: "sources", title: "Sources" });
+    showPanel();
+  });
   const reader = useDesktopSavedRead();
   useLayoutEffect(() => {
     if (!reader) return;

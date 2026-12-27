@@ -1,3 +1,5 @@
+export { SourcesPanel } from "./workspace/SourcesPanel.js";
+export { useSourcesTab } from "./workspace/SummaryContent.js";
 export { useSetupChatIds } from "./workspace/useSetupChatIds.js";
 export { environmentTab, useEnvironmentTab } from "./workspace/EnvironmentTab.js";
 export { CloudEnvironments, type EnvironmentProject } from "./workspace/CloudEnvironments.js";
@@ -164,7 +166,7 @@ export { WorkspaceContentView } from "./workspace/WorkspaceContentView.js";
 export { PickerModal } from "./workspace/PickerModal.js";
 export { HeroComposer as ConversationHero } from "./conversation/chat-interface/ChatInterfaceView.js";
 
-export { getInitialRightSidebarWidth, clampRightSidebarWidth } from "./workspace/rightPanelSizing.js";
+export { getInitialRightSidebarWidth, useRightSidebarWidth, clampRightSidebarWidth } from "./workspace/rightPanelSizing.js";
 
 export { EnvironmentSummaryMenu, type EnvironmentSummaryMenuProps, type EnvironmentSavedSources } from "./workspace/EnvironmentSummaryMenu.js";
 
@@ -253,4 +255,5 @@ export { useSubagentTab, type SubagentTab } from "./workspace/useSubagentTab.js"
 export { WorkerAdmission } from "./conversation/hosted/WorkerAdmission.js";
 export type { LocalPeer } from "./conversation/hosted/cloudDispatch.js";
 export type { SpawnedChat } from "./conversation/hosted/ChatPopup.js";
+export { cloudRequest } from "./conversation/hosted/cloudIntent.js";
 export { CloudWorkerHost, useCloudWorkers } from "./conversation/hosted/CloudWorkers.js";

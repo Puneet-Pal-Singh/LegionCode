@@ -1,7 +1,9 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Cloud, GitBranch, LoaderCircle, Plus, X } from "lucide-react";
 import { ICON_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
-import { cloudDestination } from "@legioncode/sdk";
+import { HandoffHistory } from "../../harness/handoffHistory.js";
+import { safeChatText } from "./chatExchange.js";
+import { cloudDestination, prepareAgentHandoff } from "@legioncode/sdk";
 import type { HostedWorkspaceConfiguration } from "@repo/platform-protocol";
 import { cloudRequest } from "./cloudIntent.js";
 import { rememberCloudBatch } from "./cloudSupervision.js";
@@ -32,6 +34,7 @@ type Direct = { key: string; original: string; jobs?: CloudJob[]; error?: string
 export function useCloudWorkers(input: string, write: (text: string) => void, binding?: CloudHost | null,
   selection?: CloudHost["selection"], local: readonly SpawnedChat[] = []) {
   const context = useContext(CloudWorkerHost);
+  const history = useContext(HandoffHistory);
   const source = binding === undefined ? context : binding;
   const host = source && selection ? { ...source, selection: {
     providerId: selection.providerId, modelId: selection.modelId,
@@ -66,10 +69,32 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
       if (!jobs) {
         const { workspaceId } = target;
         if (!workspaceId) throw new Error("Missing project");
+        if (request?.continuation) {
+          const previous = history().filter(message => message.role === "user").at(-1);
+          const instruction = assignments[0]!;
+          const context = previous && prepareAgentHandoff([previous], instruction, { mode: "recent", bytes: 4096, activity: false });
+          if (!context?.included || context.shortened || !previous || safeChatText(previous.text, 4096) !== previous.text ||
+              /\b(?:local only|do not delegate|no delegation|do not retry|do not upload|never upload|no cloud)\b/iu.test(previous.text)) {
+            setDirect({ ...item, error: "Describe what to run in Cloud explicitly. No previous messages were sent." });
+            return;
+          }
+          assignments = [context.text];
+        }
+        if (assignments.some(task => safeChatText(task, task.length) !== task)) {
+          setDirect({ ...item, error: "Remove credentials from the assignment and use HTTP secrets in Cloud settings." });
+          return;
+        }
         const project = await target.client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true });
         if (!isActive()) return;
         if (!project.checkoutAuthority) throw new Error("Missing Cloud authorization");
-        jobs = planWorkers({ ...target, cloudRole: request?.cloudRole }, project, assignments);
+        const name = request?.environmentName?.toLowerCase();
+        const environment = name && project.catalog?.environments.find(entry =>
+          entry.published?.name.toLowerCase() === name && entry.snapshot?.repositories[0]?.id === project.repository.providerRepoId);
+        if (name && !environment) {
+          setDirect({ ...item, error: "That environment isn’t published for this repository. Check its name and primary repository." });
+          return;
+        }
+        jobs = planWorkers({ ...target, cloudRole: request?.cloudRole }, project, assignments, undefined, environment ? environment.id : undefined);
         rememberCloudBatch(target, jobs);
         setDirect({ ...item, jobs });
       }
@@ -93,6 +118,11 @@ export function useCloudWorkers(input: string, write: (text: string) => void, bi
       run: () => begin({ key, count: 1, original: input }) } : undefined,
     review: request ? (forceReview = false) => {
       if (pending || current) return;
+      if (request.direct && (!host.workspaceId || (forceReview && (request.continuation || request.environmentName)))) {
+        setDirect({ key, original: input, error: !host.workspaceId ? "Link this project to its GitHub repository before sending work to Cloud." :
+          "Use Build mode without a running goal to send this Cloud task." });
+        return;
+      }
       if (forceReview || !request.direct || !host.workspaceId)
         return begin({ key, count: request.count, original: input, assignments: request.assignments, cloudRole: request.cloudRole });
       void send(host, { key, original: input }, request.assignments);

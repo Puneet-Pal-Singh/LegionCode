@@ -1,6 +1,6 @@
-import { FileText, Globe } from "lucide-react";
+import { FileSpreadsheet, FileText, Globe } from "lucide-react";
 import { createContext, useCallback, useContext, useId, useLayoutEffect, useState, type ReactNode } from "react";
-import { SectionHeading, summaryActionClass, summaryRowClass } from "./SummaryRows.js";
+import { summaryActionClass, summaryRowClass } from "./SummaryRows.js";
 
 type Artifact = { id: string; name: string; label: string } & ({ href: string } | { open: () => void });
 type Register = (item: Artifact) => () => void;
@@ -34,26 +34,30 @@ export function useSummaryArtifact(name: string, label: string, href?: string, o
   }, [register, id, name, label, href, open]);
 }
 
-export function SummaryArtifacts({ close }: { close: () => void }) {
-  const items = useContext(Artifacts);
-  if (!items.length) return null;
-  return <section aria-label="Artifacts">
-    <SectionHeading>Artifacts</SectionHeading>
-    <div className="max-h-60 overflow-y-auto overscroll-contain">
-      {items.map(item => {
-        const html = /\.html?$/iu.test(item.name);
-        const Icon = html ? Globe : FileText;
-        const content = <>
-          <Icon size={15} aria-hidden className={/\.pdf$/iu.test(item.name) ? "shrink-0 text-red-400" : "shrink-0 text-sky-400"} />
-          <span className="min-w-0 flex-1 truncate" dir="auto">{item.label}</span>
-        </>;
-        const style = summaryRowClass + " " + summaryActionClass;
-        return "href" in item
-          ? <a key={item.id} className={style} href={item.href} title={item.href} target="_blank"
-              rel="noreferrer noopener" data-conversation-link="" onClick={close}>{content}</a>
-          : <button key={item.id} type="button" className={style} title={item.name}
-              onClick={() => { close(); item.open(); }}>{content}</button>;
-      })}
-    </div>
-  </section>;
+export const useSummaryArtifacts = () => useContext(Artifacts);
+
+export function OutputIcon({ name }: { name: string }) {
+  if (/\.pdf$/iu.test(name)) {
+    return <svg width="17" height="17" viewBox="0 0 18 18" className="shrink-0" aria-hidden="true">
+      <path fill="#fa5757" d="M5 1h5l5 5v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3Z" />
+      <path fill="#ffb3b3" d="M10 1v3a2 2 0 0 0 2 2h3Z" />
+      <text x="8.5" y="14" fill="white" textAnchor="middle" fontSize="5" fontWeight="bold">PDF</text>
+    </svg>;
+  }
+  if (/\.(xlsx?|csv|ods)$/iu.test(name)) return <FileSpreadsheet size={17} aria-hidden className="shrink-0 text-emerald-400" />;
+  const Icon = /\.html?$/iu.test(name) ? Globe : FileText;
+  return <Icon size={17} aria-hidden className="shrink-0 text-sky-400" />;
+}
+
+export function ArtifactRow({ item, close }: { item: Artifact; close: () => void }) {
+  const content = <>
+    <OutputIcon name={item.name} />
+    <span className="lc-summary-title" dir="auto">{item.label}</span>
+  </>;
+  const style = summaryRowClass + " " + summaryActionClass;
+  return "href" in item
+    ? <a className={style} href={item.href} title={item.href} target="_blank"
+        rel="noreferrer noopener" data-conversation-link="" onClick={close}>{content}</a>
+    : <button type="button" className={style} title={item.name}
+        onClick={() => { close(); item.open(); }}>{content}</button>;
 }

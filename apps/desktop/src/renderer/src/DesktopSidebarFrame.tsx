@@ -1,6 +1,6 @@
 import { SavedReadView } from "./DesktopSavedRead";
 import type { HarnessKind } from "@repo/platform-protocol";
-import { WorkspaceToolsPanel, type WorkspaceToolsPanelProps } from "@legioncode/client-ui";
+import { SourcesPanel, WorkspaceToolsPanel, type WorkspaceToolsPanelProps } from "@legioncode/client-ui";
 import { useEffect, useRef, useState } from "react";
 import { DesktopLocalAgents } from "./DesktopLocalAgents";
 import { BrowserUrlSchema, browserAddress, isSidebarBrowserAddress } from "../../shared/desktop-browser";
@@ -40,7 +40,8 @@ export function DesktopSidebarFrame({ onShow, onOpenBrowser, onOpenAgent, ...pro
   return (
     <WorkspaceToolsPanel
       {...props}
-      children={(tab, active) => tab.kind === "file" ? <SavedReadView file={tab} openFiles={props.actions.files} /> : props.children(tab, active)}
+      children={(tab, active) => tab.kind === "sources" ? active && props.visible && <SourcesPanel />
+        : tab.kind === "file" ? <SavedReadView file={tab} openFiles={props.actions.files} /> : props.children(tab, active)}
       className="desktop-sidebar-panel"
       panelRef={panel}
       browser={onOpenBrowser && {

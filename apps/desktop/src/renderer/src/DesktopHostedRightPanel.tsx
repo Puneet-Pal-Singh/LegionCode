@@ -34,7 +34,7 @@ type TurnRead = {
 export function DesktopHostedRightPanel({
   checkout, review, selectedTurn, onLatestTurn, onClose, onShow, onResize, visible, browserDraft, browserImageDraft,
 }: DesktopHostedRightPanelProps) {
-  const { tabs, activeId, selectTab, closeTab, addTab, openTool, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } = useDesktopSidebarTabs(Boolean(review));
+  const { tabs, activeId, selectTab, closeTab, addTab, openTool, openChanges, openBrowser, renameTab, floatingId, floatBrowser, hideFloatingBrowser } = useDesktopSidebarTabs(onShow, Boolean(review));
   const environment = useEnvironmentTab(openTool);
   const repositories = useCloudReviewSources(visible && activeId === "changes");
   const openFiles = checkout ? () => openTool({ id: "files", kind: "files", title: "Files" }) : undefined;

@@ -1,11 +1,10 @@
 import { useDesktopCloudWorkers } from "./useDesktopCloudWorkers";
-import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
-import { useDesktopHandoff } from "./useDesktopHandoff";
 import { resolveImageInputSupport } from "@repo/shared-types";
 import { ComposerCommandDialog, type ComposerPanel } from "./ComposerCommandDialog";
 import { loadMcpTools, DesktopMcpPicker, McpDraftChips, validateAttachments } from "./DesktopMcpPicker";
 import { desktopDraftPrompt, DesktopBrowserDraftChips, type BrowserDraftBinding } from "./DesktopBrowserDraft";
 import {
+  cloudRequest,
   ChatErrorNotice,
   ChatInputBar,
   LocalAgentButton,
@@ -61,7 +60,6 @@ export interface DesktopComposerProps {
   draft?: DesktopComposerDraftBinding;
   imageDraft?: ChatImageAttachmentDraftBinding;
   browserDraft?: BrowserDraftBinding;
-  machineName?: string;
   workspaceBar?: ReactNode;
   busy: boolean;
   deliveryPending?: boolean;
@@ -135,7 +133,6 @@ function ThreadComposer({
   draft,
   imageDraft,
   browserDraft,
-  machineName,
   workspaceBar,
   busy,
   deliveryPending = false,
@@ -311,9 +308,6 @@ function ThreadComposer({
     updateDraft(current => ({ ...current, input: value }));
     setError(null);
   };
-  const handoff = useDesktopHandoff("local", workspaceId, threadId ?? inputDomId,
-    viewActive && !isHidden && !localChoice && !configurationLocked && !submitting && !deliveryPending,
-    layout === "hero", input, changeInput);
   const selectedAgent = harnesses?.find((entry) => entry.id === localChoice?.harnessId);
   const deviceChoice = localChoice && selectedAgent?.openTerminal && supportsDeviceChat(localChoice.harnessId)
     ? localChoice : undefined;
@@ -331,11 +325,10 @@ function ThreadComposer({
     !localChoice && showNativeRoute && selectedRoute ? selectedRoute : undefined, localChats);
   const cloudReview = !configurationLocked && !submitting && !deliveryPending && !imageDraft?.isReading &&
     !imageDraft?.attachments.length && !browserDraft?.entries.length && !attached?.length && !contextAction
-    ? workers.review ? () => workers.review?.(configuration.mode !== "build" || Boolean(goal)) : handoff.command?.reviewRequest
+    ? workers.review ? () => workers.review?.(configuration.mode !== "build" || Boolean(goal)) : undefined
     : undefined;
   const commands: NonNullable<ChatInputBarProps["composerCommands"]>[number][] = [];
   if (workers.command) commands.push(workers.command);
-  if (handoff.command) commands.push(handoff.command);
   if (onSideChat && !submitting && !pendingConfiguration) {
     commands.push({ name: "side", description: "Open a side chat in this workspace", run: onSideChat },
       { name: "btw", description: "Open a side chat", run: onSideChat });
@@ -499,7 +492,6 @@ function ThreadComposer({
         } : undefined}
       />}
       {workers.panel}
-    {handoff.panel}
       <ChatInputBar
         composerCommands={commands}
         loadMcpTools={build && openPicker ? availableMcpTools : undefined}
@@ -510,9 +502,7 @@ function ThreadComposer({
         } : undefined}
         onOpenMcp={openPicker}
         onOpenToolSettings={localChoice ? undefined : onOpenToolSettings}
-        workspaceBar={workspaceBar ?? (handoff.command && !handoff.panel ? (
-          <DesktopHandoffMenu machineName={machineName || "This device"} onReview={handoff.command.run} />
-        ) : null)}
+        workspaceBar={workspaceBar}
         imageDraft={imageDraft}
         hasDraftContent={Boolean(hasBrowserChips || attached?.length)}
         draftContext={hasBrowserChips || selection || contextAction || goal ? <>
@@ -648,7 +638,7 @@ function ThreadComposer({
             cloudReview();
             return false;
           }
-          if (/^\/cloud(?:\s|$)/iu.test(input.trim())) {
+          if (cloudRequest(input)) {
             setError("Open a connected project chat and send the Cloud command without attachments or tools.");
             return false;
           }

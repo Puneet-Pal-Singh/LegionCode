@@ -494,7 +494,6 @@ function SelectedConversation({
             {inputs.panel}
             <DesktopComposer
               localChats={localChats}
-              machineName={localMachine?.name}
               canFollowUp={inputs.canFollowUp}
               workspaceBar={layout === "hero" ? (
                 <DesktopComposerWorkspaceBar
