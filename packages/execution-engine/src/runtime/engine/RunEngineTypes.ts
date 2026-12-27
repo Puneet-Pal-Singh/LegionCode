@@ -1,3 +1,4 @@
+import { type HostedTeamPort } from "../tools/HostedTeamTools.js";
 import type { CoreMessage, CoreTool } from "ai";
 import type { Run, RunAttemptId, TurnId } from "@repo/platform-protocol";
 import type { RunEvent } from "@repo/shared-types";
@@ -83,6 +84,7 @@ export interface RunEngineDependencies {
   gitSnapshots?: RuntimeGitSnapshotPort;
   /** Issued by the checkout owner. An ordinary file lease cannot run Bash. */
   ownsNativeCommands?: boolean;
+  hostedTeam?: HostedTeamPort;
   pullRequests?: import("../tools/PullRequestTools.js").PullRequestPort;
   createTurnArtifactPort?: (input: {
     readonly run: Run;

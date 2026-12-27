@@ -1,8 +1,5 @@
-import { isPullRequestTool } from "../tools/PullRequestTools.js";
 import { searchWithExa } from "../mcp/ExaWebSearch.js";
 import { selectHostedBuildTools, type HostedBuildTools } from "../tools/HostedBuildTools.js";
-import { discoveryDefinition } from "../tools/ToolDiscovery.js";
-import { webSearchDefinition } from "../tools/WebSearchTool.js";
 import type { CoreMessage } from "ai";
 import { createNativeContextPorts } from "./NativeRuntimeContext.js";
 import {
@@ -48,6 +45,7 @@ import {
 } from "@repo/shared-types";
 import { BaseAgent } from "../agents/BaseAgent.js";
 import {
+  getCodingToolRoute,
   isCodingToolId,
 } from "../tools/CodingToolRegistry.js";
 import type {
@@ -326,7 +324,10 @@ export class RuntimeKernelNativeRunner {
     }
     const requested = input.tools && Object.keys(input.tools);
     const buildTools = input.workspace && !planMode
-      ? selectHostedBuildTools(input.input.metadata, requested, this.dependencies.ownsNativeCommands === true, Boolean(this.dependencies.pullRequests))
+      ? selectHostedBuildTools(
+          input.input.metadata, requested, this.dependencies.ownsNativeCommands === true,
+          Boolean(this.dependencies.pullRequests), Boolean(this.dependencies.hostedTeam),
+        )
       : undefined;
     const runtimeTools = repositoryPlan ? planTools() : buildTools?.tools ?? {};
     const availableToolIds = buildTools?.available ?? new Set(Object.keys(runtimeTools));
@@ -950,6 +951,7 @@ export class RuntimeKernelNativeRunner {
     return new KernelToolWorker({
       runEventRecorder: this.runEventRecorder, tracker: provider, isRunCancelled: this.isRunCancelled.bind(this),
       toolGateway: new RuntimeToolGateway({ executor: this.getDirectExecutionService(), manifest: capabilityManifest,
+        hostedTeam: buildTools ? this.dependencies.hostedTeam : undefined,
         pullRequests: buildTools ? this.dependencies.pullRequests : undefined,
         webSearch: buildTools ? searchWithExa : undefined, buildTools,
         scope: new RuntimeWorkspaceScope({ runId: manifest.runId, threadId: turn.threadId, turnId: turn.id,
@@ -1102,7 +1104,7 @@ class KernelToolWorker implements WorkerProtocolPort {
           taskId: input.toolCall.toolCallId,
           toolName,
           approval: input.approval,
-          toolInput: isPullRequestTool(toolName) || toolName === webSearchDefinition.id || toolName === discoveryDefinition.id ? input.toolCall.input : {
+          toolInput: getCodingToolRoute(toolName)?.plugin === "internal" ? input.toolCall.input : {
             description: `Execute ${toolName}`,
             ...input.toolCall.input,
           },
