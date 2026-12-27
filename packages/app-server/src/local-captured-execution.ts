@@ -6,11 +6,14 @@ import type { ToolAuthorizationPort } from "@repo/runtime-kernel";
 import { isDeepStrictEqual } from "node:util";
 import type { LocalPersistence } from "@repo/event-store/local";
 import {
+  toPublicProtocolError,
   TurnAdmissionSchema,
   LocalTurnConfigurationSchema,
   TurnWorkspaceSnapshotSchema,
   type TurnAdmission,
 } from "@repo/platform-protocol";
+import { assertLocalToolAuthorized } from "@legioncode/execution-engine/runtime/desktop/LocalToolApproval";
+import { EDIT_FILE_TOOL_INPUT_SCHEMA } from "@legioncode/execution-engine/runtime/tools/CodingToolRegistry";
 import { LocalGuardedFileWorker } from "@legioncode/execution-engine/runtime/desktop/LocalGuardedFileWorker";
 import { LocalHostCommandWorker } from "@legioncode/execution-engine/runtime/desktop/LocalHostCommandWorker";
 import type { MacHostBrokerClient } from "@legioncode/execution-engine/runtime/desktop/MacHostBrokerClient";
@@ -353,6 +356,22 @@ export function createLocalCapturedExecutionCapability(
           ) {
             const blocked = sessions.guard(tool.toolCall.toolName);
             if (blocked) return Promise.resolve(blocked);
+            if (tool.workerCheckout !== undefined) {
+              if (!delegation || tool.toolCall.toolName !== "edit_file")
+                throw new Error("Unsupported private worker operation");
+              return assertLocalToolAuthorized({
+                admission, toolAuthorization, input: tool, schema: EDIT_FILE_TOOL_INPUT_SCHEMA,
+                lifecycleEvents: options.persistence.lifecycleEvents,
+              }).then(async () => {
+                await assertMutationReady(attempt);
+                return delegation.execute(tool);
+              }).catch(() => {
+                if (activeSignal.aborted || tool.signal?.aborted)
+                  return { kind: "cancelled" as const, reason: "Private edit cancelled" };
+                return { kind: "failed" as const, disposition: "recoverable" as const,
+                  failure: toPublicProtocolError({ code: "policy_denied" }) };
+              });
+            }
             switch (tool.toolCall.toolName) {
               case "shell_session":
                 return sessions.control(tool);

@@ -132,7 +132,7 @@ export function createLocalNativeProviderPorts(options: {
         "Choose explore for evidence, review for risks or plan for options. Give each a short task title.",
         "Start up to three named workers. Continue independent work and use wait_agent for reports. Build workers may request approved exact edits to their owned_paths.",
       ].join(" "),
-      parameters: LocalSubagentAssignmentSchema,
+      parameters: LocalSubagentAssignmentSchema.omit({ verification: true }),
     };
   }
   const maxToolCalls = options.childInspection

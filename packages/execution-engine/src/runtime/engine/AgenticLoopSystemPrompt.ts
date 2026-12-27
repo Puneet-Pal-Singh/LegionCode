@@ -56,7 +56,10 @@ export function buildAgenticLoopSystemPrompt(input: PromptInput): string {
       ? "For explicitly delegated implementation work, choose role worker with owned_paths listing 1–4 distinct existing relative source paths. Reserve them for that worker alone. Use wait_agent to service private edits through normal approval policy. Review proposals and apply accepted changes to the parent separately. Other roles are read-only and omit owned_paths."
       : "Only explore, review and plan roles are available. Omit owned_paths. All children are read-only.");
   }
-  if (input.tools.bash && input.tools.edit_file && !input.planMode && (input.tools.subagent_spawn || input.tools.spawn_agent)) {
+  if (input.tools.subagent_spawn) {
+    sections.push("Local workers use private copies of eligible project sources. Run checks on the parent after integrating reviewed edits. Local workers cannot run project scripts.");
+  }
+  if (input.tools.bash && input.tools.edit_file && !input.planMode && input.tools.spawn_agent) {
     sections.push("For a Build worker only, optionally assign verification to one existing root package script from the offered list. Confirm the package manager, script and user permissions first. Honor cloud-only or no-build instructions. A project script executes in the private worker checkout. Review its output before claiming success.");
   }
   if (input.tools.request_verification) {
