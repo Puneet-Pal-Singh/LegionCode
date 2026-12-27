@@ -1,7 +1,8 @@
 import { ParentUpdates, SubagentReply } from "./SubagentReply.js";
 import { CloudChildComposer } from "./CloudChildComposer.js";
 import { CloudChildStop } from "./CloudChildStop.js";
-import { ArrowLeft, ChevronRight, LoaderCircle, FileSearch } from "lucide-react";
+import { ArrowLeft, ChevronRight } from "lucide-react";
+import { CurrentOperation, WorkspaceActivity } from "./WorkerWorkspaceActivity.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { activityCounts, outcome } from "./SubagentActivity.js";
 import { formatTurnDuration } from "./workflowPresentation.js";
@@ -28,17 +29,12 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
   );
 }
 
-const operations = {
-  list_files: "List directory", glob: "Find files", read_file: "Read file", grep: "Search files",
-  request_edit: "Edit request", request_verification: "Verification request",
-};
-
 function CurrentActivity({ agent }: { agent: Subagent }) {
   if (agent.stopping) return "Stopping…";
   if (agent.activeRequest) return agent.activeRequest === "approval" ? "Awaiting approval" : "Waiting for input";
   const operation = agent.report.inspections?.find(item => item.state === "running");
   if (!operation) return agent.report.cloudPreview ? "Writing reply" : "Working";
-  return <><FileSearch size={14} aria-hidden />{operations[operation.tool]}</>;
+  return <CurrentOperation tool={operation.tool} />;
 }
 
 function Elapsed({ agent, visible, separator = false }: {
@@ -71,24 +67,6 @@ function Assignment({ task }: { task: string }) {
       <summary className="cursor-pointer hover:text-zinc-200">Assignment</summary>
       <p className="mt-2 whitespace-pre-wrap">{task}</p>
     </details>
-  );
-}
-
-function WorkspaceActivity({ inspections }: Pick<Subagent["report"], "inspections">) {
-  return (
-    <>
-      {Boolean(inspections?.length) && (
-        <ol aria-label="Workspace activity" className="mb-3 space-y-1 border-l border-[var(--lc-color-border)] pl-3 text-xs text-zinc-400">
-          {inspections?.map(item => (
-            <li key={item.id} className="flex items-center gap-2 py-1">
-              {item.state === "running" && <LoaderCircle size={13} aria-hidden className="motion-safe:animate-spin" />}
-              {operations[item.tool]}
-              <span className="ml-auto capitalize">{item.state}</span>
-            </li>
-          ))}
-        </ol>
-      )}
-    </>
   );
 }
 

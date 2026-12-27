@@ -612,6 +612,7 @@ function SelectedConversation({
             key={parent.runAttemptId}
             showActivity={showActivity}
             messages={saved.localAgentMessages}
+            actions={saved.localWorkerActions}
             parentEnded={Boolean(saved.terminal)}
             client={client}
             scope={{
