@@ -15,6 +15,7 @@ import {
   type TaskCheckoutIssuanceReservation,
 } from "@repo/persistence";
 import {
+  CloudFilesystemSnapshotSchema,
   TaskCheckoutSchema,
   RunAttemptIdSchema,
   createTaskCheckoutId,
@@ -37,6 +38,7 @@ import {
   type SecureExecutionSessionPort,
 } from "../../services/secure-execution/SecureExecutionSessionClient";
 import { SecureGitArtifactClient } from "../../services/edit-artifacts/SecureGitArtifactClient";
+import { chatSnapshotKey } from "../../services/workspaces/CloudEnvironments";
 import { DomainError } from "../../domain/errors";
 import type { Env } from "../../types/ai";
 import { withBrainPersistenceRepository } from "../../services/persistence/BrainPersistenceRepositoryFactory";
@@ -55,12 +57,15 @@ import {
 } from "./ResumeWorkspaceSnapshotStore";
 
 export interface IssuedTaskCheckout {
+  readonly issuance:
+    | { readonly kind: "new"; readonly checkoutId: TaskCheckout["checkoutId"]; readonly snapshot: WorkspaceSnapshot }
+    | { readonly kind: "existing"; readonly snapshot: WorkspaceSnapshot };
   readonly checkout: TaskCheckout;
   readonly authorizedCommitId: string;
   readonly workspaceScope: SecureExecutionWorkspaceScope;
   readonly executionSession: SecureExecutionSessionPort;
   /** Called after the canonical pinned repository bootstrap and before model work. */
-  readonly restoreWorkspaceProgress?: () => Promise<void>;
+  readonly restoreWorkspaceProgress?: (assertCanDispatch?: () => void) => Promise<void>;
 }
 
 export type SecureExecutionSessionFactory = (input: {
@@ -70,7 +75,7 @@ export type SecureExecutionSessionFactory = (input: {
   readonly persistedReference?: PersistedSecureExecutionSessionReference;
   readonly executionDomain?: ServerExecutionDomainBinding;
   readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent;
-}) => SecureExecutionSessionPort;
+}) => SecureExecutionSessionPort & { borrowOriginal?(): Promise<SecureExecutionSessionHandle> };
 
 export interface BeforeTaskCheckoutSessionAcquireInput {
   readonly checkoutId: TaskCheckout["checkoutId"];
@@ -438,6 +443,7 @@ export class TaskCheckoutIssuer {
               taskWorkspaces.issueSnapshotCheckout(snapshot, checkout),
           );
       const issuedCheckout: IssuedTaskCheckout = {
+        issuance: { kind: "new", checkoutId, snapshot },
         checkout: issued.checkout,
         authorizedCommitId: snapshot.authorizedCommitId,
         workspaceScope,
@@ -450,7 +456,7 @@ export class TaskCheckoutIssuer {
       if (resumeSnapshot) {
         return {
           ...issuedCheckout,
-          restoreWorkspaceProgress: () =>
+          restoreWorkspaceProgress: (assertCanDispatch) =>
             this.restoreResumeSnapshotSafely(
               payload,
               resumeSnapshot,
@@ -458,6 +464,8 @@ export class TaskCheckoutIssuer {
               issued.checkout,
               workspaceScope,
               issuedCheckout.executionSession,
+              issuedCheckout.issuance.kind,
+              assertCanDispatch,
             ),
         };
       }
@@ -635,6 +643,8 @@ export class TaskCheckoutIssuer {
     checkout: TaskCheckout,
     workspaceScope: SecureExecutionWorkspaceScope,
     executionSession: SecureExecutionSessionPort,
+    verifyOnly = false,
+    assertCanDispatch?: () => void,
   ): Promise<void> {
     if (!this.env.EDIT_ARTIFACTS) {
       throw new DomainError(
@@ -646,6 +656,7 @@ export class TaskCheckoutIssuer {
       );
     }
     try {
+      assertCanDispatch?.();
       const patch = await new ResumeWorkspaceSnapshotStore(
         this.env.EDIT_ARTIFACTS,
       ).read(ref, {
@@ -665,14 +676,16 @@ export class TaskCheckoutIssuer {
         payload.runId,
         workspaceScope,
         executionSession,
+        assertCanDispatch,
       );
       const currentTree = await git.captureWorktreeSnapshot();
       const restoredTree =
         currentTree.treeSha === ref.terminalTreeSha
           ? currentTree.treeSha
-          : currentTree.treeSha === baseSnapshot.authorizedTreeId
+          : !verifyOnly && currentTree.treeSha === baseSnapshot.authorizedTreeId
             ? await git.restoreWorktreeSnapshot(patch)
             : "";
+      assertCanDispatch?.();
       if (
         restoredTree !== ref.terminalTreeSha ||
         checkout.startTreeId !== baseSnapshot.authorizedTreeId
@@ -680,6 +693,7 @@ export class TaskCheckoutIssuer {
         throw new Error("Restored workspace tree did not match its provenance");
       }
     } catch {
+      assertCanDispatch?.();
       throw new DomainError(
         "RESUME_WORKSPACE_RESTORE_FAILED",
         "Saved workspace progress could not be verified in the fresh checkout. No model request was started.",
@@ -698,7 +712,16 @@ export class TaskCheckoutIssuer {
     checkout: TaskCheckout,
     workspaceScope: SecureExecutionWorkspaceScope,
     executionSession: SecureExecutionSessionPort,
+    issuance: IssuedTaskCheckout["issuance"]["kind"],
+    assertCanDispatch?: () => void,
   ): Promise<void> {
+    // Plan restores during resource preparation. That owner already settles
+    // and releases on failure. A resumed original can only be inspected.
+    if (payload.input.mode === "plan") {
+      if (!assertCanDispatch) throw new Error("Plan restore requires a startup Stop guard");
+      return this.restoreResumeSnapshot(payload, ref, baseSnapshot, checkout, workspaceScope,
+        executionSession, issuance === "existing", assertCanDispatch);
+    }
     try {
       await this.restoreResumeSnapshot(
         payload,
@@ -882,8 +905,24 @@ export class TaskCheckoutIssuer {
       },
     });
     let handle: SecureExecutionSessionHandle;
+    let originalOnly = false;
     try {
-      handle = await executionSession.acquire();
+      // Ordinary resume can replace a lost sandbox. Only a confirmed prepared
+      // environment may retain that recovery path for an unsigned Plan.
+      // Never consult project defaults or create a pin during this lookup.
+      if (mode === "legacy" && payload.input.mode === "plan") {
+        const pin = await this.env.EDIT_ARTIFACTS?.get(chatSnapshotKey(payload.userId!, payload.sessionId));
+        originalOnly = !pin || CloudFilesystemSnapshotSchema.nullable().parse(await pin.json()) === null;
+      }
+      if (originalOnly) {
+        if (!executionSession.borrowOriginal) throw new Error("Original checkout session unavailable");
+        handle = await executionSession.borrowOriginal();
+        if (handle.sessionId !== checkout.secureSessionId || handle.lease.leaseId !== checkout.leaseId ||
+            handle.lease.sandboxId !== checkout.sandboxId || handle.lease.generation !== checkout.generation)
+          throw new Error("Original checkout lease changed");
+      } else {
+        handle = await executionSession.acquire();
+      }
     } catch {
       throw new DomainError(
         "TASK_CHECKOUT_RESUME_UNAVAILABLE",
@@ -929,6 +968,7 @@ export class TaskCheckoutIssuer {
             this.repositoryOverride,
           ).adopt(checkout, handle);
     const issued: IssuedTaskCheckout = {
+      issuance: { kind: "existing", snapshot },
       checkout: resumedCheckout,
       authorizedCommitId: snapshot.authorizedCommitId,
       workspaceScope,
@@ -936,12 +976,13 @@ export class TaskCheckoutIssuer {
         executionSession,
         resumedCheckout,
         new TaskCheckoutLeaseCoordinator(this.env, this.repositoryOverride),
+        originalOnly,
       ),
     };
     if (resumeSnapshot) {
       return {
         ...issued,
-        restoreWorkspaceProgress: () =>
+        restoreWorkspaceProgress: (assertCanDispatch) =>
           this.restoreResumeSnapshotSafely(
             payload,
             resumeSnapshot,
@@ -949,6 +990,8 @@ export class TaskCheckoutIssuer {
             resumedCheckout,
             workspaceScope,
             issued.executionSession,
+            issued.issuance.kind,
+            assertCanDispatch,
           ),
       };
     }

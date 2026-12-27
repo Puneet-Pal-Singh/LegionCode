@@ -111,6 +111,8 @@ export type NativeCheckoutSnapshotClient = (
 ) => Promise<NativeCheckoutSnapshotResult>;
 
 export interface SecureExecutionSessionPort {
+  /** Only an original-only session may require Git to borrow its persisted lease. */
+  readonly borrowedLease?: Pick<SecureExecutionSessionHandle["lease"], "leaseId" | "sandboxId" | "generation">;
   acquire(): Promise<SecureExecutionSessionHandle>;
   recoverAfterSandboxLoss(): Promise<SecureExecutionSessionHandle>;
   cancelTask(taskId: string): Promise<boolean>;

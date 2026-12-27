@@ -65,6 +65,7 @@ interface LegacyExecutionResult {
 }
 
 interface ExecutionOptions {
+  assertCanDispatch?: () => void;
   onOutput?: (chunk: { message: string; source?: "stdout" | "stderr"; timestamp?: number }) => Promise<void> | void;
   scope?: SecureExecutionWorkspaceScope;
   signal?: AbortSignal;
@@ -384,7 +385,9 @@ export class ExecutionService {
     operation: NativeExecutionOperation,
   ): Promise<SecureExecutionTaskResult> {
     const timeoutMs = resolveExecutionTimeoutMs(plugin, action);
+    options?.assertCanDispatch?.();
     const executionSession = await this.getExecutionSession(scope);
+    const borrowedLease = plugin === "git" ? this.executionSession.borrowedLease : undefined;
     const marked = executionSession.lease.executionDomainDigest !== undefined;
     const internalSecret = marked ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
     if (marked && !internalSecret) {
@@ -407,6 +410,7 @@ export class ExecutionService {
       // Acquisition/auth may have crossed the final drain seal. Recheck at
       // the actual creator boundary, with no await before the original fetch.
       this.nativeExecutionLifetime.assertDispatchAllowed(operation);
+      options?.assertCanDispatch?.();
       const original = this.env.SECURE_API.fetch(
         `http://internal/api/v1/execute?session=${encodeURIComponent(this.sessionId)}`,
         {
@@ -419,6 +423,7 @@ export class ExecutionService {
           },
           body: JSON.stringify({
             sessionId: executionSession.sessionId,
+            borrowedLease,
             taskId,
             action: `${plugin}.execute`,
             params: {
@@ -519,7 +524,8 @@ export class ExecutionService {
           ),
         );
         if (executionResult) {
-          if (executionResult.status === "sandbox_unavailable" && !marked) {
+          if (executionResult.status === "sandbox_unavailable" && !marked && !borrowedLease) {
+            options?.assertCanDispatch?.();
             try {
               await this.executionSession.recoverAfterSandboxLoss();
             } catch (recoveryError) {

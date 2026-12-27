@@ -96,6 +96,7 @@ export class SecureGitArtifactClient {
     private readonly runId: string,
     private readonly workspaceScope: SecureExecutionWorkspaceScope,
     private readonly executionSession: SecureExecutionSessionPort,
+    private readonly assertCanDispatch?: () => void,
   ) {}
 
   async capturePatch(input: {
@@ -201,7 +202,11 @@ export class SecureGitArtifactClient {
     action: string,
     payload: Record<string, unknown>,
   ): Promise<PluginSuccessPayload | PluginErrorPayload> {
+    this.assertCanDispatch?.();
     const secureSession = await this.executionSession.acquire();
+    // Each snapshot, dry run and real apply acquires independently. A Stop
+    // observed during any of them must prevent the next dispatch.
+    this.assertCanDispatch?.();
     const response = await this.env.SECURE_API.fetch(
       buildSecureApiUrl(this.brainSessionId, "/api/v1/execute"),
       {
@@ -212,6 +217,7 @@ export class SecureGitArtifactClient {
         },
         body: JSON.stringify({
           sessionId: secureSession.sessionId,
+          borrowedLease: this.executionSession.borrowedLease,
           // Secure Agent API includes this value in a signed runtime-event
           // idempotency key together with the run, session, and event type.
           // Keep it opaque and bounded; repeating the action/run here can push
