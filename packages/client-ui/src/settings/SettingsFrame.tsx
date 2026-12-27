@@ -176,14 +176,14 @@ export function SettingsFrame({ active, onSelect, onClose, available, view, onRe
         </section>
         {message && <div className="lc-settings-status" role="status">{message}</div>}
       </div>
-      <dialog ref={reset} aria-labelledby="lc-restore-title" className="lc-restore-dialog">
+      <dialog ref={reset} aria-labelledby="lc-restore-title" className="lc-dialog-surface lc-restore-dialog">
         <h3 id="lc-restore-title">Restore device defaults?</h3>
         <p>Reset preferences for the sidebar, appearance, chat, notifications and review on this device.
           {onRestoreBrowser && " This includes startup, browser and terminal defaults."}
           {available("git") && " Git defaults will also reset."} Cloud and handoff preferences on this device will reset. Your chats, accounts, projects and models stay unchanged.</p>
         <div>
-          <button type="button" onClick={() => reset.current?.close()}>Cancel</button>
-          <button type="button" onClick={() => {
+          <button type="button" className="lc-dialog-button" onClick={() => reset.current?.close()}>Cancel</button>
+          <button type="button" className="lc-dialog-primary" onClick={() => {
             reset.current?.close();
             setMessage("Device defaults restored");
             restoreDevicePreferences();

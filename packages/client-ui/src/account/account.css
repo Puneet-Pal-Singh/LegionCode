@@ -68,7 +68,7 @@
   text-align: left;
   color: var(--lc-color-text-primary);
 }
-.lc-account-menu, .lc-account-support, .lc-signout {
+.lc-account-menu, .lc-account-support {
   box-shadow: 0 8px 24px #0009;
   border-radius: 8px;
   padding: 4px;
@@ -132,25 +132,19 @@
   width: 100%;
   margin-top: 8px;
   padding: 7px 10px;
-  background: var(--pane);
-  border: 1px solid var(--stroke);
-  border-radius: 7px;
 }
 .lc-account-confirm [role="alert"] { margin-top: 12px; color: #ff8585; }
-.lc-account-confirm.lc-restore-dialog button:last-child { background: #b73232; color: white; }
+.lc-account-confirm.lc-restore-dialog button:last-child { border-radius: 8px; background: #b73232; color: white; }
 .lc-account-confirm button:disabled { opacity: .5; }
 .lc-account-confirm button:enabled:hover { filter: brightness(1.15); }
 .lc-signout {
-  background: var(--lc-color-background);
-  border: 1px solid #303033;
   width: min(440px, 94vw); margin: auto; padding: 22px; overflow-wrap: anywhere;
 }
-.lc-signout::backdrop { background: #0008; }
 .lc-signout h2 { font-size: var(--lc-text-heading); font-weight: 600; }
-.lc-signout p { color: #bbb; margin: 12px 0; }
+.lc-signout p { color: var(--lc-color-text-secondary); margin: 12px 0; }
 .lc-signout ul { max-height: 25vh; overflow: auto; }
 .lc-signout div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
-.lc-signout button { border-radius: 8px; padding: 7px 12px; cursor: pointer; border: 1px solid #555; }
+.lc-signout button { border-radius: 8px; padding: 7px 12px; cursor: pointer; }
 .lc-signout button:last-child { background: #b5332b; border-color: transparent; color: white; }
 .lc-signout button:disabled { opacity: .55; cursor: wait; }
 .lc-signout button:hover { filter: brightness(1.15); }
