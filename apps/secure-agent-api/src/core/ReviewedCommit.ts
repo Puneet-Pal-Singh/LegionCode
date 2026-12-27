@@ -188,8 +188,15 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
     if (!record.receipt || record.consumedBy !== action.decidedBy) throw new Error("Commit unconfirmed");
     return record.receipt;
   }
-  signal?.throwIfAborted();
   if (record.conflict) return { kind: "conflict" as const };
+  const settleRefusal = async () => {
+    await storage.put(key, { ...record, conflict: true });
+    return { kind: "conflict" as const };
+  };
+  // Only this claim holder knows Git hasn't started. Once dispatched, an
+  // abort alone cannot tell us whether the ref advanced.
+  if (record.lookupBinding && signal?.aborted) return settleRefusal();
+  signal?.throwIfAborted();
   let receipt: Receipt;
   try {
     const { commitSha, branchName } = await new DefaultGitService(executor).commit({
@@ -200,10 +207,10 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
     receipt = { commitSha, branchName };
   } catch (error) {
     // Only a definitive pre-publication refusal permits fresh review.
-    if (!record.lookupBinding || !(error instanceof GitServiceError) || error.code !== "git_artifact_conflict")
+    if (!record.lookupBinding || !(error instanceof GitServiceError) ||
+        (error.code !== "git_artifact_conflict" && error.code !== "git_commit_hook_rejected"))
       throw error;
-    await storage.put(key, { ...record, conflict: true });
-    return { kind: "conflict" as const };
+    return settleRefusal();
   }
   await storage.put(key, { ...record, receipt });
   return receipt;
