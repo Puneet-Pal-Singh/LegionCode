@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Info, KeyRound, Pencil, X } from "lucide-react";
+import { BookOpen, ChevronRight, Info, KeyRound, Lock, Pencil, X } from "lucide-react";
 import { CloudHostSchema, CloudPortSchema, packageHosts, type CloudAccess } from "@repo/platform-protocol";
 import { EnvironmentDialog } from "./EnvironmentDialog.js";
 import { EnvironmentEntries, type SecretWrites } from "./EnvironmentEntries.js";
@@ -42,8 +42,8 @@ function ListEditor({ ports, items, close, save }: {
   </EnvironmentDialog>;
 }
 
-export function EnvironmentAccess({ access = defaultEnvironmentAccess, writes, change }: {
-  access?: CloudAccess; writes: SecretWrites; change: (access: CloudAccess, writes: SecretWrites) => void;
+export function EnvironmentAccess({ compact, access = defaultEnvironmentAccess, writes, change }: {
+  compact?: boolean; access?: CloudAccess; writes: SecretWrites; change: (access: CloudAccess, writes: SecretWrites) => void;
 }) {
   const [panel, open] = useState<Panel>();
   const close = () => open(undefined);
@@ -57,15 +57,19 @@ export function EnvironmentAccess({ access = defaultEnvironmentAccess, writes, c
   return <>
     <section>
       <h3 className="mb-2 flex items-center justify-between font-medium">Network access
-        <button type="button" aria-label="About network access" onClick={() => open("network")}><Info size={15}/></button>
+        <button type="button" aria-label="About network access" onClick={() => open("network")}>
+          {compact ? <Info size={15}/> : <span className="flex items-center gap-1 text-zinc-400"><BookOpen size={14}/>Docs</span>}</button>
       </h3>
       <div className={card}>
         <div className={row}>Allow unrestricted internet access{toggle("unrestricted", "Allow unrestricted internet access")}</div>
-        <div className={row}><span className="flex flex-1 flex-wrap justify-between gap-x-2">Allow package manager domains
-          <button type="button" className="text-zinc-400 hover:underline" onClick={() => open("packages")}>View included domains ({packageHosts.length})</button></span>
+        <div className={row}><span className="flex flex-1 flex-wrap items-center gap-x-2">Allow package manager domains
+          <button type="button" aria-label="View included package manager domains" className="text-zinc-400 hover:underline" style={{ marginLeft: compact ? "auto" : 0 }} onClick={() => open("packages")}>
+            {compact ? "View included domains (" + packageHosts.length + ")" : <Info size={14}/>}
+          </button></span>
           {toggle("packages", "Allow package manager domains")}</div>
+        {!compact && <div className={row}>Git checkout access<span className="text-right text-zinc-400">Selected repositories</span></div>}
         <button type="button" className={row} onClick={() => open("domains")}>Additional allowed domains
-          <span className="ml-auto truncate text-zinc-400">{access.domains.join(", ") || "None"}</span><Pencil size={15} className="shrink-0 text-zinc-400"/></button>
+          <span className="ml-auto truncate text-zinc-400">{access.domains.join(", ") || "No additional domains"}</span><Pencil size={15} className="shrink-0 text-zinc-400"/></button>
       </div>
     </section>
     <div className={card}>
@@ -86,6 +90,23 @@ export function EnvironmentAccess({ access = defaultEnvironmentAccess, writes, c
         </div></div>
       </section>;
     })}
+    {!compact && <>
+      <section>
+        <h3 className="mb-2 font-medium">Privacy</h3>
+        <div className={card}><div className={row}>Who can use
+          <span className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1"><Lock size={13}/>Only me</span>
+        </div></div>
+      </section>
+      <details className="group">
+        <summary className="mb-2 flex cursor-pointer list-none items-center gap-2">Advanced
+          <ChevronRight size={15} className="group-open:rotate-90"/>
+        </summary>
+        <div className={card}>
+          <div className={row}>OIDC<span className="text-zinc-400">No OIDC connections available</span></div>
+          <div className={row}>VPN<span className="text-zinc-400">Tailscale unavailable on this runtime</span></div>
+        </div>
+      </details>
+    </>}
     {panel === "network" && <EnvironmentDialog title="Network access" close={close}>
       These rules control agent requests. Install scripts run separately with internet access. Allow only the hosts your project needs.
     </EnvironmentDialog>}

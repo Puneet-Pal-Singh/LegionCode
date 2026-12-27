@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
-import { CloudEnvironments, type EnvironmentProject } from "../workspace/CloudEnvironments.js";
+import type { EnvironmentProject } from "../workspace/CloudEnvironments.js";
 import { RepositoryCommands } from "../workspace/RepositoryCommands.js";
 import { FolderGit2, GitBranch, RefreshCw, Terminal } from "lucide-react";
 import { HostedWorkspaceConfigurationForm, type HostedWorkspaceConfigurationEditorProps } from "../workspace/HostedWorkspaceConfigurationEditor.js";
@@ -24,7 +24,6 @@ export function CloudProjectSettings({ project, onAdd }: {
     if (open && dialog.current && !dialog.current.open) dialog.current.showModal();
   }, [open]);
   return <>
-    <CloudEnvironments project={project} />
     <PreferenceGroupView title="Current project">
     <div className="lc-catalog-row">
       <FolderGit2 size={18} aria-hidden />

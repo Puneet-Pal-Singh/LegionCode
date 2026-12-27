@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { CloudEnvironments } from "../workspace/CloudEnvironments.js";
+import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
 import { SavedProviderAccess } from "../provider/ProviderDialog.js";
@@ -77,7 +78,9 @@ function OpenSettings({
   const [selected, setSelected] = useState<string>();
   const [modelSource, setModelSource] = useState<string>();
 
+  const canLeaveCloud = useRef<(() => boolean) | null>(null);
   function handleSectionSelect(next: SettingsSection, source?: string) {
+    if (next !== activeSection && canLeaveCloud.current?.() === false) return;
     setSelected(undefined);
     setModelSource(source);
     setActiveSection(next);
@@ -105,19 +108,24 @@ function OpenSettings({
   const chooseRepository = environment?.kind === "cloud" ? environment.chooseProject : environment?.chooseRepository;
   const section = available(activeSection) ? activeSection : "general";
 
+  const project = environment?.kind === "cloud" ? environment.project : undefined;
+  const cloudSettings = section === "cloud" && <>
+    {environment && <EnvironmentSettings environment={environment} onSelect={handleSectionSelect} onClose={onClose} />}
+    {account && <AccountPanel section="cloud"
+      onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
+    <Preferences section="cloud" desktop={Boolean(browserContent)} />
+  </>;
   return createPortal(
     <SettingsFrame active={section} available={available} view={selected ?? section}
-      onSelect={handleSectionSelect} onClose={onClose} onRestoreBrowser={onRestoreBrowser}>
+      onSelect={handleSectionSelect} onClose={() => { if (canLeaveCloud.current?.() !== false) onClose(); }} onRestoreBrowser={onRestoreBrowser}>
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
-      {account && ["account", "privacy", "cloud", "git"].includes(section) && <AccountPanel section={section}
+      {account && ["account", "privacy", "git"].includes(section) && <AccountPanel section={section}
         onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
       {section === "computer" && <CloudComputerSettings environment={environment}
         onProjects={() => handleSectionSelect("cloud")} />}
-      {section === "cloud" && <>
-        {environment && <EnvironmentSettings environment={environment}
-          onSelect={handleSectionSelect} onClose={onClose} />}
-        <Preferences section="cloud" desktop={Boolean(browserContent)} />
-      </>}
+      {section === "cloud" && project
+        ? <CloudEnvironments project={project} settingsGuard={canLeaveCloud}>{cloudSettings}</CloudEnvironments>
+        : cloudSettings}
       {section === "terminal" && environment?.kind === "local" && environment.commandExecution &&
         <details className="lc-preference-group">
           <summary className="cursor-pointer text-sm font-medium text-zinc-200">Local command access</summary>

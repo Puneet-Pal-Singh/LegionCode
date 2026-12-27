@@ -14,20 +14,22 @@ export const secondary = "rounded-xl bg-white/[0.06] px-3 py-1.5 text-sm font-me
 export const primary = "rounded-full bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-white disabled:opacity-40";
 export const repoName = (repo: Repository) => repo.owner + "/" + repo.name;
 
-export function CloudEnvironmentEditor({ draft, change, current, picking, listRepositories, embedded, selecting, writes = [] }: {
+export function CloudEnvironmentEditor({ draft, change, current, picking, listRepositories, embedded, branch, selecting, writes = [] }: {
   draft: CloudEnvironmentDefinition;
   writes?: SecretWrites;
   change: (draft: CloudEnvironmentDefinition, writes?: SecretWrites) => void;
   current: Repository;
   picking: boolean;
   embedded?: boolean;
+  branch?: string;
   selecting?: boolean;
   listRepositories?: AppServerClient["listRepositories"];
 }) {
+  const [renaming, rename] = useState(false);
   const [selection, setSelection] = useState<CloudEnvironmentDefinition>();
   const [script, setScript] = useState<"installScript" | "startInstructions">();
   const [query, setQuery] = useState("");
-  const [owner, setOwner] = useState("");
+  const [owner, setOwner] = useState(selecting ? "" : current.owner);
   const [selectedOnly, filter] = useState(false);
   const { repos: loaded, state, hasMore, loadMore, retry } = useCloudRepositories(
     current.id, picking ? listRepositories : undefined, { type: "all", sort: "updated" },
@@ -43,8 +45,8 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
         style={{ backgroundImage: "linear-gradient(#ffffff20 1px,transparent 1px),linear-gradient(90deg,#ffffff20 1px,transparent 1px)", backgroundSize: "10px 10px" }}>
         <Cloud size={44} strokeWidth={1.35} aria-hidden />
       </div>
-      <h2 className="text-xl font-semibold tracking-tight">Create a cloud environment</h2>
-      <p className="mx-auto mt-2 max-w-md text-zinc-400">Get started opens a private setup chat. The agent inspects your repositories and drafts setup instructions for you to review.</p></>}
+      <h2 className="text-2xl font-semibold tracking-tight">Create a cloud environment</h2>
+      <p className="mx-auto mt-2 max-w-md text-zinc-400">LegionCode helps you set up the tools your repositories need. Reuse that setup across cloud chats.</p></>}
       <label className="my-4 inline-flex items-center gap-1.5 text-zinc-300"><Github size={16} aria-hidden />
         <select aria-label="GitHub owner" className="max-w-56 rounded-lg bg-zinc-800 p-1" value={owner} onChange={e => setOwner(e.target.value)}>
           <option value="">All owners</option>
@@ -60,7 +62,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
         </select>
       </div>
       <label className="relative block"><Search className="absolute left-3 top-3 text-zinc-400" size={15} aria-hidden />
-        <input type="search" className="w-full rounded-xl border border-white/15 bg-transparent py-2 pl-9 pr-4 focus:border-blue-500 focus:outline-none" placeholder="Search repositories" aria-label="Search repositories"
+        <input type="search" className="w-full rounded-full border border-white/15 bg-transparent py-2 pl-9 pr-4 focus:border-blue-500 focus:outline-none" placeholder="Search" aria-label="Search repositories"
           value={query} onChange={e => setQuery(e.target.value)} />
       </label>
       <div className="mt-2 max-h-52 overflow-auto">
@@ -84,12 +86,16 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
     </div>
   </div>;
   const identity = <>
-    <label className="block">Environment name
-      <input className={field + " mt-1.5"} value={draft.name} maxLength={80}
+    {!renaming && draft.name ? <button type="button" aria-label="Edit environment name"
+      className="flex max-w-full items-center gap-3 text-base font-medium" onClick={() => rename(true)}>
+      <span className="truncate">{draft.name}</span><Pencil size={15} className="shrink-0 text-zinc-400"/>
+    </button> : <label className="block">Environment name
+      <input className={field + " mt-1.5"} value={draft.name} maxLength={80} autoFocus
+        onBlur={() => rename(false)} onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
         onChange={e => change({ ...draft, name: e.target.value })} />
-    </label>
+    </label>}
     <label className="block">Description
-      <textarea className={field + " mt-1.5"} rows={2} maxLength={600} placeholder="When should you use this environment?"
+      <textarea className={field + " mt-1.5"} rows={2} maxLength={600} placeholder="Describe when to use this environment"
         value={draft.description ?? ""} onChange={e => change({ ...draft, description: e.target.value })} />
     </label>
   </>;
@@ -113,8 +119,13 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
         <button type="button" className={secondary} onClick={() => setSelection(draft)}>Manage</button>
       </div>
       <div className="divide-y divide-white/10 rounded-2xl border border-white/10 bg-white/[0.05] px-4">
-        {draft.repositories.map(repo => <div className="flex items-center gap-3 py-3" key={repo.id}>
-          <Github size={16} className="shrink-0" /><span className="truncate" title={repoName(repo)}>{repoName(repo)}</span>
+        {draft.repositories.map((repo, index) => <div className="flex items-center gap-3 py-3" key={repo.id}>
+          <Github size={16} className="shrink-0" /><span className="min-w-0">
+            <span className="block truncate" title={repoName(repo)}>{repoName(repo)}</span>
+            {!embedded && <small className="block truncate text-xs text-zinc-400">
+              {index === 0 && repo.id === current.id ? branch : index === 0 ? "Primary repository" : "Default branch"}
+            </small>}
+          </span>
 
             <button type="button" disabled={draft.repositories.length === 1} className="ml-auto rounded p-1 text-zinc-400 hover:text-white disabled:opacity-30"
               aria-label={"Remove " + repoName(repo)} onClick={() => change({ ...draft, repositories: draft.repositories.filter(item => item.id !== repo.id) })}>
@@ -130,14 +141,18 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
           const title = key === "installScript" ? "Install script" : "Start skill";
           return <button key={key} type="button" aria-label={title} onClick={() => setScript(key)}
             className="flex min-h-11 w-full items-center gap-3 py-3 text-left hover:text-white">
-            <span className="shrink-0">{title}</span>
-            <code className="min-w-0 flex-1 truncate text-zinc-400">{draft[key] || "Add…"}</code>
+            <span className="min-w-0">{title}
+              {!embedded && key === "installScript" && <small className="block text-xs text-zinc-400">Runs on the next environment build.</small>}
+            </span>
+            <span className={"min-w-0 flex-1 truncate text-zinc-400 " + (draft[key] ? "font-mono" : "text-right")}>
+              {draft[key] || "Not set"}
+            </span>
             <Pencil size={15} className="shrink-0 text-zinc-400" />
           </button>;
         })}
       </div>
     </div>
-    <EnvironmentAccess access={draft.access} writes={writes} change={(access, values) => change({ ...draft, access }, values)} />
+    <EnvironmentAccess compact={embedded} access={draft.access} writes={writes} change={(access, values) => change({ ...draft, access }, values)} />
     {!draft.access && <p className="text-xs text-zinc-400">Legacy runtime defaults still apply. Edit an access setting to enable this policy on the next build.</p>}
   </div>;
 }
