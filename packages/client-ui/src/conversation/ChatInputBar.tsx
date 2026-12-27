@@ -971,7 +971,8 @@ function ChatInputBarView({
             <span className="min-w-0 truncate">{input.split("\n", 1)[0]}</span>
             <span className="shrink-0 text-xs text-zinc-400 hover:text-white">Review request</span>
           </button>}
-          <MentionDraft input={input} profiles={profiles} textareaRef={textareaRef} enabled={teamEligible && !planning && !isFocused && !composing}>
+          <MentionDraft input={input} profiles={profiles} textareaRef={textareaRef} editing={isFocused}
+            enabled={teamEligible && !planning && !collapsedSetup && !composing && !(isFocused && hasSelection)}>
           <textarea
             hidden={collapsedSetup}
             spellCheck={spellcheck}
