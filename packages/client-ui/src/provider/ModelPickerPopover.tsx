@@ -362,8 +362,12 @@ export function ModelPickerPopover({
     ? reasoning.value
     : "default";
   const loadingLabel = isHydratingVisibleModels ? "Loading selected models…" : "Loading models…";
+  const disconnected = !activeModelLabel && selectedProviderId && selectedModelId &&
+    !connectedProviderIds.has(selectedProviderId) && selectedProviderId !== AXIS_PROVIDER_ID &&
+    hasProvider(catalog, selectedProviderId) && canShowProviderInPrimaryUi(policy, selectedProviderId);
   const triggerLabel = isLoading && !harnessChoice
     ? loadingLabel
+    : disconnected ? formatModelDisplayName({ id: selectedModelId, name: "" }) + (hasSavedProviders ? " · Check key" : " · Reconnect")
     : activeModelLabel ?? (needsProvider && hasSavedProviders ? "Saved providers" : "Select model");
   const modelEffortLabel = activeModelLabel && !isLoading && effort !== "default" ? formatEffort(effort) : null;
   const tooltipLabel = [sourceLabel, triggerLabel].filter(Boolean).join(" · ");
