@@ -1,4 +1,4 @@
-import type { EditArtifactReviewFile, FileStatus } from "@repo/shared-types";
+import type { EditArtifactReviewFile, FileStatus, GitStatusResponse } from "@repo/shared-types";
 
 export function mapArtifactFilesToStatus(
   files: EditArtifactReviewFile[],
@@ -20,6 +20,23 @@ export function collectStagedFilePaths(files: FileStatus[]): Set<string> {
 
 export function hasUnstagedChanges(file: FileStatus): boolean {
   return !file.isStaged || file.isPartiallyStaged === true;
+}
+
+export interface ReviewedSelection {
+  readonly branch: string;
+  readonly head: string | null;
+  readonly paths: ReadonlySet<string>;
+}
+
+export function matchesReviewedSelection(
+  selection: ReviewedSelection,
+  status: GitStatusResponse | null,
+  staged: ReadonlySet<string>,
+): boolean {
+  return !!status?.gitAvailable && selection.branch === status.branch &&
+    selection.head === (status.headSha ?? null) && selection.paths.size > 0 &&
+    selection.paths.size === staged.size && !status.files.some(file => file.isPartiallyStaged) &&
+    Array.from(selection.paths).every(path => staged.has(path));
 }
 
 export function generateCommitMessage(files: FileStatus[]): string {

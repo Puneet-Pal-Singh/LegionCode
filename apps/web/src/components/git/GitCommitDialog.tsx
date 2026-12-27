@@ -9,7 +9,7 @@ import {
   type GitFlowSuccessState,
 } from "@legioncode/client-ui";
 import { useGitReview } from "./useGitReview";
-import { hasUnstagedChanges } from "./reviewFileMappers";
+import { hasUnstagedChanges, matchesReviewedSelection, type ReviewedSelection } from "./reviewFileMappers";
 import { LiveCommitFiles } from "./LiveCommitFiles";
 import { useCommitDiffReview } from "./useCommitDiffReview";
 import { useAuth } from "../../contexts/AuthContext";
@@ -71,7 +71,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
   repoFullNameRef.current = repo?.full_name ?? null;
   const [includeUnstaged, setIncludeUnstaged] = useState(false);
   const diffReview = useCommitDiffReview();
-  const [reviewAfterStage, setReviewAfterStage] = useState(false);
+  const [review, setReview] = useState<ReviewedSelection | "invalidated" | null>(null);
   const [nextStep, setNextStep] = useState<CommitNextStep>("commit");
   const [useCustomAuthor, setUseCustomAuthor] = useState(false);
   const [preferences] = useState(readDevicePreferences);
@@ -160,9 +160,16 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
     (repo !== null && pullRequestTitle.trim().length > 0);
   const ready = reviewSource.kind === "live_git" && status?.gitAvailable &&
     !statusLoading && !statusError;
+  const reviewed = review && review !== "invalidated" ? review : null;
+  const current = reviewed && matchesReviewedSelection(reviewed, status, stagedFiles) &&
+    diffReview.ready && !statusError && reviewSource.kind === "live_git";
+  useEffect(() => {
+    // A later return to the same paths must not revive an invalidated review.
+    if (reviewed && !current) setReview("invalidated");
+  }, [current, reviewed]);
   const validSelection = includeUnstaged
     ? unstagedCount > 0
-    : stagedCount > 0 && !mixed && hasValidAuthorOverride && hasValidBranchInput && hasValidPullRequestInput;
+    : current && hasValidAuthorOverride && hasValidBranchInput && hasValidPullRequestInput;
   const canContinue = !submittingFlow && (flowSuccess !== null || (ready && diffReview.ready && validSelection));
 
   const stepOptions = useMemo(
@@ -214,7 +221,6 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
       try {
         if (await stageAll()) {
           setIncludeUnstaged(false);
-          setReviewAfterStage(true);
         }
       } finally {
         setSubmittingFlow(false);
@@ -222,6 +228,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
       return;
     }
 
+    if (!reviewed || !current) return;
     // A successful commit clears the editor before the push finishes.
     // Preserve the exact branch and PR fields the user reviewed.
     if (requiresBranchInput) setBranchName(branchName);
@@ -240,7 +247,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
             authorEmail: authorEmail.trim(),
           }
         : undefined;
-      const committed = await submitCommit(identityOverride);
+      const committed = await submitCommit(reviewed, identityOverride);
       if (!committed) {
         return;
       }
@@ -327,16 +334,31 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
           {(unstagedCount > 0 || includeUnstaged) && (
             <GitCommitSelectionControl
               included={includeUnstaged}
-              onChange={setIncludeUnstaged}
+              onChange={include => {
+                setReview(null);
+                setIncludeUnstaged(include);
+              }}
               detail="Stage the listed unstaged edits, then review before committing."
               disabled={!ready || submittingFlow || !!flowSuccess}
             />
           )}
           {statusError && <button type="button" onClick={() => void refetch()}>Retry status</button>}
           {ready && !flowSuccess && <>
-            {reviewAfterStage && stagedCount > 0 && <p role="status">Review the refreshed staged files before confirming.</p>}
+            {review === "invalidated" && <p role="status">Review the refreshed staged files again before committing.</p>}
             {mixed && <p>Partially staged files must be fully staged or unstaged before committing.</p>}
             <LiveCommitFiles files={status.files} review={diffReview} />
+            {!includeUnstaged && !mixed && stagedCount > 0 && (
+              <label className="flex items-center gap-2">
+                <input type="checkbox" disabled={submittingFlow || !diffReview.ready}
+                  checked={!!current}
+                  onChange={event => setReview(event.target.checked ? {
+                    paths: new Set(stagedFiles),
+                    branch: status.branch,
+                    head: status.headSha ?? null,
+                  } : null)} />
+                I reviewed {stagedCount === 1 ? "the staged file" : `all ${stagedCount} staged files`}
+              </label>
+            )}
           </>}
         </div>
       }

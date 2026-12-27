@@ -16,6 +16,8 @@ import {
   collectStagedFilePaths,
   generateCommitMessage,
   mapArtifactFilesToStatus,
+  matchesReviewedSelection,
+  type ReviewedSelection,
 } from "./reviewFileMappers";
 import { useReviewCommentsState } from "./useReviewCommentsState";
 import { useReviewDiffLoader } from "./useReviewDiffLoader";
@@ -276,7 +278,7 @@ export function GitReviewProvider({
     onReviewOpenChange(false);
   }, [onReviewOpenChange]);
   const submitCommit = useCallback(
-    async (identityOverride?: {
+    async (selection: ReviewedSelection, identityOverride?: {
       authorName?: string;
       authorEmail?: string;
     }): Promise<boolean> => {
@@ -284,17 +286,15 @@ export function GitReviewProvider({
         stageActions.setStageError("Canonical turn review is read-only.");
         return false;
       }
-      stageActions.setStageError(null);
-      const message = commitMessage.trim() ||
-        generateCommitMessage(status?.files.filter(file => file.isStaged) ?? []);
-      const files = Array.from(stagedFiles);
-      if (files.length === 0) {
-        stageActions.setStageError(
-          "Select at least one staged file before committing.",
-        );
+      if (statusLoading || statusError || !matchesReviewedSelection(selection, status, stagedFiles)) {
+        stageActions.setStageError("Review the current staged files before committing.");
         return false;
       }
 
+      stageActions.setStageError(null);
+      const files = Array.from(selection.paths);
+      const message = commitMessage.trim() ||
+        generateCommitMessage(status?.files.filter(file => selection.paths.has(file.path)) ?? []);
       const committed = await commit({ ...identityOverride, message, files });
       if (!committed) {
         // A guard rejection may mean the staged selection is now mixed.
@@ -316,7 +316,9 @@ export function GitReviewProvider({
       setCommitMessage,
       stagedFiles,
       stageActions,
-      status?.files,
+      status,
+      statusError,
+      statusLoading,
     ],
   );
   const forceRefetch = useCallback(async (): Promise<void> => {
