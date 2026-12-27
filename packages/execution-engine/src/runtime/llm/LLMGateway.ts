@@ -77,8 +77,6 @@ export class LLMUnusableResponseError extends Error {
   readonly finishReason?: string;
   readonly statusCode?: number;
   readonly usage?: LLMUsage;
-  /** Original counts when the adapter fills missing sides for cost accounting. */
-  readonly reportedTokens?: { promptTokens?: number; completionTokens?: number };
 
   constructor(input: {
     providerId: string;
@@ -87,7 +85,6 @@ export class LLMUnusableResponseError extends Error {
     finishReason?: string;
     statusCode?: number;
     usage?: LLMUsage;
-    reportedTokens?: LLMUnusableResponseError["reportedTokens"];
   }) {
     const {
       providerId,
@@ -107,7 +104,6 @@ export class LLMUnusableResponseError extends Error {
     this.finishReason = finishReason;
     this.statusCode = statusCode;
     this.usage = usage;
-    this.reportedTokens = input.reportedTokens;
   }
 }
 
@@ -457,7 +453,6 @@ export class LLMGateway implements ILLMGateway {
       finishReason: error.finishReason,
       statusCode: error.statusCode,
       usage: error.usage,
-      reportedTokens: error.reportedTokens,
     });
   }
 

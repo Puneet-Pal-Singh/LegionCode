@@ -707,7 +707,7 @@ export class KernelAgenticProvider implements ProviderPort {
         : await this.options.llmGateway.generateText(request);
     } catch (error) {
       if (error instanceof LLMUnusableResponseError) {
-        const usage = reconcileFailureUsage(request, error.usage, error.reportedTokens);
+        const usage = reconcileFailureUsage(request, error.usage);
         if (!usage) throw error;
         const failure = await this.settleUsage(input, usage);
         if (failure) return failure;

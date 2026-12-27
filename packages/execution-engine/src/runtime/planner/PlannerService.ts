@@ -110,7 +110,7 @@ export async function generateProposal(
 // never infer consumption from a timeout, schema failure or cancellation.
 function failedProposalUsage(error: unknown, request: LLMStructuredRequest<Plan>): LLMUsage | undefined {
   if (error instanceof LLMUnusableResponseError) {
-    return reconcileFailureUsage(request, error.usage, error.reportedTokens);
+    return reconcileFailureUsage(request, error.usage);
   }
   if (!NoObjectGeneratedError.isInstance(error) || !error.usage) return;
   const { promptTokens, completionTokens, totalTokens } = error.usage;
