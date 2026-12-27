@@ -86,18 +86,14 @@ async function zenCatalog(
   return { route, models, params };
 }
 
-function waitForPoll(ms: number, signal: AbortSignal) {
+// R2 reads may outlast the caller's signal. Discard a late result without
+// blocking the parent or starting another observation.
+function observeUntil<T>(signal: AbortSignal, read: () => Promise<T>) {
   signal.throwIfAborted();
-  return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", abort);
-      resolve();
-    }, ms);
-    function abort() {
-      clearTimeout(timer);
-      reject(signal.reason);
-    }
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
     signal.addEventListener("abort", abort, { once: true });
+    read().then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
   });
 }
 
@@ -121,13 +117,21 @@ export function createHostedTeamPort(
     !submitted && discovered?.route === route && discovered.models.some(id => id === modelId);
 
   const execute: Port = async (request, cancellation) => {
-    const signal = attemptSignal ? AbortSignal.any([attemptSignal, cancellation]) : cancellation;
+    const parent = attemptSignal ? AbortSignal.any([attemptSignal, cancellation]) : cancellation;
+    parent.throwIfAborted();
+    const seconds = request.type === "task_status" ? request.waitSeconds : undefined;
+    if (seconds !== undefined && (request.type !== "task_status" || !request.runId ||
+        !Number.isInteger(seconds) || seconds < 1 || seconds > 12 || ++waits > 3))
+      throw new Error("Review wait unavailable");
+    const timeout = seconds && AbortSignal.timeout(seconds * 1000);
+    const signal = timeout ? AbortSignal.any([parent, timeout]) : parent;
     signal.throwIfAborted();
     const delegation = request.type === "task_delegate" ? delegationSchema.parse({
       turnId: claimed.turnId, threadId, runAttemptId: claimed.runAttemptId,
     }) : undefined;
     const team = composeHostedHarnessTeam(env, userId, scope.environmentId, signal, { threadId, delegation });
-    const runs = ownedRuns(await team.read(scope), threadId);
+    const read = () => observeUntil(signal, () => team.read(scope));
+    const runs = ownedRuns(await read(), threadId);
     signal.throwIfAborted();
     if (request.type === "task_models") {
       if (!enabled || ++lookups > 2) throw new Error("Review discovery unavailable");
@@ -171,21 +175,22 @@ export function createHostedTeamPort(
           children: run.children.map(({ id, role, state }) => ({ childId: id, role, state })),
         }));
       const initial = states(runs);
-      if (!request.waitSeconds) return JSON.stringify({ runs: initial });
-      if (!request.runId || !Number.isInteger(request.waitSeconds) || request.waitSeconds < 1 ||
-          request.waitSeconds > 12 || ++waits > 3) throw new Error("Review wait unavailable");
+      if (!timeout || !seconds) return JSON.stringify({ runs: initial });
       if (!initial.some(run => run.children.some(child => child.state === "queued" || child.state === "running")))
         return JSON.stringify({ runs: initial });
       // Reauthorize every observation. The wait never claims, stops or retries work.
-      const deadline = Date.now() + request.waitSeconds * 1000;
       const before = JSON.stringify(initial);
-      for (let poll = 0; poll < 6; poll++) {
-        const remaining = deadline - Date.now();
-        if (remaining <= 0) break;
-        await waitForPoll(Math.min(remaining, 2000), signal);
-        const current = states(ownedRuns(await team.read(scope), threadId));
-        signal.throwIfAborted();
-        if (JSON.stringify(current) !== before) return JSON.stringify({ runs: current });
+      try {
+        for (let poll = 0; poll < 6; poll++) {
+          await observeUntil(signal, () => new Promise<void>(resolve =>
+            setTimeout(resolve, Math.min(2000, seconds * 500))));
+          const current = states(ownedRuns(await read(), threadId));
+          signal.throwIfAborted();
+          if (JSON.stringify(current) !== before) return JSON.stringify({ runs: current });
+        }
+      } catch (error) {
+        parent.throwIfAborted();
+        if (!timeout.aborted || error !== timeout.reason) throw error;
       }
       return JSON.stringify({ runs: initial, timedOut: true });
     }
