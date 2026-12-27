@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { AppServerClient } from "@legioncode/sdk";
-import { harnessControlClass } from "./HarnessConnectionSetup.js";
+import { handoffStyles } from "./HandoffPreview.js";
 import { readRepositoryText } from "../workspace/readRepositoryText.js";
 import { RepositoryCommands } from "../workspace/RepositoryCommands.js";
 import { readDevicePreferences } from "../settings/devicePreferences.js";
@@ -9,13 +9,15 @@ export type RepositoryReader = Pick<AppServerClient, "listRepositories" | "getRe
   & Partial<Pick<AppServerClient, "readHostedWorkspaceConfiguration">>;
 type Repository = { name: string; owner: string; branch: string };
 
-export function DraftRepositoryFile({ reader, workspaceId, remaining, disabled, onInsert }: {
+export function DraftRepositoryFile({ dialog = false, reader, workspaceId, remaining, disabled, onInsert }: {
+  dialog?: boolean;
   reader: RepositoryReader;
   workspaceId: string;
   remaining: number;
   disabled: boolean;
   onInsert: (source: string) => void;
 }) {
+  const styles = handoffStyles(dialog);
   const [repositories, setRepositories] = useState<Repository[]>();
   const [{ repositoryScope, repositorySort, requireBranchChoice, cloudProjectFiles }] = useState(readDevicePreferences);
   const [selected, setSelected] = useState("");
@@ -98,12 +100,12 @@ export function DraftRepositoryFile({ reader, workspaceId, remaining, disabled, 
   return (
     <fieldset disabled={pending || disabled} className="grid min-w-0 gap-2">
       {!repositories?.length ? (
-        <button type="button" className={harnessControlClass + " justify-self-start"} onClick={() => void load()}>
+        <button type="button" className={styles.button + " justify-self-start"} onClick={() => void load()}>
           Add code from GitHub
         </button>
       ) : (
         <>
-          <select className={harnessControlClass + " min-w-0"} aria-label="Repository" value={selected}
+          <select className={styles.control + " min-w-0"} aria-label="Repository" value={selected}
             onChange={({ target }) => {
               setSelected(target.value);
               setRef(target.value && !requireBranchChoice ? repositories[Number(target.value)]?.branch ?? "" : "");
@@ -115,17 +117,17 @@ export function DraftRepositoryFile({ reader, workspaceId, remaining, disabled, 
               <option key={owner + "/" + name} value={index}>{owner}/{name}</option>)}
           </select>
           {repository && <>
-            <input className={harnessControlClass} aria-label="Branch or commit" placeholder="Branch or commit"
+            <input className={styles.control} aria-label="Branch or commit" placeholder="Branch or commit"
               value={ref} onChange={(event) => setRef(event.target.value)} />
             {ref.trim() && <RepositoryCommands key={JSON.stringify([selected, ref])}
-              buttonClass={harnessControlClass} read={reader.getRepositoryContents}
+              buttonClass={styles.button} read={reader.getRepositoryContents}
               source={{ owner: repository.owner, repo: repository.name, ref: ref.trim() }}
               insert={{ remaining, append: onInsert }} />}
-            <input className={harnessControlClass} aria-label="File path" placeholder="src/index.ts"
+            <input className={styles.control} aria-label="File path" placeholder="src/index.ts"
               value={path} onChange={(event) => setPath(event.target.value)} />
-            <button type="button" className={harnessControlClass + " justify-self-start"}
+            <button type="button" className={styles.button + " justify-self-start"}
               disabled={!path.trim() || !ref.trim()} onClick={() => void insert()}>Insert into request</button>
-            <p className="text-xs text-zinc-400">Review the inserted code and remove any secrets before sending.</p>
+            <p className={"text-xs " + styles.muted}>Review the inserted code and remove any secrets before sending.</p>
           </>}
         </>
       )}
