@@ -3,7 +3,7 @@ import { ArrowRight, Check, ChevronDown, RefreshCw, Users, X } from "lucide-reac
 import { HandoffHistory } from "../handoffHistory.js";
 import { HandoffPreview, useHandoffPreview } from "../HandoffPreview.js";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
-import { captureTarget, matchesBuilder, resolveMention, routeKey, suggestAssignments, type TeamModel } from "./assignments.js";
+import { captureTarget, isPublicFree, matchesBuilder, resolveMention, routeKey, suggestAssignments, type TeamModel } from "./assignments.js";
 import { isWorking, type TeamRequest, type TeamSession } from "./TeamSession.js";
 import { ChatBuilderPicker } from "./ChatBuilderPicker.js";
 import { TeamProfiles, useTeamProfiles } from "./TeamProfiles.js";
@@ -141,13 +141,13 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const differentBuilder = lead === "chat" && suggestion.builder && chatLead && !matchesBuilder(suggestion.builder, chatLead);
   const selection = JSON.stringify([text, chatLead, reviewers.map(routeKey), proposal ? routeKey(proposal) : lead]);
   const needsChoice = confirmedSelection !== selection && (suggestion.overflow || unresolved.length > 0 || !!differentBuilder);
-  const freeRoutes = reviewers.length > 0 && reviewers.every(model => model.publicFree) &&
-    (!proposal || proposal.publicFree) && (!synthesis || synthesis.publicFree);
+  const freeRoutes = reviewers.length > 0 && reviewers.every(isPublicFree) &&
+    (!proposal || isPublicFree(proposal)) && (!synthesis || isPublicFree(synthesis));
   const blockedBuilder = lead === "chat" && suggestion.freeBuilder;
   const priceBlocked = blockedBuilder || (suggestion.freeReview && !freeRoutes);
   const valid = !changing && !sensitive && !priceBlocked && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
     (lead !== "chat" || (canSendChat && builderReady && approved));
-  const filtered = options.filter(option => (reviewers.includes(option) || !suggestion.freeReview || option.publicFree) &&
+  const filtered = options.filter(option => (reviewers.includes(option) || !suggestion.freeReview || isPublicFree(option)) &&
     [option.account, option.label, option.modelId].some(label => label.toLowerCase().includes(search.trim().toLowerCase())));
 
   function choose(next: Lead) {
@@ -202,15 +202,15 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
       { role: "Review", models: reviewers.map(display) },
       { role: "Combine", models: synthesis ? [display(synthesis)] : [] },
     ]} />
-    {suggestion.reviewFirst && lead === "review" && <p className="text-amber-300">
+    {suggestion.reviewFirst && !suggestion.freeBuilder && lead === "review" && <p className="text-amber-300">
       Reviews run first. When they finish, choose Build from reviews to confirm a builder in this chat.
     </p>}
     {priceBlocked && <p role="alert" className="text-amber-300">
       {blockedBuilder ? "This chat builder may be billed. Choose a public free proposal or a review without a build."
-        : options.some(model => model.publicFree) ? "Choose only public free models for reviews, proposals and the final answer."
+        : options.some(isPublicFree) ? "Choose only public free models for reviews, proposals and the final answer."
         : "No verified free model is available. Check your OpenCode Zen connection and refresh."}
     </p>}
-    <details className="group/assignments min-w-0" open={needsChoice || !reviewers.length || (lead === "chat" && !chatLead)}>
+    <details className="group/assignments min-w-0" open={blockedBuilder || needsChoice || !reviewers.length || (lead === "chat" && !chatLead)}>
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-blue-300">
         Edit assignments <ChevronDown size={13} className="group-open/assignments:rotate-180" />
       </summary>
@@ -308,7 +308,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     <HandoffPreview {...preview} disabled={sending} />
     {lead === "chat" ? <>
       {!canSendChat || !chatLead || !builderReady || changing ? <p className="text-amber-300">Choose a verified model and account before sending.</p> : <>
-        <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
+        <label className="flex items-start gap-2"><input type="checkbox" disabled={blockedBuilder} checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
           <span>Run {chatLead.modelId} once{suggestion.freeReview ? " at its usual cost" : ""} and share the completed reply or saved patch and selected history with these cloud reviewers{synthesis ? " and the final answer model" : ""}.</span></label>
         <p className="text-zinc-400">Once the team appears in chat, reviews can continue in the cloud while you’re away.</p>
       </>}
