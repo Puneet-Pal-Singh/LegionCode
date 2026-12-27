@@ -1,4 +1,4 @@
-import { AppServerClientError } from "@legioncode/sdk";
+import { AppServerClientError, AppServerTransportError } from "@legioncode/sdk";
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
 import { TurnIdSchema, type TurnDiffPayload } from "@repo/platform-protocol";
 import type { CloudHost } from "./cloudDispatch.js";
@@ -110,6 +110,9 @@ export async function reviewPairedDraft(
       return "GitHub accepted branch `" + result.branch + "`, but I could not confirm a draft PR. Check the repository’s pull requests for that branch before creating another.";
     return "Draft publication unconfirmed. Check the repository’s branches and open pull requests before retrying.";
   })().catch((error: unknown) => {
+    if (error instanceof AppServerClientError && error.cause instanceof AppServerTransportError &&
+        error.cause.code === "timeout")
+      return "GitHub publication timed out. Check the repository’s branches and pull requests before retrying.";
     const reason = error instanceof AppServerClientError
       ? error.serverError?.code ?? error.code
       : error instanceof Error && error.name === "ZodError" ? "invalid_request" : "unknown";

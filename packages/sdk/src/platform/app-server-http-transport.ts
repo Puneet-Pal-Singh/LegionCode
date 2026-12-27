@@ -82,10 +82,14 @@ export function createAppServerHttpTransport(
       const inspection = envelope.method === "checkout/inspect" ? envelope.params.operation : undefined;
       // Opening a pinned preview can clone and verify multiple repositories.
       const inspecting = inspection?.kind === "changes" || (inspection?.kind === "desktop" && inspection.action === "open");
+      // Rechecking the saved artifact, creating Git objects and opening the PR are
+      // a single user-approved operation. Never retry a timed-out write automatically.
+      const publishing = envelope.method === "git/publishHostedWorkspaceDraft" ||
+        envelope.method === "git/publishHostedSavedArtifact" || envelope.method === "git/publishRecoveredHostedSavedArtifact";
       const timeout = options.timeoutMs === null ? null : setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, options.timeoutMs ?? (building ? 900_000 : agentRequest || inspecting ? 300_000 : inspection ? 20_000 : 5_000));
+      }, options.timeoutMs ?? (building ? 900_000 : agentRequest || inspecting || publishing ? 300_000 : inspection ? 20_000 : 5_000));
 
       try {
         const assertPreparedRequest = options.prepareRequest?.(envelope);
