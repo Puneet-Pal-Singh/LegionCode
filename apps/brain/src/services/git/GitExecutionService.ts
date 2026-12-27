@@ -19,10 +19,7 @@ import {
   GIT_MUTATION_TIMEOUT_MS,
   GIT_STATUS_TIMEOUT_MS,
 } from "../gitExecutionTimeouts";
-import {
-  CommitIdentityError,
-  resolveCommitIdentityForCommit,
-} from "./GitCommitIdentityService";
+import { CommitIdentityError } from "./GitCommitIdentityService";
 import {
   getAuthenticatedUserSession,
   getGitHubClient,
@@ -153,29 +150,8 @@ export class GitExecutionService {
     });
   }
 
-  async commit(request: Request, params: GitCommitParams): Promise<{ success: true }> {
-    return await this.run("commit", async () => {
-      const authenticatedSession = await getAuthenticatedUserSession(request, this.env);
-      const commitIdentity = await resolveCommitIdentityForCommit(
-        this.env,
-        authenticatedSession,
-        params.payload,
-      );
-      const payload = await executeGitViaCanonicalApi(
-        this.env,
-        this.execution,
-        "commit",
-        {
-          message: params.payload.message,
-          files: params.payload.files,
-          authorName: commitIdentity?.authorName,
-          authorEmail: commitIdentity?.authorEmail,
-        },
-        GIT_MUTATION_TIMEOUT_MS,
-      );
-      assertPluginResultSuccess(payload, "commit");
-      return { success: true };
-    });
+  async commit(_request: Request, _params: GitCommitParams): Promise<{ success: true }> {
+    throw new GitExecutionError(409, "REVIEW_REQUIRED", "Commit from a live Native staged review.", false);
   }
 
   async branch(params: GitBranchParams): Promise<GitBranchMutationResult> {
