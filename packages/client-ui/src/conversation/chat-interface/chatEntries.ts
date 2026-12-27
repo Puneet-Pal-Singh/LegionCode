@@ -525,7 +525,7 @@ function shouldIncludeAssistantMessage(
   return !isRepresentedByWorkflow(message, projection);
 }
 
-function isRepresentedByWorkflow(
+export function isRepresentedByWorkflow(
   message: Message,
   projection?: LifecycleProjection,
 ): boolean {

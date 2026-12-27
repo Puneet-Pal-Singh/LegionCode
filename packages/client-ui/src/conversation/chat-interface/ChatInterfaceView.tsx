@@ -42,7 +42,7 @@ import { MessageContent } from "../chat-message/MessageContent.js";
 import { ChatMessage } from "../ChatMessage.js";
 import { getVisibleMessageContent } from "../AssistantMessageParts.js";
 import type { LocalPeer } from "../hosted/cloudDispatch.js";
-import { StartedChats } from "../chat-message/StartedChats.js";
+import { ConversationChats, StartedChats } from "../chat-message/StartedChats.js";
 import { ChatSources } from "../chat-message/ChatLink.js";
 import { AgentReport, reportSource } from "../chat-message/AgentReport.js";
 import { CloudWorkerHost } from "../hosted/CloudWorkers.js";
@@ -56,7 +56,7 @@ import {
   resolveChangedFilesSummary,
   resolveTerminalChangedFilesSummary,
 } from "./changedFiles.js";
-import type { ChatInterfaceEntry } from "./chatEntries.js";
+import { isRepresentedByWorkflow, type ChatInterfaceEntry } from "./chatEntries.js";
 import type { ArtifactOpenHandler } from "../artifactOpen.js";
 import { ChevronDown, Cloud, Folder } from "lucide-react";
 
@@ -357,6 +357,7 @@ function Transcript(props: ChatInterfaceViewProps) {
           </Fragment>
         );
       })}
+      <ConversationChats entries={props.chatEntries} />
       {props.outgoingMessage ? (
         <OutgoingMessage key={props.outgoingMessage.clientRequestId} message={props.outgoingMessage} host={props} />
       ) : props.pendingWorkflow && !props.lifecycleProjection?.recovery &&
@@ -530,6 +531,7 @@ function TurnWorkflowEntry({
           <TerminalMessage
             {...props}
             terminalViewModel={terminalViewModel}
+            savedAnswer={entry.assistantMessage}
             includeCurrentTurnReview={isCurrentTurn}
             projection={entry.projection}
             hookAudits={entry.projection.hookAudits}
@@ -579,6 +581,7 @@ function resolveMessageChangedFilesSummary(
 function TerminalMessage(
   props: ChatInterfaceViewProps & {
     terminalViewModel: LifecycleTerminalViewModel;
+    savedAnswer?: ChatMessageProps["message"];
     includeCurrentTurnReview: boolean;
     projection: LifecycleProjection;
     hookAudits: LifecycleProjection["hookAudits"];
@@ -587,9 +590,13 @@ function TerminalMessage(
 ) {
   const terminal = props.terminalViewModel;
   const completedTurnReview = useCompletedTurnReview(props.projection, null);
+  const saved = props.savedAnswer;
+  const invocations = saved?.toolInvocations?.length && saved.content.trim() === terminal.content.trim() &&
+    isRepresentedByWorkflow(saved, props.projection)
+    ? saved.toolInvocations : undefined;
   const message = useMemo(
-    () => ({ id: terminal.id, role: "assistant" as const, content: terminal.content }),
-    [terminal.id, terminal.content],
+    () => ({ id: terminal.id, role: "assistant" as const, content: terminal.content, toolInvocations: invocations }),
+    [terminal.id, terminal.content, invocations],
   );
 
   const openCanonicalTurnReview = () => {
@@ -614,6 +621,7 @@ function TerminalMessage(
         {terminal.state !== "interrupted" && !redundant ? (
           <ConversationTerminalMarker interrupted={false} content={terminal.content} />
         ) : null}
+        <StartedChats projection={props.projection} />
         {!props.projection.assistantText.trim() && props.hookAudits.length > 0 ? (
           <div className="flex"><HookAuditAction audits={props.hookAudits} /></div>
         ) : null}
@@ -632,6 +640,7 @@ function TerminalMessage(
     <ChatMessage
       message={message}
       chatLinks={<StartedChats projection={props.projection} />}
+      loadArtifactContent={props.loadArtifactContent}
       onArtifactOpen={props.onArtifactOpen}
       changedFilesSummary={
         props.projection.workspaceSnapshotState === "unavailable"
