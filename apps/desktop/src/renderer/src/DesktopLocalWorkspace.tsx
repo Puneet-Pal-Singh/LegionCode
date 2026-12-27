@@ -9,7 +9,7 @@ import {
   ClientShell,
   ClientShellLoading,
   readDevicePreferences,
-  getInitialRightSidebarWidth,
+  useRightSidebarWidth,
   clampRightSidebarWidth,
   EnvironmentSummaryMenu,
   WorkspaceReviewControls,
@@ -180,7 +180,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   const [rightPanelOpen, setRightPanelOpen] = useState(
     () => window.matchMedia("(min-width: 1280px)").matches,
   );
-  const [rightPanelWidth, setRightPanelWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
+  const [rightPanelWidth, setRightPanelWidth] = useRightSidebarWidth();
   const agentLauncher = useRef<OpenLocalAgent>(null);
   const rightPanelToggleRef = useRef<HTMLButtonElement>(null);
   const [changesRequestId, setChangesRequestId] = useState(0);

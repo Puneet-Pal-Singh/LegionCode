@@ -4,7 +4,7 @@ import {
   WorkerAdmission, AuthorizedRepositoryPicker, ChatErrorNotice, ClientShell, CloudAgentProvider, CloudEnvironments, ComposerWorkspaceBar, ProjectChooser,
   ResumeCloudSetup, type SetupChat, ConversationHero, EnvironmentSummaryMenu, PickerModal,
   SubagentWorkspace, WorkspaceFrame, WorkspaceReviewControls, WorkspaceSummaryLayout, WorkspaceTopBar,
-  clampRightSidebarWidth, getInitialRightSidebarWidth,
+  clampRightSidebarWidth, useRightSidebarWidth,
   useChatImageAttachmentDraft, type ChatImageAttachmentDraftBinding, type HostedNativeDraft, type SettingsSection,
 } from "@legioncode/client-ui";
 import { DesktopProjectSidebar } from "./DesktopProjectNavigation";
@@ -161,7 +161,7 @@ export function DesktopHostedWorkspace({ active, build, account, cloud, onPlacem
     enabled: Boolean(binding && providerWorkspaceId), viewActive: active, initialSelection });
   const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia("(max-width: 1023px)").matches);
   const [rightOpen, setRightOpen] = useState(false);
-  const [rightWidth, setRightWidth] = useState(() => getInitialRightSidebarWidth(window.innerWidth));
+  const [rightWidth, setRightWidth] = useRightSidebarWidth();
   const [settings, setSettings] = useState<SettingsSection | null>(null);
   const [review, setReview] = useState<{ view: object; value: DesktopHostedReviewTurn } | null>(null);
   const [latestSavedReview, setLatestSavedReview] = useState<typeof review>(null);
