@@ -2,7 +2,7 @@ import {
   ApprovalExecutionPresentationSchema,
   type ApprovalExecutionPresentation,
 } from "@repo/platform-protocol";
-import { CommitReviewSchema, displayCommitReview } from "@repo/shared-types";
+import { CommitReviewSchema } from "@repo/shared-types";
 import type { WorkflowApproval } from "./turn-workflow-projection.js";
 
 export type WorkflowApprovalPresentation =
@@ -18,10 +18,9 @@ export function projectApprovalPresentation(
   if (approval.metadata?.toolName === "git_commit") {
     const review = CommitReviewSchema.safeParse(approval.metadata.commitReview);
     if (review.success && review.data.approvalId === approval.approvalId) {
-      try {
-        return { status: "commit_review", available: false,
-          title: "Git commit · exact UTF-8 text with JSON escapes", command: displayCommitReview(review.data) };
-      } catch { /* Reject evidence exceeding the complete display budget. */ }
+      return { status: "commit_review", available: false,
+        title: "Git commit · " + review.data.fileCount + " staged files · exact UTF-8 with JSON escapes",
+        command: "Open the live review to inspect all staged changes." };
     }
     return { status: "unavailable", available: false, command: "Incomplete commit review. Deny and request a new review." };
   }
