@@ -167,7 +167,7 @@ export default {
         response = Response.json(buildSecureRuntimeDebugPayload(env));
       } else if (url.pathname === "/api/v1/session/reviewed-git" && request.method === "POST") {
         const denied = enforceInternalServiceBinding(request, env)
-          ?? await enforceLaunchSafetyForRoute(request, env, "session_create");
+          ?? await enforceLaunchSafetyForRoute(request, env, "execute_task");
         if (denied) response = denied;
         else {
           try {

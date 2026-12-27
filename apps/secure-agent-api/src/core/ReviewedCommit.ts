@@ -14,6 +14,8 @@ export interface CommitRecord {
 
 export async function prepareCommit(executor: GitCommandExecutor, request: ReviewedGitRequest, expiresAt: number) {
   const { action, intent, scope, approvalId, toolCallId, checkoutId } = request;
+  if (intent.files.some(path => /(?:^|\/)(?:\.env(?:\..*)?|\.dev\.vars(?:\..*)?|\.npmrc|\.netrc|id_rsa|id_ed25519|[^/]*\.(?:pem|key|p12|pfx))$/i.test(path)))
+    throw new Error("Sensitive files cannot be included in a commit review");
   if (action.kind !== "prepare") throw new Error("Expected a preparation request");
   const git = new DefaultGitService(executor);
   const workspace = { runId: scope.runId, filesystemRoot: scope.root };
@@ -60,7 +62,7 @@ export async function prepareCommit(executor: GitCommandExecutor, request: Revie
 // The transaction owns the irreversible claim. Never run Git in a storage
 // callback that can be retried, or reconstruct a selection on publication.
 export async function reviewedCommit(storage: DurableObjectStorage, executor: GitCommandExecutor,
-  request: ReviewedGitRequest, verifySession: (tx: DurableObjectTransaction) => Promise<number>) {
+  request: ReviewedGitRequest, verifySession: (tx: DurableObjectTransaction) => Promise<number>, signal?: AbortSignal) {
   const { action, ...bindingFields } = request;
   const binding = JSON.stringify(bindingFields);
   const key = "git-review:" + JSON.stringify([request.sessionId, request.scope.runAttemptId, request.toolCallId]);
@@ -71,6 +73,7 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
     await storage.transaction(async tx => {
       if (await verifySession(tx) < expiresAt || expiresAt <= Date.now() || await tx.get(key))
         throw new Error("Review no longer available");
+      signal?.throwIfAborted();
       await tx.put<CommitRecord>(key, { binding, acknowledgment: prepared.acknowledgment,
         author: prepared.review.author, selection: prepared.selection });
     });
@@ -84,6 +87,7 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
     if (action.kind === "receipt") return record;
     if (record.consumedBy || record.selection.expiresAt <= Date.now() || deadline < record.selection.expiresAt)
       throw new Error("Review expired or already used");
+    signal?.throwIfAborted();
     const consumed = { ...record, consumedBy: action.decidedBy };
     await tx.put(key, consumed);
     return consumed;
@@ -92,6 +96,7 @@ export async function reviewedCommit(storage: DurableObjectStorage, executor: Gi
     if (!claimed.receipt || claimed.consumedBy !== action.decidedBy) throw new Error("Commit unconfirmed");
     return claimed.receipt;
   }
+  signal?.throwIfAborted();
   const { commitSha, branchName } = await new DefaultGitService(executor).commit({
     workspace: { runId: request.scope.runId, filesystemRoot: request.scope.root },
     paths: request.intent.files, message: request.intent.message, author: claimed.author,

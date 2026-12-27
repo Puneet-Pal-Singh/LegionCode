@@ -1,3 +1,4 @@
+import { resolveScopedWorkspaceRoot } from "../plugins/security/WorkspaceScope";
 import { ReviewedGitRequestSchema } from "@repo/shared-types";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
 import { reviewedCommit } from "./ReviewedCommit";
@@ -1009,10 +1010,10 @@ export class AgentRuntime extends DurableObject<Env> {
   async reviewGit(value: unknown, authorization: string | null) {
     const request = ReviewedGitRequestSchema.parse(value);
     const { sessionId, scope } = request;
-    const verify = async (tx: DurableObjectTransaction) => {
+    const original = async (tx: DurableObjectTransaction) => {
       const row = await tx.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
       if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) || row.cleanupInProgress ||
-          hasExecutionDomain(row) || row.lease.executionDomainDigest !== undefined ||
+          hasExecutionDomain(row) || row.lease.mutationMode !== "serialized" ||
           !row.token || authorization !== "Bearer " + row.token || row.lease.owner !== sessionId ||
           row.lease.leaseId !== request.leaseId || row.lease.generation !== request.generation ||
           row.lease.sandboxId !== request.sandboxId || row.runId !== scope.runId ||
@@ -1020,11 +1021,31 @@ export class AgentRuntime extends DurableObject<Env> {
             row.workspaceScope[key] !== scope[key] || row.lease.workspaceScope[key] !== scope[key]) ||
           Math.min(row.expiresAt, row.lease.expiresAt) <= Date.now())
         throw new Error("Original execution session unavailable");
+      resolveScopedWorkspaceRoot({ workspaceScope: row.workspaceScope }, row.runId);
+      return row;
+    };
+    const { lease } = await this.ctx.storage.transaction(original);
+    const runtime = await this.ensureWorkspaceRuntime(lease, false);
+    if (!sameSandboxExecutionLease(runtime.lease, lease)) throw new Error("Original checkout unavailable");
+    const verify = async (tx: DurableObjectTransaction) => {
+      const row = await original(tx);
+      if (!sameSandboxExecutionLease(row.lease, lease)) throw new Error("Original lease changed");
       return Math.min(row.expiresAt, row.lease.expiresAt);
     };
-    const executor = new SandboxGitCommandExecutor(this.env.Sandbox.getByName(request.sandboxId),
+    const executor = new SandboxGitCommandExecutor(runtime.sandbox,
       { runId: scope.runId, callId: request.toolCallId, borrowedLease: true }, "git.commit");
-    return reviewedCommit(this.ctx.storage, executor, request, verify);
+    if (request.action.kind === "receipt") return reviewedCommit(this.ctx.storage, executor, request, verify);
+    let result: Awaited<ReturnType<typeof reviewedCommit>> | undefined;
+    const outcome = await runtime.composed.executionPort.executeTask(lease.leaseId, {
+      taskId: request.toolCallId, lease, action: "git_commit", borrowedLease: true,
+      params: { runId: scope.runId, action: "git_commit" },
+    }, {
+      reviewedCommit: async signal => {
+        result = await reviewedCommit(this.ctx.storage, executor, request, verify, signal);
+      },
+    });
+    if (outcome.status !== "success" || !result) throw new Error("Commit operation unconfirmed");
+    return result;
   }
 
   async executeTask(

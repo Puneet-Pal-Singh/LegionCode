@@ -40,6 +40,8 @@ export interface TaskExecutionResult {
 }
 
 export interface TaskExecutionHooks {
+  /** Supplied only by the authenticated session owner, never by task params. */
+  reviewedCommit?: (signal: AbortSignal) => Promise<void>;
   onLog?: (entry: {
     message: string;
     source?: "stdout" | "stderr";
