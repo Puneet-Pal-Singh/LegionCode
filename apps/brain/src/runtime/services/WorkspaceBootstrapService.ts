@@ -174,9 +174,9 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     }
   }
 
-  // A Plan proof belongs to this claim alone. Never share a cached or
+  // Pinned verification belongs to this claim alone. Never share a cached or
   // in-flight bootstrap with another caller or inherit its setup authority.
-  async preparePlan(
+  async preparePinnedCheckout(
     request: WorkspaceBootstrapRequest,
     issuance: "new" | "existing",
     assertActive: () => Promise<void>,
@@ -192,7 +192,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
 
   private async bootstrapUncoalesced(
     request: WorkspaceBootstrapRequest,
-    plan?: { issuance: "new" | "existing"; assertActive: () => Promise<void>; assertCanDispatch: () => void },
+    proof?: { issuance: "new" | "existing"; assertActive: () => Promise<void>; assertCanDispatch: () => void },
   ): Promise<WorkspaceBootstrapResult> {
     const bootstrapStartedAt = Date.now();
     let bootstrapResult: WorkspaceBootstrapResult | null = null;
@@ -235,8 +235,8 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       normalized,
       bootstrapMode,
     );
-    const statusResult = plan
-      ? await this.executeGit("git_status", {}, request.runId, plan.assertCanDispatch)
+    const statusResult = proof
+      ? await this.executeGit("git_status", {}, request.runId, proof.assertCanDispatch)
       : await this.executeGitStatusWithRetry(request.runId);
     if (!statusResult.success) {
       const statusError = statusResult.error ?? "Unable to check git status.";
@@ -250,10 +250,10 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
         return bootstrapResult;
       }
 
-      if (plan) {
-        if (plan.issuance !== "new" || !/^fatal: not a git repository(?: \(or any of the parent directories\): \.git)?$/i.test(statusError.trim()))
+      if (proof) {
+        if (proof.issuance !== "new" || !/^fatal: not a git repository(?: \(or any of the parent directories\): \.git)?$/i.test(statusError.trim()))
           return { status: "sync-failed" };
-        await plan.assertActive();
+        await proof.assertActive();
       }
       const cloneResult = await this.executeGit(
         "git_clone",
@@ -264,7 +264,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
             : {}),
         },
         request.runId,
-        plan?.assertCanDispatch,
+        proof?.assertCanDispatch,
       );
       if (!cloneResult.success) {
         const cloneError =
@@ -279,7 +279,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       }
 
       if (this.pinnedCheckout) {
-        if (plan) await plan.assertActive();
+        if (proof) await proof.assertActive();
         const pinnedResult = await this.executeGit(
           "git_branch_create",
           {
@@ -287,12 +287,12 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
             startPoint: this.pinnedCheckout.authorizedCommitId,
           },
           request.runId,
-          plan?.assertCanDispatch,
+          proof?.assertCanDispatch,
         );
-        if (plan && pinnedResult.success) {
-          await plan.assertActive();
-          const readback = await this.executeGit("git_status", {}, request.runId, plan.assertCanDispatch);
-          return this.verifyPlanStatus(readback, normalized, true);
+        if (proof && pinnedResult.success) {
+          await proof.assertActive();
+          const readback = await this.executeGit("git_status", {}, request.runId, proof.assertCanDispatch);
+          return this.verifyPinnedStatus(readback, normalized, true);
         }
         bootstrapResult = pinnedResult.success
           ? { status: "ready", clonedDuringBootstrap: true }
@@ -323,7 +323,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       return bootstrapResult;
     }
 
-    if (plan) return this.verifyPlanStatus(statusResult, normalized, false);
+    if (proof) return this.verifyPinnedStatus(statusResult, normalized, false);
     const workspaceStatus = parseWorkspaceGitStatus(statusResult.output);
     if (this.pinnedCheckout) {
       // A clean private checkout is already bootstrapped. The selected
@@ -402,7 +402,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     return bootstrapResult;
   }
 
-  private verifyPlanStatus(
+  private verifyPinnedStatus(
     result: GitPluginResult,
     repository: NormalizedRepositoryContext,
     clonedDuringBootstrap: boolean,

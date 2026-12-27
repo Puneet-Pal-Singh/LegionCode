@@ -34,7 +34,7 @@ import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifec
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
 import { assertSecureNativeCheckoutPreflight } from "../services/secure-execution/SecureExecutionSessionClient";
 
-function planLeaseSchema(scope: SecureExecutionWorkspaceScope, owner: string) {
+function checkoutLeaseSchema(scope: SecureExecutionWorkspaceScope, owner: string) {
   return z.object({
     expiresAt: z.number().int().safe().positive(),
     owner: z.literal(owner),
@@ -281,7 +281,7 @@ async function prepareOwnedRuntimeResources(
           workspaceScope.turnId !== expected.turnId || workspaceScope.runAttemptId !== expected.runAttemptId)
         throw unavailable();
 
-      const leaseSchema = planLeaseSchema(workspaceScope, expected.secureSessionId);
+      const leaseSchema = checkoutLeaseSchema(workspaceScope, expected.secureSessionId);
       // A startup Stop can be pending in the runtime before the attempt
       // signal is aborted. Check both synchronously at the transport boundary.
       const assertCanDispatch = () => {
@@ -316,13 +316,13 @@ async function prepareOwnedRuntimeResources(
       // URL cannot redirect credentials or substitute another repository.
       const request = { runId, mode: "read_only" as const,
         repositoryContext: { owner: selected.owner, repo: selected.repo, branch: selected.branch } };
-      const ready = await bootstrapper.preparePlan(request, issuance.kind, assertActive, assertCanDispatch);
+      const ready = await bootstrapper.preparePinnedCheckout(request, issuance.kind, assertActive, assertCanDispatch);
       assertCanDispatch();
       if (ready.status !== "ready") throw unavailable();
       if (payload.resumeSnapshotRef) {
         if (!issued.restoreWorkspaceProgress) throw unavailable();
         await issued.restoreWorkspaceProgress(assertCanDispatch);
-        const restored = await bootstrapper.preparePlan(request, "existing", assertActive, assertCanDispatch);
+        const restored = await bootstrapper.preparePinnedCheckout(request, "existing", assertActive, assertCanDispatch);
         assertCanDispatch();
         if (restored.status !== "ready") throw unavailable();
       }
