@@ -81,7 +81,7 @@ function AssignmentPanel(props: Props & { scope: HarnessStatusRequest }) {
       <button type="button" aria-label="Refresh connected models" onClick={catalog.refresh}><RefreshCw size={14} /></button>
     </div>}
     {delegate && parent ? <WriterPlanner {...props} key={parent.current.id} options={catalog.options}
-      refresh={parent.refresh} count={parent.children.length} pending={!!launching} />
+      refresh={parent.refresh} branch={parent.branch} pending={!!launching} />
       : runs.length >= MAX_HARNESS_TEAM_RUNS ? <p role="status">Review history is full. Start a new conversation for more reviews.</p>
       : catalog.loading ? <span role="status">Checking connected models…</span>
       : catalog.options.length === 0
