@@ -1,6 +1,6 @@
 import { decryptToken, PullRequestStateError } from "@legioncode/github-bridge";
 import { z } from "zod";
-import type { AppServerRequest } from "@legioncode/app-server/protocol";
+import { gitDiffResponseForPath, type AppServerRequest } from "@legioncode/app-server/protocol";
 import type {
   DiffContent,
   GitBranchMutationResult,
@@ -129,7 +129,7 @@ export class GitExecutionService {
           { path: params.path, staged: params.staged ?? false, compact: false },
           GIT_MUTATION_TIMEOUT_MS,
         );
-        return parseGitPayload<DiffContent>(payload, "diff");
+        return gitDiffResponseForPath(params.path).parse(parseGitPayload<unknown>(payload, "diff"));
       } catch (error) {
         if (error instanceof Error && isNotGitRepositoryMessage(error.message)) {
           return getEmptyDiff();

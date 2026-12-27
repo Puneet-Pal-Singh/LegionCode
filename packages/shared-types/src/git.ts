@@ -36,7 +36,17 @@ export interface DiffHunk {
   header: string;
 }
 
+interface GitFileSide {
+  mode: "100644" | "100755" | "120000";
+  binary: boolean;
+}
+
 export interface DiffContent {
+  /** Live Git replacements have one range per side, possibly binary. */
+  typeChange?: {
+    before: GitFileSide;
+    after: GitFileSide;
+  };
   oldPath: string;
   newPath: string;
   hunks: DiffHunk[];

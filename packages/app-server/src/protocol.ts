@@ -268,13 +268,42 @@ const GitStatusResponseSchema = z.union([
     recoverableCode: z.literal("NOT_A_GIT_REPOSITORY"),
   }).strict(),
 ]);
+const GitFileSideSchema = z.object({
+  mode: z.enum(["100644", "100755", "120000"]), binary: z.boolean(),
+}).strict();
 const GitDiffResponseSchema = z.object({
+  typeChange: z.object({ before: GitFileSideSchema, after: GitFileSideSchema }).strict().optional(),
   oldPath: z.string(), newPath: z.string(), hunks: z.array(z.object({
     oldStart: z.number(), oldLines: z.number(), newStart: z.number(), newLines: z.number(),
     lines: z.array(z.object({ type: z.enum(["unchanged", "added", "deleted"]), content: z.string(), oldLineNumber: z.number().optional(), newLineNumber: z.number().optional() }).strict()),
     header: z.string(),
   }).strict()), isBinary: z.boolean(), isNewFile: z.boolean(), isDeleted: z.boolean(),
-}).strict();
+}).strict().refine(diff => {
+  if (!diff.typeChange) return true;
+  const { before, after } = diff.typeChange;
+  if (!diff.oldPath || diff.oldPath !== diff.newPath || diff.isNewFile || diff.isDeleted ||
+      (before.mode === "120000") === (after.mode === "120000") ||
+      diff.isBinary !== (before.binary || after.binary)) return false;
+  const [hunk] = diff.hunks;
+  if (!hunk) return before.mode === "120000" ? before.binary : after.binary;
+  const { oldLines, newLines, oldStart, newStart, lines } = hunk;
+  if (diff.hunks.length !== 1 || !Number.isSafeInteger(oldLines) || !Number.isSafeInteger(newLines) ||
+      oldLines < 0 || newLines < 0 || !lines.length || oldLines + newLines !== lines.length ||
+      oldStart !== Number(oldLines > 0) || newStart !== Number(newLines > 0) ||
+      hunk.header !== `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@` ||
+      (before.binary && oldLines) || (after.binary && newLines) ||
+      (before.mode === "120000" && !before.binary && !oldLines) ||
+      (after.mode === "120000" && !after.binary && !newLines)) return false;
+  return lines.every((line, index) => !line.content.includes("\n") && (index < oldLines
+    ? line.type === "deleted" && line.oldLineNumber === index + 1 && line.newLineNumber === undefined
+    : line.type === "added" && line.newLineNumber === index - oldLines + 1 && line.oldLineNumber === undefined));
+}, "Inconsistent Git file type change");
+
+export function gitDiffResponseForPath(path: string | undefined) {
+  return GitDiffResponseSchema.refine(diff =>
+    !diff.typeChange || diff.oldPath === path, "Git type change requires the selected path");
+}
+
 const GitMutationSuccessSchema = z.object({ success: z.literal(true) }).strict();
 const GitBranchResultSchema = z.object({ success: z.literal(true), branch: z.string() }).strict();
 const GitPushResultSchema = z.object({ success: z.literal(true), branch: z.string(), remote: z.string() }).strict();
