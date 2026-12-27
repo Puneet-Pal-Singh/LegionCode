@@ -11,6 +11,8 @@ import { isChatImageMimeType } from "../conversation/chatImageAttachments.js";
 import { buildCompletedTurnReview } from "../conversation/chat-interface/useCompletedTurnReview.js";
 import type { ChatInterfaceEntry } from "../conversation/chat-interface/chatEntries.js";
 import type { EnvironmentSavedSources } from "./EnvironmentSummaryMenu.js";
+import { SummaryChats } from "./SummaryChats.js";
+import { ArtifactRow, useSummaryArtifacts } from "./SummaryArtifacts.js";
 import { useSummaryContent } from "./SummaryContent.js";
 import { SectionHeading, summaryActionClass, summaryIconClass, summaryRowClass, SummaryLoading } from "./SummaryRows.js";
 
@@ -94,7 +96,7 @@ function OutputRow({ path, label, projection, onClose }: {
         onClose();
       }}>
       <Icon size={16} className={cn(summaryIconClass, sheet && "text-emerald-400")} />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="lc-summary-title" dir="auto">{label}</span>
       {sheet && <span className="text-neutral-400">Sheet</span>}
     </button>
   );
@@ -114,7 +116,7 @@ function SourceImage({ image, open, pinned, onError }: {
       <span className={cn(summaryIconClass, "overflow-hidden rounded border border-white/10 bg-black/20")}>
         {src ? <img src={src} alt="" onError={() => onError(src)} className="size-full object-cover" /> : <Image size={14} />}
       </span>
-      <span className="truncate">{image.name}</span>
+      <span className="lc-summary-title" dir="auto">{image.name}</span>
     </button>
   );
 }
@@ -126,7 +128,7 @@ function SourceLink({ url, title }: { url: string; title: string }) {
     <a href={url} data-conversation-link="" rel="noopener noreferrer" target="_blank"
       className={action} title={title || url}>
       <Icon className={summaryIconClass} />
-      <span className="truncate">{host}{pathname === "/" ? "" : pathname}{search}{hash}</span>
+      <span className="lc-summary-title">{host}{pathname === "/" ? "" : pathname}{search}{hash}</span>
     </a>
   );
 }
@@ -148,6 +150,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
   const { conversation, composer } = useSummaryContent();
   const [allSources, setAllSources] = useState(false);
   const [allOutputs, setAllOutputs] = useState(false);
+  const artifacts = useSummaryArtifacts();
   const [preview, setPreview] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(() => new Set());
   const entries = conversation?.chatEntries;
@@ -169,6 +172,7 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
   const firstPreview = previews[0];
   const previewIndex = previews.findIndex(image => image.id === preview);
   const count = images.length + links.length;
+  const outputCount = artifacts.length + outputs.length;
   const loading = savedSources?.status === "loading";
   const error = savedSources?.error || (savedSources?.status === "partial" ? "Some sources are unavailable."
     : savedSources?.status === "recovery-required" ? "Saved chat history needs recovery."
@@ -177,16 +181,20 @@ export function SummaryFiles({ savedSources, onOpenSources, onClose }: {
   const openAll = images.length && !links.length ? onOpenSources : undefined;
   return (
     <>
-      {outputs.length ? (
+      {outputCount ? (
         <section aria-label="Outputs">
           <SectionHeading>Outputs</SectionHeading>
-          {outputs.slice(0, allOutputs ? undefined : limit).map(({ path, name, projection }) => (
+          {artifacts.slice(0, allOutputs ? undefined : limit).map(item => (
+            <ArtifactRow key={item.id} item={item} close={onClose} />
+          ))}
+          {outputs.slice(0, allOutputs ? undefined : Math.max(0, limit - artifacts.length)).map(({ path, name, projection }) => (
             <OutputRow key={path} path={path} label={names.get(name) === 1 ? name : path}
               projection={projection} onClose={onClose} />
           ))}
-          {outputs.length > limit && <ShowAll expanded={allOutputs} toggle={() => setAllOutputs(!allOutputs)} />}
+          {outputCount > limit && <ShowAll expanded={allOutputs} toggle={() => setAllOutputs(!allOutputs)} />}
         </section>
       ) : null}
+      <SummaryChats close={onClose} />
       {count || loading || error ? (
         <section aria-label="Sources">
           <SectionHeading>
