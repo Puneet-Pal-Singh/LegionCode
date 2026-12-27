@@ -599,7 +599,7 @@ function SelectedConversation({
       loadCompletedTurnFileDiff={review.loadFileDiff}
       completedTurnReview={review}
       lifecycleProjection={projection ?? null}
-      renderSubagents={(saved) => {
+      renderSubagents={(saved, showActivity) => {
         const parent = conversation.admissions.find((item) => item.turn.id === saved.turnId);
         if (!active || !parent || saved.nativeSubagentSpawnWorkerId !== parent.run.workerId ||
             saved.runtimeAttempt?.runAttemptId !== parent.runAttemptId ||
@@ -610,6 +610,7 @@ function SelectedConversation({
         return (
           <LocalSubagentInspector
             key={parent.runAttemptId}
+            showActivity={showActivity}
             messages={saved.localAgentMessages}
             parentEnded={Boolean(saved.terminal)}
             client={client}

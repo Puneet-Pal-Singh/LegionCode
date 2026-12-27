@@ -49,8 +49,9 @@ export class OpenCodeEventMapper {
   private readonly tools = new Map<string, { name: string; called: boolean }>();
   private readonly children = new Map<
     string,
-    Pick<ObservedDelegation, "title" | "status" | "reportedModel">
+    Pick<ObservedDelegation, "title" | "status" | "reportedModel" | "childTurnId">
   >();
+  private readonly childStarts = new Map<string, number>();
   private readonly rootText = new Map<string, string>();
   private readonly usage: OpenCodeUsageReader;
   private pendingTerminal: Terminal | undefined;
@@ -251,7 +252,12 @@ export class OpenCodeEventMapper {
           ) {
             throw new OpenCodeTransportError("child execution evidence", true);
           }
-          return this.observeChild(sessionID, { status: "working" });
+          const position = event.durable.seq;
+          if (position <= (this.childStarts.get(sessionID) ?? -1)) return [];
+          this.childStarts.set(sessionID, position);
+          return this.observeChild(sessionID, {
+            status: "working", childTurnId: this.hash("child-execution", event.id),
+          });
         }
         if (
           this.rootExecutionActive ||
@@ -290,6 +296,7 @@ export class OpenCodeEventMapper {
           }
           const reportedModel = `${model.providerID}/${model.id}`;
           if (reportedModel.length > 192) return [];
+          if (event.durable.seq < (this.childStarts.get(sessionID) ?? -1)) return [];
           return this.observeChild(sessionID, { reportedModel });
         }
         return [];
@@ -315,6 +322,7 @@ export class OpenCodeEventMapper {
           const { sessionID, assistantMessageID, ordinal, text } = event.data;
           if (!this.children.has(sessionID) || !text.trim() ||
               !validNativeEvent(event) || event.durable.aggregateID !== sessionID) return [];
+          if (event.durable.seq < (this.childStarts.get(sessionID) ?? -1)) return [];
           const id = createHash("sha256").update(JSON.stringify([assistantMessageID, ordinal])).digest("hex");
           return this.observeChild(sessionID, {}, {
             id, text: text.slice(0, 16_384), truncated: text.length > 16_384,
@@ -517,6 +525,7 @@ export class OpenCodeEventMapper {
       case "session.execution.failed":
       case "session.execution.interrupted": {
         if (event.data.sessionID !== this.options.session.externalSessionId) {
+          if (event.durable.seq < (this.childStarts.get(event.data.sessionID) ?? -1)) return [];
           const status = {
             "session.execution.succeeded": "completed",
             "session.execution.failed": "failed",
@@ -554,7 +563,7 @@ export class OpenCodeEventMapper {
 
   private observeChild(
     providerChildId: string,
-    update: Partial<Pick<ObservedDelegation, "status" | "reportedModel">> = {},
+    update: Partial<Pick<ObservedDelegation, "status" | "reportedModel" | "childTurnId">> = {},
     reportedReply?: ObservedDelegation["reportedReply"],
   ): ReadonlyArray<HarnessObservationPayload> {
     const child = this.children.get(providerChildId);
@@ -579,6 +588,7 @@ export class OpenCodeEventMapper {
           provider,
           providerChildId,
           ...next,
+          ...(update.childTurnId ? { childTurnStarted: true } : {}),
           ...(reportedReply ? { reportedReply } : {}),
         },
       },

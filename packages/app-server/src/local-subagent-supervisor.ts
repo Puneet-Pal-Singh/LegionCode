@@ -214,6 +214,14 @@ export function createSubagentSupervisor(options: Options) {
     return { name: title, agent_id: agentId, delegationId: receipt.binding.delegationId };
   }
 
+  async function stop(reason: string) {
+    stopping = true;
+    await Promise.all([
+      opened ? results.sealRoot({ ...scope, reason: "stopped" }) : undefined,
+      ...[...live.values()].filter(worker => worker.active).map(({ turnId }) => children.get(turnId)!.interrupt(turnId, reason)),
+    ]);
+  }
+
   const drain = async () => (await Promise.all(jobs)).every(Boolean);
   const delegate: LocalDelegationOperation = async (input) => {
     assertActive();
@@ -292,16 +300,14 @@ export function createSubagentSupervisor(options: Options) {
         return { name: worker.name, status: worker.closed ? "closed" : worker.active ? "stop_requested" : "settled" };
       },
       async finish() {
-        if (opened && !stopping && !signal.aborted && collected === calls.size)
-          await results.sealRoot({ ...scope, reason: "finalizing" });
+        if (!opened || stopping || signal.aborted) return;
+        if (collected !== calls.size) {
+          await stop("Parent ended before collecting all worker results.");
+          return;
+        }
+        await results.sealRoot({ ...scope, reason: "finalizing" });
       },
     },
-    async stop(reason: string) {
-      stopping = true;
-      await Promise.all([
-        opened ? results.sealRoot({ ...scope, reason: "stopped" }) : undefined,
-        ...[...live.values()].filter(worker => worker.active).map(({ turnId }) => children.get(turnId)!.interrupt(turnId, reason)),
-      ]);
-    },
+    stop,
   };
 }

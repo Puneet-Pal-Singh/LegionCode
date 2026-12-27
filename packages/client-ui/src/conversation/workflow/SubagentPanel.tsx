@@ -31,6 +31,7 @@ export function SubagentSummary({ dismiss }: { dismiss: () => void }) {
 const operations = { list_files: "List directory", glob: "Find files", read_file: "Read file", grep: "Search files" };
 
 function CurrentActivity({ agent }: { agent: Subagent }) {
+  if (agent.stopping) return "Stopping…";
   if (agent.activeRequest) return agent.activeRequest === "approval" ? "Awaiting approval" : "Waiting for input";
   const operation = agent.report.inspections?.find(item => item.state === "running");
   if (!operation) return agent.report.cloudPreview ? "Writing reply" : "Working";
@@ -109,10 +110,10 @@ function Report({ reply }: { reply: Subagent["report"]["replies"][number] }) {
 
 function Replies({ agent }: { agent: Subagent }) {
   const { report } = agent;
-  const historical = (reply: typeof report.replies[number]) =>
-    Boolean(report.cloudTask && reply.childTurnId && reply.childTurnId !== report.childTurnId);
-  const earlier = report.replies.filter(historical);
-  const current = earlier.length ? report.replies.filter(reply => !historical(reply)) : report.replies;
+  const current = report.replies.filter(reply => reply.childTurnId === report.childTurnId);
+  const earlier = report.replies.filter(reply => reply.childTurnId !== report.childTurnId);
+  const previousTurns = new Set([...(earlier.some(reply => !reply.childTurnId) ? [undefined] : []),
+    ...(report.retiredChildTurnIds ?? []), ...earlier.map(reply => reply.childTurnId)]);
   const container = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   useLayoutEffect(() => {
@@ -128,7 +129,21 @@ function Replies({ agent }: { agent: Subagent }) {
       {report.omittedReplies ? <p className="mb-3 text-xs text-zinc-400">
         Showing the latest {report.replies.length} replies. {report.omittedReplies} earlier {report.omittedReplies === 1 ? "reply" : "replies"} omitted.
       </p> : null}
-      {earlier.map(reply => <Report key={reply.id} reply={reply} />)}
+      {Array.from(previousTurns, turn => {
+        const task = report.unsuccessfulTasks?.find(item => item.childTurnId === turn);
+        const replies = earlier.filter(reply => reply.childTurnId === turn);
+        if (!task && !replies.length) return null;
+        return <details key={turn ?? "unscoped"} className="mb-4">
+          <summary className="cursor-pointer text-xs text-zinc-400">
+            Earlier assignment{task && (task.status === "failed" ? " · Failed" : " · Interrupted")}
+          </summary>
+          {task && <>
+            <p className="my-2 whitespace-pre-wrap">{task.task}</p>
+            <WorkspaceActivity inspections={task.inspections} />
+          </>}
+          {replies.map(reply => <Report key={reply.id} reply={reply} />)}
+        </details>;
+      })}
       {!current.length && report.cloudTask && <Assignment key={report.childTurnId} task={report.cloudTask} />}
       {current.length === 0 && <WorkspaceActivity inspections={report.inspections} />}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}

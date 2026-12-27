@@ -19,6 +19,7 @@ const childMessage = z.object({
 type Child = {
   evidence: Omit<ObservedDelegation, "reportedReply">;
   replyIds: string[];
+  lastWaitReply?: ObservedDelegation["reportedReply"];
   seenTurns: Set<string>;
 };
 
@@ -82,7 +83,12 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
       reportedModel: incoming.reportedModel ?? prior?.reportedModel ?? null,
     };
     const replyIds = childTurnStarted ? [] : child?.replyIds ?? [];
-    const reply = !unscoped && reportedReply && !replyIds.includes(reportedReply.id) ? reportedReply : undefined;
+    // A new wait call has a fresh item ID even when it returns the same
+    // terminal snapshot. Scoped child messages retain their own item IDs.
+    const lastWaitReply = childTurnStarted ? undefined : child?.lastWaitReply;
+    const repeatedWait = !incoming.childTurnId && lastWaitReply && reportedReply &&
+      lastWaitReply.text === reportedReply.text && lastWaitReply.truncated === reportedReply.truncated;
+    const reply = !unscoped && !repeatedWait && reportedReply && !replyIds.includes(reportedReply.id) ? reportedReply : undefined;
     if (!reply && prior && evidence.childTurnId === prior.childTurnId &&
         evidence.reportedAgentNickname === prior.reportedAgentNickname &&
         evidence.reportedAgentRole === prior.reportedAgentRole &&
@@ -92,6 +98,7 @@ export function createCodexDelegationTracker(emit: (event: ObservedDelegation) =
     await emit({ ...evidence, ...(childTurnStarted ? { childTurnStarted } : {}),
       ...(reply ? { reportedReply: reply } : {}) });
     children.set(providerChildId, { evidence, seenTurns: child?.seenTurns ?? new Set(),
+      lastWaitReply: !incoming.childTurnId && reply ? reply : lastWaitReply,
       replyIds: reply ? [...replyIds.slice(-15), reply.id] : replyIds });
   }
 

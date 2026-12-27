@@ -3,7 +3,8 @@ import { ChevronRight, MessageCircle } from "lucide-react";
 import { SubagentMark } from "./SubagentMark.js";
 import { useSubagentWorkspace, type Subagent } from "./SubagentWorkspace.js";
 
-export function outcome({ report }: Subagent) {
+export function outcome({ report, stopping }: Subagent) {
+  if (stopping) return "Stopping…";
   if (report.parentEnded) return "Parent ended";
   return {
     working: "Working", completed: "Completed", failed: "Failed",

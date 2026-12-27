@@ -58,6 +58,7 @@ type Props = {
   client: Client;
   scope: Scope;
   parentEnded: boolean;
+  showActivity?: boolean;
   messages?: LifecycleProjection["localAgentMessages"];
   renderApproval?: (context: {
     scope: Scope;
@@ -67,17 +68,17 @@ type Props = {
   }) => ReactNode;
 };
 
-export function LocalSubagentInspector({ client, scope, messages, parentEnded, renderApproval }: Props) {
+export function LocalSubagentInspector({ client, scope, messages, parentEnded, showActivity, renderApproval }: Props) {
   const { workspaceId, threadId, runId, turnId, runAttemptId } = scope;
   const stable = useMemo(() => ({ workspaceId, threadId, runId, turnId, runAttemptId }),
     [workspaceId, threadId, runId, turnId, runAttemptId]);
   const [owner] = useState(createLocalSubagentGraphReadOwner);
   const transcriptDrain = useRef<Promise<void> | null>(null);
   return <GraphPage key={JSON.stringify(stable)} client={client} scope={stable}
-    owner={owner} messages={messages} parentEnded={parentEnded} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
+    owner={owner} showActivity={showActivity} messages={messages} parentEnded={parentEnded} transcriptDrain={transcriptDrain} renderApproval={renderApproval} />;
 }
 
-function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrain, renderApproval }: Props & {
+function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrain, showActivity = true, renderApproval }: Props & {
   owner: ReturnType<typeof createLocalSubagentGraphReadOwner>;
   transcriptDrain: TranscriptDrain;
 }) {
@@ -114,7 +115,7 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
       following.current?.refresh();
     }
   }, [client]);
-  const [error, setError] = useState<string>();
+  const [stopErrors, setStopErrors] = useState<ReadonlySet<string>>(new Set());
   const following = useRef<ReturnType<typeof followLocalSubagentGraph> | null>(null);
   const [laterPage, setLaterPage] = useState(false);
   useLayoutEffect(() => {
@@ -143,7 +144,7 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
     const target = member.scope;
     const controller = following.current;
     if (!controller || stopping.has(target.turnId)) return;
-    setError(undefined);
+    setStopErrors(last => { const next = new Set(last); next.delete(target.turnId); return next; });
     setStopping((prior) => new Set(prior).add(target.turnId));
     try {
       const receipt = await client.interruptLocalTurn({ ...target, reason: "Stopped from parent conversation." });
@@ -153,7 +154,7 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
           terminal.runAttemptId !== target.runAttemptId))) throw new Error("Unconfirmed subagent stop");
     } catch {
       if (following.current !== controller) return;
-      setError("Couldn’t confirm that " + member.name + " stopped. Check its status and try again.");
+      setStopErrors(last => new Set(last).add(target.turnId));
       setStopping((prior) => { const next = new Set(prior); next.delete(target.turnId); return next; });
     } finally {
       controller.refresh();
@@ -179,9 +180,10 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
   }) ?? [], [graph, settled]);
   const agents = useMemo(() => groupAssignments(members).map(({ id, member, previous }): Subagent => {
     const active = member.executionEvidence === "started" || member.executionEvidence === "bound";
-    const status = member.executionEvidence === "started" || member.executionEvidence === "bound" || member.executionEvidence === "attempt_terminal"
-      ? live ? "working" : "unknown"
-      : member.executionEvidence;
+    const status = active && live ? "working" :
+      member.executionEvidence === "completed" || member.executionEvidence === "failed" || member.executionEvidence === "interrupted"
+        ? member.executionEvidence : "unknown";
+    const isStopping = live && active && stopping.has(member.scope.turnId);
     const interactive = live && member.executionEvidence === "started" && !stopping.has(member.scope.turnId);
     return {
       id, name: member.name, attemptId: scope.runAttemptId,
@@ -195,24 +197,32 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
         reportedModel: member.modelId, reportedReasoningEffort: member.reasoningEffort,
       },
       stop: live && active ? () => void stop(member) : undefined,
-      stopping: stopping.has(member.scope.turnId),
+      stopping: isStopping,
       detail: <>
         {previous.map(prior => (
-          <ChildTranscript key={prior.delegationId} sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
+          <div key={prior.delegationId}>
+            <ChildTranscript sequenceHint={prior.sequence} client={client} root={scope} child={prior} drain={transcriptDrain} />
+            {drafts.get(prior.scope.turnId)?.text && <details className="my-2 text-sm text-zinc-400">
+              <summary>Earlier draft · delivery unconfirmed</summary>
+              <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{drafts.get(prior.scope.turnId)?.text}</p>
+            </details>}
+          </div>
         ))}
         <ChildTranscript key={member.delegationId} client={client} root={scope} child={member}
-          drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active ? settle : undefined}
+          drain={transcriptDrain} sequenceHint={member.sequence} onSettled={active || member.executionEvidence === "attempt_terminal" ? settle : undefined}
           interactive={interactive} renderApproval={interactive ? (projection) => renderApproval?.({
             scope: member.scope, projection, stop: () => stop(member), refresh: () => following.current?.refresh(),
           }) : undefined} />
-        <ChildComposer key={member.scope.turnId} name={member.name} active={interactive}
+        {live && active && stopErrors.has(member.scope.turnId) &&
+          <p role="alert" className="py-1 text-xs text-amber-200">Couldn’t confirm that {member.name} stopped. Check its status and try again.</p>}
+        <ChildComposer key={member.scope.turnId} name={member.name} active={interactive} stopping={isStopping}
           draft={drafts.get(member.scope.turnId)}
           change={text => setDrafts(last => new Map(last).set(member.scope.turnId,
             { id: crypto.randomUUID(), text, state: "editing" }))}
           send={draft => void message(member, draft)} />
       </>,
     };
-  }), [members, requests, graph?.revision, settle, drafts, messages, message, live, client, scope, renderApproval, stop, stopping, transcriptDrain]);
+  }), [members, requests, graph?.revision, settle, drafts, messages, message, live, client, scope, renderApproval, stop, stopping, stopErrors, transcriptDrain]);
   usePublishSubagents(agents);
 
   return (
@@ -222,8 +232,7 @@ function GraphPage({ client, scope, messages, parentEnded, owner, transcriptDrai
           loading={loading} open={(member) => workspace?.open(member.worker?.id ?? member.delegationId)}
           load={(after) => { void following.current?.requests(after); }} />
       ) : null}
-      {error ? <p role="alert" className="py-1 text-xs text-amber-200">{error}</p> : null}
-      {agents.length ? <SubagentActivity agents={agents} /> : (
+      {agents.length ? showActivity && <SubagentActivity agents={agents} /> : (
         <p role="status" className="text-sm text-zinc-400">
           {loading || live ? "Starting subagents…" : page?.status === "stale" ? "Assignments changed." :
             graph ? "No subagents started." : "Couldn’t load subagents."}
@@ -246,7 +255,8 @@ type Draft = {
   state: "editing" | "sending" | "accepted" | "applied" | "error";
 };
 
-function ChildComposer({ name, active, draft, change, send }: {
+function ChildComposer({ name, active, stopping, draft, change, send }: {
+  stopping: boolean;
   name: string;
   active: boolean;
   draft?: Draft;
@@ -273,7 +283,7 @@ function ChildComposer({ name, active, draft, change, send }: {
         }} />
       <div className="flex items-center justify-between gap-2">
         <span role="status" className="text-xs text-zinc-400">
-          {!active ? "Agent stopped. Draft retained." : draft?.state === "error" ? "Delivery unconfirmed."
+          {stopping ? "Stopping…" : !active ? "Messaging unavailable. Draft retained." : draft?.state === "error" ? "Delivery unconfirmed."
             : draft?.state === "accepted" ? "Accepted for the next step" : draft?.state === "applied" ? "Applied" : ""}
         </span>
         <button type="submit" className={button} disabled={!active || busy || !draft?.text.trim()}>
