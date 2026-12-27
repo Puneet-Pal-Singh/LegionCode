@@ -142,13 +142,14 @@ function Replies({ agent }: { agent: Subagent }) {
             <WorkspaceActivity inspections={task.inspections} />
           </>}
           {replies.map(reply => <Report key={reply.id} reply={reply} />)}
+          {report.provider === "native" && <ParentUpdates reports={replies} />}
         </details>;
       })}
       {!current.length && report.cloudTask && <Assignment key={report.childTurnId} task={report.cloudTask} />}
       {current.length === 0 && <WorkspaceActivity inspections={report.inspections} />}
       {report.parentEnded && <p className="mb-3 text-xs text-zinc-400">The parent run ended before a final status was reported.</p>}
       {current.map(reply => <Report key={reply.id} reply={reply} />)}
-      {report.provider === "native" && <ParentUpdates reports={report.replies} />}
+      {report.provider === "native" && <ParentUpdates reports={current} />}
       {report.cloudPreview ? (
         <p aria-busy="true" className="whitespace-pre-wrap">{report.cloudPreview}<span aria-hidden className="motion-safe:animate-pulse"> ▍</span></p>
       ) : !current.length && (

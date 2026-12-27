@@ -125,7 +125,10 @@ export function observeDelegation(
     runAttemptId: event.runAttemptId,
     firstSequence: previous?.firstSequence ?? event.sequence,
     firstObservedAt: childTurnStarted ? event.createdAt : previous?.firstObservedAt ?? event.createdAt,
-    lastObservedAt: event.createdAt,
+    // A repeated terminal snapshot can carry a late reply, but cannot extend
+    // the time spent working on an already settled assignment.
+    lastObservedAt: previous && !childTurnStarted && !unfinished(previous.status)
+      ? previous.lastObservedAt : event.createdAt,
     lastSequence: event.sequence,
     status,
     retiredChildTurnIds: childTurnStarted && previous?.childTurnId
