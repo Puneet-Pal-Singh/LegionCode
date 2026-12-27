@@ -97,7 +97,6 @@ export interface GitReviewContextValue {
   submitCommit: (identityOverride?: {
     authorName?: string;
     authorEmail?: string;
-    files?: string[];
   }) => Promise<boolean>;
   setCommitMessage: (message: string) => void;
   refetch: () => Promise<void>;

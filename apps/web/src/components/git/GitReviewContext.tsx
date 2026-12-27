@@ -279,18 +279,15 @@ export function GitReviewProvider({
     async (identityOverride?: {
       authorName?: string;
       authorEmail?: string;
-      files?: string[];
     }): Promise<boolean> => {
       if (reviewSource.kind !== "live_git") {
         stageActions.setStageError("Canonical turn review is read-only.");
         return false;
       }
       stageActions.setStageError(null);
-      const message =
-        commitMessage.trim() || generateCommitMessage(status?.files ?? []);
-      const { files: explicitFiles, ...authorOverride } =
-        identityOverride ?? {};
-      const files = explicitFiles ?? Array.from(stagedFiles);
+      const message = commitMessage.trim() ||
+        generateCommitMessage(status?.files.filter(file => file.isStaged) ?? []);
+      const files = Array.from(stagedFiles);
       if (files.length === 0) {
         stageActions.setStageError(
           "Select at least one staged file before committing.",
@@ -298,8 +295,10 @@ export function GitReviewProvider({
         return false;
       }
 
-      const committed = await commit({ message, files, ...authorOverride });
+      const committed = await commit({ ...identityOverride, message, files });
       if (!committed) {
+        // A guard rejection may mean the staged selection is now mixed.
+        await refetch("after-mutation");
         return false;
       }
 

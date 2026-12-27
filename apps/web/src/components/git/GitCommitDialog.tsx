@@ -2,12 +2,15 @@ import { useEffect, useMemo, useState, useRef, type SetStateAction } from "react
 import { Github, Sparkles, Upload } from "lucide-react";
 import {
   GitCommitDialogView,
+  GitCommitSelectionControl,
   pullRequestDefaults,
   readDevicePreferences,
   type CommitNextStep,
   type GitFlowSuccessState,
 } from "@legioncode/client-ui";
 import { useGitReview } from "./useGitReview";
+import { hasUnstagedChanges } from "./reviewFileMappers";
+import { LiveCommitFiles } from "./LiveCommitFiles";
 import { useAuth } from "../../contexts/AuthContext";
 import { useGitHub } from "../github/GitHubContextProvider";
 import { useRunContext } from "../../hooks/useRunContext";
@@ -39,6 +42,10 @@ function useSuggestedText(suggestion: string) {
 function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">) {
   const {
     status,
+    statusLoading,
+    statusError,
+    reviewSource,
+    refetch,
     stagedFiles,
     stageAll,
     submitCommit,
@@ -62,10 +69,9 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
   runIdRef.current = runId;
   repoFullNameRef.current = repo?.full_name ?? null;
   const [includeUnstaged, setIncludeUnstaged] = useState(false);
+  const [reviewAfterStage, setReviewAfterStage] = useState(false);
   const [nextStep, setNextStep] = useState<CommitNextStep>("commit");
   const [useCustomAuthor, setUseCustomAuthor] = useState(false);
-  const [authorName, setAuthorName] = useState("");
-  const [authorEmail, setAuthorEmail] = useState("");
   const [preferences] = useState(readDevicePreferences);
   const [flowError, setFlowError] = useState<string | null>(null);
   const [flowSuccess, setFlowSuccess] = useState<GitFlowSuccessState | null>(
@@ -91,12 +97,13 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
 
   const totalChanges = status?.files.length ?? 0;
   const stagedCount = stagedFiles.size;
-  const unstagedCount = Math.max(totalChanges - stagedCount, 0);
+  const unstagedCount = status?.files.filter(hasUnstagedChanges).length ?? 0;
+  const mixed = status?.files.some(file => file.isPartiallyStaged);
   const additions =
     status?.files.reduce((sum, file) => sum + file.additions, 0) ?? 0;
   const deletions =
     status?.files.reduce((sum, file) => sum + file.deletions, 0) ?? 0;
-  const errorMessage = flowError ?? stageError ?? commitError;
+  const errorMessage = statusError ?? flowError ?? stageError ?? commitError;
   const sessionCommitIdentity = user?.commitIdentity;
   const workspaceCommitIdentity = status?.commitIdentity ?? null;
   const backendIdentityPrompt = commitErrorMetadata?.commitIdentity;
@@ -125,6 +132,8 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
     (sessionCommitIdentity?.state === "requires_input" ||
       commitErrorCode === "COMMIT_IDENTITY_REQUIRED" ||
       commitErrorCode === "COMMIT_IDENTITY_INCOMPLETE");
+  const [authorName, setAuthorName] = useSuggestedText(suggestedAuthorName);
+  const [authorEmail, setAuthorEmail] = useSuggestedText(suggestedAuthorEmail);
   const authorFormVisible = useCustomAuthor || requiresAuthorInput;
   const hasValidAuthorOverride =
     !authorFormVisible ||
@@ -147,16 +156,12 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
   const hasValidPullRequestInput =
     !requiresPullRequestInput ||
     (repo !== null && pullRequestTitle.trim().length > 0);
-  const canContinue = !submittingFlow && (flowSuccess !== null || (
-    (stagedCount > 0 || (includeUnstaged && unstagedCount > 0)) &&
-    hasValidAuthorOverride && hasValidBranchInput && hasValidPullRequestInput
-  ));
-
-  useEffect(() => {
-    setUseCustomAuthor(requiresAuthorInput);
-    setAuthorName(suggestedAuthorName);
-    setAuthorEmail(suggestedAuthorEmail);
-  }, [requiresAuthorInput, suggestedAuthorEmail, suggestedAuthorName]);
+  const ready = reviewSource.kind === "live_git" && status?.gitAvailable &&
+    !statusLoading && !statusError;
+  const validSelection = includeUnstaged
+    ? unstagedCount > 0
+    : stagedCount > 0 && !mixed && hasValidAuthorOverride && hasValidBranchInput && hasValidPullRequestInput;
+  const canContinue = !submittingFlow && (flowSuccess !== null || (ready && validSelection));
 
   const stepOptions = useMemo(
     () => [
@@ -193,13 +198,27 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
   );
 
   const handleContinue = async () => {
+    if (!canContinue) return;
     if (flowSuccess) {
       onClose();
       return;
     }
 
-    if (includeUnstaged && unstagedCount > 0 && readDevicePreferences().confirmUnstaged &&
-        !window.confirm("Stage all remaining changes and include them in this commit?")) return;
+    if (includeUnstaged) {
+      if (readDevicePreferences().confirmUnstaged &&
+          !window.confirm("Stage all listed unstaged changes for review?")) return;
+      setSubmittingFlow(true);
+      setFlowError(null);
+      try {
+        if (await stageAll()) {
+          setIncludeUnstaged(false);
+          setReviewAfterStage(true);
+        }
+      } finally {
+        setSubmittingFlow(false);
+      }
+      return;
+    }
 
     // A successful commit clears the editor before the push finishes.
     // Preserve the exact branch and PR fields the user reviewed.
@@ -213,23 +232,13 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
     setSubmittingFlow(true);
 
     try {
-      if (includeUnstaged && unstagedCount > 0) {
-        const staged = await stageAll();
-        if (!staged) {
-          return;
-        }
-      }
-
       const identityOverride = authorFormVisible
         ? {
             authorName: authorName.trim(),
             authorEmail: authorEmail.trim(),
           }
         : undefined;
-      const files = includeUnstaged
-        ? (status?.files.map((file) => file.path) ?? [])
-        : Array.from(stagedFiles);
-      const committed = await submitCommit({ ...identityOverride, files });
+      const committed = await submitCommit(identityOverride);
       if (!committed) {
         return;
       }
@@ -310,6 +319,25 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
       deletions={deletions}
       includeUnstaged={includeUnstaged}
       setIncludeUnstaged={setIncludeUnstaged}
+      primaryActionLabel={includeUnstaged ? "Stage for review" : undefined}
+      selectionControl={
+        <div className="space-y-2 text-sm">
+          {(unstagedCount > 0 || includeUnstaged) && (
+            <GitCommitSelectionControl
+              included={includeUnstaged}
+              onChange={setIncludeUnstaged}
+              detail="Stage the listed unstaged edits, then review before committing."
+              disabled={!ready || submittingFlow || !!flowSuccess}
+            />
+          )}
+          {statusError && <button type="button" onClick={() => void refetch()}>Retry status</button>}
+          {ready && !flowSuccess && <>
+            {reviewAfterStage && stagedCount > 0 && <p role="status">Review the refreshed staged files before confirming.</p>}
+            {mixed && <p>Partially staged files must be fully staged or unstaged before committing.</p>}
+            <LiveCommitFiles files={status.files} />
+          </>}
+        </div>
+      }
       resolvedCommitIdentity={resolvedCommitIdentity}
       authorFormVisible={authorFormVisible}
       requiresAuthorInput={requiresAuthorInput}

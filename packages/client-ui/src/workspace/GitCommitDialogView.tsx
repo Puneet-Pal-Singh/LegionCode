@@ -34,6 +34,7 @@ export interface GitCommitDialogViewProps {
   includeUnstaged: boolean;
   setIncludeUnstaged: Dispatch<SetStateAction<boolean>>;
   selectionControl?: ReactNode;
+  primaryActionLabel?: string;
   resolvedCommitIdentity: GitCommitIdentity | null;
   authorFormVisible: boolean;
   requiresAuthorInput: boolean;
@@ -77,6 +78,7 @@ export function GitCommitDialogView({
   includeUnstaged,
   setIncludeUnstaged,
   selectionControl,
+  primaryActionLabel,
   resolvedCommitIdentity,
   authorFormVisible,
   requiresAuthorInput,
@@ -423,7 +425,8 @@ export function GitCommitDialogView({
               disabled={!canContinue}
               className="shrink-0 rounded-full bg-white px-7 py-2.5 text-base font-medium text-black transition-colors hover:bg-zinc-200 disabled:cursor-not-allowed disabled:bg-zinc-700 disabled:text-zinc-400"
             >
-              {getPrimaryActionLabel(nextStep, submittingFlow, flowSuccess)}
+              {(!submittingFlow && !flowSuccess && primaryActionLabel) ||
+                getPrimaryActionLabel(nextStep, submittingFlow, flowSuccess)}
             </button>
           </div>
         </div>
