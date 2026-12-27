@@ -1614,9 +1614,21 @@ export class AgentRuntime extends DurableObject<Env> {
   }
 
   private hasPositiveNativeClosure(session: RuntimeSessionRecord): boolean {
+    if (this.hasActiveNativeBootstrap(session.lease) || hasUnsettledNativeCommand(session)) return false;
+    const checkout = session.nativeCheckout;
+    // Under the cleanup lock, only the exact initial reservation proves
+    // non-dispatch. Materialization persists a command and changes phase
+    // before any sandbox call. Still require physical destruction below.
+    if (checkout?.phase === "reserved") {
+      const intent = NativeCheckoutBootstrapIntentSchema.safeParse(checkout.intent);
+      return intent.success && intent.data.root === session.lease.workspaceScope.root &&
+        checkout.intent.root === session.workspaceScope.root && !!session.nativeSandboxBinding &&
+        Object.keys(checkout).every(key => key === "phase" || key === "intent") &&
+        session.nativeCommand === undefined && session.nativeWorkspace === undefined &&
+        ![...this.nativeCommands.keys()].some(key => key.startsWith(session.lease.leaseId + ":"));
+    }
     const taskId = session.nativeCommand?.binding.taskId;
-    return !this.hasActiveNativeBootstrap(session.lease) && !hasUnsettledNativeCommand(session) && !!taskId &&
-      nativeClosureEvidence(session.lease.owner, session.lease, taskId, session)?.state === "settled";
+    return !!taskId && nativeClosureEvidence(session.lease.owner, session.lease, taskId, session)?.state === "settled";
   }
 
   private hasActiveNativeBootstrap(lease: SandboxExecutionLease): boolean {
