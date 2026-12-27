@@ -22,7 +22,7 @@ export type WriterTask = { key: string; prompt: string; assignment?: { key: stri
 type WriterDraft = { tasks: WriterTask[]; unconfirmed: boolean };
 type Batch = Promise<{ failures: string[]; tasks: WriterTask[] }>;
 export type ReviewSource = { source: string; name: string; detail: string };
-type TeamComposer = ComposerHandoff & { startBuild?: (sources: ReviewSource[]) => void };
+type TeamComposer = ComposerHandoff & { startBuild?: (sources: ReviewSource[], original: string) => void };
 
 export type TeamRequest = Extract<HarnessTeamCommand, { type: "start" }>;
 export type TeamOwner = { client: AppServerClient; workspaceId: HarnessStatusRequest["workspaceId"]; sessionId: string };
@@ -74,7 +74,7 @@ export class TeamSession {
     return () => { this.composers.delete(snapshot); };
   }
 
-  prepareBuild(request: string, sources: ReviewSource[]) {
+  prepareBuild(request: string, sources: ReviewSource[], original: string) {
     const drafts = Array.from(this.composers, snapshot => snapshot()).filter(draft => draft !== undefined);
     const target = drafts.length === 1 ? drafts[0] : undefined;
     if (!target?.startBuild || target.text.trim()) {
@@ -83,7 +83,7 @@ export class TeamSession {
       this.update({ notice: "The reviews don’t fit in one request. Choose individual replies instead." });
     } else {
       this.update({ notice: undefined });
-      target.startBuild(sources);
+      target.startBuild(sources, original);
     }
   }
 
