@@ -46,7 +46,7 @@ import { DesktopComposer } from "./DesktopComposer";
 import { DesktopComposerWorkspaceBar } from "./DesktopComposerWorkspaceBar";
 import { DesktopLinkedWorktreePicker } from "./DesktopLinkedWorktreePicker";
 import { useDesktopProjectNavigation, type DesktopProjectIntent } from "./useDesktopProjectNavigation";
-import { useDesktopComposerDraft } from "./useDesktopComposerDraft";
+import { DesktopThreadDraftContext, useDesktopComposerDraft, useDesktopDraftScope } from "./useDesktopComposerDraft";
 import { useDesktopPendingTitleProjectionRefresh } from "./useDesktopPendingTitleProjectionRefresh";
 import { DesktopWorkspaceReview } from "./DesktopWorkspaceReview";
 import type { DesktopReviewSource } from "@legioncode/client-ui/review";
@@ -294,6 +294,8 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     unboundGrant.grantedAt === workspace.grantedAt);
   useEffect(() => { if (!projectless) setUnboundGrant(null); }, [projectless]);
   const boundDraft = workspace?.readiness === "ready" && sdkReady && selectedThread;
+  const draftOwner = JSON.stringify([account?.target, account?.account?.id, account?.generation, initialization?.environmentId]);
+  const threadDraft = useDesktopDraftScope(draftOwner, workspace?.grantedAt, selectedThread);
   const draftScope = boundDraft ? `${boundDraft.workspaceId}:${workspace.grantedAt}:${boundDraft.id}` : "welcome";
   const reviewDraftScope = !boundDraft && workspace?.readiness === "ready"
     ? unboundReviewDraftScope(workspace) : draftScope;
@@ -1291,6 +1293,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           selectedThread &&
           appServerClient &&
           sdkReady ? (
+            <DesktopThreadDraftContext.Provider value={threadDraft.scope} key={threadDraft.owner}>
             <DesktopConversation
               threads={sidebarThreads}
               active={active}
@@ -1342,6 +1345,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
                 setRightPanelOpen(true);
               } : undefined}
             />
+            </DesktopThreadDraftContext.Provider>
           ) : (
             <DesktopWorkspaceBootstrapHero
               showProjectChip={false}

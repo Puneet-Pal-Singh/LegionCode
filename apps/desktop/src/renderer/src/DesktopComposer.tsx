@@ -434,6 +434,7 @@ function ThreadComposer({
       );
       if (accepted) {
         if (outstanding) outstanding.current = null;
+        draft.settleAfterNavigation?.();
         updateDraft(current => ({
           ...current,
           input: editVersion.current === version && current.input === prompt ? "" : current.input,

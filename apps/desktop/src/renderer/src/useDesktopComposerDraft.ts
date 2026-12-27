@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   LocalTurnConfigurationSchema,
   type LocalTurnConfiguration,
@@ -19,9 +19,33 @@ export interface DesktopComposerDraftValue {
 
 type SubmittedDraft = { sent: string; raw: string; annotationIds: string[] };
 
+// Retain only editable text and its intended CLI destination. Permissions,
+// attachments, tool selections and execution state belong to the live view.
+type SavedDraft = Pick<DesktopComposerDraftValue, "input" | "harnessChoice"> & {
+  clear?: () => void;
+};
+type DraftScope = {
+  drafts: Map<string, SavedDraft>;
+  key: string;
+  threadId: ThreadId;
+  workspaceId: WorkspaceId;
+};
+export const DesktopThreadDraftContext = createContext<DraftScope | null>(null);
+
+export function useDesktopDraftScope(owner: string, grant: string | undefined, thread: Thread | null) {
+  const session = useMemo(() => ({ owner, drafts: new Map<string, SavedDraft>() }), [owner]);
+  const threadId = thread?.id;
+  const workspaceId = thread?.workspaceId;
+  const scope = useMemo<DraftScope | null>(() => grant && workspaceId && threadId
+    ? { drafts: session.drafts, key: JSON.stringify([workspaceId, grant, threadId]), threadId, workspaceId }
+    : null, [session, grant, workspaceId, threadId]);
+  return { owner: session.owner, scope };
+}
+
 export interface DesktopComposerDraftBinding {
   readonly value: DesktopComposerDraftValue;
   readonly outstanding?: { current: SubmittedDraft | null };
+  settleAfterNavigation?(): void;
   update(update: (current: DesktopComposerDraftValue) => DesktopComposerDraftValue): void;
 }
 
@@ -145,8 +169,15 @@ export function useDesktopThreadComposerDraft(input: {
   const preferred = previous === PRODUCT_MODES.FULL_AGENT ? PRODUCT_MODES.ASK_ALWAYS
     : previous ?? DEFAULT_PRODUCT_MODE;
   const productMode = !offered || offered.includes(preferred) ? preferred : PRODUCT_MODES.ASK_ALWAYS;
-  const [value, setValue] = useState<DesktopComposerDraftValue>(() => matchingHandoff?.value ??
-    createDesktopComposerDraft(LocalTurnConfigurationSchema.parse({ mode: initialMode, productMode })));
+  const owner = useContext(DesktopThreadDraftContext);
+  // A queued side chat has its own handoff and must never borrow the main draft.
+  const scope = owner?.threadId === input.threadId && owner.workspaceId === input.workspaceId ? owner : null;
+  const [value, setValue] = useState<DesktopComposerDraftValue>(() => {
+    if (matchingHandoff) return matchingHandoff.value;
+    const fresh = createDesktopComposerDraft(LocalTurnConfigurationSchema.parse({ mode: initialMode, productMode }));
+    const saved = scope?.drafts.get(scope.key);
+    return saved ? { ...fresh, input: saved.input, harnessChoice: saved.harnessChoice } : fresh;
+  });
   const current = useRef(value);
   const outstanding = useRef<SubmittedDraft | null>(null);
   const active = useRef(true);
@@ -184,5 +215,31 @@ export function useDesktopThreadComposerDraft(input: {
     current.current = next;
     setValue(next);
   }, [initialMode, productMode]);
-  return useMemo(() => ({ value, update, outstanding }), [value, update]);
+  const retained = useMemo<SavedDraft | undefined>(() => {
+    if (!scope || (!value.input && !value.harnessChoice)) return;
+    const saved = scope.drafts.get(scope.key);
+    return saved?.input === value.input && saved.harnessChoice === value.harnessChoice
+      ? saved : { input: value.input, harnessChoice: value.harnessChoice };
+  }, [scope, value.input, value.harnessChoice]);
+  useLayoutEffect(() => {
+    if (!scope) return;
+    if (!retained) {
+      scope.drafts.delete(scope.key);
+      return;
+    }
+    scope.drafts.set(scope.key, retained);
+    retained.clear = () => update(previous => previous.input === retained.input ? { ...previous, input: "" } : previous);
+    return () => { delete retained.clear; };
+  }, [scope, retained, update]);
+  return useMemo(() => ({
+    value, update, outstanding,
+    settleAfterNavigation() {
+      // A late accepted receipt can clear only the exact edit that was sent.
+      // If the chat reopened, notify the new composer instead of the old one.
+      if (active.current || !scope || !retained || scope.drafts.get(scope.key) !== retained) return;
+      if (retained.clear) retained.clear();
+      else if (retained.harnessChoice) scope.drafts.set(scope.key, { input: "", harnessChoice: retained.harnessChoice });
+      else scope.drafts.delete(scope.key);
+    },
+  }), [value, update, scope, retained]);
 }
