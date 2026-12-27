@@ -1,4 +1,5 @@
 import { SummaryChats } from "./SummaryChats.js";
+import { SummaryArtifacts } from "./SummaryArtifacts.js";
 import { EnvironmentSummaryRow } from "./EnvironmentTab.js";
 import { InspectionContext, InspectionMenu } from "./CloudInspection.js";
 import { ChangeStats } from "../conversation/chat-message/DiffStatistics.js";
@@ -367,6 +368,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
       {onOpenCommit && files.length > 0 && <SummaryButton icon={<GitCommitHorizontal size={16}/>} label="Commit or push" onClick={onOpenCommit}/>}
       <PullRequestSection key={pullRequestResult?.sessionId} result={pullRequestResult} onRetry={props.onRetryPullRequests}/>
       <SummaryChats close={props.onClose} />
+      <SummaryArtifacts close={props.onClose} />
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose}/>
     </InspectionMenu>;
   }
@@ -405,6 +407,7 @@ function EnvironmentActions(props: EnvironmentActionsProps & { onClose: () => vo
         onRetry={props.onRetryPullRequests}
       />
       <SummaryChats close={props.onClose} />
+      <SummaryArtifacts close={props.onClose} />
       <SummaryFiles savedSources={props.savedSources} onOpenSources={props.onOpenSources} onClose={props.onClose} />
     </div>
   );

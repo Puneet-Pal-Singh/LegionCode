@@ -1,5 +1,6 @@
 import { ChevronDown, FileText, Globe, X } from "lucide-react";
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
+import { useSummaryArtifact } from "../../workspace/SummaryArtifacts.js";
 import { useOutsideDismiss } from "../../hooks/useOutsideDismiss.js";
 import { HtmlPreview } from "../../files/HtmlPreview.js";
 import { useStoredOutput } from "../StoredOutput.js";
@@ -38,12 +39,13 @@ function DocumentRow({ doc, open }: { doc: ReplyDocument; open?: ArtifactOpenHan
   useOutsideDismiss(actions, expanded, () => setExpanded(false), { escapeFocusRef: trigger });
   const button = "px-2.5 py-1 hover:bg-current/5";
   const label = doc.title || name;
-  function view() {
+  const view = useCallback(() => {
     setExpanded(false);
     if (source === undefined) return;
     if (open) open(name, source);
     else dialog.current?.showModal();
-  }
+  }, [name, open, source]);
+  useSummaryArtifact(name, label, href, view);
   return <div className="flex min-h-12 items-center gap-2.5 px-3 py-2">
     {html ? <Globe size={16} aria-hidden className="shrink-0 text-sky-400" /> :
       <FileText size={16} aria-hidden className={pdf ? "shrink-0 text-red-400" : "shrink-0 text-blue-400"} />}

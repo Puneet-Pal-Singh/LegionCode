@@ -46,7 +46,7 @@ export function MessageArtifacts({
           content={content}
           loadContent={loadArtifactContent}
           status={call.status}
-          onOpen={onArtifactOpen ?? (() => undefined)}
+          onOpen={onArtifactOpen}
         />
       );
     });
