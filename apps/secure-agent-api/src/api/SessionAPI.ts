@@ -704,7 +704,9 @@ export async function handleBorrowSession(
     if (session.originalCheckout) {
       const owner = session.originalCheckout;
       const sessions = new URL(request.url).searchParams.getAll("session");
-      if (owner.state !== "ready" || owner.activeTask || !owner.objectId ||
+      // Only the runtime can distinguish a live producer from a sealed task
+      // whose final session write was interrupted. Inspect before rejecting it.
+      if (owner.state !== "ready" || !owner.objectId ||
           !Number.isSafeInteger(owner.sequence) || session.lease.owner !== sessionId ||
           sessions.length !== 1 || sessions[0] !== owner.scope.brainSessionId ||
           validation.data.requireNativeBootstrap || validation.data.nativeSandboxBinding ||
