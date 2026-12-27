@@ -24,8 +24,9 @@ export function reviewAssignments(
   const assigned = new Map<string, Focus>();
   const missing: (Intent & { choices: TeamModel[] })[] = [];
   const claimed = new Set<string>();
-  const requests = intents.map(intent => ({
-    ...intent, choices: resolveMention(intent.token, eligible, profiles),
+  const order = new Map<TeamModel, number>();
+  const requests = intents.map((intent, index) => ({
+    ...intent, index, choices: resolveMention(intent.token, eligible, profiles),
   }));
   // Resolve specific requests before broad ones such as "Codex".
   for (const request of [...requests].sort((a, b) => a.choices.length - b.choices.length)) {
@@ -37,7 +38,10 @@ export function reviewAssignments(
     }
     const key = routeKey(match);
     claimed.add(key);
+    order.set(match, request.index);
     if (request.focus) assigned.set(key, request.focus);
   }
-  return { assigned, missing };
+  const reviewersInOrder = [...reviewers].sort((a, b) =>
+    (order.get(a) ?? intents.length) - (order.get(b) ?? intents.length));
+  return { assigned, missing, reviewersInOrder };
 }
