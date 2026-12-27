@@ -4,7 +4,7 @@ import { z } from "zod";
 
 const id = z.string().uuid();
 const child = z.object({ runId: id, childId: id }).strict();
-const status = z.object({ runId: id.optional() }).strict();
+const status = z.object({ runId: id.optional(), waitSeconds: z.number().int().min(1).max(12).optional() }).strict();
 
 const models = z.object({}).strict();
 const delegate = z.object({
@@ -49,7 +49,7 @@ const gated = {
 export const teamTools = [
   {
     id: "task_status", title: "Check team tasks",
-    description: "List this conversation's hosted team runs and child states, optionally by runId. Use returned IDs for task_report or task_stop via tool_discover.",
+    description: "List this conversation's hosted team runs and child states. With runId, optionally waitSeconds (1–12) for a state change. Timeout leaves work running. Use returned IDs for task_report or task_stop via tool_discover.",
     inputSchema: status,
     sandboxClass: "read",
     permission: { mode: "allow", scope: "workspace" },
