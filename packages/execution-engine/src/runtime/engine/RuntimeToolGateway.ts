@@ -204,11 +204,20 @@ export class RuntimeToolGateway {
           if (plugin === "internal" && action === webSearchDefinition.route.action) {
             return this.executeWebSearch(payload, input);
           }
-          return this.input.executor.execute(plugin, action, payload, {
-            scope: this.input.scope.executionScope,
-            onOutput: input.onOutput,
-            signal: input.signal,
-          });
+          try {
+            return await this.input.executor.execute(plugin, action, payload, {
+              scope: this.input.scope.executionScope,
+              onOutput: input.onOutput,
+              signal: input.signal,
+            });
+          } catch (error) {
+            // Only a Stop-backed executor abort has the same meaning as a
+            // typed cancellation. Reviewed publication settles separately above.
+            if (!input.signal?.aborted || !(error instanceof Error) || error.name !== "AbortError")
+              throw error;
+            return { metadata: { success: false,
+              runtimeFailure: toPublicProtocolError({ code: "command_cancelled" }) } };
+          }
         },
       });
       if (input.toolName !== "git_commit" && await input.isCancelled?.()) {
