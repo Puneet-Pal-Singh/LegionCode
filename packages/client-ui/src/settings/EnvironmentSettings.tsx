@@ -3,7 +3,6 @@ import type { AppServerEnvironmentSnapshot, LocalTurnConfigurationOptions } from
 import { EnvironmentStatus } from "../environment/EnvironmentStatus.js";
 import { CloudProjectSettings, type Project } from "./CloudProjectSettings.js";
 import { PreferenceGroupView } from "./PreferenceControls.js";
-import type { SettingsSection } from "./settingsCatalog.js";
 
 export type SettingsEnvironment = {
   status?: AppServerEnvironmentSnapshot;
@@ -17,9 +16,8 @@ export type SettingsEnvironment = {
   openCloud?: () => void;
 };
 
-export function EnvironmentSettings({ environment, onSelect, onClose }: {
+export function EnvironmentSettings({ environment, onClose }: {
   environment: SettingsEnvironment;
-  onSelect: (section: SettingsSection) => void;
   onClose: () => void;
 }) {
   const local = environment.kind === "local";
@@ -44,24 +42,5 @@ export function EnvironmentSettings({ environment, onSelect, onClose }: {
     <CloudProjectSettings key={JSON.stringify([environment.project.workspaceId, environment.project.scopeKey])}
       project={environment.project} onAdd={choose} />
     {environment.project && !environment.project.client.initialize && environment.status && <EnvironmentStatus snapshot={environment.status} />}
-    <PreferenceGroupView title="Connections">
-      <div className="lc-catalog-row">
-        <div className="lc-connection-label"><strong>Providers and models</strong>
-          <small>Manage access and model visibility for this project.</small>
-        </div>
-        <button type="button" className="lc-key-action" onClick={() => onSelect("connect")}>Providers</button>
-        <button type="button" className="lc-key-action" onClick={() => onSelect("models")}>Models</button>
-      </div>
-      <div className="lc-catalog-row">
-        <div className="lc-connection-label"><strong>Coding agents</strong>
-          <small>Use a separate account or subscription in this workspace.</small>
-        </div>
-        <button type="button" className="lc-key-action" onClick={() => onSelect("agents")}>Manage agents</button>
-      </div>
-      <div className="lc-catalog-row">
-        <div className="lc-connection-label"><strong>Cloud account</strong><small>Manage GitHub access for cloud projects.</small></div>
-        <button type="button" className="lc-key-action" onClick={() => onSelect("account")}>Manage account</button>
-      </div>
-    </PreferenceGroupView>
   </>;
 }

@@ -105,7 +105,7 @@ function OpenSettings({
       case "mcp": return Boolean(mcpContent);
       case "skills": return Boolean(skillsContent);
       case "hooks": return Boolean(hooksContent);
-      case "git": return Boolean(gitAvailable || account);
+      case "git": return Boolean(gitAvailable || account || environment?.kind === "cloud");
       case "terminal": return Boolean(terminalAvailable);
       case "storage": return Boolean(storageContent);
       case "browser": return Boolean(browserContent);
@@ -116,23 +116,20 @@ function OpenSettings({
   const section = available(activeSection) ? activeSection : "general";
 
   const project = environment?.kind === "cloud" ? environment.project : undefined;
-  const cloudSettings = section === "cloud" && <>
-    {environment && <EnvironmentSettings environment={environment} onSelect={handleSectionSelect} onClose={onClose} />}
-    {account && <AccountPanel section="cloud"
-      onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
-    <Preferences section="cloud" desktop={Boolean(browserContent)} />
-  </>;
   return createPortal(
     <SettingsFrame active={section} available={available} view={selected ?? section}
       onSelect={handleSectionSelect} onClose={() => leaveCloud(onClose)} onRestoreBrowser={onRestoreBrowser}>
-      {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
+      {section === "general" && <>{generalContent}<SettingsGeneralPanel desktop={Boolean(browserContent)} /></>}
       {account && ["account", "privacy", "git"].includes(section) && <AccountPanel section={section}
         onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
       {section === "computer" && <CloudComputerSettings environment={environment}
         onProjects={() => handleSectionSelect("cloud")} />}
-      {section === "cloud" && project
-        ? <CloudEnvironments project={project} settingsGuard={cloudGuard}>{cloudSettings}</CloudEnvironments>
-        : cloudSettings}
+      {section === "cloud" && (project
+        ? <CloudEnvironments project={project} settingsGuard={cloudGuard} />
+        : environment ? <EnvironmentSettings environment={environment} onClose={onClose} />
+          : <AccountPanel section="cloud" />)}
+      {section === "git" && environment?.kind === "cloud" && project &&
+        <EnvironmentSettings environment={environment} onClose={onClose} />}
       {section === "terminal" && environment?.kind === "local" && environment.commandExecution &&
         <details className="lc-preference-group">
           <summary className="cursor-pointer text-sm font-medium text-zinc-200">Local command access</summary>

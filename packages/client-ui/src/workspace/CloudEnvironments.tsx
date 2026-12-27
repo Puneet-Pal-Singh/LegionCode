@@ -33,7 +33,6 @@ export type EnvironmentTabOptions = {
 type Props = EnvironmentControls & {
   tab?: EnvironmentTabOptions;
   settingsGuard?: EnvironmentGuard;
-  children?: React.ReactNode;
   choicesOnly?: boolean;
   onChanged?: () => void;
   onDialogOpen?: () => void;
@@ -50,7 +49,7 @@ export function CloudEnvironments(props: Props) {
   return <Catalog key={JSON.stringify([props.project.scopeKey, props.project.workspaceId])} {...props} />;
 }
 
-function Catalog({ project, settingsGuard, children, composer, menu, tab, choicesOnly, onChanged, onLabel, onDialogOpen }: Props) {
+function Catalog({ project, settingsGuard, composer, menu, tab, choicesOnly, onChanged, onLabel, onDialogOpen }: Props) {
   const environmentTab = useContext(EnvironmentTabContext);
   const labelRef = useRef(onLabel);
   labelRef.current = onLabel;
@@ -416,7 +415,6 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
           {!modal && status}
           {!modal && saving && <SetupProgress operation={operation} />}
           {list}
-          {children && <div className="mt-12 flex flex-col gap-8">{children}</div>}
         </div>}
     {modal && createPortal(<dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
       aria-label={picking ? "Create a cloud environment" : "Cloud environments"} className={sidebar

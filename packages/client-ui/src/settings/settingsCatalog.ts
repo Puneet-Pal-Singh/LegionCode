@@ -14,7 +14,7 @@ export const sections = {
   shortcuts: { title: "Shortcuts", icon: Keyboard, terms: "keyboard keybindings hotkeys" },
   storage: { title: "Storage", icon: HardDrive, terms: "disk home folders cache cleanup worktrees exports artifacts visualizations" },
   files: { title: "Files & diffs", icon: Files, terms: "review changes preview source code" },
-  git: { title: "Git & worktrees", icon: GitBranch, terms: "repository source control branch commits checkout linked worktree pull request" },
+  git: { title: "Git & worktrees", icon: GitBranch, terms: "repository source control branch commits checkout linked worktree pull request current cloud project name starting branch package.json scripts project commands" },
   terminal: { title: "Terminal", icon: Terminal, terms: "shell console local command execution permissions plan build" },
   browser: { title: "Browser", icon: Globe, terms: "search provider engine viewport zoom" },
   mcp: { title: "MCP servers", icon: PlugZap, terms: "model context protocol tools import stdio http server connections environment variables headers" },
@@ -30,8 +30,8 @@ export const sections = {
   models: { title: "Models", icon: Sparkles, terms: "visibility show hide favorites picker composer capability tool calling vision image input reasoning structured output context tokens" },
   archived: { title: "Archived chats", icon: Archive, terms: "history restore unarchive delete" },
   computer: { title: "Cloud computer", icon: Monitor, terms: "hosted sandbox tools software capabilities connection status server protocol storage linux" },
-  cloud: { title: "LegionCode Cloud", icon: Cloud, terms: "projects personal vault legioncode cloud access environments workspace project name configuration repository starting branch startup agents github package.json scripts project commands" },
-  account: { title: "Account", icon: CircleUserRound, terms: "profile name email avatar link unlink sign-in methods sign in sign out log out logout github google" },
+  cloud: { title: "LegionCode Cloud", icon: Cloud, terms: "projects personal vault legioncode cloud environments configuration install scripts secrets variables" },
+  account: { title: "Account", icon: CircleUserRound, terms: "cloud access profile name email avatar link unlink sign-in methods sign in sign out log out logout github google" },
   privacy: { title: "Privacy", icon: ShieldCheck, terms: "telemetry analytics data sharing" },
 };
 
@@ -111,7 +111,7 @@ export const groups: PreferenceGroup[] = [
     { id: "showDetachedWorktrees", desktop: true, label: "Show detached worktrees", description: "Include worktrees checked out at a commit without a branch." },
     { id: "confirmWorktreeSwitch", desktop: true, label: "Confirm worktree switch", description: "Review the folder and branch before switching from the worktree picker." },
   ] },
-  { section: "cloud", title: "Repository defaults", rows: [
+  { section: "git", title: "Repository defaults", rows: [
     { id: "cloudPackageManager", label: "Package manager", description: "Format project commands for copying or inserting in drafts. Auto uses packageManager in package.json or npm when unspecified.",
       options: { auto: "Auto", npm: "npm", pnpm: "pnpm", yarn: "Yarn", bun: "Bun" } },
     { id: "repositoryScope", label: "Repository filter", description: "Choose which GitHub repositories appear in the project and cloud draft pickers.",
@@ -120,14 +120,14 @@ export const groups: PreferenceGroup[] = [
       options: { updated: "Last updated", pushed: "Last push", created: "Newest first", full_name: "Name" } },
     { id: "requireBranchChoice", label: "Choose a starting branch", description: "Require a branch when adding a project or a branch or commit when inserting a file. Otherwise use the repository default." },
   ] },
-  { section: "cloud", title: "Cloud drafts", rows: [
+  { section: "chat", title: "Cloud drafts", rows: [
     { id: "cloudDraftHistory", label: "Starting context", description: "Choose how much chat history to include when opening a cloud draft. You can change it before sending.",
       options: { inherit: "Use handoff settings", none: "New request only", recent: "Last four entries", history: "First request and recent history" } },
     { id: "reviewCloudDraft", label: "Review before sending", description: "Show the model, request, inserted code and included history before you send a cloud draft." },
     { id: "cloudFilePicker", label: "Show GitHub file picker", description: "Offer to insert files into cloud drafts. Hiding the picker leaves GitHub permissions unchanged." },
     { id: "cloudProjectFiles", label: "Start in the current project", description: "Preselect the project in the GitHub file picker when it appears in the results. Use its starting branch unless a branch prompt is required." },
   ] },
-  { section: "cloud", title: "Startup", rows: [
+  { section: "general", title: "Startup", rows: [
     { id: "startupPlacement", desktop: true, label: "Open on launch", description: "Choose the workspace view for the next launch. Switching views keeps your local and cloud drafts separate.",
       options: { local: "Local", cloud: "Cloud", last: "Last used" } },
   ] },

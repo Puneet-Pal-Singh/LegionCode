@@ -74,7 +74,7 @@ In a GitHub project, ask the agent to attach a pull request by number. After app
 
 On Desktop and Web, expand a completed or failed integration call (GitHub API, MCP, Cloud environment or web search) and choose **Show raw tool call output** to inspect or copy its saved JSON. The inspector shows selected arguments and the recorded result. It flags truncated output and masks common credentials. Shell commands, including `git` and `gh`, keep their terminal output without a JSON inspector.
 
-For local command permissions, select **This computer** and open **Settings → Terminal → Local command access**. Open **Settings → LegionCode Cloud** to manage repositories, starting branches and environments. Use **Settings → Cloud computer** to check the connection and see which tools and files are available during a run.
+For local command permissions, select **This computer** and open **Settings → Terminal → Local command access**. Open **Settings → LegionCode Cloud** to manage environments and view personal keys. Use **Settings → Cloud computer** to check the connection and see which tools and files are available during a run.
 
 To reuse project setup, open **Cloud** in the location menu below the new chat composer. On Desktop, check the project name above the environments. If the local folder has no unique match, Desktop uses the last selected Cloud project or asks you to choose one.
 
@@ -199,7 +199,7 @@ On Desktop, open **Coding agents**. If a CLI is missing, follow its installation
 
 Desktop encrypts provider keys and connection settings using your system credential store. The first time Desktop opens an older key database, it encrypts the existing entries together. If the credential store is locked, unlock it and retry. The original entries stay unchanged until the upgrade succeeds. Confirm the executable before linking a key. New sessions and tools run by the CLI can use it. OpenCode also uses linked keys to discover models. If a key or executable changes, unlink and reconnect it. Unlinking leaves the key in **Providers** and does not end running sessions. Cloud key storage requires separate consent.
 
-Use **Git & worktrees** to connect or disconnect GitHub repository access separately from sign-in. In **Settings → Cloud & usage**, check the connection, edit the project name and starting branch for future tasks, or copy a project command. Repository picker and cloud draft preferences apply on this device. **Git & worktrees** includes draft defaults and, on Desktop, controls for switching between linked worktrees.
+Use **Git & worktrees** to manage GitHub repository access, repository defaults and linked worktrees. With a Cloud project open, you can also edit its name and starting branch or copy a project command there. Check Cloud access under **Account**, adjust Cloud drafts under **Chat**, and choose the Desktop launch view under **General**.
 
 ### Run from source
 
