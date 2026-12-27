@@ -154,7 +154,7 @@ export class TaskCheckoutIssuer {
     payload: ExecuteRunPayload,
     parent: TaskCheckout,
     workerAttempt: TaskCheckout["runAttemptId"],
-    options: Pick<AdmittedTaskCheckoutIssueOptions, "beforeSessionAcquire" | "beforeNewCheckout">,
+    options: Pick<AdmittedTaskCheckoutIssueOptions, "beforeSessionAcquire" | "beforeNewCheckout" | "failureCleanup">,
   ): Promise<IssuedTaskCheckout> {
     const identity = payload.identity;
     if (!identity || parent.status !== "active" || identity.runAttemptId !== parent.runAttemptId ||
@@ -163,7 +163,7 @@ export class TaskCheckoutIssuer {
       throw new Error("WORKER_PARENT_SCOPE_MISMATCH");
     return this.issueSelected({
       ...payload, identity: { ...identity, runAttemptId: RunAttemptIdSchema.parse(workerAttempt) },
-    }, undefined, {
+    }, { failureCleanup: options.failureCleanup }, {
       kind: "admitted", workerParent: Object.freeze({ ...parent }),
       beforeSessionAcquire: options.beforeSessionAcquire, beforeNewCheckout: options.beforeNewCheckout,
     });

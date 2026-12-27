@@ -54,11 +54,12 @@ export class HostedWorkerLeases {
     lifetime.throwIfAborted();
     if (this.env.NATIVE_CHECKOUT_MODE !== "signed" || this.opening.has(delegation) || this.opening.size >= 3)
       throw new Error("WORKER_CHECKOUT_UNAVAILABLE");
-    const original = this.provision(delegation, lifetime);
+    const ownership = { uncertain: false };
+    const original = this.provision(delegation, lifetime, ownership);
     const retained = original.catch(error => {
-      // Only a Stop observed at our own fence can finish without a handle.
-      // Issuance and retirement failures must survive cancellation.
-      if (lifetime.aborted && error === lifetime.reason) return undefined;
+      // A failed spawn remains visible to its caller. Only outstanding
+      // custody or an unknown release should block parent settlement.
+      if (!ownership.uncertain) return undefined;
       throw error;
     });
     this.opening.set(delegation, retained);
@@ -81,7 +82,7 @@ export class HostedWorkerLeases {
       throw new Error("WORKER_CHECKOUT_DRAIN_UNCONFIRMED");
   }
 
-  private async provision(delegation: string, lifetime: AbortSignal): Promise<HostedWorkerLease> {
+  private async provision(delegation: string, lifetime: AbortSignal, ownership: { uncertain: boolean }): Promise<HostedWorkerLease> {
     const { payload, parent, orchestrator } = this;
     const { userId, sessionId, runId, correlationId } = payload;
     const source = parent.checkout;
@@ -98,7 +99,11 @@ export class HostedWorkerLeases {
         typeof leaseExpiry !== "number" || leaseExpiry <= Date.now() || original.expiresAt <= Date.now()) throw new Error("WORKER_PARENT_UNAVAILABLE");
     const parentObject = original.nativeSandboxBinding.sandboxObjectId;
     let intent: ReturnType<typeof nativeCheckoutBootstrapIntent> | undefined;
+    ownership.uncertain = true;
     const issued = await this.issuer.issueWorker(payload, source, runAttemptId, {
+      failureCleanup: receipt => {
+        if (receipt.kind === "no_exposure") ownership.uncertain = false;
+      },
       beforeNewCheckout: async () => {
         check();
         await assertSecureNativeCheckoutPreflight(this.env);
@@ -126,17 +131,25 @@ export class HostedWorkerLeases {
     const retire = async () => {
       lifetime.removeEventListener("abort", onAbort);
       stop.abort();
-      let confirmed = false;
-      try {
-        const quiet = !service || await service.awaitQuiescence({ turnId: source.turnId, timeoutMs: 120_000 });
-        await executionSession.release();
-        if (!quiet) throw new Error("WORKER_EXECUTION_UNSETTLED");
-        confirmed = true;
-      } finally {
-        if (active) await orchestrator.settleExecution(checkout.checkoutId,
-          confirmed && service && !lifetime.aborted ? { status: "settled" } :
-            { status: "failed", failureCode: confirmed ? "WORKER_INTERRUPTED" : "WORKER_CLEANUP_UNKNOWN" });
-      }
+      const release = async () => {
+        try {
+          if (service && !await service.awaitQuiescence({ turnId: source.turnId, timeoutMs: 120_000 }))
+            throw new Error("WORKER_EXECUTION_UNSETTLED");
+        } finally {
+          await executionSession.release();
+        }
+      };
+      const [retirement] = await Promise.allSettled([release()]);
+      // Claim may have committed before its response was lost. Only
+      // settle a recovered row after verifying the full issued binding.
+      if (!active && !matches(await orchestrator.resolveActiveCheckout(workspaceScope, correlationId), checkout))
+        throw new Error("WORKER_CLAIM_UNCONFIRMED");
+      const failureCode = retirement.status === "rejected" ? "WORKER_CLEANUP_UNKNOWN" :
+        !active ? "WORKER_CLAIM_UNCONFIRMED" : "WORKER_INTERRUPTED";
+      await orchestrator.settleExecution(checkout.checkoutId,
+        retirement.status === "fulfilled" && service && !lifetime.aborted
+          ? { status: "settled" } : { status: "failed", failureCode });
+      if (retirement.status === "rejected") throw retirement.reason;
     };
     const close = () => closing ??= retire();
     // The parent drain observes this same promise, including any failure.
@@ -165,6 +178,7 @@ export class HostedWorkerLeases {
       return Object.freeze({ executor, close });
     } catch (error) {
       await close();
+      ownership.uncertain = false;
       throw error;
     }
   }
