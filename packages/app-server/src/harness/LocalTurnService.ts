@@ -11,7 +11,6 @@ import { TurnAdmissionSchema, type TurnAdmission } from "@repo/platform-protocol
 import type { LocalPersistence, StoredLocalWorkspaceGrant } from "@repo/event-store/local";
 import { RuntimeKernel, RuntimeKernelError, RuntimeLifecycleCoordinator,
   type RuntimeKernelDependencies, type DelegatedExecutionDependencies } from "@repo/runtime-kernel";
-import type { LocalDriverOptions } from "./LocalHarnessComposition.js";
 import type { HarnessExecutionPort, HarnessInstanceScope, createHarnessHost } from "@repo/harness-core/server";
 import { LocalTurnStartParamsSchema, type LocalTurnStartParams, type LocalTurnInterruptParams } from "@legioncode/app-server/protocol";
 import { z } from "zod";
@@ -25,7 +24,7 @@ import { reconcileLocalHarnessRestart } from "./LocalHarnessRestart.js";
 
 type HostConfiguration = Omit<Parameters<typeof createHarnessHost>[0], "workspaceRoot">;
 /** Private in-process composition over canonical ports. Never a renderer/HTTP/IPC payload. */
-export interface LocalHarnessRuntimeBinding extends LocalDriverOptions {
+export interface LocalHarnessRuntimeBinding {
   readonly scope: HarnessInstanceScope;
   readonly providerId: Run["providerId"];
   readonly workerId: Run["workerId"];
@@ -51,7 +50,7 @@ export interface LocalHarnessRuntimeBinding extends LocalDriverOptions {
       readonly prepareRecovery?: () => Promise<Omit<Parameters<HarnessExecutionPort["reconcilePriorGeneration"]>[0], "resolveObservationIntegrity"> | null>;
     }>;
 }
-export interface LocalHarnessRuntimeServices {
+export interface LocalHarnessRuntimeServices<Binding extends LocalHarnessRuntimeBinding = LocalHarnessRuntimeBinding> {
   /** Optional supported catalog and verified local health readers only.
    * Setup/selection and durable identities belong to the constructor's actual
    * same-writer control-plane module, independently of credential bootstrap.
@@ -59,7 +58,7 @@ export interface LocalHarnessRuntimeServices {
   readonly operations: Partial<Pick<HarnessOperations, "models" | "status">>;
   /** Existing main/vault or provider-owned local reference authority. Safe metadata reads only. */
   resolveBinding(input: { readonly selection: HarnessNextSelection; readonly thread: Thread;
-    readonly grant: StoredLocalWorkspaceGrant }): Promise<LocalHarnessRuntimeBinding>;
+    readonly grant: StoredLocalWorkspaceGrant }): Promise<Binding>;
 }
 interface ActiveExecution {
   readonly admission: TurnAdmission;
@@ -69,7 +68,7 @@ interface ActiveExecution {
 }
 
 /** Local admission and task composition; the kernel is the sole lifecycle/approval/artifact owner. */
-export class LocalTurnService {
+export class LocalTurnService<Binding extends LocalHarnessRuntimeBinding = LocalHarnessRuntimeBinding> {
   private readonly active = new Map<TurnId, ActiveExecution>();
   private startup: Promise<void> | undefined;
   constructor(private readonly options: {
@@ -79,10 +78,10 @@ export class LocalTurnService {
     readonly leases: LocalWorkspaceLease;
     readonly harnessOperations: LocalHarnessOperations;
     readonly settleExecution: (admission: TurnAdmission, selection: HarnessSelection) => Promise<void>;
-    readonly resolveBinding: LocalHarnessRuntimeServices["resolveBinding"];
+    readonly resolveBinding: LocalHarnessRuntimeServices<Binding>["resolveBinding"];
     readonly readDiff: (turnId: TurnId) => Promise<TurnDiffPayload | null>;
     readonly recoverExecution: (runtime: RuntimeKernel, input: Omit<Parameters<HarnessExecutionPort["reconcilePriorGeneration"]>[0], "resolveObservationIntegrity">) => Promise<unknown>;
-    readonly composeRuntime: (binding: LocalHarnessRuntimeBinding,
+    readonly composeRuntime: (binding: Binding,
       prepared: Awaited<ReturnType<LocalHarnessRuntimeBinding["prepare"]>>,
       selection: HarnessSelection) => RuntimeKernel;
   }) {}
@@ -226,7 +225,7 @@ export class LocalTurnService {
     await Promise.all([...this.active.values()].map((execution) => execution.task));
   }
 
-  private async run(execution: ActiveExecution, binding: LocalHarnessRuntimeBinding,
+  private async run(execution: ActiveExecution, binding: Binding,
     selection: HarnessSelection, grant: StoredLocalWorkspaceGrant): Promise<void> {
     let prepared: Awaited<ReturnType<LocalHarnessRuntimeBinding["prepare"]>> | undefined;
     try {
