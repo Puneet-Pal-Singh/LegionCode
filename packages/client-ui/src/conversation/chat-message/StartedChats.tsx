@@ -1,13 +1,18 @@
 import { projectConversationHistoryMessages, startedChats, type AppServerClient, type LifecycleProjection } from "@legioncode/sdk";
-import { MessageCircle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { safeChatText } from "../hosted/chatExchange.js";
 import { pausedWorkerLabel, type LocalPeer } from "../hosted/cloudDispatch.js";
-import { useChatDirectory, type ChatDestination } from "./ChatLink.js";
+import { useChatDirectory } from "./ChatLink.js";
+import { StartedChatLabel, type StartedChatInfo } from "./StartedChatLabel.js";
+import { replyActionsClass, replyCardClass, replyOpenClass, replyRowClass } from "./replyCardStyles.js";
 import { useStartedChats } from "../hosted/StartedChatDirectory.js";
 import type { ChatInterfaceEntry } from "../chat-interface/chatEntries.js";
 
-type Row = ChatDestination & { id: string; reader?: LocalPeer | AppServerClient };
+type Row = StartedChatInfo & {
+  id: string;
+  open: () => void;
+  reader?: LocalPeer | AppServerClient;
+};
 
 async function latestAnswer(reader: NonNullable<Row["reader"]>, id: string, signal: AbortSignal) {
   if ("read" in reader) {
@@ -21,7 +26,7 @@ async function latestAnswer(reader: NonNullable<Row["reader"]>, id: string, sign
   return last?.parts.flatMap(part => part.kind === "text" && part.text ? [part.text] : []).join(" ");
 }
 
-function ChatRow({ id, reader, title, detail, open }: Row) {
+function ChatRow({ id, reader, title, location, phase, open }: Row) {
   const button = useRef<HTMLButtonElement>(null);
   const [preview, setPreview] = useState<{ reader: Row["reader"]; text: string }>();
   useEffect(() => {
@@ -40,15 +45,12 @@ function ChatRow({ id, reader, title, detail, open }: Row) {
     return () => { controller.abort(); observer.disconnect(); };
   }, [id, reader]);
   const answer = reader && preview?.reader === reader ? preview.text : undefined;
-  return <button ref={button} type="button" onClick={open} aria-label={"Open chat " + title + " · " + detail}
-    title={answer || title + " · " + detail}
-    className="group flex min-h-10 w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-current/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px]">
-    <MessageCircle aria-hidden size={16} className="shrink-0 text-[#71baff]" />
-    <span className="min-w-0 flex-1">
-      <span className="flex min-w-0 flex-col gap-x-3 @xs:flex-row @xs:items-baseline">
-        <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-[var(--lc-color-text-primary)] group-hover:text-[#71baff] group-focus-visible:text-[#71baff]">{title}</span>
-        <span className="shrink-0 text-xs leading-4 text-[var(--lc-color-text-secondary)]">{detail}</span>
-      </span>
+  return <button ref={button} type="button" onClick={open} aria-label={"Open chat " + title + " · " + location}
+    title={answer || title + " · " + location}
+    className={replyRowClass + " group hover:bg-current/5 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"}>
+    <StartedChatLabel title={title} location={location} phase={phase} />
+    <span className={replyActionsClass + " group-hover:bg-current/5 group-focus-visible:bg-current/5"}>
+      <span className={replyOpenClass}>Open</span>
     </span>
   </button>;
 }
@@ -76,7 +78,7 @@ function launchRows(projection: LifecycleProjection, { host, local, related, byI
         if (!target) continue;
         const live = host?.localChats?.find(r => r.id === id);
         const phase = live?.phase ?? (target.busy ? "Working" : "Idle");
-        rows.set(id, { ...chat, id, title: live?.title || chat.title, detail: "Local · " + (phase === "Completed" ? "Done" : phase),
+        rows.set(id, { ...chat, id, title: live?.title || chat.title, location: "Local", phase,
           reader: phase === "Completed" || phase === "Idle" ? local.peer : undefined });
       } else {
         const session = related.find(s => s.id === id);
@@ -86,7 +88,7 @@ function launchRows(projection: LifecycleProjection, { host, local, related, byI
             dispatch.attemptId !== projection.runtimeAttempt?.runAttemptId || dispatch.proposalId !== request?.requestId) continue;
         const phase = session.status === "paused" ? pausedWorkerLabel(session) :
           session.status[0]?.toUpperCase() + session.status.slice(1).replaceAll("_", " ");
-        rows.set(id, { ...chat, id, detail: "Cloud · " + (phase === "Completed" ? "Done" : phase),
+        rows.set(id, { ...chat, id, location: "Cloud", phase,
           reader: session.status === "completed" ? host.client : undefined });
       }
     }
@@ -102,7 +104,7 @@ export function ConversationChats({ entries }: { entries: readonly ChatInterface
   if (!chats.length) return null;
   const rows = new Map<string, Row>();
   for (const { id, title, location, phase, open } of chats) {
-    rows.set(id, { id, title, detail: location + " · " + (phase === "Completed" ? "Done" : phase), open });
+    rows.set(id, { id, title, location, phase, open });
   }
   for (const entry of entries) {
     if (entry.kind !== "workflow" || !entry.projection.terminal ||
@@ -117,11 +119,11 @@ export function ConversationChats({ entries }: { entries: readonly ChatInterface
 function ChatCards({ rows, label }: { rows: Map<string, Row>; label: string }) {
   if (!rows.size) return null;
   return <section aria-label={label}
-    className="@container my-2 w-full overflow-hidden rounded-xl border border-[var(--lc-color-border-subtle)] bg-[var(--lc-color-surface-elevated)]">
-    <div className="max-h-60 divide-y divide-[var(--lc-color-border-subtle)] overflow-y-auto overscroll-contain">
+    className={replyCardClass + " @container overflow-hidden"}>
+    <div className="max-h-[calc(15rem+4px)] divide-y divide-[var(--lc-color-border-subtle)] overflow-y-auto overscroll-contain">
       {Array.from(rows.values(), row => <ChatRow key={row.id} {...row} />)}
     </div>
-    {rows.size > 4 && <div className="border-t border-[var(--lc-color-border-subtle)] px-3 py-1.5 text-xs text-[var(--lc-color-text-secondary)]">
+    {rows.size > 4 && <div className="border-t border-[var(--lc-color-border-subtle)] px-3 py-1.5 text-[var(--lc-color-text-secondary)]">
       {rows.size} chats
     </div>}
   </section>;
