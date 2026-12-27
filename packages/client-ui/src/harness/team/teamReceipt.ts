@@ -22,6 +22,7 @@ export function matchesTeamReceipt(command: HarnessTeamCommand, run: HarnessTeam
     const child = run.children[index];
     return child?.role === role && child.target.harness === target.harness &&
       child.target.instanceId === target.instanceId && child.target.connectionId === target.connectionId &&
+      child.target.accountRevision === target.accountRevision &&
       child.target.modelId === target.modelId && child.target.publicFree === target.publicFree &&
       child.target.focus === target.focus;
   });

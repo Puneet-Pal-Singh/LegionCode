@@ -25,7 +25,7 @@ export interface HostedHarnessMetadataTransaction {
 }
 export interface HostedHarnessControlPlane {
   within<T>(context: HostedHarnessOperationContext, operation: (ports: HostedHarnessMetadataTransaction) => Promise<T>): Promise<T>;
-  draft?(context: HostedHarnessOperationContext, params: DraftRequest): Promise<AgentDraftResult>;
+  draft?(context: HostedHarnessOperationContext, params: DraftRequest): Promise<AgentDraftResult & { accountRevision: string }>;
   readOpenCodeGoQuota?(
     context: HostedHarnessOperationContext,
     params: HarnessOpenCodeGoQuotaRequest,
@@ -103,6 +103,9 @@ export function createPostgresHostedHarnessControlPlane(
       const params = Object.freeze({ ...input });
       const selected = await withinAuthorizedTransaction(context, async (tx, repository, scope) => {
         const binding = await readDraftBinding(tx, repository, scope, params);
+        if ("prompt" in params && params.accountRevision !== binding.accountRevision)
+          throw new AppServerOperationError(409, "invalid_request",
+            "The agent account changed. Reload models before generating.", undefined, false);
         // Zen reviews use the saved route for authorization only. Never decrypt
         // or transmit a billable account key to the anonymous OpenCode profile.
         return binding.route.provider === "opencode-zen" ? { binding }
@@ -112,12 +115,10 @@ export function createPostgresHostedHarnessControlPlane(
       const result = await requestSecureDraft(env, context.signal, params, selected);
       await withinAuthorizedTransaction(context, async (tx, repository, scope) => {
         const current = await readDraftBinding(tx, repository, scope, params);
-        const { binding } = selected;
-        if (current.route.provider !== binding.route.provider || current.route.harness !== binding.route.harness ||
-            current.ownerGeneration !== binding.ownerGeneration || current.tokenMaterialVersion !== binding.tokenMaterialVersion)
+        if (current.accountRevision !== selected.binding.accountRevision)
           throw new AppServerOperationError(409, "invalid_request", "The agent account changed during the request", undefined, false);
       });
-      return result;
+      return { ...result, accountRevision: selected.binding.accountRevision };
     },
     async readOpenCodeGoQuota(context, params) {
       const originalContext = Object.freeze({ ...context });

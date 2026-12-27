@@ -75,15 +75,15 @@ async function zenCatalog(
   const { params } = selected;
   const service = createHostedHarnessConnectionService(plane);
   const catalog = HarnessModelsResponseSchema.parse(await service.models(context, params));
-  if (catalog.providerId !== "opencode-zen" || catalog.availability !== "available" ||
+  if (!catalog.accountRevision || catalog.providerId !== "opencode-zen" || catalog.availability !== "available" ||
       catalog.workspaceId !== workspaceId || catalog.environmentId !== environmentId ||
       catalog.instanceId !== params.instanceId || catalog.connectionId !== params.connectionId ||
       catalog.models.some(model => model.publicFree !== true || unsafeReport(model.id))) return;
   const models = catalog.models.map(model => model.id);
   if (!models.length || models.length > 64 || new Set(models).size !== models.length) return;
   const route = await fingerprint(["zen-review/v1", owner, scope.sessionId, claimed.threadId,
-    claimed.runId, claimed.turnId, claimed.runAttemptId, selected]);
-  return { route, models, params };
+    claimed.runId, claimed.turnId, claimed.runAttemptId, selected, catalog.accountRevision]);
+  return { route, models, params, accountRevision: catalog.accountRevision };
 }
 
 // R2 reads may outlast the caller's signal. Discard a late result without
@@ -157,7 +157,7 @@ export function createHostedTeamPort(
         throw new Error("Review route changed");
       const { instanceId, connectionId } = fresh.params;
       const target = { harness: "opencode", instanceId, connectionId, modelId, publicFree: true,
-        label: "Public free · OpenCode Zen" } as const;
+        accountRevision: fresh.accountRevision, label: "Public free · OpenCode Zen" } as const;
       // UUIDv8 from the claimed attempt and kernel-approved call, never provider arguments.
       const key = await fingerprint(["team-call/v1", userId, scope, threadId, claimed.runId,
         claimed.turnId, claimed.runAttemptId, toolCallId]);
@@ -171,6 +171,7 @@ export function createHostedTeamPort(
       if (!run || run.prompt !== prompt || run.sourceTurnId || run.replyTo || run.sourceStatus ||
           run.children.length !== 1 || child?.role !== "reviewer" || child.target.focus ||
           child.target.harness !== target.harness || child.target.publicFree !== true ||
+          child.target.accountRevision !== target.accountRevision ||
           child.target.instanceId !== instanceId || child.target.connectionId !== connectionId ||
           child.target.modelId !== modelId || child.target.label !== target.label)
         throw new Error("Review admission unconfirmed");

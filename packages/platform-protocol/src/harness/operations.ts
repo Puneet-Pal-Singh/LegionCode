@@ -1,6 +1,7 @@
 import { HarnessAccountQuotaSchema, HarnessUsageObservationSchema } from "./usage.js";
 import { z } from "zod";
 import { ModelIdSchema, ProviderIdSchema, ThreadIdSchema, WorkspaceIdSchema } from "../ids.js";
+import { ContentDigestSchema } from "../task-workspaces.js";
 import { WorkspaceScopeIdSchema } from "../turn-scope-bootstrap.js";
 import { HarnessCapabilitiesSchema, HarnessKindSchema } from "./index.js";
 import { HarnessNextSelectionSchema } from "./selection.js";
@@ -103,6 +104,7 @@ export const HarnessStatusRequestSchema = HarnessScopeSchema;
 export const HarnessModelsRequestSchema = HarnessInstanceScopeSchema.extend({ connectionId: Reference }).strict();
 /** Stateless text generation has no checkout, thread, or Run Attempt. */
 export const HarnessGenerateRequestSchema = HarnessModelsRequestSchema.extend({
+  accountRevision: ContentDigestSchema,
   modelId: ModelIdSchema,
   publicFree: z.literal(true).optional(),
   prompt: z.string().trim().min(1).max(32_000),
@@ -148,6 +150,8 @@ export const HarnessInstanceStatusSchema = HarnessInstanceScopeSchema.extend({
 export const HarnessStatusResponseSchema = z.object({ instances: z.array(HarnessInstanceStatusSchema).max(200) }).strict();
 export const HarnessSetupResponseSchema = z.object({ instance: HarnessInstanceStatusSchema }).strict();
 export const HarnessModelsResponseSchema = HarnessModelsRequestSchema.extend({
+  // Hosted drafts must echo this opaque revision from the selected catalog.
+  accountRevision: ContentDigestSchema.optional(),
   providerId: ProviderIdSchema.optional(),
   models: z.array(z.object({
     id: ModelIdSchema, label: z.string().min(1).max(256),

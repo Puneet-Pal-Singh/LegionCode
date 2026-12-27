@@ -148,6 +148,8 @@ export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { t
     const child = entry?.run.children.find(item => item.id === command.childId);
     if (!entry || !child || child.role === "lead" || child.state !== "failed")
       throw conflict("Only a failed reviewer or synthesis can be retried.");
+    if (!child.target.accountRevision)
+      throw conflict("Choose the account again in a new review before retrying.");
     if (entry.run.sourceTurnId && (!entry.sourceAttempt || entry.run.sourceStatus !== "ready" || !entry.preparedContext))
       throw conflict("Original turn unavailable. Start a new review.");
     if (child.role === "synthesis" && !canSynthesizeTeam(entry.run))
@@ -163,6 +165,8 @@ export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { t
   // Never evict a receipt and accidentally authorize the same spend again.
   if (entries.length >= MAX_HARNESS_TEAM_RUNS) throw conflict("Team history full. Start a new conversation.");
   const { runId, prompt, sourceTurnId, sourceAttempt, replyTo, context, lead, reviewers, synthesis } = command;
+  if ([lead, ...reviewers, synthesis].some(target => target && !target.accountRevision))
+    throw conflict("Refresh connected models and confirm each account before starting a review.");
   if (containsTeamCredential(prompt, context ?? ""))
     throw conflict("Possible credentials in shared input. Use safe excerpts.");
   if (replyTo) {

@@ -113,10 +113,9 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const [permission, setPermission] = useState<string>();
   const [search, setSearch] = useState("");
   const [sending, setSending] = useState(false);
-  const reviewers = picked ?? suggestion.reviewers;
-  const { assigned, missing } = useMemo(() => reviewAssignments(
-    suggestion.reviewIntents, options, profiles, reviewers, suggestion.freeReview,
-  ), [suggestion, options, profiles, reviewers]);
+  const { assigned, missing, reviewersInOrder: reviewers } = useMemo(() => reviewAssignments(
+    suggestion.reviewIntents, options, profiles, picked ?? suggestion.reviewers, suggestion.freeReview,
+  ), [suggestion, options, profiles, picked]);
   const [focus, setFocus] = useState<Record<string, TeamRequest["reviewers"][number]["focus"]>>({});
   const targets = reviewers.map(model => {
     const profile = suggestion.mentioned.find(item => item.modelId === model.modelId && item.harness === model.harness);
@@ -134,7 +133,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const budget = proposal && reviewers.length ? 15_000 : 31_000;
   const prompt = text.trim();
   const context = preview.prepared.context.trim();
-  const share = JSON.stringify([prompt, context, chatLead, targets, proposal && routeKey(proposal), synthesis && routeKey(synthesis)]);
+  const share = JSON.stringify([prompt, context, planMode, chatLead, targets, proposal && routeKey(proposal), synthesis && routeKey(synthesis)]);
   const approved = permission === share;
   const builder = chatLead?.admissionId && !chatLead.hostedAgent ? {
     providerId: chatLead.source, modelId: chatLead.modelId, credentialId: chatLead.accountId, admissionId: chatLead.admissionId,

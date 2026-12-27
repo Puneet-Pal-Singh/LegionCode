@@ -116,14 +116,17 @@ export function createHostedHarnessConnectionService(controlPlane: HostedHarness
     }),
     models: async (context, params) => {
       const result = await controlPlane.draft?.(context, params);
-      if (!result || !("models" in result) || !validDraftCatalog(result.route.provider, result.models))
+      if (!result || !("models" in result) || !result.accountRevision || !validDraftCatalog(result.route.provider, result.models))
         throw new AppServerOperationError(503, "server_unavailable", "Cloud agent model discovery is unavailable");
-      return HarnessModelsResponseSchema.parse({ ...params, providerId: result.route.provider, models: result.models, availability: "available",
-        reason: null, observedAt: new Date().toISOString() });
+      return HarnessModelsResponseSchema.parse({
+        ...params, providerId: result.route.provider, accountRevision: result.accountRevision, models: result.models,
+        availability: "available", reason: null, observedAt: new Date().toISOString(),
+      });
     },
     generate: async (context, params) => {
       const result = await controlPlane.draft?.(context, params);
       if (!result || !("output" in result) || result.modelId !== params.modelId ||
+          result.accountRevision !== params.accountRevision ||
           params.publicFree !== draftPublicFree(result.route.provider))
         throw new AppServerOperationError(503, "server_unavailable", "Cloud agent drafts are unavailable", undefined, false);
       const { workspaceId, environmentId, instanceId, connectionId, modelId } = params;

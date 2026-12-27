@@ -70,7 +70,7 @@ export function ParallelCloudReview({ client, scope, project, source, initialPro
       // The SDK validates each response against this exact workspace, account and model.
       void (async () => {
         try {
-          const { output } = await generate({ ...scope, instanceId, connectionId, modelId: ModelIdSchema.parse(modelId),
+          const { output } = await generate({ ...scope, instanceId, connectionId, accountRevision: model.accountRevision, modelId: ModelIdSchema.parse(modelId),
             publicFree: model.publicFree, prompt: prepared.text }, controller.signal);
           settle(key, { state: "ready", output });
         } catch {

@@ -35,10 +35,10 @@ export function useTeamCatalog(client?: AppServerClient, scope?: HarnessStatusRe
             if (entry.state === "reauthentication_required") throw new Error();
             const result = await loadHarnessModels(client, { workspaceId: scope.workspaceId,
               environmentId: scope.environmentId, connectionId, instanceId });
-            if (result.availability !== "available" || !result.models.length) throw new Error();
+            if (result.availability !== "available" || !result.models.length || !result.accountRevision) throw new Error();
             for (const model of result.models) {
               const option = { connectionId, instanceId, modelId: model.id, harness, model: model.label,
-                publicFree: model.publicFree,
+                accountRevision: result.accountRevision, publicFree: model.publicFree,
                 canWrite: !model.publicFree && entry.state === "ready" && !!entry.runtimeVersion && !!entry.protocolVersion && entry.capabilities.approvals,
                 account: accountLabel, label: (harnessLabels[harness] + " · " + model.label).slice(0, 120).trimEnd() };
               options.set(routeKey(option), option);

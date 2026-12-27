@@ -3,6 +3,8 @@ import {
   useRef,
   useCallback,
   useImperativeHandle,
+  useLayoutEffect,
+  type ChangeEvent,
   type Ref,
 } from "react";
 import { DEFAULT_RUN_MODE, type ProductMode, type RunMode } from "@repo/shared-types";
@@ -19,9 +21,11 @@ import {
   CloudEnvironments, ConversationHero, ResumeCloudSetup,
   useChatImageAttachmentDraft,
   type ChatSubmitAttachments,
+  type ChatInputBarProps,
   ProjectChooser,
   type ComposerWorkspaceBarProps,
 } from "@legioncode/client-ui";
+import type { UseChatResult } from "../../hooks/useChat";
 import { WebChatInputBar } from "../chat/WebChatInputBar";
 import { ChatBranchSelector } from "../chat/ChatBranchSelector";
 import { WebComposerWorkspaceBar } from "../chat/WebComposerWorkspaceBar";
@@ -33,6 +37,7 @@ interface AgentSetupProps {
   environmentProject?: EnvironmentProject;
   sessionTitle?: string;
   initialDraft?: AgentSetupDraft;
+  conversation?: Pick<UseChatResult, "input" | "handleInputChange" | "handleSubmit">;
   draftRef?: Ref<AgentSetupDraftReader>;
   sessionId: string;
   productMode: ProductMode;
@@ -63,6 +68,7 @@ export function AgentSetup({
   environmentProject,
   sessionTitle,
   initialDraft,
+  conversation,
   draftRef,
   panel,
   mode: sessionMode,
@@ -80,7 +86,22 @@ export function AgentSetup({
   const [setupMode, setSetupMode] = useState<RunMode>(DEFAULT_RUN_MODE);
   const mode = sessionMode ?? setupMode;
   const starting = useRef(false);
-  const [task, setTask] = useState(initialDraft?.task ?? "");
+  const [localTask, setLocalTask] = useState(initialDraft?.task ?? "");
+  const task = conversation?.input || localTask;
+  const currentTask = useRef(task);
+  useLayoutEffect(() => { currentTask.current = task; }, [task]);
+  const changeInput = conversation?.handleInputChange;
+  const setTask = useCallback((value: string) => {
+    if (changeInput) changeInput({ target: { value } } as ChangeEvent<HTMLTextAreaElement>);
+    else setLocalTask(value);
+  }, [changeInput]);
+  // Transfer an incoming draft once. Keep its text visible to one-use setup
+  // launches on the first render, and prefer any input restored by chat.
+  useLayoutEffect(() => {
+    if (!changeInput || !localTask) return;
+    if (!conversation?.input) setTask(localTask);
+    setLocalTask("");
+  }, [changeInput, conversation?.input, localTask, setTask]);
   const [launch, setLaunch] = useState(initialDraft?.setupLaunch);
   const recover = !task && sessionTitle?.startsWith("Set up ");
   const cloudSetup = recover || task.startsWith("Cloud environment setup · ");
@@ -123,11 +144,17 @@ export function AgentSetup({
   const hasRepositoryContext = Boolean(repo?.full_name);
   const missingRepository = requiresRepository && !hasRepositoryContext;
 
-  const submit = async (attachments?: ChatSubmitAttachments) => {
-    if (starting.current || missingRepository) return false;
+  const submit: ChatInputBarProps["onSubmit"] = async (attachments, delivery, builder) => {
+    if (starting.current || missingRepository || delivery) return false;
     launch?.cancel();
     starting.current = true;
     try {
+      // The SDK review capture must span reservation through acknowledgement.
+      // Queuing a first prompt would drop the builder and finish capture early.
+      if (builder) {
+        if (!conversation || attachments || !task.trim()) return false;
+        return await conversation.handleSubmit(undefined, undefined, builder);
+      }
       await onStart({
         repo: repo?.full_name || "",
         branch: branch || "main",
@@ -136,7 +163,7 @@ export function AgentSetup({
         productMode,
         attachments,
       });
-      setTask((current) => current === task ? "" : current);
+      if (currentTask.current === task) setTask("");
       return true;
     } finally {
       starting.current = false;

@@ -2,6 +2,7 @@ import type { HarnessTeamTarget } from "@legioncode/sdk";
 import type { TeamProfile } from "./teamProfileStore.js";
 
 export interface TeamModel extends HarnessTeamTarget {
+  accountRevision: string;
   canWrite?: boolean;
   account: string;
   model: string;
@@ -12,12 +13,12 @@ export function isPublicFree(model: TeamModel) {
 }
 
 export function routeKey(target: HarnessTeamTarget) {
-  const route = [target.harness, target.instanceId, target.connectionId, target.modelId];
+  const route = [target.harness, target.instanceId, target.connectionId, target.accountRevision, target.modelId];
   return JSON.stringify(target.publicFree ? [...route, "publicFree"] : route);
 }
 
-export function captureTarget({ harness, instanceId, connectionId, modelId, label, publicFree }: TeamModel): HarnessTeamTarget {
-  return { harness, instanceId, connectionId, modelId, label, ...(publicFree && { publicFree }) };
+export function captureTarget({ harness, instanceId, connectionId, accountRevision, modelId, label, publicFree }: TeamModel): HarnessTeamTarget {
+  return { harness, instanceId, connectionId, accountRevision, modelId, label, ...(publicFree && { publicFree }) };
 }
 
 // Suggestions never authorize a call. Keep pasted examples and quoted replies inert.

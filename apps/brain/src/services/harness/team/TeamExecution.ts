@@ -90,7 +90,9 @@ export async function executeTeamPhase(
   }
 
   async function generate(entry: Entry, child: HarnessTeamChild, signal: AbortSignal): Promise<Outcome> {
-    const { instanceId, connectionId, modelId, harness } = child.target;
+    const { instanceId, connectionId, modelId, harness, accountRevision } = child.target;
+    if (!accountRevision)
+      return { state: "failed", error: "Start a new review and confirm the agent account." };
     if (child.role === "synthesis" && !canSynthesizeTeam(entry.run))
       return { state: "failed", error: "Synthesis skipped. Retry failed reviews first, then retry synthesis. For stopped or interrupted reviews start a new run." };
     const evidence = entry.run.children.filter(item => item.role === "lead" ||
@@ -115,11 +117,13 @@ export async function executeTeamPhase(
         return { state: "stopped" };
       signal.throwIfAborted();
       const catalog = await service.models(placement, params);
+      if (catalog.availability === "available" && catalog.accountRevision !== accountRevision)
+        return { state: "failed", error: "Account changed. Start a new review and confirm the account." };
       const { publicFree } = child.target;
       if (catalog.availability !== "available" ||
           !catalog.models.some(model => model.id === modelId && model.publicFree === publicFree))
         return { state: "failed", error: "Model unavailable on this account." };
-      const input = HarnessGenerateRequestSchema.parse({ ...params, modelId, prompt, publicFree });
+      const input = HarnessGenerateRequestSchema.parse({ ...params, accountRevision, modelId, prompt, publicFree });
       if (!await reauthorize("generate", child.id, signal)) return { state: "interrupted" };
       signal.throwIfAborted();
       if (!await store.reserve(owner, child.id)) return { state: "interrupted" };

@@ -1248,6 +1248,17 @@ function AppContent() {
                           productMode={productMode}
                           onProductModeChange={setProductMode}
                           initialDraft={setupDrafts[activeSessionId]}
+                          conversation={{
+                            input: chat.input,
+                            handleInputChange: chat.handleInputChange,
+                            handleSubmit: async (event, attachments, builder) => {
+                              if (!builder || !isSessionPersistenceReady(activeSession.persistenceStatus) ||
+                                  !isWorkspaceContextResolved || sessionWorkspaceContext?.sessionId !== activeSessionId ||
+                                  !chat.hasHydrated || chat.isHydrating || chat.hydrationStatus !== "empty" ||
+                                  initialPromptSubmissionsRef.current[activeSessionId]) return false;
+                              return chat.handleSubmit(event, attachments, builder);
+                            },
+                          }}
                           mode={activeSession.mode}
                           onModeChange={(mode) =>
                             setSessionMode(activeSessionId, mode)
