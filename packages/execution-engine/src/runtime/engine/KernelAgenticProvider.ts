@@ -1,4 +1,4 @@
-import { WorkerEdits, requestEdit, type WorkerEditor } from "./WorkerEdits.js";
+import { WorkerEdits, workerTools, type WorkerEditor } from "./WorkerEdits.js";
 import type { CloudChildWorkspace } from "./CloudChildWorkspace.js";
 import { childReservations } from "./CloudChildLoop.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
@@ -334,7 +334,7 @@ export class KernelAgenticProvider implements ProviderPort {
     if (this.options.maxToolCalls === 0) return {};
     if (this.options.attachedSourcesOnly) {
       return this.options.childChannel?.editor && this.execution.canRequestModel(this.spent + 1)
-        ? { ...this.options.tools, request_edit: requestEdit } : this.options.tools;
+        ? { ...this.options.tools, ...workerTools(this.options.childChannel.editor) } : this.options.tools;
     }
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
@@ -724,17 +724,19 @@ export class KernelAgenticProvider implements ProviderPort {
         continue;
       }
       if (channel && !toolCalls.length) channel.accepting = false;
-      if (toolCalls.some(call => call.toolName === "request_edit")) {
+      if (toolCalls.some(call => call.toolName === "request_edit" || call.toolName === "request_verification")) {
         const call = toolCalls[0]!;
-        if (!channel?.editor || !offered?.request_edit || !input.signal || toolCalls.length !== 1 ||
+        if (!channel?.editor || !offered || !Object.hasOwn(offered, call.toolName) || !input.signal || toolCalls.length !== 1 ||
             this.execution.admitBatch([toProtocolId("toolcall", call.id)]) !== "admitted") {
-          throw new RuntimeKernelError("tool_policy_denied", "Request one authorized worker edit at a time.");
+          throw new RuntimeKernelError("tool_policy_denied", "Request one authorized worker action at a time.");
         }
         const usage = this.recordUsage(input, responseUsage);
         await input.onIntermediateUsage?.(usage);
         await input.discardPreview?.();
         await acknowledgeUpdates();
-        const result = await channel.editor.submit(call.args, input.signal);
+        const result = call.toolName === "request_verification"
+          ? await channel.editor.verify(call.args, input.signal)
+          : await channel.editor.submit(call.args, input.signal);
         input.signal.throwIfAborted();
         this.messages.push(buildAssistantMessage("", toolCalls),
           buildToolResultMessage([{ toolId: call.id, toolName: call.toolName, result }]));

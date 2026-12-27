@@ -95,6 +95,7 @@ export function createSubagentSupervisor(options: Options) {
       if (agentId) continuations.set(callId, agentId);
       const assignment = LocalSubagentAssignmentSchema.parse(args);
       const editor = agentId ? live.get(agentId)?.channel.editor : assigned?.[index];
+      if (assignment.verification !== editor?.verification) throw new Error("Worker verification changed");
       if (editor && (assignment.role !== "worker" || admission.run.mode !== "auto_edit" ||
           JSON.stringify(assignment.owned_paths) !== JSON.stringify(editor.paths))) throw new Error("Worker scope changed");
       if (assignment.role === "worker" && !editor) throw new Error("No editor for worker");
@@ -231,6 +232,7 @@ export function createSubagentSupervisor(options: Options) {
       throw new Error("Delegation requires the original parent attempt.");
     const call = calls.get(toolCallId);
     if (call && toolName === "subagent_spawn" && input.toolCall.input.role === call.role &&
+        input.toolCall.input.verification === call.verification &&
         JSON.stringify(input.toolCall.input.owned_paths) === JSON.stringify(call.owned_paths) &&
         input.toolCall.input.task === call.task && input.toolCall.input.title === call.title) {
       return { kind: "completed", output: await spawn(call, toolCallId) };
@@ -263,7 +265,7 @@ export function createSubagentSupervisor(options: Options) {
         const id = lookup(target);
         const worker = id && live.get(id);
         if (!worker || worker.closed || worker.active || !worker.channel.history || collected !== calls.size) return;
-        const parsed = LocalSubagentAssignmentSchema.safeParse({ title: worker.name, role: worker.role, task: message, owned_paths: worker.channel.editor?.paths });
+        const parsed = LocalSubagentAssignmentSchema.safeParse({ title: worker.name, role: worker.role, task: message, verification: worker.channel.editor?.verification, owned_paths: worker.channel.editor?.paths });
         return parsed.success ? parsed.data : undefined;
       },
       async control(name: string, target: string | undefined, message: string | undefined,
