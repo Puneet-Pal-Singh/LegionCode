@@ -6,7 +6,7 @@ import { useEffect, useId, useState } from "react";
 
 type Worktrees = Awaited<ReturnType<AppServerClient["listLocalWorkspaceWorktrees"]>>["worktrees"];
 type ReadState = { status: "loading" | "error" } | { status: "ready"; worktrees: Worktrees };
-const ACTION_CLASS = "ui-control-surface rounded-md px-3 py-1.5 text-sm hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400";
+const ACTION_CLASS = "lc-dialog-button px-3 py-1.5 text-sm";
 
 export function DesktopLinkedWorktreePicker({ client, workspace, onClose, onCreate, onChooseFolder, onSelect }: {
   client: Pick<AppServerClient, "listLocalWorkspaceWorktrees">;
@@ -63,24 +63,24 @@ export function DesktopLinkedWorktreePicker({ client, workspace, onClose, onCrea
           <div className="flex items-center justify-between gap-3">
             <h2 id={titleId} className="min-w-0 truncate text-base font-semibold">Worktrees for {workspace.displayName}</h2>
             <button type="button" aria-label="Refresh worktrees" title="Refresh worktrees"
-              className="rounded-md p-2 text-zinc-400 hover:bg-zinc-800 hover:text-white disabled:opacity-40"
+              className="lc-dialog-icon p-2 disabled:opacity-40"
               disabled={read.status === "loading"} onClick={refresh}><RefreshCw size={15} /></button>
           </div>
           {read.status === "ready" && read.worktrees.length > 0 && (
             <input type="search" value={query} aria-label="Find worktrees" placeholder="Search branches or folders"
-              className="ui-control-surface mt-3 w-full rounded-md px-3 py-2 text-sm"
+              className="lc-dialog-control mt-3 w-full px-3 py-2 text-sm"
               onChange={event => { setQuery(event.target.value); setSelected(undefined); }} />
           )}
-          {hasHidden && <button type="button" className="mt-2 text-xs text-zinc-300 underline underline-offset-4"
+          {hasHidden && <button type="button" className="mt-2 text-xs lc-dialog-muted underline underline-offset-4"
             onClick={() => { setRevealDetached(value => !value); setSelected(undefined); }}>
             {revealDetached ? "Hide detached worktrees" : "Show detached worktrees this time"}
           </button>}
         </header>
         <section className="min-h-0 overflow-y-auto px-5 pb-4" aria-busy={read.status === "loading"}>
-          {read.status === "loading" && <p role="status" className="text-sm text-zinc-400">Loading worktrees…</p>}
+          {read.status === "loading" && <p role="status" className="text-sm lc-dialog-muted">Loading worktrees…</p>}
           {read.status === "error" && (
             <div className="flex flex-wrap items-center gap-3">
-              <p role="alert" className="text-sm text-zinc-400">Worktrees could not be loaded.</p>
+              <p role="alert" className="text-sm lc-dialog-muted">Worktrees could not be loaded.</p>
               <button type="button" className={ACTION_CLASS} onClick={refresh}>Retry</button>
             </div>
           )}
@@ -91,31 +91,31 @@ export function DesktopLinkedWorktreePicker({ client, workspace, onClose, onCrea
                 const checked = confirmWorktreeSwitch && id === selected;
                 return <li key={id}>
                   <button type="button" title={displayName + " · " + (branch ?? "Detached HEAD")}
-                    className="ui-popover-item min-h-10 w-full gap-3 text-left aria-pressed:bg-zinc-800"
+                    className="ui-popover-item min-h-10 w-full gap-3 text-left aria-pressed:bg-[var(--lc-color-border-subtle)]"
                     aria-pressed={confirmWorktreeSwitch ? checked : undefined}
                     onClick={() => confirmWorktreeSwitch ? setSelected(checked ? undefined : id) : onSelect(id)}>
                     <span className="min-w-0 flex-1 truncate">{branchFirst ? branch : displayName}</span>
-                    <span className="max-w-[45%] truncate text-xs text-zinc-400">{branchFirst ? displayName : branch ?? "Detached HEAD"}</span>
+                    <span className="max-w-[45%] truncate text-xs lc-dialog-muted">{branchFirst ? displayName : branch ?? "Detached HEAD"}</span>
                   </button>
                 </li>;
               })}
             </ul>
-          ) : <p className="text-sm text-zinc-400">
+          ) : <p className="text-sm lc-dialog-muted">
             {!read.worktrees.length ? "No linked worktrees with saved access."
               : search ? "No worktrees match this search." : "Detached worktrees are hidden in Git & worktrees settings."}
           </p>)}
         </section>
-        <footer className="flex items-center justify-end gap-3 border-t border-zinc-800 px-5 py-3">
+        <footer className="flex items-center justify-end gap-3 border-t border-[var(--lc-color-border-subtle)] px-5 py-3">
           {target ? <>
             <p role="status" className="min-w-0 flex-1 break-words text-sm">
               Switch to {target.displayName} ({target.branch ?? "Detached HEAD"})?
             </p>
             <button type="button" className={ACTION_CLASS} onClick={() => setSelected(undefined)}>Cancel</button>
-            <button type="button" className={ACTION_CLASS} onClick={() => onSelect(target.workspaceId)}>Switch</button>
+            <button type="button" className="lc-dialog-primary px-3 py-1.5 text-sm" onClick={() => onSelect(target.workspaceId)}>Switch</button>
           </> : <>
             <button type="button" className={ACTION_CLASS} onClick={onChooseFolder}>Choose folder</button>
             {workspace.repositoryIdentity
-              ? <button type="button" className="lc-key-action" onClick={onCreate}>New worktree</button>
+              ? <button type="button" className="lc-dialog-primary px-3 py-1.5 text-sm" onClick={onCreate}>New worktree</button>
               : <span className="lc-settings-note">New worktrees need a recognized Git remote.</span>}
           </>}
         </footer>
