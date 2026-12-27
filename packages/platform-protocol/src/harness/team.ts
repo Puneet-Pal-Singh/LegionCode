@@ -24,6 +24,14 @@ const sourceAttempt = z.object({
 
 const replyTo = z.object({ runId: reference, childId: reference }).strict().optional();
 
+// Two instances can reference the same payer. Labels and focus do not
+// authorize a second review on that account and model.
+export function hasDuplicateReviewers(reviewers: readonly HarnessTeamTarget[]) {
+  const routes = reviewers.map(({ harness, connectionId, modelId }) =>
+    JSON.stringify([harness, connectionId, modelId]));
+  return new Set(routes).size !== routes.length;
+}
+
 export const HarnessTeamCommandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("start"), runId: reference, prompt,
@@ -36,6 +44,8 @@ export const HarnessTeamCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("retry"), runId: reference, childId: reference, commandId: reference }).strict(),
 ]).superRefine((command, ctx) => {
   if (command.type !== "start") return;
+  if (hasDuplicateReviewers(command.reviewers))
+    ctx.addIssue({ code: "custom", path: ["reviewers"], message: "Choose each reviewer account and model once" });
   if (command.lead?.focus || command.synthesis?.focus)
     ctx.addIssue({ code: "custom", message: "Only reviewers can have a review focus" });
   if (command.sourceTurnId || command.sourceAttempt) {
