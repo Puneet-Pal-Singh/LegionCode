@@ -356,8 +356,10 @@ export class KernelAgenticProvider implements ProviderPort {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
     };
+    if (this.edits.hasProposals) tools.review_worker_edit = agentControls.review_worker_edit;
     if (this.options.cloudChildren) {
       if (this.agents) Object.assign(tools, agentControls);
+      if (!this.edits.hasProposals) delete tools.review_worker_edit;
       if (this.agents?.hasRoom !== false && this.execution.canRequestModel(this.spent + 4) &&
           this.execution.hasToolCapacity(3)) tools.spawn_agent = agentControls.spawn_agent;
       else delete tools.spawn_agent;
@@ -458,6 +460,10 @@ export class KernelAgenticProvider implements ProviderPort {
     call: ToolCallItemContent,
     observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
   ): Promise<ToolResult["output"]> {
+    if (call.toolName === "review_worker_edit" && this.edits.hasProposals) {
+      const { edit } = agentControls.review_worker_edit.parameters.parse(call.input);
+      return this.edits.review(edit);
+    }
     const local = this.options.childResultInference;
     if (local?.control && local.custody.runAttemptId === input.runAttemptId && this.localAssignments.length &&
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {

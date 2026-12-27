@@ -54,7 +54,7 @@ export interface ContextAssemblyPort {
 }
 
 const agentTools = new Set([
-  "spawn_agents", "spawn_agent", "list_agents", "send_message", "followup_task",
+  "review_worker_edit", "spawn_agents", "spawn_agent", "list_agents", "send_message", "followup_task",
   "wait_agent", "interrupt_agent", "close_agent",
 ]);
 
