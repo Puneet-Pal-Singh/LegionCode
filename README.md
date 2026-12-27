@@ -84,7 +84,12 @@ For an existing environment, open **Settings → LegionCode Cloud**, choose the 
 
 In Settings, **Save** keeps a draft. **Personal vault** lists personal key names by environment. In a setup chat, **Save for future chats** saves draft changes. Choose **Save and publish** above the composer to run the installer in a separate sandbox, verify the snapshot in a fresh sandbox and publish it privately. Wait for **Environment published**. Editing the saved draft invalidates its pending build. An existing publication stays available until you replace it. Keep dependencies inside the workspace and leave tracked source files unchanged. Global installs and running processes do not carry over. Choose **Use for new chats** to select the verified version for the primary project. A chat pins its selection on first use. If the primary branch advances, rebuild the snapshot and start a new chat. Deleting an environment removes it from the picker. Previously pinned chats can still reference its files.
 
-Open **Toggle summary** in a parent chat to see **Created chats**. Each row shows where the chat runs and its current status. Select a row to open that chat. Completed chats stay available here after the running chats menu closes.
+Open **Toggle summary** in a chat. Select a section heading to collapse it and see the item count, or select it again to expand it.
+
+- **Pull requests** lists linked Cloud pull requests. Expand **Merged PRs** to see the merged ones.
+- **Outputs** lists documents and files created in the chat. The **+** button starts an editable request for another file in your draft.
+- **Created chats** shows where each child chat runs and its current status. Select a row to open that chat, even after it finishes.
+- **Sources** lists attached images and cited links. **View all** opens the Sources tab in the right sidebar. Use **+** to attach images when the model supports them.
 
 In a Cloud chat, open **Toggle summary**. The **Cloud environment** dropdown lists published environments for the primary repository. Choose one for new chats. The summary keeps showing the saved environment for an existing chat. Select the name or gear to open **Cloud environment** in the right sidebar on Web and Desktop. **Install script** edits Bash. **Start skill** edits Markdown guidance for the agent. Save each dialog, then choose **Update environment** to build, verify and publish the update for new chats. **Apply to this chat** updates the next checkout of a pinned chat when all repositories, their order and revisions match. Start a new chat if any of them changed. A running task keeps its existing checkout.
 
