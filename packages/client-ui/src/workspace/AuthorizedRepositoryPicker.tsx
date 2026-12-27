@@ -202,10 +202,10 @@ export function AuthorizedRepositoryPicker({
           <h1 id="repository-picker-title" className="flex min-h-9 items-center gap-2.5 pr-10 text-xl font-semibold tracking-tight">
             <Github size={18} aria-hidden="true" /> Add a project
           </h1>
-          {type !== "all" && <p className="mt-1 text-sm text-zinc-400">
+          {type !== "all" && <p className="mt-1 text-sm lc-dialog-muted">
             {type === "owner" ? "Showing repositories you own." : "Showing repositories with member access."}
           </p>}
-          <div className="lc-repository-search">
+          <div className="lc-repository-search lc-dialog-control px-3">
             <Search aria-hidden="true" size={16} />
             <input
               ref={searchRef}
@@ -213,7 +213,7 @@ export function AuthorizedRepositoryPicker({
               onChange={(event) => setQuery(event.target.value)}
               aria-label="Search repositories"
               placeholder="Search repositories…"
-              className="min-w-0 flex-1 bg-transparent text-base text-white outline-none placeholder:text-zinc-400"
+              className="min-w-0 flex-1 bg-transparent text-base text-[var(--lc-color-text-primary)] outline-none placeholder:text-[var(--lc-color-text-secondary)]"
             />
             {visibleRepoState === "ready" && (
               <span className="text-sm tabular-nums" aria-live="polite">
@@ -244,13 +244,13 @@ export function AuthorizedRepositoryPicker({
             />
           ) : filteredRepos.length === 0 ? (
             <div className="flex h-full min-h-56 flex-col items-center justify-center px-4 text-center">
-              <Github size={22} className="text-zinc-500" />
+              <Github size={22} className="lc-dialog-muted" />
               <h2 className="mt-4 text-sm font-semibold">
                 {repos.length > 0
                   ? "No matching repositories"
                   : "No repositories are available"}
               </h2>
-              <p className="mt-1 text-sm text-zinc-400">
+              <p className="mt-1 text-sm lc-dialog-muted">
                 {repos.length > 0
                   ? "Try another repository name."
                   : "Grant access on GitHub, then refresh this list."}
@@ -259,7 +259,7 @@ export function AuthorizedRepositoryPicker({
                 <button
                   type="button"
                   onClick={onManageGitHubAccess}
-                  className="mt-5 inline-flex min-h-10 items-center gap-2 rounded-md border border-white/10 px-3 text-sm font-medium hover:bg-white/10"
+                  className="mt-5 inline-flex min-h-10 items-center gap-2 lc-dialog-button px-3 text-sm font-medium"
                 >
                   Manage GitHub access <ExternalLink size={13} />
                 </button>
@@ -273,8 +273,8 @@ export function AuthorizedRepositoryPicker({
                   disabled={isOpening} aria-pressed={selected} onClick={() => void selectRepository(repo)}>
                   {repo.private ? <Lock size={16} aria-label="Private" /> : <BookMarked size={16} aria-hidden="true" />}
                   <span className="min-w-0">
-                    <span className="block truncate text-base font-medium text-zinc-100" title={repo.full_name}>
-                      <span className="font-normal text-zinc-400">{repo.owner.login}/</span>{repo.name}
+                    <span className="block truncate text-base font-medium text-[var(--lc-color-text-primary)]" title={repo.full_name}>
+                      <span className="font-normal lc-dialog-muted">{repo.owner.login}/</span>{repo.name}
                     </span>
                     <span className="mt-0.5 flex items-center gap-1.5 text-sm">
                       {repo.language && <span className="mr-1.5 shrink-0">{repo.language}</span>}
@@ -285,14 +285,14 @@ export function AuthorizedRepositoryPicker({
                   <time dateTime={repo.updated_at} className="hidden text-sm sm:block">
                     {formatActivityDate(repo.updated_at)}
                   </time>
-                  {selected && <Check className="text-white" size={16} aria-hidden="true" />}
+                  {selected && <Check className="text-[var(--lc-color-text-primary)]" size={16} aria-hidden="true" />}
                 </button>
               );
             })
           )}
         </div>
 
-        <footer className="shrink-0 border-t border-white/[0.06] px-5 py-3">
+        <footer className="shrink-0 border-t border-[var(--lc-color-border-subtle)] px-5 py-3">
           {visibleSelectedRepo ? (
             <div className="mb-3 flex flex-wrap items-end gap-3">
               <WorkspaceBranchField
@@ -311,7 +311,7 @@ export function AuthorizedRepositoryPicker({
                 disabled={
                   !selectedBranch || branchState !== "ready" || isOpening
                 }
-                className="flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-zinc-100 px-4 text-base font-medium text-zinc-950 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+                className="lc-dialog-primary flex h-10 shrink-0 items-center justify-center gap-2 px-4 text-base font-medium disabled:cursor-not-allowed"
               >
                 {isOpening ? "Adding project…" : "Add project"}
               </button>
@@ -327,7 +327,7 @@ export function AuthorizedRepositoryPicker({
               <button
                 type="button"
                 onClick={onManageGitHubAccess}
-                className="inline-flex items-center gap-2 text-zinc-400 hover:text-white"
+                className="inline-flex items-center gap-2 lc-dialog-muted hover:underline"
               >
                 Manage GitHub access <ExternalLink size={13} />
               </button>
@@ -339,7 +339,7 @@ export function AuthorizedRepositoryPicker({
                 type="button"
                 disabled={isOpening}
                 onClick={onClose}
-                className="rounded-md border border-white/10 bg-white/5 px-3 py-1.5 font-medium text-zinc-100 hover:bg-white/10 disabled:opacity-40"
+                className="lc-dialog-button px-3 py-1.5 font-medium disabled:opacity-40"
               >
                 Cancel
               </button>
@@ -363,14 +363,14 @@ function StatusRow({
   onAction?: () => void;
 }) {
   return (
-    <div className="flex h-full min-h-56 items-center justify-center gap-3 text-sm text-zinc-400">
+    <div className="flex h-full min-h-56 items-center justify-center gap-3 text-sm lc-dialog-muted">
       {icon}
       <span>{label}</span>
       {action ? (
         <button
           type="button"
           onClick={onAction}
-          className="text-white underline"
+          className="text-[var(--lc-color-text-primary)] underline"
         >
           {action}
         </button>

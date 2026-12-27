@@ -117,7 +117,7 @@ export function ReviewDialogCloseButton({
       ref={buttonRef}
       type="button"
       onClick={onClose}
-      className="rounded-lg p-2 text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-white"
+      className="lc-dialog-icon p-2 transition-colors"
       aria-label={label}
     >
       <X size={16} />

@@ -45,7 +45,8 @@ export async function validateAttachments(selection: Selection, scope: Scope) {
   if (stale) throw new Error(stale.server + " / " + stale.tool + " changed or disconnected. Reattach it or remove it before sending.");
 }
 
-const action = "rounded-md px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-white/10 disabled:opacity-50";
+const action = "lc-dialog-button px-2.5 py-1.5 text-xs disabled:opacity-50";
+const toggleClass = "rounded-lg px-2.5 py-1.5 text-xs hover:bg-[var(--lc-color-surface-elevated)] aria-pressed:bg-[var(--lc-color-border-subtle)] disabled:opacity-50";
 type Props = {
   scope: Scope;
   selection: Selection;
@@ -112,65 +113,65 @@ export function DesktopMcpPicker({ scope, selection, build, onChange, onManage, 
 
   return (
     <dialog ref={dialog} aria-labelledby="mcp-picker-title" onCancel={onClose}
-      className="m-auto w-[min(32rem,94vw)] rounded-xl border border-white/10 bg-zinc-900 p-0 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/50">
+      className="lc-dialog-surface m-auto w-[min(32rem,94vw)] p-0 text-sm">
       <div className="flex max-h-[80vh] flex-col">
         <div className="flex items-center gap-2 px-4 pt-3">
           <Plug size={16} />
           <h2 id="mcp-picker-title" className="flex-1 font-medium">MCP for this message</h2>
-          <button className={action} aria-label="Close" onClick={onClose}><X size={16} /></button>
+          <button className="lc-dialog-icon px-2.5 py-1.5" aria-label="Close" onClick={onClose}><X size={16} /></button>
         </div>
         <div className="flex gap-1 px-3 py-2">
-          <button className={action + " aria-pressed:bg-white/15"} aria-pressed={!content}
+          <button className={toggleClass} aria-pressed={!content}
             onClick={() => setContent(false)}>Tools</button>
-          <button className={action + " aria-pressed:bg-white/15"} aria-pressed={content} disabled={busy}
+          <button className={toggleClass} aria-pressed={content} disabled={busy}
             onClick={() => setContent(true)}>Prompts & resources</button>
         </div>
         {content ? busy ? <p className="p-4">Loading servers…</p> :
           error ? <p role="alert" className="p-4 text-xs text-red-300">{error}</p> :
           <DesktopMcpContent scope={scope} servers={catalog.filter(s => !s.origin)} onInsert={onInsert} /> : <>
-        <p className="px-4 pt-1 text-xs leading-5 text-zinc-400">
+        <p className="px-4 pt-1 text-xs leading-5 lc-dialog-muted">
           {build ? "Pick tools to limit this message to your selection. Each call needs your approval."
             : "Switch to Build in the composer to attach tools. Plan has no MCP access."}
         </p>
-        <label className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-white/10 bg-black/20 px-3 py-2 focus-within:border-zinc-500">
+        <label className="lc-dialog-control mx-4 mt-3 flex items-center gap-2 px-3 py-2 focus-within:ring-1 focus-within:ring-[var(--lc-color-focus)]">
           <Search size={14} />
           <input autoFocus aria-label="Search tools" placeholder="Search tools or servers" value={query}
             className="w-full bg-transparent outline-none" onChange={event => setQuery(event.target.value)} />
         </label>
-        <div className="flex flex-wrap gap-1 border-b border-white/10 px-3 py-2">
-          <button disabled={!build} aria-pressed={selected === undefined} className={action + " aria-pressed:bg-white/15"}
+        <div className="flex flex-wrap gap-1 border-b border-[var(--lc-color-border-subtle)] px-3 py-2">
+          <button disabled={!build} aria-pressed={selected === undefined} className={toggleClass}
             onClick={() => setSelected(undefined)}>All enabled</button>
-          <button disabled={!build} aria-pressed={selected?.length === 0} className={action + " aria-pressed:bg-white/15"}
+          <button disabled={!build} aria-pressed={selected?.length === 0} className={toggleClass}
             onClick={() => setSelected([])}>No MCP</button>
           <button className={action + " ml-auto flex items-center gap-1.5"} disabled={busy}
             onClick={() => setRequest(n => n + 1)}><Globe size={13} />Find WebMCP tools</button>
         </div>
         <div className="min-h-20 flex-1 overflow-y-auto px-3 py-2">
           {error && <p role="alert" className="p-2 text-xs text-red-300">{error}</p>}
-          {busy ? <p role="status" className="p-3 text-zinc-400">Loading tools…</p> : <>
-            {hint && !scanned && <p role="status" className="p-2 text-xs text-zinc-400">{hint}</p>}
-            {scanned && empty && <p role="status" className="p-2 text-xs text-zinc-400">
+          {busy ? <p role="status" className="p-3 lc-dialog-muted">Loading tools…</p> : <>
+            {hint && !scanned && <p role="status" className="p-2 text-xs lc-dialog-muted">{hint}</p>}
+            {scanned && empty && <p role="status" className="p-2 text-xs lc-dialog-muted">
               No WebMCP tools found. Open a compatible secure page in the app browser and try again.
             </p>}
             {stale.map(ref => <button key={ref.revision + ref.tool} onClick={() => toggle(ref)}
-              className={action + " block break-all text-amber-300"}>Remove unavailable {ref.server} / {ref.tool} ×</button>)}
-            {search && !results.length && catalog.some(server => server.tools.length) && <div className="p-5 text-center text-xs text-zinc-400">
+              className="block break-all rounded-lg px-2.5 py-1.5 text-xs text-amber-300 hover:bg-amber-300/10">Remove unavailable {ref.server} / {ref.tool} ×</button>)}
+            {search && !results.length && catalog.some(server => server.tools.length) && <div className="p-5 text-center text-xs lc-dialog-muted">
               No tools match this search.
             </div>}
             {results.map(server => (
               <fieldset key={server.revision} disabled={!build} className="mb-2 min-w-0">
-                <legend className="break-all px-2 py-1.5 text-xs font-medium text-zinc-400">{server.origin ?? server.name}
+                <legend className="break-all px-2 py-1.5 text-xs font-medium lc-dialog-muted">{server.origin ?? server.name}
                   {server.origin && " · " + server.name}</legend>
                 {server.tools.map(tool => {
                   const ref = { server: server.name, revision: server.revision, tool: tool.name };
                   const checked = selected?.some(t => same(t, ref)) ?? false;
                   return (
-                    <label key={tool.name} className="flex cursor-pointer items-start gap-3 rounded-lg p-2 hover:bg-white/5">
+                    <label key={tool.name} className="flex cursor-pointer items-start gap-3 rounded-lg p-2 hover:bg-[var(--lc-color-border-subtle)]">
                       <input type="checkbox" checked={checked} onChange={() => toggle(ref)}
-                        disabled={!checked && selected?.length === 32} className="mt-1 accent-zinc-100" />
+                        disabled={!checked && selected?.length === 32} className="mt-1 accent-[var(--lc-color-focus)]" />
                       <span className="min-w-0 break-words">
                         <span className="block break-all">{tool.name}</span>
-                        <span className="line-clamp-2 text-xs text-zinc-400" title={tool.description}>{tool.description}</span>
+                        <span className="line-clamp-2 text-xs lc-dialog-muted" title={tool.description}>{tool.description}</span>
                       </span>
                     </label>
                   );
@@ -180,12 +181,12 @@ export function DesktopMcpPicker({ scope, selection, build, onChange, onManage, 
           </>}
         </div>
         </>}
-        <div className="border-t border-white/10 p-3">
-          {!content && <p className="px-1 pb-2 text-xs text-zinc-400">WebMCP tools must be selected individually. They expire when you leave the page.</p>}
-          <div className="flex items-center gap-1">
+        <div className="border-t border-[var(--lc-color-border-subtle)] p-3">
+          {!content && <p className="px-1 pb-2 text-xs lc-dialog-muted">WebMCP tools must be selected individually. They expire when you leave the page.</p>}
+          <div className="flex flex-wrap items-center gap-1">
             {onManage && <button className={action} onClick={onManage}>Manage servers</button>}
             <button className={action + " ml-auto"} onClick={onClose}>Cancel</button>
-            {!content && <button className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 disabled:opacity-50"
+            {!content && <button className="lc-dialog-primary px-3 py-1.5 text-xs font-medium"
               disabled={!build || busy || stale.length > 0} onClick={() => onChange(selected)}>
               {selected?.length ? "Attach " + selected.length + (selected.length === 32 ? " (limit)" : "") : "Apply"}
             </button>}

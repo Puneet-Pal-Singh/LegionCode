@@ -71,7 +71,7 @@ export function AgentProviderDialog({
 
   return (
     <dialog
-      className="lc-provider-dialog lc-provider-glass"
+      className="lc-provider-dialog lc-dialog-surface"
       aria-labelledby={title}
       ref={dialog}
       onKeyDown={event => event.stopPropagation()}
@@ -93,7 +93,7 @@ export function AgentProviderDialog({
     >
       <header>
         <h2 id={title}>Providers</h2>
-        <button type="button" aria-label="Close providers" onClick={close}>
+        <button type="button" className="lc-dialog-icon" aria-label="Close providers" onClick={close}>
           <X size={17} aria-hidden />
         </button>
       </header>

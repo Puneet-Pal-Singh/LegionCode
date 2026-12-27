@@ -235,12 +235,11 @@ export function ConnectProviderChooser({
 
   const sectionLabelClassName =
     presentation === "plain"
-      ? "mb-2 block text-sm font-medium text-neutral-500"
-      : "mb-3 block text-xs font-medium uppercase tracking-wide text-neutral-400";
-  const rootClassName =
-    presentation === "plain"
-      ? "space-y-5 text-neutral-100"
-      : "space-y-5 rounded-xl border border-neutral-700 bg-neutral-900 p-4 text-neutral-100";
+      ? "mb-2 block text-sm font-medium lc-dialog-muted"
+      : "mb-3 block text-xs font-medium uppercase tracking-wide lc-dialog-muted";
+  const rootClassName = inlineAgent
+    ? "space-y-5 text-neutral-100"
+    : presentation === "plain" ? "space-y-5" : "lc-dialog-inset space-y-5 p-4";
   const keyInputId = selectedProvider
     ? `${selectedProvider.providerId}-api-key`
     : "api-key";
@@ -290,7 +289,7 @@ export function ConnectProviderChooser({
             <div className="relative">
               <Search
                 size={16}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500"
+                className="absolute left-3 top-1/2 -translate-y-1/2 lc-dialog-muted"
               />
               <input
                 id="provider-search"
@@ -299,7 +298,7 @@ export function ConnectProviderChooser({
                 placeholder="Search providers"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className={`ui-input h-11 w-full bg-black/20 pl-9 pr-3 text-sm ${
+                className={`ui-input h-11 w-full pl-9 pr-3 text-sm ${
                   error ? "border-red-700 bg-red-950/20" : ""
                 }`}
               />
@@ -313,7 +312,7 @@ export function ConnectProviderChooser({
 
             {filteredProviders.length === 0 ? (
               <div className="px-1 py-6 text-center">
-                <p className="text-sm text-neutral-500">
+                <p className="text-sm lc-dialog-muted">
                   {searchQuery
                     ? "No providers match your search"
                     : "No providers available"}
@@ -329,14 +328,14 @@ export function ConnectProviderChooser({
                     }
                     type="button"
                     disabled={isConnecting}
-                    className="grid min-h-14 w-full grid-cols-[2rem_minmax(0,1fr)] items-center gap-3 rounded-md px-3 py-2 text-left transition-colors hover:bg-neutral-800/70 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="grid min-h-14 w-full grid-cols-[2rem_minmax(0,1fr)] items-center gap-3 rounded-md px-3 py-2 text-left transition-colors hover:bg-white/5 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <ProviderIcon providerId={option.entry.providerId} />
                     <span className="min-w-0">
-                      <span className="block text-sm font-medium text-neutral-100">
+                      <span className="block text-sm font-medium">
                         {option.displayName}
                       </span>
-                      <span className="mt-0.5 block truncate text-sm text-neutral-500">
+                      <span className="mt-0.5 block truncate text-sm lc-dialog-muted">
                         {PROVIDER_DESCRIPTIONS[option.entry.providerId] ??
                           "Connect with an API key"}
                       </span>

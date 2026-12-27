@@ -48,19 +48,19 @@ export function DeleteAccount({ disabled }: { disabled: boolean }) {
           setError("");
           dialog.current?.showModal();
         }}>Delete</button>
-      <dialog ref={dialog} className="lc-restore-dialog lc-account-confirm" aria-labelledby="lc-delete-title"
+      <dialog ref={dialog} className="lc-dialog-surface lc-restore-dialog lc-account-confirm" aria-labelledby="lc-delete-title"
         aria-describedby="lc-delete-impact" onCancel={event => { if (pending) event.preventDefault(); }}>
         <h3 id="lc-delete-title">Delete account?</h3>
         <p id="lc-delete-impact">This permanently deletes the LegionCode account for <strong>{user.email || user.login}</strong>,
           including Cloud chats and workspaces. All sessions will end. This can’t be undone.</p>
         <p>Local project files stay on your device. A new account won’t reopen your old local history.</p>
         <label>Type <strong>DELETE</strong> to confirm
-          <input value={confirmation} onChange={event => setConfirmation(event.currentTarget.value)}
+          <input className="lc-dialog-control" value={confirmation} onChange={event => setConfirmation(event.currentTarget.value)}
             disabled={pending} autoComplete="off" spellCheck={false} />
         </label>
         {error && <p role="alert">{error}</p>}
         <div>
-          <button type="button" disabled={pending} onClick={() => dialog.current?.close()}>Cancel</button>
+          <button type="button" className="lc-dialog-button" disabled={pending} onClick={() => dialog.current?.close()}>Cancel</button>
           <button type="button" disabled={blocked || confirmation !== "DELETE"} onClick={() => void submit()}>
             {pending ? "Deleting…" : "Delete account"}
           </button>

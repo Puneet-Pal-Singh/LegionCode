@@ -150,14 +150,14 @@ export function FullAccessConfirmation({
             ref={cancelRef}
             type="button"
             onClick={onCancel}
-            className="rounded-full border border-zinc-700 bg-zinc-900/60 px-4 py-2 text-sm font-medium text-zinc-300 transition hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-400"
+            className="lc-dialog-button px-4 py-2 text-sm font-medium"
           >
             Cancel
           </button>
           <button
             type="button"
             onClick={onConfirm}
-            className="inline-flex items-center gap-2 rounded-full bg-red-400/15 px-5 py-2 text-sm font-medium text-red-400 transition hover:bg-red-400/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400"
+            className="inline-flex items-center gap-2 rounded-lg bg-red-400/15 px-5 py-2 text-sm font-medium text-red-400 transition hover:bg-red-400/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-rose-400"
           >
             <TriangleAlert size={15} aria-hidden="true" /> Confirm
           </button>

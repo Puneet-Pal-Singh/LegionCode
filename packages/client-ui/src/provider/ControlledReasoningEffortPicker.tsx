@@ -62,7 +62,7 @@ export function ControlledReasoningEffortPicker(props: ReasoningEffortPickerProp
             <div
               ref={menuRef}
               role="menu"
-              className="ui-surface-popover fixed z-50 min-w-44 max-w-[calc(100vw-32px)] overflow-y-auto p-2"
+              className="lc-dialog-popover lc-effort-picker fixed z-50 min-w-44 max-w-[calc(100vw-32px)] overflow-y-auto p-2"
               style={menuStyle}
             >
               {options.map((option) => (
@@ -82,7 +82,7 @@ export function ControlledReasoningEffortPicker(props: ReasoningEffortPickerProp
                 >
                   <span>{formatEffort(option)}</span>
                   {value === option ? (
-                    <Check size={14} className="text-zinc-100" />
+                    <Check size={14} />
                   ) : null}
                 </button>
               ))}

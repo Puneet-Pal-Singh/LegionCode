@@ -825,7 +825,7 @@ fieldset > .lp-row { margin-inline: 1.25rem; }
 
 .desktop-project-sources-list .desktop-source-search {
   min-height: 46px;
-  border-bottom: 1px solid var(--desktop-control-border, #333337);
+  border-bottom: 1px solid var(--lc-dialog-stroke);
 }
 
 .desktop-source-search {
@@ -842,11 +842,12 @@ fieldset > .lp-row { margin-inline: 1.25rem; }
   height: 26px;
   padding-inline: 0.3rem;
   outline: none;
-  color: #f4f4f5;
+  color: var(--lc-color-text-primary);
   font: inherit;
 }
 
-.desktop-source-search input::placeholder { color: #a1a1aa; }
+.desktop-source-search:focus-within { box-shadow: inset 0 -1px var(--lc-color-focus); }
+.desktop-source-search input::placeholder { color: var(--lc-color-text-secondary); }
 .desktop-source-back { flex: 0 0 auto; padding: 0.3rem 0.55rem; }
 
 .desktop-source-section-label {
@@ -882,7 +883,7 @@ fieldset > .lp-row { margin-inline: 1.25rem; }
   .desktop-source-results:not(:has(.desktop-source-option:hover)) > li:first-child .desktop-source-option,
 .desktop-source-option:hover,
 .desktop-source-option:focus-visible {
-  background: var(--desktop-control-hover, #232326);
+  background: var(--lc-dialog-hover);
 }
 
 .desktop-source-instructions {
@@ -890,18 +891,6 @@ fieldset > .lp-row { margin-inline: 1.25rem; }
   min-height: 54px;
   align-items: center;
   padding: 8px 16px;
-  color: #a1a1aa;
+  color: var(--lc-color-text-secondary);
   text-align: center;
 }
-
-.desktop-source-continue {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  border: 1px solid #333337;
-  border-radius: 7px;
-  padding: 0.3rem 0.45rem 0.3rem 0.65rem;
-  white-space: nowrap;
-}
-
-.desktop-source-continue:disabled { opacity: 0.5; }

@@ -311,7 +311,7 @@ export function SharedProviderDialog({
   ): React.ReactElement => (
     <div
       data-testid="provider-dialog-overlay"
-      className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-6"
+      className="lc-dialog-backdrop fixed inset-0 z-50 flex items-center justify-center p-6"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           handleClose();
@@ -320,7 +320,7 @@ export function SharedProviderDialog({
       role="presentation"
     >
       <div
-        className="ui-surface-modal flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden"
+        className="lc-dialog-surface flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden"
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -335,7 +335,7 @@ export function SharedProviderDialog({
           </h2>
           <button
             onClick={handleClose}
-            className="flex size-9 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-800 hover:text-neutral-300"
+            className="flex size-9 items-center justify-center lc-dialog-icon transition"
             aria-label="Close"
           >
             ✕
@@ -445,7 +445,7 @@ export function SharedProviderDialog({
   return (
     <div
       data-testid="provider-dialog-overlay"
-      className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-6"
+      className="lc-dialog-backdrop fixed inset-0 z-50 flex items-center justify-center p-6"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -454,14 +454,14 @@ export function SharedProviderDialog({
       role="presentation"
     >
       <div
-        className="ui-surface-modal flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden"
+        className="lc-dialog-surface flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden"
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="provider-settings-dialog-title"
       >
         {/* Header */}
-        <div className="border-b border-neutral-700 px-6 py-4 flex items-center justify-between">
+        <div className="border-b border-[var(--lc-color-border-subtle)] px-6 py-4 flex items-center justify-between">
           <h2
             id="provider-settings-dialog-title"
             className="text-lg font-semibold"
@@ -470,7 +470,7 @@ export function SharedProviderDialog({
           </h2>
           <button
             onClick={onClose}
-            className="text-neutral-500 hover:text-neutral-300"
+            className="lc-dialog-icon p-1"
             aria-label="Close"
           >
             ✕
@@ -478,7 +478,7 @@ export function SharedProviderDialog({
         </div>
 
         {/* Tabs */}
-        <div className="border-b border-neutral-700 flex gap-1 px-6">
+        <div className="border-b border-[var(--lc-color-border-subtle)] flex gap-1 px-6">
           {[
             { id: "connected", label: "Connected" },
             { id: "available", label: "Available" },
@@ -501,8 +501,8 @@ export function SharedProviderDialog({
               }
               className={`px-4 py-3 border-b-2 transition ${
                 activeTab === tab.id
-                  ? "border-blue-500 text-blue-400 font-medium"
-                  : "border-transparent text-neutral-400 hover:text-neutral-200"
+                  ? "border-current font-medium"
+                  : "border-transparent text-[var(--lc-color-text-secondary)] hover:text-[var(--lc-color-text-primary)]"
               }`}
             >
               {tab.label}
@@ -576,24 +576,24 @@ export function SharedProviderDialog({
         </div>
 
         {/* Footer */}
-        <div className="border-t border-neutral-700 px-6 py-3 flex justify-between gap-3">
+        <div className="border-t border-[var(--lc-color-border-subtle)] px-6 py-3 flex justify-between gap-3">
           <button
             onClick={() => setShowManageModels(true)}
-            className="px-4 py-2 text-sm text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800 rounded transition"
+            className="lc-dialog-button px-4 py-2 text-sm transition"
           >
             Manage Models
           </button>
           <div className="flex gap-3">
             <button
               onClick={onClose}
-              className="px-4 py-2 text-neutral-300 hover:bg-neutral-800 rounded transition"
+              className="lc-dialog-button px-4 py-2 transition"
             >
               Close
             </button>
             {mode === "composer" && (
               <button
                 onClick={onClose}
-                className="px-4 py-2 bg-blue-600 text-white hover:bg-blue-700 rounded transition"
+                className="px-4 py-2 lc-dialog-primary transition"
               >
                 Use Selected
               </button>
@@ -655,16 +655,16 @@ function ProviderConnectToastStack({
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          className="pointer-events-auto rounded-xl border border-zinc-700/80 bg-[#0f1117]/95 px-4 py-3 text-zinc-100 shadow-2xl"
+          className="pointer-events-auto lc-dialog-popover px-4 py-3"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-start gap-2.5">
-              <CheckCircle2 className="mt-0.5 text-zinc-300" size={16} />
+              <CheckCircle2 className="mt-0.5 lc-dialog-muted" size={16} />
               <div>
                 <p className="text-lg font-medium leading-tight">
                   {toast.providerName} connected
                 </p>
-                <p className="mt-1 text-sm text-zinc-300">
+                <p className="mt-1 text-sm lc-dialog-muted">
                   {toast.description}
                 </p>
               </div>
@@ -672,7 +672,7 @@ function ProviderConnectToastStack({
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
-              className="rounded p-1 text-zinc-500 transition hover:bg-zinc-800 hover:text-zinc-300"
+              className="lc-dialog-icon p-1 transition"
               aria-label="Dismiss notification"
             >
               <X size={14} />
@@ -709,11 +709,11 @@ function ConnectedTab({
     <div className="p-6">
       {credentials.length === 0 ? (
         <div className="text-center py-8 space-y-3">
-          <p className="text-neutral-400">No provider keys connected yet.</p>
+          <p className="lc-dialog-muted">No provider keys connected yet.</p>
           <button
             type="button"
             onClick={onOpenAvailableTab}
-            className="text-sm px-3 py-2 rounded bg-blue-600 text-white hover:bg-blue-700 transition"
+            className="text-sm px-3 py-2 lc-dialog-primary transition"
           >
             Add Provider Key
           </button>
@@ -723,18 +723,18 @@ function ConnectedTab({
           {credentials.map((cred) => (
             <div
               key={providerCredentialKey(cred)}
-              className="border border-neutral-700 rounded-lg p-4 hover:bg-neutral-800/50 transition"
+              className="lc-dialog-inset p-4"
             >
               <div className="flex items-start justify-between">
                 <div>
                   <h3 className="font-medium">
                     {cred.label || `${cred.providerId} (default)`}
                   </h3>
-                  <p className="text-sm text-neutral-400">
+                  <p className="text-sm lc-dialog-muted">
                     Provider: {cred.providerId}
                   </p>
                   {cred.keyFingerprint && (
-                    <p className="text-xs text-neutral-500 mt-1">
+                    <p className="text-xs lc-dialog-muted mt-1">
                       Fingerprint: {cred.keyFingerprint.slice(0, 16)}...
                     </p>
                   )}
@@ -742,8 +742,8 @@ function ConnectedTab({
                     <span
                       className={`text-xs px-2 py-1 rounded ${
                         cred.status === "connected"
-                          ? "bg-green-100 text-green-700"
-                          : "bg-yellow-100 text-yellow-700"
+                          ? "bg-green-950/50 text-green-300"
+                          : "bg-amber-950/50 text-amber-300"
                       }`}
                     >
                       {cred.status}
@@ -758,7 +758,7 @@ function ConnectedTab({
                       validationUnavailable ||
                       validatingId === providerCredentialKey(cred)
                     }
-                    className="text-sm px-3 py-1 border border-neutral-600 rounded hover:bg-neutral-800 disabled:opacity-50 transition"
+                    className="text-sm px-3 py-1 lc-dialog-button disabled:opacity-50 transition"
                   >
                     {validatingId === providerCredentialKey(cred)
                       ? "Validating..."
@@ -766,7 +766,7 @@ function ConnectedTab({
                   </button>
                   <button
                     onClick={() => onDisconnect(cred)}
-                    className="text-sm px-3 py-1 border border-red-300 text-red-700 rounded hover:bg-red-50 transition"
+                    className="text-sm px-3 py-1 border border-red-800 text-red-300 rounded-lg hover:bg-red-950/50 transition"
                   >
                     Remove
                   </button>
@@ -794,8 +794,8 @@ function PreferencesTab({
 
   return (
     <div className="p-6 space-y-6">
-      <div className="bg-blue-950/30 border border-blue-900 rounded p-4 text-sm text-blue-200 space-y-2">
-        <p className="font-medium text-blue-100">Explicit Selection Policy</p>
+      <div className="lc-dialog-inset p-4 text-sm space-y-2">
+        <p className="font-medium">Explicit Selection Policy</p>
         <p>
           Runtime execution requires an explicit provider and model resolution.
           No hidden provider fallback is applied.
@@ -859,7 +859,7 @@ function SessionTab({
               void onLoadModels(provider);
             }
           }}
-          className="w-full border border-neutral-700 bg-neutral-900 rounded px-3 py-2 text-sm"
+          className="w-full lc-dialog-control px-3 py-2 text-sm"
         >
           <option value="">Select a provider...</option>
           {availableProviders.map((p) => (
@@ -883,7 +883,7 @@ function SessionTab({
                   onSelect(selectedProviderId, credId);
                 }
               }}
-              className="w-full border border-neutral-700 bg-neutral-900 rounded px-3 py-2 text-sm"
+              className="w-full lc-dialog-control px-3 py-2 text-sm"
             >
               {credentials
                 .filter((c) => c.providerId === selectedProviderId)
@@ -907,7 +907,7 @@ function SessionTab({
                     e.target.value,
                   )
                 }
-                className="w-full border border-neutral-700 bg-neutral-900 rounded px-3 py-2 text-sm"
+                className="w-full lc-dialog-control px-3 py-2 text-sm"
               >
                 <option value="">Select a model...</option>
                 {modelOptions.map((model) => (
@@ -928,11 +928,11 @@ function SessionTab({
                   )
                 }
                 placeholder="e.g., gpt-4, claude-3-opus"
-                className="w-full border border-neutral-700 bg-neutral-900 rounded px-3 py-2 text-sm"
+                className="w-full lc-dialog-control px-3 py-2 text-sm"
               />
             )}
             <div className="mt-1 flex items-center justify-between gap-2">
-              <p className="text-xs text-neutral-500">
+              <p className="text-xs lc-dialog-muted">
                 {modelOptions.length > 0
                   ? "Models fetched from provider."
                   : "No fetched models yet. You can type one manually or refresh."}
@@ -944,7 +944,7 @@ function SessionTab({
                     void onLoadModels(selectedProviderId);
                   }
                 }}
-                className="text-xs text-blue-700 hover:text-blue-800"
+                className="text-xs underline underline-offset-2 hover:no-underline"
               >
                 {isModelLoading ? "Loading..." : "Refresh models"}
               </button>

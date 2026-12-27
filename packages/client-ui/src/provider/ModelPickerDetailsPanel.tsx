@@ -59,9 +59,9 @@ export function ModelPickerDetailsPanel({
 function ModelDetail({ label, value }: { label: string; value: string }) {
   return (
     <>
-      <dt className="text-xs text-neutral-500">{label}</dt>
+      <dt className="text-xs lc-dialog-muted">{label}</dt>
       <dd
-        className="break-words text-right font-medium text-neutral-100"
+        className="break-words text-right font-medium text-[var(--lc-color-text-primary)]"
         title={value}
       >
         {value}

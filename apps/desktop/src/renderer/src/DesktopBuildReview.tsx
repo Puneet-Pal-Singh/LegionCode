@@ -14,7 +14,7 @@ type Props = {
 };
 
 const providers = ["opencode-zen", "opencode-go"];
-const action = "rounded-full bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 disabled:opacity-50";
+const action = "lc-dialog-primary px-3 py-1.5 text-xs font-medium";
 
 function fresh(picker: Picker, id: string) {
   const metadata = picker.current?.pages[id]?.metadata;
@@ -82,31 +82,31 @@ function ReviewDialog({ picker, prompt, shortened, ids, retry, send, close }: Om
     <WorkspaceDialogFrame labelledBy={title} initialFocusRef={search} onClose={close} closeDisabled={locked}>
       <div className="min-w-0 space-y-3 overflow-y-auto p-5 text-sm">
         <h2 id={title} className="pr-10 text-base font-semibold">Review the last build</h2>
-        <p className="text-xs text-zinc-400">Native Plan · Read-only · Ask always<br />
+        <p className="text-xs lc-dialog-muted">Native Plan · Read-only · Ask always<br />
           Uses the OpenCode provider API. The CLI stays closed. Provider charges may apply.</p>
         <div className="flex flex-wrap items-center gap-2">
           {!retry && <input ref={search} type="search" aria-label="Search OpenCode models" placeholder="Search models"
-            className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2"
+            className="lc-dialog-control min-w-0 flex-1 px-3 py-2"
             value={query} onChange={e => { setQuery(e.target.value); choose(undefined); }} disabled={locked} />}
-          <button type="button" disabled={locked} className="inline-flex items-center gap-1 text-xs text-zinc-300"
+          <button type="button" disabled={locked} className="lc-dialog-button inline-flex items-center gap-1 px-2.5 py-1.5 text-xs"
             onClick={() => void run(async () => {
               choose(undefined);
               await Promise.all(ids.map(id => picker.refreshModels(id)));
             })}><RefreshCw size={13} /> Refresh</button>
         </div>
         {!retry && <>
-          <p className="text-xs text-zinc-400">Choosing a model changes the Desktop default, even if you close this window.</p>
+          <p className="text-xs lc-dialog-muted">Choosing a model changes the Desktop default, even if you close this window.</p>
           <div className="max-h-36 overflow-y-auto">
             {matches.map(model => <button type="button" key={JSON.stringify([model.providerId, model.id])}
               disabled={locked} aria-pressed={selected === model}
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left hover:bg-white/5 aria-pressed:bg-white/10"
+              className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left hover:bg-[var(--lc-color-surface-elevated)] aria-pressed:bg-[var(--lc-color-border-subtle)]"
               onClick={() => void run(async () => {
                 choose(undefined);
                 await picker.selectModel(model.providerId, model.id);
                 choose(model);
               })}>
               <span className="min-w-0 [overflow-wrap:anywhere]">{model.name}
-                <span className="block text-xs text-zinc-400">{model.providerId} / {model.id}</span>
+                <span className="block text-xs lc-dialog-muted">{model.providerId} / {model.id}</span>
               </span>
               {selected === model && <Check size={16} className="shrink-0 text-emerald-400" />}
             </button>)}
@@ -115,15 +115,15 @@ function ReviewDialog({ picker, prompt, shortened, ids, retry, send, close }: Om
         </>}
         {ids.some(id => !fresh(picker, id)) && <p role="status">Some catalogs are unavailable or stale. Refresh to check availability.</p>}
         <div className="text-xs font-medium">Message preview{shortened && " · Excerpt only"}</div>
-        <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-black/25 p-3 text-xs [overflow-wrap:anywhere]">{prompt}</pre>
-        <p className="text-xs text-zinc-400">This starts fresh context in the same chat. Earlier messages stay visible but are excluded from this and future turns. The model can read workspace files.</p>
+        <pre className="max-h-40 overflow-auto whitespace-pre-wrap lc-dialog-inset p-3 text-xs [overflow-wrap:anywhere]">{prompt}</pre>
+        <p className="text-xs lc-dialog-muted">This starts fresh context in the same chat. Earlier messages stay visible but are excluded from this and future turns. The model can read workspace files.</p>
         {retry && !selected && <p role="status" className="text-xs [overflow-wrap:anywhere]">
           Retry requires the original model. Check the Desktop selection and refresh {retry.route.providerId} / {retry.route.modelId}.
         </p>}
         {error && <p role="alert">{error}</p>}
         {selected && <p className="text-xs [overflow-wrap:anywhere]">{selected.providerId} / {selected.id}</p>}
         <div className="flex flex-wrap justify-end gap-3">
-          <button type="button" disabled={locked} onClick={close}>Close</button>
+          <button type="button" className="lc-dialog-button px-3 py-1.5 text-xs" disabled={locked} onClick={close}>Close</button>
           <button type="button" className={action} disabled={locked || !selected || !!picker.unavailableReason}
             onClick={() => void run(async () => {
               if (!selected || !route || !fresh(picker, route.providerId)) {

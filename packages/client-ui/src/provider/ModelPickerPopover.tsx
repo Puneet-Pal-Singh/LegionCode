@@ -519,7 +519,7 @@ export function ModelPickerPopover({
     action();
   }
 
-  const railButton = "relative grid size-9 shrink-0 place-items-center rounded-md text-zinc-400 hover:bg-white/5 hover:text-white aria-pressed:text-white aria-pressed:after:absolute aria-pressed:after:right-0 aria-pressed:after:h-5 aria-pressed:after:w-0.5 aria-pressed:after:rounded-full aria-pressed:after:bg-blue-500";
+  const railButton = "relative grid size-9 shrink-0 place-items-center rounded-md hover:bg-white/5 aria-pressed:after:absolute aria-pressed:after:right-0 aria-pressed:after:h-5 aria-pressed:after:w-0.5 aria-pressed:after:rounded-full aria-pressed:after:bg-current";
   return (
     <div ref={popoverRef} className="relative min-w-0 max-w-full">
       {local.dialog}
@@ -552,7 +552,7 @@ export function ModelPickerPopover({
               role="dialog"
               aria-label="Model picker"
               data-testid="model-picker-popover"
-              className="lc-model-picker lc-provider-glass relative flex h-[28rem] min-h-0 flex-col overflow-hidden"
+              className="lc-model-picker lc-dialog-popover relative flex h-[28rem] min-h-0 flex-col overflow-hidden"
               style={{ maxHeight: `min(30rem, ${popoverPosition.maxHeight ?? 384}px)` }}
             >
               <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto @[30rem]:grid-cols-[3.25rem_minmax(0,1fr)_11.5rem] @[30rem]:overflow-hidden">
@@ -595,13 +595,13 @@ export function ModelPickerPopover({
                       </div>
                     )}
                     <div className="flex h-11 shrink-0 items-center gap-2 border-b ui-muted-divider px-3">
-                      <Search size={16} className="text-zinc-500" />
+                      <Search size={16} className="lc-dialog-muted" />
                       <input ref={searchInputRef} type="search" aria-label="Search harness models" placeholder="Search models"
-                        className="min-w-0 flex-1 bg-transparent outline-none" value={searchQuery}
+                        className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-[var(--lc-color-text-secondary)]" value={searchQuery}
                         onKeyDown={event => { if (event.key === "ArrowDown") { event.preventDefault(); modelButtons()[0]?.focus(); } }}
                         onChange={event => setSearchQuery(event.target.value)} />
                     </div>
-                    {selectionError && <p role="alert" className="px-3 pt-2 text-zinc-300">{selectionError}</p>}
+                    {selectionError && <p role="alert" className="px-3 pt-2 text-red-300">{selectionError}</p>}
                     <div ref={modelListRef} className="max-h-48 @[30rem]:max-h-none min-h-24 overflow-y-auto overscroll-contain p-2">
                       {matchingHarnessModels?.map(model => (
                         <div key={model.id} className="flex items-center gap-1">
@@ -619,13 +619,13 @@ export function ModelPickerPopover({
                               (next < 0 ? searchInputRef.current : rows[next])?.focus();
                             }
                           }}
-                          title={model.id} className="ui-popover-item min-w-0 flex-1 gap-2 aria-pressed:bg-white/10"
+                          title={model.id} className="ui-popover-item min-w-0 flex-1 gap-2"
                           onClick={() => onHarnessChoice?.({ harnessId: browsedHarness.id, modelId: model.id,
                             effort: harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id ? harnessChoice.effort : undefined })}>
                           <ProviderIcon providerId={browsedHarness.icon} className="size-4!" />
                           <span className="truncate">{model.name}</span>
                           {!browsedHarness.toggleFavorite && favorites.has(model.id) && <Star size={12} aria-label="Favorite" />}
-                          {browsedHarness.id === "opencode" && <small className="truncate text-zinc-400">{model.id.split("/")[0]}</small>}
+                          {browsedHarness.id === "opencode" && <small className="truncate lc-dialog-muted">{model.id.split("/")[0]}</small>}
                           {harnessChoice?.harnessId === browsedHarness.id && harnessChoice.modelId === model.id && <Check size={14} className="ml-auto shrink-0" />}
                         </button>
                         {browsedHarness.toggleFavorite && <button type="button" className="lc-model-star"
@@ -635,14 +635,14 @@ export function ModelPickerPopover({
                         </button>}
                         </div>
                       ))}
-                      {!browsedHarness.models?.length && <p role="status" className="px-2 py-3 text-zinc-400">{browsedHarness.unavailableReason}</p>}
-                      {Boolean(browsedHarness.models?.length) && !matchingHarnessModels?.length && <p className="p-2 text-zinc-400">No matching models.</p>}
+                      {!browsedHarness.models?.length && <p role="status" className="px-2 py-3 lc-dialog-muted">{browsedHarness.unavailableReason}</p>}
+                      {Boolean(browsedHarness.models?.length) && !matchingHarnessModels?.length && <p className="p-2 lc-dialog-muted">No matching models.</p>}
                     </div>
                   </section>
                 ) : (
                   <section aria-label="Models" className="flex min-h-0 min-w-0 flex-col">
-                    <div className="flex shrink-0 items-center gap-2 border-b ui-muted-divider px-3 focus-within:border-blue-500">
-                      <Search size={16} aria-hidden="true" className="shrink-0 text-zinc-500" />
+                    <div className="flex shrink-0 items-center gap-2 border-b ui-muted-divider px-3">
+                      <Search size={16} aria-hidden="true" className="shrink-0 lc-dialog-muted" />
                       <input
                         ref={searchInputRef}
                         type="search"
@@ -656,10 +656,10 @@ export function ModelPickerPopover({
                             modelButtons()[0]?.focus();
                           }
                         }}
-                        className="h-11 min-w-0 flex-1 bg-transparent text-zinc-100 outline-none placeholder:text-zinc-500"
+                        className="h-11 min-w-0 flex-1 bg-transparent outline-none placeholder:text-[var(--lc-color-text-secondary)]"
                       />
                     </div>
-                    {selectionError ? <p role="alert" className="px-3 pt-2 text-zinc-300">{selectionError}</p> : null}
+                    {selectionError ? <p role="alert" className="px-3 pt-2 text-red-300">{selectionError}</p> : null}
                     <div
                       ref={modelListRef}
                       data-testid="model-picker-model-list"
@@ -667,7 +667,7 @@ export function ModelPickerPopover({
                       aria-busy={isLoading || selecting || filteredGroups.some(group => group.busy) || isHydratingVisibleModels}
                     >
                       {isLoading || isHydratingVisibleModels ? (
-                        <p role="status" className="px-2 py-3 text-zinc-400">{loadingLabel}</p>
+                        <p role="status" className="px-2 py-3 lc-dialog-muted">{loadingLabel}</p>
                       ) : null}
                       {!isLoading && showPendingModel ? (
                         <div className="flex items-center gap-2 rounded-lg bg-white/10 px-2 py-2" title={activeModelId}>
@@ -677,7 +677,7 @@ export function ModelPickerPopover({
                         </div>
                       ) : null}
                       {!isLoading && !isHydratingVisibleModels && !showPendingModel && filteredGroups.length === 0 ? (
-                        <p className="px-2 py-3 text-zinc-400">
+                        <p className="px-2 py-3 lc-dialog-muted">
                           {favoritesOnly && !searchQuery.trim()
                             ? "Star a visible model to find it here."
                             : searchQuery.trim()
@@ -687,7 +687,7 @@ export function ModelPickerPopover({
                                 ? "Open saved providers to reconnect and load models."
                                 : emptyProviderMessage ?? "Connect a provider to see its models."
                               : "No visible models. Check model visibility in Settings."}
-                          {!searchQuery && !favoritesOnly && <button type="button" data-model-choice className="mt-3 block rounded-lg bg-white/10 px-3 py-1.5 font-medium text-zinc-100 hover:bg-white/15"
+                          {!searchQuery && !favoritesOnly && <button type="button" data-model-choice className="mt-3 block lc-dialog-button px-3 py-1.5 font-medium"
                             onClick={() => openSettings(needsProvider ? onConnectProvider : onManageModels)}>
                             {needsProvider ? "Connect provider" : "Manage models"}
                           </button>}
@@ -695,12 +695,12 @@ export function ModelPickerPopover({
                       ) : null}
                       {!isLoading ? filteredGroups.map((group) => (
                         <div key={group.providerId} className="space-y-0.5">
-                          <div className="flex items-center gap-1.5 px-1 pt-2 pb-1 text-xs font-medium text-zinc-400">
+                          <div className="flex items-center gap-1.5 px-1 pt-2 pb-1 text-xs font-medium lc-dialog-muted">
                             <ProviderIcon providerId={group.providerId} className="size-5!" />
                             {group.displayName}
-                            <span className="text-zinc-500">{group.models.length}</span>
+                            <span>{group.models.length}</span>
                             {onRefreshSelectedProviderModels &&
-                              <button type="button" className="ml-auto rounded p-1 hover:bg-white/10"
+                              <button type="button" className="ml-auto lc-dialog-icon p-1"
                                 aria-label={"Refresh " + group.displayName + " models"} disabled={selecting || group.busy}
                                 onClick={() => {
                                   setSelectionError(null);
@@ -730,13 +730,13 @@ export function ModelPickerPopover({
                                   }
                                   focusAdjacentChoice(event);
                                 }}
-                                className="ui-popover-item min-w-0 flex-1 gap-1.5 disabled:opacity-45 aria-disabled:cursor-wait aria-pressed:bg-white/10 aria-pressed:text-white"
+                                className="ui-popover-item min-w-0 flex-1 gap-1.5 disabled:opacity-45 aria-disabled:cursor-wait"
                                 title={available ? `${modelLabel} · ${group.displayName} (${model.id})` : model.unavailableReason ?? "Unavailable"}
                               >
-                                <ProviderIcon providerId={group.providerId} className="size-4! shrink-0 text-zinc-400" />
+                                <ProviderIcon providerId={group.providerId} className="size-4! shrink-0 lc-dialog-muted" />
                                 <span className="min-w-0 truncate">{modelLabel}</span>
-                                {!available && <span className="text-xs text-zinc-500">Unavailable</span>}
-                                {active ? <Check size={15} aria-hidden="true" className="ml-auto shrink-0 text-white" /> : null}
+                                {!available && <span className="text-xs lc-dialog-muted">Unavailable</span>}
+                                {active ? <Check size={15} aria-hidden="true" className="ml-auto shrink-0" /> : null}
                               </button>
                               <button type="button" className="lc-model-star" aria-pressed={favorite}
                                 aria-label={"Favorite " + modelLabel + " from " + group.displayName}
@@ -753,7 +753,7 @@ export function ModelPickerPopover({
                               {group.busy ? "Loading more…" : "Show more"}
                             </button>
                           ) : group.models.length === 0 ? (
-                            <p className="px-2 py-2 text-zinc-400">
+                            <p className="px-2 py-2 lc-dialog-muted">
                               {group.displayName} · {group.isModelListLoaded ? "No models available." : "Loading models…"}
                             </p>
                           ) : null}
@@ -768,10 +768,10 @@ export function ModelPickerPopover({
                   aria-label="Reasoning"
                   className="min-w-0 overflow-y-auto border-t ui-muted-divider @[30rem]:border-l @[30rem]:border-t-0"
                 >
-                  <div className="flex h-11 items-center justify-between gap-2 border-b ui-muted-divider px-3 text-zinc-400">
+                  <div className="flex h-11 items-center justify-between gap-2 border-b ui-muted-divider px-3 lc-dialog-muted">
                     <p>Reasoning</p>
                     {browsingSelection && activeModelLabel ? (
-                      <p className="truncate text-xs text-zinc-400" title={activeModelLabel}>{activeModelLabel}</p>
+                      <p className="truncate text-xs" title={activeModelLabel}>{activeModelLabel}</p>
                     ) : null}
                   </div>
                   {browsingSelection && activeModelLabel && reasoning?.efforts.length ? (
@@ -783,7 +783,7 @@ export function ModelPickerPopover({
                           aria-pressed={effort === option}
                           disabled={reasoning.disabled || selecting}
                           onClick={() => reasoning.onChange(option)}
-                          className="ui-popover-item justify-between gap-2 disabled:opacity-50 aria-pressed:bg-white/10 aria-pressed:text-white"
+                          className="ui-popover-item justify-between gap-2 disabled:opacity-50"
                         >
                           {formatEffort(option)}
                           {effort === option ? <Check size={15} aria-hidden="true" /> : null}
@@ -791,15 +791,15 @@ export function ModelPickerPopover({
                       ))}
                     </div>
                   ) : (
-                    <p className="px-3 py-2.5 text-zinc-400">
+                    <p className="px-3 py-2.5 lc-dialog-muted">
                       {browsingSelection && activeModelLabel
                         ? "This model has no reasoning options."
                         : "Choose a model to see its options."}
                     </p>
                   )}
                   {browsingSelection && !harnessChoice && activeModel && activeProvider ? (
-                    <details className="border-t ui-muted-divider px-3 py-2.5 text-zinc-400">
-                      <summary className="cursor-pointer hover:text-white">Model details</summary>
+                    <details className="border-t ui-muted-divider px-3 py-2.5 lc-dialog-muted">
+                      <summary className="cursor-pointer hover:text-[var(--lc-color-text-primary)]">Model details</summary>
                       <ModelPickerDetailsPanel model={activeModel} providerName={activeProvider.displayName} />
                     </details>
                   ) : null}

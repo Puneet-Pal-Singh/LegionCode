@@ -8,6 +8,7 @@
 @import "./settings/connections.css";
 @import "./workspace/repository-picker.css";
 @import "./provider/modelPicker.css";
+@import "./dialogs.css";
 
 :root {
   font-size: var(--lc-interface-size, 13px);
@@ -62,7 +63,7 @@ body {
 /* Portal and inline overlays share a type scale regardless of their host.
    Keep Tailwind utility sizes local to the overlay, including nested forms. */
 :where(dialog, [role="dialog"], [role="alertdialog"], [role="menu"], .lc-composer-suggestions,
-       .ui-surface-popover, .ui-surface-modal) {
+       .ui-surface-popover, .ui-surface-modal, .lc-dialog-popover, .lc-dialog-surface) {
   --lc-text-body: 1rem;
   --lc-text-meta: 0.875rem;
   --lc-text-heading: 1.125rem;
@@ -413,26 +414,10 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
     @apply border-zinc-800/80;
   }
 
-  .ui-overlay,
-  dialog.ui-surface-modal::backdrop {
-    @apply bg-black/78 backdrop-blur-sm;
-  }
-
-  .ui-surface-modal {
-    @apply rounded-2xl border border-zinc-800 bg-[#151516]/98 text-zinc-100 shadow-[0_28px_90px_rgba(0,0,0,0.62)];
-  }
-
   .ui-surface-section {
-    @apply rounded-xl border border-zinc-800 bg-zinc-900/35;
-  }
-
-  .ui-surface-popover {
-    @apply rounded-2xl border border-zinc-800/80 bg-[#111113] text-zinc-100 shadow-[0_12px_30px_rgba(0,0,0,0.42)] backdrop-blur-md;
-  }
-
-  /* Shared by the provider setup surface and existing Web forms. */
-  .ui-input {
-    @apply rounded-lg border border-zinc-700 bg-zinc-900/80 text-zinc-100 placeholder-zinc-500 focus:border-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-400;
+    border: 1px solid var(--lc-color-border-subtle);
+    border-radius: 12px;
+    background: var(--lc-color-surface);
   }
 }
 
@@ -469,9 +454,11 @@ button:focus-visible { outline-color: var(--lc-color-focus); }
 
 @layer utilities {
   .ui-popover-item {
-    @apply flex min-h-10 w-full items-center rounded-md px-3 py-2 text-left text-zinc-200 transition-colors hover:bg-zinc-800/70;
+    @apply flex min-h-10 w-full items-center rounded-md px-3 py-2 text-left transition-colors;
+    color: var(--lc-color-text-primary);
     font-size: var(--lc-text-body);
   }
+  .ui-popover-item:enabled:hover { background: var(--lc-color-surface-elevated); }
 
   .ui-control-surface {
     @apply rounded-xl border border-zinc-800 bg-[#171717];

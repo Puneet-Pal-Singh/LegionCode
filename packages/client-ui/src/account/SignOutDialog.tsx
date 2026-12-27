@@ -66,7 +66,7 @@ export function SignOutDialog({ actions, close }: { actions: AccountActions; clo
     }
   }
 
-  return <dialog className="lc-signout" ref={dialog} aria-labelledby="signout-title"
+  return <dialog className="lc-dialog-surface lc-signout" ref={dialog} aria-labelledby="signout-title"
     onCancel={event => { event.preventDefault(); if (!busy) close(); }}>
     <h2 id="signout-title">Log out on this device?</h2>
     <p>{actions.user.name || actions.user.login} · Local files and history stay on this computer.</p>
@@ -77,8 +77,8 @@ export function SignOutDialog({ actions, close }: { actions: AccountActions; clo
     {actions.offline && <p>Offline logout removes access on this device. The server session may remain valid until it expires.</p>}
     {error && <p role="alert">{error}</p>}
     <div>
-      <button disabled={busy} onClick={close}>Cancel</button>
-      {Boolean(jobs?.length) && <button disabled={busy} onClick={() => void finish(true)}>Stop tasks and log out</button>}
+      <button className="lc-dialog-button" disabled={busy} onClick={close}>Cancel</button>
+      {Boolean(jobs?.length) && <button className="lc-dialog-button" disabled={busy} onClick={() => void finish(true)}>Stop tasks and log out</button>}
       <button disabled={busy || (!jobs && !failed)} onClick={() => void finish(false)}>
         {busy ? "Confirming…" : jobs?.length ? "Keep running and log out" : "Log out"}
       </button>

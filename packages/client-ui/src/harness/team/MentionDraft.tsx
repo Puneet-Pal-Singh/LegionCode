@@ -45,9 +45,9 @@ function MentionChip({ profile }: { profile: TeamProfile }) {
       <span className="truncate">{profile.name}</span>
     </button>
     <div id={id} popover="auto" role="group" aria-label="Model details"
-      className="fixed inset-auto m-0 w-[240px] max-w-[calc(100vw-16px)] max-h-[45dvh] overflow-auto rounded-xl border border-white/10 bg-zinc-900 p-3 text-sm text-zinc-100 shadow-xl">
+      className="fixed inset-auto m-0 w-[240px] max-w-[calc(100vw-16px)] max-h-[45dvh] overflow-auto lc-dialog-popover p-3 text-sm">
       <div className="flex items-center gap-2 font-medium"><ProviderIcon providerId={icon} className="!size-[1.1rem]" />{provider}</div>
-      <div className="mt-1 break-all text-zinc-300">{profile.modelId}</div>
+      <div className="lc-dialog-muted mt-1 break-all">{profile.modelId}</div>
     </div>
   </>;
 }

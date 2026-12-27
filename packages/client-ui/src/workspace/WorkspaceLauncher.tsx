@@ -128,7 +128,7 @@ function ShortcutPicker({ shortcuts: { saved, update }, items, browser }: Pick<L
       ref={trigger} aria-controls={view ? id : undefined} aria-haspopup="dialog" aria-expanded={Boolean(view)}
       onClick={() => view ? dismiss() : setView("customize")}><Ellipsis size={17} aria-hidden="true" /></button>
     {view && createPortal(<div id={id} ref={panel} role="dialog" aria-labelledby={id + "-title"}
-      className="lc-launcher-picker" style={style}
+      className="lc-launcher-picker lc-dialog-popover" style={style}
       onKeyDown={event => {
         if (event.key === "Escape" && !event.nativeEvent.isComposing) {
           event.preventDefault();
@@ -173,13 +173,13 @@ function ShortcutPicker({ shortcuts: { saved, update }, items, browser }: Pick<L
         update({ ...saved, pages: [...saved.pages, { title, url, id: crypto.randomUUID() }] });
         close();
       }}>
-        <label>Name<input name="name" maxLength={48} required /></label>
-        <label>URL<input name="url" inputMode="url" maxLength={4096} placeholder="https://" required spellCheck={false} /></label>
+        <label>Name<input className="lc-dialog-control" name="name" maxLength={48} required /></label>
+        <label>URL<input className="lc-dialog-control" name="url" inputMode="url" maxLength={4096} placeholder="https://" required spellCheck={false} /></label>
         <p>Saved in this panel until you leave the workspace or reload.</p>
         {error && <p role="alert">{error}</p>}
         <div>
-          <button type="button" onClick={() => { setView("customize"); setError(""); }}>Cancel</button>
-          <button type="submit" disabled={!browser}>Add page</button>
+          <button type="button" className="lc-dialog-button" onClick={() => { setView("customize"); setError(""); }}>Cancel</button>
+          <button type="submit" className="lc-dialog-primary" disabled={!browser}>Add page</button>
         </div>
       </form>}
     </div>, document.body)}

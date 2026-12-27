@@ -103,7 +103,7 @@ export function DesktopProjectSources({
           <form className="desktop-source-search"
             onSubmit={(event) => { event.preventDefault(); continueSetup(); }}>
             <button type="button" aria-label={page === initialPage ? "Back to projects" : "Back"}
-              onClick={back} className="desktop-source-back"><ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" /></button>
+              onClick={back} className="desktop-source-back lc-dialog-icon"><ArrowLeft size={16} strokeWidth={1.75} aria-hidden="true" /></button>
             <input key={page} ref={field} type={isSources ? "search" : isGitUrl ? "url" : "text"}
               inputMode={isGitUrl ? "url" : undefined} aria-label={fieldLabel} placeholder={placeholder}
               autoComplete="off" spellCheck={false} value={fieldValue}
@@ -113,17 +113,17 @@ export function DesktopProjectSources({
                 else if (isGitUrl) setUrl(value);
                 else setName(value);
               }} />
-            {!isSources ? <button type="submit" className="desktop-source-continue" disabled={!parsedValue.success}>
+            {!isSources ? <button type="submit" className="lc-dialog-primary inline-flex items-center whitespace-nowrap px-2.5 py-1" disabled={!parsedValue.success}>
               {isGitUrl ? "Clone" : "Create"}
             </button> : null}
           </form>
           {page === "new-project" ? (
             <div className="min-h-0 overflow-y-auto px-2 pb-2">
               <div className="flex items-start gap-3 px-2 py-3">
-                <FolderGit2 size={16} className="mt-1 shrink-0 text-zinc-400" />
+                <FolderGit2 size={16} className="mt-1 shrink-0 lc-dialog-muted" />
                 <div className="min-w-0">
                   <div className="truncate">{name.trim() || "New project"}</div>
-                  <p role="status" className="text-sm text-zinc-400">
+                  <p role="status" className="text-sm lc-dialog-muted">
                     {name.trim() && !parsedValue.success ? "Choose a valid folder name."
                       : "Starts in Documents. Choose the location before creating the Git repository."}
                   </p>
@@ -156,7 +156,7 @@ export function DesktopProjectSources({
                   </li>
                 ))}
               </ul>
-              {matches.length === 0 ? <p role="status" className="px-3 py-4 text-sm text-zinc-400">No matching sources</p> : null}
+              {matches.length === 0 ? <p role="status" className="px-3 py-4 text-sm lc-dialog-muted">No matching sources</p> : null}
             </div>
           )}
         </div>

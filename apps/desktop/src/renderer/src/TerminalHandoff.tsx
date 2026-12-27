@@ -5,7 +5,7 @@ import type { LocalAgentTab } from "./useDesktopSidebarTabs";
 import type { OpenLocalAgent } from "./DesktopRightPanel";
 import { useDesktopPickerHarnesses } from "./useDesktopPickerHarnesses";
 
-const control = "min-w-0 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 disabled:opacity-50";
+const control = "lc-dialog-control min-w-0 px-3 py-2";
 
 export function TerminalHandoff({ agent, selection, lines, launch, close }: {
   agent: LocalAgentTab;
@@ -38,10 +38,10 @@ export function TerminalHandoff({ agent, selection, lines, launch, close }: {
         {lines.length > 0 && <div className="grid min-w-0 gap-2">
           <button type="button" aria-expanded={choosing} className="justify-self-start underline"
             onClick={() => setChoosing(!choosing)}>{choosing ? "Hide visible lines" : "Choose visible lines"}</button>
-          {choosing && <div className="max-h-44 overflow-auto rounded-md border ui-muted-divider p-1">
-            <p className="px-2 py-1 text-xs text-zinc-400">Select a line to add it below.</p>
+          {choosing && <div className="max-h-44 overflow-auto lc-dialog-inset p-1">
+            <p className="px-2 py-1 text-xs lc-dialog-muted">Select a line to add it below.</p>
             {lines.map((line, index) => <button key={index} type="button"
-              className="block w-full whitespace-pre-wrap break-words rounded px-2 py-1 text-left font-mono text-xs hover:bg-white/10"
+              className="block w-full whitespace-pre-wrap break-words rounded px-2 py-1 text-left font-mono text-xs hover:bg-[var(--lc-color-border-subtle)]"
               onClick={() => setText(current => current ? current + "\n" + line.trimEnd() : line.trim())}>{line}</button>)}
           </div>}
         </div>}
@@ -49,8 +49,8 @@ export function TerminalHandoff({ agent, selection, lines, launch, close }: {
           <textarea className={control} rows={4} placeholder="Paste or choose the text to share"
             value={text} onChange={e => setText(e.target.value)} />
         </label>
-        <p className="text-xs text-zinc-400">Remove sensitive details before sharing. Only this selection will leave the terminal.</p>
-        {agent.append && <button type="button" className={control} disabled={!text.trim() || text.length > 32_000}
+        <p className="text-xs lc-dialog-muted">Remove sensitive details before sharing. Only this selection will leave the terminal.</p>
+        {agent.append && <button type="button" className="lc-dialog-button min-w-0 px-3 py-2 disabled:opacity-50" disabled={!text.trim() || text.length > 32_000}
           onClick={() => {
             if (agent.append?.(quoteAgentReply(label, text))) close();
             else setError("The original draft changed, is unavailable or would be too long. Copy the text to keep it.");
@@ -76,9 +76,9 @@ export function TerminalHandoff({ agent, selection, lines, launch, close }: {
           {!prepared.included && <p role="status">Leave room for the selection by shortening your request.</p>}
           <details open={prepared.shortened > 0}>
             <summary className="cursor-pointer">Preview handoff</summary>
-            <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs">{prepared.text}</pre>
+            <pre className="lc-dialog-inset mt-2 p-3 max-h-40 overflow-auto whitespace-pre-wrap break-words text-xs">{prepared.text}</pre>
           </details>
-          <button type="button" className={control}
+          <button type="button" className="lc-dialog-primary min-w-0 px-3 py-2"
             disabled={!request.trim() || !prepared.included || Boolean(model && !selectedModel)}
             onClick={() => {
               const choice = selectedModel ? { harnessId: destination.id, modelId: selectedModel.id } : undefined;

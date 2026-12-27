@@ -10,7 +10,8 @@ import { ProviderIcon } from "../provider/ProviderIcon.js";
 import { ParallelCloudReview } from "./ParallelCloudReview.js";
 import { CloudAgentDraft, type DraftTarget } from "./CloudAgentDraft.js";
 import { loadHarnessModels, matchesScope } from "./HarnessConnectionDetails.js";
-import { harnessControlClass, harnessLabels } from "./HarnessConnectionSetup.js";
+import { handoffStyles } from "./HandoffPreview.js";
+import { harnessLabels } from "./HarnessConnectionSetup.js";
 import { TeamHost, TeamSession } from "./team/TeamSession.js";
 import { WriterHost, type WriterNavigation } from "./team/WriterNavigation.js";
 import { harnessCatalog } from "./providerConnectionCatalog.js";
@@ -128,6 +129,7 @@ export function CloudAgentSession({ client, workspaceId, source, initialHistory,
     }
   }
 
+  const styles = handoffStyles(!initialTarget);
   const content = <>
         {!initialTarget && <h2 className="text-lg font-semibold" id={title}>Cloud agents</h2>}
         {initialTarget && !target && <button type="button" className="justify-self-start underline" onClick={close}>Back to connections</button>}
@@ -135,7 +137,7 @@ export function CloudAgentSession({ client, workspaceId, source, initialHistory,
           <ParallelCloudReview {...localReview} scope={scope} initialPrompt={text} history={history} source={source}
             back={() => setParallel(false)} close={close} />
         ) : target ? (
-          <CloudAgentDraft target={target} generate={generate} repositoryClient={client}
+          <CloudAgentDraft dialog={!initialTarget} target={target} generate={generate} repositoryClient={client}
             initialPrompt={text} initialHistory={history} onBusy={setBusy} onClose={initialTarget && close}
             onTransfer={(next, prompt) => { setHistory(next); setText(prompt); setTarget(undefined); }}
             onReturn={source && (proposal => {
@@ -145,21 +147,21 @@ export function CloudAgentSession({ client, workspaceId, source, initialHistory,
             })} />
         ) : (
           <>
-            {localReview && source && scope && <button type="button" className={harnessControlClass}
+            {localReview && source && scope && <button type="button" className={styles.button}
               disabled={Boolean(loading)} onClick={() => setParallel(true)}>
               Parallel text review · {localReview.project}
             </button>}
             {!accounts && !error && <p role="status">Loading saved accounts…</p>}
-            {accounts && <p className="text-zinc-400">{accounts.length
+            {accounts && <p className={styles.muted}>{accounts.length
               ? "Choose an account to load its models. You can review the text from your composer before sending."
               : "Connect Codex, Claude Code, OpenCode or Antigravity in this workspace to start a draft."}</p>}
             {accounts?.slice().sort((a, b) => Number(b.harness === preferred) - Number(a.harness === preferred)).map(item => (
               <button key={item.instanceId} type="button" disabled={Boolean(loading)} onClick={() => void choose(item)}
-                className={harnessControlClass + " flex min-w-0 items-center gap-3 text-left hover:bg-white/5"}>
+                className={styles.button + " flex min-w-0 items-center gap-3 text-left" + (initialTarget ? " hover:bg-white/5" : "")}>
                 <ProviderIcon providerId={harnessCatalog.find(entry => entry.kind === item.harness)?.icon ?? "harness"} />
                 <span className="grid min-w-0 gap-1 py-2">
                   <span className="font-medium">{harnessLabels[item.harness]}</span>
-                  <span className="break-words text-xs text-zinc-400">{item.accountLabel}</span>
+                  <span className={"break-words text-xs " + styles.muted}>{item.accountLabel}</span>
                 </span>
                 {loading === item.instanceId && <span role="status" className="ml-auto">Loading models…</span>}
               </button>
