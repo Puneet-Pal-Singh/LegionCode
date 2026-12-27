@@ -113,7 +113,7 @@ function ancestry(parentDelegationId: ObservedDelegation["delegationId"], child:
   return {
     parentDelegationId,
     reportedAgentNickname: child.title,
-    reportedAgentPath: `/root/${parentDelegationId}/${child.delegationId}`,
+    reportedAgentPath: `/root/${parentDelegationId.replace(/-/gu, "_")}/${child.delegationId}`,
   };
 }
 
