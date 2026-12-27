@@ -15,8 +15,11 @@ export function buildDiffContentFromPatch(
   patch: string,
   path?: string,
 ): DiffContent | null {
-  if (!patch.startsWith("diff --git ") || patch.includes("\ndiff --git ")) {
-    return null;
+  if (!patch.startsWith("diff --git ")) return null;
+  const boundary = patch.indexOf("\ndiff --git ");
+  if (boundary !== -1) {
+    if (!path || !patch.endsWith("\n") || patch.indexOf("\ndiff --git ", boundary + 1) !== -1) return null;
+    return readTypeChange(patch.slice(0, boundary), patch.slice(boundary + 1), path);
   }
   const lines = patch.split("\n");
   if (lines.at(-1) === "") lines.pop();
@@ -70,6 +73,81 @@ export function buildDiffContentFromPatch(
     }
   }
   return { oldPath, newPath, hunks, isBinary, isNewFile, isDeleted };
+}
+
+function readTypeChange(deletion: string, creation: string, path: string): DiffContent | null {
+  const removed = deletion.split("\n");
+  const added = creation.split("\n");
+  added.pop(); // Required final LF.
+  const header = removed[0];
+  if (!header || header !== added[0] || path.includes("\0") ||
+      path.split("/").some(part => !part || part === "." || part === "..")) return null;
+
+  // Match the actual Git tokens, including names containing the separator " b/".
+  const quoted = /^diff --git "a\/((?:[^"\\\x00-\x1f\x7f]|\\(?:[abtnvfr"\\]|[0-3][0-7]{2}))+)" "b\/\1"$/u.exec(header);
+  if (quoted?.[1]) {
+    if (decodeQuotedGitPath(quoted[1], true) !== path) return null;
+  } else if (/["\\\x00-\x1f\x7f]/u.test(path) || header !== `diff --git a/${path} b/${path}`) {
+    return null;
+  }
+  const oldToken = quoted ? `"a/${quoted[1]}"` : `a/${path}`;
+  const newToken = quoted ? `"b/${quoted[1]}"` : `b/${path}`;
+  const old = readTypeSide(removed, oldToken, true);
+  const next = readTypeSide(added, newToken, false);
+  if (!old || !next || (old.mode === "120000") === (next.mode === "120000")) return null;
+
+  // The two Git sections each start at zero on their absent side. Replay them
+  // as one replacement so viewers never see overlapping hunks.
+  const oldLines = old.lines.length;
+  const newLines = next.lines.length;
+  const oldStart = Number(oldLines > 0);
+  const newStart = Number(newLines > 0);
+  return {
+    oldPath: path, newPath: path, isNewFile: false, isDeleted: false,
+    isBinary: old.binary || next.binary,
+    typeChange: {
+      before: { mode: old.mode, binary: old.binary },
+      after: { mode: next.mode, binary: next.binary },
+    },
+    hunks: oldLines || newLines ? [{
+      oldStart, oldLines, newStart, newLines,
+      header: `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`,
+      lines: [...old.lines, ...next.lines],
+    }] : [],
+  };
+}
+
+type TypeSide = NonNullable<DiffContent["typeChange"]>["before"] & Pick<DiffHunk, "lines">;
+
+function readTypeSide(lines: string[], token: string, deleting: boolean): TypeSide | null {
+  const mode = lines[1]?.split(" ").at(-1);
+  if (mode !== "100644" && mode !== "100755" && mode !== "120000") return null;
+  if (lines[1] !== `${deleting ? "deleted" : "new"} file mode ${mode}`) return null;
+  const index = /^index ([a-f0-9]{4,64})\.\.([a-f0-9]{4,64})$/u.exec(lines[2] ?? "");
+  const absent = index?.[deleting ? 2 : 1];
+  const blob = index?.[deleting ? 1 : 2];
+  if (!absent || !/^0+$/u.test(absent) || !blob || /^0+$/u.test(blob)) return null;
+  if (lines.length === 3) {
+    return mode !== "120000" && EMPTY_BLOBS.some(id => id.startsWith(blob))
+      ? { mode, binary: false, lines: [] } : null;
+  }
+  const from = deleting ? token : "/dev/null";
+  const to = deleting ? "/dev/null" : token;
+  if (lines.length === 4 && lines[3] === `Binary files ${from} and ${to} differ`) {
+    return { mode, binary: true, lines: [] };
+  }
+  const suffix = token.includes(" ") ? "\t" : "";
+  if (lines[3] !== `--- ${from}${deleting ? suffix : ""}` ||
+      lines[4] !== `+++ ${to}${deleting ? "" : suffix}` || !lines[5]?.startsWith("@@ ")) return null;
+  const marker = "\\ No newline at end of file";
+  const markerIndex = lines.indexOf(marker);
+  if (markerIndex !== -1 && markerIndex !== lines.length - 1) return null;
+  const hunks = parseHunks(lines, "live");
+  const hunk = hunks[0];
+  if (hunks.length !== 1 || !hunk ||
+      hunk.oldStart !== Number(deleting) || hunk.newStart !== Number(!deleting) ||
+      (deleting ? hunk.newLines : hunk.oldLines) !== 0) return null;
+  return { mode, binary: false, lines: hunk.lines };
 }
 
 /** One index for consumers that need to read multiple paths from the same patch. */
@@ -180,7 +258,7 @@ function stripQuotedPath(value: string, gitPrefix: string): string {
 }
 
 // Git core.quotePath encodes UTF-8 bytes as octal, rather than JSON escapes.
-function decodeQuotedGitPath(value: string): string {
+function decodeQuotedGitPath(value: string, strict = false): string {
   const bytes: number[] = [];
   const encoder = new TextEncoder();
   const escapes: Record<string, string> = {
@@ -206,7 +284,7 @@ function decodeQuotedGitPath(value: string): string {
     bytes.push(...encoder.encode(character));
     index += character.length;
   }
-  return new TextDecoder().decode(new Uint8Array(bytes));
+  return new TextDecoder("utf-8", { fatal: strict, ignoreBOM: strict }).decode(new Uint8Array(bytes));
 }
 
 function parseHunks(lines: readonly string[], format: "prefixed" | "live" = "prefixed"): DiffHunk[] {
