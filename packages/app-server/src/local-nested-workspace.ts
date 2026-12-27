@@ -1,0 +1,116 @@
+import { z } from "zod";
+import { ItemIdSchema, ToolCallItemContentSchema, type TurnAdmission } from "@repo/platform-protocol";
+import { isLocalChildTool } from "@legioncode/execution-engine/runtime/desktop/LocalChildTools";
+import { createNativeReadExecutionService } from "@legioncode/execution-engine/runtime/desktop/LocalNativeReadExecutionService";
+import type { CloudChildWorkspace } from "@legioncode/execution-engine/runtime/engine/CloudChildWorkspace";
+import type { WorkerEditor } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
+import { codingToolRegistry } from "@legioncode/execution-engine/runtime/tools/CodingToolRegistry";
+import type { createChildPolicy } from "./local-subagent-policy.js";
+import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
+
+type Policy = ReturnType<typeof createChildPolicy>;
+export type NestedCheckout = { checkout: WorkerCheckout; permits: Policy["permits"]; editor?: WorkerEditor };
+const windowSchema = z.object({
+  output: z.string(),
+  metadata: z.object({ success: z.boolean().optional() }).optional(),
+});
+
+// One terminal worker per lease. Its lifetime is contained by the direct
+// child's turn. The supervisor retains failed releases for the root drain.
+export function localNestedWorkspace(input: {
+  tools: CloudChildWorkspace["tools"];
+  editor?: WorkerEditor;
+  policy: Policy;
+  child: TurnAdmission;
+  binding: LocalWorkspaceExecutionBinding;
+  lifetime: AbortSignal;
+  checkouts: Set<WorkerCheckout>;
+  active: Map<string, NestedCheckout>;
+}): CloudChildWorkspace {
+  const { tools, editor, policy, binding, lifetime, active, checkouts } = input;
+  const { run, turn, runAttemptId } = input.child;
+  const attempt = { userId: run.userId, workspaceId: run.workspaceId, threadId: run.threadId,
+    runId: run.id, turnId: turn.id, runAttemptId };
+  let registration: { id: string; turn: string; controller: AbortController } | undefined;
+  let lease: NestedCheckout | undefined;
+  let reads: ReturnType<typeof createNativeReadExecutionService> | undefined;
+  return {
+    tools,
+    register(id, turn, controller) {
+      if (registration || lease || active.has(id)) throw new Error("Duplicate nested worker");
+      registration = { id, turn, controller };
+      return () => {
+        registration = undefined;
+        return lease && active.get(id) === lease ? active.delete(id) : false;
+      };
+    },
+    message: () => false,
+    interrupt(id, turn) {
+      if (registration?.id !== id || registration.turn !== turn) return false;
+      registration.controller.abort();
+      return true;
+    },
+    async open(id, signal) {
+      if (registration?.id !== id || lease) throw new Error("Unknown nested worker");
+      const bound = AbortSignal.any([signal, lifetime, registration.controller.signal]);
+      const checkout = await openWorkerCheckout(binding, bound, policy.permits);
+      checkouts.add(checkout);
+      lease = { checkout, editor, permits: policy.permits };
+      bound.throwIfAborted();
+      if (active.has(id)) throw new Error("Duplicate checkout");
+      reads = createNativeReadExecutionService({
+        attempt, childInspection: true, ...checkout.reader(policy.permits),
+        binding: {
+          workspace: { workspaceId: run.workspaceId }, filesystemRoot: checkout.filesystemRoot,
+          signal: bound, async assertCurrent() {
+            bound.throwIfAborted();
+            await binding.assertReadCurrent();
+            await checkout.assertCurrent();
+            bound.throwIfAborted();
+          },
+        },
+      });
+      active.set(id, lease);
+    },
+    async close() {
+      if (!lease) return;
+      await lease.checkout.close();
+      checkouts.delete(lease.checkout);
+    },
+    async inspect(child, id, name, args, signal, observe, onRead) {
+      signal.throwIfAborted();
+      if (!reads || !lease || active.get(child.delegationId) !== lease || !isLocalChildTool(name) ||
+          !Object.hasOwn(tools, name)) throw new Error("Unauthorized nested read");
+      const record = (state: "running" | "completed" | "denied" | "failed" | "interrupted") =>
+        observe({ ...child, inspection: { id, tool: name, state } });
+      const definition = codingToolRegistry.getDefinition(name);
+      const parsed = ToolCallItemContentSchema.safeParse({ toolCallId: id, toolName: name, input: args });
+      const decision = parsed.success && definition?.inputSchema.safeParse(parsed.data.input).success
+        ? await policy.authorization.authorize({
+            run, itemId: ItemIdSchema.parse("itm_" + id.slice(9)), toolCall: parsed.data,
+          }) : undefined;
+      if (!definition || decision?.status !== "authorized" ||
+          !definition.inputSchema.safeParse(decision.toolCall.input).success) {
+        await record("denied");
+        return "Inspection denied. Do not retry.";
+      }
+      await record("running");
+      let completed = false;
+      try {
+        const { plugin, action } = definition.route;
+        const result = windowSchema.parse(await reads.execute(plugin, action, decision.toolCall.input, {
+          signal, scope: { ...attempt, root: lease.checkout.filesystemRoot },
+        }));
+        signal.throwIfAborted();
+        if (result.metadata?.success === false) return "Inspection failed. Report the limitation.";
+        if (name === "read_file" && typeof decision.toolCall.input.path === "string")
+          onRead?.(decision.toolCall.input.path);
+        completed = true;
+        return result.output.slice(0, 18000);
+      } finally {
+        await record(signal.aborted ? "interrupted" : completed ? "completed" : "failed");
+      }
+    },
+  };
+}
