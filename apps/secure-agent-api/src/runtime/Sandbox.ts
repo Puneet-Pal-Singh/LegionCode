@@ -279,6 +279,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   // the last observed exit before eviction, never seals a multi-command task.
   async settleOriginal(leaseId: string, generation: string, taskId: string, sequence: number,
     commands: number, success: boolean) {
+    // A lost acknowledgement can repeat only the exact no-dispatch seal.
+    if (!success && commands === 0 && this.observeOriginal(leaseId).generation === generation) {
+      const previous = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
+      if (previous?.sequence === sequence && previous.taskId === taskId &&
+          previous.commands === 0 && previous.outcome === "failure") return;
+    }
     const operation = this.originalOperation(leaseId, generation, taskId, sequence);
     if (operation.commands !== commands || (success && !commands))
       throw new Error("Original command exits unconfirmed");
