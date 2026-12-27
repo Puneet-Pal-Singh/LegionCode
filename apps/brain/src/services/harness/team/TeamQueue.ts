@@ -80,20 +80,20 @@ function reviewSource(env: Env, address: Address, entry: Entry) {
 // Return the next wake delay, or null once this admission has settled.
 export async function advanceTeam(env: Env, address: Address, jobId: string): Promise<number | null> {
   const signal = AbortSignal.timeout(660_000);
-  const authorization = await authorizeWake(env, address, signal);
   const store = await teamStore(env, address);
+  const entry = (await store.update()).find(item => item.job?.id === jobId);
+  if (!entry) return null;
+  if (entry.lease) return Math.max(1000, entry.lease.expires - Date.now());
+  const authorization = await authorizeWake(env, address, signal);
   if (!authorization) {
     // Only settle the alarm's own admission. A later retry has a different job ID.
     await store.update(items => {
       const current = items.find(item => item.job?.id === jobId);
-      if (current) denyDispatch(current);
+      if (current && !current.lease) denyDispatch(current);
     });
-    return null;
+    return 0;
   }
   const { plane, context } = authorization;
-  const entry = (await store.update()).find(item => item.job?.id === jobId);
-  if (!entry) return null;
-  if (entry.lease) return Math.max(1000, entry.lease.expires - Date.now());
   if (entry.run.sourceStatus === "waiting") {
     const source = await reviewSource(env, address, entry);
     if (source.status === "waiting") return 5000;
@@ -115,12 +115,17 @@ export async function advanceTeam(env: Env, address: Address, jobId: string): Pr
     // Recheck after model lookup, including on retry and synthesis. Share
     // only concurrent reads of the same evidence, never a previous verdict.
     let verifying: ReturnType<typeof reviewSource> | undefined;
-    const checkAccess = async () => {
-      if (await authorizeWake(env, address, signal)) return true;
-      await store.owned(owner, denyDispatch);
-      return false;
-    };
-    const reauthorize = async (operation: "models" | "generate") => {
+    const reauthorize = async (operation: "models" | "generate", childId: string, childSignal: AbortSignal) => {
+      const reject = (change: (entry: Entry) => void) => store.owned(owner, current => {
+        if (!childSignal.aborted && current.run.children.some(child => child.id === childId && child.state === "running"))
+          change(current);
+      });
+      const checkAccess = async () => {
+        childSignal.throwIfAborted();
+        if (await authorizeWake(env, address, childSignal)) return !childSignal.aborted;
+        await reject(denyDispatch);
+        return false;
+      };
       if (!await checkAccess()) return false;
       if (operation !== "generate" || !claimed.run.sourceTurnId) return true;
       verifying ??= reviewSource(env, address, claimed).finally(() => { verifying = undefined; });
@@ -128,7 +133,7 @@ export async function advanceTeam(env: Env, address: Address, jobId: string): Pr
       // Replay can span multiple pages and artifact reads. Its initial
       // authorization cannot authorize a later call after access is revoked.
       if (source.status === "ready" && source.context === claimed.preparedContext) return checkAccess();
-      await store.owned(owner, current => unavailable(current,
+      await reject(current => unavailable(current,
         "The saved turn changed or could not be verified again. Start a new review."));
       return false;
     };

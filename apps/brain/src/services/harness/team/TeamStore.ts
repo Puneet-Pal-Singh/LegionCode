@@ -6,6 +6,7 @@ import {
 } from "@repo/platform-protocol";
 import { z } from "zod";
 
+const concurrency = 2;
 const entrySchema = z.object({
   run: HarnessTeamRunSchema,
   context: z.string().max(31_000).optional(),
@@ -13,7 +14,12 @@ const entrySchema = z.object({
   preparedContext: z.string().max(31_000).optional(),
   job: z.object({ id: z.string(), deadline: z.number() }).strict().optional(),
   attempts: z.array(z.object({ commandId: z.string(), childId: z.string() }).strict()).max(64),
-  lease: z.object({ owner: z.string(), expires: z.number() }).strict().optional(),
+  lease: z.object({
+    owner: z.string().min(1), expires: z.number(),
+    batch: z.object({
+      deadline: z.number(), dispatched: z.array(z.string()).max(concurrency),
+    }).strict().optional(),
+  }).strict().optional(),
 }).strict();
 const history = z.array(entrySchema).max(MAX_HARNESS_TEAM_RUNS);
 export type Entry = z.infer<typeof entrySchema>;
@@ -28,7 +34,10 @@ export const active = (child: HarnessTeamChild) => child.state === "running" || 
 const conflict = (message: string) => new AppServerOperationError(409, "conflict", message, undefined, false);
 export const jobLifetime = 60 * 60_000;
 const sourceWait = 30 * 60_000;
-const lease = (owner: string) => ({ owner, expires: Date.now() + 90_000 });
+const leaseLifetime = 90_000;
+const batchLifetime = 10 * 60_000;
+// Each original child and explicit retry authorizes at most one generation.
+const generationLimit = 12;
 
 export function unavailable(entry: Entry, error: string) {
   entry.run.sourceStatus = "unavailable";
@@ -44,21 +53,37 @@ function reconcile(entry: Entry) {
   const expired = entry.job && entry.job.deadline <= Date.now();
   if (entry.run.sourceStatus === "waiting" && (expired || Date.parse(entry.run.createdAt) + sourceWait <= Date.now()))
     unavailable(entry, "Timed out waiting for the original turn. Start a new review.");
-  if (entry.lease && entry.lease.expires <= Date.now()) delete entry.lease;
+  const lease = entry.lease;
+  const batch = lease?.batch;
+  const timedOut = batch && batch.deadline <= Date.now();
+  if (lease && (lease.expires <= Date.now() || timedOut)) {
+    // Only a durable record proving generation never started permits replay.
+    // An absent dispatch list leaves the outcome uncertain.
+    for (const child of entry.run.children) {
+      if (child.state === "running" && batch && !timedOut && !expired && !batch.dispatched.includes(child.id))
+        child.state = "queued";
+    }
+    delete entry.lease;
+  }
   const lead = entry.run.children.find(child => child.role === "lead");
   for (const child of entry.run.children) {
     if (!active(child)) continue;
-    if (lead && !active(lead) && lead.state !== "completed") {
+    if (child.role === "synthesis" && entry.run.children.some(item =>
+      item.role === "reviewer" && (item.state === "stopped" || item.state === "interrupted"))) {
+      child.state = "stopped";
+      child.error = "A required review was stopped or interrupted.";
+    } else if (lead && !active(lead) && lead.state !== "completed") {
       child.state = "stopped";
       child.error = "Lead proposal unavailable.";
     } else if (expired || (!entry.lease && (child.state === "running" || !entry.job))) {
       child.state = "interrupted";
-      child.error = "Execution lost contact. This request will not be repeated.";
+      child.error = expired || timedOut ? "Execution time limit reached. No automatic retry."
+        : "Execution lost contact. This request will not be repeated.";
     }
   }
+  if (!entry.run.children.some(child => child.state === "running")) delete entry.lease;
   if (!entry.run.children.some(active)) {
     if (entry.run.sourceStatus === "waiting") delete entry.run.sourceStatus;
-    delete entry.lease;
     delete entry.job;
   }
 }
@@ -101,7 +126,8 @@ export function admit(entries: Entry[], command: Exclude<HarnessTeamCommand, { t
       throw conflict("Original turn unavailable. Start a new review.");
     if (child.role === "synthesis" && !canSynthesizeTeam(entry.run))
       throw conflict("Synthesis requires a complete proposal (if selected) and all reviews.");
-    if (entry.attempts.length >= 64) throw conflict("Team retry limit reached.");
+    if (entry.run.children.length + entry.attempts.length >= generationLimit)
+      throw conflict("Team generation limit reached. Start a new run.");
     entry.attempts.push({ commandId: command.commandId, childId: child.id });
     child.state = "queued";
     delete child.error;
@@ -153,20 +179,24 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
     throw conflict("Team state changed concurrently. Read the conversation again.");
   }
 
-  // Claim exactly one phase. A competing wake cannot inherit this lease,
+  // Claim one bounded batch. A competing wake cannot inherit this lease,
   // even when it carries the same durable job ID.
   async function claim(jobId: string, owner: string) {
     const entries = await update(items => {
       const entry = items.find(item => item.job?.id === jobId);
-      if (!entry || entry.lease || entry.run.sourceStatus === "waiting") return;
+      if (!entry?.job || entry.lease || entry.run.sourceStatus === "waiting") return;
       if (entry.run.sourceTurnId && (!entry.sourceAttempt || entry.run.sourceStatus !== "ready" || !entry.preparedContext))
         return unavailable(entry, "Missing original review context. Start a new review.");
       const role = (["lead", "reviewer", "synthesis"] as const).find(role =>
         entry.run.children.some(child => child.role === role && child.state === "queued"));
       if (!role) return;
-      entry.lease = lease(owner);
-      for (const child of entry.run.children)
-        if (child.role === role && child.state === "queued") child.state = "running";
+      const deadline = Math.min(entry.job.deadline, Date.now() + batchLifetime);
+      entry.lease = {
+        owner, expires: Math.min(deadline, Date.now() + leaseLifetime),
+        batch: { deadline, dispatched: [] },
+      };
+      const queued = entry.run.children.filter(child => child.role === role && child.state === "queued");
+      for (const child of queued.slice(0, concurrency)) child.state = "running";
     });
     return entries.find(entry => entry.lease?.owner === owner);
   }
@@ -175,11 +205,27 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
     const entries = await update(items => {
       const entry = items.find(item => item.lease?.owner === owner);
       if (!entry) return;
-      if (entry.lease && entry.lease.expires - Date.now() < 45_000) entry.lease = lease(owner);
+      if (entry.lease?.batch && entry.lease.expires - Date.now() < leaseLifetime / 2)
+        entry.lease.expires = Math.min(entry.lease.batch.deadline, Date.now() + leaseLifetime);
       change?.(entry);
     });
     return entries.find(entry => entry.lease?.owner === owner);
   }
+  // Linearize dispatch against stop and lease takeover. Never infer success
+  // from an existing marker, including after a lost R2 write response.
+  async function reserve(owner: string, childId: string) {
+    let reserved = false;
+    const entry = await owned(owner, current => {
+      const batch = current.lease?.batch;
+      reserved = false;
+      if (!batch || batch.dispatched.includes(childId) ||
+          !current.run.children.some(child => child.id === childId && child.state === "running")) return;
+      batch.dispatched.push(childId);
+      reserved = true;
+    });
+    return reserved && !!entry?.lease && entry.lease.expires > Date.now();
+  }
+
   // Poll metadata between heartbeats. Avoid downloading and parsing all
   // prior proposals on every cancellation check in a long-running request.
   let version: string | undefined;
@@ -190,9 +236,9 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
     if (current.etag === version && Date.now() < renewAt) return null;
     version = current.etag;
     const entry = await owned(owner);
-    renewAt = (entry?.lease?.expires ?? 0) - 45_000;
+    renewAt = (entry?.lease?.expires ?? 0) - leaseLifetime / 2;
     return entry;
   }
-  return { update, claim, owned, observe };
+  return { update, claim, owned, observe, reserve };
 }
 export type TeamStore = Awaited<ReturnType<typeof openTeamStore>>;
