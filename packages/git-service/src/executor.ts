@@ -29,6 +29,8 @@ export interface GitCommandExecutionResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly indexPublication?: "indeterminate";
+  /** Direct commit hook rejection with quiescence and unchanged HEAD and branch. */
+  readonly commitRefusal?: "hook";
   readonly artifactConflict?: true;
   readonly commitSha?: string;
   readonly branchName?: string;

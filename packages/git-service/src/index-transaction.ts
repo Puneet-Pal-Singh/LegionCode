@@ -15,6 +15,9 @@ import type {
 // headroom under Linux ARG_MAX for the runner, environment and Git's argv.
 const selectionChunk = /.{1,16384}/gsu;
 const maxSelectionBytes = 1024 * 1024;
+// The Linux supervisor reserves these exits for output, timeout, descendant
+// and containment failures. None establishes a repository hook refusal.
+const supervisionFailures = [123, 124, 125, 126];
 
 /** Fixed source shared by the remote host runner and in-process OS callback runner. */
 const transactionBody = (selection: boolean) => String.raw`
@@ -391,10 +394,13 @@ if (!input.indexTransaction) {
       }
       let unchanged = false;
       try { unchanged = (await headState()) === beforeHead && (await required(["branch", "--show-current"])) === branchName; } catch {}
-      if (!unchanged) {
+      if (!unchanged${selection ? ` || !quiescenceProven || result.indexPublication ||
+          ${JSON.stringify(supervisionFailures)}.includes(result.exitCode)` : ""}) {
         committed = true;
         result = { ...result, artifactConflict: undefined, indexPublication: "indeterminate" };
-      }
+      }${selection ? ` else if (hookFailed() && !result.artifactConflict && ownsLock()) {
+        result = { ...result, commitRefusal: "hook" };
+      }` : ""}
     }
     if (result.exitCode === 0) {
       committed = true;
@@ -610,6 +616,10 @@ export function parseGitIndexTransactionResult(
     !("stderr" in value) ||
     typeof value.stderr !== "string" ||
     ("artifactConflict" in value && value.artifactConflict !== true) ||
+    ("commitRefusal" in value && (value.commitRefusal !== "hook" ||
+      !Number.isInteger(value.exitCode) || value.exitCode <= 0 || value.exitCode > 255 ||
+      supervisionFailures.includes(value.exitCode) || "indexPublication" in value ||
+      "artifactConflict" in value || "commitSha" in value || "branchName" in value)) ||
     ("indexPublication" in value &&
       value.indexPublication !== "indeterminate") ||
     ("commitSha" in value && typeof value.commitSha !== "string") ||
