@@ -32,7 +32,7 @@ import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
 import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckoutExecutionOrchestrator";
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
-import { assertSecureNativeCheckoutPreflight } from "../services/secure-execution/SecureExecutionSessionClient";
+import { assertSecureNativeCheckoutPreflight, SecureExecutionSessionClient } from "../services/secure-execution/SecureExecutionSessionClient";
 
 function checkoutLeaseSchema(scope: SecureExecutionWorkspaceScope, owner: string) {
   return z.object({
@@ -303,19 +303,30 @@ async function prepareOwnedRuntimeResources(
       };
       const assertActive = async () => {
         assertCanDispatch();
-        const original = await executionSession.acquire();
+        const handle = await executionSession.acquire();
+        assertCanDispatch();
+        // acquire() retains the tool session. A new Build also needs a live
+        // observation of the original lease, without renewal or replacement.
+        const original = plan ? handle : await new SecureExecutionSessionClient(
+          env, sessionId, runId, workspaceScope, {
+            secureSessionId: expected.secureSessionId, leaseId: expected.leaseId,
+            sandboxId: expected.sandboxId, generation: expected.generation,
+          },
+        ).borrowOriginal();
         assertCanDispatch();
         const current = await orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
         assertCanDispatch();
-        const lease = original.lease;
-        const binding = leaseSchema.safeParse(lease);
         const now = Date.now();
-        if (original.nativeSandboxBinding || lease.executionDomainDigest !== undefined ||
-            !Number.isSafeInteger(original.expiresAt) || original.expiresAt <= now ||
-            !binding.success || binding.data.expiresAt <= now ||
-            original.sessionId !== expected.secureSessionId || lease.leaseId !== expected.leaseId ||
-            lease.sandboxId !== expected.sandboxId || lease.generation !== expected.generation ||
-            current.status !== "active" || ![issued.checkout, current].every(row =>
+        for (const session of plan ? [handle] : [handle, original]) {
+          const lease = session.lease;
+          const binding = leaseSchema.safeParse(lease);
+          if (session.token !== original.token || session.nativeSandboxBinding || lease.executionDomainDigest !== undefined ||
+              !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= now ||
+              !binding.success || binding.data.expiresAt <= now ||
+              session.sessionId !== expected.secureSessionId || lease.leaseId !== expected.leaseId ||
+              lease.sandboxId !== expected.sandboxId || lease.generation !== expected.generation) throw unavailable();
+        }
+        if (current.status !== "active" || ![issued.checkout, current].every(row =>
               row.workspaceId === expected.workspaceId && row.threadId === expected.threadId &&
               row.turnId === expected.turnId && row.runAttemptId === expected.runAttemptId &&
               row.checkoutId === expected.checkoutId && row.snapshotId === expected.snapshotId &&
