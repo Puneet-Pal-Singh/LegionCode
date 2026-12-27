@@ -1,3 +1,4 @@
+import { OriginalRestoreSchema, RestorePatchSchema, type OriginalRestore } from "./original-restore";
 import { NativeSandboxPhysicalBindingSchema } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitAuthorizationSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
   NativeCheckoutSnapshotOperationSchema, NativeRetainedArtifactReadAuthorizationSchema } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -102,6 +103,30 @@ export const OriginalCheckoutScopeSchema = z.object({
 }).strict();
 export type OriginalCheckoutScope = z.infer<typeof OriginalCheckoutScopeSchema>;
 
+const restoreParams = z.object({
+  action: z.literal("git_restore_progress"),
+  runId: z.string().min(1).max(128),
+  workspaceScope: WorkspaceScopeSchema,
+  reservationId: z.string().uuid(),
+  restoration: OriginalRestoreSchema,
+  patch: RestorePatchSchema,
+}).strict();
+
+export async function verifyOriginalRestore(params: unknown, reservationId: string, issued?: OriginalRestore) {
+  if (!issued) return null;
+  const parsed = restoreParams.safeParse(params);
+  if (!parsed.success || parsed.data.reservationId !== reservationId) return null;
+  const { restoration, patch, workspaceScope } = parsed.data;
+  // Compare schema-ordered values, independent of storage or JSON key order.
+  if (JSON.stringify(restoration) !== JSON.stringify(OriginalRestoreSchema.parse(issued))) return null;
+  const bytes = new TextEncoder().encode(patch);
+  if (bytes.length !== restoration.snapshot.byteLength) return null;
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  if (Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("") !== restoration.snapshot.patchSha256)
+    return null;
+  return { evidence: restoration, patch, workspaceScope };
+}
+
 const originalReference = OriginalCheckoutScopeSchema.extend({
   sessionId: z.string().regex(/^sess_oc_[0-9]+_[a-f0-9]{16}$/),
   leaseId: z.string().regex(/^lease_[0-9a-f-]{36}$/),
@@ -109,10 +134,16 @@ const originalReference = OriginalCheckoutScopeSchema.extend({
   generation: z.literal(0),
 });
 export const OriginalCheckoutRequestSchema = z.discriminatedUnion("action", [
-  OriginalCheckoutScopeSchema.extend({ action: z.literal("issue") }),
+  OriginalCheckoutScopeSchema.extend({ action: z.literal("issue"), restoration: OriginalRestoreSchema.optional() }),
   originalReference.extend({ action: z.literal("start"), claim: z.literal("active") }),
   originalReference.extend({ action: z.literal("inspect") }),
-]);
+]).refine(input => {
+  if (input.action !== "issue" || !input.restoration) return true;
+  const { snapshot, checkoutId, runAttemptId } = input.restoration;
+  return checkoutId === input.checkoutId && runAttemptId === input.workspaceScope.runAttemptId &&
+    snapshot.userId === input.userId && snapshot.workspaceId === input.workspaceScope.workspaceId &&
+    snapshot.threadId === input.workspaceScope.threadId && snapshot.baseCommitSha === input.repository.authorizedCommitId;
+}, "Restoration does not belong to this checkout");
 export type OriginalCheckoutRequest = z.infer<typeof OriginalCheckoutRequestSchema>;
 export const OriginalCheckoutReadySchema = originalReference.extend({
   state: z.literal("ready"), reservationId: z.string().uuid(),

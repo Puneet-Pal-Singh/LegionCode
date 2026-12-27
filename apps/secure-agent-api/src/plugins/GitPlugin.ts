@@ -26,6 +26,7 @@ import {
   withToolboxCommandContext,
 } from "./security/ToolboxCommandContext";
 import { SandboxGitCommandExecutor } from "./git/SandboxGitCommandExecutor";
+import { restoreOriginalProgress, type RestoreOperation } from "./git/OriginalRestore";
 import { clonePinnedWorkspace } from "@repo/git-service/pinned-checkout";
 
 const GIT_ACTIONS = [
@@ -46,6 +47,7 @@ const GIT_ACTIONS = [
   "git_snapshot_export",
   "git_patch_capture",
   "git_patch_apply",
+  "git_restore_progress",
 ] as const;
 
 type GitAction = (typeof GIT_ACTIONS)[number];
@@ -84,6 +86,8 @@ const PATCH_WORK_DIR = ".legioncode";
 const MAX_PORTABLE_SNAPSHOT_PATCH_BYTES = 5_000_000;
 
 export class GitPlugin implements IPlugin {
+  constructor(private readonly originalRestore?: () => RestoreOperation) {}
+
   name = "git";
   tools = GitTools;
 
@@ -102,6 +106,20 @@ export class GitPlugin implements IPlugin {
       if (parsed.action === "git_commit") return { success: false, error: "A live Native commit review is required." };
       const runId = normalizeRunId(parsed.runId ?? toolboxContext.runId);
       const worktree = resolveScopedWorkspaceRoot(context, runId);
+
+      if (parsed.action === "git_restore_progress") {
+        if (!context?.borrowedLease || !this.originalRestore)
+          return { success: false, error: "Original restoration authority required" };
+        try {
+          const result = await restoreOriginalProgress(
+            new SandboxGitCommandExecutor(sandbox, toolboxContext, "git.restore_progress"),
+            { runId, filesystemRoot: worktree }, this.originalRestore(),
+          );
+          return { success: true, output: JSON.stringify(result) };
+        } catch {
+          return { success: false, error: "Saved progress restoration unconfirmed. Do not replay." };
+        }
+      }
 
       if (!context?.borrowedLease) {
         await this.ensureWorkspace(sandbox, worktree, toolboxContext, runId);

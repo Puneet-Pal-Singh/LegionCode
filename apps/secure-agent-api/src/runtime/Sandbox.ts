@@ -1,4 +1,6 @@
 import { OriginalSearchSchema, type OriginalSearch } from "../schemas/filesystem";
+import { RestoreCommandSchema, RestoreIndexId, restoreIndex, type RestoreCommand } from "../schemas/original-restore";
+import { parseGitIndexTransactionResult } from "@repo/git-service/executor";
 import { CloudFileRequest, CloudFileResult, type CloudFiles } from "../ports/CloudFiles";
 import type { Outbound } from "./EnvironmentOutbound";
 import { type RuntimeAccess, archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
@@ -20,6 +22,8 @@ interface OriginalOperation {
   taskId: string;
   sequence: number;
   commands: number;
+  restoreState?: "pending" | "revoked" | "started";
+  scratch?: { id: string; directory: string; index: string; file: string };
   outcome?: "success" | "failure";
 }
 
@@ -260,27 +264,168 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return { taskId, sequence, commands: 0 };
   }
 
+  async revokeOriginalRestore(leaseId: string, generation: string, taskId: string, sequence: number) {
+    const { storage } = this.ctx;
+    const owner = this.original;
+    if (!owner || owner.leaseId !== leaseId || !generation || owner.generation !== generation ||
+        !this.readyContainer.running || !taskId || !Number.isSafeInteger(sequence))
+      throw new Error("Original restoration unavailable");
+    // Unlike admission, Stop must also reach a command waiting on sync or RPC.
+    const active = storage.kv.get<OriginalOperation>("checkout:operation");
+    const operation = active && !active.outcome ? active :
+      this.originalOperation(leaseId, generation, taskId, sequence);
+    if (operation.taskId !== taskId || operation.sequence !== sequence ||
+        (operation.commands > 0 && !operation.restoreState))
+      throw new Error("Original restoration changed");
+    if (operation.restoreState === "started") return "started" as const;
+    storage.kv.put("checkout:operation", { ...operation, restoreState: "revoked" });
+    await storage.sync();
+    return "revoked" as const;
+  }
+
+  // The canonical Git runner only accepts alternate indexes beside .git/index.
+  // GNU stat does not dereference the final component. Reject linked metadata
+  // and retain the private file identity across gaps between commands.
+  private async restoreFiles(root: string, id?: string, releasing = false) {
+    const options = { cwd: root, timeoutMs: 2_000 };
+    if (!id || releasing) {
+      const resolved = await this.executeRunning(["/usr/bin/realpath", "-e", ".git"], options);
+      if (resolved.exitCode !== 0 || resolved.stdout !== root + "/.git\n")
+        throw new Error("Original Git directory changed");
+    }
+    const result = await this.executeRunning([
+      "/usr/bin/stat", "-c", "%d:%i:%f:%h:%u:%s:%z", ".git", ".git/index", ...(id ? [restoreIndex(id)] : []),
+    ], options);
+    const [dir, index, file] = result.stdout.split("\n");
+    const directory = dir?.match(/^(\d+:\d+:4[0-9a-f]{3}):/)?.[1];
+    const regular = /^\d+:\d+:8[0-9a-f]{3}:1:(\d+):/;
+    const uid = index?.match(regular)?.[1];
+    if (result.exitCode !== 0 || !directory || !index || !uid ||
+        (id && (!file || file.match(regular)?.[1] !== uid)))
+      throw new Error("Original index ownership unavailable");
+    return { directory, index, file: file ?? "" };
+  }
+
+  private async verifyRestoreFiles(root: string, scratch: NonNullable<OriginalOperation["scratch"]>, releasing = false) {
+    const observed = await this.restoreFiles(root, scratch.id, releasing);
+    if (observed.directory !== scratch.directory || observed.index !== scratch.index || observed.file !== scratch.file)
+      throw new Error("Original index identity changed");
+  }
+
   async execOriginal(leaseId: string, generation: string, taskId: string, sequence: number,
-    command: number, input: string[] | OriginalSearch, options: ToolboxCommandExecutionOptions = {}) {
+    command: number, input: string[] | OriginalSearch | RestoreCommand, options: ToolboxCommandExecutionOptions = {},
+    confirmRestore?: () => Promise<void>, restoreDeadline?: number) {
     const operation = this.originalOperation(leaseId, generation, taskId, sequence);
     if (!options.borrowedLease || command !== operation.commands + 1)
       throw new Error("Original command unavailable");
-    const search = Array.isArray(input) ? undefined : OriginalSearchSchema.parse(input);
+    const bound = Array.isArray(input) ? undefined : input.action === "restore"
+      ? RestoreCommandSchema.parse(input) : OriginalSearchSchema.parse(input);
     const { storage } = this.ctx;
+    if (restoreDeadline !== undefined) {
+      storage.kv.put("checkout:operation", { ...operation, restoreState: operation.restoreState ?? "pending" });
+    } else if (operation.restoreState || bound?.action === "restore") {
+      throw new Error("Missing original restoration deadline");
+    }
     storage.kv.put("checkout:executing", { taskId, sequence, command });
     await storage.sync();
-    const onExit = async () => {
+    const current = () => {
+      if (restoreDeadline === undefined) return operation;
+      const live = storage.kv.get<OriginalOperation>("checkout:operation");
+      const pending = storage.kv.get<{ taskId: string; sequence: number; command: number }>("checkout:executing");
+      if (pending?.taskId !== taskId || pending.sequence !== sequence || pending.command !== command ||
+          !live?.restoreState || live.taskId !== taskId || live.sequence !== sequence ||
+          live.commands !== command - 1 || live.outcome) throw new Error("Original command changed");
+      return live;
+    };
+    const onExit = async (scratch = operation.scratch) => {
       // Process output proves exit even if delivery subsequently times out.
-      storage.kv.put("checkout:operation", { ...operation, commands: command });
+      storage.kv.put("checkout:operation", { ...current(), commands: command, ...(scratch ? { scratch } : {}) });
       storage.kv.delete("checkout:executing");
       await storage.sync();
     };
-    if (Array.isArray(input)) return this.executeRunning(input, options, onExit);
+    const checkRestore = () => {
+      const live = current();
+      if (restoreDeadline === undefined || !Number.isSafeInteger(restoreDeadline) || Date.now() >= restoreDeadline ||
+          live.restoreState === "revoked" || this.original?.leaseId !== leaseId ||
+          this.original.generation !== generation || !this.readyContainer.running)
+        throw new Error("Original restoration revoked");
+      return live;
+    };
+    const scratch = operation.scratch;
+    const root = this.original?.root;
+    if (!root) throw new Error("Original checkout unavailable");
+    const gitExit = async () => {
+      if (!scratch) return onExit();
+      // Git publishes an index by rename. Only adopt a replacement immediately
+      // after a confirmed Git exit under this exclusive command slot.
+      const observed = await this.restoreFiles(root, scratch.id);
+      if (observed.directory !== scratch.directory || observed.index !== scratch.index)
+        throw new Error("Original Git metadata changed");
+      await onExit({ ...scratch, file: observed.file });
+    };
+    if (Array.isArray(input)) {
+      if (restoreDeadline !== undefined) {
+        if (command === 1) await this.restoreFiles(root);
+        if (scratch) await this.verifyRestoreFiles(root, scratch);
+        try { checkRestore(); } catch (error) { await onExit(); throw error; }
+      }
+      if (!scratch) return this.executeRunning(input, options, onExit);
+      const result = await this.executeRunning(input, options);
+      if (result.exitCode !== 0 || parseGitIndexTransactionResult(result.stdout).indexPublication === "indeterminate")
+        throw new Error("Original Git command exit unconfirmed");
+      await gitExit();
+      return result;
+    }
 
+    const owner = this.original;
+    if (!owner || !bound) throw new Error("Original command unavailable");
+    if (bound.action === "restore") {
+      // Uncertain ownership leaves the command pending for quarantine. Finish
+      // all metadata I/O before asking the live producer to confirm dispatch.
+      if (bound.phase === "reserve" ? !!scratch : scratch?.id !== bound.index)
+        throw new Error("Original index reservation changed");
+      const before = bound.phase === "reserve" ? await this.restoreFiles(root) : undefined;
+      if (scratch) await this.verifyRestoreFiles(root, scratch);
+      try {
+        if (!confirmRestore) throw new Error("Missing restoration owner");
+        checkRestore();
+        await confirmRestore();
+        // No await from confirmation through container.exec. Stop either owns
+        // the slot already or observes that apply may have started.
+        const live = checkRestore();
+        if (live.restoreState === "started") throw new Error("Original restoration spent");
+        if (bound.phase === "apply")
+          storage.kv.put("checkout:operation", { ...live, restoreState: "started" });
+      } catch {
+        await onExit();
+        throw new Error("Original restoration revoked");
+      }
+      if (bound.phase === "reserve") {
+        const result = await this.executeRunning(
+          ["/usr/bin/mktemp", restoreIndex("X".repeat(24))], { cwd: root, timeoutMs: 2_000 },
+        );
+        if (result.exitCode !== 0) throw new Error("Original index creation unconfirmed");
+        const id = RestoreIndexId.parse(result.stdout.match(/^\.git\/index\.legioncode-restore-([a-zA-Z0-9]+)\n$/)?.[1]);
+        const observed = await this.restoreFiles(root, id);
+        // mktemp exclusively created an empty regular file with mode 0600.
+        if (before?.directory !== observed.directory || before.index !== observed.index ||
+            !/^\d+:\d+:8180:1:\d+:0:/.test(observed.file))
+          throw new Error("Original index reservation unavailable");
+        await onExit({ id, ...observed });
+        return { exitCode: 0, stdout: id, stderr: "" };
+      }
+      const mode = bound.phase === "preview" ? "--cached" : "--index";
+      const result = await this.executeRunning(
+        ["git", "-c", "core.fsmonitor=false", "apply", mode, "--whitespace=nowarn", "-"],
+        { cwd: owner.root, timeoutMs: 20_000, env: { GIT_INDEX_FILE: restoreIndex(bound.index) } },
+        gitExit, new Response(bound.patch).body!,
+      );
+      // Git diagnostics can quote patch content.
+      return { exitCode: result.exitCode, stdout: "", stderr: "" };
+    }
     // The installed helper opens the pinned root and each directory with
     // O_NOFOLLOW, checks .git, then searches from that fd with bounded output.
-    const owner = this.original;
-    if (!owner || !search) throw new Error("Original search unavailable");
+    const search = bound;
     const request = {
       action: "search", path: search.path, maxResults: search.maxResults,
       ...(search.action === "glob" ? { glob: search.pattern }
@@ -303,8 +448,34 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
           previous.commands === 0 && previous.outcome === "failure") return;
     }
     const operation = this.originalOperation(leaseId, generation, taskId, sequence);
-    if (operation.commands !== commands || (success && !commands))
+    if (operation.commands !== commands || (success && (!commands || operation.restoreState === "revoked")))
       throw new Error("Original command exits unconfirmed");
+    if (operation.scratch) {
+      // No pending command and the exact exit count are required above. Keep
+      // the slot occupied on any ambiguity so reconciliation quarantines it.
+      const { storage } = this.ctx;
+      const root = this.original?.root;
+      if (!root) throw new Error("Original checkout unavailable");
+      storage.kv.put("checkout:executing", { taskId, sequence, command: commands + 1 });
+      await storage.sync();
+      await this.verifyRestoreFiles(root, operation.scratch, true);
+      const owner = this.original;
+      if (owner?.leaseId !== leaseId || owner.generation !== generation || owner.root !== root)
+        throw new Error("Original cleanup binding changed");
+      const removed = await this.executeRunning(["/usr/bin/unlink", restoreIndex(operation.scratch.id)],
+        { cwd: root, timeoutMs: 2_000 });
+      if (removed.exitCode !== 0) throw new Error("Original index cleanup unconfirmed");
+      storage.kv.delete("checkout:executing");
+      delete operation.scratch;
+    }
+    // Exit and scratch cleanup prove quiescence, not the resulting tree.
+    // Fence the destination in the same write turn as the failed receipt.
+    if (operation.restoreState === "started" && !success) {
+      const owner = this.original;
+      if (!owner || owner.phase !== "ready" || owner.leaseId !== leaseId || owner.generation !== generation)
+        throw new Error("Original restoration binding changed");
+      this.ctx.storage.kv.put("checkout:original", { ...owner, phase: "quarantined" });
+    }
     this.ctx.storage.kv.put("checkout:operation", { ...operation,
       outcome: success ? "success" : "failure" } satisfies OriginalOperation);
     await this.ctx.storage.sync();
@@ -315,13 +486,19 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   async reconcileOriginal(leaseId: string, generation: string, taskId: string, sequence: number) {
     const owner = this.original;
     const { storage } = this.ctx;
-    if (!owner || owner.leaseId !== leaseId || owner.phase !== "ready" ||
+    if (!owner || owner.leaseId !== leaseId || (owner.phase !== "ready" && owner.phase !== "quarantined") ||
         owner.generation !== generation || this.reservation?.generation !== generation)
       throw new Error("Original reservation unavailable");
     const operation = storage.kv.get<OriginalOperation>("checkout:operation");
     const pending = storage.kv.get<{ taskId: string; sequence: number }>("checkout:executing");
     if (pending && (pending.taskId !== taskId || pending.sequence !== sequence))
       throw new Error("Original command mismatch");
+    if (owner.phase === "quarantined") {
+      if (!pending && operation?.sequence === sequence && operation.taskId === taskId &&
+          operation.restoreState === "started" && operation.outcome === "failure")
+        return "quarantined" as const;
+      throw new Error("Original reservation unavailable");
+    }
     if (!pending && operation?.sequence === sequence && operation.taskId === taskId &&
         operation.outcome && this.container.running) return operation.outcome;
     if (operation && (operation.sequence > sequence ||
