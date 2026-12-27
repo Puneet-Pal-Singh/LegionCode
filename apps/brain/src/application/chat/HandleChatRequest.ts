@@ -39,6 +39,7 @@ import type {
   AgentType,
   RepositoryContext,
 } from "@legioncode/execution-engine/runtime";
+import { hostedParentTeamNotice } from "../../services/harness/team/HostedHarnessTeam";
 import { DurableConversationContextAssembler } from "../../services/chat/DurableConversationContextAssembler";
 import { assertSubmittedImageModelSupport } from "../../services/chat/ChatImageModelPolicy";
 import {
@@ -289,6 +290,19 @@ export class HandleChatRequest {
         originalPromptId: persistedAdmission.originalPromptId ?? undefined,
         imageModelMetadata,
       }).finally(() => preview);
+
+      if (mode === "build" && !delegated && !input.handoffContext &&
+          !persistedAdmission.revisionOfTurnId && !persistedAdmission.continuationOfTurnId) {
+        try {
+          const notice = await hostedParentTeamNotice(this.env, persistedAdmission, {
+            userId, sessionId, runId, identity,
+          });
+          if (notice) executionMessages.unshift({ role: "system", content: notice });
+        } catch {
+          // Optional team storage must not prevent an admitted Native turn from starting.
+          console.warn(formatDiagnosticLogLine("chat/team", "mailbox-unavailable", { correlationId }));
+        }
+      }
 
       // Build execution payload with repository context
       const executionPayload = {

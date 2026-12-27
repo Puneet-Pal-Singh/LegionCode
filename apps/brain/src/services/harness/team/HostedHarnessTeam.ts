@@ -1,7 +1,9 @@
 import { AppServerOperationError, type AppServerComposition } from "@legioncode/app-server/server";
-import { HarnessTeamResponseSchema, type HarnessTeamCommand, type HarnessTeamScope } from "@repo/platform-protocol";
+import type { TurnAdmissionRecord } from "@repo/persistence";
+import { AppServerEnvironmentIdSchema, HarnessTeamResponseSchema, type TurnScopeBootstrap, type HarnessTeamCommand, type HarnessTeamScope } from "@repo/platform-protocol";
 import type { Env } from "../../../types/ai";
-import { authorizeTeam } from "./TeamQueue";
+import { readTeamNotice } from "./TeamMailbox";
+import { addressSchema, authorizeTeam } from "./TeamQueue";
 import { stopTeam, teamReceipt } from "./TeamStore";
 
 export function composeHostedHarnessTeam(
@@ -40,4 +42,26 @@ export function composeHostedHarnessTeam(
     read: scope => handle(scope),
     command: ({ command, ...scope }) => handle(scope, command),
   };
+}
+
+export async function hostedParentTeamNotice(
+  env: Env, admission: TurnAdmissionRecord,
+  parent: { userId: string; sessionId: string; runId: string; identity: TurnScopeBootstrap },
+) {
+  const { userId, sessionId, runId, identity } = parent;
+  const { admissionOrder } = admission;
+  if (!env.EDIT_ARTIFACTS || !env.APP_SERVER_ENVIRONMENT_ID ||
+      admission.state !== "admitted" || admission.executionState !== "pending" ||
+      admission.harnessSelection?.selection || admission.userId !== userId ||
+      admission.sessionId !== sessionId || admission.workspaceId !== identity.workspaceId ||
+      admission.threadId !== identity.threadId || admission.turnId !== identity.turnId ||
+      admission.runAttemptId !== identity.runAttemptId || admission.runId !== runId ||
+      admissionOrder === null || !Number.isSafeInteger(admissionOrder) || admissionOrder < 1) return;
+  const environmentId = AppServerEnvironmentIdSchema.parse(env.APP_SERVER_ENVIRONMENT_ID);
+  if (admission.harnessSelection && admission.harnessSelection.environmentId !== environmentId) return;
+  const address = addressSchema.parse({
+    userId, scope: { sessionId, workspaceId: identity.workspaceId, environmentId },
+  });
+  const { store } = await authorizeTeam(env, address, AbortSignal.timeout(5000), environmentId);
+  return readTeamNotice(env.EDIT_ARTIFACTS, store, userId, address.scope, admissionOrder);
 }
