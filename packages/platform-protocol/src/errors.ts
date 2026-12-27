@@ -89,6 +89,7 @@ const PublicClassificationSchema = z.object({
 const PublicErrorDetailsSchema = z.object({
   providerStatusCode: z.number().int().min(100).max(599).optional(),
   reason: z.enum(["steering_received", "observation_integrity_lost", "mcp_catalog_unavailable", "mcp_selection_stale", "github_repository_access_required",
+    "approval_denied", "approval_timed_out",
     "provider_cooldown", "provider_quota", "provider_connection", "provider_payload_too_large", "provider_context_limit",
     "provider_timeout", "provider_invalid_response", "provider_stream_interrupted", "provider_after_tools"]).optional(),
 });
@@ -211,8 +212,7 @@ export function toPublicProtocolError(
         ? providerFailureMessage(publicDetails)
         : code === "worker_unavailable" && publicDetails.reason === "mcp_catalog_unavailable"
         ? "Could not load MCP tools. Check the MCP server in Settings and retry in a new turn."
-        : code === "policy_denied" && publicDetails.reason === "mcp_selection_stale"
-          ? "An attached MCP tool changed or access was revoked. Refresh the server and reattach the tool, or remove it before retrying."
+        : code === "policy_denied" ? permissionMessage(publicDetails.reason)
           : code === "workspace_prepare_failed" && publicDetails.reason === "github_repository_access_required"
             ? "Reconnect GitHub repository access in Settings → Git & worktrees, then retry this task."
             : PUBLIC_ERROR_MESSAGES[code],
@@ -229,6 +229,19 @@ export function toPublicProtocolError(
       correlationId: trustedCorrelationId,
       details: null,
     };
+  }
+}
+
+function permissionMessage(reason: unknown) {
+  switch (reason) {
+    case "approval_denied":
+      return "The user declined this action. It did not run. Respect the decision and do not retry or bypass it.";
+    case "approval_timed_out":
+      return "The approval request expired without a decision. The action did not run.";
+    case "mcp_selection_stale":
+      return "An attached MCP tool changed or access was revoked. Refresh the server and reattach the tool, or remove it before retrying.";
+    default:
+      return PUBLIC_ERROR_MESSAGES.policy_denied;
   }
 }
 

@@ -1197,7 +1197,7 @@ export class RuntimeLifecycleCoordinator {
   async declineToolCall(toolCallId: ToolCallId, _reason: string): Promise<void> {
     // Caller diagnostics never become the public catalog reason.
     void _reason;
-    const reason = toPublicProtocolError({ code: "policy_denied" }).message;
+    const reason = toPublicProtocolError({ code: "policy_denied", details: { reason: "approval_denied" } }).message;
     await this.enqueue(async () =>
       this.settleToolCall(toolCallId, "declined", { reason }),
     );
