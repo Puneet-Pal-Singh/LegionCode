@@ -174,6 +174,7 @@ export class TeamSession {
       const scope = this.state.scope ?? { workspaceId, sessionId, environmentId: handshake.environmentId };
       const { runs } = await client.readHarnessTeam(scope, controller.signal);
       if (generation !== this.generation || version !== this.readVersion) return;
+      const checkWriters = !this.state.scope && !this.state.writerDraft && !this.batch;
       const saved = this.restoring;
       const delivery = saved?.environmentId === scope.environmentId ? saved : undefined;
       let uncertain = delivery?.uncertain ?? this.state.uncertain;
@@ -212,6 +213,18 @@ export class TeamSession {
           { uncertain, resumable }),
       });
       if (found && uncertain) this.clearReview(uncertain);
+      if (checkWriters) {
+        const live = () => generation === this.generation && !controller.signal.aborted &&
+          !this.state.writerDraft && !this.batch;
+        void launchHostedWriter.recover(client, {
+          workspaceId, parentSessionId: sessionId, environmentId: scope.environmentId,
+        }, controller.signal).then(results => {
+          if (live() && results.length) this.update({ restoredWriters: true });
+        }).catch(() => {
+          if (live() && !this.state.notice)
+            this.update({ notice: "Couldn’t verify previous writers. Check their chats before launching more." });
+        });
+      }
     } catch {
       if (generation !== this.generation || version !== this.readVersion) return;
       this.failedReads = Math.min(4, this.failedReads + 1);
