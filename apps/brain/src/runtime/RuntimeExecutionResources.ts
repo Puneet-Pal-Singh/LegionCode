@@ -32,7 +32,11 @@ import { TaskCheckoutIssuer } from "./task-workspaces/TaskCheckoutIssuer";
 import { TaskCheckoutExecutionOrchestrator } from "./task-workspaces/TaskCheckoutExecutionOrchestrator";
 import { TaskCheckoutRunLifecycle } from "./task-workspaces/TaskCheckoutRunLifecycle";
 import type { NativePreparationCleanupReceipt } from "./RetainedNativeAttempt";
-import { assertSecureNativeCheckoutPreflight } from "../services/secure-execution/SecureExecutionSessionClient";
+import {
+  assertSecureNativeCheckoutPreflight,
+  SecureExecutionSessionClient,
+  type SecureExecutionSessionHandle,
+} from "../services/secure-execution/SecureExecutionSessionClient";
 
 function planLeaseSchema(scope: SecureExecutionWorkspaceScope, owner: string) {
   return z.object({
@@ -288,21 +292,27 @@ async function prepareOwnedRuntimeResources(
         assertCanStartCheckout?.();
         attemptSignal?.throwIfAborted();
       };
-      const assertActive = async () => {
+      const assertSession = (session: SecureExecutionSessionHandle, now: number) => {
+        const lease = session.lease;
+        const binding = leaseSchema.safeParse(lease);
+        if (session.nativeSandboxBinding || lease.executionDomainDigest !== undefined ||
+            !Number.isSafeInteger(session.expiresAt) || session.expiresAt <= now ||
+            !binding.success || binding.data.expiresAt <= now ||
+            session.sessionId !== expected.secureSessionId || lease.leaseId !== expected.leaseId ||
+            lease.sandboxId !== expected.sandboxId || lease.generation !== expected.generation) throw unavailable();
+        return binding.data.expiresAt;
+      };
+      const assertActive = async (live?: SecureExecutionSessionHandle) => {
         assertCanDispatch();
         const original = await executionSession.acquire();
         assertCanDispatch();
         const current = await orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
         assertCanDispatch();
-        const lease = original.lease;
-        const binding = leaseSchema.safeParse(lease);
         const now = Date.now();
-        if (original.nativeSandboxBinding || lease.executionDomainDigest !== undefined ||
-            !Number.isSafeInteger(original.expiresAt) || original.expiresAt <= now ||
-            !binding.success || binding.data.expiresAt <= now ||
-            original.sessionId !== expected.secureSessionId || lease.leaseId !== expected.leaseId ||
-            lease.sandboxId !== expected.sandboxId || lease.generation !== expected.generation ||
-            current.status !== "active" || ![issued.checkout, current].every(row =>
+        const leaseExpiry = assertSession(original, now);
+        if (live && (live.token !== original.token || live.expiresAt !== original.expiresAt ||
+            assertSession(live, now) !== leaseExpiry)) throw unavailable();
+        if (current.status !== "active" || ![issued.checkout, current].every(row =>
               row.workspaceId === expected.workspaceId && row.threadId === expected.threadId &&
               row.turnId === expected.turnId && row.runAttemptId === expected.runAttemptId &&
               row.checkoutId === expected.checkoutId && row.snapshotId === expected.snapshotId &&
@@ -326,6 +336,19 @@ async function prepareOwnedRuntimeResources(
         assertCanDispatch();
         if (restored.status !== "ready") throw unavailable();
       }
+      // Both acquire and borrow cache their handles. Read the stored original
+      // once after the final status without taking over Git or release.
+      const live = await new SecureExecutionSessionClient(
+        env, sessionId, runId, workspaceScope, {
+          secureSessionId: expected.secureSessionId, leaseId: expected.leaseId,
+          sandboxId: expected.sandboxId, generation: expected.generation,
+        },
+      ).borrowOriginal().catch(() => {
+        assertCanDispatch();
+        throw unavailable();
+      });
+      await assertActive(live);
+      assertCanDispatch();
     }
     onPhase?.("artifacts");
     const repoOwner = selected.owner.toLowerCase();
