@@ -301,6 +301,45 @@ async function prepareOwnedRuntimeResources(
       workingBranch: checkout.workingBranch,
       root: checkout.filesystemRoot,
     });
+    const verifySignedBuildBase = async () => {
+      assertCanStartCheckout?.();
+      const expectedCheckout = claimedCheckout.checkout;
+      const executionSession = claimedCheckout.executionSession;
+      const unavailable = {
+        status: "sync-failed" as const,
+        message: "The original Native workspace could not be verified for this build.",
+      };
+      if (!executionSession.verifyNativeCheckoutBuildBase || expectedCheckout.status !== "active") return unavailable;
+      try {
+        const original = await executionSession.verifyNativeCheckoutBuildBase(buildCheckoutIntent);
+        const current = await orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
+        const leaseExpiry = (original.lease as { expiresAt?: unknown }).expiresAt;
+        const now = Date.now();
+        if (!Number.isFinite(original.expiresAt) || original.expiresAt <= now ||
+          typeof leaseExpiry !== "number" || !Number.isFinite(leaseExpiry) || leaseExpiry <= now ||
+          original.sessionId !== expectedCheckout.secureSessionId || original.lease.leaseId !== expectedCheckout.leaseId ||
+          original.lease.sandboxId !== expectedCheckout.sandboxId || original.lease.generation !== expectedCheckout.generation ||
+          current.checkoutId !== expectedCheckout.checkoutId || current.snapshotId !== expectedCheckout.snapshotId ||
+          current.secureSessionId !== expectedCheckout.secureSessionId || current.leaseId !== expectedCheckout.leaseId ||
+          current.sandboxId !== expectedCheckout.sandboxId || current.generation !== expectedCheckout.generation ||
+          current.filesystemRoot !== expectedCheckout.filesystemRoot || current.gitDir !== expectedCheckout.gitDir ||
+          current.indexFile !== expectedCheckout.indexFile || current.workingBranch !== expectedCheckout.workingBranch ||
+          current.startTreeId !== expectedCheckout.startTreeId) return unavailable;
+      } catch {
+        return unavailable;
+      } finally {
+        assertCanStartCheckout?.();
+      }
+      return { status: "ready" as const };
+    };
+    // Title inference can start as soon as resources return. The runner must
+    // still verify the original checkout again before mutation capture.
+    if (native && payload.input.mode === "build") {
+      const proof = await verifySignedBuildBase();
+      if (proof.status !== "ready") {
+        throw new DomainError("NATIVE_BUILD_BASE_UNAVAILABLE", proof.message, 503, false, payload.correlationId);
+      }
+    }
     const snapshots = gitSnapshots ?? new SecureNativeRuntimeGitSnapshotPort({
       runId: RunIdSchema.parse(runId),
       turnId: identity.turnId,
@@ -325,34 +364,7 @@ async function prepareOwnedRuntimeResources(
             if (requestedRunId !== runId || repositoryContext.owner?.toLowerCase() !== repoOwner ||
               repositoryContext.repo?.toLowerCase() !== repoName || repositoryContext.branch !== selected.branch ||
               repositoryContext.baseUrl !== selected.baseUrl) return { status: "invalid-context" };
-            assertCanStartCheckout?.();
-            const expectedCheckout = claimedCheckout.checkout;
-            const executionSession = claimedCheckout.executionSession;
-            const unavailable = {
-              status: "sync-failed" as const,
-              message: "The original Native workspace could not be verified for this build.",
-            };
-            if (!executionSession.verifyNativeCheckoutBuildBase || expectedCheckout.status !== "active") return unavailable;
-            try {
-              const original = await executionSession.verifyNativeCheckoutBuildBase(buildCheckoutIntent);
-              const current = await orchestrator.resolveActiveCheckout(checkoutScope, payload.correlationId);
-              const leaseExpiry = (original.lease as { expiresAt?: unknown }).expiresAt;
-              const now = Date.now();
-              if (original.expiresAt <= now || typeof leaseExpiry !== "number" || leaseExpiry <= now ||
-                original.sessionId !== expectedCheckout.secureSessionId || original.lease.leaseId !== expectedCheckout.leaseId ||
-                original.lease.sandboxId !== expectedCheckout.sandboxId || original.lease.generation !== expectedCheckout.generation ||
-                current.checkoutId !== expectedCheckout.checkoutId || current.snapshotId !== expectedCheckout.snapshotId ||
-                current.secureSessionId !== expectedCheckout.secureSessionId || current.leaseId !== expectedCheckout.leaseId ||
-                current.sandboxId !== expectedCheckout.sandboxId || current.generation !== expectedCheckout.generation ||
-                current.filesystemRoot !== expectedCheckout.filesystemRoot || current.gitDir !== expectedCheckout.gitDir ||
-                current.indexFile !== expectedCheckout.indexFile || current.workingBranch !== expectedCheckout.workingBranch ||
-                current.startTreeId !== expectedCheckout.startTreeId) return unavailable;
-            } catch {
-              return unavailable;
-            } finally {
-              assertCanStartCheckout?.();
-            }
-            return { status: "ready" };
+            return verifySignedBuildBase();
           },
         },
         approvalGrants: new BrainApprovalGrantReader(env),
