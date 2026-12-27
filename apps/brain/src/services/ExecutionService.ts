@@ -872,7 +872,7 @@ function createSecureExecutionFailureContext(
   };
 }
 
-function sameWorkspaceScope(
+export function sameWorkspaceScope(
   left: SecureExecutionWorkspaceScope,
   right: SecureExecutionWorkspaceScope,
 ): boolean {
