@@ -312,7 +312,13 @@ export function createSubagentSupervisor(options: Options) {
         const id = lookup(target);
         const worker = id && live.get(id);
         if (!worker || worker.closed || worker.active || !worker.channel.history || !worker.channel.budget.available || collected !== calls.size) return;
-        const parsed = LocalSubagentAssignmentSchema.safeParse({ title: worker.name, role: worker.role, task: message, verification: worker.channel.editor?.verification, owned_paths: worker.channel.editor?.paths });
+        const { editor } = worker.channel;
+        // The continuation becomes a JSON tool input before SQLite admission.
+        const parsed = LocalSubagentAssignmentSchema.safeParse({
+          title: worker.name, role: worker.role, task: message,
+          ...(editor ? { owned_paths: editor.paths } : {}),
+          ...(editor?.verification ? { verification: editor.verification } : {}),
+        });
         return parsed.success ? parsed.data : undefined;
       },
       async control(name: string, target: string | undefined, message: string | undefined,
