@@ -1,4 +1,5 @@
-import { AppServerClientError } from "./app-server-client.js";
+import { isNativeCredentialRefusal } from "./app-server-client.js";
+import { PlatformClientOperationError } from "./errors.js";
 import type { ConversationScope } from "./conversation-scope.js";
 import {
   acquireSubmissionAttempt,
@@ -159,13 +160,12 @@ export async function submitConversationMessage<TConfig>(
       }
     } catch (transportError) {
       // A refusal on retry cannot rule out admission of the original request.
-      const failure = transportError instanceof AppServerClientError &&
-        transportError.method === "turn/submit" && transportError.code === "server_error"
-        ? transportError.serverError : undefined;
+      const refused = isNativeCredentialRefusal(transportError) ||
+        (transportError instanceof PlatformClientOperationError &&
+          transportError.code === "NATIVE_CREDENTIAL_CONFLICT" &&
+          transportError.statusCode === 409 && !transportError.retryable);
       credentialRejected = !attempt.hadPriorDispatch && attempt.dispatched &&
-        attempt.responseStatus === 409 && !attempt.responseTupleMatches &&
-        failure?.code === "conflict" && failure.statusCode === 409 && failure.retryable === false &&
-        failure.operationCode === "NATIVE_CREDENTIAL_CONFLICT";
+        attempt.responseStatus === 409 && !attempt.responseTupleMatches && refused;
       attempt.transportError ??=
         transportError instanceof Error
           ? transportError.message

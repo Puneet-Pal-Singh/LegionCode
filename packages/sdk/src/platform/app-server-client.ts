@@ -186,6 +186,15 @@ export class AppServerClientError extends Error {
   }
 }
 
+/** Match a validated turn refusal only. An arbitrary HTTP conflict can still be ambiguous. */
+export function isNativeCredentialRefusal(error: unknown): error is AppServerClientError {
+  if (!(error instanceof AppServerClientError) || error.code !== "server_error" ||
+      error.method !== "turn/submit") return false;
+  const failure = error.serverError;
+  return failure?.code === "conflict" && failure.statusCode === 409 &&
+    failure.retryable === false && failure.operationCode === "NATIVE_CREDENTIAL_CONFLICT";
+}
+
 export class GitMutationError extends Error {
   constructor(
     message: string,
