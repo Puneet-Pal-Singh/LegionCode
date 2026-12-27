@@ -1,4 +1,4 @@
-import { useId, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { useId, useLayoutEffect, useRef, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { ProviderIcon } from "../../provider/ProviderIcon.js";
 import { formatModelDisplayName } from "../../provider/modelDisplayName.js";
 import { maskExamples } from "./assignments.js";
@@ -87,6 +87,22 @@ export function MentionDraft({ input, profiles, textareaRef, enabled, editing, c
   }
   const preview = parts.length > 0;
   if (preview) appendText(input.length);
+  const surface = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const field = textareaRef.current;
+    const pane = surface.current;
+    if (!preview || !field || !pane) return;
+    // The shorter display names can change line wrapping. Preserve relative
+    // position when switching surfaces, including when clicking a scrolled draft.
+    const sync = (from: HTMLElement, to: HTMLElement) => {
+      const extent = from.scrollHeight - from.clientHeight;
+      if (extent > 0) to.scrollTop = (to.scrollHeight - to.clientHeight) * from.scrollTop / extent;
+    };
+    sync(field, pane);
+    const restore = () => sync(pane, field);
+    pane.addEventListener("scroll", restore);
+    return () => pane.removeEventListener("scroll", restore);
+  }, [preview, textareaRef]);
 
   function edit(event: MouseEvent<HTMLDivElement>) {
     if ((event.target as Element).closest("button, [popover]")) return;
@@ -101,7 +117,7 @@ export function MentionDraft({ input, profiles, textareaRef, enabled, editing, c
   }
 
   return <div className={preview ? "relative [&>textarea]:absolute [&>textarea]:top-0 [&>textarea]:pointer-events-none [&>textarea]:opacity-0" : editing ? "relative" : undefined}>
-    {preview && <div onClick={edit}
+    {preview && <div ref={surface} onClick={edit}
       className="max-h-[200px] cursor-text overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] px-[0.2rem] py-[0.15rem] text-[length:var(--lc-text-body)] leading-relaxed text-white [.lc-composer-welcome-surface_&]:min-h-[3.5rem]">
       {parts}
     </div>}
