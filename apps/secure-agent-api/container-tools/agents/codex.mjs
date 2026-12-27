@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, open, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+import { withCodexText } from "./codex-text.mjs";
 import { model, models, text, withProcess } from "./native.mjs";
 
 // Linux x64 release in prepare.mjs and harness-codex/runtime-manifest.json.
@@ -12,7 +13,7 @@ const args = ["app-server", ...[
   'model_provider="openai"', 'cli_auth_credentials_store="ephemeral"', 'forced_login_method="api"',
   'web_search="disabled"', "features.shell_tool=false", "features.unified_exec=false",
   "features.multi_agent=false", "features.apps=false", "features.plugins=false",
-  "features.apply_patch_freeform=false",
+  "features.goals=false", "features.view_image=false",
 ].flatMap((setting) => ["-c", setting])];
 
 function requireValid(condition) {
@@ -50,7 +51,8 @@ async function* frames(child, signal) {
 }
 
 export async function codex(input) {
-  const { signal, apiKey, task, cwd } = input;
+  const { signal, apiKey, cwd } = input;
+  const task = input.task && Object.freeze({ ...input.task });
   signal.throwIfAborted();
   requireValid(input.harness === "codex" && input.provider === "openai" && !task?.publicFree &&
     typeof apiKey === "string" && apiKey.length <= 65536 && /^[^\s"{}[\]\\\p{Cc}]+$/u.test(apiKey));
@@ -70,8 +72,9 @@ export async function codex(input) {
     const home = await mkdtemp(join(input.env.HOME, "codex-"));
     try {
       const env = { HOME: home, CODEX_HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" };
-      const result = await withProcess({ signal, executable, cwd, env }, args, {},
-        (child) => session(child, { signal, apiKey, task, cwd, home }));
+      const result = await withCodexText({ apiKey, task, signal }, ({ base, capability, signal, authorize }) =>
+        withProcess({ signal, executable, cwd, env }, [...args, "-c", "openai_base_url=" + JSON.stringify(base)], {},
+          (child) => session(child, { signal, capability, task, cwd, home, authorize })));
       signal.throwIfAborted();
       return result;
     } finally {
@@ -85,7 +88,7 @@ export async function codex(input) {
   }
 }
 
-async function session(child, { signal, apiKey, task, cwd, home }) {
+async function session(child, { signal, capability, task, cwd, home, authorize }) {
   const stream = frames(child, signal);
   let id = 0;
   const write = (frame) => {
@@ -124,7 +127,7 @@ async function session(child, { signal, apiKey, task, cwd, home }) {
     return result.account;
   };
   requireValid(await readAccount() === null);
-  const login = await request("account/login/start", { type: "apiKey", apiKey });
+  const login = await request("account/login/start", { type: "apiKey", apiKey: capability });
   requireValid(login.type === "apiKey");
   const completed = await next();
   requireValid(completed.method === "account/login/completed" && completed.params.loginId === null &&
@@ -170,6 +173,7 @@ async function session(child, { signal, apiKey, task, cwd, home }) {
   const announced = threadNotice.params?.thread;
   requireValid(!early.length && threadNotice.method === "thread/started" && announced?.id === threadId &&
     announced.model === modelId && announced.modelProvider === "openai" && announced.ephemeral === true);
+  authorize();
   const { turn } = await request("turn/start", { threadId, model: modelId,
     input: [{ type: "text", text: prompt, text_elements: [] }] }, early);
   const turnId = identifier.parse(turn.id);

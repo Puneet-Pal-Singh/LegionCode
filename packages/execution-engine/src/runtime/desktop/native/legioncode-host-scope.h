@@ -331,8 +331,11 @@ static inline bool lc_host_release_command_internal(int state, const lc_host_app
   if (!lc_host_launch_close(&payload[1])) parent_closed = false;
   if (!sent || !parent_closed) { lc_host_scope_unknown(state, scope); return false; }
   if (codex_probe) {
+    /* The pinned server otherwise emits a device identity notification
+     * after initialize. Keep qualification strictly one response and EOF. */
     static const char initialize[] =
-      "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"legioncode-broker\",\"version\":\"0\",\"title\":null},\"capabilities\":null}}\n";
+      "{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"legioncode-broker\",\"version\":\"0\",\"title\":null},"
+      "\"capabilities\":{\"experimentalApi\":false,\"optOutNotificationMethods\":[\"remoteControl/status/changed\"]}}}\n";
     if (!lc_host_io(scope->codex_input_fd, (void *)initialize, sizeof(initialize) - 1, true)) {
       lc_host_scope_unknown(state, scope); return false;
     }
