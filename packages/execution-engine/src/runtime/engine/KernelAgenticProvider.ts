@@ -5,7 +5,7 @@ import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
 import { agentControls, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
-import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
+import { estimateAgentBatch, runChild, runNativeAgentBatch } from "./NativeAgentBatch.js";
 import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
 import {
@@ -14,6 +14,7 @@ import {
   ToolCallBatchIdSchema,
   ToolCallItemContentSchema,
   UsageCostSnapshotSchema,
+  type ObservedDelegation,
   type ToolCallItemContent,
   type UsageCostSnapshot,
   projectVisibleTranscriptText,
@@ -135,7 +136,16 @@ export interface NativeModelStepProgress {
   readonly requiresMutation: boolean;
 }
 
+const nestedWorkspaceTool = {
+  description: "Only if explicitly authorized, delegate one scoped task in a fresh local checkout and wait for its report. Supply rules and acceptance criteria. Send alone.",
+  parameters: agentControls.spawn_agent.parameters.omit({ verification: true, budget: true }),
+};
+
 export interface LocalChildChannel {
+  nested?: {
+    parentDelegationId: ObservedDelegation["delegationId"];
+    workspace: (tools: CloudChildWorkspace["tools"], editor?: WorkerEditor) => CloudChildWorkspace;
+  };
   budget: WorkerBudget;
   editor?: WorkerEditor;
   accepting: boolean;
@@ -349,7 +359,11 @@ export class KernelAgenticProvider implements ProviderPort {
         ...this.options.tools,
         ...(child.editor ? workerTools(child.editor) : {}),
         ...(child.budget.canDelegate && this.execution.canRequestModel(this.spent + 2) &&
-          this.execution.hasToolCapacity(1) ? { spawn_agents: nestedReviewTool } : {}),
+          this.execution.hasToolCapacity(1) ? {
+            spawn_agents: nestedReviewTool,
+            ...(child.nested && child.budget.remaining.steps >= 4 && child.budget.remaining.tools >= 2
+              ? { spawn_agent: nestedWorkspaceTool } : {}),
+          } : {}),
       };
     }
     const tools: Record<string, CoreTool> = {
@@ -471,16 +485,29 @@ export class KernelAgenticProvider implements ProviderPort {
         typeof call.input.message === "string" ? call.input.message : undefined, observe);
     }
     const workspace = this.options.cloudChildren;
-    const nested = this.options.childChannel?.budget;
-    if (!this.options.maxToolCalls || this.options.childResultInference ||
-        (this.options.attachedSourcesOnly && (!nested || !nestedReviewTool.parameters.safeParse(call.input).success)) ||
-        (!workspace && ((!nested && this.delegated) || call.toolName !== "spawn_agents"))) {
+    const channel = this.options.childChannel;
+    const nested = channel?.budget;
+    const localTask = channel?.nested && call.toolName === "spawn_agent"
+      ? nestedWorkspaceTool.parameters.parse(call.input) : undefined;
+    if (!this.options.maxToolCalls || this.options.childResultInference || (localTask && !input.signal) ||
+        (this.options.attachedSourcesOnly && (!nested || (!localTask && !nestedReviewTool.parameters.safeParse(call.input).success))) ||
+        (!workspace && !localTask && ((!nested && this.delegated) || call.toolName !== "spawn_agents"))) {
       throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
     }
     let target: string | undefined;
     let workerArgs: Record<string, unknown> | undefined;
     let tasks;
-    if (workspace) {
+    let nestedEditor: WorkerEditor | undefined;
+    if (localTask) {
+      const { name, task, evidence, role, owned_paths } = localTask;
+      if (role === "worker") {
+        if (!channel?.editor || !owned_paths || new Set(owned_paths).size !== owned_paths.length ||
+            owned_paths.some(path => !channel.editor?.paths.includes(path)))
+          return { error: "Choose distinct files within your assignment." };
+        nestedEditor = channel.editor.fork(owned_paths, observe);
+      } else if (owned_paths) return { error: "Only workers can own paths." };
+      tasks = [{ name, task: role ? role + ": " + task : task, evidence: evidence ?? "none" }];
+    } else if (workspace) {
       if (call.toolName === "spawn_agent") {
         const args = agentControls.spawn_agent.parameters.parse(call.input);
         const { name, role, task, evidence } = args;
@@ -532,7 +559,7 @@ export class KernelAgenticProvider implements ProviderPort {
     const allowed = async (usage: LLMTextResponse["usage"]) =>
       (await budget?.checkBudget?.(runId, usage))?.allowed !== false &&
       (await budget?.checkSessionBudget?.(conversationId, usage))?.allowed !== false;
-    const estimate = estimateAgentBatch(tasks, parent, workspace?.tools);
+    const estimate = estimateAgentBatch(tasks, parent, localTask ? this.options.tools : workspace?.tools);
     if (!await allowed(estimate.usage)) {
       return { error: "Insufficient budget for this batch. Synthesize without delegation." };
     }
@@ -561,7 +588,29 @@ export class KernelAgenticProvider implements ProviderPort {
         },
       };
       let output: ToolResult["output"];
-      if (workspace) {
+      if (localTask && nested && channel?.nested && input.signal) {
+        const available = Math.min(steps, nested.remaining.steps - 1);
+        if (available < 2 || nested.remaining.output_tokens < 768 || !nested.remaining.delegations || !nested.remaining.tools) {
+          output = { error: "Too little budget for a nested checkout. Finish directly." };
+        } else {
+          nested.takeDelegation();
+          const lease = channel.nested.workspace(this.options.tools, nestedEditor);
+          try {
+            output = await runChild({ ...batch, cloud: {
+              local: true, parentDelegationId: channel.nested.parentDelegationId,
+              workspace: lease, budget: nested, steps: available, editor: nestedEditor, generation: 1,
+              reserve: childReservations(estimate.synthesis, new Map(), allowed),
+              admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
+              countStep: () => {
+                if (!this.execution.canRequestModel(this.spent + 1)) throw new Error("Nested step limit reached");
+                this.childSteps++;
+              },
+            } }, tasks[0]!, 0, input.signal);
+          } finally {
+            await lease.close();
+          }
+        }
+      } else if (workspace) {
         this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
         const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
         output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
@@ -577,7 +626,8 @@ export class KernelAgenticProvider implements ProviderPort {
       } else {
         this.childSteps += tasks.length;
         output = { reports: await runNativeAgentBatch(nested ? {
-          ...batch, gateway: { generateText: request => nested.generate(request,
+          ...batch, observe: event => observe({ ...event, parentDelegationId: channel?.nested?.parentDelegationId }),
+          gateway: { generateText: request => nested.generate(request,
             bounded => llmGateway.generateText(bounded), true, response => batch.account(response.usage)) },
         } : batch) };
       }
@@ -756,7 +806,7 @@ export class KernelAgenticProvider implements ProviderPort {
         continue;
       }
       if (channel && !toolCalls.length) channel.accepting = false;
-      if (toolCalls.some(call => call.toolName === "request_edit" || call.toolName === "request_verification")) {
+      if (toolCalls.some(call => call.toolName === "request_edit" || call.toolName === "request_shell" || call.toolName === "request_verification")) {
         const call = toolCalls[0]!;
         if (!channel?.editor || !offered || !Object.hasOwn(offered, call.toolName) || !input.signal || toolCalls.length !== 1 ||
             this.execution.admitBatch([toProtocolId("toolcall", call.id)]) !== "admitted") {
@@ -766,7 +816,9 @@ export class KernelAgenticProvider implements ProviderPort {
         await input.onIntermediateUsage?.(usage);
         await input.discardPreview?.();
         await acknowledgeUpdates();
-        const result = call.toolName === "request_verification"
+        const result = call.toolName === "request_shell" && channel.editor.shell
+          ? await channel.editor.shell(call.args, input.signal)
+          : call.toolName === "request_verification"
           ? await channel.editor.verify(call.args, input.signal)
           : await channel.editor.submit(call.args, input.signal);
         input.signal.throwIfAborted();
@@ -780,6 +832,8 @@ export class KernelAgenticProvider implements ProviderPort {
       const schedule = this.options.childResultInference?.schedule;
       this.agents?.check();
       const invalidControl = toolCalls.some(call => {
+        if (channel && call.toolName === "spawn_agent")
+          return !offered?.spawn_agent || toolCalls.length !== 1 || !nestedWorkspaceTool.parameters.safeParse(call.args).success;
         if (call.toolName === "wait_agent" && schedule) {
           return !offered?.wait_agent || toolCalls.length !== 1 || Object.keys(call.args).length > 0;
         }
@@ -821,7 +875,7 @@ export class KernelAgenticProvider implements ProviderPort {
       if (schedule && assignments.length) {
         toolCalls = assignments;
         const scheduled = assignments.map(call => ({ ...call, id: toProtocolId("toolcall", call.id) }));
-        const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, Boolean(this.options.tools.bash)));
+        const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, false, Boolean(this.options.tools.bash)));
         const waits = schedule(scheduled, resume, editors);
         scheduled.forEach((assignment, i) => this.scheduled.set(assignment.id, {
           wait: waits[i]!, assignment, resume, editor: editors?.[i],
