@@ -169,6 +169,8 @@ export class KernelAgenticProvider implements ProviderPort {
   private delegated = false;
   private agents?: NativeAgentSession;
   private readonly edits = new WorkerEdits();
+  private wakeLocalWait?: () => void;
+  private readonly pendingUpdates: Array<{ count: number; applied: (count: number) => Promise<void> }> = [];
   private readonly localWaits: AgenticLoopToolCall[] = [];
   private readonly localAssignments: unknown[] = [];
   private localFollowups = 0;
@@ -295,6 +297,7 @@ export class KernelAgenticProvider implements ProviderPort {
   enqueueThreadInput(input: AcceptedThreadInput): void {
     this.threadInputBuffer.enqueue(input);
     this.agents?.wake();
+    this.wakeLocalWait?.();
   }
 
   hasQueuedToolCalls(): boolean {
@@ -569,7 +572,7 @@ export class KernelAgenticProvider implements ProviderPort {
     const queued = this.shiftQueuedToolCall();
     if (queued) return queued;
     const stagedInputs = await this.flushThreadInputs();
-    const providerContext = stagedInputs
+    let providerContext = stagedInputs
       ? ((await input.refreshContext?.()) ?? input.context)
       : input.context;
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
@@ -582,7 +585,7 @@ export class KernelAgenticProvider implements ProviderPort {
     let delegationCorrection = "";
     // A recovery request retains the same input messages. Carry their
     // receipts until an answer or tool batch passes admission.
-    const pendingUpdates: Array<{ count: number; applied: (count: number) => Promise<void> }> = [];
+    const pendingUpdates = this.pendingUpdates;
     const acknowledgeUpdates = async () => {
       for (const batch of pendingUpdates.splice(0)) await batch.applied(batch.count);
     };
@@ -702,6 +705,11 @@ export class KernelAgenticProvider implements ProviderPort {
           "The model requested tools during tool-free final recovery.",
         );
       }
+      if (channel && toolCalls.some(call => !offered || !Object.hasOwn(offered, call.toolName))) {
+        await input.discardPreview?.();
+        await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
+        throw new RuntimeKernelError("tool_policy_denied", "Tool unavailable for local child inspection");
+      }
       if (channel && invalidChildFinish(finishReason, toolCalls.length)) {
         this.addUsage(responseUsage);
         await input.discardPreview?.();
@@ -794,7 +802,23 @@ export class KernelAgenticProvider implements ProviderPort {
           responseReasoningSummary = undefined;
         }
         const ready = this.options.childResultInference?.ready?.(!toolCalls.length);
-        if (ready) await this.edits.duringWait(ready, input, this.execution, this.localWaits.length);
+        if (ready) {
+          const steer = new Promise<void>(resolve => { this.wakeLocalWait = resolve; });
+          try {
+            if (this.threadInputBuffer.hasPending()) this.wakeLocalWait?.();
+            await this.edits.duringWait(Promise.race([ready, steer]), input, this.execution, this.localWaits.length);
+          } finally {
+            this.wakeLocalWait = undefined;
+          }
+          if (await this.flushThreadInputs()) {
+            // Keep every wait carrier until a report can actually be collected.
+            await input.discardPreview?.();
+            await input.onIntermediateUsage?.(this.recordUsage(input, responseUsage));
+            await this.checkCost();
+            providerContext = (await input.refreshContext?.()) ?? input.context;
+            continue;
+          }
+        }
         toolCalls = this.localWaits.splice(0, toolCalls.length ? 1 : this.localWaits.length);
       }
       if (this.agents?.pending && !toolCalls.length) {
