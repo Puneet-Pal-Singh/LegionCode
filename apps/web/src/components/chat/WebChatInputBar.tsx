@@ -16,7 +16,7 @@ type WebChatInputBarProps = Omit<
   | "providerQuota"
   | "showContextWindowUsage"
 > & {
-  onContinue?: (text: string) => Promise<boolean>;
+  onContinue?: (text: string, admissionId?: string) => Promise<boolean>;
   setupLaunch?: SetupLaunch;
   requireProvider?: boolean;
   runId?: string;
@@ -94,10 +94,11 @@ export function WebChatInputBar({
         scope,
         hostedAgent: !!selected,
         confirmed: !lead.blocked && (!!selected || routeConfirmed),
-        submit: async text => {
+        submit: async (text, admissionId) => {
           const owner = draft.current;
           if (!owner || lead.blocked || (!selected && !routeConfirmed)) return false;
-          const accepted = await onContinue(text);
+          if (selected ? admissionId !== undefined : !admissionId || admissionId !== providerControls.teamLead?.admissionId) return false;
+          const accepted = await onContinue(text, admissionId);
           if (accepted && draft.current === owner) props.onChange("");
           return accepted;
         },

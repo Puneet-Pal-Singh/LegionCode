@@ -3,6 +3,7 @@ import type { Message } from "@ai-sdk/react";
 import {
   ChatRequestBodySchema as WireBody,
   TurnIdSchema,
+  approvedNativeHandoff,
   dispatchHostedConversationSubmission,
   submitConversationMessage,
   watchPendingSubmission,
@@ -87,6 +88,7 @@ export { buildChatAppendMessage, type ChatUserContent, type ChatAppendMessage } 
 type TurnConfig = {
   provider?: ResolvedProviderConfig;
   harnessSelection?: ChatRequestBody["harnessSelection"];
+  handoff?: ReturnType<typeof approvedNativeHandoff>;
   retry?: ChatRequestBody;
 };
 
@@ -108,7 +110,7 @@ interface UseChatCoreResult {
     attachments: ChatSubmitAttachments | undefined,
     delivery: "queue" | "steer",
   ) => Promise<boolean>;
-  append: (message: ChatAppendMessage, revisionTarget?: string, expectedLead?: HarnessSelectionResponse | null) => Promise<SubmissionOutcome>;
+  append: (message: ChatAppendMessage, revisionTarget?: string, expectedLead?: HarnessSelectionResponse | null, handoff?: { admissionId?: string }) => Promise<SubmissionOutcome>;
   optimisticUserMessage: Message | null;
   isLoading: boolean;
   stop: () => void;
@@ -530,7 +532,7 @@ export function useChatCore(
 
   const buildChatRequestBody = useCallback(
     (
-      { provider: config, harnessSelection }: TurnConfig,
+      { provider: config, harnessSelection, handoff }: TurnConfig,
       clientMessageId: string,
       identity: ConversationScope,
       repositoryFields: Pick<ChatRequestBody, "repositoryOwner" | "repositoryName" | "repositoryBranch" | "repositoryBaseUrl">,
@@ -544,6 +546,7 @@ export function useChatCore(
         productMode,
         harnessId,
         harnessSelection,
+        ...handoff,
         ...(config ? {
           providerId: config.providerId,
           modelId: config.modelId,
@@ -578,7 +581,7 @@ export function useChatCore(
         payload: {
           endpoint: "/app-server/request",
           method: "turn/submit",
-          requestBody: { ...requestBody, harnessSelection: undefined },
+          requestBody: { ...requestBody, harnessSelection: undefined, expectedCredentialId: undefined },
           clientMessageId: message.id,
           userContentHash: hashLogString(text),
           imageAttachments:
@@ -645,6 +648,7 @@ export function useChatCore(
       message: ChatAppendMessage,
       revisionTarget?: string,
       expectedLead?: HarnessSelectionResponse | null,
+      handoff?: { admissionId?: string },
     ): Promise<SubmissionOutcome> => {
       if (!isMutationAllowed()) return { status: "unconfirmed", message: CONVERSATION_RECOVERY_REASON };
       const recordTurn = beginReplyTiming("web");
@@ -704,6 +708,7 @@ export function useChatCore(
       const intentFingerprint = JSON.stringify({
         sessionId,
         content: message.content,
+        handoff: handoff && { admissionId: handoff.admissionId, lead: lead.receipt },
         imageMetadata: message.imageMetadata ?? null,
         revisionTarget: revisionTarget ?? null,
         mode,
@@ -763,6 +768,9 @@ export function useChatCore(
             const wire = submissionBinding.attempt?.wireBody;
             if (wire) {
               const body = WireBody.parse(JSON.parse(wire).params);
+              if (handoff && (body.expectedCredentialId !== handoff.admissionId ||
+                  body.handoffContext !== (handoff.admissionId ? "approved_only" : undefined)))
+                throw new Error("The saved request does not match the reviewed handoff.");
               delete body.messages;
               return { retry: ChatRequestBodySchema.parse(body) };
             }
@@ -770,6 +778,8 @@ export function useChatCore(
                 : JSON.stringify(expectedLead) !== JSON.stringify(lead.receipt)))
               throw new Error("The agent changed while the first message was queued. Review the selection and send again.");
             const harnessSelection = await lead.capture();
+            if (handoff && (harnessSelection?.selection ? handoff.admissionId !== undefined : !handoff.admissionId))
+              throw new Error("The reviewed agent changed. Review the handoff again.");
             if (harnessSelection?.selection) return { harnessSelection };
             const config = await resolveProviderConfigFromApi(bootstrapScopeKey);
             if (!config) {
@@ -779,8 +789,17 @@ export function useChatCore(
                 scopeKey: bootstrapScopeKey,
                 reason: "provider-resolution-unavailable",
               });
+              return null;
             }
-            return config ? { provider: config, harnessSelection } : null;
+            if (!handoff) return { provider: config, harnessSelection };
+            if (!selectedProviderId || !selectedCredentialId || !selectedModelId)
+              throw new Error("Confirm a model and account before sending.");
+            const account = credentials.find(key => key.status === "connected" &&
+              key.providerId === selectedProviderId && key.credentialId === selectedCredentialId);
+            return { provider: config, harnessSelection, handoff: approvedNativeHandoff(handoff.admissionId, {
+              providerId: selectedProviderId, modelId: selectedModelId,
+              credentialId: selectedCredentialId, admissionId: account?.admissionId,
+            }, config) };
           },
           onAttemptAcquired: (attempt) => {
             canDetach.current = mayDetach;
@@ -1024,6 +1043,7 @@ export function useChatCore(
     },
     [
       buildChatRequestBody,
+      credentials,
       delegated,
       lead,
       canFinishSubmission,

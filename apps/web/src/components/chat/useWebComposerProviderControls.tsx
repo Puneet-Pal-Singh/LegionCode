@@ -125,6 +125,7 @@ export function useWebComposerProviderControls({
         providerModels, visibleModelIds, applySessionSelection]),
     teamLead: selectedProviderId && selectedModelId && selectedCredentialId ? {
       source: selectedProviderId, modelId: selectedModelId, accountId: selectedCredentialId,
+      admissionId: credentials.find(key => key.providerId === selectedProviderId && key.credentialId === selectedCredentialId)?.admissionId,
     } : undefined,
     loadingCloudProviders: status === "loading",
     hasProviderConnection: credentials.length > 0,

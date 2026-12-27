@@ -22,7 +22,6 @@ import type { ProviderId } from "../../types/provider";
 import type { ChatDebugEvent } from "../../types/chat-debug.js";
 import type { ConversationScope } from "@legioncode/sdk";
 import type { ConversationScopeHttpError } from "@legioncode/sdk";
-import type { SubmissionOutcome } from "@legioncode/sdk";
 import type { PlatformHttpTransportOptions } from "@legioncode/sdk";
 import type { HydrationStatus } from "../../services/ChatHydrationService";
 import { getProviderRecoveryAdvice } from "../../lib/provider-recovery";
@@ -95,10 +94,7 @@ interface ChatInterfaceProps {
       >,
       expectedScope: ConversationScope,
     ) => boolean;
-    append: (
-      message: { role: "user"; content: string },
-      delivery?: ComposerDelivery,
-    ) => Promise<SubmissionOutcome>;
+    append: import("../../hooks/useChat").UseChatResult["append"];
     reviseTurn?: (turnId: string, content: string) => Promise<boolean>;
     stop: () => void;
     isLoading: boolean;
@@ -579,9 +575,9 @@ export function ChatInterface({
       }}
       input={input}
       onInputChange={handleInputChangeWrapper}
-      onContinue={workspaceControlsDisabledReason ? undefined : async text => {
+      onContinue={workspaceControlsDisabledReason ? undefined : async (text, admissionId) => {
         if (!isMutationAllowed() || selectedReviewComments.length || isLoading || activeRunLoading) return false;
-        const outcome = await append({ role: "user", content: text });
+        const outcome = await append({ role: "user", content: text }, undefined, undefined, { admissionId });
         return outcome.status === "accepted" || (outcome.status === "cancelled" && outcome.admission === "accepted");
       }}
       onSubmit={(attachments, delivery) =>
