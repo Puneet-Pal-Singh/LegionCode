@@ -3,7 +3,7 @@ import { quoteAgentReply, type AppServerClient, type HandoffMessage } from "@leg
 import { ModelIdSchema, type HarnessStatusRequest } from "@repo/platform-protocol";
 import type { ComposerHandoff } from "./composerHandoff.js";
 import { HandoffPreview, useHandoffPreview } from "./HandoffPreview.js";
-import { captureTarget, routeKey, type TeamModel } from "./team/assignments.js";
+import { captureTarget, requiresFreeReview, routeKey, type TeamModel } from "./team/assignments.js";
 import { containsCredential } from "./team/reviewSource.js";
 import { useTeamCatalog } from "./team/useTeamCatalog.js";
 
@@ -35,7 +35,8 @@ export function ParallelCloudReview({ client, scope, project, source, initialPro
   const sensitive = containsCredential(request, prepared.context) ||
     prepared.carried.some(message => containsCredential(message.text, ""));
   const selected = catalog.options.filter(model => keys.includes(routeKey(model)));
-  const valid = selected.length >= 2 && selected.length <= 4 && Boolean(request.trim()) &&
+  const priceBlocked = requiresFreeReview(request) && selected.some(model => !model.publicFree);
+  const valid = !priceBlocked && selected.length >= 2 && selected.length <= 4 && Boolean(request.trim()) &&
     !prepared.overLimit && !sensitive && Boolean(client.generateHarnessText);
   const [confirming, setConfirming] = useState(false);
   const [results, setResults] = useState<Record<string, Result>>();
@@ -70,7 +71,7 @@ export function ParallelCloudReview({ client, scope, project, source, initialPro
       void (async () => {
         try {
           const { output } = await generate({ ...scope, instanceId, connectionId, modelId: ModelIdSchema.parse(modelId),
-            prompt: prepared.text }, controller.signal);
+            publicFree: model.publicFree, prompt: prepared.text }, controller.signal);
           settle(key, { state: "ready", output });
         } catch {
           settle(key, { state: "failed" });
@@ -154,6 +155,7 @@ export function ParallelCloudReview({ client, scope, project, source, initialPro
     <HandoffPreview dialog {...preview} />
     {prepared.overLimit && <p role="alert">Shorten the request to fit the review instructions.</p>}
     {sensitive && <p role="alert">Remove possible credentials from the request or exclude the affected history.</p>}
+    {priceBlocked && <p role="alert">Select only public free models for this review.</p>}
     <button type="button" className="lc-dialog-primary px-3 py-1.5" disabled={!valid} onClick={() => setConfirming(true)}>
       Review what will be shared
     </button>

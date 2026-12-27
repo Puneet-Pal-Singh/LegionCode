@@ -141,9 +141,12 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const differentBuilder = lead === "chat" && suggestion.builder && chatLead && !matchesBuilder(suggestion.builder, chatLead);
   const selection = JSON.stringify([text, chatLead, reviewers.map(routeKey), proposal ? routeKey(proposal) : lead]);
   const needsChoice = confirmedSelection !== selection && (suggestion.overflow || unresolved.length > 0 || !!differentBuilder);
-  const valid = !changing && !sensitive && !suggestion.freeReview && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
+  const freeRoutes = reviewers.length > 0 && reviewers.every(model => model.publicFree) &&
+    (!proposal || proposal.publicFree) && (!synthesis || synthesis.publicFree);
+  const priceBlocked = suggestion.freeReview && !freeRoutes;
+  const valid = !changing && !sensitive && !priceBlocked && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
     (lead !== "chat" || (canSendChat && builderReady && approved));
-  const filtered = options.filter(option =>
+  const filtered = options.filter(option => (reviewers.includes(option) || !suggestion.freeReview || option.publicFree) &&
     [option.account, option.label, option.modelId].some(label => label.toLowerCase().includes(search.trim().toLowerCase())));
 
   function choose(next: Lead) {
@@ -201,8 +204,9 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     {suggestion.reviewFirst && lead === "review" && <p className="text-amber-300">
       Reviews run first. When they finish, choose Build from reviews to confirm a builder in this chat.
     </p>}
-    {suggestion.freeReview && <p role="alert" className="text-amber-300">
-      These connections don’t verify zero-cost reviews. No task will start while the request requires a free model.
+    {priceBlocked && <p role="alert" className="text-amber-300">
+      {options.some(model => model.publicFree) ? "Choose only public free models for reviews, proposals and the final answer."
+        : "No verified free model is available. Check your OpenCode Zen connection and refresh."}
     </p>}
     <details className="group/assignments min-w-0" open={needsChoice || !reviewers.length || (lead === "chat" && !chatLead)}>
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-blue-300">
@@ -303,7 +307,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     {lead === "chat" ? <>
       {!canSendChat || !chatLead || !builderReady || changing ? <p className="text-amber-300">Choose a verified model and account before sending.</p> : <>
         <label className="flex items-start gap-2"><input type="checkbox" checked={approved} onChange={event => setPermission(event.target.checked ? share : undefined)} />
-          <span>Run {chatLead.modelId} once and share the completed reply or saved patch and selected history with these cloud reviewers{synthesis ? " and the final answer model" : ""}.</span></label>
+          <span>Run {chatLead.modelId} once{suggestion.freeReview ? " at its usual cost" : ""} and share the completed reply or saved patch and selected history with these cloud reviewers{synthesis ? " and the final answer model" : ""}.</span></label>
         <p className="text-zinc-400">Once the team appears in chat, reviews can continue in the cloud while you’re away.</p>
       </>}
     </> : <p className="text-zinc-400">{proposal ? "The lead drafts a proposal. Reviewers receive that same proposal." :
@@ -311,7 +315,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     {sensitive && <p role="alert">Remove possible credentials from the request or shared history before sending.</p>}
     {tooLong && <p role="alert">Shorten the request or reduce shared history.</p>}
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <span className="text-zinc-400">{lead === "chat" ? "One chat turn + " : ""}{reviewers.length + (proposal ? 1 : 0) + (synthesis ? 1 : 0)} cloud calls · connected accounts may be billed</span>
+      <span className="text-zinc-400">{lead === "chat" ? "One chat turn + " : ""}{reviewers.length + (proposal ? 1 : 0) + (synthesis ? 1 : 0)} cloud calls · {freeRoutes ? "public free models only for cloud calls" : "connected accounts may be billed"}</span>
       <button type="button" className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-3 py-2 font-medium text-white hover:bg-blue-500 disabled:opacity-40"
         disabled={!valid || sending} onClick={() => void launch()}>
         {lead === "chat" ? "Send and review" : proposal ? "Run team" : "Start reviews"}<ArrowRight size={14} />

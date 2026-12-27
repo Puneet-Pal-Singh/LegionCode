@@ -28,7 +28,7 @@ export function TeamFollowUp({ team, target, context, replyTo, blocked }: Props)
   const recipient = catalog.options.find(option => routeKey(option) === choice);
   const remaining = 31_000 - context.length - prompt.length;
   const problem = runs.length >= MAX_HARNESS_TEAM_RUNS ? "Team history is full. Start a new conversation." :
-    requiresFreeReview(prompt) ? "This connection can’t verify a zero-cost review." :
+    (target.publicFree || requiresFreeReview(prompt)) && !recipient?.publicFree ? "Select a public free model for this follow-up." :
     context.length > 24_000 ? "This quoted result exceeds the 24,000 character context limit." :
     remaining < 0 ? "Shorten your question by " + -remaining + " characters." :
     containsCredential(prompt, context) ? "Remove possible credentials before sending." : "";

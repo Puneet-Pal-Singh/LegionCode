@@ -102,9 +102,11 @@ export async function executeTeamPhase(
       if (!selected?.run.children.some(item => item.id === child.id && item.state === "running"))
         return { state: "stopped" };
       const catalog = await service.models(placement, params);
-      if (catalog.availability !== "available" || !catalog.models.some(model => model.id === modelId))
+      const { publicFree } = child.target;
+      if (catalog.availability !== "available" ||
+          !catalog.models.some(model => model.id === modelId && model.publicFree === publicFree))
         return { state: "failed", error: "Model unavailable on this account." };
-      const input = HarnessGenerateRequestSchema.parse({ ...params, modelId, prompt });
+      const input = HarnessGenerateRequestSchema.parse({ ...params, modelId, prompt, publicFree });
       if (!await reauthorize("generate")) return { state: "interrupted" };
       const current = await store.owned(owner);
       if (!current?.run.children.some(item => item.id === child.id && item.state === "running"))

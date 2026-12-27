@@ -45,7 +45,7 @@ export async function acquireDraftKey(
   );
   const { route, ...owner } = binding;
   const acquired = await credentials.acquireConnection({ ...owner, providerId: route.provider });
-  if (!acquired || acquired.secret.type !== "api_key" || acquired.record.credentialKind !== "api_key" ||
+  if (!acquired || acquired.record.providerId !== route.provider || acquired.secret.type !== "api_key" || acquired.record.credentialKind !== "api_key" ||
       ((route.provider === "opencode-go" || route.provider === "google") && acquired.record.workspaceId !== scope.workspaceId) ||
       (acquired.record.connectionConfig &&
         (route.provider !== "opencode-go" || acquired.record.connectionConfig.providerId !== route.provider)))
@@ -55,12 +55,13 @@ export async function acquireDraftKey(
 
 export async function requestSecureDraft(
   env: Env, signal: AbortSignal, params: DraftRequest,
-  { binding, apiKey }: { binding: Awaited<ReturnType<typeof readDraftBinding>>; apiKey: string },
+  { binding, apiKey }: { binding: Awaited<ReturnType<typeof readDraftBinding>>; apiKey?: string },
 ): Promise<AgentDraftResult> {
   const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
   if (!secret) throw unavailable();
   try {
-    const task = "prompt" in params ? { prompt: params.prompt, modelId: params.modelId } : undefined;
+    const task = "prompt" in params
+      ? { prompt: params.prompt, modelId: params.modelId, publicFree: params.publicFree } : undefined;
     const payload = AgentDraftRequestSchema.parse({ route: binding.route, apiKey, task });
     signal.throwIfAborted();
     const response = await env.SECURE_API.fetch("http://internal" + AGENT_DRAFT_PATH, {
@@ -72,7 +73,10 @@ export async function requestSecureDraft(
     });
     if (!response.ok) throw unavailable();
     const result = AgentDraftResultSchema.parse(await response.json());
-    if (("output" in result) !== Boolean(task) || JSON.stringify(result).includes(apiKey)) throw unavailable();
+    if (result.route.harness !== binding.route.harness || result.route.provider !== binding.route.provider ||
+        ("modelId" in result ? result.modelId : undefined) !== task?.modelId || (apiKey && JSON.stringify(result).includes(apiKey))) throw unavailable();
+    if ("models" in result && result.models.some(model =>
+      Boolean(model.publicFree) !== (binding.route.provider === "opencode-zen"))) throw unavailable();
     return result;
   } catch {
     // Never relay provider errors, credential values, or the original prompt.

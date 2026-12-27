@@ -30,10 +30,13 @@ export async function handleAgentDraft(request: Request, env: Env): Promise<Resp
       runId, toolName: "agent.draft", command: "node",
       args: ["/opt/legioncode/agents/run.mjs"], timeoutMs: 130_000, borrowedLease: true,
     }, ["node"]);
-    if (execution.exitCode !== 0 || execution.stdout.length > 384_000 || execution.stdout.includes(input.apiKey))
+    if (execution.exitCode !== 0 || execution.stdout.length > 384_000 ||
+        (input.apiKey && execution.stdout.includes(input.apiKey)))
       return unavailable();
     const result = AgentDraftResultSchema.safeParse(JSON.parse(execution.stdout));
-    if (!result.success || ("output" in result.data) !== Boolean(input.task)) return unavailable();
+    if (!result.success || result.data.route.harness !== input.route.harness ||
+        result.data.route.provider !== input.route.provider ||
+        ("modelId" in result.data ? result.data.modelId : undefined) !== input.task?.modelId) return unavailable();
     return Response.json(result.data, { headers: { "Cache-Control": "no-store" } });
   } catch {
     // Sandbox errors may include command output. Never forward them or retry a prompt.
