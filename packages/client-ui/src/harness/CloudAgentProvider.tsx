@@ -119,8 +119,9 @@ export function CloudAgentSession({ client, workspaceId, source, initialHistory,
     try {
       const scope = { workspaceId, environmentId, instanceId, connectionId };
       const result = await loadHarnessModels(client, scope);
-      if (!result.models.length || result.availability !== "available") throw new Error("No models available");
-      setTarget({ kind: harness, agent: harnessLabels[harness], label: harnessLabels[harness] + " · " + accountLabel, scope, models: result.models });
+      if (!result.accountRevision || !result.models.length || result.availability !== "available") throw new Error("No models available");
+      setTarget({ kind: harness, agent: harnessLabels[harness], label: harnessLabels[harness] + " · " + accountLabel,
+        scope, accountRevision: result.accountRevision, models: result.models });
     } catch {
       setError("Could not load models for this account. Check the connection or try another agent.");
     } finally {

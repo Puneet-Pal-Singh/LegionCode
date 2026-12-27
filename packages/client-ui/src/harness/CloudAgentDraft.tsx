@@ -12,6 +12,7 @@ import { requiresFreeReview } from "./team/assignments.js";
 export interface DraftTarget {
   kind: HarnessKind;
   scope: HarnessModelsRequest;
+  accountRevision: string;
   label: string;
   agent?: string;
   models: HarnessModelsResponse["models"];
@@ -83,7 +84,7 @@ export function CloudAgentDraft({ dialog = false, target, generate, repositoryCl
     onBusy?.(true);
     setDraft({ state: "pending" });
     try {
-      const result = await generate({ ...target.scope, modelId: model.id, publicFree: model.publicFree,
+      const result = await generate({ ...target.scope, accountRevision: target.accountRevision, modelId: model.id, publicFree: model.publicFree,
         prompt: preview.prepared.text }, controller.signal);
       if (controller.signal.aborted) return;
       const id = crypto.randomUUID();

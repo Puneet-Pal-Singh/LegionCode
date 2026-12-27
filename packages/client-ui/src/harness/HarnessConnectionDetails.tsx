@@ -122,6 +122,7 @@ type ModelCheck =
       message: string;
       observedAt: string;
       models: HarnessModelsResponse["models"];
+      accountRevision?: string;
     };
 
 function HarnessModelCheck({
@@ -167,6 +168,7 @@ function HarnessModelCheck({
             : `${count} ${count === 1 ? "model" : "models"} reported.`,
         observedAt: result.observedAt,
         models: result.availability === "available" ? result.models : [],
+        accountRevision: result.accountRevision,
       });
     } catch {
       if (pending.current === token) setCheck({ state: "error" });
@@ -198,10 +200,12 @@ function HarnessModelCheck({
               {new Date(check.observedAt).toLocaleString()}
             </time>.
           </p>
-          {onDraft && check.models.length > 0 && <CloudDraftModel kind={kind} models={check.models} />}
-          {onDraft && check.models.length > 0 && (
+          {onDraft && check.models.length > 0 && !check.accountRevision && <p role="alert">Account unavailable. Refresh models before starting a draft.</p>}
+          {onDraft && check.models.length > 0 && check.accountRevision && <CloudDraftModel kind={kind} models={check.models} />}
+          {onDraft && check.models.length > 0 && check.accountRevision && (
             <button type="button" className={harnessControlClass + " justify-self-start"} disabled={disabled}
-              onClick={() => onDraft({ kind, label, models: check.models, scope: { workspaceId, environmentId, instanceId, connectionId } })}>
+              onClick={() => check.accountRevision && onDraft({ kind, label, models: check.models,
+                accountRevision: check.accountRevision, scope: { workspaceId, environmentId, instanceId, connectionId } })}>
               Start cloud draft
             </button>
           )}
