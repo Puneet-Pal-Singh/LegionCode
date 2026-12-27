@@ -91,6 +91,7 @@ export function buildDiffFingerprint(diff: DiffContent): string {
     diff.newPath || diff.oldPath,
     diff.isNewFile ? "new" : "existing",
     diff.isDeleted ? "deleted" : "present",
+    ...(diff.typeChange ? [JSON.stringify(diff.typeChange)] : []),
     lineFingerprint,
   ].join("::");
 }

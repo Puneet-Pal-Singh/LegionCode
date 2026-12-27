@@ -20,6 +20,7 @@ import { countUnmodifiedLinesBeforeHunk } from "./diffHunkGaps.js";
 import { CollapsedLinesBanner } from "./CollapsedLinesBanner.js";
 import { useCollapsedDiffRows } from "./useCollapsedDiffRows.js";
 import { DiffFileSummary } from "./DiffFileSummary.js";
+import { FileTypeChange } from "./FileTypeChange.js";
 import { SplitHunkView } from "./SplitHunkView.js";
 import { StackedHunkView } from "./StackedHunkView.js";
 
@@ -281,6 +282,7 @@ export function DiffViewer({
         ) : null}
 
         <div className="flex-1 overflow-x-auto overflow-y-auto">
+          <FileTypeChange diff={diff} />
           {diff.hunks.length === 0 ? (
             <div className="p-4 text-sm text-zinc-500">
               {diff.isBinary
