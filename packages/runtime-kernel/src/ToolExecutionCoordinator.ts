@@ -9,7 +9,7 @@ import type {
   Turn,
 } from "@repo/platform-protocol";
 import type { WorkspaceManifest } from "@repo/workspace-core";
-import { ApprovalCoordinator } from "./ApprovalCoordinator.js";
+import { ApprovalCoordinator, WorkerApprovalWithdrawn } from "./ApprovalCoordinator.js";
 import { RuntimeKernelError, toProtocolError } from "./errors.js";
 import { isPlanInspectionTool } from "./ports.js";
 import type { RuntimeFolderReadScope, ToolAuthorizationPort, WorkerProtocolPort } from "./ports.js";
@@ -196,6 +196,11 @@ export class ToolExecutionCoordinator {
         signal,
       );
     } catch (error) {
+      if (error instanceof WorkerApprovalWithdrawn) {
+        const failure = toPublicProtocolError({ code: "command_cancelled", retryable: false });
+        await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
+        return failedToolResult(toolCall.toolCallId, failure);
+      }
       if (
         error instanceof RuntimeKernelError &&
         error.code === "turn_cancelled"
@@ -313,7 +318,7 @@ export class ToolExecutionCoordinator {
   ): Promise<WorkerToolApproval> {
     const requestMetadata = Object.freeze({ ...request.metadata });
     const resolution = await this.approvals.requestAndWait(
-      run, runAttemptId, turn, itemId, request, signal,
+      run, runAttemptId, turn, itemId, request, signal, false, this.childSignals.get(toolCallId),
     );
     return Object.freeze({
       ...resolution, runId: run.id, turnId: turn.id, runAttemptId, toolCallId, requestMetadata,
