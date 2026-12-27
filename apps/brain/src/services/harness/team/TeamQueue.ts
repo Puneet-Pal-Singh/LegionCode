@@ -6,8 +6,8 @@ import { hasUserCloudAccess } from "../../AuthService";
 import { withTranscriptRepository } from "../../sessions/TranscriptPersistenceFactory";
 import { createPostgresHostedHarnessControlPlane } from "../PostgresHostedHarnessControlPlane";
 import { executeTeamPhase } from "./TeamExecution";
-import { readTeamReviewSource } from "./TeamReviewSource";
-import { active, type Entry, openTeamStore, stopTeam, unavailable } from "./TeamStore";
+import { canRunDelegation, readTeamReviewSource } from "./TeamReviewSource";
+import { active, delegationSchema, type Entry, openTeamStore, stopTeam, unavailable } from "./TeamStore";
 
 export const addressSchema = z.object({
   userId: z.string().min(1),
@@ -94,6 +94,17 @@ export async function advanceTeam(env: Env, address: Address, jobId: string): Pr
     return 0;
   }
   const { plane, context } = authorization;
+  const parent = entry.delegation ?? (entry.run.sourceTurnId && entry.sourceAttempt
+    ? delegationSchema.parse({ turnId: entry.run.sourceTurnId, ...entry.sourceAttempt }) : undefined);
+  const cancelled = async () => (parent && await store.parentStopped(parent)) ||
+    (entry.delegation && !await canRunDelegation(env, address.userId, address.scope, entry.delegation));
+  if (await cancelled()) {
+    await store.update(items => {
+      const current = items.find(item => item.job?.id === jobId);
+      if (current) stopTeam(items, { type: "stop", runId: current.run.id });
+    });
+    return 0;
+  }
   if (entry.run.sourceStatus === "waiting") {
     const source = await reviewSource(env, address, entry);
     if (source.status === "waiting") return 5000;
@@ -128,6 +139,10 @@ export async function advanceTeam(env: Env, address: Address, jobId: string): Pr
         return false;
       };
       if (!await checkAccess()) return false;
+      if (await cancelled()) {
+        await reject(current => stopTeam([current], { type: "stop", runId: current.run.id }));
+        return false;
+      }
       if (operation !== "generate" || !claimed.run.sourceTurnId) return true;
       verifying ??= reviewSource(env, address, claimed).finally(() => { verifying = undefined; });
       const source = await verifying;

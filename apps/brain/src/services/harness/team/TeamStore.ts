@@ -5,6 +5,7 @@ import {
   RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema, type HarnessTeamChild, type HarnessTeamCommand, type HarnessTeamScope,
 } from "@repo/platform-protocol";
 import { z } from "zod";
+import { sha256Hex } from "../../edit-artifacts/EditArtifactStorageBackend";
 
 const concurrency = 2;
 // Private parent identity for tool-requested work. Unlike sourceAttempt this
@@ -264,6 +265,17 @@ export async function openTeamStore(bucket: R2Bucket, userId: string, scope: Har
     renewAt = (entry?.lease?.expires ?? 0) - leaseLifetime / 2;
     return entry;
   }
-  return { update, claim, owned, observe, reserve };
+  // The parent can stop while admission is crossing the queue. Persist that
+  // receipt independently of the children visible at interrupt time.
+  async function stopKey({ threadId, turnId, runAttemptId }: Delegation) {
+    return "harness-team-stop/v1/" + await sha256Hex(JSON.stringify([...identity, threadId, turnId, runAttemptId]));
+  }
+  async function recordStop(parent: Delegation) {
+    await bucket.put(await stopKey(parent), "stopped");
+  }
+  async function parentStopped(parent: Delegation) {
+    return Boolean(await bucket.head(await stopKey(parent)));
+  }
+  return { update, claim, owned, observe, reserve, recordStop, parentStopped };
 }
 export type TeamStore = Awaited<ReturnType<typeof openTeamStore>>;

@@ -9,6 +9,27 @@ import { withTranscriptRepository } from "../../sessions/TranscriptPersistenceFa
 import { withTurnAdmissionRepository } from "../../turn-admissions/TurnAdmissionPersistenceFactory";
 import { withWorkspaceRepository } from "../../workspaces/WorkspacePersistenceFactory";
 import { readCompletedEvidence } from "./TeamReviewEvidence";
+import type { Delegation } from "./TeamStore";
+
+// A text delegation can outlive its parent. Check identity and lifecycle
+// only. It has no grant to retrieve the parent's messages or artifacts.
+export async function canRunDelegation(
+  env: Env, userId: string, { workspaceId, sessionId }: HarnessTeamScope,
+  { threadId, turnId, runAttemptId }: Delegation,
+) {
+  const runId = runIdFromTurnId(turnId);
+  const current = await withTurnAdmissionRepository(env, repository =>
+    repository.getBySessionAndRunId(sessionId, runId));
+  if (!current || current.turnId !== turnId || current.threadId !== threadId ||
+      current.runAttemptId !== runAttemptId || current.userId !== userId ||
+      current.sessionId !== sessionId || current.workspaceId !== workspaceId ||
+      current.runId !== runId || current.state !== "admitted" ||
+      (current.executionState !== "running" && current.executionState !== "settled")) return false;
+  const run = await withRunRepository(env, repository => repository.getRun(runId, userId));
+  return !!run && run.id === runId && run.userId === userId && run.sessionId === sessionId &&
+    run.workspaceId === workspaceId && (run.status === "completed" ||
+      (current.executionState === "running" && (run.status === "running" || run.status === "paused")));
+}
 
 type ReviewSource = { status: "waiting" } | { status: "stopped" } | { status: "ready"; context: string } |
   { status: "unavailable"; error: string };
