@@ -1,3 +1,6 @@
+import { ReviewedGitRequestSchema } from "@repo/shared-types";
+import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
+import { reviewedCommit } from "./ReviewedCommit";
 import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { selectNativeSandboxBinding, resolveNativeSandbox } from "./OriginalSandboxResolver";
 import { CloudflareArtifactStoreAdapter } from "../adapters/CloudflareArtifactStoreAdapter";
@@ -1001,6 +1004,27 @@ export class AgentRuntime extends DurableObject<Env> {
     if (!fresh || JSON.stringify(fresh) !== JSON.stringify(row) || fresh.cleanupInProgress || this.hasActiveNativeBootstrap(lease) || deployment.expiresAt <= Date.now() ||
       fresh.expiresAt <= Date.now() || fresh.lease.expiresAt <= Date.now()) throw new Error("NATIVE_RUNTIME_ORIGINAL_UNAVAILABLE");
     return { evidence, gitIdentity, deploymentExpiresAt: deployment.expiresAt };
+  }
+
+  async reviewGit(value: unknown, authorization: string | null) {
+    const request = ReviewedGitRequestSchema.parse(value);
+    const { sessionId, scope } = request;
+    const verify = async (tx: DurableObjectTransaction) => {
+      const row = await tx.get<PhysicalExecutionSessionRecord>(this.getExecutionSessionKey(sessionId));
+      if (!row || isQualificationRecord(row) || isRetiredExecutionSession(row) || row.cleanupInProgress ||
+          hasExecutionDomain(row) || row.lease.executionDomainDigest !== undefined ||
+          !row.token || authorization !== "Bearer " + row.token || row.lease.owner !== sessionId ||
+          row.lease.leaseId !== request.leaseId || row.lease.generation !== request.generation ||
+          row.lease.sandboxId !== request.sandboxId || row.runId !== scope.runId ||
+          (Object.keys(scope) as (keyof typeof scope)[]).some(key =>
+            row.workspaceScope[key] !== scope[key] || row.lease.workspaceScope[key] !== scope[key]) ||
+          Math.min(row.expiresAt, row.lease.expiresAt) <= Date.now())
+        throw new Error("Original execution session unavailable");
+      return Math.min(row.expiresAt, row.lease.expiresAt);
+    };
+    const executor = new SandboxGitCommandExecutor(this.env.Sandbox.getByName(request.sandboxId),
+      { runId: scope.runId, callId: request.toolCallId, borrowedLease: true }, "git.commit");
+    return reviewedCommit(this.ctx.storage, executor, request, verify);
   }
 
   async executeTask(

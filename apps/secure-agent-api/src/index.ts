@@ -165,6 +165,17 @@ export default {
 
       if (url.pathname === "/api/debug/runtime" && request.method === "GET") {
         response = Response.json(buildSecureRuntimeDebugPayload(env));
+      } else if (url.pathname === "/api/v1/session/reviewed-git" && request.method === "POST") {
+        const denied = enforceInternalServiceBinding(request, env)
+          ?? await enforceLaunchSafetyForRoute(request, env, "session_create");
+        if (denied) response = denied;
+        else {
+          try {
+            response = Response.json(await stub.reviewGit(await request.json(), request.headers.get("Authorization")));
+          } catch {
+            response = Response.json({ error: "Reviewed commit unavailable or unconfirmed" }, { status: 409 });
+          }
+        }
       } else if (url.pathname === CLOUD_FILESYSTEM_PATH && request.method === "POST") {
         response = enforceInternalServiceBinding(request, env)
           ?? await enforceLaunchSafetyForRoute(request, env, "session_create")
