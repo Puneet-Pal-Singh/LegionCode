@@ -13,14 +13,17 @@ const registry = { codex, claude, opencode, antigravity };
 const route = z.discriminatedUnion("harness", [
   z.object({ harness: z.literal("codex"), provider: z.literal("openai") }),
   z.object({ harness: z.literal("claude"), provider: z.literal("anthropic") }),
-  z.object({ harness: z.literal("opencode"), provider: z.enum(["openai", "opencode-go"]) }),
+  z.object({ harness: z.literal("opencode"), provider: z.enum(["openai", "opencode-go", "opencode-zen"]) }),
   z.object({ harness: z.literal("antigravity"), provider: z.literal("google") }),
 ]);
 const request = z.object({
-  apiKey: z.string().min(1).max(65536).regex(/^[^\s"{}[\]\\\p{Cc}]+$/u),
+  apiKey: z.string().min(1).max(65536).regex(/^[^\s"{}[\]\\\p{Cc}]+$/u).optional(),
   route,
-  task: z.object({ modelId: model.shape.id, prompt: z.string().trim().min(1).max(32_000) }).optional(),
-}).strict();
+  task: z.object({ modelId: model.shape.id, prompt: z.string().trim().min(1).max(32_000),
+    publicFree: z.literal(true).optional() }).strict().optional(),
+}).strict().refine(({ route, task, apiKey }) => route.provider === "opencode-zen"
+  ? apiKey === undefined && (!task || task.publicFree === true)
+  : !!apiKey && !task?.publicFree);
 
 async function run() {
   // The private sandbox supplies one memory-backed file. Do not expose the
@@ -38,8 +41,8 @@ async function run() {
       signal: AbortSignal.timeout(120_000), cwd, executable: "/tmp/legion-agent",
       env: { HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
     });
-    const payload = JSON.stringify(result);
-    if (payload.includes(input.apiKey) || Buffer.byteLength(payload) > 384_000)
+    const payload = JSON.stringify({ ...result, route: input.route, modelId: input.task?.modelId });
+    if ((input.apiKey && payload.includes(input.apiKey)) || Buffer.byteLength(payload) > 384_000)
       throw new Error("Unsafe result");
     return payload;
   } finally {
