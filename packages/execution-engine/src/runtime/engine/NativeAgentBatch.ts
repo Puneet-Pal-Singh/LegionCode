@@ -1,7 +1,7 @@
 import { inspectIndependently, inspectionPrompt, type CloudChildControls } from "./CloudChildLoop.js";
 import { sanitizeChildText } from "./CloudChildWindow.js";
 import {
-  DelegationIdSchema,
+  DelegationIdSchema, ToolCallIdSchema,
   observedDelegationIdentityInput,
   projectVisibleTranscriptText,
   type ObservedDelegation,
@@ -149,8 +149,27 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
       context: { ...batch.route.context,
         idempotencyKey: `runtime-kernel-native:child:${receipt}` },
     };
-    const response = batch.cloud
-      ? await inspectIndependently(batch.cloud, child, task, request, signal, observe, generate)
+    const cloud = batch.cloud;
+    const response = cloud
+      ? await inspectIndependently(cloud, child, task, request, signal, observe, generate, async (assignment, id) => {
+          cloud.countStep();
+          return runChild({
+            ...batch, cloud: undefined, tasks: [assignment], callId: ToolCallIdSchema.parse(id),
+            observe: event => observe({ ...event, reportedAgentPath:
+              "/root/" + child.delegationId.toLowerCase() + "/" + assignment.name.toLowerCase().replace(/-/gu, "_") }),
+            gateway: { generateText: nested => cloud.budget.generate(nested, async bounded => {
+              await cloud.reserve.acquire(assignment, 1, bounded);
+              try {
+                signal.throwIfAborted();
+                return await batch.gateway.generateText({
+                  ...bounded, onTransport: transport => cloud.reserve.track(assignment, transport),
+                });
+              } finally {
+                cloud.reserve.release(assignment);
+              }
+            }, true, response => batch.account(response.usage)) },
+          }, assignment, 0, signal);
+        })
       : await generate(request);
     await assertNativeRunNotCancelled(batch.isRunCancelled);
     assertSignalNotAborted(signal);

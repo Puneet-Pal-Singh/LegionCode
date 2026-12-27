@@ -4,7 +4,7 @@ import { childReservations } from "./CloudChildLoop.js";
 import { WorkerBudget } from "./WorkerBudget.js";
 import { NativeAgentSession } from "./NativeAgentSession.js";
 import { isAgentTool } from "@repo/runtime-kernel/ports";
-import { agentControls, nativeAgentTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
+import { agentControls, nativeAgentTool, nestedReviewTool, parseAgentTasks, readAgentTasks, validLocalAssignments } from "../tools/NativeAgentTool.js";
 import { estimateAgentBatch, runNativeAgentBatch } from "./NativeAgentBatch.js";
 import { nativeQuestionTool, parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import type { CoreMessage, CoreTool } from "ai";
@@ -339,8 +339,14 @@ export class KernelAgenticProvider implements ProviderPort {
   get requestTools(): Readonly<Record<string, CoreTool>> {
     if (this.options.maxToolCalls === 0) return {};
     if (this.options.attachedSourcesOnly) {
-      return this.options.childChannel?.editor && this.execution.canRequestModel(this.spent + 1)
-        ? { ...this.options.tools, ...workerTools(this.options.childChannel.editor) } : this.options.tools;
+      const child = this.options.childChannel;
+      if (!child || !this.execution.canRequestModel(this.spent + 1)) return this.options.tools;
+      return {
+        ...this.options.tools,
+        ...(child.editor ? workerTools(child.editor) : {}),
+        ...(child.budget.canDelegate && this.execution.canRequestModel(this.spent + 2) &&
+          this.execution.hasToolCapacity(1) ? { spawn_agents: nestedReviewTool } : {}),
+      };
     }
     const tools: Record<string, CoreTool> = {
       ...this.options.tools,
@@ -455,8 +461,10 @@ export class KernelAgenticProvider implements ProviderPort {
         typeof call.input.message === "string" ? call.input.message : undefined, observe);
     }
     const workspace = this.options.cloudChildren;
-    if (!this.options.maxToolCalls || this.options.attachedSourcesOnly || this.options.childResultInference ||
-        (!workspace && (this.delegated || call.toolName !== "spawn_agents"))) {
+    const nested = this.options.childChannel?.budget;
+    if (!this.options.maxToolCalls || this.options.childResultInference ||
+        (this.options.attachedSourcesOnly && (!nested || !nestedReviewTool.parameters.safeParse(call.input).success)) ||
+        (!workspace && ((!nested && this.delegated) || call.toolName !== "spawn_agents"))) {
       throw new RuntimeKernelError("tool_policy_denied", "Native delegation is unavailable.");
     }
     let target: string | undefined;
@@ -558,7 +566,10 @@ export class KernelAgenticProvider implements ProviderPort {
         if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
       } else {
         this.childSteps += tasks.length;
-        output = { reports: await runNativeAgentBatch(batch) };
+        output = { reports: await runNativeAgentBatch(nested ? {
+          ...batch, gateway: { generateText: request => nested.generate(request,
+            bounded => llmGateway.generateText(bounded), true, response => batch.account(response.usage)) },
+        } : batch) };
       }
       if (!output.error && !output.cancelled) this.delegated = true;
       this.recordToolCompleted(call, {

@@ -46,6 +46,11 @@ export const nativeAgentTool = {
   parameters: z.object({ tasks: z.array(assignment).min(1).max(3) }).strict(),
 };
 
+export const nestedReviewTool = {
+  description: "Only when explicitly authorized, request one independent review of non-sensitive evidence. Call alone. The reviewer cannot inspect files, call tools or delegate.",
+  parameters: z.object({ tasks: z.array(assignment).length(1) }).strict(),
+};
+
 function distinct(values: string[]) {
   return new Set(values.map(value => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase())).size === values.length;
 }
