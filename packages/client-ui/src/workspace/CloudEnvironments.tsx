@@ -1,4 +1,5 @@
 import { InspectionContext, useDescription } from "./useCloudDescription.js";
+import { EnvironmentDialog } from "./EnvironmentDialog.js";
 import { EnvironmentList } from "./EnvironmentList.js";
 import { publishEnvironment } from "./publishEnvironment.js";
 import { defaultEnvironmentAccess } from "./EnvironmentAccess.js";
@@ -23,14 +24,15 @@ export type EnvironmentProject = {
 };
 type Composer = { messages?: readonly SetupMessage[]; input: string; onChange: (input: string) => void; disabled?: boolean };
 export type EnvironmentControls = { project: EnvironmentProject; composer?: Composer };
+export type EnvironmentGuard = { current: ((proceed: () => void) => void) | null };
 export type EnvironmentTabOptions = {
   initial?: { pin?: { sessionId: string; snapshotId: string }; setupId?: string; setupChat?: boolean; name?: string; useProjectDefault: boolean;
     proposal?: { revision: string | null; fields: NonNullable<ReturnType<typeof setupSuggestion>> } };
-  canClose: { current: (() => boolean) | null };
+  leaveGuard: EnvironmentGuard;
 };
 type Props = EnvironmentControls & {
   tab?: EnvironmentTabOptions;
-  settingsGuard?: EnvironmentTabOptions["canClose"];
+  settingsGuard?: EnvironmentGuard;
   children?: React.ReactNode;
   choicesOnly?: boolean;
   onChanged?: () => void;
@@ -117,17 +119,22 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
   const [updated, setUpdated] = useState(false);
   const dirty = Boolean(editor && (editor.writes?.length || JSON.stringify(editor.initial) !== JSON.stringify(editor.draft)));
   const suggestion = entry && !dirty && entry.draft.repositories.some(repo => repo.id === current?.id) ? setupSuggestion(composer?.messages, entry.draft) : undefined;
-  const discard = () => !saving && (!dirty || window.confirm("Discard unsaved environment changes?"));
-  const guard = tab?.canClose ?? settingsGuard;
+  const [discard, setDiscard] = useState<() => void>();
+  const [applying, setApplying] = useState(false);
+  const leave = (proceed: () => void) => {
+    if (saving) return;
+    if (dirty) setDiscard(() => proceed);
+    else proceed();
+  };
+  const guard = tab?.leaveGuard ?? settingsGuard;
   useLayoutEffect(() => {
     if (!guard) return;
-    guard.current = discard;
+    guard.current = leave;
     return () => { guard.current = null; };
   });
-  const dismiss = () => {
-    if (!discard()) return;
+  const dismiss = () => leave(() => {
     setPicking(false); setEditor(undefined); setManage(false); setError(""); setNotice(""); menu?.("");
-  };
+  });
   const openEditor = (draft: CloudEnvironmentDefinition, id?: string) => {
     setUpdated(false); setError(""); setNotice(""); setPicking(!id); setEditor({ initial: draft, draft, id });
   };
@@ -242,7 +249,7 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
   const status = <>
     {notice && <p role="status" className="mb-3 rounded-xl bg-emerald-400/10 p-3 text-emerald-200">{notice}</p>}
     {error && <p role="alert" className="my-2 text-rose-300">{error} <button type="button" className="underline" onClick={() => {
-      if (discard()) { if (menu && !choicesOnly) setManage(true); setEditor(undefined); setConfig(undefined); setAttempt(n => n + 1); }
+      leave(() => { if (menu && !choicesOnly) setManage(true); setEditor(undefined); setConfig(undefined); setAttempt(n => n + 1); });
     }}>Reload</button></p>}
     {!catalog && !error && <p role="status" className="p-3 text-zinc-400">Loading environments…</p>}
   </>;
@@ -274,6 +281,10 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
   });
   const menuItem = "ui-popover-item min-h-9 gap-2 disabled:opacity-50";
   const contents = <>
+      {discard && <EnvironmentDialog title="Discard unsaved changes?" danger action="Discard changes" width={420}
+        close={() => setDiscard(undefined)} save={() => { setDiscard(undefined); discard(); }}>
+        Changes to {editor?.draft.name || "this environment"} since the last save will be lost.
+      </EnvironmentDialog>}
       {!sidebar && status}
       {saving && !editor && <SetupProgress operation={operation} />}
       {catalog && current && (editor ? <>
@@ -286,7 +297,7 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
           {picking && !entry && !project.openSetup && <p role="alert">Open a connected Cloud project to start setup.</p>}
           {!picking && !composer && !settingsEditor && !tab?.initial?.setupChat && !compact && <button type="button" className="float-right rounded-lg p-1.5 hover:bg-white/10"
             aria-label="Back to environments" onClick={() => {
-              if (discard()) { if (menu) setManage(true); setEditor(undefined); setNotice(""); setError(""); }
+              leave(() => { if (menu) setManage(true); setEditor(undefined); setNotice(""); setError(""); });
             }}><ArrowLeft size={16}/></button>}
           <CloudEnvironmentEditor embedded={compact} branch={config.selectedBranch} draft={editor.draft} current={current} picking={picking} listRepositories={client.listRepositories}
             writes={editor.writes} change={(draft, writes = editor.writes) => { setEditor({ ...editor, draft, writes }); setUpdated(false); setNotice(""); setError(""); }} />
@@ -326,10 +337,14 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
             {tab && entry && <button type="button" className={primary}
               disabled={Boolean(!pin || saving || dirty || !entry.snapshot || !entry.published || !supports(entry.published) || pin.snapshotId === entry.snapshot.id ||
                 JSON.stringify(entry.published) !== JSON.stringify(entry.draft))}
-              onClick={() => {
-                if (pin && window.confirm("Use this verified publication on the next checkout? A running task keeps its current environment."))
-                  void save({ action: "apply", id: entry.id, revision: catalog.revision, ...pin });
-              }}>Apply to this chat</button>}
+              onClick={() => setApplying(true)}>Apply to this chat</button>}
+            {applying && entry && pin && <EnvironmentDialog title="Apply to this chat?" action="Apply" width={420}
+              close={() => setApplying(false)} save={() => {
+                setApplying(false);
+                void save({ action: "apply", id: entry.id, revision: catalog.revision, ...pin });
+              }}>
+              Use <strong>{entry.published?.name}</strong> on the next checkout. A running task keeps its current environment.
+            </EnvironmentDialog>}
             {setupPanel && <button type="button" className={primary} disabled={!dirty || !canSave}
               title="Save draft settings without running the installer" onClick={() => saveEditor("draft")}>Save for future chats</button>}
           </>}

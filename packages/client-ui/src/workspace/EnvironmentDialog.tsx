@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { DANGER_BUTTON, ICON_BUTTON, PRIMARY_BUTTON, SECONDARY_BUTTON } from "../actionStyles.js";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
 export function EnvironmentDialog({ title, children, close, save, action = "Save", disabled, danger, width = 620 }: {
@@ -16,7 +17,7 @@ export function EnvironmentDialog({ title, children, close, save, action = "Save
     input?.focus();
     return () => dialog.close();
   }, []);
-  return <dialog ref={ref} aria-labelledby={id} onCancel={event => { event.preventDefault(); close(); }}
+  return createPortal(<dialog ref={ref} aria-labelledby={id} onCancel={event => { event.preventDefault(); event.stopPropagation(); close(); }}
     onKeyDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}
     style={{ width }} className="fixed inset-0 m-auto max-h-[92dvh] max-w-[94vw] overflow-hidden ui-surface-modal p-0">
     <div className="flex max-h-[90dvh] flex-col gap-4 p-5 sm:p-6">
@@ -30,5 +31,5 @@ export function EnvironmentDialog({ title, children, close, save, action = "Save
         {save && <button type="button" disabled={disabled} className={danger ? DANGER_BUTTON : PRIMARY_BUTTON} onClick={save}>{action}</button>}
       </footer>
     </div>
-  </dialog>;
+  </dialog>, document.body);
 }

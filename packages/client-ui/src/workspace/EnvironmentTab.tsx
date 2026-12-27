@@ -5,7 +5,7 @@ import type { HostedWorkspaceConfiguration } from "@legioncode/sdk";
 import type { CloudInspectionResult } from "@repo/platform-protocol";
 import { matchSetupChat } from "./cloudEnvironmentSetup.js";
 import { EnvironmentTabContext, type Target } from "./EnvironmentTabContext.js";
-import { CloudEnvironments } from "./CloudEnvironments.js";
+import { CloudEnvironments, type EnvironmentGuard } from "./CloudEnvironments.js";
 
 export const environmentTab = { id: "environment", kind: "environment", title: "Cloud environment" } as const;
 /** Both clients own their tab lists. Keep the editor mounted across tab switches. */
@@ -14,25 +14,29 @@ export function useEnvironmentTab(openTool: (tab: typeof environmentTab) => void
   const register = controller?.register;
   const [request, setRequest] = useState<{ target: Target; scope: string; serial: number }>();
   const scope = controller?.project.scopeKey;
-  const canClose = useRef<(() => boolean) | null>(null);
+  const leaveGuard: EnvironmentGuard = useRef(null);
   useLayoutEffect(() => register?.(target => {
     if (!scope) return false;
-    if (canClose.current?.() === false) return false;
-    setRequest(previous => ({ target, scope, serial: (previous?.serial ?? 0) + 1 }));
-    openTool(environmentTab);
+    const open = () => {
+      setRequest(previous => ({ target, scope, serial: (previous?.serial ?? 0) + 1 }));
+      openTool(environmentTab);
+    };
+    if (leaveGuard.current) leaveGuard.current(open);
+    else open();
     return true;
   }), [register, openTool, scope]);
   return {
     close: (id: string, closeTab: (id: string) => void) => {
-      if (id === environmentTab.id) {
-        if (canClose.current?.() === false) return;
-        setRequest(undefined);
-      }
-      closeTab(id);
+      const close = () => {
+        if (id === environmentTab.id) setRequest(undefined);
+        closeTab(id);
+      };
+      if (id === environmentTab.id && leaveGuard.current) leaveGuard.current(close);
+      else close();
     },
     content: controller
       ? <CloudEnvironments key={request?.serial ?? 0} project={controller.project}
-          tab={{ initial: request && request.scope === scope ? request.target : undefined, canClose }} onChanged={controller.refresh} />
+          tab={{ initial: request && request.scope === scope ? request.target : undefined, leaveGuard }} onChanged={controller.refresh} />
       : <p className="p-4 text-sm text-zinc-400">Open a Cloud project to manage environments.</p>,
   };
 }

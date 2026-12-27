@@ -1,4 +1,4 @@
-import { CloudEnvironments } from "../workspace/CloudEnvironments.js";
+import { CloudEnvironments, type EnvironmentGuard } from "../workspace/CloudEnvironments.js";
 import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { ProviderSettingsPort } from "../provider/ProviderSettingsPort.js";
@@ -78,12 +78,19 @@ function OpenSettings({
   const [selected, setSelected] = useState<string>();
   const [modelSource, setModelSource] = useState<string>();
 
-  const canLeaveCloud = useRef<(() => boolean) | null>(null);
+  const cloudGuard: EnvironmentGuard = useRef(null);
+  function leaveCloud(proceed: () => void) {
+    if (cloudGuard.current) cloudGuard.current(proceed);
+    else proceed();
+  }
   function handleSectionSelect(next: SettingsSection, source?: string) {
-    if (next !== activeSection && canLeaveCloud.current?.() === false) return;
-    setSelected(undefined);
-    setModelSource(source);
-    setActiveSection(next);
+    const select = () => {
+      setSelected(undefined);
+      setModelSource(source);
+      setActiveSection(next);
+    };
+    if (next !== activeSection) leaveCloud(select);
+    else select();
   }
 
   const available = (section: SettingsSection): boolean => {
@@ -117,14 +124,14 @@ function OpenSettings({
   </>;
   return createPortal(
     <SettingsFrame active={section} available={available} view={selected ?? section}
-      onSelect={handleSectionSelect} onClose={() => { if (canLeaveCloud.current?.() !== false) onClose(); }} onRestoreBrowser={onRestoreBrowser}>
+      onSelect={handleSectionSelect} onClose={() => leaveCloud(onClose)} onRestoreBrowser={onRestoreBrowser}>
       {section === "general" && <>{generalContent}<SettingsGeneralPanel /></>}
       {account && ["account", "privacy", "git"].includes(section) && <AccountPanel section={section}
         onChooseRepository={chooseRepository && (() => { onClose(); chooseRepository(); })} />}
       {section === "computer" && <CloudComputerSettings environment={environment}
         onProjects={() => handleSectionSelect("cloud")} />}
       {section === "cloud" && project
-        ? <CloudEnvironments project={project} settingsGuard={canLeaveCloud}>{cloudSettings}</CloudEnvironments>
+        ? <CloudEnvironments project={project} settingsGuard={cloudGuard}>{cloudSettings}</CloudEnvironments>
         : cloudSettings}
       {section === "terminal" && environment?.kind === "local" && environment.commandExecution &&
         <details className="lc-preference-group">
