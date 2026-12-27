@@ -350,7 +350,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
   };
 
   const applySessionSelection = useCallback((request: Parameters<ProviderSettingsPort["applySessionSelection"]>[0],
-    rememberForNewChats = false) => write(async (expected) => {
+    rememberForNewChats = request.rememberForNewChats ?? false) => write(async (expected) => {
     if (!request.credentialId) throw new Error("Select the exact hosted provider credential.");
     const selected = { selectedProviderId: request.providerId, selectedCredentialId: request.credentialId,
       selectedModelId: request.modelId ?? expected.snapshot.selected.selectedModelId };
@@ -427,6 +427,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
   const visibleModelIds = useMemo(() => visibleModels(snapshot.preferences), [snapshot.preferences]);
   const loadManageProviderModels = useCallback((id: string, limit?: number) =>
     loadModels(id, "manage", limit), [loadModels]);
+  const loadProviderModels = useCallback((id: string) => loadModels(id, "picker"), [loadModels]);
   const provider: ProviderSettingsPort = {
     status: scope ? snapshot.status : "idle", error: snapshot.error,
     credentialStorage: "cloud",
@@ -477,7 +478,7 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
       if (result.credentialId !== id || !result.valid) throw new Error("Hosted credential validation failed.");
       await reload();
     }),
-    loadProviderModels: (id) => loadModels(id, "picker"),
+    loadProviderModels,
     loadManageProviderModels,
     applySessionSelection,
     toggleModelVisibility: (id, modelId) => {

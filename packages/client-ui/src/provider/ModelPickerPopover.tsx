@@ -408,7 +408,7 @@ export function ModelPickerPopover({
     }).sort((first, second) => Number(second.providerId === AXIS_PROVIDER_ID) - Number(first.providerId === AXIS_PROVIDER_ID));
   }, [isOpen, browsedHarness, getProviderPage, onLoadMoreSelectedProviderModels, sources, selectedSource, providerModels, searchQuery, visibleModelIds, favoritesOnly, isFavorite]);
 
-  const inventoryProviderId = selectedSource?.providerId ?? activeProviderId;
+  const inventoryProviderId = selectedSource?.providerId ?? activeProviderId ?? sources[0]?.providerId;
   useEffect(() => {
     if (!isOpen || browsedHarness || !inventoryProviderId || !onEnsureSelectedProviderModels) return;
     let active = true;
@@ -844,7 +844,7 @@ export function ModelPickerPopover({
               </footer>
             </div>
           </div>,
-          document.body,
+          triggerButtonRef.current?.closest(".lc-settings") ?? document.body,
         )
         : null}
     </div>
