@@ -21,6 +21,12 @@ export interface WorkflowDelegation extends Readonly<Omit<ObservedDelegation, "r
     readonly cloudTask?: string;
   })[];
   readonly inspections?: readonly NonNullable<ObservedDelegation["inspection"]>[];
+  readonly unsuccessfulTasks?: readonly {
+    readonly childTurnId: string;
+    readonly task: string;
+    readonly status: "failed" | "interrupted";
+    readonly inspections: WorkflowDelegation["inspections"];
+  }[];
   readonly retiredChildTurnIds?: readonly string[];
   readonly attemptEnded?: boolean;
   readonly parentEnded?: boolean;
@@ -104,7 +110,16 @@ export function observeDelegation(
   } else if (status !== "unknown" && status !== previous?.status) {
     historyUpdate = appendActivity(previous, event, status === "working" ? "started" : status);
   }
+  let unsuccessfulTasks = previous?.unsuccessfulTasks;
+  if (childTurnStarted && previous?.childTurnId && previous.cloudTask &&
+      (previous.status === "failed" || previous.status === "interrupted")) {
+    unsuccessfulTasks = [...(unsuccessfulTasks ?? []), {
+      childTurnId: previous.childTurnId, task: previous.cloudTask, status: previous.status,
+      inspections: closeInspections(previous.inspections),
+    } as const].slice(-replyLimit);
+  }
   const report: WorkflowDelegation = {
+    unsuccessfulTasks,
     ...historyUpdate,
     ...data,
     runAttemptId: event.runAttemptId,
