@@ -74,7 +74,7 @@ In a GitHub project, ask the agent to attach a pull request by number. After app
 
 On Desktop and Web, expand a completed or failed integration call (GitHub API, MCP, Cloud environment or web search) and choose **Show raw tool call output** to inspect or copy its saved JSON. The inspector shows selected arguments and the recorded result. It flags truncated output and masks common credentials. Shell commands, including `git` and `gh`, keep their terminal output without a JSON inspector.
 
-For local command permissions, select **This computer** and open **Settings → Terminal → Local command access**. Open **Settings → LegionCode Cloud** to manage environments and view personal keys. Use **Settings → Cloud computer** to check the connection and see which tools and files are available during a run.
+On Desktop, open Settings from either a local or Cloud project. To check local command permissions, use **Settings → Terminal → Local command access**. Open **Settings → LegionCode Cloud** to manage environments and view personal keys. Use **Settings → Cloud computer** to check the connection and see which tools and files are available during a run.
 
 To reuse project setup, open **Cloud** in the location menu below the new chat composer. On Desktop, check the project name above the environments. If the local folder has no unique match, Desktop uses the last selected Cloud project or asks you to choose one.
 
@@ -100,6 +100,8 @@ New prepared environments restrict task network access to the listed package hos
 In **Changes**, **Latest turn** shows the primary repository’s saved turn diff. For a Cloud run, choose a repository from **Changes source** to review that checkout. Choose **Since checkout** and review the full diff for sensitive data. Choose **Draft PR**, enter a title and description, then **Save private draft**. **View private draft** reopens the saved snapshot. **Show saved diff** opens it in the diff viewer even after the checkout expires. Each run allows one snapshot per repository. It stays inside LegionCode and never creates a branch or a GitHub pull request.
 
 Open the environment summary and select a repository under **Changes** to compare its files since checkout or view uncommitted changes. Use the same search, file tree, and split view as on Desktop. **Desktop** opens the graphical session when the checkout allows it. An isolated setup preview is temporary. Choose **Take over** to send input and **Return control** when finished. Taking control of the display does not pause terminal commands.
+
+For a supported development workspace, open **Toggle summary → Create GitHub draft PR** on Web or Desktop. Enter a title and select **Review saved changes**. Check the repository, base branch, commit and patch before confirming. The action creates a new branch and draft pull request. If publication is unconfirmed, check GitHub for the branch and pull request before trying again.
 
 In a linked Desktop or Web project chat, send **move this task to cloud** on its own in Build mode to start a Cloud worker with your previous request. The original chat, files and uncommitted changes stay in place. If the last request is too long or contains sensitive text, describe the task explicitly. To choose a published environment by name, send a request like **Use the Web build Cloud environment to build the site**. The environment must belong to the same primary repository.
 
@@ -190,6 +192,8 @@ Select your name at the bottom left of the welcome screen or workspace. Choose *
 Choose your name in the menu to open **Settings → Account**. Review your name and email, manage GitHub and Google sign-in, or log out of this device. If GitHub is your only sign-in method, your next GitHub sign-in refreshes the verified primary email shown here. Link another method before removing your last one. In **Privacy**, optional analytics are off by default.
 
 To permanently delete your LegionCode account, stop any active Cloud tasks. In **Settings → Account**, expand **Advanced settings**, choose **Delete**, type `DELETE`, then choose **Delete account**. This ends all hosted sessions and removes Cloud chats and workspaces. Cloud file cleanup runs separately and retries on the daily schedule. Local files stay on disk. A new account gets a separate local profile and cannot reopen the old profile’s history.
+
+Web and Desktop use the same Settings sections. On Desktop, **Storage**, **Skills** and **MCP servers** use this computer and its local project even when you open Settings from Cloud. Web explains which controls require Desktop. Provider connections and archived chats follow the active workspace.
 
 Open Settings and press `/` to search. Use **Providers** for LegionCode API keys, **Models** to choose what appears in the composer, and **Coding agents** for agent connections. Under **Coding agents → Codex → Authentication**, choose **ChatGPT**, **CLI** or **API key**. Claude Code and Antigravity offer **CLI** and **API key**. OpenCode uses its provider chooser. Desktop shows the same device profile from Local and Cloud chats. Choose **Advanced** to manage agent preferences. For interactive CLI sign-in, choose **Open local settings** from a Cloud chat and use a local project.
 
