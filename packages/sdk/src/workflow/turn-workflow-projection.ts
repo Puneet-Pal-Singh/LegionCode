@@ -316,6 +316,11 @@ export function replayTurnWorkflowProjection(
   );
 }
 
+function closeWorkerActions(actions: TurnWorkflowProjection["localWorkerActions"], attempt?: string) {
+  return actions?.map(receipt => receipt.action.state === "running" && (!attempt || receipt.attempt === attempt)
+    ? { ...receipt, action: { ...receipt.action, state: "interrupted" as const } } : receipt);
+}
+
 function applyKnownEvent(
   projection: TurnWorkflowProjection,
   event: LifecycleEvent,
@@ -395,7 +400,8 @@ function applyKnownEvent(
     case "run_attempt.succeeded":
     case "run_attempt.interrupted":
     case "run_attempt.failed":
-      return { ...projection, delegations: endDelegations(projection.delegations, event, true) };
+      return { ...projection, delegations: endDelegations(projection.delegations, event, true),
+        localWorkerActions: closeWorkerActions(projection.localWorkerActions, event.runAttemptId) };
     case "run_attempt.started":
       return {
         ...projection,
@@ -743,6 +749,7 @@ function settleTurn(
     ...projection,
     items: settledItems,
     delegations: endDelegations(projection.delegations, event),
+    localWorkerActions: closeWorkerActions(projection.localWorkerActions),
     pendingApproval: null,
     terminal: {
       state,

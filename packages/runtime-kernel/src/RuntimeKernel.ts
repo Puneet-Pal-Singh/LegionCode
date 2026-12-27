@@ -14,6 +14,7 @@ import {
   TurnSchema,
   LifecycleEventSchema,
   LifecycleTransitionError,
+  type ObservedDelegation,
   type ToolCallItemContent,
   type LifecycleEvent,
   type UsageCostSnapshot,
@@ -706,7 +707,7 @@ export class RuntimeKernel {
       const providerInput = {
         steeringPending: () => prepared.lifecycle.hasPendingThreadInputs(),
         executeWorkerAction: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
-          ? async (call: ToolCallItemContent, signal: AbortSignal, owner: import("@repo/platform-protocol").ObservedDelegation) => {
+          ? async (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation) => {
             prepared.executionSignal.throwIfAborted();
             const verification = call.toolName === "bash" && Object.keys(call.input).length === 1 &&
               LocalSubagentAssignmentSchema.shape.verification.unwrap().safeParse(call.input.command).success;
@@ -721,9 +722,17 @@ export class RuntimeKernel {
                 },
               }));
             await record("running");
-            const result = await tools.execute(run, runAttemptId, turn, workspace,
-              ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
-              prepared.executionSignal, signal);
+            let result: ToolResult;
+            try {
+              result = await tools.execute(run, runAttemptId, turn, workspace,
+                ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
+                prepared.executionSignal, signal);
+            } catch (error) {
+              if (!prepared.executionSignal.aborted && !prepared.lifecycle.isTerminalDecided) {
+                await record(isTurnCancelled(error) || signal.aborted ? "interrupted" : "failed");
+              }
+              throw error;
+            }
             const metadata = result.output.metadata;
             const unfinished = verification && metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
               "sessionId" in metadata && metadata.status !== "exited";
