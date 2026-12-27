@@ -53,7 +53,7 @@ import {
   enforceLaunchSafetyForRoute,
   getEmergencyShutoffMode,
 } from "./services/LaunchSafetyService";
-import { InternalRuntimeEventClient } from "./services/runtime-events/InternalRuntimeEventClient";
+import { createRuntimeEventClient } from "./services/runtime-events/InternalRuntimeEventClient";
 import { StorageService } from "./services/StorageService";
 
 export { Sandbox, SandboxCapacity, NativeSandbox, AgentRuntime, LaunchRateLimiter, composeRuntime };
@@ -425,20 +425,6 @@ async function handleNativeCheckoutPreflight(request: Request, env: Env): Promis
   } catch {
     return new Response(null, { status: 503, headers });
   }
-}
-
-function createRuntimeEventClient(env: Env): InternalRuntimeEventClient {
-  const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
-  if (!env.BRAIN || !secret) {
-    throw new Error(
-      "BRAIN binding and INTERNAL_RUNTIME_EVENT_SECRET are required for runtime event emission",
-    );
-  }
-
-  return new InternalRuntimeEventClient({
-    brain: env.BRAIN,
-    secret,
-  });
 }
 
 /**

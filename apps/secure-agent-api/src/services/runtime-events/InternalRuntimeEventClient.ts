@@ -4,7 +4,10 @@ import {
   INTERNAL_RUNTIME_EVENT_SIGNATURE_HEADER,
   INTERNAL_RUNTIME_EVENT_TIMESTAMP_HEADER,
   type InternalRuntimeEventRequest,
+  type JsonValue,
 } from "@repo/shared-types";
+
+import type { ExecuteTaskRequest, ExecuteTaskResponse } from "../../schemas/http-api";
 
 const BRAIN_RUNTIME_EVENT_URL = "https://internal/internal/runtime/events";
 
@@ -100,4 +103,79 @@ function readPayloadString(
 function formatLogValue(value: string): string {
   if (/^[a-zA-Z0-9_./:@-]+$/.test(value)) return value;
   return JSON.stringify(value);
+}
+
+export function createRuntimeEventClient(env: { BRAIN?: RuntimeEventTarget; INTERNAL_RUNTIME_EVENT_SECRET?: string }): InternalRuntimeEventClient {
+  const secret = env.INTERNAL_RUNTIME_EVENT_SECRET?.trim();
+  if (!env.BRAIN || !secret) {
+    throw new Error(
+      "BRAIN binding and INTERNAL_RUNTIME_EVENT_SECRET are required for runtime event emission",
+    );
+  }
+
+  return new InternalRuntimeEventClient({
+    brain: env.BRAIN,
+    secret,
+  });
+}
+
+interface RuntimeTaskEventInput {
+  eventType: "runtime.task.started" | "runtime.task.finished";
+  session: { runId: string };
+  sessionId: string;
+  request: Pick<ExecuteTaskRequest, "taskId" | "action" | "retryable">;
+  result?: Pick<ExecuteTaskResponse, "status" | "metrics" | "error">;
+}
+
+export async function publishTaskEvent(
+  publisher: RuntimeEventPublisher | undefined,
+  input: RuntimeTaskEventInput,
+): Promise<void> {
+  if (!publisher) {
+    return;
+  }
+
+  await publisher.publish({
+    source: "secure-agent-api",
+    eventType: input.eventType,
+    idempotencyKey: buildTaskEventIdempotencyKey(input),
+    payloadSchemaVersion: 1,
+    payload: buildTaskEventPayload(input),
+  });
+}
+
+export function buildTaskEventIdempotencyKey(input: RuntimeTaskEventInput): string {
+  return [
+    input.session.runId,
+    input.sessionId,
+    input.request.taskId,
+    input.eventType,
+  ].join(":");
+}
+
+function buildTaskEventPayload(input: RuntimeTaskEventInput): JsonValue {
+  const payload: Record<string, JsonValue> = {
+    runId: input.session.runId,
+    sessionId: input.sessionId,
+    taskId: input.request.taskId,
+    action: input.request.action,
+    status: input.result?.status ?? "started",
+    retryable: input.request.retryable ?? false,
+  };
+
+  if (input.result?.metrics) {
+    payload.metrics = {
+      duration: input.result.metrics.duration,
+      memoryUsed: input.result.metrics.memoryUsed ?? null,
+    };
+  }
+
+  if (input.result?.error) {
+    payload.error = {
+      code: input.result.error.code,
+      message: input.result.error.message,
+    };
+  }
+
+  return payload;
 }

@@ -31,8 +31,8 @@ import type {
   TaskExecutionInput,
 } from "../ports/SandboxExecutionPort";
 import type { AgentRuntime } from "../core/AgentRuntime";
-import type { RuntimeEventPublisher } from "../services/runtime-events/InternalRuntimeEventClient";
-import { RuntimeEventIdempotencyKeySchema, type JsonValue } from "@repo/shared-types";
+import { buildTaskEventIdempotencyKey, publishTaskEvent, type RuntimeEventPublisher } from "../services/runtime-events/InternalRuntimeEventClient";
+import { RuntimeEventIdempotencyKeySchema } from "@repo/shared-types";
 import {
   snapshotExecutionDomain,
   sameExecutionDomain,
@@ -1411,67 +1411,6 @@ export async function handleExecuteTask(
     );
     return errorResponse(msg, "INTERNAL_ERROR", 500);
   }
-}
-
-interface RuntimeTaskEventInput {
-  eventType: "runtime.task.started" | "runtime.task.finished";
-  session: SessionRecord;
-  sessionId: string;
-  request: ExecuteTaskRequest;
-  result?: ExecuteTaskResponse;
-}
-
-async function publishTaskEvent(
-  publisher: RuntimeEventPublisher | undefined,
-  input: RuntimeTaskEventInput,
-): Promise<void> {
-  if (!publisher) {
-    return;
-  }
-
-  await publisher.publish({
-    source: "secure-agent-api",
-    eventType: input.eventType,
-    idempotencyKey: buildTaskEventIdempotencyKey(input),
-    payloadSchemaVersion: 1,
-    payload: buildTaskEventPayload(input),
-  });
-}
-
-function buildTaskEventIdempotencyKey(input: RuntimeTaskEventInput): string {
-  return [
-    input.session.runId,
-    input.sessionId,
-    input.request.taskId,
-    input.eventType,
-  ].join(":");
-}
-
-function buildTaskEventPayload(input: RuntimeTaskEventInput): JsonValue {
-  const payload: Record<string, JsonValue> = {
-    runId: input.session.runId,
-    sessionId: input.sessionId,
-    taskId: input.request.taskId,
-    action: input.request.action,
-    status: input.result?.status ?? "started",
-    retryable: input.request.retryable ?? false,
-  };
-
-  if (input.result?.metrics) {
-    payload.metrics = {
-      duration: input.result.metrics.duration,
-      memoryUsed: input.result.metrics.memoryUsed ?? null,
-    };
-  }
-
-  if (input.result?.error) {
-    payload.error = {
-      code: input.result.error.code,
-      message: input.result.error.message,
-    };
-  }
-
-  return payload;
 }
 
 export async function handleDeleteSession(
