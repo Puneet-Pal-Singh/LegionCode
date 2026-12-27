@@ -74,7 +74,7 @@ function AdmissionCheck({ client, owner, session, workspaceId, dispatch, refresh
     try {
       const project = await client.readHostedWorkspaceConfiguration({ workspaceId, includeEnvironments: true });
       if (signal.aborted) return;
-      const target = cloudDestination(project);
+      const target = cloudDestination(project, dispatch.destination.environmentId ?? undefined);
       if (project.workspaceId !== workspaceId || project.repository.fullName !== session.repository ||
         target.repositoryId !== dispatch.destination.repositoryId || target.branch !== dispatch.destination.branch ||
         target.snapshotId !== dispatch.destination.snapshotId || target.environmentId !== dispatch.destination.environmentId ||
