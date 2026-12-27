@@ -45,13 +45,13 @@ export function WriterPlanner({ team, builders = [], options, text, close, refre
     let active = true;
     const { client, sessionId } = team.owner;
     setOccupied(undefined);
-    if (!pending) {
-      void Promise.all([client.listSessions(), client.listArchivedSessions()]).then(pages => {
-        if (active) setOccupied(new Set(pages.flat().filter(row => row.writer?.parentSessionId === sessionId)
-          .map(row => row.id)));
-      }).catch(() => { if (active) setOccupied(null); });
-    }
-    return () => { active = false; };
+    if (pending) return;
+    const timer = setTimeout(() => { active = false; setOccupied(null); }, 30_000);
+    void Promise.all([client.listSessions(), client.listArchivedSessions()]).then(pages => {
+      if (active) setOccupied(new Set(pages.flat().filter(row => row.writer?.parentSessionId === sessionId)
+        .map(row => row.id)));
+    }).catch(() => { if (active) setOccupied(null); }).finally(() => clearTimeout(timer));
+    return () => { active = false; clearTimeout(timer); };
   }, [team, pending, revision]);
   const reused = tasks.filter(task => occupied?.has(matchingAssignment(task)?.childSessionId ?? "")).length;
   const limit = occupied ? Math.min(4, 8 - occupied.size + reused) : 4;
@@ -111,6 +111,7 @@ export function WriterPlanner({ team, builders = [], options, text, close, refre
       })}
     </div>
     {freeOnly && <p role="alert">These connections can’t verify a zero-cost task.</p>}
+    {!pending && occupied === undefined && <p role="status">Checking active and archived writers…</p>}
     {occupied === null && <p role="alert">Couldn’t count active and archived writers.
       <button type="button" className={action} onClick={() => reload(value => value + 1)}>Refresh</button></p>}
     {submitted ? <div role="status">Retry checks each remaining launch first. Editing creates a new writer.
