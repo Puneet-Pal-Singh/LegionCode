@@ -47,7 +47,7 @@ interface FilteredProviderGroup extends ProviderGroup {
 }
 
 const CONNECT_PROVIDER_BUTTON_CLASS =
-  "inline-flex h-10 items-center gap-2 rounded-md border border-neutral-700 px-3 text-sm text-neutral-200 transition hover:bg-neutral-800";
+  "inline-flex h-10 items-center gap-2 lc-dialog-button px-3 text-sm transition";
 const VISIBILITY_ROW_CLASS =
   "grid grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-4";
 
@@ -232,7 +232,7 @@ export function ManageModelsDialog({
   return (
     <div
       data-testid="manage-models-overlay"
-      className="ui-overlay fixed inset-0 z-50 flex items-center justify-center p-6"
+      className="lc-dialog-backdrop fixed inset-0 z-50 flex items-center justify-center p-6"
       onClick={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -241,7 +241,7 @@ export function ManageModelsDialog({
       role="presentation"
     >
       <div
-        className="ui-surface-modal flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden"
+        className="lc-dialog-surface flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden"
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -256,7 +256,7 @@ export function ManageModelsDialog({
             >
               Manage models
             </h2>
-            <p className="text-sm text-neutral-400">
+            <p className="text-sm lc-dialog-muted">
               Customize which models appear in the model selector.
             </p>
           </div>
@@ -266,7 +266,7 @@ export function ManageModelsDialog({
             )}
             <button
               onClick={onClose}
-              className="flex size-9 items-center justify-center rounded-md text-neutral-500 transition hover:bg-neutral-800 hover:text-neutral-300"
+              className="flex size-9 items-center justify-center lc-dialog-icon transition"
               aria-label="Close"
             >
               ✕
@@ -277,7 +277,7 @@ export function ManageModelsDialog({
         {/* Search */}
         <div className="px-7 pb-4">
           {visibilityUnavailableReason ? (
-            <p role="status" className="mb-4 text-sm text-neutral-400">
+            <p role="status" className="mb-4 text-sm lc-dialog-muted">
               {visibilityUnavailableReason}
             </p>
           ) : null}
@@ -287,9 +287,9 @@ export function ManageModelsDialog({
             </p>
           ) : null}
           {guidanceBanner ? (
-            <div className="mb-3 rounded-lg border border-blue-900 bg-blue-950/30 px-4 py-3 text-blue-100">
+            <div className="mb-3 lc-dialog-inset px-4 py-3">
               <p className="text-sm font-medium">{guidanceBanner.title}</p>
-              <p className="mt-1 text-sm text-blue-200">
+              <p className="mt-1 text-sm lc-dialog-muted">
                 {guidanceBanner.description}
               </p>
             </div>
@@ -297,7 +297,7 @@ export function ManageModelsDialog({
           <div className="relative">
             <Search
               size={16}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500"
+              className="absolute left-3 top-1/2 -translate-y-1/2 lc-dialog-muted"
             />
             <input
               type="text"
@@ -307,7 +307,7 @@ export function ManageModelsDialog({
                 setSearchQuery(event.target.value);
                 setExpandedProviders({});
               }}
-              className="ui-input h-11 w-full bg-black/20 pl-9 pr-3 text-sm"
+              className="lc-dialog-control h-11 w-full pl-9 pr-3 text-sm"
             />
           </div>
         </div>
@@ -315,7 +315,7 @@ export function ManageModelsDialog({
         {/* Content */}
         <div className="flex-1 overflow-auto px-7 pb-7">
           {filteredGroups.length === 0 ? (
-            <div className="py-8 text-center text-neutral-500 space-y-3">
+            <div className="py-8 text-center lc-dialog-muted space-y-3">
               <p>
                 {searchQuery
                   ? "No models match your search"
@@ -351,15 +351,15 @@ export function ManageModelsDialog({
                             ...current,
                             [group.providerId]: !(current[group.providerId] ?? expandByDefault),
                           }))}
-                          className="flex w-full min-w-0 items-center gap-2 rounded-md text-left hover:bg-neutral-800/60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-neutral-500"
+                          className="flex w-full min-w-0 items-center gap-2 rounded-md text-left hover:bg-white/5"
                         >
                           <ChevronRight aria-hidden="true" size={16}
-                            className={`shrink-0 text-neutral-400 transition-transform ${isExpanded ? "rotate-90" : ""}`} />
+                            className={`shrink-0 lc-dialog-muted transition-transform ${isExpanded ? "rotate-90" : ""}`} />
                           <span className="min-w-0">
-                            <span className="block text-sm font-medium text-neutral-300">
+                            <span className="block text-sm font-medium">
                               {group.displayName}
                             </span>
-                            <span id={`${modelListId}-counts`} className="mt-0.5 block text-xs text-neutral-500">
+                            <span id={`${modelListId}-counts`} className="mt-0.5 block text-xs lc-dialog-muted">
                               {enabledCount} enabled · {group.discoveredCount} discovered
                             </span>
                           </span>
@@ -382,26 +382,22 @@ export function ManageModelsDialog({
                               : group.availableIds,
                           )
                         }
-                        className={`relative inline-flex h-5 w-8 shrink-0 items-center justify-self-end rounded-full border transition ${
-                          isProviderVisible
-                            ? "border-neutral-100 bg-neutral-100"
-                            : "border-neutral-600 bg-neutral-800"
-                        }`}
+                        className="lc-model-visibility relative inline-flex h-5 w-8 shrink-0 items-center justify-self-end rounded-full border transition"
                       >
                         <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full transition ${
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition ${
                             isProviderVisible
-                              ? "translate-x-4 bg-black"
-                              : "translate-x-0.5 bg-white"
+                              ? "translate-x-4"
+                              : "translate-x-0.5"
                           }`}
                         />
                       </button>
                     </div>
 
                     {/* Models */}
-                    <div id={modelListId} hidden={!isExpanded} className="divide-y divide-neutral-800 overflow-hidden rounded-xl border border-neutral-800 bg-black/20">
+                    <div id={modelListId} hidden={!isExpanded} className="divide-y divide-[var(--lc-color-border-subtle)] overflow-hidden lc-dialog-inset">
                       {isExpanded && filteredModels.length === 0 && (
-                        <div className="px-4 py-5 text-sm text-neutral-500">
+                        <div className="px-4 py-5 text-sm lc-dialog-muted">
                           {group.isModelListLoaded
                             ? "No models available yet."
                             : "Models loading..."}
@@ -417,12 +413,12 @@ export function ManageModelsDialog({
                             key={model.id}
                             className={`${VISIBILITY_ROW_CLASS} min-h-14 px-4 py-3 transition-colors ${
                               isAvailable
-                                ? "hover:bg-neutral-800/60"
+                                ? "hover:bg-white/5"
                                 : "opacity-70"
                             }`}
                           >
                             <div className="min-w-0 text-left">
-                              <p className="text-sm font-medium text-neutral-200">
+                              <p className="text-sm font-medium">
                                 {formatModelDisplayName(model)}
                               </p>
                               {!isAvailable && (
@@ -448,17 +444,13 @@ export function ManageModelsDialog({
                                   model.id,
                                 );
                               }}
-                              className={`relative inline-flex h-5 w-8 shrink-0 items-center justify-self-end rounded-full border transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                                isVisible
-                                  ? "border-neutral-100 bg-neutral-100"
-                                  : "border-neutral-600 bg-neutral-800"
-                              }`}
+                              className="lc-model-visibility relative inline-flex h-5 w-8 shrink-0 items-center justify-self-end rounded-full border transition disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               <span
-                                className={`inline-block h-3.5 w-3.5 transform rounded-full transition ${
+                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition ${
                                   isVisible
-                                    ? "translate-x-4 bg-black"
-                                    : "translate-x-0.5 bg-white"
+                                    ? "translate-x-4"
+                                    : "translate-x-0.5"
                                 }`}
                               />
                             </button>
