@@ -1,3 +1,4 @@
+import { CommitReviewSchema } from "@repo/shared-types";
 import { isPullRequestTool } from "../tools/PullRequestTools.js";
 import {
   evaluatePermission,
@@ -8,6 +9,7 @@ import {
 } from "@repo/permission-policy";
 import {
   ApprovalIdSchema,
+  toPublicProtocolError,
   ApprovalExecutionPresentationSchema,
   ItemIdSchema,
   JsonRecordSchema,
@@ -145,20 +147,18 @@ export class RegistryToolAuthorization implements ToolAuthorizationPort {
       const ask = mapAskDecision(decision, resolved, input, matcherKey);
       if (ask.status !== "approval_required") return ask;
       try {
-        const review = await this.reviewedGit.prepare(resolved.toolCall.toolCallId,
-          ask.request.approvalId, resolved.toolCall.input);
+        const review = CommitReviewSchema.parse(await this.reviewedGit.prepare(resolved.toolCall.toolCallId,
+          ask.request.approvalId, resolved.toolCall.input));
         if (review.workspaceId !== input.run.workspaceId || review.toolCallId !== resolved.toolCall.toolCallId ||
             review.approvalId !== ask.request.approvalId || review.expiresAt <= Date.now() ||
             revision !== (this.policies.revision?.() ?? 0)) throw new Error("Review changed");
-        const evidence = JSON.stringify(review);
-        if (sanitizeRuntimeEventText(evidence) !== evidence || /-----BEGIN [^-]*PRIVATE KEY-----/.test(evidence))
-          return reject("tool_policy_denied", "Sensitive content cannot be recorded in a commit review.");
         return { ...ask, request: { ...ask.request,
           question: "Commit these exact staged changes once? Review the full before and after text, modes and author.",
           metadata: { ...ask.request.metadata, commitReview: JsonRecordSchema.parse(review) },
         } };
       } catch {
-        return reject("tool_policy_denied", "Cannot prepare an exact review. Check the original checkout, identity and fully staged text files.");
+        const failure = toPublicProtocolError({ code: "command_failed", retryable: false, details: { reason: "git_review_unavailable" } });
+        return { ...reject("tool_policy_denied", failure.message), failure };
       }
     }
     const grants = !singleUse && this.grants?.supportsTool?.(toolId) !== false &&

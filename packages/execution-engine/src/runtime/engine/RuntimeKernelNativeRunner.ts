@@ -1036,6 +1036,8 @@ function describeRuntimeErrorCause(error: unknown): string | null {
 }
 
 class KernelToolWorker implements WorkerProtocolPort {
+  private readonly publications = new Set<string>();
+  get publicationPending() { return this.publications.size > 0; }
   private readonly uncertainCancelledTurns = new Set<Turn["id"]>();
   private readonly activeToolOperations = new Map<Turn["id"], Set<Promise<unknown>>>();
   constructor(
@@ -1080,6 +1082,16 @@ class KernelToolWorker implements WorkerProtocolPort {
     approval: WorkerToolApproval | null;
     signal?: AbortSignal;
   }): Promise<WorkerToolResult> {
+    if (input.toolCall.toolName !== "git_commit") return this.runTool(input);
+    this.publications.add(input.toolCall.toolCallId);
+    try {
+      return await this.runTool(input);
+    } finally {
+      this.publications.delete(input.toolCall.toolCallId);
+    }
+  }
+
+  private async runTool(input: Parameters<KernelToolWorker["executeTool"]>[0]): Promise<WorkerToolResult> {
     const toolName = input.toolCall.toolName;
     await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (!isCodingToolId(toolName)) {
@@ -1103,6 +1115,7 @@ class KernelToolWorker implements WorkerProtocolPort {
       type: toolName,
     });
     let result: TaskResult;
+    const publishing = toolName === "git_commit";
     try {
       const operation = this.options.toolGateway.execute({
           taskId: input.toolCall.toolCallId,
@@ -1128,14 +1141,14 @@ class KernelToolWorker implements WorkerProtocolPort {
           signal: input.signal,
         });
       this.trackToolOperation(input.turnId, operation, input.signal);
-      const gatewayResult = await runWithNativeCancellationPolling(
+      const gatewayResult = publishing ? await operation : await runWithNativeCancellationPolling(
         operation,
         this.options.isRunCancelled,
       );
       if (gatewayResult.kind === "cancelled") {
         return { kind: "cancelled", reason: "Run cancelled by user." };
       }
-      assertSignalNotAborted(input.signal);
+      if (!publishing) assertSignalNotAborted(input.signal);
       if (gatewayResult.kind === "failed") {
         const rejected = classifyToolFailure(gatewayResult);
         const { disposition } = rejected;
@@ -1154,7 +1167,7 @@ class KernelToolWorker implements WorkerProtocolPort {
       }
       result = gatewayResult.result;
     } catch (error) {
-      await assertNativeRunNotCancelled(this.options.isRunCancelled);
+      if (!publishing) await assertNativeRunNotCancelled(this.options.isRunCancelled);
       const message =
         error instanceof Error ? error.message : "Tool execution failed";
       this.options.tracker.recordToolFailed(
@@ -1177,7 +1190,7 @@ class KernelToolWorker implements WorkerProtocolPort {
       );
       return failed("command_failed", message);
     }
-    await assertNativeRunNotCancelled(this.options.isRunCancelled);
+    if (!publishing) await assertNativeRunNotCancelled(this.options.isRunCancelled);
     if (result.status === "DONE") {
       this.options.tracker.recordToolCompleted(input.toolCall, result);
       await this.options.runEventRecorder.recordToolCompleted(
@@ -1198,6 +1211,7 @@ class KernelToolWorker implements WorkerProtocolPort {
       );
       return {
         kind: "completed",
+        ...(publishing ? { publicationConfirmed: true as const } : {}),
         output: JsonRecordSchema.parse({
           content: result.output?.content ?? "",
           metadata: result.output?.metadata ?? {},

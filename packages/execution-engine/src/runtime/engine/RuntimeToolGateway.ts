@@ -1,4 +1,4 @@
-import { CommitReviewSchema, acknowledgeCommitReview, type ReviewedGitPort } from "@repo/shared-types";
+import { CommitReviewSchema, type ReviewedGitPort } from "@repo/shared-types";
 import { isPullRequestTool, parsePullRequestCommand, type PullRequestPort } from "../tools/PullRequestTools.js";
 import type { RunCapabilityManifest } from "../capabilities/RuntimeCapabilityManifest.js";
 import type { WorkerToolApproval, WorkerToolResult } from "@repo/runtime-kernel";
@@ -170,7 +170,7 @@ export class RuntimeToolGateway {
             const review = CommitReviewSchema.safeParse(approval?.requestMetadata.commitReview);
             if (!this.input.reviewedGit || !approval?.decidedBy || !review.success ||
                 review.data.toolCallId !== input.taskId || review.data.expiresAt <= Date.now() ||
-                approval.reason !== await acknowledgeCommitReview(review.data) ||
+                !approval.reason || !this.input.reviewedGit.matches(review.data, approval.reason) ||
                 !await this.claimIntegration(payload, input))
               throw new Error("A live, single-use approval of the exact staged commit is required.");
             try {
@@ -178,7 +178,9 @@ export class RuntimeToolGateway {
                 approval.reason, input.signal);
               return { output: "Committed " + receipt.commitSha, metadata: { success: true, ...receipt } };
             } catch {
-              throw new Error("Commit unconfirmed. Inspect HEAD and staging before a new review. Do not retry automatically.");
+              return { metadata: { success: false, runtimeFailure: toPublicProtocolError({
+                code: "command_failed", retryable: false, details: { reason: "git_commit_indeterminate" },
+              }) } };
             }
           }
           if (plugin === "internal" && action === discoveryDefinition.route.action) {
@@ -209,7 +211,7 @@ export class RuntimeToolGateway {
           });
         },
       });
-      if (await input.isCancelled?.()) {
+      if (input.toolName !== "git_commit" && await input.isCancelled?.()) {
         return {
           kind: "cancelled",
           result: {
