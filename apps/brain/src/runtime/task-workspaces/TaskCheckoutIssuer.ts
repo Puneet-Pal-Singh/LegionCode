@@ -384,6 +384,9 @@ export class TaskCheckoutIssuer {
           reservationDispatched = true;
           return repository.reserveIssuance(snapshot, reservation);
         });
+        // Only an acknowledged unique reservation excludes competing ownership.
+        // No worker session can exist until we reach the session factory.
+        if (workerParent) noExistingOwnership();
         await this.withIssuance((repository) =>
           repository.beginIssuanceCallback(checkoutId, reservation.issuanceToken),
         );
@@ -410,6 +413,7 @@ export class TaskCheckoutIssuer {
         ? nativeCheckoutBootstrapIntent(snapshot, checkoutId, filesystemRoot) : undefined;
       if (workerParent && !bootstrapIntent) throw new Error("WORKER_SIGNED_CHECKOUT_REQUIRED");
       assertCanReserve?.();
+      if (workerParent) expose();
       executionSession = this.sessionFactory({
         requireRetirement: !!workerParent,
         nativeCheckoutIntent: bootstrapIntent,

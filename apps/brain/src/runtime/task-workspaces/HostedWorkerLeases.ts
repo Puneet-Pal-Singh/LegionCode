@@ -140,10 +140,15 @@ export class HostedWorkerLeases {
         }
       };
       const [retirement] = await Promise.allSettled([release()]);
-      // Claim may have committed before its response was lost. Only
-      // settle a recovered row after verifying the full issued binding.
-      if (!active && !matches(await orchestrator.resolveActiveCheckout(workspaceScope, correlationId), checkout))
-        throw new Error("WORKER_CLAIM_UNCONFIRMED");
+      // The settlement transition requires an active row. After confirmed
+      // retirement an idempotent claim covers both a lost activation reply
+      // and a rolled-back activation. It never reopens the physical lease.
+      if (!active) {
+        const recovered = retirement.status === "fulfilled"
+          ? await orchestrator.claimForExecution(workspaceScope, correlationId)
+          : await orchestrator.resolveActiveCheckout(workspaceScope, correlationId);
+        if (!matches(recovered, checkout)) throw new Error("WORKER_CLAIM_UNCONFIRMED");
+      }
       const failureCode = retirement.status === "rejected" ? "WORKER_CLEANUP_UNKNOWN" :
         !active ? "WORKER_CLAIM_UNCONFIRMED" : "WORKER_INTERRUPTED";
       await orchestrator.settleExecution(checkout.checkoutId,
