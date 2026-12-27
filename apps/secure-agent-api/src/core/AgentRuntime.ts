@@ -1248,11 +1248,25 @@ export class AgentRuntime extends DurableObject<Env> {
   async deleteExecutionSession(
     sessionId: string,
     expectedLease: SandboxExecutionLease,
-  ): Promise<void> {
+    requireRetirement = false,
+  ): Promise<void | true> {
     this.assertProductPlane();
-    await this.ctx.blockConcurrencyWhile(async () => {
+    return await this.ctx.blockConcurrencyWhile(async () => {
       const key = this.getExecutionSessionKey(sessionId);
       const existing = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+      // Signed callers must be able to distinguish destruction from a missing
+      // row, a stale lease, or a release that only dropped a shared reference.
+      if (requireRetirement) {
+        if (!existing || isQualificationRecord(existing) || existing.executionDomain?.domain !== "legioncode_native" ||
+            !expectedLease.executionDomainDigest || !this.matchesLease(existing.lease, expectedLease) || sessionId !== expectedLease.owner)
+          throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
+        if (!isRetiredExecutionSession(existing)) await this.releaseLeaseInLock(expectedLease.leaseId);
+        const retired = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+        if (!retired || isQualificationRecord(retired) || !isRetiredExecutionSession(retired) ||
+            !this.matchesLease(retired.lease, expectedLease))
+          throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
+        return true as const;
+      }
       if (!existing || isQualificationRecord(existing) || isRetiredExecutionSession(existing) || !this.matchesLease(existing.lease, expectedLease)) {
         return;
       }

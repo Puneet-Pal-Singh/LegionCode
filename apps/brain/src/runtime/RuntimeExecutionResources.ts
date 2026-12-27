@@ -1,3 +1,4 @@
+import { HostedWorkerLeases } from "./task-workspaces/HostedWorkerLeases";
 import { prepareCloudCheckout, type CloudCheckoutPhase } from "./task-workspaces/CloudCheckout";
 import { snapshotExecutionDomain } from "@repo/worker-protocol/private/execution-domain";
 import type {
@@ -217,21 +218,27 @@ async function prepareOwnedRuntimeResources(
     // checkout settlement receipt this preparation remains unknown.
     throw error;
   }
+  const claimedCheckout = Object.freeze({
+    ...issued,
+    checkout: Object.freeze({ ...checkout }),
+    workspaceScope: Object.freeze({ ...issued.workspaceScope }),
+  });
+  const workers = native && attemptSignal ? new HostedWorkerLeases(env, Object.freeze({
+    ...payload, identity: Object.freeze({ ...identity }),
+    input: Object.freeze({ ...payload.input, repositoryContext: Object.freeze({ ...selected }) }),
+  }), claimedCheckout, issuer, orchestrator, attemptSignal) : undefined;
   const checkoutLifecycle = new TaskCheckoutRunLifecycle(
     checkout.checkoutId,
     orchestrator,
     issued.executionSession,
+    workers,
   );
   try {
-    const claimedCheckout = Object.freeze({
-      ...issued,
-      checkout: Object.freeze({ ...checkout }),
-      workspaceScope: Object.freeze({ ...issued.workspaceScope }),
-    });
     onPhase?.("dependencies");
     const dependencies = buildRuntimeDependencies(ctx, env, payload, {
       strict: true,
       issuedTaskCheckout: claimedCheckout,
+      openWorker: workers?.openWorker,
       pullRequestRepository: session.repository,
       nativeProviderCredentials: nativeCredentials,
     });

@@ -152,6 +152,7 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
     persistedReference?: PersistedSecureExecutionSessionReference,
     executionDomain?: ServerExecutionDomainBinding,
     private readonly nativeCheckoutIntent?: NativeCheckoutBootstrapIntent,
+    private readonly requireRetirement = false,
   ) {
     this.nativeCheckoutIntent = nativeCheckoutIntent ? Object.freeze(NativeCheckoutBootstrapIntentSchema.parse(nativeCheckoutIntent)) : undefined;
     this.reference = persistedReference
@@ -946,12 +947,16 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
 
   private async releaseNow(): Promise<void> {
     const sessionPromise = this.sessionPromise;
-    if (!sessionPromise) return;
+    if (!sessionPromise) {
+      if (this.requireRetirement) throw new Error("WORKER_SESSION_UNCONFIRMED");
+      return;
+    }
 
     let session: SecureExecutionSessionHandle;
     try {
       session = await sessionPromise;
     } catch (error) {
+      if (this.requireRetirement) throw new Error("WORKER_SESSION_UNCONFIRMED");
       console.error(
         formatDiagnosticLogLine("execution/lease", "release-skipped", {
           runId: this.runId,
@@ -968,10 +973,28 @@ export class SecureExecutionSessionClient implements SecureExecutionSessionPort 
       `http://internal/api/v1/session/${encodeURIComponent(session.sessionId)}?session=${encodeURIComponent(this.brainSessionId)}`,
       {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${session.token}` },
+        redirect: "error",
+        headers: {
+          Authorization: `Bearer ${session.token}`,
+          ...(this.requireRetirement ? { "X-Confirm-Native-Retirement": "1" } : {}),
+        },
       },
       DEFAULT_EXECUTION_TIMEOUT_MS,
     );
+    if (this.requireRetirement) {
+      const digest = session.lease.executionDomainDigest;
+      if (!digest || response.status !== 200 || response.redirected ||
+          !z.object({
+            sessionId: z.literal(session.sessionId),
+            leaseId: z.literal(session.lease.leaseId),
+            generation: z.literal(session.lease.generation),
+            sandboxId: z.literal(session.lease.sandboxId),
+            executionDomainDigest: z.literal(digest),
+            retired: z.literal(true),
+          }).strict().safeParse(await response.json()).success)
+        throw new Error("WORKER_RETIREMENT_UNCONFIRMED");
+      return;
+    }
     if (response.status === 404) {
       console.warn(
         formatDiagnosticLogLine("execution/lease", "release-missing", {
