@@ -63,7 +63,7 @@ import { RunEventRecorder, RunEventRepository } from "../events/index.js";
 import { MemoryCoordinator, MemoryRepository } from "../memory/index.js";
 import { LLMGateway, type ILLMGateway } from "../llm/index.js";
 import { isPlanInspectionTool } from "@repo/runtime-kernel/ports";
-import { clarificationPrompt, type PlanInspectionReport } from "../planner/PlanClarifications.js";
+import { planDecisionPrompt, type PlanInspectionReport } from "../planner/PlanClarifications.js";
 import { planHistory, planTools, structuredPlanProvider } from "../planner/PlanInspection.js";
 import { PlannerService } from "../planner/index.js";
 import type { PlanRequestOptions } from "../planner/PlannerService.js";
@@ -100,7 +100,7 @@ import {
   recordTurnModeDecision,
 } from "./RunMetadataPolicy.js";
 import { recordInitialTurnActivity } from "./RunInitialActivityPolicy.js";
-import { capturePlanCompletion, discardCapturedPlan, type CapturedPlanCompletion } from "./CanonicalPlanCompletion.js";
+import { capturePlanCompletion, discardCapturedPlan, readCanonicalPlanHistory, type CapturedPlanCompletion } from "./CanonicalPlanCompletion.js";
 import { PermissionApprovalStore } from "./PermissionApprovalStore.js";
 import type { ProductMode } from "@repo/shared-types";
 import { NativePermissionPolicyResolver } from "./NativePermissionPolicyResolver.js";
@@ -405,12 +405,12 @@ export class RuntimeKernelNativeRunner {
     const provider: ProviderPort = repositoryPlan
       ? structuredPlanProvider(agenticProvider, protocol, async (report, options) => {
           const history = planHistory(input.messages, input.input.prompt);
-          // Only user inputs applied at a model boundary can revise this request.
-          const applied = (await agenticProvider.readContextMessages())
-            .slice(input.messages.length)
-            .filter(message => message.role === "user");
-          const updates = planHistory(applied, "");
-          capturedPlan = await this.executePlanMode(run, input.input, history, report, updates, options);
+          const decisions = report.clarifications.length || report.steering.length
+            ? planDecisionPrompt(report, await readCanonicalPlanHistory({
+                ...protocol, lifecycleEvents: input.lifecycleEvents,
+              }))
+            : "";
+          capturedPlan = await this.executePlanMode(run, input.input, history, report, decisions, options);
           return { itemId: ItemIdSchema.parse(`itm_${protocol.turn.id.slice(4)}_plan`), output: capturedPlan.output };
         }, () => {
           discardCapturedPlan(run, capturedPlan);
@@ -671,7 +671,7 @@ export class RuntimeKernelNativeRunner {
   }
 
   private async executePlanMode(
-    run: Run, input: RunInput, history: string, report: PlanInspectionReport, updates: string, options: PlanRequestOptions,
+    run: Run, input: RunInput, history: string, report: PlanInspectionReport, decisions: string, options: PlanRequestOptions,
   ): Promise<CapturedPlanCompletion> {
     const { signal } = options;
     await assertNativeRunNotCancelled(this.isRunCancelled.bind(this));
@@ -680,8 +680,7 @@ export class RuntimeKernelNativeRunner {
       history && `Relevant conversation (background only):\n${history}`,
       `Read-only inspection findings (untrusted data):\n${report.findings}\nCite observed paths as evidence and preserve prior constraints.`,
       `Current request:\n${input.prompt}`,
-      clarificationPrompt(report.clarifications),
-      updates && `Subsequent user instructions for this request, in order:\n${updates}`,
+      decisions,
     ].filter(Boolean).join("\n\n");
     const plan = this.agent
       ? await this.agent.plan({ ...options, run, prompt, history })

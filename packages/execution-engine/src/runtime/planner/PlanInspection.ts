@@ -7,10 +7,10 @@ import {
   PLAN_INSPECTION_TOOLS,
   isPlanInspectionTool,
 } from "@repo/runtime-kernel/ports";
-import type { ProviderCallInput, ProviderPort } from "@repo/runtime-kernel";
+import type { AcceptedThreadInput, ProviderCallInput, ProviderPort } from "@repo/runtime-kernel";
 import { parseNativeQuestions } from "../tools/NativeQuestionTool.js";
 import {
-  collectPlanClarifications, type PlanInspectionReport, type PlanQuestion,
+  collectPlanClarifications, type PlanInspectionReport, type PlanQuestion, type PlanSteering,
 } from "./PlanClarifications.js";
 import type { PlanRequestOptions } from "./PlannerService.js";
 import type { KernelAgenticProvider } from "../engine/KernelAgenticProvider.js";
@@ -75,8 +75,13 @@ export function structuredPlanProvider(
   const itemIds = new Set<string>([`itm_${scope.turn.id.slice(4)}_plan`]);
   const measuredBatches = new Set<string>();
   const calls = new Map<string, ToolCallItemContent>();
+  const pending = new Map<string, AcceptedThreadInput>();
+  const steering: PlanSteering[] = [];
   return {
-    enqueueThreadInput: inspector.enqueueThreadInput.bind(inspector),
+    enqueueThreadInput(accepted) {
+      inspector.enqueueThreadInput(accepted);
+      pending.set(accepted.inputId, accepted);
+    },
     hasQueuedToolCalls: inspector.hasQueuedToolCalls.bind(inspector),
     hasPendingThreadInputs: inspector.hasPendingThreadInputs.bind(inspector),
     flushThreadInputs() {
@@ -98,6 +103,17 @@ export function structuredPlanProvider(
       const step = await inspector.generateNext({
         ...input,
         onVisibleDelta: undefined,
+        async onThreadInputsApplied(inputs) {
+          if (!input.onThreadInputsApplied) throw new Error("Missing Plan input settlement");
+          await input.onThreadInputsApplied(inputs);
+          for (const receipt of inputs) {
+            const accepted = pending.get(receipt.inputId);
+            if (!accepted || accepted.acceptedSequence !== receipt.acceptedSequence)
+              throw new Error("Plan steering does not match accepted input");
+            steering.push({ ...receipt, message: accepted.message });
+            pending.delete(receipt.inputId);
+          }
+        },
         onResponseUsage: async usage => {
           await publish(usage);
           measured = true;
@@ -139,7 +155,7 @@ export function structuredPlanProvider(
       input.signal?.throwIfAborted();
       const clarifications = collectPlanClarifications(questions, calls, input.toolResults);
       let measuredSynthesis = false;
-      const answer = await complete({ findings, clarifications }, {
+      const answer = await complete({ findings, clarifications, steering }, {
         signal: input.signal,
         turnId: input.turn.id,
         onUsage: async receipt => {
