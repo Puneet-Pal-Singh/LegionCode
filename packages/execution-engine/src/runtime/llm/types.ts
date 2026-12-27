@@ -30,7 +30,12 @@ export interface LLMCallContext {
   idempotencyKey?: string;
 }
 
-export interface LLMTextRequest {
+interface FailureUsageObserver {
+  /** Request-local, priced evidence only. Never expose raw provider metadata. */
+  onFailureUsage?: (usage: Omit<LLMUsage, "raw">) => void;
+}
+
+export interface LLMTextRequest extends FailureUsageObserver {
   onVisibleDelta?: VisibleDeltaSink;
   maxOutputTokens?: number;
   context: LLMCallContext;
@@ -49,9 +54,7 @@ export interface LLMTextRequest {
   signal?: AbortSignal;
 }
 
-export interface LLMStructuredRequest<T> {
-  /** Request-local failure evidence. Never include provider payloads in errors. */
-  onFailureUsage?: (usage: Omit<LLMUsage, "raw">) => void;
+export interface LLMStructuredRequest<T> extends FailureUsageObserver {
   signal?: AbortSignal;
   context: LLMCallContext;
   model?: string;

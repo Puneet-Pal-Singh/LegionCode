@@ -1,6 +1,7 @@
 import { PricingRegistry, registerRuntimeModelPricing } from "../cost/PricingRegistry.js";
 import { PricingResolver } from "../cost/PricingResolver.js";
-import { estimateRequest, reconcileUsage } from "../llm/RequestAccounting.js";
+import { LLMUnusableResponseError } from "../llm/LLMGateway.js";
+import { estimateRequest, failureReceipt, reconcileFailureUsage, reconcileUsage } from "../llm/RequestAccounting.js";
 import { builtinProviderRegistry } from "@repo/provider-core";
 import { generateWithVisibleDeltas } from "./streamingGeneration.js";
 import { RunIdSchema, TurnIdSchema } from "@repo/platform-protocol";
@@ -87,7 +88,17 @@ export function createProtectedProviderGateway(
         maxOutputTokens: request.maxOutputTokens,
         reasoningEffort: request.reasoningEffort,
         signal: request.signal,
-      }, streaming ? request.onVisibleDelta : undefined);
+      }, streaming ? request.onVisibleDelta : undefined).catch((error: unknown) => {
+        if (error instanceof LLMUnusableResponseError && !request.signal?.aborted) {
+          const usage = reconcileFailureUsage(estimate, error.usage);
+          if (usage) {
+            const price = pricing.resolve({ ...usage, model: options.modelId });
+            request.onFailureUsage?.(failureReceipt(usage,
+              price.pricingSource === "unknown" ? undefined : price.calculatedCostUsd));
+          }
+        }
+        throw error;
+      });
       const usage = reconcileUsage(result.usage, estimate);
       const price = pricing.resolve({ ...usage, model: options.modelId });
       if (price.pricingSource !== "unknown") usage.cost = price.calculatedCostUsd;

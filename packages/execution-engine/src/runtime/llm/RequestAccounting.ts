@@ -205,14 +205,32 @@ type ObservedUsage = Omit<LLMUsage, "promptTokens" | "completionTokens"> & {
 /** Failure evidence is optional. Never turn an absent measurement into a
  * request estimate merely because an inference was attempted. */
 export function reconcileFailureUsage(
-  request: RequestComponents,
+  estimate: Estimate,
   receipt: LLMUsage | undefined,
 ): LLMUsage | undefined {
   if (!receipt) return;
-  const usage = reconcileUsage(receipt, estimateRequest(request));
+  const usage = reconcileUsage(receipt, estimate);
   if (usage.measurementSource !== "provider" && !usage.reportedSide) return;
+  if (!Number.isSafeInteger(usage.totalTokens)) return;
   if (usage.cost != null && (!Number.isFinite(usage.cost) || usage.cost < 0)) delete usage.cost;
   return usage;
+}
+
+export function failureReceipt(usage: LLMUsage, cost: number | undefined): Omit<LLMUsage, "raw"> {
+  return {
+    provider: usage.provider,
+    model: usage.model,
+    promptTokens: usage.promptTokens,
+    completionTokens: usage.completionTokens,
+    totalTokens: usage.totalTokens,
+    cachedInputTokens: usage.cachedInputTokens,
+    cacheWriteTokens: usage.cacheWriteTokens,
+    reasoningTokens: usage.reasoningTokens,
+    measurementSource: usage.measurementSource,
+    reportedSide: usage.reportedSide,
+    requestEstimate: usage.requestEstimate,
+    cost,
+  };
 }
 
 /** SDKs can return NaN or empty usage when the upstream did not report counts. */

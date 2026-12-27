@@ -27,8 +27,7 @@ import type {
 } from "../types.js";
 import type { Run } from "../run/index.js";
 import type { RunEventRecorder } from "../events/index.js";
-import { reconcileFailureUsage } from "../llm/RequestAccounting.js";
-import { LLMUnusableResponseError, type ILLMGateway, type LLMTextRequest, type LLMTextResponse } from "../llm/index.js";
+import type { ILLMGateway, LLMTextRequest, LLMTextResponse } from "../llm/index.js";
 import {
   BudgetExceededError,
   SessionBudgetExceededError,
@@ -701,15 +700,18 @@ export class KernelAgenticProvider implements ProviderPort {
     request: LLMTextRequest,
   ) {
     let response: LLMTextResponse;
+    let receipt: LLMTextResponse["usage"] | undefined;
+    const attempt: LLMTextRequest = {
+      ...request,
+      onFailureUsage: usage => { receipt = usage; },
+    };
     try {
       response = request.context.phase === "synthesis"
-        ? await generateNativeProviderFinalRecovery(this.options.llmGateway, request)
-        : await this.options.llmGateway.generateText(request);
+        ? await generateNativeProviderFinalRecovery(this.options.llmGateway, attempt)
+        : await this.options.llmGateway.generateText(attempt);
     } catch (error) {
-      if (error instanceof LLMUnusableResponseError) {
-        const usage = reconcileFailureUsage(request, error.usage);
-        if (!usage) throw error;
-        const failure = await this.settleUsage(input, usage);
+      if (receipt) {
+        const failure = await this.settleUsage(input, receipt);
         if (failure) return failure;
       }
       throw error;

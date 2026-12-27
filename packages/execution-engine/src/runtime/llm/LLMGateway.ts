@@ -28,7 +28,7 @@ import {
 import { normalizeProviderTextResponse } from "./ProviderTextResponse.js";
 import { describeLLMFailure } from "./LLMFailureDiagnostic.js";
 
-import { estimateInputUsage, estimateRequest, reconcileUsage } from "./RequestAccounting.js";
+import { estimateInputUsage, estimateRequest, failureReceipt, reconcileFailureUsage, reconcileUsage } from "./RequestAccounting.js";
 
 const DEFAULT_COMPLETION_TOKENS = 500;
 const DEFAULT_TEXT_TIMEOUT_MS = 20_000;
@@ -178,9 +178,10 @@ export class LLMGateway implements ILLMGateway {
             });
           } catch (error) {
             received();
-            const unusable = this.normalizeUnusableResponseError(error, req, estimatedUsage);
-            await this.recordFailureReceipt(requestWithIdempotency, estimatedUsage, unusable?.usage);
-            throw unusable ?? error;
+            if (error instanceof LLMUnusableResponseError) {
+              await this.recordFailureReceipt(requestWithIdempotency, estimatedUsage, signal, error.usage);
+            }
+            throw error;
           }
           received();
           const usage = await this.recordResponseUsage(requestWithIdempotency, estimatedUsage, response.usage, signal);
@@ -278,25 +279,7 @@ export class LLMGateway implements ILLMGateway {
           });
         } catch (error) {
           received();
-          const usage = await this.recordFailureReceipt(request, estimate, receipt);
-          // A detached request still owns its ledger write. Only the active
-          // observer can deliver a measurement to this proposal.
-          if (usage && !abortSignal.aborted) {
-            req.onFailureUsage?.({
-              provider: usage.provider,
-              model: usage.model,
-              promptTokens: usage.promptTokens,
-              completionTokens: usage.completionTokens,
-              totalTokens: usage.totalTokens,
-              cachedInputTokens: usage.cachedInputTokens,
-              cacheWriteTokens: usage.cacheWriteTokens,
-              reasoningTokens: usage.reasoningTokens,
-              measurementSource: usage.measurementSource,
-              reportedSide: usage.reportedSide,
-              requestEstimate: usage.requestEstimate,
-              cost: usage.cost,
-            });
-          }
+          await this.recordFailureReceipt(request, estimate, abortSignal, receipt);
           throw error;
         }
         received();
@@ -436,36 +419,24 @@ export class LLMGateway implements ILLMGateway {
     }, estimate.requestEstimate);
   }
 
-  private normalizeUnusableResponseError(
-    error: unknown,
-    req: LLMTextRequest,
-    fallbackUsage: LLMUsage,
-  ): LLMUnusableResponseError | null {
-    if (!(error instanceof LLMUnusableResponseError)) {
-      return null;
-    }
-
-    if (error.providerId && error.modelId) return error;
-    return new LLMUnusableResponseError({
-      providerId: error.providerId || req.providerId || fallbackUsage.provider,
-      modelId: error.modelId || req.model || fallbackUsage.model,
-      anomalyCode: error.anomalyCode,
-      finishReason: error.finishReason,
-      statusCode: error.statusCode,
-      usage: error.usage,
-    });
-  }
-
   private async recordFailureReceipt(
     request: LLMTextRequest | LLMStructuredRequest<unknown>,
     estimate: ReturnType<LLMGateway["estimateUsage"]>,
+    signal: AbortSignal,
     receipt?: LLMUsage,
-  ): Promise<LLMUsage | undefined> {
-    // A timeout or invalid response alone tells us nothing about tokens consumed.
+  ): Promise<void> {
     if (!receipt) return;
-    const usage = this.normalizeUsage(receipt, estimate);
-    if (usage.measurementSource === "provider" || usage.reportedSide) {
-      return withResolvedCost(usage, await this.persistCostEvent(request, usage));
+    const usage = reconcileFailureUsage(estimate.requestEstimate, {
+      ...receipt,
+      provider: receipt.provider || estimate.provider,
+      model: receipt.model || estimate.model,
+    });
+    if (!usage) return;
+    const price = await this.persistCostEvent(request, usage);
+    // Detached requests still own the ledger write, never a late publication.
+    if (!signal.aborted) {
+      request.onFailureUsage?.(failureReceipt(usage,
+        price.pricingSource === "unknown" ? undefined : price.calculatedCostUsd));
     }
   }
 
