@@ -718,6 +718,7 @@ export class RuntimeKernel {
             const record = (state: "running" | "completed" | "interrupted" | "failed") =>
               prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse({
                 ...owner, workerAction: {
+                  checkout: "private",
                   id: call.toolCallId, tool: verification ? "request_verification" : "request_edit", state,
                 },
               }));

@@ -27,6 +27,7 @@ export const ObservedDelegationSchema = z
     // Links a parent-authorized action to its requester without duplicating
     // the command, source text, output or permission decision.
     workerAction: z.object({
+      checkout: z.literal("private").optional(),
       id: z.string().min(1).max(160),
       tool: z.enum(["request_edit", "request_verification"]),
       state: z.enum(["running", "completed", "failed", "interrupted"]),

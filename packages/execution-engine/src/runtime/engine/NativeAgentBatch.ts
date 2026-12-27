@@ -156,7 +156,8 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
           cloud.countStep();
           return runChild({
             ...batch, cloud: undefined, tasks: [assignment], callId: ToolCallIdSchema.parse(id),
-            observe: event => observe({ ...event, reportedAgentPath:
+            observe: event => observe({ ...event, reportedAgentNickname: assignment.name,
+              reportedAgentRole: "Review for " + child.title, reportedAgentPath:
               "/root/" + child.delegationId.toLowerCase() + "/" + assignment.name.toLowerCase().replace(/-/gu, "_") }),
             gateway: { generateText: nested => cloud.budget.generate(nested, async bounded => {
               await cloud.reserve.acquire(assignment, 1, bounded);
