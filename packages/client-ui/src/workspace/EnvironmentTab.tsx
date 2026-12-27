@@ -90,7 +90,6 @@ export function EnvironmentSummaryRow({ close, sessionId, pinned, pending, faile
       </> : "Cloud environment"}
     </SectionHeading>
     {controller && <div id={listId} hidden={!expanded}>
-      <p className="px-2.5 py-1 text-xs text-zinc-400">For new chats in this project</p>
       <CloudEnvironments key={scope} project={controller.project} choicesOnly
         onLabel={(name, config) => setChoice({ scope, name, config })} onChanged={controller.refresh} menu={collapse} />
     </div>}
