@@ -5,6 +5,8 @@ export function isReviewTestFile(path: string): boolean {
 }
 
 export function hideWhitespaceOnlyChanges(diff: DiffContent): DiffContent {
+  // A link target is a different object even when its text matches the file.
+  if (diff.typeChange) return diff;
   return {
     ...diff,
     hunks: diff.hunks.flatMap((hunk) => {

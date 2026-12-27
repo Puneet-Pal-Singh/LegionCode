@@ -222,6 +222,8 @@ function sameSections(left: FileRead["sections"], right: FileRead["sections"]): 
     const { label: otherLabel, diff: b } = right[i]!;
     if (label !== otherLabel || a.oldPath !== b.oldPath || a.newPath !== b.newPath ||
         a.isBinary !== b.isBinary || a.isNewFile !== b.isNewFile || a.isDeleted !== b.isDeleted ||
+        a.typeChange?.before.mode !== b.typeChange?.before.mode || a.typeChange?.after.mode !== b.typeChange?.after.mode ||
+        a.typeChange?.before.binary !== b.typeChange?.before.binary || a.typeChange?.after.binary !== b.typeChange?.after.binary ||
         a.hunks.length !== b.hunks.length) return false;
     for (let j = 0; j < a.hunks.length; j++) {
       const x = a.hunks[j]!;

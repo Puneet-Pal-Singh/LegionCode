@@ -50,6 +50,7 @@ import {
   AppServerRequestSchema,
   AppServerResponseSchema,
   AppServerResultSchemas,
+  gitDiffResponseForPath,
   type AppServerMethod,
   type AppServerRequest,
   type AppServerFailureResponse,
@@ -667,7 +668,7 @@ export function createAppServerClient(
     }, AppServerResultSchemas["git/status"], signal),
     getGitDiff: (params, signal) => request(options, {
       method: "git/diff", params,
-    }, AppServerResultSchemas["git/diff"], signal),
+    }, gitDiffResponseForPath(params.path), signal),
     stageGitFiles: (params) => requestGitMutation(options, {
       method: "git/stage", params,
     }, AppServerResultSchemas["git/stage"]),

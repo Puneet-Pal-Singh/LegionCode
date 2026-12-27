@@ -3,6 +3,7 @@ import { File, FileDiff, Virtualizer } from "@pierre/diffs/react";
 import type { DiffContent, DiffHunk, DiffLine } from "@repo/shared-types";
 import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { foldUnchangedLines, hideWhitespaceOnlyChanges } from "./desktop-diff-display.js";
+import { FileTypeChange } from "./FileTypeChange.js";
 import { DesktopDiffComment, type DiffCommentNote, type DiffCommentThread } from "./DesktopDiffComment.js";
 import type { DiffMatch } from "./DesktopDiffFind.js";
 import { clearDiffHighlight, revealDiffMatch } from "./desktop-diff-find-render.js";
@@ -106,7 +107,7 @@ export function DesktopDiffPatch({
   const fullHunk = fullContext && diff.hunks.length === 1 && firstHunk?.oldStart === 1 && firstHunk.newStart === 1
     ? firstHunk : undefined;
   const patch = useMemo(() => {
-    if (diff.isBinary || !visible.hunks.length) return undefined;
+    if ((diff.isBinary && !diff.typeChange) || !visible.hunks.length) return undefined;
     return parsePatch(diff, expandedContext || searchMatch ? visible.hunks : folded.hunks, fullHunk);
   }, [diff, visible, folded, fullHunk, expandedContext, Boolean(searchMatch)]);
   const rendered = useRef<{ node: HTMLElement; viewer: DiffViewer<DiffCommentThread> } | null>(null);
@@ -136,6 +137,10 @@ export function DesktopDiffPatch({
   const openComment = (lineNumber: number, side: AnnotationSide) => setComposer({ lineNumber, side });
 
   if (!patch) {
+    if (diff.typeChange) return <>
+      <FileTypeChange diff={diff} />
+      {diff.hunks.length > 0 && <p role="alert">Unable to display the file type change.</p>}
+    </>;
     const message = diff.isBinary ? "Binary file changed."
       : ignoreWhitespace && diff.hunks.length > 0 ? "Only whitespace changed."
       : "No patch content is available for this file.";
@@ -154,6 +159,7 @@ export function DesktopDiffPatch({
           node instanceof Element && (node.hasAttribute("data-expand-button") || node.hasAttribute("data-unmodified-lines"))
         )) setExpandedBlock(true);
       }}>
+      <FileTypeChange diff={diff} />
       {folded.hiddenLines > 0 && !searchMatch ? (
         <div className="flex justify-end px-3 py-1">
           <button type="button" className="rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
