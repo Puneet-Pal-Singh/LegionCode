@@ -1,9 +1,11 @@
 import { TurnIdSchema, type TurnDiffPayload } from "@repo/platform-protocol";
 import type { CloudHost } from "./cloudDispatch.js";
 
+export type WorkspaceTarget = { owner: string; repository: string; branch: string };
 type Fields = { authorName: string; authorEmail: string; body: string };
 export type DraftReview = {
   destination: string;
+  workspace: boolean;
   title: string;
   diff: TurnDiffPayload;
   decide: (fields?: Fields) => void;
@@ -15,6 +17,7 @@ const publications = new WeakMap<object, Promise<string>>();
 export async function reviewPairedDraft(
   host: CloudHost, ticket: object, sessionId: string, turn: string, title: string,
   present: (review?: DraftReview) => void, active: () => boolean, signal: AbortSignal,
+  workspace?: WorkspaceTarget,
 ) {
   const client = host.client;
   const existing = publications.get(ticket);
@@ -26,17 +29,21 @@ export async function reviewPairedDraft(
     return "No saved patch available for review.";
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(diff)));
   const artifactSha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-  const target = await client.getHostedSavedCommitTarget?.({ sessionId, turnId, artifactSha256 });
-  if (target?.state !== "available" || target.turnId !== turnId || target.sessionId !== sessionId ||
+  const target = workspace ? undefined : await client.getHostedSavedCommitTarget?.({ sessionId, turnId, artifactSha256 });
+  if (!workspace && (target?.state !== "available" || target.turnId !== turnId || target.sessionId !== sessionId ||
       target.artifactSha256 !== artifactSha256 || !target.commitAvailable || !target.publicationBase ||
-      !client.commitHostedSavedArtifact || !client.publishHostedSavedArtifact)
+      !client.commitHostedSavedArtifact || !client.publishHostedSavedArtifact))
     return "The Cloud checkout has no available publication target.";
-  const base = target.publicationBase;
+  const base = workspace && diff.startSnapshot.headSha && client.publishHostedWorkspaceDraft
+    ? { ...workspace, sha: diff.startSnapshot.headSha }
+    : target?.state === "available" ? target.publicationBase : undefined;
+  if (!base || diff.startSnapshot.headSha !== base.sha || diff.terminalSnapshot.headSha !== base.sha)
+    return "The original Cloud base could not be verified.";
   if (!active()) throw new Error("Chat changed");
   const fields = await new Promise<Fields | undefined>(resolve => {
     const cancel = () => resolve(undefined);
     signal.addEventListener("abort", cancel, { once: true });
-    present({ destination: base.owner + "/" + base.repository + " · " + base.branch + " @ " + base.sha.slice(0, 12),
+    present({ workspace: !!workspace, destination: base.owner + "/" + base.repository + " · " + base.branch + " @ " + base.sha.slice(0, 12),
       diff, title, decide: value => {
         signal.removeEventListener("abort", cancel);
         resolve(value);
@@ -48,16 +55,26 @@ export async function reviewPairedDraft(
   const pending = publications.get(ticket);
   if (pending) return pending;
   const { body, ...author } = fields;
-  const input = { sessionId, turnId, artifactSha256, artifactId: target.artifactId, message: title, ...author };
+  const input = { sessionId, turnId, artifactSha256, message: title, ...author };
+  const draft = { title, body };
   const task = (async () => {
-    const saved = await client.commitHostedSavedArtifact?.(input);
-    if (saved?.state !== "committed" || saved.branch !== target.branch)
-      return "Cloud commit unconfirmed. Check saved changes before retrying.";
-    if (!active()) return "Committed. Publication cancelled after the chat changed.";
-    const result = await client.publishHostedSavedArtifact?.({
-      ...input, action: "publish", commitSha: saved.commitSha, base, draft: { title, body },
-    });
-    if (result?.state === "published" && result.commitSha === saved.commitSha &&
+    let result;
+    if (workspace) {
+      result = await client.publishHostedWorkspaceDraft?.({ ...input, base, draft, authority: "workspace" });
+    } else {
+      if (target?.state !== "available") return "Original checkout unavailable.";
+      const native = { ...input, artifactId: target.artifactId };
+      const saved = await client.commitHostedSavedArtifact?.(native);
+      if (saved?.state !== "committed" || saved.branch !== target.branch)
+        return "Cloud commit unconfirmed. Check saved changes before retrying.";
+      if (!active()) return "Committed. Publication cancelled after the chat changed.";
+      result = await client.publishHostedSavedArtifact?.({
+        ...native, action: "publish", commitSha: saved.commitSha, base, draft,
+      });
+      if (result?.state === "published" && result.commitSha !== saved.commitSha)
+        return "The draft does not match the saved commit.";
+    }
+    if (result?.state === "published" &&
         result.pullRequestUrl === "https://github.com/" + base.owner + "/" + base.repository + "/pull/" + result.pullRequestNumber)
       return "[Draft PR #" + result.pullRequestNumber + "](" + result.pullRequestUrl + ")" +
         (result.baseChanged ? " · Base changed. Review before merging." : "");
@@ -78,6 +95,7 @@ export function PairedDraft({ review }: { review: DraftReview }) {
   }}>
     <strong>{review.title}</strong>
     <p className="text-zinc-400">{review.destination}</p>
+    {review.workspace && <p>Use your connected GitHub account to publish the reviewed text edits on a new branch.</p>}
     {review.diff.files.map(file => <div key={file.path} className="break-all">{file.path}</div>)}
     <pre className="max-h-60 overflow-auto text-xs">{review.diff.patch}</pre>
     <input className="w-full rounded bg-transparent p-1" name="name" required maxLength={100} placeholder="Commit author" aria-label="Commit author"/>

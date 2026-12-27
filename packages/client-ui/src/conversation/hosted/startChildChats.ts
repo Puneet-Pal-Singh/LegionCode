@@ -1,11 +1,11 @@
-import { reviewPairedDraft, type DraftReview } from "./PairedDraft.js";
+import { reviewPairedDraft, type DraftReview, type WorkspaceTarget } from "./PairedDraft.js";
 import { AppServerClientError, CloudTurnError, createAppServerLifecycleClient, type LifecycleProjection } from "@legioncode/sdk";
 import { chatLaunchIssues, RunAttemptIdSchema, ThreadIdSchema, TurnIdSchema } from "@repo/platform-protocol";
 import { admitWorker, planWorkers, type CloudHost, type LocalPeer } from "./cloudDispatch.js";
 import { safeChatText } from "./chatExchange.js";
 import { CloudWorkerActivity } from "./cloudWorkerActivity.js";
 
-type Receipt = Awaited<ReturnType<LocalPeer["send"]>>;
+type Receipt = Awaited<ReturnType<LocalPeer["send"]>> & { workspaceTarget?: WorkspaceTarget };
 const launches = new WeakMap<object, Promise<PromiseSettledResult<Receipt>[]>>();
 
 // One pair per explicit Desktop send, including duplicated model calls. No
@@ -40,7 +40,10 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
       if (!job) throw new Error("Missing Cloud assignment");
       issue = "Cloud session unconfirmed.";
       try {
-        return { client: host.client, scope: await admitWorker(host, job, active) };
+        const workspaceTarget = job.dispatch.destination.authority === "workspace" ? {
+          owner: project.repository.owner, repository: project.repository.name, branch: job.dispatch.destination.branch,
+        } : undefined;
+        return { client: host.client, scope: await admitWorker(host, job, active), workspaceTarget };
       } finally {
         if (active()) void host.refresh(job.sessionId).catch(() => undefined);
       }
@@ -84,7 +87,7 @@ export async function startChildChats(host: CloudHost | null, peer: LocalPeer | 
   if (wait && launch.draftTitle && cloud?.status === "fulfilled" && result?.status === "Completed" &&
       "sessionId" in cloud.value.scope && "answer" in result && reports[0]?.status === "Completed" && active()) {
     const publication = await reviewPairedDraft(host, launch.ticket, String(cloud.value.scope.sessionId),
-      cloud.value.scope.turnId, launch.draftTitle, present, active, signal)
+      cloud.value.scope.turnId, launch.draftTitle, present, active, signal, cloud.value.workspaceTarget)
       .catch(() => "Could not load the saved Cloud patch for review.");
     signal.throwIfAborted();
     result.answer = (publication + "\n\n" + (result.answer ?? "")).trim().slice(0, 2400);
