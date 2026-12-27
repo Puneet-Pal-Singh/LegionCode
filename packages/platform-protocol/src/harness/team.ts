@@ -30,8 +30,8 @@ const replyTo = z.object({ runId: reference, childId: reference }).strict().opti
 // Two instances can reference the same payer. Labels and focus do not
 // authorize a second review on that account and model.
 export function hasDuplicateReviewers(reviewers: readonly HarnessTeamTarget[]) {
-  const routes = reviewers.map(({ harness, connectionId, modelId }) =>
-    JSON.stringify([harness, connectionId, modelId]));
+  const routes = reviewers.map(({ connectionId, modelId }) =>
+    JSON.stringify([connectionId, modelId]));
   return new Set(routes).size !== routes.length;
 }
 
