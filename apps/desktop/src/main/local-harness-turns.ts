@@ -41,7 +41,7 @@ export function createDesktopHarnessTurns(
           if (!instance.connectionId) return unavailable("A Codex connection is required.");
           if (!support?.writerFence) return unavailable("Protected workspace writes are unavailable on this host.");
           if (!support.codexProbe) return unavailable("The protected Codex runtime has not been qualified.");
-          return unavailable("Codex passed its startup check. Protected account binding and interactive execution are unavailable.");
+          return unavailable("This host supports only a Codex startup probe. Protected account binding and interactive execution are unavailable.");
         });
         return { instances };
       },

@@ -3,10 +3,11 @@ import {
   type HarnessConnectionsListRequest, type HarnessConnectionsListResponse,
   HarnessModelsResponseSchema, HarnessSelectionResponseSchema, HarnessSetupResponseSchema,
   HarnessStatusResponseSchema, HarnessSelectionReadRequestSchema, HarnessSelectRequestSchema, WorkspaceIdSchema,
-  type HarnessInstanceStatus, type HarnessModelsRequest, type HarnessModelsResponse,
+  type HarnessInstanceStatus, type HarnessNextSelection, type HarnessModelsRequest, type HarnessModelsResponse,
   type HarnessSelectRequest, type HarnessSelectionReadRequest, type HarnessSelectionResponse,
   type HarnessSetupRequest, type HarnessSetupResponse, type HarnessStatusRequest, type HarnessStatusResponse,
 } from "@repo/platform-protocol";
+import { codexRuntime } from "@repo/harness-codex/server";
 import type { HarnessOperations } from "@legioncode/app-server/server";
 import { LocalHarnessControlPlaneError, type LocalHarnessControlPlanePort } from "@repo/event-store";
 import { LocalPersistenceError } from "@repo/event-store/errors";
@@ -125,11 +126,45 @@ export class LocalHarnessOperations implements HarnessOperations {
   async models(params: HarnessModelsRequest): Promise<HarnessModelsResponse> {
     await this.authorizeScope(params);
     const instance = await this.requireInstance(params);
+    return this.readCatalog(params, instance);
+  }
+
+  /** Re-observe the saved instance under the selection lock. Discovery can veto
+   * a new opening, never authorize one in place of the driver's account proof. */
+  async requireCodexEligibility(workspaceId: string, selection: HarnessNextSelection): Promise<void> {
+    const scope = { environmentId: this.options.environmentId, workspaceId };
+    const { instanceId, connectionId, modelId } = selection;
+    await this.authorizeScope(scope);
+    const { instances } = await this.status(scope);
+    const instance = instances.find((entry) => entry.instanceId === instanceId);
+    if (!instance || instance.harness !== "codex" || instance.connectionId !== connectionId ||
+        instance.state === "reauthentication_required") {
+      throw new AppServerOperationError(409, "conflict", "Reconnect the selected local Codex account",
+        "LOCAL_CODEX_ACCOUNT_CHANGED", false);
+    }
+    if (instance.state !== "ready" || !instance.capabilities.approvals ||
+        instance.runtimeVersion !== codexRuntime.version || instance.protocolVersion !== codexRuntime.schemaSha256) {
+      throw new AppServerOperationError(503, "server_unavailable",
+        "Protected local Codex execution and account binding could not be verified",
+        "local_harness_execution_unavailable", false);
+    }
+    const catalog = await this.readCatalog({ ...scope, instanceId, connectionId }, instance);
+    if (catalog.availability !== "available") {
+      throw new AppServerOperationError(503, "server_unavailable", "The selected Codex model catalog is unavailable",
+        "LOCAL_CODEX_CATALOG_UNAVAILABLE", false);
+    }
+    if (catalog.models.filter((model) => model.id === modelId).length !== 1) {
+      throw new AppServerOperationError(409, "conflict", "Select an available model for this Codex account",
+        "LOCAL_CODEX_MODEL_CHANGED", false);
+    }
+  }
+
+  private async readCatalog(params: HarnessModelsRequest, instance: HarnessInstanceStatus): Promise<HarnessModelsResponse> {
     if (!this.modelsReader) return HarnessModelsResponseSchema.parse({
       ...params, models: [], availability: "unavailable",
       reason: instance.reason ?? "A supported local harness model catalog is not connected", observedAt: new Date().toISOString(),
     });
-    const result = HarnessModelsResponseSchema.parse(await this.modelsReader(params));
+    const result = HarnessModelsResponseSchema.parse(await this.modelsReader({ ...params }));
     if (result.environmentId !== params.environmentId || result.workspaceId !== params.workspaceId ||
         result.instanceId !== params.instanceId || result.connectionId !== params.connectionId) {
       throw new AppServerOperationError(503, "server_unavailable", "Local model catalog returned a different connection");

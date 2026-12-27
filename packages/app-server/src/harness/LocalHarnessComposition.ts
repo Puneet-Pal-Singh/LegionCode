@@ -84,6 +84,9 @@ export class LocalHarnessComposition {
         return this.artifacts.readDiff(turnId);
       },
       resolveBinding: async (input) => {
+        if (input.selection.harness === "codex") {
+          await this.harnessOperations.requireCodexEligibility(input.thread.workspaceId, input.selection);
+        }
         if (!this.runtimeServices) throw new AppServerOperationError(503, "server_unavailable",
           "The selected local harness execution is unavailable", "local_harness_execution_unavailable", false);
         const binding = await this.runtimeServices.resolveBinding(input);
@@ -219,8 +222,8 @@ export class LocalHarnessComposition {
         const { thread, grant } = await this.assertLocalExecution(command);
         await this.leases.assertActive(command);
         // Resolve the selected instance's protected environment only after local scope checks.
-        const { selection, leaseId } = command;
-        return this.createGrantedHost(thread.id, grant, await configureHost(command), { selection, leaseId });
+        const { selection, leaseId, filesystemRoot } = command;
+        return this.createGrantedHost(thread.id, grant, await configureHost(command), { selection, leaseId, filesystemRoot });
       },
     });
   }
@@ -324,7 +327,7 @@ export class LocalHarnessComposition {
     threadId: ThreadId,
     grant: ExecutionGrant,
     configuration: HostConfiguration,
-    command?: Pick<LocalStartCommand, "selection" | "leaseId">,
+    command?: Pick<LocalStartCommand, "selection" | "leaseId" | "filesystemRoot">,
   ): Promise<HarnessHost> {
     const launchPolicy = configuration.launchPolicy;
     const settle = launchPolicy.settleProtectedProcess?.bind(launchPolicy);
@@ -350,6 +353,8 @@ export class LocalHarnessComposition {
             throw new Error("Harness policy root does not match the authorized local workspace");
           }
           await this.assertCurrentGrant(threadId, grant);
+          // CORE repeats this check before dispatch, outside the ambiguous launch boundary.
+          if (command?.selection.harness === "codex") await this.leases.assertActive(command);
           return launchPolicy.assertEnforced(boundary);
         },
         launch: async (request) => {

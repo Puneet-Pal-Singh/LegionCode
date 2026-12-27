@@ -105,20 +105,16 @@ export class LocalTurnService {
     if (params.images?.length) throw new AppServerOperationError(400, "invalid_request", "Local harness images are unavailable");
     const thread = await this.authorizeThread(params.threadId, params.workspaceId);
     if (thread.status !== "active") throw new AppServerOperationError(409, "invalid_request", "Local thread is archived");
-    const previous = await this.options.persistence.turnAdmissions.findByRequest(thread.id, params.clientRequestId);
-    if (previous) {
-      if (previous.userMessage.type !== "user_message" || previous.userMessage.content.text !== params.prompt) {
-        throw new AppServerOperationError(409, "invalid_request", "Local submission identity already has different content");
-      }
-      if (captured && JSON.stringify(ChatRequestBodySchema.parse({ harnessSelection: previous.userMessage.content.harnessSelection }).harnessSelection) !== JSON.stringify(captured)) {
-        throw new AppServerOperationError(409, "invalid_request", "Local submission identity already has a different captured harness selection");
-      }
-      return previous; // Never restart an admitted or ambiguously delivered prompt.
-    }
+    const previous = await this.previousAdmission(thread, params, captured);
+    if (previous) return previous;
     return this.options.harnessOperations.withSelection({
       environmentId: this.options.persistence.environmentId, workspaceId: thread.workspaceId,
       threadId: thread.id, sessionId: thread.id,
     }, async (saved) => {
+      // A concurrent retry may have waited behind the winning admission.
+      // Its receipt takes precedence over a later account or catalog change.
+      const winner = await this.previousAdmission(thread, params, captured);
+      if (winner) return winner;
       if (captured && (captured.environmentId !== this.options.persistence.environmentId ||
           captured.selectionRevision !== saved.revision || JSON.stringify(captured.selection) !== JSON.stringify(saved.selection))) {
         throw new AppServerOperationError(409, "conflict", "Local harness selection changed before admission", "local_harness_selection_changed", false);
@@ -148,6 +144,18 @@ export class LocalTurnService {
       void execution.task.catch(() => undefined); // Failures are canonical events/recovery, never raw secret-bearing logs.
       return stored.admission;
     });
+  }
+
+  private async previousAdmission(thread: Thread, params: LocalTurnStartParams, captured: ChatRequestBody["harnessSelection"]) {
+    const previous = await this.options.persistence.turnAdmissions.findByRequest(thread.id, params.clientRequestId);
+    if (!previous) return null;
+    if (previous.userMessage.type !== "user_message" || previous.userMessage.content.text !== params.prompt) {
+      throw new AppServerOperationError(409, "invalid_request", "Local submission identity already has different content");
+    }
+    if (captured && JSON.stringify(ChatRequestBodySchema.parse({ harnessSelection: previous.userMessage.content.harnessSelection }).harnessSelection) !== JSON.stringify(captured)) {
+      throw new AppServerOperationError(409, "invalid_request", "Local submission identity already has a different captured harness selection");
+    }
+    return previous;
   }
 
   /** Adapter for the existing placement-neutral submission envelope; no hosted principal/cookie. */
