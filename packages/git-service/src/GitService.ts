@@ -393,10 +393,11 @@ export class DefaultGitService {
     }
     const captured = input.expectedSelection;
     const expectedSelection = captured
-      ? validateSelection(paths, captured.status, captured.expiresAt)
+      ? validateSelection({ runId, filesystemRoot: workspaceRoot }, paths, captured.status, captured.expiresAt)
       : undefined;
-    if (direct && (!expectedSelection || expectedSelection.head !== captured?.head ||
-        expectedSelection.branchName !== captured.branchName)) throw selectionConflict();
+    if (direct && (!expectedSelection || !captured || captured.runId !== runId ||
+        captured.filesystemRoot !== workspaceRoot || captured.head !== expectedSelection.head ||
+        captured.branchName !== expectedSelection.branchName)) throw selectionConflict();
     const args = [
       "-c", `user.name=${input.author.name}`,
       "-c", `user.email=${input.author.email}`,

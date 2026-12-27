@@ -292,7 +292,8 @@ if (!input.indexTransaction) {
       if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(terminalTree)) conflict();
       if (direct) {
         if (!selection || selection.head !== beforeHead || selection.branchName !== branchName) conflict();${selection ? String.raw`
-        if (!Number.isSafeInteger(selection.expiresAt) || Date.now() >= selection.expiresAt) conflict();
+        if (selection.runId !== input.runId || selection.filesystemRoot !== input.cwd ||
+            !Number.isSafeInteger(selection.expiresAt) || Date.now() >= selection.expiresAt) conflict();
         // Older Git silently ignores reference-transaction. Reject before commit.
         const version = /^git version (\d+)\.(\d+)\./.exec(await required(["--version"]));
         if (!version || Number(version[1]) < 2 || (version[1] === "2" && Number(version[2]) < 28))

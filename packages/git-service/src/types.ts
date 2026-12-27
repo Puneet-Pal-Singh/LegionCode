@@ -222,7 +222,7 @@ export interface GitCommitIdentity {
   readonly email: string;
 }
 
-export interface GitStagedSelection {
+export interface GitStagedSelection extends GitFilesystemContext {
   /** Absolute owner deadline. Revalidation must never renew the selection. */
   readonly expiresAt: number;
   readonly status: string;
