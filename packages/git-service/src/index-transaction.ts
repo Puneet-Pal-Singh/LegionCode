@@ -1,21 +1,27 @@
 import { COMMIT_HOOK_FAILURE, GUARDED_COMMIT_HOOK } from "./commit-hook.js";
+import { GitServiceError } from "./errors.js";
 import { STAGED_SELECTION_ARGS } from "./staged-selection.js";
 import {
   gitCommandEnvironment,
-  LINUX_GIT_SUPERVISOR,
+  linuxGitSupervisor,
 } from "./host-git-process.js";
 import type {
   GitCommandExecutionInput,
   GitCommandExecutionResult,
 } from "./executor.js";
 
+// At most 64 KiB per argument even for four-byte Unicode scalars. Leave
+// headroom under Linux ARG_MAX for the runner, environment and Git's argv.
+const selectionChunk = /.{1,16384}/gsu;
+const maxSelectionBytes = 1024 * 1024;
+
 /** Fixed source shared by the remote host runner and in-process OS callback runner. */
-export const GIT_INDEX_TRANSACTION_BODY = String.raw`
+const transactionBody = (selection: boolean) => String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const prepareEnvironment = ${gitCommandEnvironment.toString()};
-const linuxSupervisor = ${JSON.stringify(LINUX_GIT_SUPERVISOR)};
+const linuxSupervisor = ${JSON.stringify(linuxGitSupervisor(selection))};
 const provided = { ...input.environment };
 if (input.trustedAuthEnvironment) {
   for (const key of ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]) provided[key] = process.env[key];
@@ -76,7 +82,7 @@ const run = async (args, index, inspection = false, stdin = input.stdin) => {
       readOnlyProbe: input.readOnlyProbe, trustedAuthEnvironment: environment.GIT_CONFIG_COUNT === "1",
       reviewedPack: input.reviewedPack, protectedSnapshot, protectedSnapshotRead: input.protectedSnapshotRead,
     };
-    const child = spawn("python3", ["-I", "-c", linuxSupervisor, JSON.stringify(wire)], {
+    const child = spawn("python3", ["-I", "-c", linuxSupervisor, ${selection ? `...JSON.stringify(wire).match(${selectionChunk})` : "JSON.stringify(wire)"}], {
       cwd: input.cwd, env: environment,
       stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe", "pipe"],
     });
@@ -425,8 +431,8 @@ if (!input.indexTransaction) {
   return result;
 `;
 
-export const GIT_INDEX_TRANSACTION_SCRIPT = `
-(async (input, executeContainedGit) => { ${GIT_INDEX_TRANSACTION_BODY} })(JSON.parse(process.argv[1]))
+const transactionScript = (selection: boolean) => `
+(async (input, executeContainedGit) => { ${transactionBody(selection)} })(JSON.parse(${selection ? 'process.argv.slice(1).join("")' : "process.argv[1]"}))
 .then(result => process.stdout.write(JSON.stringify(result)))
 .catch(error => {
   process.stdout.write(JSON.stringify({ exitCode: 1, stdout: "", stderr: error.message, indexPublication: "indeterminate" }));
@@ -435,7 +441,7 @@ export const GIT_INDEX_TRANSACTION_SCRIPT = `
 `;
 
 export function gitIndexTransactionHostSource(): string {
-  return `return (async () => { ${GIT_INDEX_TRANSACTION_BODY} })();`;
+  return `return (async () => { ${transactionBody(false)} })();`;
 }
 
 export function gitCommandRunnerEnvironment(
@@ -460,6 +466,25 @@ export function gitCommandRunnerArgs(
       : undefined,
     trustedAuthEnvironment: environment.GIT_CONFIG_COUNT === "1",
   };
+  // Preserve the signed checkout and artifact command bytes. Only direct
+  // staging, unstaging, selection probes and their guarded commit use chunks.
+  const { args, indexTransaction } = input;
+  const selection = indexTransaction
+    ? indexTransaction.expectedSelection !== undefined && indexTransaction.expectedTerminalTreeId === undefined
+    : args[0] === "--literal-pathspecs" && (
+        (args[1] === "add" && args[2] === "--") ||
+        (args[1] === "reset" && args[2] === "HEAD" && args[3] === "--") ||
+        STAGED_SELECTION_ARGS.every((arg, i) => args[i] === arg)
+      );
+  if (selection) {
+    // Git and the hook receive separate path arguments. Include their pointer
+    // table in the budget even when the serialized request has tiny paths.
+    const argv = indexTransaction ? [...args, ...indexTransaction.paths] : args;
+    if (argv.some(arg => /[\uD800-\uDFFF]/u.test(arg))) {
+      throw new GitServiceError("invalid_git_input", "Git selection contains invalid Unicode.");
+    }
+    return gitRunnerArgs(wire, argv);
+  }
   return gitRunnerArgs(wire);
 }
 
@@ -526,12 +551,20 @@ function validProtectedSnapshotLocation(input: { cwd: string; timeoutMs: number 
     Number.isSafeInteger(input.timeoutMs) && input.timeoutMs > 0 && input.timeoutMs <= 30_000;
 }
 
-function gitRunnerArgs(wire: unknown): string[] {
-  const script = GIT_INDEX_TRANSACTION_SCRIPT.replace(
+function gitRunnerArgs(wire: unknown, selectionArgs?: readonly string[]): string[] {
+  const script = transactionScript(selectionArgs !== undefined).replace(
     /^\s*\/\/.*$/gm,
     "",
   ).replace(/\r?\n/g, " ");
-  return ["-e", script, JSON.stringify(wire)];
+  const json = JSON.stringify(wire);
+  if (!selectionArgs) return ["-e", script, json];
+  const encoder = new TextEncoder();
+  if (encoder.encode(json).byteLength + selectionArgs.length * 8 > maxSelectionBytes ||
+      selectionArgs.some(arg => encoder.encode(arg).byteLength > 64 * 1024)) {
+    throw new GitServiceError("invalid_git_input", "Git selection exceeds the command size limit. Select fewer files or shorten the commit details.");
+  }
+  // End option parsing before any chunk that might begin with a dash.
+  return ["-e", script, "--", ...json.match(selectionChunk)!];
 }
 
 export function gitIndexTransactionArgs(
