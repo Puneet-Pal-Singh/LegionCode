@@ -1,3 +1,4 @@
+import type { LocalTurnConfigurationOptions } from "@repo/platform-protocol";
 import { CloudEnvironments, type EnvironmentGuard } from "../workspace/CloudEnvironments.js";
 import { useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -31,9 +32,10 @@ export interface SharedSettingsDialogProps {
   storageContent?: ReactNode;
   browserContent?: ReactNode;
   onRestoreBrowser?: () => void;
+  commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
   terminalAvailable?: boolean;
   gitAvailable?: boolean;
-  onBrowseWorktrees?: () => void;
+  onBrowseWorktrees?: (() => void) | null;
   agentConnections?: ReactNode;
   agentSetupAvailable?: boolean;
   composerSettings?: ReactNode;
@@ -69,6 +71,7 @@ function OpenSettings({
   browserContent,
   onRestoreBrowser,
   terminalAvailable,
+  commandExecution,
   gitAvailable,
   onBrowseWorktrees,
   agentConnections,
@@ -141,10 +144,10 @@ function OpenSettings({
           : <AccountPanel section="cloud" />)}
       {section === "git" && environment && project &&
         <EnvironmentSettings environment={environment} onClose={onClose} />}
-      {section === "terminal" && environment?.kind === "local" && environment.commandExecution &&
+      {section === "terminal" && commandExecution &&
         <details className="lc-preference-group">
           <summary className="cursor-pointer text-sm font-medium text-zinc-200">Local command access</summary>
-          <LocalExecutionDetails commandExecution={environment.commandExecution} />
+          <LocalExecutionDetails commandExecution={commandExecution} />
         </details>}
       {section === "storage" && storageContent}
       {section === "browser" && browserContent}
@@ -155,7 +158,7 @@ function OpenSettings({
       {(section === "chat" || section === "handoffs" || section === "files" || section === "git" || section === "terminal" ||
         section === "appearance" || section === "notifications") &&
         <Preferences section={section} desktop={Boolean(browserContent)} composer={composerSettings} />}
-      {section === "git" && environment?.kind === "local" && <div className="lc-connection-heading">
+      {section === "git" && onBrowseWorktrees !== undefined && <div className="lc-connection-heading">
         <p className="lc-settings-note">{onBrowseWorktrees ? "Open another worktree with saved access." : "Open a local Git project to browse linked worktrees."}</p>
         <button type="button" className="lc-key-action" disabled={!onBrowseWorktrees}
           onClick={() => { onClose(); onBrowseWorktrees?.(); }}>Browse worktrees</button>

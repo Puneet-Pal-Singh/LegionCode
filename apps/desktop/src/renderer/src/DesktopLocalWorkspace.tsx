@@ -1,3 +1,4 @@
+import { DesktopSettingsScope } from "./DesktopSettingsScope";
 import { PreviewComparison, usePreviewComparison } from "./DesktopPreviewComparison";
 import { DesktopSavedReads } from "./DesktopSavedRead";
 import { DesktopBranchPanel, localBranchSource } from "./DesktopBranchPicker";
@@ -120,7 +121,8 @@ function unboundReviewDraftScope(workspace: { workspaceId: string; grantedAt: st
   return JSON.stringify(["workspace-review-draft", workspace.workspaceId, workspace.grantedAt]);
 }
 
-export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onPlacementChange, nativeOpenRequest }: {
+export function DesktopLocalWorkspace({ children, build, hostedAccount, active = true, onPlacementChange, nativeOpenRequest }: {
+  children?: React.ReactNode;
   build: DesktopBuildInfo | null;
   hostedAccount: DesktopHostedAccountControls;
   active?: boolean;
@@ -926,9 +928,10 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       : undefined;
 
   const renderedThreadScope = threadScope.current;
-  const canBrowseWorktrees = active && sdkReady && !projects.intent && !workspaceBusy &&
+  const worktreesAvailable = sdkReady && !projects.intent && !workspaceBusy &&
     !workspacePickerOpen && pendingThreadSelections === 0 &&
     initialization?.client === appServerClient && workspaceAvailability.worktrees;
+  const canBrowseWorktrees = active && worktreesAvailable;
   useEffect(() => {
     if (!canBrowseWorktrees) setWorktreePickerScope(null);
   }, [canBrowseWorktrees]);
@@ -976,9 +979,25 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
       ? JSON.stringify([cloud.accountKey, workspace.workspaceId, workspace.grantedAt, selectedThread.id]) : null,
   );
 
-  if (!build || !environment) {
-    return <ClientShellLoading label="Loading Desktop" />;
-  }
+  const projectChangeUnavailableReason = !sdkReady || environment?.status !== "ready"
+    ? "Reconnect Desktop before changing projects."
+    : workspaceBusy || workspacePickerOpen || pendingThreadSelections > 0 ||
+      workspaceBootstrapState.status === "connecting" || workspaceBootstrapState.status === "loading"
+      ? "Wait for project access to finish before changing projects."
+      : undefined;
+
+  const device = useMemo(() => ({
+    client: sdkReady ? appServerClient : null,
+    workspace: sdkReady && !workspaceUnconfirmed && workspace?.readiness === "ready" ? workspace : null,
+    commandExecution, worktreesAvailable: worktreesAvailable && !projectChangeUnavailableReason,
+  }), [sdkReady, appServerClient, workspaceUnconfirmed, workspace, commandExecution, worktreesAvailable, projectChangeUnavailableReason]);
+  const layout = (local: React.ReactNode) => (
+    <DesktopSettingsScope.Provider value={device}>
+      <div hidden={!active} inert={!active} className="h-full min-h-0">{local}</div>
+      {children}
+    </DesktopSettingsScope.Provider>
+  );
+  if (!build || !environment) return layout(<ClientShellLoading label="Loading Desktop" />);
 
   const localMachine = {
     name: build.machineName,
@@ -999,13 +1018,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
   }
   const pendingAction = projects.intent?.action;
   const pendingChat = pendingAction?.kind === "open" ? sidebarThreads.find(item => item.id === pendingAction.threadId) : undefined;
-  const projectChangeUnavailableReason = !sdkReady || environment.status !== "ready"
-    ? "Reconnect Desktop before changing projects."
-    : workspaceBusy || workspacePickerOpen || pendingThreadSelections > 0 ||
-      workspaceBootstrapState.status === "connecting" || workspaceBootstrapState.status === "loading"
-      ? "Wait for project access to finish before changing projects."
-      : undefined;
-
   const branchPicker = workspace?.branch && branchSource ? {
     branch: workspace.branch,
     compare: true,
@@ -1091,7 +1103,7 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
     if (window.matchMedia("(max-width: 1023px)").matches) setSidebarOpen(false);
   }
 
-  return (
+  return layout(
     <>
       {active && notice && (!notice.action || canRetry) && (
         <DesktopWorkspaceToast notice={notice} onAction={retryNotice} onDismiss={dismissNotice} />
@@ -1118,6 +1130,11 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
               loadState={projects.status === "loading" && !bootstrapError ? "loading" : "ready"}
               canManageWorkspace={(id) => sdkReady && !workspaceBusy && Boolean(projects.navigation?.projects.some((project) => project.workspaceId === id))}
               onRemoveWorkspace={removeProject}
+              onOpenWorktrees={(id, grant) => {
+                if (canBrowseWorktrees && !projectChangeUnavailableReason && !projects.currentIntent.current &&
+                  workspace && workspace.workspaceId === id && workspace.grantedAt === grant && threadScope.current === renderedThreadScope)
+                  setWorktreePickerScope(renderedThreadScope);
+              }}
               onOpenDeviceAgent={request => {
                 closeCompactSidebar();
                 setDeviceAgent(request);
@@ -1489,8 +1506,6 @@ export function DesktopLocalWorkspace({ build, hostedAccount, active = true, onP
           }}
           client={appServerClient}
           ready={sdkReady}
-          commandExecution={commandExecution}
-          skillsWorkspace={workspace?.readiness === "ready" ? workspace : null}
           harnessScope={harnessScope}
           build={build}
         />

@@ -1,5 +1,5 @@
 import { Cloud } from "lucide-react";
-import type { AppServerEnvironmentSnapshot, LocalTurnConfigurationOptions } from "@repo/platform-protocol";
+import type { AppServerEnvironmentSnapshot } from "@repo/platform-protocol";
 import { EnvironmentStatus } from "../environment/EnvironmentStatus.js";
 import { CloudProjectSettings, type Project } from "./CloudProjectSettings.js";
 import { PreferenceGroupView } from "./PreferenceControls.js";
@@ -13,7 +13,6 @@ export type SettingsEnvironment = {
   kind: "local";
   project?: Project;
   chooseRepository?: () => void;
-  commandExecution?: LocalTurnConfigurationOptions["commandExecution"];
   openCloud?: () => void;
 };
 
