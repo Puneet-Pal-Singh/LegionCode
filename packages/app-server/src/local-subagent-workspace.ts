@@ -6,6 +6,13 @@ export type ChildFilesystem = Pick<NativeFilesystemBridge, "readFile" | "listDir
 
 const sensitive = /-----BEGIN [^\n]*PRIVATE KEY-----|(?:api[_-]?key|password|secret|access[_-]?token|authorization|credential)\s*["']?\s*[:=]\s*["'][^"']{8,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/iu;
 
+export const childSourceByteLimit = 512 * 1024;
+
+export function safeChildSource(content: string): boolean {
+  return Buffer.byteLength(content) <= childSourceByteLimit && !content.includes("\0") &&
+    !sensitive.test(content) && sanitizeRuntimeEventText(content) === content;
+}
+
 function denied(): never {
   throw new NativeFilesystemError(5, "Source unavailable for child inspection");
 }
@@ -22,8 +29,7 @@ export function createChildWorkspace(
       if (!await permits(path, false, signal)) denied();
       const file = await filesystem.readFile(input);
       signal.throwIfAborted();
-      if (file.path !== path || file.bytes > 512 * 1024 || file.content.includes("\0") ||
-          sensitive.test(file.content) || sanitizeRuntimeEventText(file.content) !== file.content ||
+      if (file.path !== path || file.bytes !== Buffer.byteLength(file.content) || !safeChildSource(file.content) ||
           !await permits(path, false, signal)) denied();
       return file;
     },

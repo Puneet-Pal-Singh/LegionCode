@@ -36,6 +36,7 @@ import { workspaceGrantFailure, type LocalWorkspaceGrantStage } from "./local-wo
 
 export type LocalWorkspaceServiceOptions = {
   profileAnchor?: LocalFilesystemWorkspaceIdentity;
+  workerCheckout?: Readonly<{ storageDirectory: string; helperPath: string }>;
   workspaceGrants: LocalPersistence["workspaceGrants"];
   /** Trusted host storage/app/helper locations; never workspace request fields. */
   protectedHostRoots?: readonly string[];
@@ -57,6 +58,10 @@ export interface LocalWorkspaceExecutionBinding {
   readonly rootDirectory: FileHandle;
   /** Original held-root observer; file-browsing bindings require this port. */
   readonly observeNativeExecution?: LocalWorkspaceRootPin["observeNativeExecution"];
+  /** Host composition only. Never accept a destination or helper from a tool. */
+  readonly workerCheckout?: NonNullable<LocalWorkspaceServiceOptions["workerCheckout"]> & {
+    readonly anchor: LocalFilesystemWorkspaceIdentity;
+  };
   readonly metadataIdentity: NativeGitMetadataIdentity;
   /** Same original pin, private layout only. Call inside its writer lease loan.
    * Settlement supplies its retained signal and actual native-resource observer. */
@@ -110,6 +115,7 @@ export class LocalWorkspaceService {
   private readonly revokedAt = new Map<WorkspaceId, number>();
   private acquisition: WorkspaceGeneration = { value: 0, controller: new AbortController(), current: true };
   private readonly profileAnchor?: LocalFilesystemWorkspaceIdentity;
+  private readonly workerCheckout: LocalWorkspaceExecutionBinding["workerCheckout"];
   private readonly metadataResolver: LocalWorkspaceMetadataResolver;
   private readonly workspaceGrants: LocalWorkspaceServiceOptions["workspaceGrants"];
   private readonly gitService: LocalWorkspaceServiceOptions["gitService"];
@@ -126,6 +132,8 @@ export class LocalWorkspaceService {
   constructor(options: LocalWorkspaceServiceOptions) {
     this.workspaceGrants = options.workspaceGrants;
     this.profileAnchor = options.profileAnchor;
+    if (options.workerCheckout && options.profileAnchor)
+      this.workerCheckout = Object.freeze({ ...options.workerCheckout, anchor: options.profileAnchor });
     this.metadataResolver = new LocalWorkspaceMetadataResolver({
       protectedHostRoots: options.protectedHostRoots ?? [],
       reservedStorageRoots: options.reservedStorageRoots,
@@ -467,6 +475,7 @@ export class LocalWorkspaceService {
         rootDirectory: pin.rootDirectory,
         observeNativeExecution: pin.observeNativeExecution,
         metadataIdentity,
+        workerCheckout: this.workerCheckout,
         inspectMetadataLayout,
         withRootAuthority: pin.withRootAuthority,
         ...(process.platform === "darwin" ? { withCommonGitDirectory } : {}),
