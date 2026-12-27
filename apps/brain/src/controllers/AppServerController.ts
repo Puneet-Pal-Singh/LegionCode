@@ -6,7 +6,7 @@ import { composeHostedProviderPreferences } from "../integration/app-server/Host
 import { composeHostedProviderCredentials } from "../integration/app-server/HostedProviderCredentials";
 import { composeHostedProviderDiscovery } from "../integration/app-server/HostedProviderDiscovery";
 import { composeHostedWorkspaceSelection } from "../integration/app-server/HostedWorkspaceSelection";
-import { APP_SERVER_PROTOCOL_VERSION, AppServerRequestSchema } from "@legioncode/app-server/protocol";
+import { APP_SERVER_PROTOCOL_VERSION, AppServerRequestSchema, type AppServerFailureResponse } from "@legioncode/app-server/protocol";
 import { getAuthenticatedUserSession, isSessionStoreUnavailableError } from "../services/AuthService";
 import { composeHostedSessionMetadata } from "../integration/app-server/HostedSessionMetadata";
 import { composeHostedConversationHistory } from "../integration/app-server/HostedConversationHistory";
@@ -99,9 +99,23 @@ export const AppServerController = {
         userInput ? MAX_USER_INPUT_BYTES : authenticatedLargeBody ? null : MAX_REQUEST_BYTES,
     );
     if (body.oversized) {
+      if (gitSelection) {
+        return json(env, request, 413, {
+          protocolVersion: APP_SERVER_PROTOCOL_VERSION,
+          method: methodHint,
+          ok: false,
+          error: {
+            code: "invalid_request",
+            statusCode: 413,
+            operationCode: "GIT_SELECTION_TOO_LARGE",
+            retryable: false,
+            message: "Git selection request exceeds 1 MiB. Select fewer files or shorten the commit details.",
+          },
+        } satisfies AppServerFailureResponse);
+      }
       return json(env, request, 413, {
         code: "invalid_request",
-        message: gitSelection ? "Git selection request exceeds 1 MiB. Select fewer files or shorten the commit details." : "App Server request is too large",
+        message: "App Server request is too large",
       });
     }
     // Initialize remains a public handshake. Resource services are composed only
