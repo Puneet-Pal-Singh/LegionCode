@@ -1,4 +1,4 @@
-import { type ObservedDelegation, LocalSubagentAssignmentSchema, ToolCallItemContentSchema } from "@repo/platform-protocol";
+import { type ObservedDelegation, LocalSubagentAssignmentSchema, WorkerShellCommandSchema, ToolCallItemContentSchema } from "@repo/platform-protocol";
 import type { ProviderCallInput } from "@repo/runtime-kernel";
 import { z } from "zod";
 import { isPrivatePlanPath } from "../planner/PlanInspectionPath.js";
@@ -19,6 +19,10 @@ const noArguments = z.object({}).strict();
 export function workerTools(editor: WorkerEditor) {
   return {
     request_edit: requestEdit,
+    ...(editor.shell ? { request_shell: {
+      description: "Request a single isolated command in your private checkout. Git history and index are private. No network. Change sources only via request_edit.",
+      parameters: WorkerShellCommandSchema,
+    } } : {}),
     ...(editor.verification ? { request_verification: {
       description: "Request the assigned root script once through parent permissions: " + editor.verification,
       parameters: noArguments,
@@ -28,6 +32,8 @@ export function workerTools(editor: WorkerEditor) {
 
 export type WorkerEditor = {
   verification?: z.infer<typeof verification>;
+  fork: (paths: readonly string[], observe?: Pending["observe"]) => WorkerEditor;
+  shell?: (args: unknown, signal: AbortSignal) => Promise<string>;
   verify: (args: unknown, signal: AbortSignal) => Promise<string>;
   paths: readonly string[];
   read: (path: string) => void;
@@ -37,9 +43,10 @@ export type WorkerEditor = {
 
 type Pending = {
   owner: ObservedDelegation;
+  observe?: (event: ObservedDelegation) => Promise<void>;
   claim: () => void;
   action: { toolName: "edit_file"; input: z.infer<typeof requestEdit.parameters> }
-    | { toolName: "bash"; input: { command: NonNullable<z.infer<typeof verification>> } };
+    | { toolName: "bash"; input: { command: string }; shell?: true };
   signal: AbortSignal;
   settle: (value: string) => void;
 };
@@ -109,43 +116,58 @@ export class WorkerEdits {
     for (const path of editor.paths) this.owners.delete(path.toLowerCase());
   }
 
-  assign(args: Record<string, unknown>, canVerify: boolean): WorkerEditor | undefined {
+  assign(args: Record<string, unknown>, canVerify: boolean, canShell = false): WorkerEditor | undefined {
     if (args.role !== "worker") return;
     if (!this.accepts([args], true, canVerify)) throw new Error("Worker requires exclusive file ownership");
     const paths = LocalSubagentAssignmentSchema.shape.owned_paths.parse(args.owned_paths)!;
     for (const path of paths) this.owners.add(path.toLowerCase());
-    const reads = new Set<string>();
-    const command = verification.parse(args.verification);
-    let owner: ObservedDelegation | undefined;
-    // Follow-ups share this worker's allowance. Other workers keep their own.
     let remainingEdits = 12;
-    let used = false;
-    return {
-      paths, verification: command,
-      verify: async (args, signal) => {
-        if (!owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
-        used = true;
-        return this.enqueue(owner, { toolName: "bash", input: { command } }, signal);
-      },
-      reset: assignment => { owner = assignment; reads.clear(); },
-      read: path => { if (paths.includes(path)) reads.add(path); },
-      submit: async (args, signal) => {
-        const parsed = requestEdit.parameters.safeParse(args);
-        if (!owner || this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
-            parsed.data.oldText === parsed.data.newText) return denied;
-        if (!remainingEdits) return "Worker edit limit reached. Report the remaining changes to the parent.";
-        if (!reads.delete(parsed.data.path)) return "Read the assigned file successfully before requesting an edit.";
-        remainingEdits--;
-        return this.enqueue(owner, { toolName: "edit_file", input: parsed.data }, signal);
-      },
+    let remainingCommands = 6;
+    const build = (paths: readonly string[], command?: WorkerEditor["verification"], observe?: Pending["observe"]): WorkerEditor => {
+      const reads = new Set<string>();
+      let owner: ObservedDelegation | undefined;
+      let used = false;
+      return {
+        paths, verification: command,
+        fork: (subset, report) => {
+          const owned = LocalSubagentAssignmentSchema.shape.owned_paths.unwrap().parse(subset);
+          if (new Set(owned).size !== owned.length || owned.some(path => !paths.includes(path)))
+            throw new Error("Nested edit outside assignment");
+          return build(owned, undefined, report);
+        },
+        shell: canShell ? async (args, signal) => {
+          const parsed = WorkerShellCommandSchema.safeParse(args);
+          if (!owner || this.closed || signal.aborted || !parsed.success || !remainingCommands)
+            return "Command unavailable or allowance exhausted. Do not retry.";
+          remainingCommands--;
+          return this.enqueue(owner, { toolName: "bash", input: parsed.data, shell: true }, signal, observe);
+        } : undefined,
+        verify: async (args, signal) => {
+          if (!owner || !command || used || this.closed || signal.aborted || !noArguments.safeParse(args).success) return unverified;
+          used = true;
+          return this.enqueue(owner, { toolName: "bash", input: { command } }, signal);
+        },
+        reset: assignment => { owner = assignment; reads.clear(); },
+        read: path => { if (paths.includes(path)) reads.add(path); },
+        submit: async (args, signal) => {
+          const parsed = requestEdit.parameters.safeParse(args);
+          if (!owner || this.closed || signal.aborted || !parsed.success || !paths.includes(parsed.data.path) ||
+              parsed.data.oldText === parsed.data.newText) return denied;
+          if (!remainingEdits) return "Worker edit limit reached. Report the remaining changes to the parent.";
+          if (!reads.delete(parsed.data.path)) return "Read the assigned file successfully before requesting an edit.";
+          remainingEdits--;
+          return this.enqueue(owner, { toolName: "edit_file", input: parsed.data }, signal, observe);
+        },
+      };
     };
+    return build(paths, verification.parse(args.verification));
   }
 
-  private enqueue(owner: ObservedDelegation, action: Pending["action"], signal: AbortSignal) {
+  private enqueue(owner: ObservedDelegation, action: Pending["action"], signal: AbortSignal, observe?: Pending["observe"]) {
     return new Promise<string>(resolve => {
       const abort = () => entry.settle(action.toolName === "bash" ? unverified : denied);
       const entry: Pending = {
-        owner, signal, action,
+        owner, signal, action, observe,
         // Once claimed, the kernel withdraws pending approvals and settles
         // in-flight writes before the worker can publish its final report.
         claim: () => signal.removeEventListener("abort", abort),
@@ -182,13 +204,20 @@ export class WorkerEdits {
             { ...entry.action.input, expectedReplacements: 1, replaceAll: false },
         });
         let applied = false;
+        let output: string | undefined;
+        const shell = entry.action.toolName === "bash" && entry.action.shell;
         try {
           if (input.executeWorkerAction && !entry.signal.aborted && budget.hasToolCapacity(reserved + 1) &&
               budget.admitBatch([call.toolCallId]) === "admitted") {
-            applied = await input.executeWorkerAction(call, entry.signal, entry.owner);
+            applied = await input.executeWorkerAction(call, entry.signal, entry.owner, {
+              observe: entry.observe,
+              onShellOutput: shell ? value => { output = value; } : undefined,
+            });
           }
         } finally {
-          if (entry.action.toolName === "bash") {
+          if (shell) {
+            entry.settle(applied && output !== undefined ? output : "Command unavailable or declined. Do not retry.");
+          } else if (entry.action.toolName === "bash") {
             this.checks.set(entry.owner.delegationId + " " + entry.action.input.command, applied ? "passed" : "unconfirmed");
             entry.settle(applied ? "Assigned verification succeeded." : unverified);
           } else {
