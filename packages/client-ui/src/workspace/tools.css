@@ -270,7 +270,8 @@
 @media (min-width: 768px) {
   .lc-workspace-frame .lc-workspace-main:has(> .lc-workspace-body-with-panel .lc-sidebar-panel) {
     display: grid;
-    grid-template: var(--lc-workspace-header-height) minmax(0, 1fr) / minmax(0, 1fr) var(--lc-workspace-panel-width, 320px);
+    /* Reserve chat space if the window shrinks or the left rail opens. */
+    grid-template: var(--lc-workspace-header-height) minmax(0, 1fr) / minmax(0, 1fr) min(var(--lc-workspace-panel-width, 320px), max(320px, 100% - 360px));
   }
 
   .lc-workspace-frame .lc-workspace-body-with-panel:has(.lc-sidebar-panel) { display: contents; }
