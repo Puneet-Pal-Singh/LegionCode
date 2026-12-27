@@ -1,4 +1,3 @@
-import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { NativeFilesystemBridge, NativeFilesystemError } from "@legioncode/execution-engine/runtime/desktop/NativeFilesystemBridge";
 import { requestEdit } from "@legioncode/execution-engine/runtime/engine/WorkerEdits";
@@ -42,6 +41,7 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
       const page = await source.listDirectory({ path, cursor, signal });
       if (page.path !== path || page.truncated !== Boolean(page.nextCursor) ||
           (page.truncated && (!page.entries.length || page.nextCursor === cursor))) unavailable();
+      const files: string[] = [];
       for (const entry of page.entries) {
         if (--remaining < 0) throw new Error("Worker checkout entry limit exceeded");
         const directory = entry.kind === "directory";
@@ -54,25 +54,23 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
           continue;
         }
         if (entry.bytes > childSourceByteLimit) continue;
-        binding.assertCurrent();
-        signal.throwIfAborted();
-        const name = join(binding.filesystemRoot, entry.path);
-        const before = await lstat(name, { bigint: true });
-        if (!before.isFile() || before.nlink !== 1n) continue;
-        const file = await source.readBytes({ path: entry.path, signal });
-        const after = await lstat(name, { bigint: true });
-        if (file.path !== entry.path || before.dev !== after.dev || before.ino !== after.ino ||
-            after.nlink !== 1n || before.ctimeNs !== after.ctimeNs || file.bytes !== entry.bytes) unavailable();
-        let text: string;
-        try { text = decoder.decode(file.content); }
-        catch (error) {
-          if (error instanceof TypeError) continue; // Not UTF-8 source.
-          throw error;
+        files.push(entry.path);
+      }
+      for (let start = 0; start < files.length; start += 32) {
+        await binding.assertReadCurrent();
+        const batch = await source.readSourceBatch(files.slice(start, start + 32), signal);
+        for (const [name, content] of batch) {
+          let text: string;
+          try { text = decoder.decode(content); }
+          catch (error) {
+            if (error instanceof TypeError) continue;
+            throw error;
+          }
+          if (!safeChildSource(text) || !await permits(name, false, signal)) continue;
+          bytesLeft -= content.length;
+          if (bytesLeft < 0) throw new Error("Worker checkout byte limit exceeded");
+          await storage.create(name, content);
         }
-        if (!safeChildSource(text) || !await permits(entry.path, false, signal)) continue;
-        bytesLeft -= file.bytes;
-        if (bytesLeft < 0) throw new Error("Worker checkout byte limit exceeded");
-        await storage.create(entry.path, file.content);
       }
       cursor = page.nextCursor;
     } while (cursor);
