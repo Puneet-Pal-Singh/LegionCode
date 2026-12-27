@@ -29,7 +29,6 @@ import {
 import type {
   SandboxExecutionPort,
   TaskExecutionInput,
-  TaskExecutionResult,
 } from "../ports/SandboxExecutionPort";
 import type { AgentRuntime } from "../core/AgentRuntime";
 import type { RuntimeEventPublisher } from "../services/runtime-events/InternalRuntimeEventClient";
@@ -55,6 +54,7 @@ import {
 } from "../core/security/LogSanitizer";
 
 type RuntimeStub = Record<string, unknown>;
+type OriginalRuntime = Pick<AgentRuntime, "issueOriginalCheckout" | "originalCheckout" | "executeOriginalTask">;
 
 const SESSION_TTL_MS = 3600000;
 const EXECUTION_NOT_IMPLEMENTED_CODE = "EXECUTION_NOT_IMPLEMENTED";
@@ -188,18 +188,8 @@ function getRuntimeSessionStore(
     return null;
   }
 
-  return {
-    storeExecutionSession:
-      storeExecutionSession as RuntimeSessionStore["storeExecutionSession"],
-    getExecutionSession:
-      getExecutionSession as RuntimeSessionStore["getExecutionSession"],
-    appendExecutionLog:
-      appendExecutionLog as RuntimeSessionStore["appendExecutionLog"],
-    getExecutionLogs:
-      getExecutionLogs as RuntimeSessionStore["getExecutionLogs"],
-    deleteExecutionSession:
-      deleteExecutionSession as RuntimeSessionStore["deleteExecutionSession"],
-  };
+  // Preserve the receiver. RPC stubs treat function helpers as remote names.
+  return runtime as RuntimeStub & RuntimeSessionStore;
 }
 
 async function storeSession(
@@ -368,37 +358,17 @@ function getRuntimeExecutionPort(
       Partial<Pick<SandboxExecutionPort, "cancelTask" | "getNativeCommandClosure">>;
   }
 
-  const execute = candidate.executeTask;
-  if (typeof execute !== "function") {
-    return null;
-  }
-  const executeTask = requireOriginalNative ? execute.bind(runtime) : execute;
-
+  const direct = runtime as RuntimeStub & Pick<AgentRuntime, "executeTask" | "cancelTask" | "getNativeCommandClosure">;
+  if (typeof direct.executeTask !== "function") return null;
   return {
-    getNativeCommandClosure: async (sessionId, lease, taskId) => {
-      const method = candidate.getNativeCommandClosure;
-      if (typeof method !== "function") return undefined;
-      return await (method as NonNullable<SandboxExecutionPort["getNativeCommandClosure"]>)(sessionId, lease, taskId);
-    },
-    executeTask: (sessionId: string, input: TaskExecutionInput) =>
-      (
-        executeTask as (
-          sessionIdArg: string,
-          inputArg: TaskExecutionInput,
-        ) => Promise<TaskExecutionResult>
-      )(sessionId, input),
-    cancelTask: async (leaseId: string, taskId: string) => {
-      const cancelTask = candidate.cancelTask;
-      if (typeof cancelTask !== "function") {
-        return false;
-      }
-      return await (
-        cancelTask as (
-          leaseIdArg: string,
-          taskIdArg: string,
-        ) => Promise<boolean>
-      )(leaseId, taskId);
-    },
+    executeTask: (sessionId, input) => direct.executeTask(sessionId, input),
+    ...(typeof direct.cancelTask === "function" ? {
+      cancelTask: (leaseId: string, taskId: string) => direct.cancelTask(leaseId, taskId),
+    } : {}),
+    ...(typeof direct.getNativeCommandClosure === "function" ? {
+      getNativeCommandClosure: (sessionId: string, lease: SandboxExecutionLease, taskId: string) =>
+        direct.getNativeCommandClosure(sessionId, lease, taskId),
+    } : {}),
   };
 }
 
@@ -571,7 +541,7 @@ export async function handleOriginalCheckout(request: Request, runtime: RuntimeS
       lease.sandboxId = "oc-" + lease.sandboxId.slice(3);
       const expiresAt = lease.expiresAt;
       if (typeof runtime.issueOriginalCheckout !== "function") throw new Error();
-      await runtime.issueOriginalCheckout.call(runtime, sessionId, {
+      await (runtime as RuntimeStub & OriginalRuntime).issueOriginalCheckout(sessionId, {
         runId: workspaceScope.runId, taskId: "brain-session-" + scope.brainSessionId, repoPath: ".",
         workspaceScope, token, lease, createdAt, expiresAt,
       }, scope);
@@ -585,7 +555,7 @@ export async function handleOriginalCheckout(request: Request, runtime: RuntimeS
     const auth = await authorizeSessionRequest(request, runtime, input.sessionId, true);
     if (!auth.ok) return auth.response;
     if (!auth.session.originalCheckout) throw new Error();
-    const result = await runtime.originalCheckout.call(runtime, input, auth.session.token);
+    const result = await (runtime as RuntimeStub & OriginalRuntime).originalCheckout(input, auth.session.token);
     return jsonResponse(OriginalCheckoutReadySchema.parse(result), 200, headers);
   } catch {
     return errorResponse("Original checkout unavailable", "ORIGINAL_CHECKOUT_UNAVAILABLE", 409);
@@ -713,7 +683,7 @@ export async function handleBorrowSession(
           validation.data.requireNativeBootstrap || validation.data.nativeSandboxBinding ||
           typeof runtime.originalCheckout !== "function") throw new Error("Original checkout unavailable");
       const reference = { ...owner.scope, sessionId, ...validation.data.lease };
-      const proof = OriginalCheckoutReadySchema.parse(await runtime.originalCheckout.call(runtime, {
+      const proof = OriginalCheckoutReadySchema.parse(await (runtime as RuntimeStub & OriginalRuntime).originalCheckout({
         ...reference, action: "inspect",
       }, session.token));
 
@@ -1334,13 +1304,13 @@ export async function handleExecuteTask(
 
     let runtimeResult: unknown;
     if (original) {
-      const execute = runtime.executeOriginalTask;
-      if (typeof execute !== "function" || !runtimeEventPublisher)
+      const direct = runtime as RuntimeStub & OriginalRuntime;
+      if (typeof direct.executeOriginalTask !== "function" || !runtimeEventPublisher)
         return errorResponse("Original admission unavailable", "ORIGINAL_OWNER_REQUIRED", 503);
       // Only the durable reservation winner receives this callback. A refusal
       // must never claim either signed key, even when task IDs collide.
       let admitted = false;
-      runtimeResult = await (execute as AgentRuntime["executeOriginalTask"]).call(runtime, sessionId, input, async () => {
+      runtimeResult = await direct.executeOriginalTask(sessionId, input, async () => {
         if (admitted) throw new Error("Duplicate original admission");
         await publishStart();
         admitted = true;
