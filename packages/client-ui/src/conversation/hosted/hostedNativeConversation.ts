@@ -69,8 +69,8 @@ export function captureHostedNativeDraft(draft: HostedNativeDraft): HostedNative
     previewUrl: image.previewUrl, byteSize: image.byteSize, source: image.source,
   }));
   let prompt = draft.prompt;
-  if (!!configuration.handoffContext !== !!configuration.expectedCredentialId ||
-      (configuration.handoffContext && (images.length || configuration.harnessSelection?.selection))) {
+  if ((configuration.handoffContext && !configuration.expectedCredentialId) ||
+      (configuration.expectedCredentialId && (images.length || configuration.harnessSelection?.selection))) {
     throw new Error("A handoff needs a verified Native account and a text-only request.");
   }
   if (images.length > 0 && !prompt.trim()) {
