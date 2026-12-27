@@ -1307,30 +1307,9 @@ export async function handleExecuteTask(
       const direct = runtime as RuntimeStub & OriginalRuntime;
       if (typeof direct.executeOriginalTask !== "function" || !runtimeEventPublisher)
         return errorResponse("Original admission unavailable", "ORIGINAL_OWNER_REQUIRED", 503);
-      // The owner may repair a missing finish without starting another task.
-      // First delivery and repair sign identical, non-sensitive status evidence.
-      let admitted = false;
-      let finished: ExecuteTaskResponse["status"] | undefined;
-      runtimeResult = await direct.executeOriginalTask(sessionId, input, async () => {
-        if (admitted) throw new Error("Duplicate original admission");
-        await publishStart();
-        admitted = true;
-      }, async status => {
-        if (finished) throw new Error("Duplicate original finish");
-        const evidence = ExecuteTaskResponseSchema.parse({
-          taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
-          status, retryable: false,
-        });
-        await publishTaskEvent(runtimeEventPublisher, {
-          eventType: "runtime.task.finished", session: auth.session, sessionId,
-          request: validation.data, result: evidence,
-        });
-        finished = evidence.status;
-      });
-      if (!finished && !admitted && runtimeResult === null)
+      runtimeResult = await direct.executeOriginalTask(sessionId, input);
+      if (runtimeResult === null)
         return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
-      if (!finished || parseExecutionResponse(runtimeResult)?.status !== finished)
-        return errorResponse("Original terminal delivery unavailable", "ORIGINAL_TERMINAL_UNAVAILABLE", 502);
     } else {
       const executionPort = getRuntimeExecutionPort(runtime, marked);
       if (!executionPort) {
