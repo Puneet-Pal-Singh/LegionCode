@@ -289,14 +289,14 @@ function ChatInputBarView({
   const teamEligible = !!team && textOnly && !reviewing && !sendingContinuation;
   const profiles = useTeamProfiles();
   const agentRequest = useMemo(() => suggestsTeam(input, profiles), [input, profiles]);
-  const freeReview = agentRequest && requiresFreeReview(input);
+  const freeReview = useMemo(() => requiresFreeReview(input), [input]);
   const canContinue = !freeReview && textOnly && layout === "docked" && teamSetup === null && !!continuation &&
     input.trim() !== "/compact" && !sendingFollowUp;
   useLayoutEffect(() => {
     if (!canContinue || !reviewing) review(undefined);
   }, [canContinue, reviewing]);
   const planning = teamEligible && teamSetup === team;
-  const suggested = teamEligible && agentRequest && (freeReview || declined !== input);
+  const suggested = teamEligible && (freeReview || (agentRequest && declined !== input));
   const currentDraft = useRef({ input, team, sessionId, change: onChange });
   useLayoutEffect(() => {
     currentDraft.current = { input, team, sessionId, change: onChange };
