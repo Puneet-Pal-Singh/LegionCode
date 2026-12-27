@@ -187,13 +187,16 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
         const updated = change.id ? result.catalog.environments.find(item => item.id === change.id)
           : result.catalog.environments.find(item => !catalog?.environments.some(previous => previous.id === item.id));
         if (!updated) throw new Error("Missing draft");
-        openEditor(updated.draft, updated.id);
         if (mode === "draft") {
+          openEditor(updated.draft, updated.id);
           setNotice("Draft saved. Publish when you’re ready to use it in new chats.");
           return;
         }
         try { await start(updated.id, updated.draft); }
-        catch { setError("Draft saved. Check repository access and retry setup from Environments."); }
+        catch {
+          openEditor(updated.draft, updated.id);
+          setError("Draft saved. Check repository access and choose Continue setup in Environments.");
+        }
       } else if (change.action === "apply") {
         if (entry?.snapshot) setPin({ sessionId: change.sessionId, snapshotId: entry.snapshot.id });
         setNotice("Applied to this chat. The next checkout will use this publication.");
@@ -247,7 +250,7 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
     resume={project.openSetup && !composer?.disabled ? item => void save({ action: "save", id: item.id, draft: item.draft, revision: catalog.revision }, "setup") : undefined}
     remove={item => void save({ action: "delete", id: item.id, revision: catalog.revision })} />;
   const setupPanel = tab?.initial?.setupChat;
-  const compact = Boolean(tab && entry?.published && !tab.initial?.proposal && !tab.initial?.setupChat);
+  const compact = Boolean(tab && entry?.published && !tab.initial?.proposal && !setupPanel);
   const saveEditor = (mode: "publish" | "draft") => {
     if (editor && catalog) void save({ action: "save", draft: editor.draft, id: editor.id, secretWrites: editor.writes, revision: catalog.revision }, mode);
   };
@@ -271,6 +274,7 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
   const menuItem = "ui-popover-item min-h-9 gap-2 disabled:opacity-50";
   const contents = <>
       {!sidebar && status}
+      {saving && !editor && <SetupProgress operation={operation} />}
       {catalog && current && (editor ? <>
         <div className={sidebar && !settingsEditor ? "min-h-0 flex-1 overflow-auto p-5" : undefined}>
         <fieldset disabled={saving} className="min-w-0 space-y-4">
@@ -388,7 +392,7 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
         {description?.failed && <p role="alert" className="text-sm text-rose-300">Couldn’t verify the setup checkout. Open Environment settings to retry.</p>}
         {match && !match.matches && <p role="alert">The repositories changed. Continue setup from Environments.</p>}
       </>
-      : <div className="mx-auto w-full max-w-3xl">{!modal && status}{!modal && list}</div>}
+      : <div className="mx-auto w-full max-w-3xl">{!modal && status}{!modal && saving && <SetupProgress operation={operation} />}{!modal && list}</div>}
     {children}
     {modal && createPortal(<dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
       aria-label="Cloud environments" className={sidebar

@@ -62,7 +62,7 @@ export function SetupProgress({ operation }: { operation?: string }) {
   const time = [Math.floor(elapsed / 60), elapsed % 60].map(n => String(n).padStart(2, "0")).join(":");
   return <div className="flex w-full items-center gap-2 text-zinc-300">
     <LoaderCircle size={16} className="animate-spin" />
-    <span role="status">{operation === "setup" ? "Preparing a clean setup chat…" : operation === "build" ? "Building and verifying in a fresh sandbox…" : operation === "publish" ? "Checking revisions and publishing…" : "Saving…"}</span>
+    <span role="status">{operation === "setup" ? "Creating setup chat…" : operation === "build" ? "Building and verifying in a fresh sandbox…" : operation === "publish" ? "Checking revisions and publishing…" : "Saving…"}</span>
     <span className="ml-auto tabular-nums">{time}</span>
   </div>;
 }

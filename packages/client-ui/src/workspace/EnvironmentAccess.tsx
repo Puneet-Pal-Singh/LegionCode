@@ -5,7 +5,7 @@ import { EnvironmentDialog } from "./EnvironmentDialog.js";
 import { EnvironmentEntries, type SecretWrites } from "./EnvironmentEntries.js";
 
 const card = "divide-y divide-white/10 rounded-2xl border border-white/10 bg-white/[0.05] px-4";
-const row = "flex min-h-11 w-full items-center justify-between gap-3 py-2.5 text-left";
+const row = "flex min-h-[44px] w-full items-center justify-between gap-3 py-2.5 text-left";
 const note = "block text-xs leading-5 text-zinc-400";
 type Panel = "network" | "credentials" | "ports" | "domains" | "packages" | "variables" | "secrets";
 export const defaultEnvironmentAccess: CloudAccess = { unrestricted: false, packages: true, domains: [], ports: [], ssh: false, secrets: [], variables: [] };
@@ -52,7 +52,7 @@ export function EnvironmentAccess({ compact, access = defaultEnvironmentAccess, 
     <button role="switch" type="button" aria-checked={access[key]} aria-label={title} disabled={key === "packages" && access.unrestricted}
       className={"shrink-0 rounded-full p-0.5 transition-colors disabled:opacity-40 " + (access[key] ? "bg-[#008cff]" : "bg-white/15")}
       onClick={() => update({ [key]: !access[key] })}>
-      <span className={"block size-4 rounded-full bg-white transition-transform " + (access[key] ? "ml-3" : "mr-3")} />
+      <span className={"block size-[16px] rounded-full bg-white transition-transform " + (access[key] ? "ml-[12px]" : "mr-[12px]")} />
     </button>;
   return <>
     <section>

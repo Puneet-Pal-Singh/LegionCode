@@ -99,7 +99,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
         value={draft.description ?? ""} onChange={e => change({ ...draft, description: e.target.value })} />
     </label>
   </>;
-  return <div className="min-w-0 space-y-6">
+  return <div className="min-w-0 space-y-6 text-[14px] leading-5">
     {selection && <EnvironmentDialog title="Manage repositories" width={540} close={() => setSelection(undefined)}
       disabled={!selection.repositories.length || JSON.stringify(selection.repositories) === JSON.stringify(draft.repositories)}
       save={() => { change(selection); setSelection(undefined); }}>
@@ -141,7 +141,7 @@ export function CloudEnvironmentEditor({ draft, change, current, picking, listRe
           const title = key === "installScript" ? "Install script" : "Start skill";
           return <button key={key} type="button" aria-label={title} onClick={() => setScript(key)}
             className="flex min-h-11 w-full items-center gap-3 py-3 text-left hover:text-white">
-            <span className="min-w-0">{title}
+            <span className="max-w-[65%] shrink-0">{title}
               {!embedded && key === "installScript" && <small className="block text-xs text-zinc-400">Runs on the next environment build.</small>}
             </span>
             <span className={"min-w-0 flex-1 truncate text-zinc-400 " + (draft[key] ? "font-mono" : "text-right")}>
