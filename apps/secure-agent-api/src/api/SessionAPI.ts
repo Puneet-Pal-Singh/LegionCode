@@ -1,3 +1,4 @@
+import { borrowedFilesystemRead } from "../schemas/filesystem";
 import { snapshotNativeSandboxPhysicalBinding, type NativeSandboxPhysicalBinding } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitLookupResultSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
   NativeCheckoutSnapshotResultSchema, NativeRetainedArtifactLookupResultSchema,
@@ -1222,15 +1223,6 @@ export async function handleExecuteTask(
     console.log(
       `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${validation.data.taskId} action=${validation.data.action} status=validated`,
     );
-    const borrowedFilesystemRead = validation.data.action === "filesystem.execute" &&
-      (validation.data.params.action === "list_files" || validation.data.params.action === "read_file");
-    if (validation.data.borrowedLease && validation.data.action !== "git.execute" && !borrowedFilesystemRead) {
-      return errorResponse(
-        "Borrowed checkout leases only support server-selected Git operations and file reads",
-        "INVALID_REQUEST",
-        400,
-      );
-    }
     const auth = await authorizeSessionRequest(request, runtime, sessionId, true);
     if (!auth.ok) {
       console.warn(
@@ -1248,6 +1240,11 @@ export async function handleExecuteTask(
       if (!borrowedLease || original.state !== "ready" ||
           original.scope.brainSessionId !== new URL(request.url).searchParams.get("session"))
         return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
+    }
+    if (borrowedLease && validation.data.action !== "git.execute" &&
+        (validation.data.action !== "filesystem.execute" ||
+          !borrowedFilesystemRead(validation.data.params, original?.scope.version === 2 && original.setup === "complete"))) {
+      return errorResponse("Invalid borrowed checkout operation or arguments", "INVALID_REQUEST", 400);
     }
     if (
       borrowedLease &&

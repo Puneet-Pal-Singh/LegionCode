@@ -1,3 +1,4 @@
+import { OriginalSearchSchema, type OriginalSearch } from "../schemas/filesystem";
 import { CloudFileRequest, CloudFileResult, type CloudFiles } from "../ports/CloudFiles";
 import type { Outbound } from "./EnvironmentOutbound";
 import { type RuntimeAccess, archivePrefix } from "@repo/worker-protocol/private/cloud-filesystem";
@@ -260,19 +261,35 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   }
 
   async execOriginal(leaseId: string, generation: string, taskId: string, sequence: number,
-    command: number, argv: string[], options: ToolboxCommandExecutionOptions = {}) {
+    command: number, input: string[] | OriginalSearch, options: ToolboxCommandExecutionOptions = {}) {
     const operation = this.originalOperation(leaseId, generation, taskId, sequence);
     if (!options.borrowedLease || command !== operation.commands + 1)
       throw new Error("Original command unavailable");
+    const search = Array.isArray(input) ? undefined : OriginalSearchSchema.parse(input);
     const { storage } = this.ctx;
     storage.kv.put("checkout:executing", { taskId, sequence, command });
     await storage.sync();
-    return this.executeRunning(argv, options, async () => {
+    const onExit = async () => {
       // Process output proves exit even if delivery subsequently times out.
       storage.kv.put("checkout:operation", { ...operation, commands: command });
       storage.kv.delete("checkout:executing");
       await storage.sync();
-    });
+    };
+    if (Array.isArray(input)) return this.executeRunning(input, options, onExit);
+
+    // The installed helper opens the pinned root and each directory with
+    // O_NOFOLLOW, checks .git, then searches from that fd with bounded output.
+    const owner = this.original;
+    if (!owner || !search) throw new Error("Original search unavailable");
+    const request = {
+      action: "search", path: search.path, maxResults: search.maxResults,
+      ...(search.action === "glob" ? { glob: search.pattern }
+        : { pattern: search.pattern, glob: search.glob, caseSensitive: search.caseSensitive }),
+    };
+    return this.executeRunning(
+      ["/usr/bin/python3", "-I", "/opt/legioncode/checkout-files.py", owner.root],
+      { timeoutMs: 5_000 }, onExit, new Response(JSON.stringify(request)).body!,
+    );
   }
 
   // Only the plugin owner can attest quiescence. An individual exit, including
@@ -315,7 +332,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
     return pending ? "pending" as const : "incomplete" as const;
   }
 
-  private async executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>) {
+  private async executeRunning(argv: string[], options: ToolboxCommandExecutionOptions, onExit?: () => Promise<void>, stdin?: ReadableStream) {
     const container = this.readyContainer;
     const env: Record<string, string> = { HOME: "/root", LANG: "C.UTF-8" };
     // Never inject user variables into Git credential handling or trusted preparation helpers.
@@ -331,6 +348,7 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
         ? AbortSignal.timeout(options.timeoutMs)
         : undefined;
     const process = await container.exec(argv, {
+      ...(stdin ? { stdin } : {}),
       cwd: options.cwd ?? "/root",
       env,
       signal,

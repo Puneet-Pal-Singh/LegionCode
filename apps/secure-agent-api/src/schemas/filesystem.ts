@@ -1,4 +1,33 @@
-import { ToolDefinition } from "../interfaces/types";
+import { z } from "zod";
+import type { ToolDefinition } from "../interfaces/types";
+
+const pattern = z.string().min(1).max(200).refine(value =>
+  !/[\0\r\n]/.test(value) && !value.trimStart().startsWith("--"));
+const search = z.object({
+  pattern,
+  path: z.string().min(1).max(500).refine(path => {
+    if (path === ".") return true;
+    const parts = path.split("/");
+    return !/[\x00-\x1f\\]|^[A-Za-z]:/.test(path) && parts.length <= 128 &&
+      parts.every(part => part && part !== "." && part !== ".." && part.toLowerCase() !== ".git");
+  }).default("."),
+  maxResults: z.number().int().min(1).max(200).optional(),
+});
+
+export const OriginalSearchSchema = z.discriminatedUnion("action", [
+  search.extend({ action: z.literal("glob") }).strict(),
+  search.extend({ action: z.literal("grep"), glob: pattern.optional(), caseSensitive: z.boolean().optional() }).strict(),
+]);
+export type OriginalSearch = z.infer<typeof OriginalSearchSchema>;
+
+// The session owner checks the envelope. Only search arguments may cross
+// the physical boundary, never a caller-selected command, root or cursor.
+export function borrowedFilesystemRead(params: Record<string, unknown>, original: boolean) {
+  if (params.action === "read_file" || params.action === "list_files") return { action: params.action } as const;
+  if (!original) return undefined;
+  const { runId: _runId, workspaceScope: _scope, ...args } = params;
+  return OriginalSearchSchema.safeParse(args).data;
+}
 
 export const FileSystemTools: ToolDefinition[] = [
   {
