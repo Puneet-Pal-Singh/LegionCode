@@ -1,4 +1,4 @@
-import { isTeamRead } from "../tools/HostedTeamTools.js";
+import { isTeamRead, isTeamTool } from "../tools/HostedTeamTools.js";
 import { isPullRequestTool } from "../tools/PullRequestTools.js";
 import {
   evaluatePermission,
@@ -312,8 +312,8 @@ function mapAskDecision(
     toolCall,
     request: {
       // A provider may reuse a call ID. A previous stored decision must not
-      // authorize a new review, even for the same input.
-      approvalId: definition.id === "task_delegate"
+      // authorize a new review, report disclosure or stop request.
+      approvalId: isTeamTool(definition.id)
         ? ApprovalIdSchema.parse(`appr_${crypto.randomUUID()}`) : createApprovalId(toolCall.toolCallId),
       itemId: createApprovalItemId(toolCall.toolCallId),
       question: grant?.missingPaths.length

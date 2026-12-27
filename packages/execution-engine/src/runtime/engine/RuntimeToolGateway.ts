@@ -174,7 +174,10 @@ export class RuntimeToolGateway {
             const port = this.input.hostedTeam;
             if (!port || !this.input.buildTools || (!isTeamRead(action) && !await this.claimIntegration(payload, input)))
               return { metadata: { success: false, runtimeFailure: toPublicProtocolError({ code: "policy_denied" }) } };
-            const signal = AbortSignal.any([AbortSignal.timeout(30000), ...(input.signal ? [input.signal] : [])]);
+            // Live catalog checks can include cold container startup. The
+            // parent deadline and cancellation signal remain authoritative.
+            const timeout = action === "task_models" || action === "task_delegate" ? 270_000 : 30_000;
+            const signal = AbortSignal.any([AbortSignal.timeout(timeout), ...(input.signal ? [input.signal] : [])]);
             signal.throwIfAborted();
             try {
               return { output: await port(parseTeamRequest(action, payload, input.approval?.toolCallId), signal) };
