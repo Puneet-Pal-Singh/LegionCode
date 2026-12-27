@@ -23,6 +23,16 @@ export async function reviewPairedDraft(
   const client = host.client;
   const existing = publications.get(ticket);
   if (existing) return existing;
+  if (workspace) {
+    const project = host.workspaceId && client.publishHostedWorkspaceDraft
+      ? await client.readHostedWorkspaceConfiguration({
+          workspaceId: host.workspaceId, includeEnvironments: true, includeDraftSupport: true,
+        }).catch(() => undefined)
+      : undefined;
+    if (!project || project.workspaceId !== host.workspaceId || project.repository.owner !== workspace.owner ||
+        project.repository.name !== workspace.repository || !project.workspaceDraftsAvailable)
+      return "Workspace draft support could not be confirmed. Open the Cloud chat to review its changes.";
+  }
   const turnId = TurnIdSchema.parse(turn);
   const { diff } = await client.getTurnDiff({ turnId });
   if (!diff?.files.length || !diff.patch || diff.turnId !== turnId ||
@@ -35,7 +45,7 @@ export async function reviewPairedDraft(
       target.artifactSha256 !== artifactSha256 || !target.commitAvailable || !target.publicationBase ||
       !client.commitHostedSavedArtifact || !client.publishHostedSavedArtifact))
     return "The Cloud checkout has no available publication target.";
-  const base = workspace && diff.startSnapshot.headSha && client.publishHostedWorkspaceDraft
+  const base = workspace && diff.startSnapshot.headSha
     ? { ...workspace, sha: diff.startSnapshot.headSha }
     : target?.state === "available" ? target.publicationBase : undefined;
   if (!base || diff.startSnapshot.headSha !== base.sha || diff.terminalSnapshot.headSha !== base.sha)
@@ -94,7 +104,9 @@ export async function reviewPairedDraft(
         result.pullRequestUrl === "https://github.com/" + base.owner + "/" + base.repository + "/pull/" + result.pullRequestNumber)
       return "[Draft PR #" + result.pullRequestNumber + "](" + result.pullRequestUrl + ")" +
         (result.baseChanged ? " · Base changed. Review before merging." : "");
-    return result?.state === "pushed" ? "Branch pushed. Draft unconfirmed." : "Draft publication unconfirmed.";
+    if (result?.state === "pushed")
+      return "GitHub accepted branch `" + result.branch + "`, but I could not confirm a draft PR. Check the repository’s pull requests for that branch before creating another.";
+    return "Draft publication unconfirmed. Check the repository’s branches and open pull requests before retrying.";
   })().catch(() => "Cloud publication unconfirmed. Check the saved commit and GitHub before retrying.");
   publications.set(ticket, task);
   return task;

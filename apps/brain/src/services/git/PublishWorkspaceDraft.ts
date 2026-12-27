@@ -19,6 +19,7 @@ export async function publishWorkspaceDraft(request: Request, env: Env, userId: 
   const unavailable = { state: "unavailable" } as const;
   const reject = () => { throw new Error("Workspace draft unavailable"); };
   let stage: "push" | "pull_request" | undefined;
+  let pushed: Extract<HostedSavedPublicationResult, { state: "pushed" }> | undefined;
   let step = "authentication";
   try {
     const actor = await getAuthenticatedUserSession(request, env);
@@ -78,19 +79,20 @@ export async function publishWorkspaceDraft(request: Request, env: Env, userId: 
     // Create only. Never update an existing ref or retry a write with an unknown result.
     stage = "push";
     await client.createBranch(owner, name, branch, commitSha);
+    pushed = { state: "pushed", branch, commitSha, canCreateDraft: false };
     stage = "pull_request";
     await recheck();
     const pr = await client.createPullRequest(owner, name, { ...draft, base: base.branch, head: branch, draft: true }, commitSha);
     if (pr.state !== "open" || pr.title !== draft.title || (pr.body ?? "") !== draft.body ||
         pr.base.repo?.id !== repositoryId || !Number.isSafeInteger(pr.number) || pr.number < 1 ||
         pr.html_url !== "https://github.com/" + owner + "/" + name + "/pull/" + pr.number)
-      return { state: "indeterminate", stage };
+      return pushed;
     if (!(await rememberHostedReviewedPullRequest(env, scope, locator, pr.number).catch(() => false)))
       console.warn("[workspace-draft] verified receipt storage unavailable");
     return { state: "published", commitSha, branch, pullRequestNumber: pr.number,
       pullRequestUrl: pr.html_url, baseChanged: pr.base.sha !== base.sha };
   } catch {
     console.warn("[workspace-draft] unconfirmed", stage ?? step);
-    return stage ? { state: "indeterminate", stage } : unavailable;
+    return pushed ?? (stage ? { state: "indeterminate", stage } : unavailable);
   }
 }

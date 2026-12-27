@@ -101,6 +101,7 @@ export const HostedWorkspaceConfigurationReadRequestSchema = z
   .object({
     workspaceId: z.string().min(1).max(200),
     includeEnvironments: z.boolean().optional(),
+    includeDraftSupport: z.literal(true).optional(),
   })
   .strict();
 const WorkspaceNameSchema = z.string().trim().min(1).max(200);
@@ -166,6 +167,7 @@ export const HostedWorkspaceConfigurationSchema = z
     repository: HostedWorkspaceRepositorySchema,
     catalog: CloudEnvironmentCatalogSchema.optional(),
     checkoutAuthority: CheckoutAuthority.nullable().optional(),
+    workspaceDraftsAvailable: z.boolean().optional(),
     version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     name: z.string(),
     selectedBranch: z.string(),

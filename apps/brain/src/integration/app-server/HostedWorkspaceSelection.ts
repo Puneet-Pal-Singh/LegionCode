@@ -139,7 +139,11 @@ async function readConfiguration(
     readCloudEnvironments(env, userId),
     resolveSecureCloudAuthority(env).catch(() => null),
   ]);
-  return { ...view, catalog, checkoutAuthority };
+  return { ...view, catalog, checkoutAuthority,
+    ...(params.includeDraftSupport ? {
+      workspaceDraftsAvailable: checkoutAuthority === "workspace" && env.ENVIRONMENT === "development",
+    } : {}),
+  };
 }
 
 async function updateConfiguration(
