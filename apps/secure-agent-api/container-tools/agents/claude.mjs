@@ -7,6 +7,15 @@ import { model, models, text } from "./native.mjs";
 
 const version = "2.1.318";
 const source = "ANTHROPIC_API_KEY";
+// Claude Code 2.1.318 reports these bundled entries even with plugins disabled.
+const builtins = z.array(z.object({
+  name: z.enum(["cc-plugin-agents-md", "cc-plugin-privacy", "cc-plugin-plugin-authoring"]),
+  path: z.literal("builtin"),
+  source: z.string(),
+}).strict()).max(3).refine(entries =>
+  entries.every(entry => entry.source === entry.name + "@builtin") &&
+  new Set(entries.map(entry => entry.name)).size === entries.length);
+
 const handshake = z.object({
   claude_code_version: z.literal(version),
   account: z.object({
@@ -83,7 +92,8 @@ export async function claude(input) {
       if (message.type === "system" && message.subtype === "init") {
         if (initialized || message.claude_code_version !== version || message.apiKeySource !== source ||
             message.cwd !== cwd || message.model !== selected || message.permissionMode !== "dontAsk" ||
-            [message.tools, message.mcp_servers, message.plugins].some((list) => !Array.isArray(list) || list.length))
+            !builtins.safeParse(message.plugins).success ||
+            [message.tools, message.mcp_servers].some((list) => !Array.isArray(list) || list.length))
           throw new Error("Claude configuration changed");
         initialized = true;
       }

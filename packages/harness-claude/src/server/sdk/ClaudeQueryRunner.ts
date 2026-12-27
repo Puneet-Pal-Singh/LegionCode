@@ -13,6 +13,15 @@ import type {
 import { CLAUDE_CODE_VERSION } from "../../settings.js";
 import { fencedClaudePermission } from "../ClaudePermissionMapper.js";
 
+// Claude Code 2.1.318 reports these bundled entries even with plugins disabled.
+const builtins = z.array(z.object({
+  name: z.enum(["cc-plugin-agents-md", "cc-plugin-privacy", "cc-plugin-plugin-authoring"]),
+  path: z.literal("builtin"),
+  source: z.string(),
+}).strict()).max(3).refine(entries =>
+  entries.every(entry => entry.source === entry.name + "@builtin") &&
+  new Set(entries.map(entry => entry.name)).size === entries.length);
+
 const Handshake = z.object({
   claude_code_version: z.literal(CLAUDE_CODE_VERSION),
   account: z.object({
@@ -233,8 +242,7 @@ export class ClaudeQueryRunner {
             message.permissionMode !== "default" ||
             !Array.isArray(message.mcp_servers) ||
             message.mcp_servers.length !== 0 ||
-            !Array.isArray(message.plugins) ||
-            message.plugins.length !== 0 ||
+            !builtins.safeParse(message.plugins).success ||
             message.apiKeySource !== "ANTHROPIC_API_KEY" ||
             message.claude_code_version !== CLAUDE_CODE_VERSION ||
             message.model !== this.selectedModel
