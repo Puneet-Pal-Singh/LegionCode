@@ -73,6 +73,7 @@ export class TaskCheckoutLeaseCoordinator {
  * session port and does not reach into persistence.
  */
 export class TaskCheckoutBoundExecutionSession implements SecureExecutionSessionPort {
+  readonly borrowedLease?: SecureExecutionSessionPort["borrowedLease"];
   readonly parseNativeClosure: SecureExecutionSessionPort["parseNativeClosure"];
   readonly cancelTaskWithNativeClosure: SecureExecutionSessionPort["cancelTaskWithNativeClosure"];
   readonly verifyNativeCheckoutBuildBase: SecureExecutionSessionPort["verifyNativeCheckoutBuildBase"];
@@ -82,7 +83,12 @@ export class TaskCheckoutBoundExecutionSession implements SecureExecutionSession
     private readonly delegate: SecureExecutionSessionPort,
     private checkout: TaskCheckout,
     private readonly coordinator: TaskCheckoutLeaseCoordinator,
+    originalOnly = false,
   ) {
+    if (originalOnly) {
+      const { leaseId, sandboxId, generation } = checkout;
+      this.borrowedLease = Object.freeze({ leaseId, sandboxId, generation });
+    }
     // Preserve the same authenticated instance and its retained original
     // transport/proof owner. Missing legacy ports remain missing, never proof.
     this.parseNativeClosure = delegate.parseNativeClosure?.bind(delegate);
@@ -97,6 +103,7 @@ export class TaskCheckoutBoundExecutionSession implements SecureExecutionSession
   }
 
   async recoverAfterSandboxLoss(): Promise<SecureExecutionSessionHandle> {
+    if (this.borrowedLease) throw new Error("SECURE_ORIGINAL_SESSION_RECOVERY_REQUIRED");
     const recovered = await this.delegate.recoverAfterSandboxLoss();
     this.checkout = await this.coordinator.adopt(this.checkout, recovered);
     return recovered;

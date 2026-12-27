@@ -212,6 +212,7 @@ export class SecureGitArtifactClient {
         },
         body: JSON.stringify({
           sessionId: secureSession.sessionId,
+          borrowedLease: this.executionSession.borrowedLease,
           // Secure Agent API includes this value in a signed runtime-event
           // idempotency key together with the run, session, and event type.
           // Keep it opaque and bounded; repeating the action/run here can push

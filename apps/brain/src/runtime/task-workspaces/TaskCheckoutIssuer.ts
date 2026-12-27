@@ -896,11 +896,11 @@ export class TaskCheckoutIssuer {
       },
     });
     let handle: SecureExecutionSessionHandle;
+    let originalOnly = false;
     try {
       // Ordinary resume can replace a lost sandbox. Only a confirmed prepared
       // environment may retain that recovery path for an unsigned Plan.
       // Never consult project defaults or create a pin during this lookup.
-      let originalOnly = false;
       if (mode === "legacy" && payload.input.mode === "plan") {
         const pin = await this.env.EDIT_ARTIFACTS?.get(chatSnapshotKey(payload.userId!, payload.sessionId));
         originalOnly = !pin || CloudFilesystemSnapshotSchema.nullable().parse(await pin.json()) === null;
@@ -967,6 +967,7 @@ export class TaskCheckoutIssuer {
         executionSession,
         resumedCheckout,
         new TaskCheckoutLeaseCoordinator(this.env, this.repositoryOverride),
+        originalOnly,
       ),
     };
     if (resumeSnapshot) {

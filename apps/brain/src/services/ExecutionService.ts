@@ -385,6 +385,7 @@ export class ExecutionService {
   ): Promise<SecureExecutionTaskResult> {
     const timeoutMs = resolveExecutionTimeoutMs(plugin, action);
     const executionSession = await this.getExecutionSession(scope);
+    const borrowedLease = plugin === "git" ? this.executionSession.borrowedLease : undefined;
     const marked = executionSession.lease.executionDomainDigest !== undefined;
     const internalSecret = marked ? this.env.INTERNAL_RUNTIME_EVENT_SECRET?.trim() : undefined;
     if (marked && !internalSecret) {
@@ -419,6 +420,7 @@ export class ExecutionService {
           },
           body: JSON.stringify({
             sessionId: executionSession.sessionId,
+            borrowedLease,
             taskId,
             action: `${plugin}.execute`,
             params: {
@@ -519,7 +521,7 @@ export class ExecutionService {
           ),
         );
         if (executionResult) {
-          if (executionResult.status === "sandbox_unavailable" && !marked) {
+          if (executionResult.status === "sandbox_unavailable" && !marked && !borrowedLease) {
             try {
               await this.executionSession.recoverAfterSandboxLoss();
             } catch (recoveryError) {
