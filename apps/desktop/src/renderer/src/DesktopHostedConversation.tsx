@@ -470,13 +470,15 @@ export function DesktopHostedConversation({
       {continuation ? <ConversationContinuationNotice status={continuation.status}
         error={controller.continuationError} onRetry={controller.reload} /> : null}
       {approvalVisible && approval && approvalKey ? <ApprovalDock
+        requireExplicitChoice={!!controller.commitReview}
         key={approvalKey}
         question={approval.question}
         categoryLabel={presentation?.available ? presentation.execution.kind === "files" ? "File change" : "Terminal" : "Cloud action"}
         title={presentation?.title}
-        command={presentation?.command}
+        command={controller.commitReview?.text ?? presentation?.command}
         grantOptions={approval.options}
-        decisions={decisions}
+        decisions={decisions.filter(option => !controller.commitReview || option === "deny" || option === "abort" ||
+          (option === "allow_once" && !!controller.commitReview.acknowledgment))}
         busyDecision={decision?.key === approvalKey ? decision.value : null}
         error={commandError?.key === approvalKey ? commandError.message
           : decisions.length === 0 ? "This request has no supported decision option. Stop remains available." : null}

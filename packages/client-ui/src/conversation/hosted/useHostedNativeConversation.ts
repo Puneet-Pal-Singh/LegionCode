@@ -1,4 +1,5 @@
-import { CommitReviewSchema, acknowledgeCommitReview, displayCommitReview } from "@repo/shared-types";
+import { CommitReviewSchema } from "@repo/shared-types";
+import { useCommitReview } from "../approval/useCommitReview.js";
 import { previewSavedAnswers } from "../chat-interface/chatEntries.js";
 import { beginReplyTiming } from "../firstReplyTiming.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -135,6 +136,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   const lifecycle = useMemo(() => hostedLifecycleClient(opening, scope, identity, observeReplay), [opening, scope, identity, observeReplay]);
   const live = useConversationTurnLifecycle(scope?.turnId, identity.enabled && scope !== null, lifecycle);
   const activeProjection = identity.enabled && live.isReplayReady ? live.projection : null;
+  const commitReview = useCommitReview(client, activeProjection?.turnId, activeProjection?.pendingApproval);
   const liveTurn = activeProjection && !activeProjection.terminal ? activeProjection.turnId : null;
   const admittedDraft = Boolean(liveTurn && activeProjection?.lastSequence && visibleDelivery?.pendingDraft);
   useEffect(() => {
@@ -440,13 +442,10 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
     let reason = null;
     if (chosen.decision === "approved" && approval.metadata?.toolName === "git_commit") {
       const review = CommitReviewSchema.parse(approval.metadata.commitReview);
-      if (review.approvalId !== chosen.approvalId || review.expiresAt <= Date.now() ||
-          displayCommitReview(review) !== displayCommitReview(selectedProjection.current?.pendingApproval?.metadata?.commitReview))
+      if (review.approvalId !== chosen.approvalId || review.expiresAt <= Date.now() || !commitReview?.acknowledgment ||
+          review.nonce !== CommitReviewSchema.parse(selectedProjection.current?.pendingApproval?.metadata?.commitReview).nonce)
         throw new Error("Commit review changed or expired.");
-      reason = await acknowledgeCommitReview(review);
-      if (approvalCommand.current || !active(captured) || current.current !== identity ||
-          selectedProjection.current?.pendingApproval?.approvalId !== chosen.approvalId)
-        throw new Error("The hosted approval changed before this decision.");
+      reason = commitReview.acknowledgment;
     }
     assertMutationAllowed(identity, selected);
     const operation = client.submitLifecycleApproval({
@@ -457,6 +456,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       if (receipt.type !== "approval.decided" || receipt.turnId !== selected.turnId ||
         receipt.threadId !== selected.threadId || receipt.runAttemptId !== selected.runAttemptId ||
         receipt.approvalId !== chosen.approvalId || receipt.payload.status !== chosen.decision ||
+        (approval.metadata?.toolName === "git_commit" && receipt.payload.reason !== reason) ||
         receipt.itemId !== approval.itemId || receipt.payload.grantScope !== (chosen.grantScope === "once" ? undefined : chosen.grantScope)) {
         throw new Error("Approval receipt belongs to another hosted request.");
       }
@@ -487,7 +487,7 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
   }
 
   return {
-    messages, canonicalMessages, conversationTurns, projections, activeProjection, scope,
+    messages, canonicalMessages, conversationTurns, projections, activeProjection, scope, commitReview,
     workspaceContext: history.workspaceContext,
     historyReady: history.historyReady, loading: history.loading,
     historyError: history.historyError ?? (missingRunningScope && history.historyReady ? "The saved running task has no recoverable canonical turn scope." : null),
