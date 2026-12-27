@@ -174,8 +174,24 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     }
   }
 
+  // A Plan proof belongs to this claim alone. Never share a cached or
+  // in-flight bootstrap with another caller or inherit its setup authority.
+  async preparePlan(
+    request: WorkspaceBootstrapRequest,
+    issuance: "new" | "existing",
+    assertActive: () => Promise<void>,
+  ): Promise<WorkspaceBootstrapResult> {
+    if (!this.pinnedCheckout || request.mode !== "read_only" ||
+        request.runId !== this.workspaceScope.runId) return { status: "invalid-context" };
+    await assertActive();
+    const result = await this.bootstrapUncoalesced(request, { issuance, assertActive });
+    await assertActive();
+    return result;
+  }
+
   private async bootstrapUncoalesced(
     request: WorkspaceBootstrapRequest,
+    plan?: { issuance: "new" | "existing"; assertActive: () => Promise<void> },
   ): Promise<WorkspaceBootstrapResult> {
     const bootstrapStartedAt = Date.now();
     let bootstrapResult: WorkspaceBootstrapResult | null = null;
@@ -218,7 +234,9 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       normalized,
       bootstrapMode,
     );
-    const statusResult = await this.executeGitStatusWithRetry(request.runId);
+    const statusResult = plan
+      ? await this.executeGit("git_status", {}, request.runId)
+      : await this.executeGitStatusWithRetry(request.runId);
     if (!statusResult.success) {
       const statusError = statusResult.error ?? "Unable to check git status.";
       if (!matchesAny(statusError, NOT_GIT_REPOSITORY_PATTERNS)) {
@@ -231,6 +249,11 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
         return bootstrapResult;
       }
 
+      if (plan) {
+        if (plan.issuance !== "new" || !/^fatal: not a git repository(?: \(or any of the parent directories\): \.git)?$/i.test(statusError.trim()))
+          return { status: "sync-failed" };
+        await plan.assertActive();
+      }
       const cloneResult = await this.executeGit(
         "git_clone",
         {
@@ -254,6 +277,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       }
 
       if (this.pinnedCheckout) {
+        if (plan) await plan.assertActive();
         const pinnedResult = await this.executeGit(
           "git_branch_create",
           {
@@ -262,6 +286,11 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
           },
           request.runId,
         );
+        if (plan && pinnedResult.success) {
+          await plan.assertActive();
+          const readback = await this.executeGit("git_status", {}, request.runId);
+          return this.verifyPlanStatus(readback, normalized, true);
+        }
         bootstrapResult = pinnedResult.success
           ? { status: "ready", clonedDuringBootstrap: true }
           : mapGitFailure(
@@ -291,6 +320,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
       return bootstrapResult;
     }
 
+    if (plan) return this.verifyPlanStatus(statusResult, normalized, false);
     const workspaceStatus = parseWorkspaceGitStatus(statusResult.output);
     if (this.pinnedCheckout) {
       // A clean private checkout is already bootstrapped. The selected
@@ -367,6 +397,19 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
     );
     this.logBootstrapTiming(request.runId, bootstrapResult, bootstrapStartedAt);
     return bootstrapResult;
+  }
+
+  private verifyPlanStatus(
+    result: GitPluginResult,
+    repository: NormalizedRepositoryContext,
+    clonedDuringBootstrap: boolean,
+  ): WorkspaceBootstrapResult {
+    const status = result.success ? parseWorkspaceGitStatus(result.output) : null;
+    return this.pinnedCheckout && isMatchingWorkspaceRepository(status, repository) &&
+      status.gitAvailable && status.branch === this.pinnedCheckout.workingBranch &&
+      status.headSha === this.pinnedCheckout.authorizedCommitId
+      ? { status: "ready", clonedDuringBootstrap }
+      : { status: "sync-failed" };
   }
 
   private async syncBranch(
@@ -530,7 +573,7 @@ export class WorkspaceBootstrapService implements WorkspaceBootstrapper {
           ? error.message
           : "Workspace git execution failed.";
       console.log(
-        `[workspace/bootstrap/timing] run=${runId} action=${action} success=false elapsedMs=${Date.now() - startedAt} error=${errorMessage}`,
+        `[workspace/bootstrap/timing] run=${runId} action=${action} success=false elapsedMs=${Date.now() - startedAt}`,
       );
       return {
         success: false,
@@ -681,11 +724,8 @@ function parseWorkspaceGitStatus(
       return null;
     }
     return result.data;
-  } catch (error) {
-    console.warn(
-      "[workspace/bootstrap] Failed to parse git status payload",
-      error,
-    );
+  } catch {
+    console.warn("[workspace/bootstrap] Failed to parse git status payload");
     return null;
   }
 }
