@@ -1,13 +1,5 @@
-import { useEffect, useMemo, useState, useRef, type SetStateAction } from "react";
-import { Github, Sparkles, Upload } from "lucide-react";
-import {
-  GitCommitDialogView,
-  GitCommitSelectionControl,
-  pullRequestDefaults,
-  readDevicePreferences,
-  type CommitNextStep,
-  type GitFlowSuccessState,
-} from "@legioncode/client-ui";
+import { useEffect, useState, useRef, type SetStateAction } from "react";
+import { GitCommitDialogView, GitCommitSelectionControl, readDevicePreferences } from "@legioncode/client-ui";
 import { useGitReview } from "./useGitReview";
 import type { PreparedCommit } from "../../hooks/useGitCommit";
 import { generateCommitMessage, hasUnstagedChanges, matchesReviewedSelection, type ReviewedSelection } from "./reviewFileMappers";
@@ -15,10 +7,18 @@ import { LiveCommitFiles } from "./LiveCommitFiles";
 import { useCommitDiffReview } from "./useCommitDiffReview";
 import { useAuth } from "../../contexts/AuthContext";
 import { useGitHub } from "../github/GitHubContextProvider";
-import { useRunContext } from "../../hooks/useRunContext";
-import { selectWorkspace } from "../../services/api/workspaceSelection";
-import { saveSessionBranchPreference } from "../../lib/session-branch-preference";
-import { createGitPullRequest } from "../../services/api/gitOperations";
+
+// The shared view also supports other hosts' remote actions. This launcher
+// has authority only for a local commit on the reviewed checkout.
+const commitOnly = {
+  stepOptions: [{ id: "commit", label: "Commit", detail: "Reviewed staged changes only", enabled: true }],
+  nextStep: "commit", setNextStep: () => {},
+  requiresBranchInput: false, defaultBranch: "", branchName: "", setBranchName: () => {},
+  requiresPullRequestInput: false, repo: false,
+  pullRequestTitle: "", setPullRequestTitle: () => {},
+  pullRequestBody: "", setPullRequestBody: () => {},
+  flowSuccess: null,
+} as const;
 
 const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -52,8 +52,6 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
     stageAll,
     submitCommit,
     pendingReceipt,
-    createBranch,
-    pushBranch,
     commitMessage,
     setCommitMessage,
     stageError,
@@ -62,32 +60,12 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
     commitErrorMetadata,
   } = useGitReview();
   const { user } = useAuth();
-  const { repo, switchBranch } = useGitHub();
-  const { runId, sessionId } = useRunContext();
-  const sessionIdRef = useRef(sessionId);
-  const runIdRef = useRef(runId);
-  const repoFullNameRef = useRef(repo?.full_name ?? null);
-  const isMountedRef = useRef(false);
-  sessionIdRef.current = sessionId;
-  runIdRef.current = runId;
-  repoFullNameRef.current = repo?.full_name ?? null;
   const [includeUnstaged, setIncludeUnstaged] = useState(false);
   const diffReview = useCommitDiffReview();
   const [review, setReview] = useState<"invalidated" | { selection: ReviewedSelection; evidence?: PreparedCommit } | null>(null);
   const submitting = useRef(false);
-  const [nextStep, setNextStep] = useState<CommitNextStep>("commit");
   const [useCustomAuthor, setUseCustomAuthor] = useState(false);
-  const [preferences] = useState(readDevicePreferences);
-  const [flowError, setFlowError] = useState<string | null>(null);
-  const [flowSuccess, setFlowSuccess] = useState<GitFlowSuccessState | null>(
-    null,
-  );
   const [submittingFlow, setSubmittingFlow] = useState(false);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => { isMountedRef.current = false; };
-  }, []);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -108,7 +86,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
     status?.files.reduce((sum, file) => sum + file.additions, 0) ?? 0;
   const deletions =
     status?.files.reduce((sum, file) => sum + file.deletions, 0) ?? 0;
-  const errorMessage = statusError ?? flowError ?? stageError ?? commitError;
+  const errorMessage = commitError ?? statusError ?? stageError;
   const sessionCommitIdentity = user?.commitIdentity;
   const workspaceCommitIdentity = status?.commitIdentity ?? null;
   const backendIdentityPrompt = commitErrorMetadata?.commitIdentity;
@@ -144,23 +122,6 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
     !authorFormVisible ||
     (authorName.trim().length > 0 &&
       SIMPLE_EMAIL_PATTERN.test(authorEmail.trim()));
-  const defaultBranch = repo?.default_branch?.trim() || "main";
-  const currentBranch = status?.branch?.trim() || defaultBranch;
-  const fallbackMessage = resolveFlowMessage(commitMessage, totalChanges);
-  const defaults = pullRequestDefaults(preferences, fallbackMessage, "web");
-  const [branchName, setBranchName] = useSuggestedText(
-    buildSuggestedBranchName(currentBranch, defaultBranch, fallbackMessage, preferences.branchPrefix),
-  );
-  const [pullRequestTitle, setPullRequestTitle] = useSuggestedText(defaults.title);
-  const [pullRequestBody, setPullRequestBody] = useSuggestedText(defaults.body);
-  const normalizedBranchName = branchName.trim();
-  const requiresBranchInput = nextStep !== "commit";
-  const requiresPullRequestInput = nextStep === "commit-and-pr";
-  const hasValidBranchInput =
-    !requiresBranchInput || normalizedBranchName.length > 0;
-  const hasValidPullRequestInput =
-    !requiresPullRequestInput ||
-    (repo !== null && pullRequestTitle.trim().length > 0);
   const ready = reviewSource.kind === "live_git" && status?.gitAvailable && status.canReviewCommit &&
     !statusLoading && !statusError;
   const reviewed = review && review !== "invalidated" ? review : null;
@@ -180,185 +141,45 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
   const validSelection = includeUnstaged
     ? unstagedCount > 0
     : stagedCount > 0 && !mixed && (!reviewed || (current && evidence)) &&
-      hasValidAuthorOverride && hasValidBranchInput && hasValidPullRequestInput;
-  const canContinue = !submittingFlow && (flowSuccess !== null ||
-    (pendingReceipt ? reviewSource.kind === "live_git" : ready && diffReview.ready && validSelection));
-
-  const stepOptions = useMemo(
-    () => [
-      {
-        id: "commit" as const,
-        label: "Commit",
-        detail:
-          includeUnstaged && unstagedCount > 0
-            ? `Includes ${unstagedCount} unstaged`
-            : "Staged changes only",
-        enabled: true,
-        icon: Sparkles,
-      },
-      {
-        id: "commit-and-push" as const,
-        label: "Commit and push",
-        detail: repo
-          ? "Create or use a branch, then push it"
-          : "Select a GitHub repo first",
-        enabled: Boolean(user && repo),
-        icon: Upload,
-      },
-      {
-        id: "commit-and-pr" as const,
-        label: "Commit and create PR",
-        detail: repo
-          ? `Push branch and open PR to ${defaultBranch}`
-          : "Select a GitHub repo first",
-        enabled: Boolean(user && repo),
-        icon: Github,
-      },
-    ],
-    [defaultBranch, includeUnstaged, repo, unstagedCount, user],
-  );
+      hasValidAuthorOverride;
+  const canContinue = !submittingFlow &&
+    (pendingReceipt ? reviewSource.kind === "live_git" : ready && diffReview.ready && validSelection);
 
   const handleContinue = async () => {
     if (!canContinue || submitting.current) return;
-    if (flowSuccess) {
-      onClose();
-      return;
-    }
-
-    if (pendingReceipt) {
-      submitting.current = true;
-      setSubmittingFlow(true);
-      try {
+    submitting.current = true;
+    setSubmittingFlow(true);
+    try {
+      if (pendingReceipt) {
         if (await submitCommit({ kind: "lookup" }) === "committed") onClose();
-      } finally {
-        submitting.current = false;
-        setSubmittingFlow(false);
+        return;
       }
-      return;
-    }
-
-    if (includeUnstaged) {
-      if (readDevicePreferences().confirmUnstaged &&
-          !window.confirm("Stage all listed unstaged changes for review?")) return;
-      submitting.current = true;
-      setSubmittingFlow(true);
-      setFlowError(null);
-      try {
-        if (await stageAll()) {
-          setIncludeUnstaged(false);
-        }
-      } finally {
-        submitting.current = false;
-        setSubmittingFlow(false);
+      if (includeUnstaged) {
+        if (readDevicePreferences().confirmUnstaged &&
+            !window.confirm("Stage all listed unstaged changes for review?")) return;
+        if (await stageAll()) setIncludeUnstaged(false);
+        return;
       }
-      return;
-    }
-
-    if (!status?.gitAvailable) return;
-    if (!evidence) {
-      const selection = { paths: new Set(stagedFiles), branch: status.branch, head: status.headSha ?? null };
-      const message = commitMessage.trim() ||
-        generateCommitMessage(status.files.filter(file => selection.paths.has(file.path)));
-      const author = authorFormVisible ? { name: authorName.trim(), email: authorEmail.trim() } : undefined;
-      submitting.current = true;
-      setSubmittingFlow(true);
-      setFlowError(null);
-      setReview({ selection });
-      try {
+      if (!status?.gitAvailable) return;
+      if (!evidence) {
+        const selection = { paths: new Set(stagedFiles), branch: status.branch, head: status.headSha ?? null };
+        const message = commitMessage.trim() ||
+          generateCommitMessage(status.files.filter(file => selection.paths.has(file.path)));
+        const author = authorFormVisible ? { name: authorName.trim(), email: authorEmail.trim() } : undefined;
+        setReview({ selection });
         const prepared = await submitCommit({ kind: "prepare", selection, message, author });
         setReview(previous => {
           if (!previous || previous === "invalidated" || previous.selection !== selection) return previous;
           return prepared && prepared !== "committed" ? { selection, evidence: prepared } : null;
         });
-      } finally {
-        submitting.current = false;
-        setSubmittingFlow(false);
-      }
-      return;
-    }
-    if (!current || evidence.expiresAt <= Date.now()) {
-      setReview("invalidated");
-      return;
-    }
-    submitting.current = true;
-    setReview(null);
-    // A successful commit clears the editor before the push finishes.
-    // Preserve the exact branch and PR fields the user reviewed.
-    if (requiresBranchInput) setBranchName(branchName);
-    if (requiresPullRequestInput) {
-      setPullRequestTitle(pullRequestTitle);
-      setPullRequestBody(pullRequestBody);
-    }
-    setFlowError(null);
-    setFlowSuccess(null);
-    setSubmittingFlow(true);
-
-    try {
-      const result = await submitCommit({ kind: "confirm", prepared: evidence });
-      if (result !== "committed" || !isMountedRef.current || sessionIdRef.current !== sessionId ||
-          runIdRef.current !== runId || repoFullNameRef.current !== (repo?.full_name ?? null)) return;
-
-      if (nextStep === "commit") {
-        onClose();
         return;
       }
-
-      const requestedBranch = normalizedBranchName || currentBranch;
-      let activeBranch = requestedBranch;
-      if (requestedBranch !== currentBranch) {
-        activeBranch = await createBranch(requestedBranch);
-      }
-
-      activeBranch = await pushBranch(activeBranch);
-      await persistSessionBranch(
-        sessionId,
-        repo,
-        activeBranch,
-        switchBranch,
-        () => isMountedRef.current && sessionIdRef.current === sessionId && runIdRef.current === runId && repoFullNameRef.current === repo?.full_name,
-      );
-
-      if (nextStep === "commit-and-push") {
-        setFlowSuccess({
-          kind: nextStep,
-          branch: activeBranch,
-        });
+      if (!current || evidence.expiresAt <= Date.now()) {
+        setReview("invalidated");
         return;
       }
-
-      if (!repo) {
-        throw new Error(
-          "Select a GitHub repository before creating a pull request.",
-        );
-      }
-      if (!runId) {
-        throw new Error("No run context available for pull request creation.");
-      }
-
-      const pullRequestResult = await createGitPullRequest({
-        runId,
-        sessionId: sessionId ?? undefined,
-        payload: {
-          owner: repo.owner.login,
-          repo: repo.name,
-          title: pullRequestTitle.trim(),
-          body: normalizeOptionalText(pullRequestBody),
-          base: defaultBranch,
-        },
-      });
-      const pullRequest = pullRequestResult.pullRequest;
-      setFlowSuccess({
-        kind: nextStep,
-        branch: activeBranch,
-        pullRequestUrl: pullRequest.url,
-        pullRequestNumber: pullRequest.number,
-      });
-    } catch (error) {
-      setFlowError(
-        error instanceof Error
-          ? error.message
-          : "Git flow failed unexpectedly.",
-      );
+      setReview(null);
+      if (await submitCommit({ kind: "confirm", prepared: evidence }) === "committed") onClose();
     } finally {
       submitting.current = false;
       setSubmittingFlow(false);
@@ -367,7 +188,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
 
   return (
     <GitCommitDialogView
-      controlsDisabled={submittingFlow || !!reviewed || !!pendingReceipt || flowSuccess !== null}
+      controlsDisabled={submittingFlow || !!reviewed || !!pendingReceipt}
       onClose={() => { if (!submittingFlow) onClose(); }}
       branchLabel={status?.branch || "No branch"}
       totalChanges={totalChanges}
@@ -376,8 +197,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
       includeUnstaged={includeUnstaged}
       setIncludeUnstaged={setIncludeUnstaged}
       primaryActionLabel={pendingReceipt ? "Check original receipt" : includeUnstaged ? "Stage for review" :
-        !evidence ? "Review staged changes" : nextStep === "commit" ? "Confirm commit" :
-          nextStep === "commit-and-push" ? "Confirm commit and push" : "Confirm commit and create PR"}
+        evidence ? "Confirm commit" : "Review staged changes"}
       selectionControl={
         <div className="space-y-2 text-sm">
           {pendingReceipt && <p role="status">Check the original receipt. This cancels an unused confirmation and cannot commit again.</p>}
@@ -389,11 +209,11 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
                 setIncludeUnstaged(include);
               }}
               detail="Stage the listed unstaged edits, then review before committing."
-              disabled={!ready || submittingFlow || !!flowSuccess}
+              disabled={!ready || submittingFlow}
             />
           )}
           {statusError && <button type="button" onClick={() => void refetch()}>Retry status</button>}
-          {!pendingReceipt && !flowSuccess && <>
+          {!pendingReceipt && <>
             {review === "invalidated" && <p role="status">Review expired or changed. Review the staged changes again.</p>}
             {mixed && <p>Partially staged files must be fully staged or unstaged before committing.</p>}
             {status && <LiveCommitFiles files={status.files} review={diffReview} />}
@@ -416,84 +236,9 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
       authorName={authorName} authorEmail={authorEmail}
       setAuthorName={setAuthorName} setAuthorEmail={setAuthorEmail}
       commitMessage={commitMessage} setCommitMessage={setCommitMessage}
-      stepOptions={stepOptions} nextStep={nextStep} setNextStep={setNextStep}
-      requiresBranchInput={requiresBranchInput}
-      currentBranch={currentBranch} defaultBranch={defaultBranch}
-      branchName={branchName} setBranchName={setBranchName}
-      requiresPullRequestInput={requiresPullRequestInput} repo={Boolean(repo)}
-      pullRequestTitle={pullRequestTitle} setPullRequestTitle={setPullRequestTitle}
-      pullRequestBody={pullRequestBody} setPullRequestBody={setPullRequestBody}
-      flowSuccess={flowSuccess} errorMessage={errorMessage}
+      {...commitOnly} currentBranch={status?.branch ?? ""} errorMessage={errorMessage}
       handleContinue={handleContinue} canContinue={Boolean(canContinue)}
       submittingFlow={submittingFlow}
     />
   );
-}
-
-function normalizeOptionalText(value: string): string | undefined {
-  const normalized = value.trim();
-  return normalized.length > 0 ? normalized : undefined;
-}
-
-function resolveFlowMessage(
-  commitMessage: string,
-  changedFilesCount: number,
-): string {
-  const normalizedMessage = commitMessage.trim();
-  if (normalizedMessage.length > 0) {
-    return normalizedMessage;
-  }
-
-  if (changedFilesCount <= 0) {
-    return "chore(review): update workspace";
-  }
-
-  if (changedFilesCount === 1) {
-    return "chore(review): update changed file";
-  }
-
-  return `chore(review): update ${changedFilesCount} files`;
-}
-
-function buildSuggestedBranchName(
-  currentBranch: string,
-  defaultBranch: string,
-  message: string,
-  prefix: ReturnType<typeof readDevicePreferences>["branchPrefix"],
-): string {
-  if (currentBranch && currentBranch !== defaultBranch) {
-    return currentBranch;
-  }
-
-  const slug = slugifyBranchSegment(message || "legioncode-update");
-  const suggestion = prefix === "none" ? slug : `${prefix}/${slug}`;
-  return suggestion === defaultBranch ? `${suggestion}-update` : suggestion;
-}
-
-function slugifyBranchSegment(value: string): string {
-  const normalized = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-
-  return normalized.length > 0 ? normalized : "legioncode-update";
-}
-
-async function persistSessionBranch(
-  sessionId: string | null,
-  repo: {
-    owner: { login: string };
-    name: string;
-    full_name: string;
-  } | null,
-  branch: string,
-  switchBranch: (branchName: string) => void,
-  isCurrentTarget: () => boolean,
-): Promise<void> {
-  if (!isCurrentTarget()) return;
-  if (repo) await selectWorkspace(repo, branch);
-  if (!isCurrentTarget()) return;
-  if (sessionId && repo) saveSessionBranchPreference(sessionId, repo.full_name, branch);
-  switchBranch(branch);
 }
