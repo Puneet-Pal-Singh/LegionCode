@@ -106,9 +106,17 @@ async function digest(value: unknown) {
 }
 
 export async function lookupHostedReceipt(tx: DurableObjectTransaction, request: HostedReceiptLookup) {
-  const record = await tx.get<CommitRecord>(reviewKey(request));
-  if (!record || record.lookupBinding !== await digest(request) || record.consumedBy !== request.actor)
+  const key = reviewKey(request);
+  const record = await tx.get<CommitRecord>(key);
+  if (!record || record.lookupBinding !== await digest(request))
     throw new Error("Commit unconfirmed");
+  // Compete with the publish claim in the original session transaction.
+  // A delayed request must see the cancellation before it can enter Git.
+  if (record.consumedBy === undefined && !record.receipt && !record.conflict) {
+    if (!record.cancelled) await tx.put(key, { ...record, cancelled: true });
+    return { kind: "conflict" as const };
+  }
+  if (record.consumedBy !== request.actor) throw new Error("Commit unconfirmed");
   if (record.conflict) return { kind: "conflict" as const };
   if (!record.receipt) throw new Error("Commit unconfirmed");
   return record.receipt;

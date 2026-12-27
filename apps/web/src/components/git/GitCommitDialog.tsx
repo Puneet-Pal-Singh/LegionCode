@@ -380,7 +380,7 @@ function OpenGitCommitDialog({ onClose }: Pick<GitCommitDialogProps, "onClose">)
           nextStep === "commit-and-push" ? "Confirm commit and push" : "Confirm commit and create PR"}
       selectionControl={
         <div className="space-y-2 text-sm">
-          {pendingReceipt && <p role="status">Waiting for the original commit receipt. Checking cannot commit again.</p>}
+          {pendingReceipt && <p role="status">Check the original receipt. This cancels an unused confirmation and cannot commit again.</p>}
           {!pendingReceipt && !reviewed && (unstagedCount > 0 || includeUnstaged) && (
             <GitCommitSelectionControl
               included={includeUnstaged}

@@ -24,7 +24,7 @@ export type CommitAction =
   | { kind: "confirm"; prepared: PreparedCommit }
   | { kind: "lookup" };
 
-// The provider is keyed by session and run. Only a read-only locator survives
+// The provider is keyed by session and run. Only a receipt locator survives
 // closing the dialog or reloading the tab during a publication.
 export function useGitCommit(runId?: string, sessionId?: string) {
   const key = "legioncode:git-receipt:" + JSON.stringify([sessionId, runId]);
@@ -81,9 +81,16 @@ export function useGitCommit(runId?: string, sessionId?: string) {
       window.sessionStorage.removeItem(key);
       setPendingReceipt(null);
       if (result.kind === "committed") return "committed";
-      setError("The review expired or the checkout changed. Review the staged changes again.");
+      setError("No commit was made. Review the current staged changes again.");
     } catch (err) {
-      if (dispatched) {
+      // Only a first delivery rejected before dispatch to Secure is definitive.
+      // A failed lookup says nothing about the earlier publication.
+      if (action.kind === "confirm" && dispatched && isGitMutationError(err) &&
+          (err.code === "GIT_SELECTION_TOO_LARGE" || err.code === "COMMIT_REVIEW_UNAVAILABLE")) {
+        window.sessionStorage.removeItem(key);
+        setPendingReceipt(null);
+        setError(err.message);
+      } else if (dispatched) {
         setError("Commit outcome unknown. Check the original receipt before continuing.");
       } else if (isGitMutationError(err)) {
         setErrorState({ code: err.code, metadata: err.metadata });

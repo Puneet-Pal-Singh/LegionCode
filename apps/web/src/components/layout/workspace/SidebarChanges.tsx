@@ -30,7 +30,7 @@ export function SidebarChanges({ open, toggle }: { open: boolean; toggle: () => 
   };
 
   return <div className="flex h-full min-h-0 flex-col">
-    {eligible && (review.pendingReceipt || files.length > 0) && (
+    {live && (review.pendingReceipt || (eligible && files.length > 0)) && (
       <button type="button" className="mx-3 my-2 rounded border border-zinc-700 px-3 py-2 text-sm hover:bg-zinc-800 disabled:opacity-50"
         disabled={!review.pendingReceipt && (loading || !!error)} onClick={() => setCommitOpen(true)}>
         {review.pendingReceipt ? "Check commit receipt" : "Review and commit…"}
