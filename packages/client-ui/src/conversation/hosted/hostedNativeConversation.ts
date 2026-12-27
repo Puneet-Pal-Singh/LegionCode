@@ -48,7 +48,8 @@ export interface HostedNativeDraft {
     branch: string;
   }>;
   readonly configuration: Readonly<Pick<ChatRequestBody,
-    "harnessSelection" | "providerId" | "modelId" | "mode" | "productMode" | "reasoningEffort">>;
+    "harnessSelection" | "providerId" | "modelId" | "mode" | "productMode" | "reasoningEffort" |
+    "handoffContext" | "expectedCredentialId">>;
 }
 
 export class HostedFirstTurnRepositoryMismatchError extends Error {
@@ -61,12 +62,17 @@ export class HostedFirstTurnRepositoryMismatchError extends Error {
 export function captureHostedNativeDraft(draft: HostedNativeDraft): HostedNativeDraft {
   const configuration = ChatRequestBodySchema.pick({
     harnessSelection: true, providerId: true, modelId: true, mode: true, productMode: true, reasoningEffort: true,
+    handoffContext: true, expectedCredentialId: true,
   }).parse(draft.configuration);
   const images = (draft.imageAttachments ?? []).map((image) => Object.freeze({
     id: image.id, name: image.name, mediaType: image.mediaType, dataUrl: image.dataUrl,
     previewUrl: image.previewUrl, byteSize: image.byteSize, source: image.source,
   }));
   let prompt = draft.prompt;
+  if (!!configuration.handoffContext !== !!configuration.expectedCredentialId ||
+      (configuration.handoffContext && (images.length || configuration.harnessSelection?.selection))) {
+    throw new Error("A handoff needs a verified Native account and a text-only request.");
+  }
   if (images.length > 0 && !prompt.trim()) {
     const message = buildChatAppendMessage("", images);
     prompt = typeof message.content === "string" ? message.content : message.content

@@ -678,12 +678,12 @@ function ChatInputBarView({
       {canContinue && reviewing && <ChatContinuation
         current={teamLead} builders={teamBuilders} input={input} available={canSendMessage}
         close={() => review(scope => scope === continuationScope ? undefined : scope)}
-        route={{ ...continuation, submit: async text => {
+        route={{ ...continuation, submit: async (text, admissionId) => {
           sending(sessionId);
           failed(undefined);
           let accepted = false;
           try {
-            accepted = await continuation.submit(text);
+            accepted = await continuation.submit(text, admissionId);
             return accepted;
           } catch {
             return false;

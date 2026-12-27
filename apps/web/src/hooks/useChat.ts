@@ -1,8 +1,8 @@
 import { type FormEvent, useCallback, useMemo, useState } from "react";
 import type { Message } from "@ai-sdk/react";
 import type { ProductMode, RunMode } from "@repo/shared-types";
-import type { SubmissionOutcome, HarnessSelectionResponse, PlatformHttpTransportOptions } from "@legioncode/sdk";
-import { useChatCore, type ChatAppendMessage } from "./useChatCore";
+import type { PlatformHttpTransportOptions } from "@legioncode/sdk";
+import { useChatCore } from "./useChatCore";
 import { useChatHydration } from "./useChatHydration";
 import { useChatArtifacts } from "./useChatArtifacts";
 import type { ArtifactState } from "../types/chat";
@@ -38,7 +38,7 @@ export interface UseChatResult {
     >,
     expectedScope: ConversationScope,
   ) => boolean;
-  append: (message: ChatAppendMessage, revisionTarget?: string, expectedLead?: HarnessSelectionResponse | null) => Promise<SubmissionOutcome>;
+  append: ReturnType<typeof useChatCore>["append"];
   reviseTurn: (turnId: string, content: string) => Promise<boolean>;
   isLoading: boolean;
   isHydrating: boolean;

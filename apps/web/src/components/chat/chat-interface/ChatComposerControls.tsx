@@ -43,7 +43,7 @@ interface ChatComposerControlsProps {
   };
   input: string;
   onInputChange: (value: string) => void;
-  onContinue?: (text: string) => Promise<boolean>;
+  onContinue?: (text: string, admissionId?: string) => Promise<boolean>;
   onSubmit: (
     attachments?: ChatSubmitAttachments,
     delivery?: ComposerDelivery,

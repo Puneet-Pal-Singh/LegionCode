@@ -266,7 +266,11 @@ export function useDesktopHostedComposerHandoff(options: Options) {
       const lead = capture.lead;
       if (lead && (lead.sessionId !== request.sessionId || lead.threadId !== request.identity.threadId))
         throw new Error("The selected agent belongs to another thread.");
-      if (JSON.stringify(request.harnessSelection) !== JSON.stringify(capture.draft.configuration.harnessSelection))
+      const configuration = capture.draft.configuration;
+      if (request.handoffContext !== configuration.handoffContext ||
+          request.expectedCredentialId !== configuration.expectedCredentialId)
+        throw new Error("The reviewed handoff changed after the prompt was captured.");
+      if (JSON.stringify(request.harnessSelection) !== JSON.stringify(configuration.harnessSelection))
         throw new Error("The selected agent changed after the prompt was captured.");
       return client.submitHostedChat(request, beforeSend, onResponse);
     },

@@ -33,6 +33,8 @@ export const ChatRequestBodySchema = z.object({
   modelId: z.string().optional(),
   /** Hosted admission compares this with the server-selected connection. */
   expectedCredentialId: z.string().uuid().optional(),
+  /** Start Native model history at this approved prompt. Requires expectedCredentialId. */
+  handoffContext: z.literal("approved_only").optional(),
   harnessId: z.enum(["cloudflare-sandbox", "local-sandbox"]).optional(),
   orchestratorBackend: z
     .enum(["execution-engine-v1", "cloudflare_agents"])

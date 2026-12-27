@@ -67,6 +67,16 @@ export async function bindAuthenticatedChatRequest(
   }
 
   const delegated = isDelegatedChat(body, correlationId);
+  if (body.handoffContext && (!body.expectedCredentialId ||
+      body.identity.revisionOfTurnId || body.identity.continuationOfTurnId)) {
+    throw new DomainError(
+      "NATIVE_HANDOFF_INVALID",
+      "A Native handoff requires a new prompt and a confirmed provider account.",
+      409,
+      false,
+      correlationId,
+    );
+  }
   if (delegated && body.expectedCredentialId !== undefined) {
     throw new DomainError(
       "NATIVE_CREDENTIAL_CONFLICT",
@@ -82,6 +92,10 @@ export async function bindAuthenticatedChatRequest(
     correlationId,
   );
   const imageInput = validateChatImageInput(body, correlationId);
+  if (body.handoffContext && imageInput.messages.some(message =>
+    Array.isArray(message.content) && message.content.some(part => part.type !== "text"))) {
+    throw new DomainError("NATIVE_HANDOFF_INVALID", "Handoffs support text only.", 409, false, correlationId);
+  }
   const executionScope = await resolveExecutionScope(
     req,
     env,

@@ -69,6 +69,7 @@ export interface HandleChatRequestInput {
   providerId?: string;
   modelId?: string;
   expectedCredentialId?: string;
+  handoffContext?: "approved_only";
   harnessId?: RuntimeHarnessId;
   harnessSelection?: HarnessAdmissionSelection;
   orchestratorBackend?: RuntimeOrchestratorBackend;
@@ -240,6 +241,7 @@ export class HandleChatRequest {
           identity,
           message: lastUserMessage,
           expectedCredentialId: input.expectedCredentialId,
+          handoffContext: input.handoffContext,
           harnessSelection: input.harnessSelection,
           productMode: input.productMode,
           mode,
@@ -281,9 +283,10 @@ export class HandleChatRequest {
         sessionId,
         userId,
         currentTurnId: identity.turnId,
-        revisionOfTurnId: identity.revisionOfTurnId,
-        continuationOfTurnId: identity.continuationOfTurnId,
-        originalPromptId: identity.originalPromptId,
+        handoffContext: input.handoffContext,
+        revisionOfTurnId: persistedAdmission.revisionOfTurnId ?? undefined,
+        continuationOfTurnId: persistedAdmission.continuationOfTurnId ?? undefined,
+        originalPromptId: persistedAdmission.originalPromptId ?? undefined,
         imageModelMetadata,
       }).finally(() => preview);
 

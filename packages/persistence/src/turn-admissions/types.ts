@@ -55,6 +55,8 @@ export interface ReserveTurnAdmissionInput {
 export interface AdmitTurnWithPromptInput {
   /** Admission-only precondition. Never use this to select a connection. */
   readonly expectedCredentialId?: string;
+  readonly handoffContext?: "approved_only";
+  readonly revisionOfTurnId?: string;
   executionRoute: NativeProviderAdmissionRoute;
   readonly harnessSelection?: HarnessAdmissionSelection;
   /** Trusted server placement, supplied independently of the submitted capture. */
@@ -81,7 +83,7 @@ export interface AdmitTurnWithPromptInput {
   };
 }
 
-export interface AdmitContinuationInput extends Omit<AdmitTurnWithPromptInput, "promptMessage" | "expectedCredentialId"> {
+export interface AdmitContinuationInput extends Omit<AdmitTurnWithPromptInput, "promptMessage" | "expectedCredentialId" | "handoffContext" | "revisionOfTurnId"> {
   readonly threadId: string;
   readonly continuationOfTurnId: string;
   readonly originalPromptId: string;

@@ -7,6 +7,26 @@ import {
 } from "./submission-attempt-registry.js";
 import type { PlatformClient, PlatformClientOperationOptions } from "./types.js";
 
+type NativeSelection = {
+  providerId: string;
+  modelId: string;
+  credentialId: string;
+};
+
+/** Pin the reviewed credential revision, never a later resolution or a stable account ID. */
+export function approvedNativeHandoff(
+  admissionId: string | undefined,
+  reviewed: NativeSelection & { admissionId?: string },
+  resolved: NativeSelection,
+) {
+  if (!admissionId || reviewed.admissionId !== admissionId ||
+      reviewed.providerId !== resolved.providerId || reviewed.modelId !== resolved.modelId ||
+      reviewed.credentialId !== resolved.credentialId) {
+    throw new Error("The reviewed model or account changed. Review the handoff again.");
+  }
+  return { handoffContext: "approved_only", expectedCredentialId: admissionId } as const;
+}
+
 export interface HostedConversationSubmissionBindings {
   readonly client: Pick<PlatformClient, "submitHostedChat">;
   readonly attempt: SubmissionAttempt;
@@ -30,8 +50,9 @@ export async function dispatchHostedConversationSubmission(
     return await input.client.submitHostedChat(input.request, {
       signal: controller.signal,
       beforeSendHostedChatEnvelope: (serializedEnvelope) => {
+        // Never retain a stripped or mismatched approval as the next retry.
+        assertReservedSubmissionEnvelope(attempt, attempt.wireBody ?? serializedEnvelope, input.request);
         const frozenEnvelope = freezeSubmissionWireBody(attempt, serializedEnvelope);
-        assertReservedSubmissionEnvelope(attempt, frozenEnvelope);
         attempt.dispatched = true;
         return frozenEnvelope;
       },
@@ -50,6 +71,7 @@ export async function dispatchHostedConversationSubmission(
 function assertReservedSubmissionEnvelope(
   attempt: SubmissionAttempt,
   frozenEnvelope: string,
+  request: ChatRequestBody,
 ): void {
   let envelope: unknown;
   try {
@@ -74,6 +96,10 @@ function assertReservedSubmissionEnvelope(
   const scope = attempt.scope;
   if (
     !scope ||
+    body.handoffContext !== request.handoffContext ||
+    body.expectedCredentialId !== request.expectedCredentialId ||
+    (request.handoffContext && (!request.expectedCredentialId || request.harnessSelection?.selection ||
+      body.providerId !== request.providerId || body.modelId !== request.modelId)) ||
     body.sessionId !== attempt.sessionId ||
     body.runId !== scope.runId ||
     body.clientMessageId !== attempt.clientMessageId ||
