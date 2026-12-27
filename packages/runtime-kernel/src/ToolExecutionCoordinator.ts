@@ -226,6 +226,15 @@ export class ToolExecutionCoordinator {
     }
   }
 
+  private cancelForSteering(workspace: WorkspaceManifest | RuntimeFolderReadScope, call: ToolCallItemContent) {
+    // A local wait is a host-issued receipt for an already finished child.
+    // Dropping it here loses the only claim on that result. The supervisor
+    // still checks the wait ID and attempt. New work remains fenced.
+    const collecting = "filesystemRoot" in workspace && workspace.executionLocation === "desktop_local" &&
+      call.toolName === "subagent_wait" && Object.keys(call.input).length === 0;
+    return !collecting && this.lifecycle.hasPendingThreadInputs();
+  }
+
   private async executeAuthorizedTool(
     run: Run,
     runAttemptId: RunAttemptId,
@@ -236,7 +245,7 @@ export class ToolExecutionCoordinator {
     authorization: Exclude<ToolAuthorizationResult, { status: "rejected" }>,
     signal?: AbortSignal,
   ): Promise<ToolResult> {
-    if (this.lifecycle.hasPendingThreadInputs()) {
+    if (this.cancelForSteering(workspace, toolCall)) {
       const failure = steeringCancellation();
       await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
       return failedToolResult(toolCall.toolCallId, failure);
@@ -436,7 +445,7 @@ export class ToolExecutionCoordinator {
     }
     // A steer can arrive during approval. Pair each outstanding call with
     // a settled result, including worker retries, before asking the model again.
-    if (this.lifecycle.hasPendingThreadInputs()) {
+    if (this.cancelForSteering(workspace, toolCall)) {
       return { kind: "failed", disposition: "recoverable", failure: steeringCancellation() };
     }
     let dispatchOpen = true;
