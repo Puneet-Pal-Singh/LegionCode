@@ -9,6 +9,7 @@ import {
   Lock,
   Search,
 } from "lucide-react";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../actionStyles.js";
 import { useCloudRepositories } from "./useCloudRepositories.js";
 import type { AppServerClient, RepositoryReadBranch as Branch, RepositoryReadRepository as Repository } from "@legioncode/sdk";
 import { readDevicePreferences } from "../settings/devicePreferences.js";
@@ -244,7 +245,7 @@ export function AuthorizedRepositoryPicker({
                 disabled={
                   !selectedBranch || branchState !== "ready" || isOpening
                 }
-                className="flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-zinc-100 px-4 text-base font-medium text-zinc-950 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+                className={PRIMARY_BUTTON}
               >
                 {isOpening ? "Adding project…" : "Add project"}
               </button>
@@ -277,7 +278,7 @@ export function AuthorizedRepositoryPicker({
                 type="button"
                 disabled={isOpening}
                 onClick={onClose}
-                className="rounded-md border border-white/10 bg-white/5 px-3 py-1.5 font-medium text-zinc-100 hover:bg-white/10 disabled:opacity-40"
+                className={SECONDARY_BUTTON}
               >
                 Cancel
               </button>
