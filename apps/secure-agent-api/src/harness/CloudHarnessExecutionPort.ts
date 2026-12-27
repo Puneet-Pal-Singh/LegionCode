@@ -6,6 +6,8 @@ import {
 } from "@repo/worker-protocol";
 import {
   CloudHarnessRequestSchema,
+  isCloudHarnessCleanup,
+  type CloudHarnessRequest,
   sameCloudHarnessSession,
   cloudHarnessRequestTarget,
 } from "./CloudHarnessBridgeProtocol";
@@ -209,6 +211,7 @@ export class CloudHarnessExecutionPort implements DelegatedHarnessPort {
 
   async control(
     command: Parameters<DelegatedHarnessPort["control"]>[0],
+    signal?: AbortSignal,
   ): Promise<{ readonly accepted: boolean }> {
     const request = CloudHarnessRequestSchema.parse({
       type: "request",
@@ -217,73 +220,104 @@ export class CloudHarnessExecutionPort implements DelegatedHarnessPort {
       command,
     });
     encodeCloudHarnessBridgeFrame(request);
+    if (request.operation !== "control")
+      throw new Error("Cloud harness control required");
+    const parsed = request.command;
+    const claim = () => this.claim(`control:${parsed.commandId}`);
+    // Cleanup must remain independent of the active observation stream.
     const target = cloudHarnessRequestTarget(request);
-    await this.supervisor.authorize(target);
-    const cleanup = command.kind === "interrupt" || command.kind === "dispose";
-    const session =
-      command.kind === "reply" || command.kind === "user_input_reply"
-        ? command.reply.replyTo.session
-        : command.session;
-    if (!cleanup) {
-      const result = await this.requireClient(session).request(request, () =>
-        this.claim(`control:${command.commandId}`),
-      );
-      if (result.operation !== "control")
-        throw new Error("Cloud harness control correlation mismatch");
-      return result.value;
-    }
-    // Dedicated cleanup connection: revoked-auth observations on an old active
-    // stream cannot block Stop's independently authorized response.
-    const client = new CloudHarnessBridgeClient(
-      this.supervisor,
-      target,
-      this.requestTimeoutMs,
-    );
-    try {
-      await client.connect(new AbortController().signal);
-      const result = await client.request(request, () =>
-        this.claim(`control:${command.commandId}`),
-      );
-      if (result.operation !== "control")
-        throw new Error("Cloud harness control correlation mismatch");
-      return result.value;
-    } finally {
-      client.fence();
-    }
+    const cleanup = isCloudHarnessCleanup(target);
+    if (!cleanup) await this.supervisor.authorize(target);
+    const result = cleanup
+      ? await this.cleanupRequest(request, signal, claim)
+      : await this.requireClient(
+          parsed.kind === "reply" || parsed.kind === "user_input_reply"
+            ? parsed.reply.replyTo.session
+            : parsed.session,
+        ).request(request, claim);
+    if (result.operation !== "control")
+      throw new Error("Cloud harness control correlation mismatch");
+    return result.value;
   }
 
   async awaitQuiescence(
     input: Parameters<DelegatedHarnessPort["awaitQuiescence"]>[0],
+    signal?: AbortSignal,
   ) {
     const request = CloudHarnessRequestSchema.parse({
       type: "request",
       requestId: crypto.randomUUID(),
       operation: "quiescence",
-      ...input,
+      session: input.session,
+      timeoutMs: input.timeoutMs,
     });
+    if (request.operation !== "quiescence")
+      throw new Error("Cloud harness quiescence required");
     encodeCloudHarnessBridgeFrame(request);
-    const target = cloudHarnessRequestTarget(request);
-    const client = new CloudHarnessBridgeClient(
-      this.supervisor,
-      target,
-      this.requestTimeoutMs,
-    );
     try {
-      await client.connect(new AbortController().signal);
-      const result = await client.request(request);
+      const result = await this.cleanupRequest(request, signal);
       if (
         result.operation !== "quiescence" ||
-        !sameCloudHarnessSession(result.value.session, input.session)
+        !sameCloudHarnessSession(result.value.session, request.session)
       )
         throw new Error("Cloud harness quiescence binding mismatch");
       return result.value;
-    } catch {
+    } catch (error) {
       return {
         status: "unknown" as const,
-        session: input.session,
-        reason: "transport_lost" as const,
+        session: request.session,
+        reason:
+          error instanceof CleanupTimeout
+            ? ("timeout" as const)
+            : ("transport_lost" as const),
       };
+    }
+  }
+
+  // Bound the entire one-shot operation, including lease lookup and upgrade.
+  // A late socket must close without dispatch, even if the SDK ignores abort.
+  private async cleanupRequest(
+    request: CloudHarnessRequest,
+    signal?: AbortSignal,
+    beforeSend?: () => void,
+  ) {
+    const target = cloudHarnessRequestTarget(request);
+    if (!isCloudHarnessCleanup(target) || signal?.aborted)
+      throw new Error("Cloud harness cleanup unavailable");
+    const timeoutMs =
+      request.operation === "quiescence"
+        ? Math.min(request.timeoutMs, this.requestTimeoutMs)
+        : this.requestTimeoutMs;
+    const client = new CloudHarnessBridgeClient(
+      this.supervisor,
+      target,
+      timeoutMs,
+    );
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const timer = setTimeout(
+      () => controller.abort(new CleanupTimeout()),
+      timeoutMs,
+    );
+    try {
+      return await Promise.race([
+        new Promise<never>((_, reject) => {
+          controller.signal.addEventListener(
+            "abort",
+            () => reject(controller.signal.reason),
+            { once: true },
+          );
+        }),
+        client.connect(controller.signal).then(() => {
+          controller.signal.throwIfAborted();
+          return client.request(request, beforeSend);
+        }),
+      ]);
     } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      controller.abort();
       client.fence();
     }
   }
@@ -304,6 +338,8 @@ export class CloudHarnessExecutionPort implements DelegatedHarnessPort {
     this.dispatched.add(key);
   }
 }
+
+class CleanupTimeout extends Error {}
 
 // Retain only a digest, not another lifetime copy of the admitted prompt.
 async function fingerprintCommand(

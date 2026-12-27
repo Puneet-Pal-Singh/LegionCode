@@ -27,6 +27,13 @@ export async function contextAdmissions(
       if (saved.run.threadId !== thread.id || saved.run.workspaceId !== thread.workspaceId)
         throw new Error("Native history crosses a conversation boundary");
       const admission = current && saved.turn.id === current.turn.id ? current : saved;
+      // Selecting Native does not authorize exporting delegated turns. Keep the
+      // visible transcript intact, but start provider context after that writer.
+      if (admission.run.harnessSelection?.selection ||
+          (admission.userMessage.type === "user_message" && admission.userMessage.content.harnessSelection !== undefined)) {
+        history.length = 0;
+        continue;
+      }
       if (contextAction(admission) === "clear") history.length = 0;
       history.push(admission);
       if (admission === current) return history;

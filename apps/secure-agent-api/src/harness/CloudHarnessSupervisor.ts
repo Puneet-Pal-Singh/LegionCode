@@ -1,3 +1,7 @@
+import {
+  CGROUP_V2_ACCESS,
+  cloudHarnessStatus,
+} from "../../container-tools/harness/availability";
 import type { Sandbox } from "../ports/Sandbox";
 import {
   sameSandboxExecutionLease,
@@ -72,6 +76,8 @@ export class CloudHarnessSupervisor {
     signal.throwIfAborted();
     const lease = await authorize();
     signal.throwIfAborted();
+    if (lease.expiresAt <= Date.now() || !lease.executionDomainDigest)
+      throw new Error("Private harness status unavailable");
     const result = await resolve(lease.sandboxId).execIfRunning(
       [
         "/usr/bin/env",
@@ -87,16 +93,21 @@ export class CloudHarnessSupervisor {
       { cwd: "/", timeoutMs: 5000 },
     );
     signal.throwIfAborted();
+    // Compare complete wire values, including the image pin. Never parse or
+    // forward arbitrary process output, even on a successful exit.
+    const status = CGROUP_V2_ACCESS.map(cloudHarnessStatus).find(
+      (candidate) => result.stdout === JSON.stringify(candidate),
+    );
     if (
       result.exitCode !== 0 ||
-      result.stderr ||
-      result.stdout !== JSON.stringify(CLOUD_HARNESS_AVAILABILITY) ||
-      !sameSandboxExecutionLease(lease, await authorize())
+      result.stderr !== "" ||
+      !status ||
+      !sameSandboxExecutionLease(lease, await authorize()) ||
+      lease.expiresAt <= Date.now()
     )
       throw new Error("Private harness status unavailable");
     signal.throwIfAborted();
-    // Never relay process output or treat a successful probe as launch authority.
-    return CLOUD_HARNESS_AVAILABILITY;
+    return status;
   }
 
   async connect(
@@ -106,11 +117,14 @@ export class CloudHarnessSupervisor {
       "signal" | "receive" | "disconnected"
     >,
   ): Promise<CloudHarnessBridgeTransport> {
+    callbacks.signal.throwIfAborted();
     await this.authorize(target);
+    callbacks.signal.throwIfAborted();
     // Gate BEFORE bridge/provider credential resolution or any execution bootstrap.
     // The current backend has no reviewed enforcing launch policy.
     if (!isCloudHarnessCleanup(target)) assertCloudHarnessLaunchAvailable();
     const sandbox = await this.authority.sandbox(target);
+    callbacks.signal.throwIfAborted();
     const credential = isCloudHarnessCleanup(target)
       ? await this.authority.cleanupBridgeCredential(target)
       : await this.authority.bridgeCredential(target);

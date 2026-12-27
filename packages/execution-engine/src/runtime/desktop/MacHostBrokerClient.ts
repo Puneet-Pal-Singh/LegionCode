@@ -344,8 +344,7 @@ export class MacHostBrokerSetupClient {
       const frame = reply.get("codexInitialize");
       if (frame === undefined) return { observation };
       try {
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(frame);
-        if (!isProtectedCodexInitializeResponse(JSON.parse(text), macHostText(reply, "codexHome")))
+        if (!isProtectedCodexInitializeResponse(frame, macHostText(reply, "codexHome")))
           return { observation, rejected: true };
         return { observation, outputSHA256: createHash("sha256").update(frame).digest("hex") };
       } catch {
@@ -786,8 +785,7 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
         if (codexProbe && !codexInputClosed && !this.sealed && state === "running") {
           const newline = prefixes.stdout.indexOf(10);
           if (newline !== -1) {
-            const response: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(prefixes.stdout.subarray(0, newline)));
-            if (!isProtectedCodexInitializeResponse(response, macHostText(reply, "codexHome")))
+            if (!isProtectedCodexInitializeResponse(prefixes.stdout.subarray(0, newline), macHostText(reply, "codexHome")))
               throw new MacHostBrokerError("codex_initialize_rejected", true);
             this.readScope(await this.scoped("closeCodexProbeInput", terminalIdentity));
             codexInputClosed = true;
@@ -801,6 +799,7 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
             stdout: stdout.text, stderr: stderr.text, stdoutBytes: stdout.bytes, stderrBytes: stderr.bytes,
             truncated: macHostText(reply, "truncated", 5) === "true", timedOut: macHostText(reply, "timedOut", 5) === "true",
             outputClosed: codexProbe && codexInputClosed && !this.sealed && state === "commandComplete" &&
+              prefixes.stdout.indexOf(10) === prefixes.stdout.length - 1 &&
               macHostText(reply, "codexNaturalEOF", 5) === "true" };
         }
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -922,12 +921,23 @@ export class MacHostCommandAttempt implements MacHostCommandResource {
   private markUnknown(error: unknown): void { this.unknown = true; this.rejectClosed(error); }
 }
 
-function isProtectedCodexInitializeResponse(value: unknown, expectedHome: string): boolean {
-  if (!value || typeof value !== "object" || !("id" in value) || value.id !== 1 ||
-      !("result" in value) || !value.result || typeof value.result !== "object" || "error" in value) return false;
+function isProtectedCodexInitializeResponse(frame: Buffer, expectedHome: string): boolean {
+  if (!frame.length || frame.length > 4096 || frame.includes(10) || !isAbsolute(expectedHome)) return false;
+  let value: unknown;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(frame));
+  } catch {
+    return false;
+  }
+  // The pinned probe sends one request. A method or error alongside a result is ambiguous.
+  if (!hasProbeFields(value, ["id", "result"]) || value.id !== 1) return false;
   const result = value.result;
-  return "platformOs" in result && result.platformOs === "macos" &&
-    "platformFamily" in result && result.platformFamily === "unix" &&
-    "codexHome" in result && result.codexHome === expectedHome &&
-    "userAgent" in result && typeof result.userAgent === "string" && result.userAgent.length > 0;
+  return hasProbeFields(result, ["platformOs", "platformFamily", "codexHome", "userAgent"]) &&
+    result.platformOs === "macos" && result.platformFamily === "unix" && result.codexHome === expectedHome &&
+    typeof result.userAgent === "string" && result.userAgent.trim().length > 0;
+}
+
+function hasProbeFields(value: unknown, fields: readonly string[]): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === fields.length && fields.every((field) => Object.hasOwn(value, field));
 }

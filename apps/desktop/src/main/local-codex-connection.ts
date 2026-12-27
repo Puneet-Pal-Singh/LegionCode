@@ -4,6 +4,7 @@ import {
   type AppServerRequest,
 } from "@legioncode/app-server/protocol";
 import {
+  DesktopCodexSignInStatusSchema,
   LOCAL_CODEX_SUBSCRIPTION_CONNECTION_ID,
   type DesktopCodexSignInStatus,
   type DesktopLocalCodexConnectionRequest,
@@ -43,7 +44,7 @@ export async function saveLocalCodexConnection(
 
   try {
     if (!await workspaceMatches()) return { state: "workspace_changed" };
-    const signIn = await ports.readSignIn();
+    const signIn = DesktopCodexSignInStatusSchema.parse(await ports.readSignIn());
 
     return await ports.withCurrentWorkspace(async () => {
       if (!await workspaceMatches()) return { state: "workspace_changed" };

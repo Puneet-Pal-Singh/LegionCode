@@ -27,6 +27,10 @@ import {
   encodeCloudHarnessBridgeFrame,
 } from "./CloudHarnessBridgeLimits";
 
+import {
+  sameSandboxExecutionLease,
+  type SandboxExecutionLease,
+} from "../ports/SandboxExecutionLease";
 import type { Sandbox } from "../ports/Sandbox";
 import type { HarnessConnection } from "./CloudHarnessLeaseLookup";
 
@@ -91,6 +95,7 @@ async function verifiedCheckout(
   if (!value) throw new Error("Harness checkout lease unavailable");
   const lease = SessionCreateResponseSchema.shape.lease.parse(value);
   if (
+    !lease.executionDomainDigest ||
     lease.expiresAt <= Date.now() ||
     lease.leaseId !== connection.lease.leaseId ||
     lease.sandboxId !== connection.lease.sandboxId ||
@@ -146,7 +151,7 @@ export async function handleCloudHarnessCapability(
   }
   return Response.json(
     HarnessServiceCapabilitySchema.parse({
-      available: false,
+      available: CLOUD_HARNESS_AVAILABILITY.available,
       code: CLOUD_HARNESS_AVAILABILITY.code,
     }),
   );
@@ -177,11 +182,14 @@ export function handleCloudHarnessBridge(
     | undefined;
   let connecting = false;
   let ready = false;
-  const timer = setTimeout(() => fence(), 10_000);
+  let boundLease: SandboxExecutionLease | undefined;
+  const lifetime = new AbortController();
+  let timer = setTimeout(() => fence(), 10_000);
   const fence = () => {
     if (closed) return;
     closed = true;
     clearTimeout(timer);
+    lifetime.abort();
     try {
       server.close(1008, "Harness service recovery required");
     } catch {}
@@ -196,7 +204,16 @@ export function handleCloudHarnessBridge(
     const capturedConnection = connection;
     if (closed || !capturedConnection)
       throw new Error("Harness service handshake required");
-    const lease = await verifiedCheckout(env, capturedConnection, bearer);
+    const lease = await verifiedCheckout(env, capturedConnection, bearer).catch(
+      () => {
+        fence();
+        throw new Error("Harness checkout unavailable");
+      },
+    );
+    if (boundLease && !sameSandboxExecutionLease(boundLease, lease)) {
+      fence();
+      throw new Error("Harness checkout changed");
+    }
     if (closed || connection !== capturedConnection)
       throw new Error("Harness service fenced");
     const scope = capturedConnection.scope;
@@ -217,6 +234,20 @@ export function handleCloudHarnessBridge(
     }
     if (target.session.runAttemptId !== scope.runAttemptId)
       throw new Error("Harness cleanup scope mismatch");
+    // An absent process owner cannot attest a stop, even for a live checkout.
+    if (operation.operation === "quiescence" && !env.resolveHarnessSandbox) {
+      send({
+        type: "result",
+        requestId: operation.requestId,
+        operation: "quiescence",
+        value: {
+          status: "unknown",
+          session: operation.session,
+          reason: "unsupported",
+        },
+      });
+      return;
+    }
     // The trusted Node host binds its cleanup-only grant to this existing
     // checkout bearer plus the exact external session/process generation. No
     // provider credential or new credential authority is introduced here.
@@ -242,14 +273,14 @@ export function handleCloudHarnessBridge(
           return bearer;
         },
       },
-      65_000,
+      60_000,
     );
     if (
       operation.operation === "control" &&
       (operation.command.kind === "interrupt" ||
         operation.command.kind === "dispose")
     ) {
-      const value = await port.control(operation.command);
+      const value = await port.control(operation.command, lifetime.signal);
       await verify();
       send(
         HarnessServiceResultSchema.parse({
@@ -260,10 +291,13 @@ export function handleCloudHarnessBridge(
         }),
       );
     } else if (operation.operation === "quiescence") {
-      const value = await port.awaitQuiescence({
-        session: operation.session,
-        timeoutMs: operation.timeoutMs,
-      });
+      const value = await port.awaitQuiescence(
+        {
+          session: operation.session,
+          timeoutMs: operation.timeoutMs,
+        },
+        lifetime.signal,
+      );
       await verify();
       send(
         HarnessServiceResultSchema.parse({
@@ -299,9 +333,13 @@ export function handleCloudHarnessBridge(
       connecting = true;
       connection = HarnessServiceConnectSchema.parse(frame);
       void verify()
-        .then(() => {
+        .then(({ lease }) => {
           if (!closed) {
+            boundLease = lease;
             clearTimeout(timer);
+            const remaining = lease.expiresAt - Date.now();
+            if (remaining <= 0) return fence();
+            timer = setTimeout(fence, remaining);
             ready = true;
             connecting = false;
             send({ type: "connected" });
