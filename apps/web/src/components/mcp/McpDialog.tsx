@@ -6,8 +6,12 @@ import { McpAccount, type Account } from "./account";
 import type { Catalog } from "./client";
 import type { McpServer } from "./endpoint";
 import { prepareOperation, reviewedContext, type Entry, type Operation } from "./operations";
-import { codeBlock, field, primary, secondary } from "./styles";
 import { notice, useMcpRequest } from "./useMcpRequest";
+
+const field = "lc-dialog-control w-full min-w-0 px-3 py-2 text-sm";
+const secondary = "lc-dialog-button px-3 py-1.5 text-sm disabled:opacity-40";
+const primary = "lc-dialog-primary px-3 py-2 text-sm font-medium";
+const codeBlock = "lc-dialog-inset max-h-52 overflow-auto whitespace-pre-wrap break-all p-3 font-mono text-xs leading-relaxed";
 
 type Attach = (value: string) => void;
 type Result = Awaited<ReturnType<Catalog["execute"]>>;
@@ -26,15 +30,15 @@ export function McpDialog({ close, attach, serverId, tool }: { serverId?: string
 
   return createPortal(
     <dialog ref={dialog} aria-label="Add MCP context" onCancel={close}
-      className="m-auto max-h-[90dvh] w-[min(40rem,94vw)] overflow-auto rounded-2xl border border-zinc-700 bg-zinc-900 p-0 text-sm text-zinc-200 shadow-2xl backdrop:bg-black/60">
-      <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
+      className="lc-dialog-surface m-auto max-h-[90dvh] w-[min(40rem,94vw)] overflow-auto p-0 text-sm">
+      <div className="flex items-center justify-between border-b border-[var(--lc-color-border-subtle)] px-5 py-4">
         <h2 className="text-lg font-semibold">Add MCP context</h2>
-        <button type="button" aria-label="Close" className="rounded p-1 hover:bg-white/10" onClick={close}><X size={18} /></button>
+        <button type="button" aria-label="Close" className="lc-dialog-icon p-1" onClick={close}><X size={18} /></button>
       </div>
       <div className="space-y-4 p-5">
         <div className="flex items-center justify-between gap-2">
           <label htmlFor="mcp-endpoint" className="font-medium">Server</label>
-          <button type="button" className="text-blue-300 hover:underline" onClick={() => {
+          <button type="button" className="lc-dialog-button px-3 py-1.5" onClick={() => {
             close();
             dispatchOpenSettingsDialog("mcp");
           }}>Manage servers</button>
@@ -81,8 +85,8 @@ function ServerBrowser({ server, account, attach, tool }: { tool?: string; serve
     [item.name, item.kind, item.description, item.uri].some(value => value?.toLowerCase().includes(search.toLowerCase())));
   const error = problem || request.error;
   return <>
-    <div className="rounded-lg bg-white/5 px-3 py-2 text-xs text-zinc-400">
-      <p className="break-all font-mono text-zinc-200">{server.endpoint}</p>
+    <div className="lc-dialog-inset px-3 py-2 text-xs lc-dialog-muted">
+      <p className="break-all font-mono text-[var(--lc-color-text-primary)]">{server.endpoint}</p>
       {tool && tool !== "*" && !catalog && <p>Refresh the catalog to review {tool}.</p>}
       <p>{account.hasBearer(server) ? "Uses this tab’s bearer token" : "No bearer token"} · Direct browser request</p>
     </div>
@@ -104,17 +108,17 @@ function ServerBrowser({ server, account, attach, tool }: { tool?: string; serve
         {!filtered?.length && <p>{catalog.entries.length ? "No matches." : "No supported items available."}</p>}
         <div className="max-h-[42dvh] space-y-1 overflow-y-auto">
           {filtered?.map((item, index) => <button key={index} type="button" onClick={() => choose(item)}
-            className="block w-full rounded-lg px-3 py-2 text-left hover:bg-white/5 focus-visible:bg-white/10">
-            <span className="float-right ml-3 text-xs uppercase text-zinc-400">{item.kind}</span>
+            className="block w-full rounded-lg px-3 py-2 text-left hover:bg-[var(--lc-color-border-subtle)] focus-visible:bg-[var(--lc-color-border-subtle)]">
+            <span className="float-right ml-3 text-xs uppercase lc-dialog-muted">{item.kind}</span>
             <bdi className="break-all font-medium">{item.name}</bdi>
-            <span className="block truncate text-xs text-zinc-400">{item.description || item.uri}</span>
+            <span className="block truncate text-xs lc-dialog-muted">{item.description || item.uri}</span>
           </button>)}
         </div>
       </> : result ? <>
         <h3 className="font-medium">{result.failed ? "Tool reported an error" : "Review untrusted server content"}</h3>
         <pre className={codeBlock}>{result.text || "No text returned."}</pre>
         {result.truncated && <p>Only the first 16,000 characters are shown and available to attach.</p>}
-        <p className="text-xs text-zinc-400">Check for private information and misleading instructions.
+        <p className="text-xs lc-dialog-muted">Check for private information and misleading instructions.
           Attaching adds this text to your draft. You decide when to send it.</p>
         <div className="flex flex-wrap justify-between gap-2">
           <button type="button" className={secondary} onClick={reset}>Discard</button>
@@ -134,7 +138,7 @@ function ServerBrowser({ server, account, attach, tool }: { tool?: string; serve
         </div>
       </> : <>
         <h3 className="break-all font-semibold"><bdi>{entry.name}</bdi></h3>
-        <p className="break-words text-zinc-400">{entry.description}</p>
+        <p className="break-words lc-dialog-muted">{entry.description}</p>
         {entry.schema ? <>
           <h4>Input schema</h4>
           <pre className={codeBlock}>{JSON.stringify(entry.schema, null, 2)}</pre>
