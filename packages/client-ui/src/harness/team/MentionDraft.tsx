@@ -112,8 +112,17 @@ export function MentionDraft({ input, profiles, textareaRef, enabled, editing, c
     const run = caret?.offsetNode.parentElement;
     const offset = run && event.currentTarget.contains(run) ? run.dataset.offset : undefined;
     const position = caret && offset !== undefined ? Number(offset) + caret.offset : input.length;
-    field.focus();
+    const pane = event.currentTarget;
+    const progress = pane.scrollTop / Math.max(1, pane.scrollHeight - pane.clientHeight);
     field.setSelectionRange(position, position);
+    field.focus({ preventScroll: true });
+    // Focus can restore the old scroll anchor after React reveals the field.
+    requestAnimationFrame(() => {
+      if (field === document.activeElement && field.value === input &&
+          field.selectionStart === position && field.selectionEnd === position) {
+        field.scrollTop = progress * (field.scrollHeight - field.clientHeight);
+      }
+    });
   }
 
   return <div className={preview ? "relative [&>textarea]:absolute [&>textarea]:top-0 [&>textarea]:pointer-events-none [&>textarea]:opacity-0" : editing ? "relative" : undefined}>
