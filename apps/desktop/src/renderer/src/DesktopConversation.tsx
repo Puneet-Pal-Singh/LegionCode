@@ -516,11 +516,11 @@ function SelectedConversation({
               submissionUnavailableReason={unavailableReason}
               onCloudReport={active && !sideMove && !composerHidden && !conversation.interrupting && preview?.phase !== "ready" &&
                 !conversation.deliveryError && !unavailableReason && agent.state === "ready" && !agent.selection.selection
-                ? async (text, requestId, provider) => {
+                ? async (text, requestId, provider, device) => {
                   const confirmed = await conversation.submit(text, { mode: "plan", productMode: "ask_always" }, provider, {
                     environmentId: agent.selection.environmentId,
                     selectionRevision: agent.selection.revision,
-                    selection: null,
+                    selection: device ?? null,
                   }, undefined, undefined, [], requestId);
                   if (!confirmed) throw new Error("Waiting for the local chat to accept the Cloud report.");
                 } : undefined}
