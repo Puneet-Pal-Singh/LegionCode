@@ -31,6 +31,7 @@ import type {
   TaskExecutionInput,
   TaskExecutionResult,
 } from "../ports/SandboxExecutionPort";
+import type { AgentRuntime } from "../core/AgentRuntime";
 import type { RuntimeEventPublisher } from "../services/runtime-events/InternalRuntimeEventClient";
 import { RuntimeEventIdempotencyKeySchema, type JsonValue } from "@repo/shared-types";
 import {
@@ -1260,6 +1261,8 @@ export async function handleExecuteTask(
     }
     const borrowedLease = validation.data.borrowedLease;
     const original = auth.session.originalCheckout;
+    if (sessionId.startsWith("sess_oc_") !== !!original)
+      return errorResponse("Original binding unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
     if (original) {
       const denied = authorizeNativeDispatch ? authorizeNativeDispatch() : errorResponse("Unauthorized", "UNAUTHORIZED", 401);
       if (denied) return denied;
@@ -1313,23 +1316,6 @@ export async function handleExecuteTask(
         );
       }
     }
-    const executionPort = getRuntimeExecutionPort(runtime, marked || !!original);
-    if (!executionPort) {
-      await recordLog(
-        runtime,
-        sessionId,
-        "warn",
-        "Execution endpoint called but runtime task execution is not implemented",
-        "stderr",
-        validation.data.taskId,
-      );
-      return errorResponse(
-        "Runtime execution is not implemented on this deployment",
-        EXECUTION_NOT_IMPLEMENTED_CODE,
-        501,
-      );
-    }
-
     // Both signed keys must fit before a plugin can have side effects.
     if (original || runtimeEventPublisher) {
       for (const eventType of ["runtime.task.started", "runtime.task.finished"] as const) {
@@ -1338,30 +1324,48 @@ export async function handleExecuteTask(
           return errorResponse("Invalid task event identity", "INVALID_REQUEST", 400);
       }
     }
-    if (original?.activeTask) {
-      try {
-        if (typeof runtime.originalCheckout !== "function") throw new Error("Original owner required");
-        OriginalCheckoutReadySchema.parse(await runtime.originalCheckout.call(runtime, {
-          ...original.scope, sessionId, ...borrowedLease, action: "inspect",
-        }, auth.session.token));
-      } catch {
-        return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
-      }
-    }
-    await publishTaskEvent(runtimeEventPublisher, {
+    const input = { ...toTaskExecutionInput(validation.data), lease: auth.session.lease };
+    const publishStart = () => publishTaskEvent(runtimeEventPublisher, {
       eventType: "runtime.task.started",
       session: auth.session,
       sessionId,
       request: validation.data,
     });
 
-    const runtimeResult = await executionPort.executeTask(
-      sessionId,
-      {
-        ...toTaskExecutionInput(validation.data),
-        lease: auth.session.lease,
-      },
-      {
+    let runtimeResult: unknown;
+    if (original) {
+      const execute = runtime.executeOriginalTask;
+      if (typeof execute !== "function" || !runtimeEventPublisher)
+        return errorResponse("Original admission unavailable", "ORIGINAL_OWNER_REQUIRED", 503);
+      // Only the durable reservation winner receives this callback. A refusal
+      // must never claim either signed key, even when task IDs collide.
+      let admitted = false;
+      runtimeResult = await (execute as AgentRuntime["executeOriginalTask"]).call(runtime, sessionId, input, async () => {
+        if (admitted) throw new Error("Duplicate original admission");
+        await publishStart();
+        admitted = true;
+      });
+      if (!admitted)
+        return errorResponse("Original operation unavailable", "ORIGINAL_OWNER_REQUIRED", 409);
+    } else {
+      const executionPort = getRuntimeExecutionPort(runtime, marked);
+      if (!executionPort) {
+        await recordLog(
+          runtime,
+          sessionId,
+          "warn",
+          "Execution endpoint called but runtime task execution is not implemented",
+          "stderr",
+          validation.data.taskId,
+        );
+        return errorResponse(
+          "Runtime execution is not implemented on this deployment",
+          EXECUTION_NOT_IMPLEMENTED_CODE,
+          501,
+        );
+      }
+      await publishStart();
+      runtimeResult = await executionPort.executeTask(sessionId, input, {
         onLog: async (entry) => {
           await recordLog(
             runtime,
@@ -1372,10 +1376,11 @@ export async function handleExecuteTask(
             validation.data.taskId,
           );
         },
-      },
-    );
+      });
+    }
     const executionResult = parseExecutionResponse(runtimeResult);
-    if (!executionResult) {
+    if (!executionResult || (original && (executionResult.taskId !== input.taskId ||
+        executionResult.leaseId !== input.lease.leaseId || executionResult.correlationId !== input.lease.correlationId))) {
       console.error(
         `[api/execute] requestId=${requestId} sessionId=${sessionId} taskId=${validation.data.taskId} action=${validation.data.action} status=invalid-runtime-response elapsedMs=${Date.now() - startedAt}`,
       );

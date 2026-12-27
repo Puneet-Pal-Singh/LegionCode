@@ -1099,20 +1099,20 @@ export class AgentRuntime extends DurableObject<Env> {
     return settled;
   }
 
-  private async executeOriginal(sessionId: string, input: TaskExecutionInput) {
+  async #reserveOriginal(sessionId: string, input: TaskExecutionInput) {
     const key = this.getExecutionSessionKey(sessionId);
     const { taskId, lease } = input;
     const spent = "checkout:task:" + JSON.stringify([sessionId, taskId]);
-    const { entry, sequence, box, generation } = await this.underSessionLock(async () => {
+    return this.underSessionLock(async () => {
       const stored = await this.getExecutionSession(sessionId);
-      if (!stored || !this.matchesLease(stored.lease, lease) || lease.owner !== sessionId)
-        throw new Error("Original operation unavailable");
+      if (!stored || !this.matchesLease(stored.lease, lease) || lease.owner !== sessionId ||
+          this.originalProducers.has(key)) return null;
       const row = await this.reconcileOriginal(stored);
       const owner = row.originalCheckout;
       const action = input.params.action;
       const repo = owner?.scope.repository;
       if (!repo || !owner || owner.setup === "failed" || owner.setup === "cloning" || owner.setup === "branching")
-        throw new Error("Original setup unavailable");
+        return null;
       const clone = action === "git_clone" && owner.setup === "fresh" &&
         input.params.url === "https://github.com/" + repo.owner + "/" + repo.name + ".git" &&
         input.params.startPoint === repo.authorizedCommitId;
@@ -1125,8 +1125,7 @@ export class AgentRuntime extends DurableObject<Env> {
             "git_patch_capture"].includes(action) || clone || branch);
       if (owner.state !== "ready" || !owner.reservationId ||
           !allowed || !input.borrowedLease || !/^[A-Za-z0-9_.:-]{1,256}$/.test(taskId) ||
-          input.params.runId !== row.runId || await this.ctx.storage.get(spent))
-        throw new Error("Original operation unavailable");
+          input.params.runId !== row.runId || await this.ctx.storage.get(spent)) return null;
       const box = this.originalBox(row);
       const physical = await box.observeOriginal(lease.leaseId);
       if (physical.generation !== owner.reservationId || physical.root !== row.workspaceScope.root ||
@@ -1142,42 +1141,70 @@ export class AgentRuntime extends DurableObject<Env> {
         [spent]: true,
       });
       this.originalProducers.add(key);
-      return { entry: runtime, sequence, box, generation: owner.reservationId };
+      return { key, entry: runtime, sequence, box, generation: owner.reservationId };
     });
+  }
 
-    let settlement: Promise<void> | undefined;
-    const delivery = entry.composed.executionPort.executeTask(lease.leaseId, input, {
-      retainOriginal: (quiescence, signal) => {
-        const transport = { taskId, sequence, signal, pending: [] as Promise<unknown>[], commands: 0 };
-        entry.transport = transport;
-        settlement = quiescence.then(async () => {
-          entry.transport = undefined;
-          await Promise.allSettled(transport.pending);
-          const success = (await delivery).status === "success";
-          // A lost seal reply is reconciled from durable state, never by resending.
-          try {
-            await box.settleOriginal(lease.leaseId, generation, taskId, sequence, transport.commands, success);
-          } catch {
-            // Only the mandatory physical readback below can resolve this RPC.
-            // Keep the live owner through readback even on a missing reply.
-          }
-        }).finally(() => this.underSessionLock(async () => {
-          this.originalProducers.delete(key);
-          const row = await this.getExecutionSession(sessionId);
-          if (!row || row.originalCheckout?.activeTask !== taskId ||
-              row.originalCheckout.sequence !== sequence || !this.matchesLease(row.lease, lease))
-            throw new Error("Original settlement unavailable");
-          await this.reconcileOriginal(row);
-        }));
-        this.ctx.waitUntil(settlement);
-      },
-    });
-    const result = await delivery.finally(() => {
-      if (!settlement) this.originalProducers.delete(key);
-    });
-    if (!settlement) throw new Error("Original operation settlement unavailable");
-    if (result.status !== "timeout" && result.status !== "cancelled") await settlement;
-    return result;
+  // A dedicated RPC keeps older runtimes from silently ignoring admission.
+  // The callback belongs to this HTTP request and never comes from tool params.
+  async executeOriginalTask(sessionId: string, input: TaskExecutionInput,
+    onAdmitted: () => Promise<void>): Promise<TaskExecutionResult | null> {
+    this.assertProductPlane();
+    if (typeof onAdmitted !== "function" || !sessionId.startsWith("sess_oc_")) return null;
+    const { taskId, lease } = input;
+    const admission = await this.#reserveOriginal(sessionId, input);
+    if (!admission) return null;
+    const { key, entry, sequence, box, generation } = admission;
+
+    // Never hold the session lock over publication. The durable task and
+    // live producer already exclude competing requests and reconciliation.
+    try {
+      await onAdmitted();
+    } catch (error) {
+      this.originalProducers.delete(key);
+      throw error;
+    }
+    try {
+      let settlement: Promise<void> | undefined;
+      const delivery = entry.composed.executionPort.executeTask(lease.leaseId, input, {
+        retainOriginal: (quiescence, signal) => {
+          const transport = { taskId, sequence, signal, pending: [] as Promise<unknown>[], commands: 0 };
+          entry.transport = transport;
+          settlement = quiescence.then(async () => {
+            entry.transport = undefined;
+            await Promise.allSettled(transport.pending);
+            const success = (await delivery).status === "success";
+            // A lost seal reply is reconciled from durable state, never by resending.
+            try {
+              await box.settleOriginal(lease.leaseId, generation, taskId, sequence, transport.commands, success);
+            } catch {
+              // Only the mandatory physical readback below can resolve this RPC.
+              // Keep the live owner through readback even on a missing reply.
+            }
+          }).finally(() => this.underSessionLock(async () => {
+            this.originalProducers.delete(key);
+            const row = await this.getExecutionSession(sessionId);
+            if (!row || row.originalCheckout?.activeTask !== taskId ||
+                row.originalCheckout.sequence !== sequence || !this.matchesLease(row.lease, lease))
+              throw new Error("Original settlement unavailable");
+            await this.reconcileOriginal(row);
+          }));
+          this.ctx.waitUntil(settlement);
+        },
+      });
+      const result = await delivery.finally(() => {
+        if (!settlement) this.originalProducers.delete(key);
+      });
+      if (!settlement) throw new Error("Original operation settlement unavailable");
+      if (result.status !== "timeout" && result.status !== "cancelled") await settlement;
+      return { ...result, retryable: false };
+    } catch {
+      return {
+        taskId, leaseId: lease.leaseId, correlationId: lease.correlationId,
+        status: "failure", retryable: false,
+        error: { code: "ORIGINAL_OPERATION_UNCONFIRMED", message: "Original operation unavailable or unconfirmed." },
+      };
+    }
   }
 
   async originalCheckout(value: unknown, bearer: string) {
@@ -1306,17 +1333,7 @@ export class AgentRuntime extends DurableObject<Env> {
     const key = this.getExecutionSessionKey(sessionId);
     const before = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
     if (before && !isQualificationRecord(before) && !isRetiredExecutionSession(before) && before.originalCheckout) {
-      try {
-        const result = await this.executeOriginal(sessionId, input);
-        return { ...result, retryable: false };
-      } catch {
-        // An unavailable receipt cannot authorize another dispatch or lease.
-        return {
-          taskId: input.taskId, leaseId: input.lease.leaseId, correlationId: input.lease.correlationId,
-          status: "failure", retryable: false,
-          error: { code: "ORIGINAL_OPERATION_UNCONFIRMED", message: "Original operation unavailable or unconfirmed." },
-        };
-      }
+      throw new Error("Original checkout requires audited admission");
     }
     let qualifiedRow: string | undefined;
     if (before && !isQualificationRecord(before) && !isRetiredExecutionSession(before) &&
