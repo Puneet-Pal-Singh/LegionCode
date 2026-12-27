@@ -11,7 +11,7 @@ export interface UseGitStatusResult {
   gitAvailable: boolean;
   loading: boolean;
   error: string | null;
-  refetch: (force?: boolean) => Promise<void>;
+  refetch: (mode?: boolean | "after-mutation") => Promise<void>;
 }
 
 const statusCacheByRunId = new Map<string, GitStatusResponse>();
@@ -85,7 +85,8 @@ export function useGitStatus(
   }, [enabled, requestedRunId, requestedSessionId]);
 
   const fetchStatus = useCallback(
-    async (force = false) => {
+    async (mode: boolean | "after-mutation" = false) => {
+      const force = Boolean(mode);
       const requestCacheKey = cacheKey;
       if (!runId || !sessionId || !cacheKey) {
         setLoading(false);
@@ -93,10 +94,16 @@ export function useGitStatus(
         return;
       }
 
-      const cached = readCachedStatus(cacheKey, force);
       if (!isActiveCacheKey(requestCacheKey)) {
         return;
       }
+      if (mode === "after-mutation") {
+        // A read started before staging cannot confirm the new index.
+        clearGitStatusCache(cacheKey);
+        inflightByRunId.delete(cacheKey);
+        listenersByRunId.get(cacheKey)?.subscribers.forEach(({ apply }) => apply(null));
+      }
+      const cached = readCachedStatus(cacheKey, force);
       applyStatusSnapshot(cached.status);
       if (cached.isFresh) {
         logClientEvent("git/status", "cache-hit", {

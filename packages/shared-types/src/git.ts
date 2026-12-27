@@ -16,6 +16,8 @@ export interface FileStatus {
   additions: number;
   deletions: number;
   isStaged: boolean;
+  /** The index and worktree both have changes at this path. */
+  isPartiallyStaged?: true;
 }
 
 export interface DiffLine {

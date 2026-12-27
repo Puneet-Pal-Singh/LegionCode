@@ -68,6 +68,7 @@ const GitPayloadSchema = z.object({
   remote: z.string().optional(),
   staged: z.boolean().optional(),
   compact: z.boolean().optional(),
+  liveReview: z.literal(true).optional(),
   patch: z.string().optional(),
   baselineTree: z.string().optional(),
   startTree: z.string().optional(),
@@ -116,7 +117,7 @@ export class GitPlugin implements IPlugin {
 
       switch (parsed.action) {
         case "git_status":
-          return await this.getStatus(sandbox, worktree, toolboxContext, runId, parsed.baseCommitSha);
+          return await this.getStatus(sandbox, worktree, toolboxContext, runId, parsed.baseCommitSha, parsed.liveReview);
         case "git_patch_capture":
           return await this.capturePatch(
             sandbox,
@@ -375,6 +376,7 @@ export class GitPlugin implements IPlugin {
     toolboxContext: ReturnType<typeof readToolboxCommandContext>,
     runId: string,
     baseCommitSha?: string,
+    liveReview = false,
   ): Promise<PluginResult> {
     const gitService = this.createGitService(
       sandbox,
@@ -382,6 +384,7 @@ export class GitPlugin implements IPlugin {
       "git.status",
     );
     const statusResult = await gitService.getStatus({
+      liveReview,
       runId,
       workspaceRoot: worktree,
     });
@@ -397,7 +400,7 @@ export class GitPlugin implements IPlugin {
       statusResult,
       repoIdentity,
       commitIdentity,
-      { excludePath: (path) => this.isInternalStatusEntry(path) },
+      { liveReview, excludePath: (path) => this.isInternalStatusEntry(path) },
     );
 
     // The checkout bootstrapper alone supplies a pinned base. It needs proof
@@ -417,6 +420,7 @@ export class GitPlugin implements IPlugin {
         worktree,
         runId,
         parsed.files,
+        liveReview,
       );
       for (const file of parsed.files) {
         const counts = lineCounts.get(file.path);
@@ -453,12 +457,14 @@ export class GitPlugin implements IPlugin {
     worktree: string,
     runId: string,
     files: FileStatus[],
+    liveReview: boolean,
   ): Promise<Map<string, { additions: number; deletions: number }>> {
     const lineCounts = new Map<
       string,
       { additions: number; deletions: number }
     >();
     const counts = await gitService.getFileLineCounts({
+      liveReview,
       workspace: { runId, filesystemRoot: worktree },
       paths: files.map((file) => file.path),
     });

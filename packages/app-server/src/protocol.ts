@@ -244,6 +244,7 @@ const GitFileStatusSchema = z.object({
   additions: z.number(),
   deletions: z.number(),
   isStaged: z.boolean(),
+  isPartiallyStaged: z.literal(true).optional(),
 }).strict();
 const GitCommitIdentitySchema = z.object({
   authorName: z.string(),
@@ -687,7 +688,10 @@ export const LocalWorkspaceWorktreesResultSchema = z.object({
 export type LocalWorkspaceWorktreesParams = z.infer<typeof LocalWorkspaceWorktreesParamsSchema>;
 export type LocalWorkspaceWorktreesResult = z.infer<typeof LocalWorkspaceWorktreesResultSchema>;
 
-const GitStatusParamsSchema = z.union([GitRequestContextSchema, LocalWorkspaceGitStatusParamsSchema]);
+const GitStatusParamsSchema = z.union([
+  GitRequestContextSchema.extend({ liveReview: z.literal(true).optional() }),
+  LocalWorkspaceGitStatusParamsSchema,
+]);
 const HostedGitDiffParamsSchema = GitRequestContextSchema.extend({
   path: z.string().min(1).optional(),
   staged: z.boolean().optional(),

@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import type { ReviewedSelection } from "./reviewFileMappers";
 import type {
   DiffContent,
   EditArtifactIdentity,
@@ -94,10 +95,9 @@ export interface GitReviewContextValue {
   unstageAll: () => Promise<boolean>;
   createBranch: (branch: string) => Promise<string>;
   pushBranch: (branch: string) => Promise<string>;
-  submitCommit: (identityOverride?: {
+  submitCommit: (selection: ReviewedSelection, identityOverride?: {
     authorName?: string;
     authorEmail?: string;
-    files?: string[];
   }) => Promise<boolean>;
   setCommitMessage: (message: string) => void;
   refetch: () => Promise<void>;
