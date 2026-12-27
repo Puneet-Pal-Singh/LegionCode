@@ -1,3 +1,4 @@
+import { CommitReviewSchema, acknowledgeCommitReview, displayCommitReview } from "@repo/shared-types";
 import { previewSavedAnswers } from "../chat-interface/chatEntries.js";
 import { beginReplyTiming } from "../firstReplyTiming.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -436,10 +437,21 @@ export function useHostedNativeConversation(options: HostedNativeConversationOpt
       throw new Error("A different decision for this approval is still pending.");
     }
     let capturedCommand: ApprovalCommand;
+    let reason = null;
+    if (chosen.decision === "approved" && approval.metadata?.toolName === "git_commit") {
+      const review = CommitReviewSchema.parse(approval.metadata.commitReview);
+      if (review.approvalId !== chosen.approvalId || review.expiresAt <= Date.now() ||
+          displayCommitReview(review) !== displayCommitReview(selectedProjection.current?.pendingApproval?.metadata?.commitReview))
+        throw new Error("Commit review changed or expired.");
+      reason = await acknowledgeCommitReview(review);
+      if (approvalCommand.current || !active(captured) || current.current !== identity ||
+          selectedProjection.current?.pendingApproval?.approvalId !== chosen.approvalId)
+        throw new Error("The hosted approval changed before this decision.");
+    }
     assertMutationAllowed(identity, selected);
     const operation = client.submitLifecycleApproval({
       ...chosen, turnId: TurnIdSchema.parse(selected.turnId),
-      decidedBy: userIdFromExternalId(identity.accountId), reason: null,
+      decidedBy: userIdFromExternalId(identity.accountId), reason,
     }).then((receipt) => {
       if (!active(captured)) return;
       if (receipt.type !== "approval.decided" || receipt.turnId !== selected.turnId ||

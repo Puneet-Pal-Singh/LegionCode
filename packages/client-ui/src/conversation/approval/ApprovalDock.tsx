@@ -9,6 +9,7 @@ import { ApprovalActions } from "./ApprovalActions.js";
 import { ICON_BUTTON, REQUEST_PANEL } from "./approvalStyles.js";
 
 interface ApprovalDockProps {
+  requireExplicitChoice?: boolean;
   question: string;
   categoryLabel: string;
   title?: string;
@@ -23,6 +24,7 @@ interface ApprovalDockProps {
 }
 
 export function ApprovalDock({
+  requireExplicitChoice,
   question, categoryLabel, title, command, grantOptions, decisions,
   busyDecision, error, onResolve, onStop, canStop,
 }: ApprovalDockProps) {
@@ -44,7 +46,7 @@ export function ApprovalDock({
             event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
             busyDecision || !event.currentTarget.contains(event.target as Node)) return;
         const decision = event.key === "Escape" ? "deny" :
-          event.key === "Enter" && event.currentTarget === event.target ? "allow_once" : null;
+          event.key === "Enter" && !requireExplicitChoice && event.currentTarget === event.target ? "allow_once" : null;
         if (!decision || !decisions.includes(decision)) return;
         event.stopPropagation();
         event.preventDefault();

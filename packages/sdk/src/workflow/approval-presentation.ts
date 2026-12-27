@@ -2,17 +2,29 @@ import {
   ApprovalExecutionPresentationSchema,
   type ApprovalExecutionPresentation,
 } from "@repo/platform-protocol";
+import { CommitReviewSchema, displayCommitReview } from "@repo/shared-types";
 import type { WorkflowApproval } from "./turn-workflow-projection.js";
 
 export type WorkflowApprovalPresentation =
+  | { status: "commit_review"; available: false; title: string; command: string }
   | { status: "available"; available: true; title: string; command: string; cwd?: string; execution: ApprovalExecutionPresentation }
   | { status: "unavailable"; available: false; title?: never; cwd?: never; command: string }
   | { status: "not_applicable"; available: false; title?: never; cwd?: never; command?: never };
 
 /** Read exact canonical display facts; never reconstruct consent from tool rows or summaries. */
 export function projectApprovalPresentation(
-  approval: Pick<WorkflowApproval, "metadata">,
+  approval: Pick<WorkflowApproval, "metadata"> & Partial<Pick<WorkflowApproval, "approvalId">>,
 ): WorkflowApprovalPresentation {
+  if (approval.metadata?.toolName === "git_commit") {
+    const review = CommitReviewSchema.safeParse(approval.metadata.commitReview);
+    if (review.success && review.data.approvalId === approval.approvalId) {
+      try {
+        return { status: "commit_review", available: false,
+          title: "Git commit · exact UTF-8 text with JSON escapes", command: displayCommitReview(review.data) };
+      } catch { /* Reject evidence exceeding the complete display budget. */ }
+    }
+    return { status: "unavailable", available: false, command: "Incomplete commit review. Deny and request a new review." };
+  }
   const presentation = approval.metadata?.presentation;
   const parsed = ApprovalExecutionPresentationSchema.safeParse(presentation);
   if (!parsed.success) {
