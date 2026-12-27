@@ -704,6 +704,7 @@ export class RuntimeKernel {
       let dispatchedContext = queuedContext ?? await refreshContext();
       let previewId: ProviderStepItemId | undefined;
       const providerInput = {
+        steeringPending: () => prepared.lifecycle.hasPendingThreadInputs(),
         executeWorkerAction: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
           ? async (call: ToolCallItemContent, signal: AbortSignal) => {
             prepared.executionSignal.throwIfAborted();
@@ -897,6 +898,13 @@ export class RuntimeKernel {
         const { provider } = this.requireNativePorts();
         if (!provider.spawnAgents) {
           throw new RuntimeKernelError("tool_policy_denied", "Provider delegation is unavailable.");
+        }
+        if (providerInput.steeringPending() && step.content.toolName !== "list_agents" &&
+            step.content.toolName !== "wait_agent") {
+          toolResults.push({ toolCallId: step.content.toolCallId, output: {
+            cancelled: true, reason: "steering_received",
+          } });
+          continue;
         }
         const output = await provider.spawnAgents(providerInput, step.content, event => {
           const payload = ObservedDelegationSchema.parse(event);

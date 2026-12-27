@@ -518,6 +518,8 @@ export class KernelAgenticProvider implements ProviderPort {
     }
     await assertNativeRunNotCancelled(isRunCancelled);
     assertSignalNotAborted(input.signal);
+    if (input.steeringPending?.() || this.hasPendingThreadInputs())
+      return { cancelled: true, reason: "steering_received" };
     this.recordToolStarted(call);
     try {
       const batch = {
@@ -541,19 +543,21 @@ export class KernelAgenticProvider implements ProviderPort {
       let output: ToolResult["output"];
       if (workspace) {
         this.agents ??= new NativeAgentSession(childReservations(estimate.synthesis, new Map(), allowed));
-        output = await this.agents.start({ ...batch, cloud: {
-          workspace, steps, editor: workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash)), reserve: this.agents.reserve,
+        const editor = workerArgs && this.edits.assign(workerArgs, Boolean(this.options.tools.bash));
+        output = await this.agents.start({ ...batch, steeringPending: input.steeringPending, cloud: {
+          workspace, steps, editor, reserve: this.agents.reserve,
           admit: ids => this.execution.hasToolCapacity(ids.length + 1) && this.execution.admitBatch(ids) === "admitted",
           countStep: () => {
             if (!this.execution.canRequestModel(this.spent + 2)) throw new Error("Child step limit reached");
             this.childSteps++;
           },
         } }, target, typeof call.input.role === "string" ? call.input.role : undefined);
+        if (editor && (output.cancelled || output.error)) this.edits.releaseUnstarted(editor);
       } else {
         this.childSteps += tasks.length;
         output = { reports: await runNativeAgentBatch(batch) };
       }
-      if (!output.error) this.delegated = true;
+      if (!output.error && !output.cancelled) this.delegated = true;
       this.recordToolCompleted(call, {
         taskId: call.toolCallId, status: "DONE", completedAt: new Date(),
       });

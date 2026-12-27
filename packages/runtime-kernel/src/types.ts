@@ -154,6 +154,8 @@ export interface StartTurnResult {
 }
 
 export interface ProviderCallInput {
+  /** Recheck after asynchronous admission before starting background work. */
+  readonly steeringPending?: () => boolean;
   /** Build workers may request scoped edits and parent-selected verification through normal tool policy. */
   readonly executeWorkerAction?: (call: ToolCallItemContent, signal: AbortSignal) => Promise<boolean>;
   /** A distinct inference completed inside this step, before its final call. */
