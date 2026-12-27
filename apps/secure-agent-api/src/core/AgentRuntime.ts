@@ -1,7 +1,8 @@
 import { createRuntimeEventClient, publishTaskEvent } from "../services/runtime-events/InternalRuntimeEventClient";
 import { resolveScopedWorkspaceRoot } from "../plugins/security/WorkspaceScope";
-import { OriginalCheckoutScopeSchema, OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema,
-  type OriginalCheckoutScope } from "../schemas/http-api";
+import { OriginalCheckoutRequestSchema, OriginalCheckoutReadySchema,
+  type OriginalCheckoutRequest, type OriginalCheckoutScope } from "../schemas/http-api";
+import type { OriginalRestore } from "../schemas/original-restore";
 import { HostedReceiptLookupSchema, ReviewedGitRequestSchema } from "@repo/shared-types";
 import { SandboxGitCommandExecutor } from "../plugins/git/SandboxGitCommandExecutor";
 import { lookupHostedReceipt, reviewedCommit } from "./ReviewedCommit";
@@ -111,6 +112,7 @@ function originalTaskKey(sessionId: string, taskId: string) {
 interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessionFields {
   originalCheckout?: {
     scope: OriginalCheckoutScope;
+    restoration?: OriginalRestore;
     objectId: string;
     state: "issued" | "starting" | "ready";
     reservationId?: string;
@@ -1823,14 +1825,19 @@ export class AgentRuntime extends DurableObject<Env> {
     return this.persistSession(sessionId, session);
   }
 
-  async issueOriginalCheckout(sessionId: string, session: RuntimeSessionRecord, issuance: OriginalCheckoutScope) {
-    return this.persistSession(sessionId, session, OriginalCheckoutScopeSchema.parse(issuance));
+  async issueOriginalCheckout(sessionId: string, session: RuntimeSessionRecord,
+    issuance: Extract<OriginalCheckoutRequest, { action: "issue" }>) {
+    const request = OriginalCheckoutRequestSchema.parse(issuance);
+    if (request.action !== "issue") throw new Error("Original issuance required");
+    const { action: _action, restoration, ...scope } = request;
+    return this.persistSession(sessionId, session, scope, restoration);
   }
 
   private async persistSession(
     sessionId: string,
     session: RuntimeSessionRecord,
     issuance?: OriginalCheckoutScope,
+    restoration?: OriginalRestore,
   ): Promise<void> {
     this.assertProductPlane();
     const scope = issuance;
@@ -1878,7 +1885,7 @@ export class AgentRuntime extends DurableObject<Env> {
             session.runId !== scope.workspaceScope.runId || incomingPhysical || session.nativeCheckoutIntent ||
             this.env.AGENT_RUNTIME.idFromName(scope.brainSessionId).toString() !== this.ctx.id.toString())
           throw new Error("Original checkout scope mismatch");
-        session.originalCheckout = { scope, state: "issued", setup: "fresh", sequence: 0,
+        session.originalCheckout = { scope, restoration, state: "issued", setup: "fresh", sequence: 0,
           objectId: this.env.Sandbox.idFromName(lease.sandboxId).toString() };
         await this.originalBox(session).issueOriginal(lease.sandboxId, lease.leaseId, scope.checkoutId,
           Math.min(session.expiresAt, lease.expiresAt));

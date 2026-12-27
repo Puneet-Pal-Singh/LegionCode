@@ -543,7 +543,7 @@ export async function handleOriginalCheckout(request: Request, runtime: RuntimeS
     const store = getRuntimeSessionStore(runtime);
     if (!store || typeof runtime.originalCheckout !== "function") throw new Error();
     if (input.action === "issue") {
-      const { action: _action, ...scope } = input;
+      const { action: _action, restoration: _restoration, ...scope } = input;
       const sessionId = generateSessionId().replace("sess_", "sess_oc_");
       const token = generateToken();
       const createdAt = Date.now();
@@ -556,7 +556,7 @@ export async function handleOriginalCheckout(request: Request, runtime: RuntimeS
       await (runtime as RuntimeStub & OriginalRuntime).issueOriginalCheckout(sessionId, {
         runId: workspaceScope.runId, taskId: "brain-session-" + scope.brainSessionId, repoPath: ".",
         workspaceScope, token, lease, createdAt, expiresAt,
-      }, scope);
+      }, input);
       const stored = await store.getExecutionSession(sessionId);
       if (stored?.originalCheckout?.state !== "issued" || stored.lease.leaseId !== lease.leaseId ||
           stored.token !== token || stored.lease.sandboxId !== lease.sandboxId) throw new Error();

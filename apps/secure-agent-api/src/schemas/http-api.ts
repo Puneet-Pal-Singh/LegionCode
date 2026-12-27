@@ -1,3 +1,4 @@
+import { OriginalRestoreSchema } from "./original-restore";
 import { NativeSandboxPhysicalBindingSchema } from "@repo/worker-protocol/private/native-sandbox-binding";
 import { NativeArtifactGitAuthorizationSchema, NativeArtifactGitReceiptSchema, NativeCheckoutBootstrapIntentSchema,
   NativeCheckoutSnapshotOperationSchema, NativeRetainedArtifactReadAuthorizationSchema } from "@repo/worker-protocol/private/native-checkout-bootstrap";
@@ -109,10 +110,16 @@ const originalReference = OriginalCheckoutScopeSchema.extend({
   generation: z.literal(0),
 });
 export const OriginalCheckoutRequestSchema = z.discriminatedUnion("action", [
-  OriginalCheckoutScopeSchema.extend({ action: z.literal("issue") }),
+  OriginalCheckoutScopeSchema.extend({ action: z.literal("issue"), restoration: OriginalRestoreSchema.optional() }),
   originalReference.extend({ action: z.literal("start"), claim: z.literal("active") }),
   originalReference.extend({ action: z.literal("inspect") }),
-]);
+]).refine(input => {
+  if (input.action !== "issue" || !input.restoration) return true;
+  const { snapshot, checkoutId, runAttemptId } = input.restoration;
+  return checkoutId === input.checkoutId && runAttemptId === input.workspaceScope.runAttemptId &&
+    snapshot.userId === input.userId && snapshot.workspaceId === input.workspaceScope.workspaceId &&
+    snapshot.threadId === input.workspaceScope.threadId && snapshot.baseCommitSha === input.repository.authorizedCommitId;
+}, "Restoration does not belong to this checkout");
 export type OriginalCheckoutRequest = z.infer<typeof OriginalCheckoutRequestSchema>;
 export const OriginalCheckoutReadySchema = originalReference.extend({
   state: z.literal("ready"), reservationId: z.string().uuid(),
