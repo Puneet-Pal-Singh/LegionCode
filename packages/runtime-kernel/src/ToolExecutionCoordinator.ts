@@ -167,7 +167,8 @@ export class ToolExecutionCoordinator {
     await this.startCall(itemId, canonicalToolCall);
     if (authorization.status === "rejected") {
       // No worker ran. Reject this call and let the provider choose a permitted next step.
-      const failure = toProtocolError(new RuntimeKernelError(authorization.code, authorization.reason));
+      const failure = authorization.failure ? toPublicProtocolError(authorization.failure)
+        : toProtocolError(new RuntimeKernelError(authorization.code, authorization.reason));
       await this.lifecycle.failToolCall(toolCall.toolCallId, failure);
       return failedToolResult(toolCall.toolCallId, failure);
     }
@@ -269,7 +270,7 @@ export class ToolExecutionCoordinator {
       const command = toolCall.toolName === "run_executable" || toolCall.toolName === "bash" || toolCall.toolName === "shell_session";
       return failedToolResult(toolCall.toolCallId, failure, command ? liveOutput.persistedPrefix() : undefined);
     }
-    if (signal?.aborted || this.lifecycle.isTerminal) {
+    if ((signal?.aborted && !result.publicationConfirmed) || this.lifecycle.isTerminal) {
       throw new LifecycleTransitionError(
         "tool_call",
         "active",

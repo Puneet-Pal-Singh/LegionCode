@@ -51,6 +51,7 @@ export type ToolAuthorizationResult =
   | {
       readonly status: "rejected";
       readonly code: ToolAuthorizationErrorCode;
+      readonly failure?: ProtocolError;
       readonly reason: string;
     };
 
@@ -84,6 +85,7 @@ export type ProviderStep =
 export type WorkerToolResult =
   | {
       readonly kind: "completed";
+      readonly publicationConfirmed?: true;
       readonly output: JsonRecord;
       readonly events?: readonly WorkerToolRuntimeEvent[];
     }

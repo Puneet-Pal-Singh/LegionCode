@@ -535,7 +535,8 @@ export class RuntimeKernel {
     let executionSettled = !execution;
     if (execution) {
       try {
-        if (this.dependencies.worker?.executionCapability === "guarded_mutation") {
+        if (this.dependencies.worker?.executionCapability === "guarded_mutation" ||
+            this.dependencies.worker?.publicationPending) {
           await execution;
         } else {
           await withBoundedCancellationSettlement(execution);

@@ -96,6 +96,8 @@ export interface WorkerProtocolPort {
   readonly leasedFileReads?: true;
   /** A hard backend restriction: all mutating and unclassified routes are unavailable. */
   readonly executionCapability?: "read_only" | "guarded_mutation";
+  /** Stop must wait for this call's publication evidence before terminal settlement. */
+  readonly publicationPending?: boolean;
   /** Resolves only after every workspace-mutating tool operation has stopped. */
   awaitQuiescence?(input: {
     readonly turnId: Turn["id"];
