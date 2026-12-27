@@ -1,3 +1,4 @@
+import type { HostedWorkerLeases } from "../runtime/task-workspaces/HostedWorkerLeases";
 import type { PullRequestPort } from "@legioncode/execution-engine/runtime/tools/PullRequestTools";
 import { Env } from "../types/ai";
 import { decryptToken, GitHubAPIClient, PullRequestStateError, runPullRequestAction } from "@legioncode/github-bridge";
@@ -98,6 +99,7 @@ export class ExecutionService {
     private userId?: string,
     workspaceScope?: SecureExecutionWorkspaceScope,
     executionSession?: SecureExecutionSessionPort,
+    readonly openWorker?: HostedWorkerLeases["openWorker"],
   ) {
     if (!workspaceScope) {
       throw new Error("workspaceScope is required for secure execution");
@@ -872,7 +874,7 @@ function createSecureExecutionFailureContext(
   };
 }
 
-function sameWorkspaceScope(
+export function sameWorkspaceScope(
   left: SecureExecutionWorkspaceScope,
   right: SecureExecutionWorkspaceScope,
 ): boolean {

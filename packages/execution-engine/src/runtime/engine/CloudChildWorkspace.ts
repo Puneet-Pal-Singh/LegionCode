@@ -48,6 +48,8 @@ export function cloudChildWorkspace(
   }>();
   return {
     tools,
+    open: (id: string, signal: AbortSignal) => gateway.openWorker(id, signal),
+    close: () => gateway.closeWorkers(),
     register(id: string, childTurnId: string, controller: AbortController, enqueue: Enqueue) {
       const registration = { childTurnId, controller, enqueue, accepted: new Map<string, string>() };
       active.set(id, registration);
@@ -95,7 +97,7 @@ export function cloudChildWorkspace(
       try {
         signal.throwIfAborted();
         const result = await gateway.execute({
-          taskId: id, toolName: name, toolInput: decision.toolCall.input,
+          workerCheckout: child.delegationId, taskId: id, toolName: name, toolInput: decision.toolCall.input,
           approval: null, signal, isCancelled: () => signal.aborted || isCancelled(),
         });
         signal.throwIfAborted();

@@ -1248,11 +1248,25 @@ export class AgentRuntime extends DurableObject<Env> {
   async deleteExecutionSession(
     sessionId: string,
     expectedLease: SandboxExecutionLease,
-  ): Promise<void> {
+    requireRetirement = false,
+  ): Promise<void | true> {
     this.assertProductPlane();
-    await this.ctx.blockConcurrencyWhile(async () => {
+    return await this.ctx.blockConcurrencyWhile(async () => {
       const key = this.getExecutionSessionKey(sessionId);
       const existing = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+      // Signed callers must be able to distinguish destruction from a missing
+      // row, a stale lease, or a release that only dropped a shared reference.
+      if (requireRetirement) {
+        if (!existing || isQualificationRecord(existing) || existing.executionDomain?.domain !== "legioncode_native" ||
+            !expectedLease.executionDomainDigest || !this.matchesLease(existing.lease, expectedLease) || sessionId !== expectedLease.owner)
+          throw new Error("ORIGINAL_EXECUTION_SESSION_UNAVAILABLE");
+        if (!isRetiredExecutionSession(existing)) await this.releaseLeaseInLock(expectedLease.leaseId);
+        const retired = await this.ctx.storage.get<PhysicalExecutionSessionRecord>(key);
+        if (!retired || isQualificationRecord(retired) || !isRetiredExecutionSession(retired) ||
+            !this.matchesLease(retired.lease, expectedLease))
+          throw new Error("MARKED_EXECUTION_CLEANUP_UNAVAILABLE");
+        return true as const;
+      }
       if (!existing || isQualificationRecord(existing) || isRetiredExecutionSession(existing) || !this.matchesLease(existing.lease, expectedLease)) {
         return;
       }
@@ -1600,9 +1614,21 @@ export class AgentRuntime extends DurableObject<Env> {
   }
 
   private hasPositiveNativeClosure(session: RuntimeSessionRecord): boolean {
+    if (this.hasActiveNativeBootstrap(session.lease) || hasUnsettledNativeCommand(session)) return false;
+    const checkout = session.nativeCheckout;
+    // Under the cleanup lock, only the exact initial reservation proves
+    // non-dispatch. Materialization persists a command and changes phase
+    // before any sandbox call. Still require physical destruction below.
+    if (checkout?.phase === "reserved") {
+      const intent = NativeCheckoutBootstrapIntentSchema.safeParse(checkout.intent);
+      return intent.success && intent.data.root === session.lease.workspaceScope.root &&
+        checkout.intent.root === session.workspaceScope.root && !!session.nativeSandboxBinding &&
+        Object.keys(checkout).every(key => key === "phase" || key === "intent") &&
+        session.nativeCommand === undefined && session.nativeWorkspace === undefined &&
+        ![...this.nativeCommands.keys()].some(key => key.startsWith(session.lease.leaseId + ":"));
+    }
     const taskId = session.nativeCommand?.binding.taskId;
-    return !this.hasActiveNativeBootstrap(session.lease) && !hasUnsettledNativeCommand(session) && !!taskId &&
-      nativeClosureEvidence(session.lease.owner, session.lease, taskId, session)?.state === "settled";
+    return !!taskId && nativeClosureEvidence(session.lease.owner, session.lease, taskId, session)?.state === "settled";
   }
 
   private hasActiveNativeBootstrap(lease: SandboxExecutionLease): boolean {

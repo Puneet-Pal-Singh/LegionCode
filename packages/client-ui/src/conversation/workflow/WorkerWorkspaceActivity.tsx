@@ -21,7 +21,9 @@ export function WorkspaceActivity({ inspections }: Pick<Subagent["report"], "ins
           {inspections?.map(item => (
             <li key={item.id} className="flex items-center gap-2 py-1">
               {item.state === "running" && <LoaderCircle size={13} aria-hidden className="motion-safe:animate-spin" />}
-              {operations[item.tool]}
+              {"checkout" in item && item.checkout === "private"
+                ? item.tool === "request_edit" ? "Private checkout edit" : "Private checkout verification"
+                : operations[item.tool]}
               <span className="ml-auto capitalize">{item.state}</span>
             </li>
           ))}

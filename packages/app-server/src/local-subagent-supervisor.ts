@@ -1,4 +1,5 @@
 import { WorkerBudget } from "@legioncode/execution-engine/runtime/engine/WorkerBudget";
+import { openWorkerCheckout, type WorkerCheckout } from "./local-worker-checkout.js";
 import { randomUUID } from "node:crypto";
 import {
   createThreadId, DelegationIdSchema, LOCAL_SUBAGENT_ROLES, LocalSubagentAssignmentSchema,
@@ -16,10 +17,12 @@ import type { LocalDelegationOperation } from "@legioncode/execution-engine/runt
 import type { ProtectedChildProviderCustody, ProtectedProviderGateway } from "@legioncode/execution-engine/runtime/provider/ProtectedProviderGateway";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
 import { createChildPolicy } from "./local-subagent-policy.js";
-import { createChildWorkspace } from "./local-subagent-workspace.js";
+import type { LocalReadOnlyWorkspaceBinding } from "@legioncode/execution-engine/runtime/desktop/LocalReadOnlyWorkspaceBinding";
 import type { createChildReader } from "@legioncode/execution-engine/runtime/desktop/LocalChildReader";
 
 type Worker = {
+  checkout?: WorkerCheckout;
+  permits: ReturnType<typeof createChildPolicy>["permits"];
   generation: number;
   name: string;
   role: LocalSubagentAssignment["role"];
@@ -69,6 +72,7 @@ export function createSubagentSupervisor(options: Options) {
   const scope = { root: scopeOf(admission), rootEpoch: admission.runAttemptId };
   const reader = childReader.bind(binding, scope.root);
   const childLifetime = AbortSignal.any([signal, binding.signal, reader.signal]);
+  const checkouts = new Set<WorkerCheckout>();
   const children = new Map<TurnId, LocalTurnExecutor>();
   const jobs: Promise<boolean>[] = [];
   const live = new Map<string, Worker>();
@@ -161,34 +165,44 @@ export function createSubagentSupervisor(options: Options) {
         delegationId: DelegationIdSchema.parse(agentId), providerChildId: agentId, childTurnId: child.turn.id,
         provider: "native", title, reportedModel: null, status: "working",
       });
+      const policy = createChildPolicy(child.run, options.toolAuthorization);
       const worker: Worker = {
-        generation,
+        permits: policy.permits,
+        generation, checkout: previous?.checkout,
         name: title, role, turnId: child.turn.id, active: true, closed: false,
         channel: { budget: previous?.channel.budget ?? new WorkerBudget(budget), editor, accepting: true, inbox: [], history: previous?.channel.history },
       };
-      const policy = createChildPolicy(child.run, options.toolAuthorization);
-      const workspace = createChildWorkspace(reader, policy.permits);
-      const executor = new LocalTurnExecutor({
+      const checkout = () => {
+        if (!worker.checkout) throw new Error("Private checkout unavailable");
+        return worker.checkout;
+      };
+      const executor = new LocalTurnExecutor<LocalReadOnlyWorkspaceBinding>({
         producerId: child.run.workerId,
         lifecycleEvents: results.forBinding(receipt.binding),
-        bindWorkspace: async () => ({
-          workspace: { workspaceId: thread.workspaceId }, filesystemRoot: binding.filesystemRoot,
-          signal: childLifetime,
-          async assertCurrent() {
-            childLifetime.throwIfAborted();
-            await binding.assertReadCurrent();
-            await reader.assertCurrent();
-            childLifetime.throwIfAborted();
-          },
-        }),
+        bindWorkspace: async (_, preparation) => {
+          const lifetime = AbortSignal.any([childLifetime, preparation]);
+          const held = worker.checkout ??= await openWorkerCheckout(binding, lifetime, policy.permits);
+          checkouts.add(held);
+          return {
+            workspace: { workspaceId: thread.workspaceId }, filesystemRoot: held.filesystemRoot,
+            signal: childLifetime,
+            async assertCurrent() {
+              childLifetime.throwIfAborted();
+              await binding.assertReadCurrent();
+              await reader.assertCurrent();
+              await held.assertCurrent();
+              childLifetime.throwIfAborted();
+            },
+          };
+        },
         awaitPreparationQuiescence: async () => true,
         createReadExecutionService: (_, bound) => createNativeReadExecutionService({
-          attempt: scopeOf(child), binding: bound, childInspection: true, ...workspace,
+          attempt: scopeOf(child), binding: bound, childInspection: true, ...checkout().reader(worker.permits),
         }),
         async createKernelPorts(_, _bound, childSignal) {
           const workspaceManifests = new MemoryWorkspaceManifestRepository();
           await workspaceManifests.create(parseWorkspaceManifest({
-            ...options.manifest, runId: child.run.id,
+            ...options.manifest, runId: child.run.id, filesystemRoot: checkout().filesystemRoot,
             artifactNamespace: `${thread.workspaceId}/${child.run.id}/${child.runAttemptId}`,
           }));
           return {
@@ -236,6 +250,16 @@ export function createSubagentSupervisor(options: Options) {
     if (input.runId !== scope.root.runId || input.turnId !== scope.root.turnId ||
         input.runAttemptId !== scope.root.runAttemptId || input.workspace.workspaceId !== scope.root.workspaceId)
       throw new Error("Delegation requires the original parent attempt.");
+    if (input.workerCheckout !== undefined) {
+      const worker = live.get(input.workerCheckout);
+      const { path, oldText, newText } = input.toolCall.input;
+      if (!worker?.active || worker.closed || !worker.checkout || toolName !== "edit_file" ||
+          typeof path !== "string" || typeof oldText !== "string" || typeof newText !== "string" ||
+          !worker.channel.editor?.paths.includes(path) || input.toolCall.input.expectedReplacements !== 1 ||
+          input.toolCall.input.replaceAll !== false) throw new Error("Worker edit outside authorized checkout");
+      await worker.checkout.edit({ path, oldText, newText }, input.signal ?? childLifetime, worker.permits);
+      return { kind: "completed", output: { content: "Applied to private worker checkout." } };
+    }
     const call = calls.get(toolCallId);
     if (call && toolName === "subagent_spawn" && input.toolCall.input.role === call.role &&
         JSON.stringify(input.toolCall.input.budget) === JSON.stringify(call.budget) &&
@@ -259,7 +283,15 @@ export function createSubagentSupervisor(options: Options) {
     return { kind: "completed", output: marker };
   };
   return {
-    delegate, drain,
+    delegate,
+    async drain() {
+      if (!await drain()) return false;
+      const results = await Promise.allSettled([...checkouts].map(async checkout => {
+        await checkout.close();
+        checkouts.delete(checkout);
+      }));
+      return results.every(result => result.status === "fulfilled");
+    },
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
       gateway, custody: bindCustody(results, scope), schedule,
@@ -282,7 +314,13 @@ export function createSubagentSupervisor(options: Options) {
         const id = lookup(target);
         const worker = id && live.get(id);
         if (!worker || worker.closed || worker.active || !worker.channel.history || !worker.channel.budget.available || collected !== calls.size) return;
-        const parsed = LocalSubagentAssignmentSchema.safeParse({ title: worker.name, role: worker.role, task: message, verification: worker.channel.editor?.verification, owned_paths: worker.channel.editor?.paths });
+        const { editor } = worker.channel;
+        // The continuation becomes a JSON tool input before SQLite admission.
+        const parsed = LocalSubagentAssignmentSchema.safeParse({
+          title: worker.name, role: worker.role, task: message,
+          ...(editor ? { owned_paths: editor.paths } : {}),
+          ...(editor?.verification ? { verification: editor.verification } : {}),
+        });
         return parsed.success ? parsed.data : undefined;
       },
       async control(name: string, target: string | undefined, message: string | undefined,

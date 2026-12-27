@@ -393,7 +393,7 @@ export class RuntimeKernelNativeRunner {
       ? this.createRepositoryGateway(protocol.manifest, protocol.runAttemptId, protocol.turn,
           buildTools?.manifestIds ?? [...availableToolIds], input.input, buildTools)
       : undefined;
-    const children = toolGateway && executionBudget.maxToolCalls > 1
+    const children = toolGateway?.supportsWorkerCheckouts && executionBudget.maxToolCalls > 1
       ? cloudChildWorkspace(protocol.run, runtimeTools, toolAuthorization, toolGateway, this.isRunCancelled.bind(this))
       : undefined;
     if (this.activeTurn?.turnId === protocol.turn.id) this.activeTurn.children = children;
@@ -1095,6 +1095,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     workspace: KernelWorkspaceManifest;
     toolCall: ToolCallItemContent;
     approval: WorkerToolApproval | null;
+    workerCheckout?: string;
     signal?: AbortSignal;
   }): Promise<WorkerToolResult> {
     const toolName = input.toolCall.toolName;
@@ -1122,6 +1123,7 @@ class KernelToolWorker implements WorkerProtocolPort {
     let result: TaskResult;
     try {
       const operation = this.options.toolGateway.execute({
+          workerCheckout: input.workerCheckout,
           taskId: input.toolCall.toolCallId,
           toolName,
           approval: input.approval,

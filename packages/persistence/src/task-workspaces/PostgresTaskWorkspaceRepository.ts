@@ -85,7 +85,12 @@ export class PostgresTaskWorkspaceRepository
     reservation: TaskCheckoutIssuanceReservation,
   ): Promise<void> {
     const parsed = WorkspaceSnapshotSchema.parse(snapshot);
-    const { issuanceToken, ...binding } = { ...reservation };
+    const { issuanceToken, workerParent, ...binding } = { ...reservation };
+    const parent = workerParent && {
+      checkoutId: TaskCheckoutIdSchema.parse(workerParent.checkoutId),
+      runAttemptId: RunAttemptIdSchema.parse(workerParent.runAttemptId),
+      leaseId: LeaseIdSchema.parse(workerParent.leaseId),
+    };
     // Project the canonical nonphysical binding without inventing ready-only
     // session or lease values. Capture all caller data before any await.
     const captured = Object.freeze({
@@ -123,6 +128,25 @@ export class PostgresTaskWorkspaceRepository
       );
     }
     await this.client.transaction(async (transaction) => {
+      if (parent) {
+        // Serialize reservation with parent settlement. A worker can only reuse
+        // the immutable snapshot already held by this exact signed checkout.
+        const owner = await transaction.query<TaskCheckoutRow>(
+          `SELECT checkout_id FROM task_checkouts
+           WHERE checkout_id=$1 AND run_attempt_id=$2 AND lease_id=$3
+             AND workspace_id=$4 AND thread_id=$5 AND turn_id=$6 AND snapshot_id=$7
+             AND status='active' AND issuance_state='ready'
+             AND execution_domain_json->>'domain'='legioncode_native'
+             AND original_session_reference_json IS NOT NULL FOR SHARE`,
+          [parent.checkoutId, parent.runAttemptId, parent.leaseId, captured.workspaceId,
+            captured.threadId, captured.turnId, captured.snapshotId],
+        );
+        if (owner.rowCount !== 1 || parent.runAttemptId === captured.runAttemptId) {
+          throw new TaskWorkspacePersistenceError(
+            "task_checkout_scope_mismatch", "Worker checkout requires its active signed parent",
+          );
+        }
+      }
       await new PostgresTaskWorkspaceRepository(transaction).createSnapshot(
         parsed,
       );
@@ -214,6 +238,27 @@ export class PostgresTaskWorkspaceRepository
     if (!row || !["ready", "active", "settled"].includes(row.status ?? "") || row.issuance_state !== "ready" || !row.original_session_reference_json)
       throw issuanceRecovery(checkoutId);
     return parseJsonColumn(row.original_session_reference_json, "original session reference") as import("@repo/shared-types").JsonValue;
+  }
+
+  /** Read-only reconciliation of a lost ready receipt. Never repeat issuance. */
+  async confirmWorkerIssuance(
+    checkout: TaskCheckout,
+    issuanceToken: string,
+    domain: PersistedTaskCheckoutExecutionDomain,
+    original: import("@repo/shared-types").JsonValue,
+  ): Promise<TaskCheckout> {
+    const expected = TaskCheckoutSchema.parse(checkout);
+    const result = await this.client.query<TaskCheckoutRow>(
+      `SELECT ${CHECKOUT_COLUMNS} FROM task_checkouts
+       WHERE checkout_id=$1 AND issuance_token=$2 AND status='ready' AND issuance_state='ready'
+         AND execution_domain_digest=$3 AND execution_domain_json=$4::jsonb
+         AND execution_domain_json->>'domain'='legioncode_native'
+         AND original_session_reference_json=$5::jsonb FOR UPDATE`,
+      [expected.checkoutId, issuanceToken, domain.digest, stringifyJsonColumn(domain.value), stringifyJsonColumn(original)],
+    );
+    const persisted = mapOptionalCheckout(result.rows[0]);
+    if (!persisted || JSON.stringify(persisted) !== JSON.stringify(expected)) throw issuanceRecovery(expected.checkoutId);
+    return persisted;
   }
 
   async completeIssuance(

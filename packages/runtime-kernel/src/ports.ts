@@ -54,7 +54,7 @@ export interface ContextAssemblyPort {
 }
 
 const agentTools = new Set([
-  "spawn_agents", "spawn_agent", "list_agents", "send_message", "followup_task",
+  "review_worker_edit", "spawn_agents", "spawn_agent", "list_agents", "send_message", "followup_task",
   "wait_agent", "interrupt_agent", "close_agent",
 ]);
 
@@ -134,6 +134,8 @@ export interface WorkerProtocolPort {
     signal?: AbortSignal;
     /** Only the kernel sets this. Verification needs the actual command exit. */
     awaitCommandExit?: boolean;
+    /** Host-only routing identity. Never sourced from model arguments. */
+    workerCheckout?: ObservedDelegation["delegationId"];
     /** Data only; runtime binds the active tool/attempt. UTF-8 admission is
      * limited to 16 KiB per delta and 64 KiB per tool; resolves after persistence. */
     onOutput?: (delta: string) => Promise<void>;

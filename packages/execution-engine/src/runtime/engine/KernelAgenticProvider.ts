@@ -185,7 +185,11 @@ export class KernelAgenticProvider implements ProviderPort {
 
   async stopAgents() {
     this.edits.close();
-    await this.agents?.stop();
+    try {
+      await this.agents?.stop();
+    } finally {
+      await this.options.cloudChildren?.close();
+    }
     await this.options.childResultInference?.finish?.();
   }
   // A smaller-context retry re-enters generateNext for the same model step.
@@ -352,8 +356,10 @@ export class KernelAgenticProvider implements ProviderPort {
       ...this.options.tools,
       request_user_input: nativeQuestionTool,
     };
+    if (this.edits.hasProposals) tools.review_worker_edit = agentControls.review_worker_edit;
     if (this.options.cloudChildren) {
       if (this.agents) Object.assign(tools, agentControls);
+      if (!this.edits.hasProposals) delete tools.review_worker_edit;
       if (this.agents?.hasRoom !== false && this.execution.canRequestModel(this.spent + 4) &&
           this.execution.hasToolCapacity(3)) tools.spawn_agent = agentControls.spawn_agent;
       else delete tools.spawn_agent;
@@ -454,6 +460,10 @@ export class KernelAgenticProvider implements ProviderPort {
     call: ToolCallItemContent,
     observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2],
   ): Promise<ToolResult["output"]> {
+    if (call.toolName === "review_worker_edit" && this.edits.hasProposals) {
+      const { edit } = agentControls.review_worker_edit.parameters.parse(call.input);
+      return this.edits.review(edit);
+    }
     const local = this.options.childResultInference;
     if (local?.control && local.custody.runAttemptId === input.runAttemptId && this.localAssignments.length &&
         ["list_agents", "send_message", "interrupt_agent", "close_agent"].includes(call.toolName)) {
@@ -792,7 +802,7 @@ export class KernelAgenticProvider implements ProviderPort {
       const invalidDelegation = invalidControl || (follow && !resume) || toolCalls.some(call => call.toolName === "subagent_wait") ||
         (assignments.length > 0 && !resume && (!schedule || !offered?.subagent_spawn ||
           assignments.length !== toolCalls.length || !this.execution.hasToolCapacity(assignments.length * 2 + this.localWaits.length) ||
-          !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerAction && this.options.tools.edit_file), Boolean(this.options.tools.bash)) ||
+          !this.edits.accepts(assignments.map(call => call.args), Boolean(input.executeWorkerAction && this.options.tools.edit_file), false) ||
           !validLocalAssignments([...this.localAssignments, ...assignments.map(call => call.args)]))) ||
         (batches.length > 0 && (!offered?.spawn_agents || toolCalls.length !== 1 || !readAgentTasks(batches[0]?.args)));
       if (invalidDelegation) {

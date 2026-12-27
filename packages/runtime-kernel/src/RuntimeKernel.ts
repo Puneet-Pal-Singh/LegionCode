@@ -718,6 +718,7 @@ export class RuntimeKernel {
             const record = (state: "running" | "completed" | "interrupted" | "failed") =>
               prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse({
                 ...owner, workerAction: {
+                  checkout: "private",
                   id: call.toolCallId, tool: verification ? "request_verification" : "request_edit", state,
                 },
               }));
@@ -726,7 +727,7 @@ export class RuntimeKernel {
             try {
               result = await tools.execute(run, runAttemptId, turn, workspace,
                 ItemIdSchema.parse("itm_" + call.toolCallId.slice(9)), call,
-                prepared.executionSignal, signal);
+                prepared.executionSignal, { signal, checkout: owner.delegationId });
             } catch (error) {
               if (!prepared.executionSignal.aborted && !prepared.lifecycle.isTerminalDecided) {
                 try {
