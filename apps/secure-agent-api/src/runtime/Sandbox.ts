@@ -442,10 +442,21 @@ export class Sandbox extends DurableObject<Env> implements SandboxPort {
   async terminateOriginal(leaseId: string, generation?: string) {
     if (!leaseId) throw new Error("Original lease required");
     await this.stopContainer(leaseId, generation);
+    return this.originalTermination(leaseId, generation);
+  }
+
+  // Closure is permanent. A lost termination reply or independent expiry
+  // must not erase a task seal, or turn an individual command into one.
+  originalTermination(leaseId: string, generation?: string) {
     const owner = this.original;
-    if (!owner || owner.phase !== "closed" || this.container.running || this.reservation)
+    if (!owner || owner.leaseId !== leaseId || (generation !== undefined && owner.generation !== generation) ||
+        owner.phase !== "closed" || this.container.running || this.reservation)
       throw new Error("Original termination unconfirmed");
-    return { leaseId: owner.leaseId, generation: owner.generation, stopped: true as const };
+    const operation = this.ctx.storage.kv.get<OriginalOperation>("checkout:operation");
+    const sealed = operation?.outcome
+      ? { taskId: operation.taskId, sequence: operation.sequence, outcome: operation.outcome }
+      : undefined;
+    return { leaseId: owner.leaseId, generation: owner.generation, stopped: true as const, sealed };
   }
 
   private async stopContainer(originalLeaseId?: string, generation?: string): Promise<void> {
