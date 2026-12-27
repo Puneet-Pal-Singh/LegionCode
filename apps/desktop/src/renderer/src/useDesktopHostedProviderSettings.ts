@@ -419,8 +419,8 @@ export function useDesktopHostedProviderSettings({ client, binding, enabled = tr
     persistVisibility(providerId, () => [...ids]), [persistVisibility]);
   const current = read?.scope === scope ? read.value : null;
   const snapshot = current ?? emptySnapshot();
-  const credentials = useMemo(() => snapshot.savedKeys.map(({ providerId, credentialId, label, keyFingerprint, status }) =>
-    ({ providerId, credentialId, label, keyFingerprint, status })), [snapshot.savedKeys]);
+  const credentials = useMemo(() => snapshot.savedKeys.map(({ providerId, credentialId, admissionId, label, keyFingerprint, status }) =>
+    ({ providerId, credentialId, admissionId, label, keyFingerprint, status })), [snapshot.savedKeys]);
   const providerModels = useMemo(() => Object.fromEntries(
     Object.entries(snapshot.pages).map(([id, page]) => [id, page.models]),
   ), [snapshot.pages]);

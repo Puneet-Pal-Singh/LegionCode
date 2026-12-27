@@ -1,3 +1,4 @@
+import { approvedNativeHandoff } from "@legioncode/sdk";
 import type { HarnessSelectionResponse } from "@repo/platform-protocol";
 import { hostedLeadSelection, useDesktopHostedLead } from "./useDesktopHostedLead";
 import { DesktopHandoffMenu } from "./DesktopHandoffMenu";
@@ -103,6 +104,8 @@ export function DesktopHostedComposer({
   const lead = useDesktopHostedLead(active ? leadTarget : undefined);
   const selection = controls.selection;
   const { status, catalog, credentials, selectedCredentialId, providerModels, visibleModelIds, applySessionSelection } = controls.provider;
+  const admissionId = selection && credentials.find(key => key.status === "connected" &&
+    key.providerId === selection.providerId && key.credentialId === selection.credentialId)?.admissionId;
   const canChooseBuilder = status === "ready" && !lead.selected && !lead.blocked && !locked && !hidden;
   const teamBuilders = useMemo(() => canChooseBuilder ? ChatInputBar.nativeBuilders(hostedPickerPolicy, {
     catalog, credentials, selectedCredentialId, providerModels, visibleModelIds, applySessionSelection,
@@ -126,7 +129,7 @@ export function DesktopHostedComposer({
   const pair = canStartPair ? handoff.pair : undefined;
   const pairBlocked = Boolean(blocked || locked || draft.input || imageDraft.attachments.length ||
     imageDraft.isReading || browserDraft?.entries.length || draft.setupLaunch);
-  const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer", launch?: typeof pair, continuation?: string): Promise<boolean> => {
+  const submit = async (attachments?: ChatSubmitAttachments, delivery?: "queue" | "steer", launch?: typeof pair, continuation?: { text: string; admissionId?: string }): Promise<boolean> => {
     const annotations = browserDraft?.entries ?? [];
     if (continuation && (locked || launch || delivery || attachments || annotations.length || imageDraft.attachments.length ||
         imageDraft.isReading || (!lead.selected && !selection))) return false;
@@ -154,16 +157,19 @@ export function DesktopHostedComposer({
       const selection = agent ? null : Object.freeze({ ...await controls.resolveForSubmission(captured.reasoningEffort && captured.reasoningBinding
         ? { key: captured.reasoningBinding, effort: captured.reasoningEffort } : undefined) });
       if (capturedLifetime !== lifetime.current || submitting.current !== token) return false;
-      if (continuation && (agent ? !lead.selected : lead.selected || !selection || !expected ||
-          selection.providerId !== expected.providerId || selection.modelId !== expected.modelId ||
-          selection.credentialId !== expected.credentialId)) {
-        throw new Error("The reviewed model or account changed.");
+      if (continuation && (agent ? !lead.selected || continuation.admissionId !== undefined
+          : lead.selected || !selection || !expected)) {
+        throw new Error("The reviewed agent changed.");
       }
+      const handoff = continuation && selection && expected
+        ? approvedNativeHandoff(continuation.admissionId, { ...expected, admissionId: admissionId ?? undefined }, selection)
+        : undefined;
       resolved = true;
       const outgoing = captureHostedNativeDraft({
-        id: messageId, prompt: continuation ?? launch?.first ?? desktopDraftPrompt(captured.input, annotations),
+        id: messageId, prompt: continuation?.text ?? launch?.first ?? desktopDraftPrompt(captured.input, annotations),
         ...(capturedImages.length > 0 ? { imageAttachments: capturedImages } : {}),
         configuration: {
+          ...handoff,
           mode: captured.mode, productMode: captured.productMode,
           ...(receipt ? { harnessSelection: hostedLeadSelection(receipt) } : {}),
           ...(selection ? {
@@ -236,13 +242,14 @@ export function DesktopHostedComposer({
         scope: JSON.stringify([scopeKey, leadTarget.context?.threadId, lead.selected]),
         hostedAgent: !!lead.selected,
         confirmed: !lead.blocked && !!(lead.selected || selection),
-        submit: text => submit(undefined, undefined, undefined, text),
+        submit: (text, admissionId) => submit(undefined, undefined, undefined, { text, admissionId }),
       } : undefined}
       teamBuilders={teamBuilders}
       teamLead={lead.selected ? {
         source: lead.selected.harness, modelId: lead.selected.modelId, accountId: lead.selected.connectionId,
       } : selection ? {
         source: selection.providerId, modelId: selection.modelId, accountId: selection.credentialId,
+        admissionId: admissionId ?? undefined,
       } : undefined}
       composerCommands={[...(handoff.command ? [handoff.command] : []), ...(!locked ? [
         { name: "model", description: "Choose a model for this chat", run: () => requestModel(n => n + 1) },
