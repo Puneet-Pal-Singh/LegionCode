@@ -40,13 +40,15 @@ interface TeamState {
   writersStale?: boolean;
   writerDraft?: WriterDraft;
   notice?: string;
-  waiting?: { request: TeamRequest };
+  waiting?: { request: TeamRequest; receipt: ReturnType<typeof captureReviewedSubmission> };
   uncertain?: Exclude<HarnessTeamCommand, { type: "stop" }>;
+  resumable?: boolean;
 }
 
 const initial: TeamState = { runs: [], status: "loading", pending: 0 };
 // Navigation can disconnect the parent while a child is awaiting its receipt.
-type Saved = { draft: WriterDraft; batch?: Batch };
+type Delivery = Pick<TeamState, "waiting" | "uncertain" | "resumable"> & { environmentId: HarnessStatusRequest["environmentId"] };
+type Saved = { draft?: WriterDraft; batch?: Batch; delivery?: Delivery };
 const drafts = new WeakMap<AppServerClient, Map<string, Saved>>();
 
 /** Session-scoped projection of server receipts. No generated text or credentials
@@ -60,6 +62,8 @@ export class TeamSession {
   private failedReads = 0;
   private readController?: AbortController;
   private batch?: Batch;
+  private restoring?: Delivery;
+  private inFlight?: TeamState["uncertain"];
   private writerController?: AbortController;
   private readonly sending = new Set<string>();
   private readonly composers = new Set<() => TeamComposer | undefined>();
@@ -106,6 +110,7 @@ export class TeamSession {
     const saved = drafts.get(client)?.get(key);
     if (saved) {
       drafts.get(client)?.delete(key);
+      this.restoring = saved.delivery;
       this.update({ writerDraft: saved.draft, launching: !!saved.batch });
       if (saved.batch) void this.settleWriters(saved.batch);
     }
@@ -120,12 +125,17 @@ export class TeamSession {
       clearTimeout(this.timer);
       this.readController?.abort();
       this.sending.clear();
-      const { writerDraft } = this.state;
-      if (writerDraft) {
+      const { writerDraft, waiting, scope } = this.state;
+      const uncertain = this.inFlight ?? this.state.uncertain;
+      const delivery = this.restoring ?? (scope && (waiting || uncertain)
+        ? { environmentId: scope.environmentId, waiting, uncertain, resumable: this.state.resumable } : undefined);
+      if (writerDraft || delivery) {
         const saved = drafts.get(client) ?? new Map<string, Saved>();
-        saved.set(key, { draft: writerDraft, batch: this.batch });
+        saved.set(key, { draft: writerDraft, batch: this.batch, delivery });
         drafts.set(client, saved);
       }
+      this.restoring = undefined;
+      this.inFlight = undefined;
       this.batch = undefined;
       this.writerController?.abort();
       this.failedReads = 0;
@@ -136,7 +146,7 @@ export class TeamSession {
     clearTimeout(this.timer);
     if (this.state.status === "offline") {
       this.timer = setTimeout(this.refresh, Math.min(60_000, 8000 * 2 ** Math.max(0, this.failedReads - 1)));
-    } else if (this.state.pending || this.state.uncertain || this.state.runs.some(isWorking)) {
+    } else if (this.state.pending || (this.state.uncertain && !this.state.resumable) || this.state.runs.some(isWorking)) {
       this.timer = setTimeout(this.refresh, 2000);
     }
   }
@@ -155,10 +165,19 @@ export class TeamSession {
       const scope = this.state.scope ?? { workspaceId, sessionId, environmentId: handshake.environmentId };
       const { runs } = await client.readHarnessTeam(scope, controller.signal);
       if (generation !== this.generation || version !== this.readVersion) return;
-      const uncertain = this.state.uncertain;
+      const saved = this.restoring;
+      this.restoring = undefined;
+      const delivery = saved?.environmentId === scope.environmentId ? saved : undefined;
+      const uncertain = delivery?.uncertain ?? this.state.uncertain;
       this.failedReads = 0;
       const found = uncertain && runs.some(run => matchesTeamReceipt(uncertain, run));
-      this.update({ scope, runs, status: "ready", ...(found ? { uncertain: undefined, notice: undefined } : {}) });
+      this.update({ scope, runs, status: "ready",
+        ...(saved && !delivery ? { notice: "The environment changed. No review was resumed." } : {}),
+        ...(delivery?.waiting ? { waiting: delivery.waiting } : {}),
+        ...(found ? { uncertain: undefined, notice: undefined, resumable: false } :
+          { uncertain, resumable: delivery?.resumable ?? this.state.resumable }),
+      });
+      if (delivery?.waiting) void this.finishReview(delivery.waiting, true);
     } catch {
       if (generation !== this.generation || version !== this.readVersion) return;
       this.failedReads = Math.min(4, this.failedReads + 1);
@@ -232,7 +251,9 @@ export class TeamSession {
     if (command.type !== "stop" && (waiting || pending || (uncertain && command !== uncertain) || this.state.runs.some(isWorking))) return false;
     const generation = this.generation;
     this.sending.add(key);
-    this.update({ pending: this.sending.size, notice: undefined });
+    if (command.type !== "stop") this.inFlight = command;
+    this.update({ pending: this.sending.size, notice: undefined,
+      ...(command === uncertain ? { resumable: false } : {}) });
     this.schedule();
     try {
       const { runs } = await send({ ...scope, command });
@@ -255,6 +276,7 @@ export class TeamSession {
       return false;
     } finally {
       if (generation === this.generation) {
+        if (this.inFlight === command) this.inFlight = undefined;
         this.sending.delete(key);
         this.update({ pending: this.sending.size });
         void this.refresh();
@@ -270,22 +292,36 @@ export class TeamSession {
     const request = this.state.uncertain;
     if (request) void this.command(request);
   };
-  cancelReview = () => this.update({ waiting: undefined });
+  cancelReview = () => this.update(this.state.resumable
+    ? { uncertain: undefined, resumable: false, notice: undefined } : { waiting: undefined });
 
   async afterChat(request: TeamRequest, submit: () => Promise<boolean | void>) {
     if (this.state.waiting || this.state.pending || this.state.uncertain || this.state.runs.some(isWorking)) return;
-    this.update({ waiting: { request }, notice: undefined });
-    const scope = await captureReviewedSubmission(this.owner.sessionId, request.prompt, submit).catch(() => null);
-    if (this.snapshot().waiting?.request !== request) return;
+    const waiting = { request, receipt: captureReviewedSubmission(this.owner.sessionId, request.prompt, submit).catch(() => null) };
+    this.update({ waiting, notice: undefined });
+    await this.finishReview(waiting, false);
+  }
+
+  private async finishReview(waiting: NonNullable<TeamState["waiting"]>, restored: boolean) {
+    const generation = this.generation;
+    const scope = await waiting.receipt;
+    if (generation !== this.generation || this.state.waiting !== waiting) return;
     if (!scope || workspaceIdFromExternalId(scope.workspaceId) !== workspaceIdFromExternalId(this.owner.workspaceId)) {
       this.update({ waiting: undefined, notice: "Could not confirm this chat turn. No review was sent. Check its status before resending." });
       return;
     }
-    const generation = this.generation;
-    const command = scheduledReview(request, scope);
+    const command = scheduledReview(waiting.request, scope);
     this.cancelReview();
     if (!command) {
       this.update({ notice: "Could not verify the review request. The chat was sent without reviewers." });
+      return;
+    }
+    if (restored) {
+      // A navigation may outlive the builder. Only recover the reviewed
+      // command, never submit another builder or silently start a paid call.
+      if (!this.state.runs.some(run => matchesTeamReceipt(command, run))) {
+        this.update({ uncertain: command, resumable: true });
+      }
       return;
     }
     if (!await this.command(command) && generation === this.generation && !this.state.uncertain && !this.state.notice) {

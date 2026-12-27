@@ -26,11 +26,14 @@ function SessionActivity({ team }: { team: TeamSession }) {
     </div>}
     {state.pending > 0 && !state.runs.some(isWorking) && <span role="status" className="text-xs text-[var(--lc-color-text-secondary)]">Waiting for agent confirmation…</span>}
     {(state.notice || state.uncertain || state.status === "offline") && <div role="status" className="text-xs text-amber-600">
-      {state.notice || (state.uncertain ? "Checking delivery…" : state.runs.length
+      {state.notice || (state.resumable ? "Chat turn confirmed. Reviews haven’t started." : state.uncertain ? "Checking delivery…" : state.runs.length
         ? "Live agent updates paused." : "Couldn’t load agent activity. Retrying automatically.")}
       <button type="button" className={action} onClick={team.refresh}>Refresh</button>
-      {state.uncertain ? <button type="button" className={action} onClick={team.resend}
-        disabled={blocked}>Retry same request</button>
+      {state.uncertain ? <>
+        <button type="button" className={action} onClick={team.resend}
+          disabled={blocked}>{state.resumable ? "Resume reviews" : "Retry same request"}</button>
+        {state.resumable && <button type="button" className={action} onClick={team.cancelReview}>Cancel reviews</button>}
+      </>
         : state.notice && <button type="button" className={action} onClick={team.dismiss}>Dismiss</button>}
     </div>}
   </section>;
