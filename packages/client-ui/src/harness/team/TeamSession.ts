@@ -38,6 +38,7 @@ interface TeamState {
   pending: number;
   launching?: boolean;
   writersStale?: boolean;
+  restoredWriters?: boolean;
   writerDraft?: WriterDraft;
   notice?: string;
   waiting?: { request: TeamRequest; receipt: ReturnType<typeof captureReviewedSubmission> };
@@ -112,7 +113,7 @@ export class TeamSession {
       drafts.get(client)?.delete(key);
       this.restoring = saved.delivery;
       this.update({ writerDraft: saved.draft, launching: !!saved.batch });
-      if (saved.batch) void this.settleWriters(saved.batch);
+      if (saved.batch) void this.settleWriters(saved.batch, true);
     }
     void this.refresh();
     window.addEventListener("focus", this.refresh);
@@ -224,13 +225,13 @@ export class TeamSession {
     return failures;
   }
 
-  private async settleWriters(batch: Batch) {
+  private async settleWriters(batch: Batch, restored = false) {
     this.batch = batch;
     const generation = this.generation;
     const { tasks, failures } = await batch;
     if (generation !== this.generation || this.batch !== batch) return;
     this.batch = undefined;
-    this.update({ launching: false,
+    this.update({ launching: false, restoredWriters: restored,
       writerDraft: tasks.length ? { tasks, unconfirmed: true } : undefined,
       notice: failures.length ? failures.join(" ") : undefined });
     return failures;
@@ -238,6 +239,7 @@ export class TeamSession {
 
   async refreshWriters(reload: () => Promise<void>) {
     const generation = this.generation;
+    if (this.state.restoredWriters) this.update({ restoredWriters: false });
     let stale = false;
     try { await reload(); } catch { stale = true; }
     if (generation === this.generation) this.update({ writersStale: stale });
@@ -248,6 +250,8 @@ export class TeamSession {
     const send = this.owner.client.commandHarnessTeam;
     const key = JSON.stringify([command.type, command.runId, "childId" in command ? command.childId : ""]);
     if (!scope || !send || this.sending.has(key)) return false;
+    if (command.type !== "stop" && this.state.status !== "ready") return false;
+    if (command.type !== "stop" && this.state.runs.some(run => matchesTeamReceipt(command, run))) return true;
     if (command.type !== "stop" && (waiting || pending || (uncertain && command !== uncertain) || this.state.runs.some(isWorking))) return false;
     const generation = this.generation;
     this.sending.add(key);
@@ -296,6 +300,8 @@ export class TeamSession {
     ? { uncertain: undefined, resumable: false, notice: undefined } : { waiting: undefined });
 
   async afterChat(request: TeamRequest, submit: () => Promise<boolean | void>) {
+    if (this.state.status !== "ready" || !this.state.scope?.environmentId || !this.owner.client.commandHarnessTeam ||
+        this.state.runs.some(run => run.id === request.runId)) return;
     if (this.state.waiting || this.state.pending || this.state.uncertain || this.state.runs.some(isWorking)) return;
     const waiting = { request, receipt: captureReviewedSubmission(this.owner.sessionId, request.prompt, submit).catch(() => null) };
     this.update({ waiting, notice: undefined });
@@ -316,7 +322,7 @@ export class TeamSession {
       this.update({ notice: "Could not verify the review request. The chat was sent without reviewers." });
       return;
     }
-    if (restored) {
+    if (restored || this.state.status !== "ready" || this.state.runs.some(isWorking)) {
       // A navigation may outlive the builder. Only recover the reviewed
       // command, never submit another builder or silently start a paid call.
       if (!this.state.runs.some(run => matchesTeamReceipt(command, run))) {

@@ -1,4 +1,4 @@
-import { useId, useState, useSyncExternalStore } from "react";
+import { useEffect, useId, useState, useSyncExternalStore } from "react";
 import { ArrowUpLeft, ChevronRight, GitBranch, LoaderCircle, RefreshCw } from "lucide-react";
 import { quoteAgentReply, stopHostedWriter } from "@legioncode/sdk";
 import { containsTeamCredential, type TurnDiffPayload, type TurnId } from "@repo/platform-protocol";
@@ -89,7 +89,10 @@ function status(row: WriterRow) {
 export function WriterActivity({ team }: { team: TeamSession }) {
   const links = useWriterNavigation(team);
   const [expanded, setExpanded] = useState<boolean>();
-  const { writersStale: stale } = useSyncExternalStore(team.subscribe, team.snapshot);
+  const { writersStale: stale, restoredWriters } = useSyncExternalStore(team.subscribe, team.snapshot);
+  useEffect(() => {
+    if (restoredWriters && links && team.snapshot().restoredWriters) void team.refreshWriters(links.refresh);
+  }, [links, restoredWriters, team]);
   const panel = useId();
   if (!links) return null;
   const { current, parent, children, open, refresh: reload } = links;
