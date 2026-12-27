@@ -64,6 +64,7 @@ export function classifyToolFailure(
 
 
 export interface RuntimeToolGatewayInput {
+  readonly workerCheckout?: string;
   readonly taskId: string;
   readonly toolName: string;
   readonly toolInput: Record<string, unknown>;
@@ -82,6 +83,31 @@ export class RuntimeToolGateway {
   private readonly dispatchedIntegrations = new Set<string>();
 
   private dispatchSealed = false;
+  private readonly checkouts = new Map<string, Awaited<ReturnType<NonNullable<RuntimeExecutionService["openWorker"]>>>>();
+  private workersSealed = false;
+
+  async openWorker(id: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (this.dispatchSealed || this.workersSealed) throw new Error("Worker checkout dispatch closed");
+    if (this.checkouts.has(id)) return;
+    if (!this.input.executor.openWorker) throw new Error("Private worker checkout unavailable");
+    const lease = await this.input.executor.openWorker(id, signal);
+    if (this.dispatchSealed || this.workersSealed || this.checkouts.has(id) || signal.aborted ||
+        lease.executor === this.input.executor) {
+      await lease.close();
+      throw new Error("Invalid or cancelled worker checkout");
+    }
+    this.checkouts.set(id, lease);
+  }
+
+  async closeWorkers() {
+    this.workersSealed = true;
+    const results = await Promise.allSettled([...this.checkouts].map(async ([id, lease]) => {
+      await lease.close();
+      this.checkouts.delete(id);
+    }));
+    if (results.some(result => result.status === "rejected")) throw new Error("Worker checkout closure unconfirmed");
+  }
   constructor(
     private readonly input: {
       readonly executor: RuntimeExecutionService;
@@ -96,6 +122,7 @@ export class RuntimeToolGateway {
   async awaitQuiescence(input: { readonly turnId: string; readonly timeoutMs: number }, uncertainCancellation: boolean): Promise<boolean> {
     if (input.turnId !== this.input.scope.executionScope.turnId) return false;
     this.dispatchSealed = true;
+    if (this.checkouts.size) return false;
     if (!this.input.executor.awaitQuiescence) return !uncertainCancellation;
     return await this.input.executor.awaitQuiescence(input);
   }
@@ -185,7 +212,11 @@ export class RuntimeToolGateway {
             return this.executeWebSearch(payload, input);
           }
           input.signal?.throwIfAborted();
-          return this.input.executor.execute(plugin, action, payload, {
+          const executor = input.workerCheckout === undefined ? this.input.executor :
+            this.checkouts.get(input.workerCheckout)?.executor;
+          if (!executor || (input.workerCheckout !== undefined && this.workersSealed))
+            throw new Error("Worker checkout is not active");
+          return executor.execute(plugin, action, payload, {
             scope: this.input.scope.executionScope,
             onOutput: input.onOutput,
             signal: input.signal,

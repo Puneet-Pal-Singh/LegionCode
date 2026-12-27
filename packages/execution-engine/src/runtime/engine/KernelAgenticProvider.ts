@@ -185,7 +185,11 @@ export class KernelAgenticProvider implements ProviderPort {
 
   async stopAgents() {
     this.edits.close();
-    await this.agents?.stop();
+    try {
+      await this.agents?.stop();
+    } finally {
+      await this.options.cloudChildren?.close();
+    }
     await this.options.childResultInference?.finish?.();
   }
   // A smaller-context retry re-enters generateNext for the same model step.

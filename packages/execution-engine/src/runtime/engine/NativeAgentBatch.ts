@@ -150,6 +150,7 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
         idempotencyKey: `runtime-kernel-native:child:${receipt}` },
     };
     const cloud = batch.cloud;
+    if (cloud) await cloud.workspace.open(child.delegationId, signal);
     const response = cloud
       ? await inspectIndependently(cloud, child, task, request, signal, observe, generate, async (assignment, id) => {
           cloud.countStep();
