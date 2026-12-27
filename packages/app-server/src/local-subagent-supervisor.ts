@@ -80,6 +80,7 @@ export function createSubagentSupervisor(options: Options) {
   let failedRelease = false;
   const calls = new Map<ToolCallId, LocalSubagentAssignment>();
   const waits = new Set<ToolCallId>();
+  const proposed = new Map<ToolCallId, ToolCallId>();
 
   function schedule(assignments: readonly { id: string; args: Record<string, unknown> }[], resume?: string,
       assigned?: readonly Worker["channel"]["editor"][]) {
@@ -103,6 +104,7 @@ export function createSubagentSupervisor(options: Options) {
       calls.set(callId, assignment);
       const waitId = ToolCallIdSchema.parse(`toolcall_${randomUUID()}`);
       waits.add(waitId);
+      proposed.set(callId, waitId);
       return { id: waitId, toolName: "subagent_wait", args: {} };
     });
   }
@@ -235,6 +237,7 @@ export function createSubagentSupervisor(options: Options) {
         input.toolCall.input.verification === call.verification &&
         JSON.stringify(input.toolCall.input.owned_paths) === JSON.stringify(call.owned_paths) &&
         input.toolCall.input.task === call.task && input.toolCall.input.title === call.title) {
+      proposed.delete(toolCallId);
       return { kind: "completed", output: await spawn(call, toolCallId) };
     }
     if (toolName !== "subagent_wait" || !waits.has(toolCallId) || jobs.length !== calls.size)
@@ -255,6 +258,15 @@ export function createSubagentSupervisor(options: Options) {
     child: (turnId: TurnId) => children.get(turnId),
     childResultInference: {
       gateway, custody: bindCustody(results, scope), schedule,
+      withdraw(id: ToolCallId, wait: string) {
+        const waitId = proposed.get(id);
+        if (!waitId || waitId !== wait) throw new Error("Cannot withdraw an attached or unknown assignment.");
+        proposed.delete(id);
+        calls.delete(id);
+        editors.delete(id);
+        continuations.delete(id);
+        waits.delete(waitId);
+      },
       async ready(all: boolean) {
         if (all) await drain();
         else if (jobs.length - pending.size <= collected && pending.size) await Promise.race(pending);

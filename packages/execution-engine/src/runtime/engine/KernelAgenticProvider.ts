@@ -171,6 +171,9 @@ export class KernelAgenticProvider implements ProviderPort {
   private readonly edits = new WorkerEdits();
   private wakeLocalWait?: () => void;
   private readonly pendingUpdates: Array<{ count: number; applied: (count: number) => Promise<void> }> = [];
+  private readonly scheduled = new Map<string, {
+    wait: AgenticLoopToolCall; assignment: AgenticLoopToolCall; resume?: string; editor?: WorkerEditor;
+  }>();
   private readonly localWaits: AgenticLoopToolCall[] = [];
   private readonly localAssignments: unknown[] = [];
   private localFollowups = 0;
@@ -232,6 +235,7 @@ export class KernelAgenticProvider implements ProviderPort {
           observe: Parameters<NonNullable<ProviderPort["spawnAgents"]>>[2]) => Promise<ToolResult["output"]>;
         followup?: (target: string, message: string) => Record<string, unknown> | undefined;
         finish?: () => Promise<void>;
+        withdraw?: (id: ToolResult["toolCallId"], waitId: string) => void;
         ready?: (all: boolean) => Promise<void>;
         schedule?: (assignments: readonly AgenticLoopToolCall[], resume?: string, editors?: readonly (WorkerEditor | undefined)[]) => AgenticLoopToolCall[];
       };
@@ -788,13 +792,12 @@ export class KernelAgenticProvider implements ProviderPort {
       }
       if (schedule && assignments.length) {
         toolCalls = assignments;
-        const waits = schedule(assignments.map(call => ({
-          ...call, id: toProtocolId("toolcall", call.id),
-        })), resume, resume ? undefined : assignments.map(call => this.edits.assign(call.args, Boolean(this.options.tools.bash))));
-        this.localWaits.push(...waits);
-        if (resume) this.localFollowups++;
-        else this.localAssignments.push(...assignments.map(call => call.args));
-        this.delegated = true;
+        const scheduled = assignments.map(call => ({ ...call, id: toProtocolId("toolcall", call.id) }));
+        const editors = resume ? undefined : assignments.map(call => this.edits.assign(call.args, Boolean(this.options.tools.bash)));
+        const waits = schedule(scheduled, resume, editors);
+        scheduled.forEach((assignment, i) => this.scheduled.set(assignment.id, {
+          wait: waits[i]!, assignment, resume, editor: editors?.[i],
+        }));
       } else if (this.localWaits.length && (!toolCalls.length || toolCalls[0]?.toolName === "wait_agent")) {
         // Only the host mints canonical wait carriers. A request to finish
         // drains all remaining reports, while an explicit wait takes one.
@@ -1200,6 +1203,21 @@ export class KernelAgenticProvider implements ProviderPort {
     this.consumedToolResults = results.length;
     for (const result of nextResults) {
       const toolName = this.findToolName(result.toolCallId);
+      // Only a confirmed spawn creates a claim on a child report. A steer
+      // can cancel any subset of a proposed batch before dispatch.
+      const proposal = this.scheduled.get(result.toolCallId);
+      if (proposal && toolName === "subagent_spawn") {
+        this.scheduled.delete(result.toolCallId);
+        if (result.failure) {
+          this.options.childResultInference?.withdraw?.(result.toolCallId, proposal.wait.id);
+          if (proposal.editor) this.edits.releaseUnstarted(proposal.editor);
+        } else {
+          this.localWaits.push(proposal.wait);
+          if (proposal.resume) this.localFollowups++;
+          else this.localAssignments.push(proposal.assignment.args);
+          this.delegated = true;
+        }
+      }
       if (toolName === "subagent_wait" && !result.failure && result.output.status !== "timeout") {
         this.receivedLocalResult = true;
       }

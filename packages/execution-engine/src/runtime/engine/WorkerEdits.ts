@@ -79,6 +79,10 @@ export class WorkerEdits {
     return true;
   }
 
+  releaseUnstarted(editor: WorkerEditor) {
+    for (const path of editor.paths) this.owners.delete(path.toLowerCase());
+  }
+
   assign(args: Record<string, unknown>, canVerify: boolean): WorkerEditor | undefined {
     if (args.role !== "worker") return;
     if (!this.accepts([args], true, canVerify)) throw new Error("Worker requires exclusive file ownership");
