@@ -152,7 +152,9 @@ export class KernelAgenticProvider implements ProviderPort {
   >();
   private consumedToolResults = 0;
   private stepsExecuted = 0;
-  // A smaller-context retry re-enters generateNext for the same model step.
+  // Context recovery can submit a different request for the same model step.
+  // Allocate once per dispatch, before transport retries derive their own keys.
+  private dispatchSequence = 0;
   private recoveryAttempt = 0;
   private readonly execution: ExecutionBudgetTracker;
   private limit?: RuntimeKernelError;
@@ -383,7 +385,10 @@ export class KernelAgenticProvider implements ProviderPort {
         sessionId: this.options.conversationId,
         agentType: this.options.agentType,
         phase: finalRecovery ? ("synthesis" as const) : ("task" as const),
-        idempotencyKey: `runtime-kernel-native:${this.options.runId}:turn:${input.turn.id}:step:${this.stepsExecuted + 1}:${finalRecovery ? `final-${this.recoveryAttempt}` : "task"}`,
+        idempotencyKey: [
+          "runtime-kernel-native", this.options.runId, "turn", input.turn.id,
+          "attempt", input.runAttemptId, "dispatch", ++this.dispatchSequence,
+        ].join(":"),
       };
       const contextMessages = buildProviderContextMessages({
         messages: this.messages,
