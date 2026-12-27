@@ -7,7 +7,7 @@ import { DelegatedTurnCoordinator, type DelegatedExecutionDependencies } from ".
 import { omitsReadOnlyArtifacts } from "./ReadOnlyArtifactPolicy.js";
 import {
   ItemIdSchema,
-  LocalSubagentAssignmentSchema,
+  LocalSubagentAssignmentSchema, WorkerShellCommandSchema,
   ObservedDelegationSchema,
   RunAttemptIdSchema,
   RunSchema,
@@ -48,7 +48,7 @@ import type {
 } from "./ports.js";
 import { RuntimeLifecycleCoordinator } from "./RuntimeLifecycleCoordinator.js";
 import { readCompletedTurnReplay } from "./RuntimeTerminalReplay.js";
-import type { AcceptedThreadInput, StartTurnInput, StartTurnResult, ToolResult } from "./types.js";
+import type { ProviderCallInput, AcceptedThreadInput, StartTurnInput, StartTurnResult, ToolResult } from "./types.js";
 import { ToolExecutionCoordinator } from "./ToolExecutionCoordinator.js";
 import { reconcileProviderContextBudget } from "./ProviderContextBudget.js";
 import {
@@ -707,19 +707,22 @@ export class RuntimeKernel {
       const providerInput = {
         steeringPending: () => prepared.lifecycle.hasPendingThreadInputs(),
         executeWorkerAction: workspace && run.mode === "auto_edit" && run.executionCapability === "repository"
-          ? async (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation) => {
+          ? async (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation,
+              options?: Parameters<NonNullable<ProviderCallInput["executeWorkerAction"]>>[3]) => {
             prepared.executionSignal.throwIfAborted();
-            const verification = call.toolName === "bash" && Object.keys(call.input).length === 1 &&
+            const shell = Boolean(options?.onShellOutput) && workspace.executionLocation === "desktop_local" &&
+              call.toolName === "bash" && WorkerShellCommandSchema.safeParse(call.input).success;
+            const verification = !options?.onShellOutput && call.toolName === "bash" && Object.keys(call.input).length === 1 &&
               LocalSubagentAssignmentSchema.shape.verification.unwrap().safeParse(call.input.command).success;
-            if (signal.aborted || (call.toolName !== "edit_file" && !verification) || dispatched.has(call.toolCallId) ||
+            if (signal.aborted || (call.toolName !== "edit_file" && !verification && !shell) || dispatched.has(call.toolCallId) ||
                 toolCallCount + 1 >= this.maxToolCalls) return false;
             dispatched.add(call.toolCallId);
             toolCallCount++;
             const record = (state: "running" | "completed" | "interrupted" | "failed") =>
-              prepared.lifecycle.recordObservedDelegation(ObservedDelegationSchema.parse({
+              (options?.observe ?? (event => prepared.lifecycle.recordObservedDelegation(event)))(ObservedDelegationSchema.parse({
                 ...owner, workerAction: {
                   checkout: "private",
-                  id: call.toolCallId, tool: verification ? "request_verification" : "request_edit", state,
+                  id: call.toolCallId, tool: shell ? "request_shell" : verification ? "request_verification" : "request_edit", state,
                 },
               }));
             await record("running");
@@ -745,10 +748,12 @@ export class RuntimeKernel {
               throw error;
             }
             const metadata = result.output.metadata;
-            const unfinished = verification && metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
+            const unfinished = (verification || shell) && metadata && typeof metadata === "object" && !Array.isArray(metadata) &&
               "sessionId" in metadata && metadata.status !== "exited";
             const completed = !result.failure && !unfinished;
             await record(completed ? "completed" : result.failure?.code === "command_cancelled" ? "interrupted" : "failed");
+            if (completed && shell && typeof result.output.content === "string")
+              options?.onShellOutput?.(result.output.content.slice(0, 16384));
             return completed;
           } : undefined,
         onIntermediateUsage: async (usage: UsageCostSnapshot) => {

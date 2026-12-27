@@ -151,6 +151,14 @@ function LastActivity({ at, now }: { at?: string; now: number }) {
     className="ml-auto shrink-0 text-xs text-zinc-400 tabular-nums">{label}</time>;
 }
 
+function owns(parent: Subagent, child: Subagent) {
+  const id = child.report.parentDelegationId;
+  if (!id || !child.turnId) return false;
+  return parent.localTurns
+    ? parent.id === id && parent.localTurns.includes(child.turnId)
+    : parent.delegationId === id && parent.turnId === child.turnId && parent.attemptId === child.attemptId;
+}
+
 export function SubagentPanel({ visible }: { visible: boolean }) {
   const workspace = useSubagentWorkspace();
   const current = workspace?.agents.find(agent => agent.id === workspace.selected);
@@ -210,18 +218,24 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
   );
 
   const { report } = current;
+  const parent = workspace?.agents.find(agent => owns(agent, current));
+  const children = workspace?.agents.filter(agent => owns(current, agent));
+  // A local transcript publishes its own descendants while mounted. Preserve it
+  // and its scroll position when navigating into a nested worker.
+  const host = parent?.localTurns ? parent : current;
+  const goBack = () => parent ? workspace?.open(parent.id) : workspace?.back();
   const effort = report.reportedReasoningEffort?.replace(/^./, char => char.toUpperCase());
   const model = [report.reportedModel, effort].filter(Boolean).join(" · ");
   return (
-    <section key={current.id} className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
+    <section key={host.id} className="flex h-full min-w-0 flex-col" aria-label="Subagent details"
       onKeyDown={event => {
         if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
         event.preventDefault();
-        workspace?.back();
+        goBack();
       }}>
       <header className="max-h-[45%] overflow-auto border-b border-[var(--lc-color-border)] px-3 py-1.5">
         <div className="flex items-center gap-2">
-          <button type="button" aria-label="Back to subagents" onClick={workspace?.back}
+          <button type="button" aria-label={parent ? "Back to " + parent.name : "Back to subagents"} onClick={goBack}
             className="grid size-8 shrink-0 place-items-center rounded-lg hover:bg-white/5">
             <ArrowLeft size={16} />
           </button>
@@ -235,19 +249,27 @@ export function SubagentPanel({ visible }: { visible: boolean }) {
             {current.stopping ? "Stopping…" : "Stop"}
           </button>}
         </div>
+        {parent && <button type="button" className="ml-10 max-w-[80%] truncate text-xs text-zinc-400 hover:underline"
+          onClick={goBack}>From {parent.name}</button>}
+        {children?.map(child => <button key={child.id} type="button" onClick={() => workspace?.open(child.id)}
+          className="flex w-full items-center gap-2 rounded-lg px-3 py-1.5 text-xs hover:bg-white/5">
+          <SubagentMark name={child.id} size={15} />
+          <span className="truncate">{child.name}</span>
+          <span className="ml-auto text-zinc-400">{outcome(child)}</span>
+          <ChevronRight size={14} aria-hidden />
+        </button>)}
       </header>
       <details className="max-h-[30%] space-y-1 overflow-auto px-4 pt-3 text-xs text-zinc-400 [overflow-wrap:anywhere]">
           <summary className="cursor-pointer hover:text-zinc-200">
             <span role="status"><span className="sr-only">{current.name} </span>{outcome(current)}</span>
-            {" · "}{report.cloudTask ? "Cloud" : providers[report.provider]}
+            {" · "}{host.localTurns ? "Local" : report.cloudTask ? "Cloud" : providers[report.provider]}
             <Elapsed agent={current} visible={visible} separator />
           </summary>
           {report.reportedAgentRole && <p>Role · {report.reportedAgentRole}</p>}
           {report.reportedAgentPath && <p>{report.title}</p>}
       </details>
-      {current.detail
-        ? visible && <div className="min-h-0 flex-1 overflow-auto px-4 py-3">{current.detail}</div>
-        : <Replies agent={current} />}
+      {host.detail && visible && <div hidden={host !== current} className="min-h-0 flex-1 overflow-auto px-4 py-3">{host.detail}</div>}
+      {!current.detail && <Replies key={current.id} agent={current} />}
       <CloudChildComposer agent={current} />
     </section>
   );

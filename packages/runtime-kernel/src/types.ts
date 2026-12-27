@@ -158,7 +158,11 @@ export interface ProviderCallInput {
   /** Recheck after asynchronous admission before starting background work. */
   readonly steeringPending?: () => boolean;
   /** Build workers may request scoped edits and parent-selected verification through normal tool policy. */
-  readonly executeWorkerAction?: (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation) => Promise<boolean>;
+  readonly executeWorkerAction?: (call: ToolCallItemContent, signal: AbortSignal, owner: ObservedDelegation,
+    options?: {
+      onShellOutput?: (output: string) => void;
+      observe?: (event: ObservedDelegation) => Promise<void>;
+    }) => Promise<boolean>;
   /** A distinct inference completed inside this step, before its final call. */
   readonly onIntermediateUsage?: (usage: UsageCostSnapshot) => Promise<void>;
   /** A provider can still choose a tool after sending visible prose. */

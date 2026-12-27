@@ -25,7 +25,7 @@ class ChildInspectionProvider extends KernelAgenticProvider {
     // Plan recovery only accepts inspection tool starts. Reject unsolicited
     // operations (including questions) before the kernel opens an item, but
     // account for the provider response even when it cannot be dispatched.
-    if (step.kind === "tool_call" && (step.userInput || (step.content.toolName !== "spawn_agents" && !isLocalChildTool(step.content.toolName)))) {
+    if (step.kind === "tool_call" && (step.userInput || (step.content.toolName !== "spawn_agents" && step.content.toolName !== "spawn_agent" && !isLocalChildTool(step.content.toolName)))) {
       if (step.usage) await input.onIntermediateUsage?.(step.usage);
       throw new RuntimeKernelError("tool_policy_denied", "Tool unavailable for local child inspection");
     }

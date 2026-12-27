@@ -5,6 +5,7 @@ import { replaceExactText } from "@legioncode/execution-engine/runtime/tools/Exa
 import { eligibleChildPath, type createChildPolicy } from "./local-subagent-policy.js";
 import { childSourceByteLimit, createChildWorkspace, safeChildSource, type ChildFilesystem } from "./local-subagent-workspace.js";
 import type { LocalWorkspaceExecutionBinding } from "./local-workspace.js";
+import { openWorkerShell } from "./local-worker-shell.js";
 import { openWorkerStorage } from "./local-worker-storage.js";
 
 type Permits = ReturnType<typeof createChildPolicy>["permits"];
@@ -13,6 +14,9 @@ type WorkerEdit = { path: string; oldText: string; newText: string };
 
 export interface WorkerCheckout {
   readonly filesystemRoot: string;
+  readonly commandAvailable: boolean;
+  /** Host only. Requires independent kernel authorization for this exact command. */
+  command(command: string, signal: AbortSignal): Promise<string>;
   reader(policy: Permits): ChildFilesystem;
   assertCurrent(): Promise<void>;
   /** Host only, after ownership, prior read and parent approval have been verified. */
@@ -80,7 +84,7 @@ async function capture(binding: LocalWorkspaceExecutionBinding, source: NativeFi
 /** The binding authorizes host capture. Supply the child's additional policy
  * on every generation. A checkout grants neither Git nor command authority. */
 export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding,
-    signal: AbortSignal, policy: Permits): Promise<WorkerCheckout> {
+    signal: AbortSignal, policy: Permits, enableShell = false): Promise<WorkerCheckout> {
   const host = binding.workerCheckout;
   if (!host || !binding.observeNativeExecution || typeof policy !== "function") unavailable();
   const stop = new AbortController();
@@ -131,6 +135,10 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     });
     await capture(binding, source, storage, policy, lifetime);
     await assertCurrent();
+    const shell = enableShell ? await openWorkerShell(storage, assertCurrent, lifetime) : undefined;
+    let currentPolicy = policy;
+    let generation = new AbortController();
+    await assertCurrent();
     const bridge = new NativeFilesystemBridge({
       helperPath: host.helperPath, rootDirectory: pin.rootDirectory, observeExecution: pin.observeNativeExecution,
     });
@@ -151,7 +159,20 @@ export async function openWorkerCheckout(binding: LocalWorkspaceExecutionBinding
     lifetime.addEventListener("abort", onAbort, { once: true });
     return {
       filesystemRoot: pin.path, assertCurrent, close,
+      get commandAvailable() { return !!shell && !lifetime.aborted; },
+      command(command, signal) {
+        const permits = currentPolicy;
+        return run(AbortSignal.any([signal, generation.signal]), async active => {
+          if (!shell) throw new Error("Private worker command unavailable");
+          return shell(command, active, permits);
+        });
+      },
       reader(permits) {
+        if (currentPolicy !== permits) {
+          generation.abort();
+          generation = new AbortController();
+          currentPolicy = permits;
+        }
         const privateFiles = bind(permits);
         return {
           readFile: ({ path, signal }) => run(signal, active => read(privateFiles, path, active)),

@@ -81,7 +81,9 @@ export function estimateAgentBatch(
 }
 
 export async function identify(batch: Batch, name: string, index: number): Promise<ObservedDelegation> {
-  const providerChildId = `${batch.callId}:${index + 1}`;
+  const providerChildId = batch.cloud?.parentDelegationId
+    ? `nested:${batch.cloud.parentDelegationId}:${batch.callId}:${index + 1}`
+    : `${batch.callId}:${index + 1}`;
   const identity = observedDelegationIdentityInput("native", batch.attempt, providerChildId);
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(identity));
   const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -107,11 +109,25 @@ function visibleReply(response: LLMTextResponse, id: string) {
   };
 }
 
+function ancestry(parentDelegationId: ObservedDelegation["delegationId"], child: ObservedDelegation) {
+  return {
+    parentDelegationId,
+    reportedAgentNickname: child.title,
+    reportedAgentPath: `/root/${parentDelegationId.replace(/-/gu, "_")}/${child.delegationId}`,
+  };
+}
+
 export async function runChild(batch: Batch, task: NativeAssignment, index: number, parent: AbortSignal,
   worker?: { identity: ObservedDelegation; controller: AbortController }): Promise<JsonRecord> {
-  const child = worker ? { ...worker.identity } : await identify(batch, task.name, index);
+  const identity = worker?.identity ?? await identify(batch, task.name, index);
+  const parentDelegationId = batch.cloud?.parentDelegationId;
+  // Attach ancestry before editor.reset so queued actions use the same owner as inspections.
+  const child: ObservedDelegation = {
+    ...identity,
+    ...(parentDelegationId ? ancestry(parentDelegationId, identity) : {}),
+  };
   const controller = worker?.controller ?? new AbortController();
-  const generation = batch.cloud?.generation;
+  const generation = batch.cloud?.generation ?? (parentDelegationId ? 1 : undefined);
   const receipt = generation ? child.delegationId + "_" + generation : child.delegationId;
   const handle = { name: task.name, agent_id: child.delegationId };
   const signal = batch.cloud ? AbortSignal.any([parent, controller.signal]) : parent;
@@ -134,12 +150,15 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
       try { await batch.observe(event); }
       catch (error) { fatal = true; throw error; }
     };
+    const account: Batch["account"] = async usage => {
+      try { await batch.account(usage); }
+      catch (error) { fatal = true; throw error; }
+    };
     const generate = async (request: LLMTextRequest) => {
       await assertNativeRunNotCancelled(batch.isRunCancelled);
       assertSignalNotAborted(signal);
       const response = await batch.gateway.generateText(request);
-      try { await batch.account(response.usage); }
-      catch (error) { fatal = true; throw error; }
+      await account(response.usage);
       return response;
     };
     assertSignalNotAborted(signal);
@@ -157,13 +176,14 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
       openingCheckout = false;
     }
     const response = cloud
-      ? await inspectIndependently(cloud, child, task, request, signal, observe, generate, async (assignment, id) => {
+      ? await inspectIndependently(cloud, child, task, request, signal, observe, generate, async (assignment, id, nestedCloud) => {
+          const nestedBatch = { ...batch, tasks: [assignment], callId: ToolCallIdSchema.parse(id), observe, account };
+          if (nestedCloud) return runChild({ ...nestedBatch, cloud: nestedCloud }, assignment, 0, signal);
           cloud.countStep();
           return runChild({
-            ...batch, cloud: undefined, tasks: [assignment], callId: ToolCallIdSchema.parse(id),
-            observe: event => observe({ ...event, reportedAgentNickname: assignment.name,
-              reportedAgentRole: "Review for " + child.title, reportedAgentPath:
-              "/root/" + child.delegationId.toLowerCase() + "/" + assignment.name.toLowerCase().replace(/-/gu, "_") }),
+            ...nestedBatch, cloud: undefined,
+            observe: event => observe({ ...event, ...ancestry(child.delegationId, event),
+              reportedAgentRole: "Review for " + child.title }),
             gateway: { generateText: nested => cloud.budget.generate(nested, async bounded => {
               await cloud.reserve.acquire(assignment, 1, bounded);
               try {
@@ -174,7 +194,7 @@ export async function runChild(batch: Batch, task: NativeAssignment, index: numb
               } finally {
                 cloud.reserve.release(assignment);
               }
-            }, true, response => batch.account(response.usage)) },
+            }, true, response => account(response.usage)) },
           }, assignment, 0, signal);
         })
       : await generate(request);

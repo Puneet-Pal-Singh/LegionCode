@@ -68,7 +68,7 @@ export function observeDelegation(
   if (previous && previous.lastSequence >= event.sequence) return reports;
 
   if (previous?.attemptEnded || previous?.parentEnded) return reports;
-  if (previous && (previous.provider !== data.provider ||
+  if (previous && (previous.provider !== data.provider || previous.parentDelegationId !== data.parentDelegationId ||
       previous.providerChildId !== data.providerChildId)) return reports;
 
   // Retain retired identities in the projection so a delayed start cannot

@@ -23,13 +23,21 @@ export class WorkerBudget {
   get available() { return this.steps > 0 && this.output > 0; }
   get canDelegate() { return this.delegations > 0 && this.steps >= 3 && this.tools > 0 && this.output >= 768; }
 
+  takeDelegation() {
+    // The delegating request has already been charged. Keep a synthesis turn.
+    if (this.delegations < 1 || this.steps < 2 || this.output < 512)
+      throw new Error("Worker delegation budget exhausted");
+    this.delegations--;
+  }
+
   async generate(request: LLMTextRequest, send: (request: LLMTextRequest) => Promise<LLMTextResponse>,
-    nested = false, rejected?: (response: LLMTextResponse) => Promise<void>): Promise<LLMTextResponse> {
-    if (!this.available || (nested && (!this.delegations || this.steps < 2 || this.output < 512)))
+    nested: boolean | "worker" = false, rejected?: (response: LLMTextResponse) => Promise<void>): Promise<LLMTextResponse> {
+    if (!this.available || (nested && (this.steps < 2 || this.output < 512)))
       throw new Error("Worker model budget exhausted");
-    if (nested) this.delegations--;
+    if (nested === true) this.takeDelegation();
     const cap = Math.min(request.maxOutputTokens ?? 2048, this.output - (nested ? 256 : 0));
-    const tools = !nested && this.steps > 1 && this.tools ? request.tools : undefined;
+    const tools = nested !== true && this.steps > (nested ? 2 : 1) && this.tools &&
+      (!nested || this.output >= 768) ? request.tools : undefined;
     this.steps--;
     this.output -= cap;
     const response = await send({ ...request, tools, maxOutputTokens: cap });
