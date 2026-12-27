@@ -507,8 +507,7 @@ export class AgentRuntime extends DurableObject<Env> {
     }
     const { evidence: { runtime }, deploymentExpiresAt } = await this.observeNativeCheckoutOriginal(sessionId, lease);
     const sandbox = this.workspaceRuntimes.get(workspaceLeaseKey(lease))?.sandbox as unknown as OwnedNativeSandboxPort | undefined;
-    if (!sandbox?.executeNativeCheckoutSnapshot) throw nativeSnapshotUnavailable();
-    const invoke = sandbox.executeNativeCheckoutSnapshot.bind(sandbox);
+    if (typeof sandbox?.executeNativeCheckoutSnapshot !== "function") throw nativeSnapshotUnavailable();
     await this.ctx.blockConcurrencyWhile(async () => {
       const row = await this.readNativeSnapshotOwner(sessionId, lease);
       const expiresAt = Math.min(Date.now() + 30_000, row.expiresAt, row.lease.expiresAt, deploymentExpiresAt);
@@ -531,7 +530,8 @@ export class AgentRuntime extends DurableObject<Env> {
       try {
         const originals = operation.kind === "diff" && existing?.start && existing.terminal
           ? { start: existing.start, terminal: existing.terminal } : undefined;
-        const raw = await invoke(runtime.commandBinding, operation, originals);
+        if (typeof sandbox.executeNativeCheckoutSnapshot !== "function") throw nativeSnapshotUnavailable();
+        const raw = await sandbox.executeNativeCheckoutSnapshot(runtime.commandBinding, operation, originals);
         if (raw.kind === "failed") {
           closed = raw.originalTransportSettled === true;
         } else {

@@ -124,8 +124,7 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
       if (!claim || !isCurrentDeployment(claim, Date.now())) throw unavailable();
       const session = await this.read();
       const checkout = session.nativeCheckout;
-      const materialize = this.input.sandbox.materializeNativeCheckout;
-      if (!checkout || checkout.phase !== "reserved" || !materialize) throw unavailable();
+      if (!checkout || checkout.phase !== "reserved" || typeof this.input.sandbox.materializeNativeCheckout !== "function") throw unavailable();
       const intent = freezeBootstrap(NativeCheckoutBootstrapIntentSchema.parse(checkout.intent));
       if (intent.root !== this.input.lease.workspaceScope.root) throw unavailable();
       const command = this.intent("workspace_prepare");
@@ -137,7 +136,7 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
       try {
         const current = await this.read();
         if (this.stopped || current.nativeCommand?.stopRequested || !isCurrentDeployment(claim, Date.now())) throw unavailable();
-        const original = materialize.call(this.input.sandbox, {
+        const original = this.input.sandbox.materializeNativeCheckout({
           binding: command.binding, physicalBinding: snapshotNativeSandboxPhysicalBinding(session.nativeSandboxBinding),
           intent, authEnvironment, physicalOwnerId: this.input.state.id.toString(),
           expectedImageReference: claim.imageReference, expectedHelperSha256: claim.helperSha256,
@@ -334,11 +333,10 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
       const checkout = before.nativeCheckout;
       const command = before.nativeCommand;
       const original = this.settledOriginal;
-      const verifyCandidate = this.input.sandbox.verifyNativeRuntimeCandidate;
       if (!checkout?.receipt || !checkout.artifact || checkout.phase !== "materialized" || checkout.runtime || checkout.deploymentEvidence ||
         checkout.runtimeQualificationNonce !== undefined ||
         !checkout.runtimeObservation || !checkout.placementObservation || !checkout.runtimeCommandReceipt ||
-        !command?.identity || !command.receiptArtifact || !original || !verifyCandidate ||
+        !command?.identity || !command.receiptArtifact || !original || typeof this.input.sandbox.verifyNativeRuntimeCandidate !== "function" ||
         JSON.stringify(command.request?.argv) !== JSON.stringify(runtimePayload)) throw unavailable();
       const { receipt: bootstrap, artifact, runtimeObservation, placementObservation } = checkout;
       const closure = nativeClosureEvidence(this.input.sessionId, this.input.lease, this.input.taskId, before);
@@ -406,7 +404,7 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
       const evidence = parseNativeCheckoutReadyEvidence({ bootstrap, artifact,
         runtime: { ...runtimeProof, receiptArtifactId: uploaded.id, receiptSha256: sha256 } });
       assertUnchanged(await this.read());
-      await verifyCandidate.call(this.input.sandbox, commandBinding, preparation);
+      await this.input.sandbox.verifyNativeRuntimeCandidate(commandBinding, preparation);
       this.qualificationTransportUnconfirmed = false;
       assertUnchanged(await this.read());
       return { evidence, assertUnchanged };
@@ -541,8 +539,7 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
 
   private async writeOwnedFile(target: string, content: string, options: { exclusive?: boolean }): Promise<void> {
     if (this.stopped || this.original) throw unavailable();
-    const write = this.input.sandbox.writeNativeWorkspaceFile;
-    if (typeof write !== "function") throw unavailable();
+    if (typeof this.input.sandbox.writeNativeWorkspaceFile !== "function") throw unavailable();
     const session = await this.read();
     if (!session.nativeWorkspace) throw unavailable();
     const relative = path.posix.relative(this.input.lease.workspaceScope.root, target);
@@ -551,7 +548,7 @@ export class OwnedNativeCommandSession implements NativeCommandCapability {
     const intent = this.intent("file_write");
     intent.writeIntent = { path: relative, bytes: bytes.byteLength, sha256: await digest(bytes) };
     await this.reserve(intent);
-    const original = write.call(this.input.sandbox, {
+    const original = this.input.sandbox.writeNativeWorkspaceFile({
       binding: intent.binding, root: this.input.lease.workspaceScope.root,
       expectedRoot: session.nativeWorkspace.root, expectedBootId: session.nativeWorkspace.sandboxBootId,
       metadata: session.nativeWorkspace.metadata, path: relative, content, exclusive: options.exclusive === true,
