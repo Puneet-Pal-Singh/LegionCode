@@ -2,7 +2,7 @@ import { PostgresProviderAuditLog } from "./PostgresProviderAuditLog.js";
 import { providerKeyConsentAudit } from "./provider-key-consent-audit.js";
 import { PostgresPreferenceStore } from "./PostgresPreferenceStore.js";
 import { PostgresCredentialDefaultFence } from "./PostgresCredentialDefaultFence.js";
-import { DIRECT_API_KEY_CONNECTION_PREDICATE, OPEN_CODE_GO_API_KEY_PREDICATE } from "./direct-api-key-connection.js";
+import { DIRECT_API_KEY_CONNECTION_PREDICATE, OPEN_CODE_GO_API_KEY_PREDICATE, OPEN_CODE_ZEN_API_KEY_PREDICATE } from "./direct-api-key-connection.js";
 import {
   CredentialAcquisitionSchema,
   CredentialSecretSchema,
@@ -554,15 +554,18 @@ export class PostgresCredentialStore
   }
 
   /** The caller authorizes the workspace. Only keys originally saved there are
-   * offered for explicit reuse in OpenCode Go, regardless of Native preferences. */
-  static async listOpenCodeGoApiKeyConnectionsWithin(
+   * offered for explicit reuse in OpenCode, regardless of Native preferences. */
+  static async listOpenCodeApiKeyConnectionsWithin(
     client: SqlClient,
     scope: { readonly userId: string; readonly workspaceId: string },
+    provider: "opencode-go" | "opencode-zen",
   ): Promise<readonly { connectionId: string; label: string }[]> {
+    if (provider !== "opencode-zen" && provider !== "opencode-go") throw new Error("Invalid OpenCode provider");
+    const predicate = provider === "opencode-zen" ? OPEN_CODE_ZEN_API_KEY_PREDICATE : OPEN_CODE_GO_API_KEY_PREDICATE;
     const result = await client.query<{ connection_id: string; label: string }>(
       `SELECT id::text AS connection_id, LEFT(label, 160) AS label
        FROM provider_credentials
-       WHERE user_id = $1 AND workspace_id = $2 AND ${OPEN_CODE_GO_API_KEY_PREDICATE}
+       WHERE user_id = $1 AND workspace_id = $2 AND ${predicate}
        ORDER BY created_at, id
        LIMIT 201`,
       [scope.userId, scope.workspaceId],
@@ -570,7 +573,7 @@ export class PostgresCredentialStore
     if (result.rows.length > 200) throw new Error("Saved harness connection limit exceeded");
     return result.rows.map(({ connection_id, label }) => ({
       connectionId: connection_id,
-      label: label.trim().slice(0, 160) || "OpenCode Go workspace key",
+      label: label.trim().slice(0, 160) || "OpenCode workspace key",
     }));
   }
 

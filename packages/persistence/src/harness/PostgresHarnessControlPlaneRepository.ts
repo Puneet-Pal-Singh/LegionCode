@@ -20,7 +20,7 @@ import {
 } from "@repo/platform-protocol";
 import { createStableEventFingerprint } from "@repo/event-store";
 import type { SqlClient, SqlRow } from "../sql.js";
-import { DIRECT_API_KEY_CONNECTION_PREDICATE, OPEN_CODE_GO_API_KEY_PREDICATE } from "../providers/direct-api-key-connection.js";
+import { DIRECT_API_KEY_CONNECTION_PREDICATE, OPEN_CODE_GO_API_KEY_PREDICATE, OPEN_CODE_ZEN_API_KEY_PREDICATE } from "../providers/direct-api-key-connection.js";
 import type { HarnessAdmissionReceipt } from "../turn-admissions/types.js";
 import { CredentialAcquisitionSchema, ProviderIdSchema, type ProviderId, type CredentialSecret } from "@repo/shared-types";
 export interface HarnessControlPlaneScope {
@@ -624,6 +624,10 @@ const CONNECTED_CREDENTIAL_PREDICATE =
 // Persisted Claude configuration predates direct key discovery. A connected
 // same-provider record can remain configured without qualifying for admission.
 function configuredConnectionPredicate(harness: HarnessKind, workspaceParameter: "$3" | "$4"): string {
+  // Zen is a disposable text route only. Repository admission still locks
+  // against admissionPredicate independently of configured account metadata.
+  if (harness === "opencode")
+    return `(${admissionPredicate(harness, workspaceParameter)} OR (workspace_id::text = ${workspaceParameter} AND ${OPEN_CODE_ZEN_API_KEY_PREDICATE}))`;
   return harness === "claude"
     ? `provider_id = 'anthropic' AND ${CONNECTED_CREDENTIAL_PREDICATE}`
     : admissionPredicate(harness, workspaceParameter);
@@ -652,7 +656,10 @@ async function assertConnectedCredential(
   existing: boolean,
   expected?: { providerId: ProviderId; credentialKind: CredentialSecret["type"]; tokenMaterialVersion: number },
 ): Promise<void> {
-  const predicate = existing
+  // Only setup supplies expected metadata. A future repository selection
+  // must still use the managed OpenCode allowlist.
+  const forConfiguration = harness === "opencode" ? expected !== undefined : existing;
+  const eligibility = forConfiguration
     ? configuredConnectionPredicate(harness, "$4")
     : admissionPredicate(harness, "$4");
   const args: (string | number)[] = [id, scope.userId, generation];
@@ -661,7 +668,7 @@ async function assertConnectedCredential(
   if (expected) args.push(expected.providerId, expected.credentialKind, expected.tokenMaterialVersion);
   const result = await tx.query(
     `SELECT 1 FROM provider_credentials WHERE id::text=$1 AND user_id::text=$2 AND auth_owner_generation=$3
-       AND ${predicate}${expected ? ` AND provider_id=$${parameter} AND credential_kind=$${parameter + 1} AND token_material_version=$${parameter + 2}` : ""} FOR SHARE`,
+       AND ${eligibility}${expected ? ` AND provider_id=$${parameter} AND credential_kind=$${parameter + 1} AND token_material_version=$${parameter + 2}` : ""} FOR SHARE`,
     args,
   );
   if (!result.rows[0])

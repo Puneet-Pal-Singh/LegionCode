@@ -53,7 +53,7 @@ export function useCloudHarnessConnectionLoader(
           query.environmentId !== environmentId) {
         throw new Error("Cloud connection inventory scope changed");
       }
-      const read = async (providerId?: "opencode-go") => {
+      const read = async (providerId?: HarnessConnectionsListRequest["providerId"]) => {
         const result = await list({ workspaceId, environmentId, harness: query.harness, providerId });
         if (result.workspaceId !== workspaceId || result.environmentId !== environmentId ||
             result.harness !== query.harness || result.providerId !== providerId)
@@ -61,7 +61,7 @@ export function useCloudHarnessConnectionLoader(
         return result;
       };
       const inventories = await Promise.all(query.harness === "opencode"
-        ? [read(), read("opencode-go")] : [read()]);
+        ? [read(), read("opencode-go"), read("opencode-zen")] : [read()]);
       if (inventories.every((result) => result.availability === "unavailable")) {
         return {
           scope: query,
@@ -91,12 +91,12 @@ export const harnessLabels: Record<HarnessKind, string> = {
 };
 
 const cloudKeys: Record<HarnessKind, string[]> = {
-  codex: ["openai"], claude: ["anthropic"], opencode: ["openai", "opencode-go"], antigravity: ["google"],
+  codex: ["openai"], claude: ["anthropic"], opencode: ["openai", "opencode-go", "opencode-zen"], antigravity: ["google"],
 };
 
 const providerHints: Record<HarnessKind, string> = {
   codex: "an OpenAI key",
-  opencode: "an OpenCode Go or OpenAI key",
+  opencode: "an OpenCode Go, OpenCode Zen, or OpenAI key",
   claude: "an Anthropic key",
   antigravity: "a Gemini Developer API key for this workspace",
 };

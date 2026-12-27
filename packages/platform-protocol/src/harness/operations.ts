@@ -21,12 +21,12 @@ export const HarnessScopeSchema = z.object({
 const InventoryReference = z.string().min(1).max(256)
   .refine((value) => value.trim() === value, "Stored identities must not be normalized")
   .pipe(Reference);
-const OpenCodeGoProvider = z.literal("opencode-go");
+const OpenCodeWorkspaceProvider = z.enum(["opencode-go", "opencode-zen"]);
 export const HarnessConnectionsListRequestSchema = z.object({
   environmentId: InventoryReference,
   workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
   harness: HarnessKindSchema.optional(),
-  providerId: OpenCodeGoProvider.optional(),
+  providerId: OpenCodeWorkspaceProvider.optional(),
 }).strict().refine(
   (input) => input.providerId
     ? input.harness === "opencode" && WorkspaceScopeIdSchema.safeParse(input.workspaceId).success
@@ -44,7 +44,7 @@ export const HarnessConnectionsListResponseSchema = z.object({
   environmentId: InventoryReference,
   workspaceId: HarnessScopeSchema.shape.workspaceId.optional(),
   harness: HarnessKindSchema.nullable(),
-  providerId: OpenCodeGoProvider.optional(),
+  providerId: OpenCodeWorkspaceProvider.optional(),
   connections: z.array(HarnessConnectionMetadataSchema).max(200),
   availability: z.enum(["available", "unavailable"]),
   reason: z.string().min(1).max(300).nullable(),
@@ -52,6 +52,8 @@ export const HarnessConnectionsListResponseSchema = z.object({
 }).strict().superRefine((result, context) => {
   if ((result.availability === "available" && result.reason !== null) ||
       (result.availability === "unavailable" && (!result.reason || result.connections.length > 0)) ||
+      (result.harness === "opencode" && result.providerId === undefined &&
+        result.connections.some((entry) => entry.providerId !== "openai")) ||
       (result.providerId !== undefined && (result.harness !== "opencode" ||
         !WorkspaceScopeIdSchema.safeParse(result.workspaceId).success ||
         result.connections.some((entry) => entry.providerId !== result.providerId ||
@@ -146,6 +148,7 @@ export const HarnessInstanceStatusSchema = HarnessInstanceScopeSchema.extend({
 export const HarnessStatusResponseSchema = z.object({ instances: z.array(HarnessInstanceStatusSchema).max(200) }).strict();
 export const HarnessSetupResponseSchema = z.object({ instance: HarnessInstanceStatusSchema }).strict();
 export const HarnessModelsResponseSchema = HarnessModelsRequestSchema.extend({
+  providerId: ProviderIdSchema.optional(),
   models: z.array(z.object({
     id: ModelIdSchema, label: z.string().min(1).max(256),
     // Generation must recheck availability in a fresh profile with no account.
