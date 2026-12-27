@@ -13,10 +13,10 @@ export type DraftReview = {
 };
 const publications = new WeakMap<object, Promise<string>>();
 
-// Only an explicit paired PR request can mount this review. Neither worker
-// controls the target, commit identity, approval or publication response.
+// Both explicit entry points require confirmation of the server-provided
+// diff and destination. Never infer approval from a chat message.
 export async function reviewPairedDraft(
-  host: CloudHost, ticket: object, sessionId: string, turn: string, title: string,
+  host: Pick<CloudHost, "client" | "workspaceId">, ticket: object, sessionId: string, turn: string, title: string,
   present: (review?: DraftReview) => void, active: () => boolean, signal: AbortSignal,
   workspace?: WorkspaceTarget,
 ) {
@@ -30,7 +30,7 @@ export async function reviewPairedDraft(
         }).catch(() => undefined)
       : undefined;
     if (!project || project.workspaceId !== host.workspaceId || project.repository.owner !== workspace.owner ||
-        project.repository.name !== workspace.repository || !project.workspaceDraftsAvailable)
+        project.repository.name !== workspace.repository || project.checkoutAuthority !== "workspace" || !project.workspaceDraftsAvailable)
       return "Workspace draft support could not be confirmed. Open the Cloud chat to review its changes.";
   }
   const turnId = TurnIdSchema.parse(turn);
@@ -112,14 +112,14 @@ export async function reviewPairedDraft(
   return task;
 }
 
-export function PairedDraft({ review }: { review: DraftReview }) {
+export function PairedDraft({ review, onConfirm }: { review: DraftReview; onConfirm?: () => void }) {
   return <form className="space-y-2 rounded-xl border border-zinc-500/30 p-3 text-sm" onSubmit={event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const field = (name: string) => String(data.get(name) ?? "").trim();
-    if (field("name") && field("email")) review.decide({
-      authorName: field("name"), authorEmail: field("email"), body: field("body"),
-    });
+    if (!field("name") || !field("email")) return;
+    onConfirm?.();
+    review.decide({ authorName: field("name"), authorEmail: field("email"), body: field("body") });
   }}>
     <strong>{review.title}</strong>
     <p className="text-zinc-400">{review.destination}</p>
