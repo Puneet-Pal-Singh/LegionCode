@@ -1,0 +1,89 @@
+import type { HostedSavedPublicationResult, HostedWorkspaceDraftRequest } from "@legioncode/app-server/protocol";
+import { readCloudCheckoutPin } from "../../runtime/task-workspaces/CloudCheckout";
+import type { Env } from "../../types/ai";
+import { getAuthenticatedUserSession, getGitHubClient } from "../AuthService";
+import { readVerifiedHostedPublicationArtifact } from "../edit-artifacts/HostedTurnDiffReader";
+import { readOriginalGitHubPublicationSource } from "../github/DesktopGitHubPublicationReads";
+import { reserveHostedReviewedPublication, rememberHostedReviewedPullRequest } from "../github/HostedReviewedPublicationReceipts";
+import { hostedReviewedPublicationOperationId } from "../github/PublishHostedReviewedCommit";
+import { BrainLifecycleEventStore } from "../lifecycle/BrainLifecycleEventStore";
+import { resolveSecureCloudAuthority } from "../secure-execution/SecureExecutionSessionClient";
+import { resolveCommitIdentityForCommit } from "./GitCommitIdentityService";
+import { reviewedWorkspaceFiles } from "./ReviewedWorkspacePatch";
+
+// This is a user-approved GitHub operation on an immutable workspace diff.
+// No sandbox receives a credential, and no signed checkout can use this route.
+export async function publishWorkspaceDraft(request: Request, env: Env, userId: string,
+  input: HostedWorkspaceDraftRequest): Promise<HostedSavedPublicationResult> {
+  const { sessionId, turnId, artifactSha256, base, draft } = input;
+  const unavailable = { state: "unavailable" } as const;
+  const reject = () => { throw new Error("Workspace draft unavailable"); };
+  let stage: "push" | "pull_request" | undefined;
+  let step = "authentication";
+  try {
+    const actor = await getAuthenticatedUserSession(request, env);
+    if (actor?.userId !== userId || !actor.cloudAccess || !actor.session.encryptedToken ||
+        input.message !== draft.title || input.authority !== "workspace" || env.ENVIRONMENT !== "development")
+      return reject();
+    step = "checkout";
+    const pin = await readCloudCheckoutPin(env, userId, sessionId);
+    if (pin?.authority !== "workspace" || pin.branch !== base.branch || pin.commit !== base.sha ||
+        await resolveSecureCloudAuthority(env) !== "workspace") return reject();
+    step = "artifact";
+    const saved = await readVerifiedHostedPublicationArtifact(env, new BrainLifecycleEventStore(env),
+      userId, turnId, { sessionId, artifactSha256 });
+    const source = saved.publicationSource;
+    if (!source || source.baseBranch !== base.branch || source.baseSha !== base.sha ||
+        source.owner !== base.owner.toLowerCase() || source.name !== base.repository.toLowerCase() ||
+        saved.startTree !== pin.tree || saved.expectedOld !== base.sha) return reject();
+    step = "repository";
+    const approved = await readOriginalGitHubPublicationSource(source, request, actor.session, env);
+    const { owner, name, repositoryId, accountId } = approved;
+    if (String(repositoryId) !== pin.repositoryId || owner !== base.owner || name !== base.repository)
+      return reject();
+    const author = await resolveCommitIdentityForCommit(env, actor, input);
+    if (!author || author.authorEmail !== input.authorEmail || author.authorName !== input.authorName) return reject();
+    const auth = await getGitHubClient(request, env);
+    if (!auth || auth.userId !== userId || auth.session.encryptedToken !== actor.session.encryptedToken) return reject();
+    const { client } = auth;
+    step = "patch";
+    const files = await reviewedWorkspaceFiles(client, owner, name, base.sha, saved.diff);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(45_000)]);
+    step = "tree";
+    const commitSha = await client.createReviewedCommit(repositoryId, { sha: base.sha, tree: saved.startTree },
+      saved.terminalTree, files, { name: author.authorName, email: author.authorEmail,
+        date: saved.diff.terminalSnapshot.capturedAt }, input.message, signal);
+    const publication = { target: { owner, name, repositoryId, accountId }, commitSha,
+      artifactId: saved.artifactId, artifactSha256, base: { branch: base.branch, sha: base.sha } };
+    const operationId = hostedReviewedPublicationOperationId({ ...publication, userId });
+    const branch = "legioncode/" + operationId.slice(0, 32);
+    const locator = { ...publication, operationId };
+    const scope = { userId, sessionId, turnId, threadId: saved.checkout.threadId,
+      workspaceId: saved.admittedWorkspaceId, runAttemptId: saved.checkout.runAttemptId };
+    step = "reservation";
+    if (!(await reserveHostedReviewedPublication(env, scope, locator))) return reject();
+    const recheck = async () => {
+      const current = await readOriginalGitHubPublicationSource(source, request, actor.session, env, { signal });
+      if (current.accountId !== accountId || current.repositoryId !== repositoryId) throw new Error("GitHub target changed");
+      signal.throwIfAborted();
+    };
+    await recheck();
+    // Create only. Never update an existing ref or retry a write with an unknown result.
+    stage = "push";
+    await client.createBranch(owner, name, branch, commitSha);
+    stage = "pull_request";
+    await recheck();
+    const pr = await client.createPullRequest(owner, name, { ...draft, base: base.branch, head: branch, draft: true }, commitSha);
+    if (pr.state !== "open" || pr.title !== draft.title || (pr.body ?? "") !== draft.body ||
+        pr.base.repo?.id !== repositoryId || !Number.isSafeInteger(pr.number) || pr.number < 1 ||
+        pr.html_url !== "https://github.com/" + owner + "/" + name + "/pull/" + pr.number)
+      return { state: "indeterminate", stage };
+    if (!(await rememberHostedReviewedPullRequest(env, scope, locator, pr.number).catch(() => false)))
+      console.warn("[workspace-draft] verified receipt storage unavailable");
+    return { state: "published", commitSha, branch, pullRequestNumber: pr.number,
+      pullRequestUrl: pr.html_url, baseChanged: pr.base.sha !== base.sha };
+  } catch {
+    console.warn("[workspace-draft] unconfirmed", stage ?? step);
+    return stage ? { state: "indeterminate", stage } : unavailable;
+  }
+}

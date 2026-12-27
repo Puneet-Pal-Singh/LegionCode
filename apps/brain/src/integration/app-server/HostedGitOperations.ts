@@ -1,3 +1,4 @@
+import { publishWorkspaceDraft } from "../../services/git/PublishWorkspaceDraft";
 import {
   AppServerOperationError,
   type AppServerComposition,
@@ -48,6 +49,7 @@ export function composeHostedGitOperations(
     pullRequest: async (params) => await run("pullRequest", params, (operations) => operations.pullRequest(request, params)),
     savedCommit: {
       target: readSavedCommitTarget,
+      publishWorkspaceDraft: input => publishWorkspaceDraft(request, env, userId, input),
       publish: publishApprovedSavedCommit,
       recover: recoverSavedCommit,
       publishRecovered: publishRecoveredSavedCommit,
