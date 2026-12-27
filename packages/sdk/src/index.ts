@@ -55,6 +55,7 @@ export {
   type ConversationSubmissionDispatch,
 } from "./platform/conversation-submission.js";
 export {
+  approvedNativeHandoff,
   dispatchHostedConversationSubmission,
   type HostedConversationSubmissionBindings,
 } from "./platform/hosted-conversation-submission.js";
