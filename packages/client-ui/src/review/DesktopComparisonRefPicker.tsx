@@ -75,8 +75,8 @@ export function DesktopComparisonRefPicker({ branch, base, selectedRef, onSelect
         <span>{label}</span><ChevronDown size={13} aria-hidden="true" />
       </button>
       {open ? (
-        <div className="desktop-comparison-menu" role="dialog" aria-label="Choose comparison base">
-          <form onSubmit={(event) => {
+        <div className="desktop-comparison-menu lc-dialog-popover" role="dialog" aria-label="Choose comparison base">
+          <form className="lc-dialog-control" onSubmit={(event) => {
             event.preventDefault();
             if (query.trim() && refs.length > 0) select(refs[0]);
             else if (showAutomatic) select();

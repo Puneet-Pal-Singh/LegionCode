@@ -5,7 +5,7 @@ import { cn } from "../classnames.js";
 import type { ChatImagePreview } from "./ChatImageGallery.js";
 import { formatAttachmentSize } from "./chatImageAttachments.js";
 
-const control = "inline-flex size-9 shrink-0 items-center justify-center rounded-full text-zinc-200 hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-white";
+const control = "lc-dialog-icon inline-flex size-9 shrink-0 items-center justify-center";
 
 export function ChatImageViewer({ images, index, onSelect, onClose }: {
   images: readonly ChatImagePreview[];
@@ -35,7 +35,7 @@ export function ChatImageViewer({ images, index, onSelect, onClose }: {
     <dialog
       ref={dialog}
       aria-label={`Image preview: ${image.name}`}
-      className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none bg-zinc-950/95 p-0 text-zinc-100 backdrop:bg-black/60"
+      className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none lc-dialog-surface border-0! rounded-none! p-0"
       onCancel={onClose}
       onKeyDown={(event) => {
         event.stopPropagation();
@@ -48,7 +48,7 @@ export function ChatImageViewer({ images, index, onSelect, onClose }: {
         <div className="flex items-center gap-1 px-4 py-3 sm:gap-3 sm:px-6">
           <div aria-live="polite" className="min-w-0 flex-1">
             <p className="truncate text-sm font-medium">{image.name}</p>
-            <p className="truncate text-xs tabular-nums text-zinc-400">
+            <p className="truncate text-xs tabular-nums lc-dialog-muted">
               {[image.mediaType.slice(6).toUpperCase(), dimensions,
                 image.byteSize && formatAttachmentSize(image.byteSize)].filter(Boolean).join(" · ")}
             </p>
@@ -58,7 +58,7 @@ export function ChatImageViewer({ images, index, onSelect, onClose }: {
               <button type="button" className={control} onClick={() => step(-1)} aria-label="Previous image">
                 <ChevronLeft size={19} />
               </button>
-              <span className="text-xs tabular-nums text-zinc-300">{index + 1} / {images.length}</span>
+              <span className="text-xs tabular-nums lc-dialog-muted">{index + 1} / {images.length}</span>
               <button type="button" className={control} onClick={() => step(1)} aria-label="Next image">
                 <ChevronRight size={19} />
               </button>
