@@ -11,8 +11,9 @@ import { containsCredential } from "./reviewSource.js";
 import { useTeamCatalog } from "./useTeamCatalog.js";
 import { WriterPlanner } from "./WriterPlanner.js";
 import { ModelRoute } from "./ModelRoute.js";
+import { focusLabel, reviewAssignments } from "./reviewAssignments.js";
 import { useWriterNavigation } from "./WriterNavigation.js";
-import { HarnessReviewFocusSchema, MAX_HARNESS_TEAM_RUNS, type HarnessStatusRequest } from "@repo/platform-protocol";
+import { HarnessReviewFocusSchema, hasDuplicateReviewers, MAX_HARNESS_TEAM_RUNS, type HarnessStatusRequest } from "@repo/platform-protocol";
 
 export interface ChatLead {
   source: string;
@@ -37,6 +38,7 @@ interface Props {
   team: TeamSession;
   text: string;
   canSendChat: boolean;
+  planMode?: boolean;
   sendChat: (builder?: ReviewedBuilder) => Promise<boolean | void>;
   close: () => void;
   accepted: () => void;
@@ -99,7 +101,7 @@ const button = "inline-flex items-center gap-1 rounded-md border border-white/10
 const icon = (agent: string) => agent === "antigravity" ? "gemini" : agent;
 type Lead = "chat" | "review" | TeamModel;
 
-function Assignments({ team, chatLead, builders = [], text, sendChat, canSendChat, options, close, accepted }: Props & { options: TeamModel[] }) {
+function Assignments({ team, chatLead, builders = [], text, sendChat, canSendChat, planMode, options, close, accepted }: Props & { options: TeamModel[] }) {
   const profiles = useTeamProfiles();
   const suggestion = useMemo(() => suggestAssignments(text, options, profiles), [text, options, profiles]);
   const [leadChoice, setLead] = useState<Lead>();
@@ -112,11 +114,15 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const [search, setSearch] = useState("");
   const [sending, setSending] = useState(false);
   const reviewers = picked ?? suggestion.reviewers;
+  const { assigned, missing } = useMemo(() => reviewAssignments(
+    suggestion.reviewIntents, options, profiles, reviewers, suggestion.freeReview,
+  ), [suggestion, options, profiles, reviewers]);
   const [focus, setFocus] = useState<Record<string, TeamRequest["reviewers"][number]["focus"]>>({});
   const targets = reviewers.map(model => {
     const profile = suggestion.mentioned.find(item => item.modelId === model.modelId && item.harness === model.harness);
     const label = profile ? "@" + profile.name + " · " + model.label : model.label;
-    return { ...captureTarget(model), label, focus: focus[routeKey(model)] };
+    const key = routeKey(model);
+    return { ...captureTarget(model), label, focus: Object.hasOwn(focus, key) ? focus[key] : assigned.get(key) };
   });
   const [summaryKey, setSummaryKey] = useState("");
   const synthesis = reviewers.length ? options.find(option => routeKey(option) === summaryKey) : undefined;
@@ -128,7 +134,7 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const budget = proposal && reviewers.length ? 15_000 : 31_000;
   const prompt = text.trim();
   const context = preview.prepared.context.trim();
-  const share = JSON.stringify([prompt, context, chatLead, targets, synthesis && routeKey(synthesis)]);
+  const share = JSON.stringify([prompt, context, chatLead, targets, proposal && routeKey(proposal), synthesis && routeKey(synthesis)]);
   const approved = permission === share;
   const builder = chatLead?.admissionId && !chatLead.hostedAgent ? {
     providerId: chatLead.source, modelId: chatLead.modelId, credentialId: chatLead.accountId, admissionId: chatLead.admissionId,
@@ -137,15 +143,18 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
   const sensitive = containsCredential(prompt, context);
   const tooLong = prompt.length + context.length > budget || context.length > 24_000;
   const unresolved = suggestion.unresolved.filter(token =>
+    !suggestion.reviewIntents.some(intent => intent.token === token) &&
     !resolveMention(token, options, profiles).some(model => reviewers.includes(model)));
   const differentBuilder = lead === "chat" && suggestion.builder && chatLead && !matchesBuilder(suggestion.builder, chatLead);
-  const selection = JSON.stringify([text, chatLead, reviewers.map(routeKey), proposal ? routeKey(proposal) : lead]);
-  const needsChoice = confirmedSelection !== selection && (suggestion.overflow || unresolved.length > 0 || !!differentBuilder);
+  const selection = JSON.stringify([text, chatLead, targets, proposal ? routeKey(proposal) : lead, missing.map(item => item.token)]);
+  const needsChoice = confirmedSelection !== selection && (suggestion.overflow || missing.length > 0 || unresolved.length > 0 || !!differentBuilder);
   const freeRoutes = reviewers.length > 0 && reviewers.every(isPublicFree) &&
     (!proposal || isPublicFree(proposal)) && (!synthesis || isPublicFree(synthesis));
   const blockedBuilder = lead === "chat" && suggestion.freeBuilder;
   const priceBlocked = blockedBuilder || (suggestion.freeReview && !freeRoutes);
-  const valid = !changing && !sensitive && !priceBlocked && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
+  const duplicate = hasDuplicateReviewers(reviewers);
+  const planBlocked = lead === "chat" && planMode && suggestion.build;
+  const valid = !planBlocked && !duplicate && !changing && !sensitive && !priceBlocked && !needsChoice && !!prompt && !tooLong && (proposal || reviewers.length > 0) &&
     (lead !== "chat" || (canSendChat && builderReady && approved));
   const filtered = options.filter(option => (reviewers.includes(option) || !suggestion.freeReview || isPublicFree(option)) &&
     [option.account, option.label, option.modelId].some(label => label.toLowerCase().includes(search.trim().toLowerCase())));
@@ -198,10 +207,17 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
     <ModelRoute steps={[
       { role: proposal ? "Propose" : "Build", models: proposal ? [display(proposal)] :
         lead === "chat" && chatLead ? [{ source: chatLead.source, name: chatLead.modelId,
+          assignment: chatLead.source === "anthropic" ? "Native · Anthropic" : undefined,
           account: activeBuilder?.account, detail: activeBuilder?.label ?? chatLead.source + " · " + chatLead.modelId }] : [] },
-      { role: "Review", models: reviewers.map(display) },
+      { role: "Review", models: reviewers.map((model, index) => {
+        const job = targets[index]?.focus;
+        return { ...display(model), assignment: job && focusLabel[job] };
+      }) },
       { role: "Combine", models: synthesis ? [display(synthesis)] : [] },
     ]} />
+    {targets.some(target => target.focus === "usability") && <p className="text-[var(--lc-color-text-secondary)]">
+      UI review uses the shared text{lead === "chat" ? " and saved result" : ""}. It can’t open the app or verify its appearance.
+    </p>}
     {suggestion.reviewFirst && !suggestion.freeBuilder && lead === "review" && <p className="text-amber-300">
       Reviews run first. When they finish, choose Build from reviews to confirm a builder in this chat.
     </p>}
@@ -210,7 +226,9 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
         : options.some(isPublicFree) ? "Choose only public free models for reviews, proposals and the final answer."
         : "No verified free model is available. Check your OpenCode Zen connection and refresh."}
     </p>}
-    <details className="group/assignments min-w-0" open={blockedBuilder || needsChoice || !reviewers.length || (lead === "chat" && !chatLead)}>
+    {planBlocked && <p role="alert">Switch to Build mode before running this implementation.</p>}
+    {duplicate && <p role="alert">Choose each reviewer account and model only once.</p>}
+    <details className="group/assignments min-w-0" open={duplicate || blockedBuilder || needsChoice || !reviewers.length || (lead === "chat" && !chatLead)}>
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-blue-300">
         Edit assignments <ChevronDown size={13} className="group-open/assignments:rotate-180" />
       </summary>
@@ -247,18 +265,41 @@ function Assignments({ team, chatLead, builders = [], text, sendChat, canSendCha
         <span className="max-w-24 truncate text-zinc-400">{model.account}</span><X className="shrink-0" size={12} /></button>
         <select aria-label={"Review focus for " + model.label + " · " + model.account}
           className="min-w-0 max-w-28 shrink-0 rounded-md bg-zinc-800 px-1 py-1.5 text-zinc-100"
-          value={focus[routeKey(model)] ?? ""} onChange={event => {
+          value={targets[index]?.focus ?? ""} onChange={event => {
             const choice = HarnessReviewFocusSchema.safeParse(event.target.value);
             setFocus(current => ({ ...current, [routeKey(model)]: choice.success ? choice.data : undefined }));
             setPermission(undefined);
           }}>
           <option value="">General</option>
           {HarnessReviewFocusSchema.options.map(value =>
-            <option key={value} value={value}>{value[0]?.toUpperCase()}{value.slice(1)}</option>)}
+            <option key={value} value={value}>{focusLabel[value]}</option>)}
         </select>
       </div>)}
       <span className="ml-auto text-zinc-500">{reviewers.length}/4</span>
     </div>
+    {needsChoice && missing.map(({ token, focus: job, choices }, index) => {
+      const available = choices.filter(model => model !== proposal && !reviewers.includes(model));
+      const title = [token, job && focusLabel[job]].filter(Boolean).join(" · ");
+      return <label key={token + index} className="flex min-w-0 flex-wrap items-center gap-2">
+        <bdi className="font-medium">{title}</bdi>
+        {available.length && reviewers.length < 4 ? <select aria-label={"Assign " + title}
+          className="min-w-0 flex-1 basis-48 rounded-md bg-[var(--lc-color-surface-elevated)] px-2 py-1.5"
+          value="" onChange={event => {
+            const model = available.find(candidate => routeKey(candidate) === event.target.value);
+            if (model) {
+              setPicked([...reviewers, model]);
+              setPermission(undefined);
+            }
+          }}>
+          <option disabled value="">Choose model and account</option>
+          {available.map(model => <option key={routeKey(model)} value={routeKey(model)}>
+            {model.label} · {model.account}{isPublicFree(model) ? " · Free" : ""}
+          </option>)}
+        </select> : <span className="text-[var(--lc-color-text-secondary)]">
+          {choices.length ? "Check selected reviewers" : "No matching connected model"}
+        </span>}
+      </label>;
+    })}
     {needsChoice && <div className="flex flex-wrap items-center gap-2 text-amber-300">
       {differentBuilder && <span>The active chat model differs from your requested builder.</span>}
       {suggestion.overflow && <span>Choose up to four reviewers.</span>}

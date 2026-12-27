@@ -946,7 +946,7 @@ function ChatInputBarView({
           ) : null}
 
           {planning && team && <div className="max-h-[min(48dvh,460px)] overflow-y-auto">
-            <TeamPlanner team={team} chatLead={teamLead} builders={teamBuilders} text={input} canSendChat={canSendMessage}
+            <TeamPlanner team={team} chatLead={teamLead} builders={teamBuilders} text={input} canSendChat={canSendMessage} planMode={isPlanMode}
               sendChat={async builder => onSubmit(undefined, undefined, builder)}
               close={() => {
                 showTeam(null);
