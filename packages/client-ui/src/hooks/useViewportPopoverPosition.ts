@@ -26,6 +26,7 @@ export function useViewportPopoverPosition(
   {
     align = "end",
     placement = "below",
+    sideBoundaryRef,
     viewportPadding = 8,
     keepTriggerVisible = false,
     minSpaceBelow = Infinity,
@@ -34,7 +35,9 @@ export function useViewportPopoverPosition(
     minWidth = 0,
   }: {
     align?: "start" | "end" | "auto";
-    placement?: "above" | "below" | "auto";
+    placement?: "above" | "below" | "auto" | "left";
+    /** Clear the enclosing menu horizontally while aligning with the trigger row. */
+    sideBoundaryRef?: RefObject<HTMLElement | null>;
     viewportPadding?: number;
     keepTriggerVisible?: boolean;
     /** Prefer scrolling below the trigger when this much space remains. */
@@ -88,7 +91,10 @@ export function useViewportPopoverPosition(
                 ),
               ),
             );
-      const left = Math.max(
+      const boundary = sideBoundaryRef?.current ? layoutRect(sideBoundaryRef.current) : trigger;
+      const sideLeft = boundary.left - gap - width;
+      const beside = placement === "left" && sideLeft >= viewportLeft + viewportPadding;
+      const left = beside ? sideLeft : Math.max(
         viewportLeft + viewportPadding,
         Math.min(
           horizontal === "start" ? trigger.left : trigger.right - width,
@@ -104,11 +110,11 @@ export function useViewportPopoverPosition(
         placement === "above"
           ? measuredHeight <= spaceAbove || spaceAbove > spaceBelow
           : Math.min(measuredHeight, minSpaceBelow) > spaceBelow && spaceAbove > spaceBelow;
-      const maxHeight = keepTriggerVisible
+      const maxHeight = keepTriggerVisible && !beside
         ? Math.min(viewportLimit, Math.max(0, above ? spaceAbove : spaceBelow))
         : viewportLimit;
       const height = Math.min(measuredHeight, maxHeight);
-      const desiredTop = above
+      const desiredTop = beside ? trigger.top : above
         ? trigger.top - height - gap
         : trigger.bottom + gap;
       const top = Math.max(
@@ -147,6 +153,7 @@ export function useViewportPopoverPosition(
         ? null
         : new ResizeObserver(updatePosition);
     if (panelRef.current) resizeObserver?.observe(panelRef.current);
+    if (sideBoundaryRef?.current) resizeObserver?.observe(sideBoundaryRef.current);
     return () => {
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
@@ -164,6 +171,7 @@ export function useViewportPopoverPosition(
     panelRef,
     placement,
     preferredWidth,
+    sideBoundaryRef,
     triggerRef,
     viewportPadding,
   ]);

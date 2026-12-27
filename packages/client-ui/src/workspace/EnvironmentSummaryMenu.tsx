@@ -126,6 +126,7 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
   const panelPosition = useViewportPopoverPosition(isOpen, triggerRef, panelRef, { gap: 6, preferredWidth: 288, minWidth: 230, keepTriggerVisible: true });
   const branchPanelPosition = useViewportPopoverPosition(
     isBranchOpen, branchTriggerRef, branchPanelRef,
+    { placement: "left", sideBoundaryRef: panelRef, gap: 6, keepTriggerVisible: true },
   );
   const close = useCallback(() => {
     setLocalOpen(false);
@@ -227,7 +228,9 @@ export function EnvironmentSummaryMenu(props: EnvironmentSummaryMenuProps) {
     />
   ) : null;
   const branchPanel = isBranchOpen && props.repo
-    ? props.renderBranchPanel?.({ panelRef: branchPanelRef, style: branchPanelPosition, onClose: returnFromBranch })
+    ? props.renderBranchPanel?.({
+        panelRef: branchPanelRef, style: { ...branchPanelPosition, zIndex: 130 }, onClose: returnFromBranch,
+      })
     : null;
   return (
     <div ref={rootRef} className="relative">
