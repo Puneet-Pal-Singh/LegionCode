@@ -87,7 +87,7 @@ interface RuntimeSessionRecord extends NativeSessionFields, ExecutionDomainSessi
     state: "issued" | "starting" | "ready";
     reservationId?: string;
     activeTask?: string;
-    publishing?: true;
+    publishing?: "starting" | "cancelled";
     sequence: number;
     setup: "fresh" | "cloning" | "cloned" | "branching" | "complete" | "failed";
   };
@@ -1144,7 +1144,7 @@ export class AgentRuntime extends DurableObject<Env> {
       const sequence = owner.sequence + 1;
       // One atomic write fences replay and any new adapter before dispatch.
       await this.ctx.storage.put({
-        [key]: { ...row, originalCheckout: { ...owner, activeTask: taskId, sequence, publishing: true,
+        [key]: { ...row, originalCheckout: { ...owner, activeTask: taskId, sequence, publishing: "starting",
           setup: clone ? "cloning" : branch ? "branching" : owner.setup } },
         [spent]: true,
       });
@@ -1164,32 +1164,8 @@ export class AgentRuntime extends DurableObject<Env> {
     if (!admission) return null;
     const { key, entry, sequence, box, generation } = admission;
 
-    // Never hold the session lock over publication. The durable task and
-    // live producer already exclude competing requests and reconciliation.
-    try {
-      await onAdmitted();
-      await this.underSessionLock(async () => {
-        const row = await this.getExecutionSession(sessionId);
-        const owner = row?.originalCheckout;
-        if (!row || !owner?.publishing || owner.activeTask !== taskId || owner.sequence !== sequence ||
-            owner.reservationId !== generation || !this.matchesLease(row.lease, lease))
-          throw new Error("Original publication ownership changed");
-        this.originalBox(row);
-        const { publishing: _publishing, ...dispatch } = owner;
-        await this.ctx.storage.put(key, { ...row, originalCheckout: dispatch });
-      });
-    } catch (error) {
-      await this.underSessionLock(async () => {
-        this.originalProducers.delete(key);
-        const row = await this.getExecutionSession(sessionId);
-        if (row?.originalCheckout?.activeTask === taskId && row.originalCheckout.sequence === sequence &&
-            row.originalCheckout.publishing && this.matchesLease(row.lease, lease))
-          await this.reconcileOriginal(row);
-      });
-      throw error;
-    }
-    try {
-      let settlement: Promise<void> | undefined;
+    let settlement: Promise<void> | undefined;
+    const launch = () => {
       const delivery = entry.composed.executionPort.executeTask(lease.leaseId, input, {
         retainOriginal: (quiescence, signal) => {
           const transport = { taskId, sequence, signal, pending: [] as Promise<unknown>[], commands: 0 };
@@ -1216,6 +1192,45 @@ export class AgentRuntime extends DurableObject<Env> {
           this.ctx.waitUntil(settlement);
         },
       });
+      return { delivery };
+    };
+
+    let launched: ReturnType<typeof launch> | null;
+    // Never hold the session lock over publication. The durable task and
+    // live producer already exclude competing requests and reconciliation.
+    try {
+      await onAdmitted();
+      launched = await this.underSessionLock(async () => {
+        const row = await this.getExecutionSession(sessionId);
+        const owner = row?.originalCheckout;
+        if (!row || !owner?.publishing || owner.activeTask !== taskId || owner.sequence !== sequence ||
+            owner.reservationId !== generation || !this.matchesLease(row.lease, lease))
+          throw new Error("Original publication ownership changed");
+        this.originalBox(row);
+        if (owner.publishing === "cancelled") {
+          this.originalProducers.delete(key);
+          await this.reconcileOriginal(row);
+          return null;
+        }
+        const { publishing: _publishing, ...dispatch } = owner;
+        await this.ctx.storage.put(key, { ...row, originalCheckout: dispatch });
+        // Register with the adapter before unlocking, without awaiting its work.
+        return launch();
+      });
+    } catch (error) {
+      await this.underSessionLock(async () => {
+        this.originalProducers.delete(key);
+        const row = await this.getExecutionSession(sessionId);
+        if (row?.originalCheckout?.activeTask === taskId && row.originalCheckout.sequence === sequence &&
+            row.originalCheckout.publishing && this.matchesLease(row.lease, lease))
+          await this.reconcileOriginal(row);
+      });
+      throw error;
+    }
+    if (!launched) return { taskId, leaseId: lease.leaseId, correlationId: lease.correlationId,
+      status: "cancelled", retryable: false };
+    const { delivery } = launched;
+    try {
       const result = await delivery.finally(() => {
         if (!settlement) this.originalProducers.delete(key);
       });
@@ -1484,6 +1499,16 @@ export class AgentRuntime extends DurableObject<Env> {
     const owned = (await this.listExecutionSessions()).filter(
       ([, session]) => session.lease.leaseId === leaseId,
     );
+    const original = owned.find(([, row]) => row.originalCheckout?.activeTask === taskId);
+    if (original && await this.underSessionLock(async () => {
+      const [key, previous] = original;
+      const row = await this.getExecutionSession(previous.lease.owner);
+      const owner = row?.originalCheckout;
+      if (!row || !owner?.publishing || owner.activeTask !== taskId ||
+          !this.matchesLease(row.lease, previous.lease)) return false;
+      await this.ctx.storage.put(key, { ...row, originalCheckout: { ...owner, publishing: "cancelled" } });
+      return true;
+    })) return true;
     for (const [, session] of owned) {
       if (hasExecutionDomain(session)) {
         const domain = await validExecutionDomain(session);
