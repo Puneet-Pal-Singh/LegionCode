@@ -61,7 +61,7 @@ export function SavedProviderAccess({
       <p>{count === 1 ? "1 saved provider" : `${count} saved providers`}</p>
       <button
         type="button"
-        className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-800 disabled:opacity-50"
+        className="lc-dialog-button px-3 py-1.5"
         disabled={access.pending}
         onClick={() => void access.unlock()}
       >
@@ -478,7 +478,7 @@ export function SharedProviderDialog({
         </div>
 
         {/* Tabs */}
-        <div className="border-b border-[var(--lc-color-border-subtle)] flex gap-1 px-6">
+        <div className="grid grid-cols-2 gap-1 border-b border-[var(--lc-color-border-subtle)] px-3 sm:flex sm:px-6">
           {[
             { id: "connected", label: "Connected" },
             { id: "available", label: "Available" },
@@ -490,6 +490,7 @@ export function SharedProviderDialog({
           ].map((tab) => (
             <button
               key={tab.id}
+              aria-pressed={activeTab === tab.id}
               onClick={() =>
                 setActiveTab(
                   tab.id as
@@ -499,7 +500,7 @@ export function SharedProviderDialog({
                     | "session",
                 )
               }
-              className={`px-4 py-3 border-b-2 transition ${
+              className={`min-w-0 border-b-2 px-1 py-2 transition [overflow-wrap:anywhere] sm:px-4 sm:py-3 ${
                 activeTab === tab.id
                   ? "border-current font-medium"
                   : "border-transparent text-[var(--lc-color-text-secondary)] hover:text-[var(--lc-color-text-primary)]"
@@ -576,14 +577,14 @@ export function SharedProviderDialog({
         </div>
 
         {/* Footer */}
-        <div className="border-t border-[var(--lc-color-border-subtle)] px-6 py-3 flex justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--lc-color-border-subtle)] px-3 py-3 sm:px-6">
           <button
             onClick={() => setShowManageModels(true)}
             className="lc-dialog-button px-4 py-2 text-sm transition"
           >
             Manage Models
           </button>
-          <div className="flex gap-3">
+          <div className="ml-auto flex flex-wrap justify-end gap-3">
             <button
               onClick={onClose}
               className="lc-dialog-button px-4 py-2 transition"
@@ -725,8 +726,8 @@ function ConnectedTab({
               key={providerCredentialKey(cred)}
               className="lc-dialog-inset p-4"
             >
-              <div className="flex items-start justify-between">
-                <div>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 [overflow-wrap:anywhere]">
                   <h3 className="font-medium">
                     {cred.label || `${cred.providerId} (default)`}
                   </h3>
@@ -751,7 +752,7 @@ function ConnectedTab({
                   </div>
                 </div>
 
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
                     onClick={() => onValidate(cred, "format")}
                     disabled={
