@@ -321,7 +321,7 @@ async function prepareOwnedRuntimeResources(
       if (ready.status !== "ready") throw unavailable();
       if (payload.resumeSnapshotRef) {
         if (!issued.restoreWorkspaceProgress) throw unavailable();
-        await issued.restoreWorkspaceProgress();
+        await issued.restoreWorkspaceProgress(assertCanDispatch);
         const restored = await bootstrapper.preparePlan(request, "existing", assertActive, assertCanDispatch);
         assertCanDispatch();
         if (restored.status !== "ready") throw unavailable();

@@ -65,7 +65,7 @@ export interface IssuedTaskCheckout {
   readonly workspaceScope: SecureExecutionWorkspaceScope;
   readonly executionSession: SecureExecutionSessionPort;
   /** Called after the canonical pinned repository bootstrap and before model work. */
-  readonly restoreWorkspaceProgress?: () => Promise<void>;
+  readonly restoreWorkspaceProgress?: (assertCanDispatch?: () => void) => Promise<void>;
 }
 
 export type SecureExecutionSessionFactory = (input: {
@@ -456,7 +456,7 @@ export class TaskCheckoutIssuer {
       if (resumeSnapshot) {
         return {
           ...issuedCheckout,
-          restoreWorkspaceProgress: () =>
+          restoreWorkspaceProgress: (assertCanDispatch) =>
             this.restoreResumeSnapshotSafely(
               payload,
               resumeSnapshot,
@@ -465,6 +465,7 @@ export class TaskCheckoutIssuer {
               workspaceScope,
               issuedCheckout.executionSession,
               issuedCheckout.issuance.kind,
+              assertCanDispatch,
             ),
         };
       }
@@ -643,6 +644,7 @@ export class TaskCheckoutIssuer {
     workspaceScope: SecureExecutionWorkspaceScope,
     executionSession: SecureExecutionSessionPort,
     verifyOnly = false,
+    assertCanDispatch?: () => void,
   ): Promise<void> {
     if (!this.env.EDIT_ARTIFACTS) {
       throw new DomainError(
@@ -654,6 +656,7 @@ export class TaskCheckoutIssuer {
       );
     }
     try {
+      assertCanDispatch?.();
       const patch = await new ResumeWorkspaceSnapshotStore(
         this.env.EDIT_ARTIFACTS,
       ).read(ref, {
@@ -673,6 +676,7 @@ export class TaskCheckoutIssuer {
         payload.runId,
         workspaceScope,
         executionSession,
+        assertCanDispatch,
       );
       const currentTree = await git.captureWorktreeSnapshot();
       const restoredTree =
@@ -681,6 +685,7 @@ export class TaskCheckoutIssuer {
           : !verifyOnly && currentTree.treeSha === baseSnapshot.authorizedTreeId
             ? await git.restoreWorktreeSnapshot(patch)
             : "";
+      assertCanDispatch?.();
       if (
         restoredTree !== ref.terminalTreeSha ||
         checkout.startTreeId !== baseSnapshot.authorizedTreeId
@@ -688,6 +693,7 @@ export class TaskCheckoutIssuer {
         throw new Error("Restored workspace tree did not match its provenance");
       }
     } catch {
+      assertCanDispatch?.();
       throw new DomainError(
         "RESUME_WORKSPACE_RESTORE_FAILED",
         "Saved workspace progress could not be verified in the fresh checkout. No model request was started.",
@@ -707,11 +713,14 @@ export class TaskCheckoutIssuer {
     workspaceScope: SecureExecutionWorkspaceScope,
     executionSession: SecureExecutionSessionPort,
     issuance: IssuedTaskCheckout["issuance"]["kind"],
+    assertCanDispatch?: () => void,
   ): Promise<void> {
     // Plan restores during resource preparation. That owner already settles
     // and releases on failure. A resumed original can only be inspected.
     if (payload.input.mode === "plan") {
-      return this.restoreResumeSnapshot(payload, ref, baseSnapshot, checkout, workspaceScope, executionSession, issuance === "existing");
+      if (!assertCanDispatch) throw new Error("Plan restore requires a startup Stop guard");
+      return this.restoreResumeSnapshot(payload, ref, baseSnapshot, checkout, workspaceScope,
+        executionSession, issuance === "existing", assertCanDispatch);
     }
     try {
       await this.restoreResumeSnapshot(
@@ -973,7 +982,7 @@ export class TaskCheckoutIssuer {
     if (resumeSnapshot) {
       return {
         ...issued,
-        restoreWorkspaceProgress: () =>
+        restoreWorkspaceProgress: (assertCanDispatch) =>
           this.restoreResumeSnapshotSafely(
             payload,
             resumeSnapshot,
@@ -982,6 +991,7 @@ export class TaskCheckoutIssuer {
             workspaceScope,
             issued.executionSession,
             issued.issuance.kind,
+            assertCanDispatch,
           ),
       };
     }
