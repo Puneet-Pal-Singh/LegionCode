@@ -1,3 +1,5 @@
+import { AppServerClientError } from "@legioncode/sdk";
+import { PRIMARY_BUTTON, SECONDARY_BUTTON } from "../../actionStyles.js";
 import { TurnIdSchema, type TurnDiffPayload } from "@repo/platform-protocol";
 import type { CloudHost } from "./cloudDispatch.js";
 
@@ -107,7 +109,13 @@ export async function reviewPairedDraft(
     if (result?.state === "pushed")
       return "GitHub accepted branch `" + result.branch + "`, but I could not confirm a draft PR. Check the repository’s pull requests for that branch before creating another.";
     return "Draft publication unconfirmed. Check the repository’s branches and open pull requests before retrying.";
-  })().catch(() => "Cloud publication unconfirmed. Check the saved commit and GitHub before retrying.");
+  })().catch((error: unknown) => {
+    const reason = error instanceof AppServerClientError
+      ? error.serverError?.code ?? error.code
+      : error instanceof Error && error.name === "ZodError" ? "invalid_request" : "unknown";
+    if (reason === "invalid_request") return "Invalid draft request. Check the title, author, email and description.";
+    return "Cloud publication unconfirmed (" + reason + "). Check the saved commit and GitHub before retrying.";
+  });
   publications.set(ticket, task);
   return task;
 }
@@ -127,12 +135,12 @@ export function PairedDraft({ review, onConfirm }: { review: DraftReview; onConf
     {review.retry && <p role="alert">No branch was published. Check repository access and the original base before trying again.</p>}
     {review.diff.files.map(file => <div key={file.path} className="break-all">{file.path}</div>)}
     <pre className="max-h-60 overflow-auto text-xs">{review.diff.patch}</pre>
-    <input className="w-full rounded bg-transparent p-1" name="name" defaultValue={review.retry?.authorName} required maxLength={100} placeholder="Commit author" aria-label="Commit author"/>
-    <input className="w-full rounded bg-transparent p-1" name="email" defaultValue={review.retry?.authorEmail} type="email" required maxLength={200} placeholder="Commit email" aria-label="Commit email"/>
-    <textarea className="w-full rounded bg-transparent p-1" name="body" defaultValue={review.retry?.body} maxLength={8192} placeholder="Draft description" aria-label="Draft description"/>
+    <input className="w-full rounded-lg border border-white/10 bg-transparent px-3 py-2" name="name" defaultValue={review.retry?.authorName} required maxLength={100} placeholder="Commit author" aria-label="Commit author"/>
+    <input className="w-full rounded-lg border border-white/10 bg-transparent px-3 py-2" name="email" defaultValue={review.retry?.authorEmail} type="email" required maxLength={200} placeholder="Commit email" aria-label="Commit email"/>
+    <textarea className="w-full rounded-lg border border-white/10 bg-transparent px-3 py-2" name="body" defaultValue={review.retry?.body} maxLength={8192} placeholder="Draft description" aria-label="Draft description"/>
     <div className="flex justify-end gap-3">
-      <button type="button" onClick={() => review.decide()}>Skip</button>
-      <button className="rounded-lg bg-zinc-500/20 px-3 py-2" type="submit">Commit, push &amp; open draft PR</button>
+      <button type="button" className={SECONDARY_BUTTON} onClick={() => review.decide()}>Skip</button>
+      <button className={PRIMARY_BUTTON} type="submit">Commit, push &amp; open draft PR</button>
     </div>
   </form>;
 }
