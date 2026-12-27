@@ -19,7 +19,7 @@ export function HookDialog({ title, subtitle, icon: Icon, children, onClose }: {
 
   return (
     <dialog ref={dialog} aria-labelledby={heading}
-      className="ui-surface-modal lc-hook-dialog m-auto w-[min(46rem,94vw)] overflow-hidden p-0 text-left backdrop:bg-black/75 backdrop:backdrop-blur-sm"
+      className="ui-surface-modal lc-hook-dialog m-auto w-[min(46rem,94vw)] overflow-hidden p-0 text-left"
       onClose={event => { if (!event.currentTarget.open) onClose(); }}
       onClick={event => {
         if (event.target !== event.currentTarget) return;
@@ -29,13 +29,13 @@ export function HookDialog({ title, subtitle, icon: Icon, children, onClose }: {
       }}>
       <div className="flex max-h-[min(88dvh,52rem)] flex-col">
         <header className="ui-muted-divider flex shrink-0 items-center gap-3 border-b px-5 py-4">
-          <Icon size={19} className="shrink-0 text-zinc-400" aria-hidden="true" />
+          <Icon size={19} className="lc-dialog-muted shrink-0" aria-hidden="true" />
           <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             <h2 id={heading} className="text-xl font-semibold tracking-tight text-white">{title}</h2>
-            <p className="mt-0.5 text-sm text-zinc-400">{subtitle}</p>
+            <p className="lc-dialog-muted mt-0.5 text-sm">{subtitle}</p>
           </div>
           <button type="button" aria-label={"Close " + title} onClick={() => dialog.current?.close()}
-            className="-mr-1 rounded-lg p-2 text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white">
+            className="lc-dialog-icon -mr-1 p-2 transition-colors">
             <X size={16} />
           </button>
         </header>
