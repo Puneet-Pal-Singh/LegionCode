@@ -30,20 +30,20 @@ export function EnvironmentList({ catalog, currentId, busy, create, edit, resume
     return terms.join(" ").toLowerCase().includes(query.trim().toLowerCase()) ? [{ item, keys }] : [];
   });
   const action = "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-white/10";
-  return <section aria-label="Cloud environments" className="space-y-3 text-sm text-zinc-100">
+  return <section aria-label="Cloud environments" className="space-y-3 text-[14px] text-zinc-100">
     <div className="flex">
       {["Environments", "Personal vault"].map((label, index) => <button key={label} type="button"
         aria-pressed={vault === Boolean(index)} onClick={() => { setVault(Boolean(index)); setQuery(""); }}
-        className="rounded-lg px-2 py-1 text-zinc-400 aria-pressed:bg-black/20 aria-pressed:text-white">{label}</button>)}
+        className="rounded-lg px-2 py-1 text-[13px] text-zinc-400 aria-pressed:bg-white/5 aria-pressed:text-white">{label}</button>)}
     </div>
     {vault && <p className="text-zinc-400">Personal keys in saved drafts. Open an environment to manage its secrets and variables.</p>}
     <div className="flex flex-wrap items-center gap-2">
-      <label className="flex min-w-32 flex-1 items-center gap-2 rounded-full border border-white/20 px-3 py-1 focus-within:border-blue-500">
+      <label className="flex min-h-7 min-w-32 flex-1 items-center gap-2 rounded-full border border-white/20 px-3 py-1 focus-within:border-blue-500">
         <Search size={15} className="text-zinc-400"/>
         <input className="min-w-0 flex-1 bg-transparent outline-none" type="search" value={query} placeholder="Search"
           aria-label={vault ? "Search personal keys" : "Search environments"} onChange={e => setQuery(e.target.value)} />
       </label>
-      {!vault && <button type="button" className={primary + " flex items-center gap-1 !rounded-xl !px-3 !py-1"} disabled={busy}
+      {!vault && <button type="button" className={primary + " flex min-h-7 items-center gap-1 !rounded-xl !px-3 !py-1"} disabled={busy}
         onClick={create}><Plus size={16}/>Create environment</button>}
     </div>
     <div className="divide-y divide-white/10">
@@ -54,12 +54,12 @@ export function EnvironmentList({ catalog, currentId, busy, create, edit, resume
           : JSON.stringify(draft) !== JSON.stringify(published) ? "Unpublished edits" : selected === item.id ? "Default" : "";
         const description = vault ? keys.join(", ") : draft.description;
         return <div key={item.id} className="flex items-center gap-2">
-          <button type="button" disabled={busy} className="min-w-0 flex-1 space-y-1 py-2 text-left hover:bg-white/5"
+          <button type="button" disabled={busy} className="min-w-0 flex-1 space-y-1 py-[10px] text-left hover:bg-white/5"
             aria-label={"Edit " + draft.name} onClick={() => edit(item)}>
             <span className="flex items-center gap-2"><span className="truncate font-medium">{draft.name}</span>
               {badge && <span className="shrink-0 rounded-md border border-white/10 px-2 text-xs text-zinc-400">{badge}</span>}</span>
             {description && <span className="block truncate text-zinc-300">{description}</span>}
-            <span className="flex items-center gap-1.5 text-xs text-zinc-400">
+            <span className="flex items-center gap-1.5 text-[12px] text-zinc-400">
               <FolderGit2 size={15} className="shrink-0"/><span className="truncate">{repoName(draft.repositories[0]!)}</span>
               {draft.repositories.length > 1 && "+" + (draft.repositories.length - 1)} · <Lock size={12}/> Private
             </span>

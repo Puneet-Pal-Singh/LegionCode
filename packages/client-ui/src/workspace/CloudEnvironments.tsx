@@ -336,7 +336,7 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
         </div>
       </> : list)}
   </>;
-  if (settingsEditor && editor) return <section className="relative mx-auto w-full max-w-3xl space-y-6 text-sm text-zinc-100">
+  if (settingsEditor && editor) return <section className="relative mx-auto w-full max-w-[768px] space-y-6 text-sm text-zinc-100">
     <div className="flex items-center gap-3">
       <button type="button" autoFocus className="text-zinc-400 hover:text-white" onClick={dismiss}>Environments</button>
       <ChevronRight size={14}/><span className="truncate">{editor.draft.name}</span>
@@ -392,14 +392,22 @@ function Catalog({ project, settingsGuard, children, composer, menu, tab, choice
         {description?.failed && <p role="alert" className="text-sm text-rose-300">Couldn’t verify the setup checkout. Open Environment settings to retry.</p>}
         {match && !match.matches && <p role="alert">The repositories changed. Continue setup from Environments.</p>}
       </>
-      : <div className="mx-auto w-full max-w-3xl">{!modal && status}{!modal && saving && <SetupProgress operation={operation} />}{!modal && list}</div>}
-    {children}
+      : tab ? null : <div className="mx-auto w-full max-w-[768px]">
+          <header className="mb-12 mt-5">
+            <h3 className="text-[24px] font-normal leading-tight tracking-tight">LegionCode Cloud</h3>
+            <p className="mt-2 text-[14px] text-zinc-400">Set up the repositories, tools, and settings LegionCode uses in cloud chats.</p>
+          </header>
+          {!modal && status}
+          {!modal && saving && <SetupProgress operation={operation} />}
+          {list}
+          {children && <div className="mt-12 flex flex-col gap-8">{children}</div>}
+        </div>}
     {modal && createPortal(<dialog ref={dialog} onCancel={e => { e.preventDefault(); dismiss(); }} onKeyDown={e => e.stopPropagation()}
       aria-label="Cloud environments" className={sidebar
         ? "fixed inset-y-0 left-auto right-0 m-0 flex h-full max-h-full max-w-full flex-col border-l border-white/10 bg-zinc-950 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/25"
-        : "fixed inset-0 m-auto max-h-[90dvh] w-[min(30rem,94vw)] overflow-auto rounded-3xl border border-white/10 bg-[#292929] p-5 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/30"}
+        : "fixed inset-0 m-auto max-h-[90dvh] w-[min(480px,94vw)] overflow-auto rounded-3xl border border-white/10 bg-[#292929] p-5 text-sm text-zinc-100 shadow-2xl backdrop:bg-black/30"}
       style={sidebar ? { width: expanded ? "100%" : "min(38rem,100%)" } : undefined}>
-      <div className={sidebar ? "flex items-center gap-2 border-b border-white/10 px-5 py-3" : picking ? "flex h-3 justify-end" : "mb-3 flex items-center justify-between"}>
+      <div className={sidebar ? "flex items-center gap-2 border-b border-white/10 px-5 py-3" : picking ? "flex h-3 items-start justify-end" : "mb-3 flex items-center justify-between"}>
         <h2 className="mr-auto text-lg font-medium">{sidebar ? "Cloud environment" : picking && editor ? "" : "Cloud environments"}</h2>
         {sidebar && <button type="button" className="rounded-lg p-1.5 hover:bg-white/10" aria-label={expanded ? "Collapse environment" : "Expand environment"}
           onClick={() => setExpanded(!expanded)}>{expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>}
